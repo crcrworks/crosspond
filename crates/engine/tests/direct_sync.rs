@@ -466,20 +466,47 @@ async fn a_person_approves_and_revokes_devices_through_the_rpc_surface() {
     );
     assert_eq!(listed["requests"], json!([]));
 
-    // A device with no bearer asks to be let in.
+    // A device with no bearer asks to be let in, then polls like a real one
+    // (asking answers `202` at once; a click is safe because a device that
+    // keeps polling is provably there).
     let ask = {
         let url = server.local_url();
         let fingerprint = server.fingerprint().to_owned();
         tokio::spawn(async move {
             let http = zeron_sync::direct::pinned_http_client(&fingerprint).unwrap();
-            http.post(format!("{url}/direct/pair-requests"))
+            let first: serde_json::Value = http
+                .post(format!("{url}/direct/pair-requests"))
                 .json(&json!({ "name": "Wing's iPhone", "platform": "ios" }))
                 .send()
                 .await
                 .unwrap()
-                .json::<serde_json::Value>()
+                .json()
                 .await
-                .unwrap()
+                .unwrap();
+            let id = first["requestId"].as_str().expect("an ask id").to_owned();
+            let secret = first["requestSecret"]
+                .as_str()
+                .expect("an ask secret")
+                .to_owned();
+            loop {
+                let answer: serde_json::Value = http
+                    .post(format!("{url}/direct/pair-requests"))
+                    .json(&json!({
+                        "name": "Wing's iPhone",
+                        "requestId": id,
+                        "requestSecret": secret,
+                    }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                if answer["outcome"] != "pending" {
+                    return answer;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
         })
     };
     let request_id = wait_for_request(&server, "Wing's iPhone").await;

@@ -167,23 +167,27 @@ the bearer is not discoverable — so the first connection still takes one
 approval:
 
 1. The device asks the host to be paired (`POST /direct/pair-requests` with
-   its name). The answer is that ask's own `requestId` + `requestSecret`;
-   only the connection that asked holds the secret, so no other peer can join
-   the ask, and a peer that copies the name from a list gets its own ask.
-2. The host's person approves it in **Settings → Devices**, which mints that
-   device's own bearer.
-3. The asking connection receives the bearer once and reconnects with it from
-   then on. If it hung up before the decision, no device is created — the row
-   stays visible for a while so you can see who asked and left, but approving
-   it mints nothing. A device that comes back with its own secret can still
-   be approved.
+   its name). The answer is `202` plus that ask's own `requestId` +
+   `requestSecret`; only that device holds the secret, so no other peer can
+   join the ask, and a peer that copies the name from a list gets its own ask.
+2. The device polls with its secret (a few seconds apart) until there is an
+   answer, so the host can see it is still there.
+3. The host's person approves it in **Settings → Devices**, which mints that
+   device's own bearer, and the next poll collects it.
+4. If the device stopped polling before the click, nothing is created: the row
+   stays visible for a little while so you can see who asked and left, but
+   approving it mints nothing. Asking does not block a connection open, which
+   is what makes this checkable — a blocking request cannot tell a live device
+   from one whose own timeout fired.
 
 The list of waiting asks is served to the host's own bearer alone
 (`GET /direct/pair-requests`), never to a peer — the pin is public, so an
 unauthenticated list would hand any listener the names to copy. It is also
-bounded: a row nobody has heard from in ten minutes is retired, and at most
-32 are kept, so the asks an anonymous peer can create cannot fill the list
-you read.
+bounded: at most 32 rows are kept and a row nobody has polled for ten minutes
+is retired. The cap never drops a device that is still polling — eviction only
+considers asks whose device has gone, and a host whose list is full of live
+asks refuses a new one, so a flood costs the flooder rather than the device you
+were about to approve.
 
 The same screen lists the devices a host has let in (`ListDirectDevices`) and
 revokes one (`ResolveDirectDevice`). A revocation is per device and takes

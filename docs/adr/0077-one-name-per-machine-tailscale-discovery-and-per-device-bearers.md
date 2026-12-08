@@ -127,23 +127,26 @@ on and the daemon reports `Running`, loopback otherwise.
     connection receives). A peer that learns a device's name — from the list,
     or otherwise — cannot join its ask or collect its token; the name is a
     label, the secret is the identity of the ask.
-  - The approved bearer is adopted into `devices.json` only when the asking
-    connection takes it. An ask whose connection hung up before the person
-    decided leaves no working device behind: each ask records the *live*
-    waiter (a named `wait_for`), the listener stops waiting when the peer
-    closes its socket, and a dropped wait clears that name. Approving a row
-    with no live waiter mints nothing; a device that comes back with its
-    `requestSecret` registers a new waiter and is approvable again. This is
-    the hang-up case, not only the host's own deadline expiring.
-  - The list is bounded: a row is retired after `PAIR_ASK_TTL` (ten minutes)
-    without being heard from, and at most `MAX_PENDING_ASKS` (32) are kept.
+  - **Asking does not block.** `POST /direct/pair-requests` answers `202` at
+    once with the ask's `requestSecret`; the device polls with it until a
+    person answers or its own budget (`PAIR_APPROVAL_WAIT`) runs out. This is
+    what makes the click safe. A blocking request cannot distinguish a live
+    device from one that gave up: a client's HTTP timeout leaves the host's
+    request future parked with the socket still open, so neither a deadline
+    nor a socket close sees it. A device that keeps polling is provably there.
+  - The approved bearer is adopted into `devices.json` only when the device
+    collects it, and a click mints only while the ask is **fresh**
+    (`PAIR_ASK_FRESH`). A row whose device stopped polling stays on the list
+    for the TTL (so a person sees who asked and left) but cannot become a
+    device; a panel that shows it can say so.
+  - The list is bounded: at most `MAX_PENDING_ASKS` (32) rows are kept, and a
+    row nobody has polled for `PAIR_ASK_TTL` (ten minutes) is retired.
     `POST /direct/pair-requests` is unauthenticated by necessity, so an
-    unbounded list would be one anonymous caller's to fill — 300 asks from
-    one peer must not become the list a person reads. **The cap never evicts
-    an ask a device is still waiting on**: only rows whose waiter is gone are
-    candidates, and a host whose list is full of live waits refuses a new ask
-    instead. Otherwise a flood would take a real pairing away from the person
-    about to approve it.
+    unbounded list would be one anonymous caller's to fill. **The cap never
+    evicts a fresh ask**: eviction only considers rows whose device has gone,
+    and when the list is full of fresh asks the host refuses a new one. A
+    flood therefore costs the flooder, never the device a person is about to
+    approve.
 - `GET /direct/pair-requests` (who is asking) is served to **this host's own
   bearer** alone, not to a peer: the list of askers is the person's at this
   machine, and handing it to a paired phone would be the first step of the

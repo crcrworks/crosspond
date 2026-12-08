@@ -3944,6 +3944,9 @@ impl EngineRpc {
                     "name": request.name,
                     "platform": request.platform,
                     "requestedAt": request.requested_at,
+                    // A device that stopped polling is still listed (a person
+                    // may look), but approving it mints nothing.
+                    "live": request.live,
                 })
             })
             .collect();

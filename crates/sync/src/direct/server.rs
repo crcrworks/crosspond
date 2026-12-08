@@ -33,12 +33,20 @@
 //! (from this machine's own UI), and only then is a bearer minted and handed
 //! back to *that* connection, once.
 //!
-//! Every ask is its own: it carries a secret only the asking connection was
-//! given, so a peer that copies a device's name from the list cannot join its
-//! ask or collect its token. The list of asks is served to this host's own
-//! bearer alone — who is asking is the person's at this machine, not a
-//! peer's. The pre-#436 shared token is imported as one revocable `legacy`
-//! row, so the single shared bearer can be retired rather than living on.
+//! Every ask is its own: it carries a secret only the asking device was given,
+//! so a peer that copies a device's name from the list cannot join its ask or
+//! collect its token. The list of asks is served to this host's own bearer
+//! alone — who is asking is the person's at this machine, not a peer's. The
+//! pre-#436 shared token is imported as one revocable `legacy` row, so the
+//! single shared bearer can be retired rather than living on.
+//!
+//! Asking does not block. `POST /direct/pair-requests` answers `202` with the
+//! ask's own `requestSecret`, and the device comes back with it until a person
+//! answers or its budget runs out. That is what lets a click be safe: a
+//! blocking request cannot tell a live device from one that gave up (its HTTP
+//! timeout leaves the host's future parked with the socket open), whereas a
+//! device that keeps polling is provably there. An ask is approvable only while
+//! it is fresh ([`PAIR_ASK_FRESH`]).
 
 use std::io;
 use std::net::SocketAddr;
@@ -59,7 +67,22 @@ const HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1
 
 /// How long an unapproved device waits for a person at this machine: long
 /// enough to find Settings, short enough that a sweep is not held open.
+///
+/// This is the device's budget, not the host's: the ask answers immediately
+/// as pending, and the device comes back for its answer in short polls until
+/// this runs out. See [`PAIR_ASK_FRESH`].
 pub const PAIR_APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// How recently a device must have asked (or polled) for its ask to be
+/// approvable.
+///
+/// A person's click mints a bearer, so it must only do so for a device that
+/// is *there* to take it. A blocking request cannot prove that: a client that
+/// gave up (its own HTTP timeout, a phone's radio) leaves the host's request
+/// future parked with its socket still open, so neither a deadline nor a
+/// socket close sees it. A device that keeps polling is alive; one that
+/// stopped is not, and clicking its row mints nothing. (ADR 0077)
+pub const PAIR_ASK_FRESH: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// How long a pending ask is kept after its asker was last heard from. A
 /// device that gave up is not coming back for the answer, and `POST
@@ -100,6 +123,10 @@ pub struct PairRequest {
     pub platform: Option<String>,
     /// Unix seconds the ask arrived.
     pub requested_at: u64,
+    /// Whether the device has polled recently enough to be approved. A row
+    /// that is not live is shown (a person can see who asked and left) but
+    /// clicking it mints nothing.
+    pub live: bool,
 }
 
 /// Outcome of one ask: another ask from the same named device joins it.
@@ -132,8 +159,6 @@ struct PairingDesk {
     /// How long one ask waits for a person (`PAIR_APPROVAL_WAIT` in
     /// production; a test shortens it).
     approval_wait: std::sync::atomic::AtomicU64,
-    /// Hands out the ids that name a live waiter.
-    next_waiter: std::sync::atomic::AtomicU64,
 }
 
 struct PendingRequest {
@@ -152,18 +177,14 @@ struct PendingRequest {
     /// chooses from must not grow without bound, and `POST
     /// /direct/pair-requests` is unauthenticated (ADR 0077).
     last_seen: std::time::Instant,
-    /// The id of the *live* `wait_for` blocking on this ask, if one is.
-    ///
-    /// This is what makes "a device that hung up creates nothing" true: a
-    /// connection that goes away (its HTTP request future drops, its timeout
-    /// fires, the client closes) cannot clear this itself, so `approve` only
-    /// mints when a waiter is registered here, and `wait_for` only adopts when
-    /// its own token is still the registered one. Approving against a stale
-    /// row mints nothing.
-    waiter: Option<u64>,
-    /// Whether a wait on this ask has already ended without an answer (for
-    /// the list's wording and for `prune`'s eviction order).
-    left: bool,
+}
+
+impl PendingRequest {
+    /// Whether the device is still there to take a bearer: it asked or polled
+    /// within [`PAIR_ASK_FRESH`]. Only such an ask may be approved.
+    fn is_live(&self) -> bool {
+        self.granted.is_none() && self.last_seen.elapsed() <= PAIR_ASK_FRESH
+    }
 }
 
 impl PairingDesk {
@@ -177,7 +198,6 @@ impl PairingDesk {
             approval_wait: std::sync::atomic::AtomicU64::new(
                 PAIR_APPROVAL_WAIT.as_millis() as u64,
             ),
-            next_waiter: std::sync::atomic::AtomicU64::new(1),
         }
     }
 
@@ -228,7 +248,7 @@ impl PairingDesk {
         let mut evictable: Vec<usize> = pending
             .iter()
             .enumerate()
-            .filter(|(_, entry)| entry.waiter.is_none())
+            .filter(|(_, entry)| !entry.is_live())
             .map(|(at, _)| at)
             .collect();
         evictable.sort_by_key(|at| pending[*at].last_seen);
@@ -247,7 +267,7 @@ impl PairingDesk {
     /// a device a person is looking at: flooding must cost the flooder, not
     /// the device waiting for its answer.
     fn has_room(&self, pending: &[PendingRequest]) -> bool {
-        pending.len() < MAX_PENDING_ASKS || pending.iter().any(|entry| entry.waiter.is_none())
+        pending.len() < MAX_PENDING_ASKS || pending.iter().any(|entry| !entry.is_live())
     }
 
     fn list_pending(&self) -> Vec<PairRequest> {
@@ -256,7 +276,10 @@ impl PairingDesk {
         pending
             .iter()
             .filter(|pending| pending.granted.is_none() && !pending.refused)
-            .map(|pending| pending.request.clone())
+            .map(|pending| PairRequest {
+                live: pending.is_live(),
+                ..pending.request.clone()
+            })
             .collect()
     }
 
@@ -273,12 +296,13 @@ impl PairingDesk {
             if let Some(device) = entry.granted.clone() {
                 return Some(device);
             }
-            // Only an ask a connection is blocked on right now can be
-            // approved. `waiter` is cleared when that connection's future
-            // ends (see [`WaiterGuard`]), which is what makes a device that
-            // hung up — for its own timeout, on a bad network — mint nothing
-            // (ADR 0077).
-            entry.waiter?;
+            // Only an ask whose device is still polling can be approved.
+            // It is not enough that some request is parked: a client that
+            // gave up leaves the host's future waiting with the socket open,
+            // so a deadline and a socket close both miss it (ADR 0077).
+            if entry.last_seen.elapsed() > PAIR_ASK_FRESH {
+                return None;
+            }
             entry.refused = false;
             (entry.request.name.clone(), entry.request.platform.clone())
         };
@@ -350,60 +374,35 @@ impl PairingDesk {
         self.lock().devices().to_vec()
     }
 
-    /// Wait until this ask is approved or refused, up to `timeout`.
+    /// Answer one ask: approved the moment a person said yes, otherwise the
+    /// pending form the device polls with (its `requestSecret`).
     ///
-    /// Only the connection that created the ask can read its outcome, and the
-    /// approval is *consumed* here: the entry's `granted` is taken, so no
+    /// The approval is *consumed* here: the entry's `granted` is taken, so no
     /// later caller — with the same name or the same id — can be handed the
     /// same bearer.
     async fn wait_for(
         &self,
         id: &str,
         secret: &str,
-        timeout: std::time::Duration,
+        _timeout: std::time::Duration,
     ) -> (PairOutcome, bool) {
-        // Name this wait. The guard clears the name when this future ends for
-        // any reason — an answer, the deadline, or the platform dropping the
-        // request (a client that hung up) — which is what `approve` checks.
-        let waiter = self
-            .next_waiter
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
-            let mut pending = self.pending_lock();
-            let Some(entry) = pending.iter_mut().find(|entry| entry.request.id == id) else {
-                return (PairOutcome::Refused, false);
-            };
-            if !constant_time_eq(entry.secret.as_bytes(), secret.as_bytes()) {
-                // Someone else's ask: answering it would be answering for
-                // the device that created it.
-                return (PairOutcome::Refused, false);
-            }
-            entry.waiter = Some(waiter);
-        }
-        let _guard = WaiterGuard {
-            desk: self,
-            id: id.to_owned(),
-            waiter,
-        };
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
             {
                 let mut pending = self.pending_lock();
                 let Some(entry) = pending.iter_mut().find(|entry| entry.request.id == id) else {
                     return (PairOutcome::Refused, false);
                 };
-                if entry.waiter != Some(waiter) {
-                    // Either this wait ended already (the guard cleared it on
-                    // an earlier path) or the row was replaced: nothing to
-                    // answer.
-                    return (PairOutcome::Refused, false);
-                }
                 if !constant_time_eq(entry.secret.as_bytes(), secret.as_bytes()) {
+                    // Someone else's ask: answering it would be answering for
+                    // the device that created it.
                     return (PairOutcome::Refused, false);
                 }
                 if entry.refused {
                     return (PairOutcome::Refused, false);
                 }
+                // Polling is what keeps an ask alive: a device that keeps
+                // coming back is there to take the bearer a click mints.
+                entry.last_seen = std::time::Instant::now();
                 if let Some(device) = entry.granted.take() {
                     pending.retain(|entry| entry.request.id != id);
                     // Handing it over is what makes it exist for the host.
@@ -413,32 +412,16 @@ impl PairingDesk {
                     }
                     return (PairOutcome::Approved { device }, false);
                 }
-            }
-            let notified = self.approved.notified();
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                // This connection stops waiting now. The row stays for the
-                // TTL (so a person can see who asked and gave up), but it is
-                // no longer approvable: `waiter` is cleared, and minting one
-                // would create a device nobody holds.
-                let request = {
-                    let mut pending = self.pending_lock();
-                    pending.iter_mut().find(|entry| entry.request.id == id).map(|entry| {
-                        entry.waiter = None;
-                        entry.left = true;
-                        entry.last_seen = std::time::Instant::now();
-                        entry.request.clone()
-                    })
-                };
-                return match request {
-                    Some(request) => (
-                        PairOutcome::Pending {
-                            request,
-                            secret: secret.to_owned(),
-                        },
-                        true,
-                    ),
-                    None => (PairOutcome::Refused, false),
-                };
+                // Claimed exactly once, so two pollers cannot both take it.
+                let request = entry.request.clone();
+                drop(pending);
+                return (
+                    PairOutcome::Pending {
+                        request,
+                        secret: secret.to_owned(),
+                    },
+                    true,
+                );
             }
         }
     }
@@ -484,6 +467,7 @@ impl PairingDesk {
                     name: name.trim().to_owned(),
                     platform: platform.map(str::to_owned),
                     requested_at: unix_now(),
+                    live: true,
                 };
                 let id = request.id.clone();
                 let mut pending = self.pending_lock();
@@ -499,8 +483,6 @@ impl PairingDesk {
                     granted: None,
                     refused: false,
                     last_seen: std::time::Instant::now(),
-                    waiter: None,
-                    left: false,
                 });
                 drop(pending);
                 (id, secret)
@@ -512,33 +494,6 @@ impl PairingDesk {
         self.wait_for(&id, &secret, wait).await
     }
 
-}
-
-/// Clears an ask's waiter name when its `wait_for` future ends — for an
-/// answer, for its deadline, or because the platform dropped the request
-/// (a client that hung up). That third case is the one no deadline can catch:
-/// a phone on a bad network gives up long before the host's two minutes are
-/// over, and without this its row would still look approvable and mint a
-/// device nobody holds (ADR 0077).
-struct WaiterGuard<'a> {
-    desk: &'a PairingDesk,
-    id: String,
-    waiter: u64,
-}
-
-impl Drop for WaiterGuard<'_> {
-    fn drop(&mut self) {
-        let mut pending = self.desk.pending_lock();
-        if let Some(entry) = pending.iter_mut().find(|entry| entry.request.id == self.id) {
-            // Only this wait's own name: a resumed connection may already have
-            // registered a newer one.
-            if entry.waiter == Some(self.waiter) {
-                entry.waiter = None;
-                entry.left = true;
-                entry.last_seen = std::time::Instant::now();
-            }
-        }
-    }
 }
 
 fn new_secret() -> String {
@@ -933,22 +888,7 @@ async fn serve_connection(
     if path.starts_with("/direct/pair") {
         let body = read_request_body(&mut stream, &mut buf, &head).await?;
         let host_token = bearer_of(&head);
-        let asking = head.method == "POST" && path == "/direct/pair-requests";
-        let reply = if asking {
-            // A device asking can wait a long time for a person. If it hangs
-            // up first (its own HTTP timeout, a phone on a bad network), the
-            // host must stop waiting with it: `peer_closed` sees the socket
-            // end, this future is dropped, and the ask's `WaiterGuard` clears
-            // it so a later click mints nothing (ADR 0077).
-            tokio::select! {
-                reply = route_pairing(&head, &body, &pairing, host_token.as_deref()) => reply,
-                _ = peer_closed(&mut stream) => {
-                    HttpReply::text(499, r#"{"outcome":"gone"}"#)
-                }
-            }
-        } else {
-            route_pairing(&head, &body, &pairing, host_token.as_deref()).await
-        };
+        let reply = route_pairing(&head, &body, &pairing, host_token.as_deref()).await;
         return http::respond(&mut stream, reply).await;
     }
     // Bearer-authenticated from here on: everything below is a room or a row.
@@ -967,20 +907,6 @@ async fn serve_connection(
     let body = read_request_body(&mut stream, &mut buf, &head).await?;
     let reply = route_http(&head, &body, &rooms);
     http::respond(&mut stream, reply).await
-}
-
-/// Resolves when the peer closes its side: an HTTP client that gave up (its
-/// own timeout, a dead radio) closes the socket, and a read then returns
-/// zero bytes. Used to stop waiting on a pairing ask nobody will collect.
-async fn peer_closed<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) {
-    let mut scratch = [0u8; 512];
-    loop {
-        match tokio::io::AsyncReadExt::read(stream, &mut scratch).await {
-            Ok(0) | Err(_) => return,
-            // A peer sending more data is not a close; keep watching.
-            Ok(_) => continue,
-        }
-    }
 }
 
 async fn read_request_body<S: tokio::io::AsyncRead + Unpin>(
@@ -1614,6 +1540,50 @@ mod tests {
         crate::direct::pinned_http_client(fingerprint).unwrap()
     }
 
+    async fn pair_until_answered(
+        server: &DirectServer,
+        name: &str,
+        platform: Option<&str>,
+    ) -> (u16, Value) {
+        pair_until_answered_at(&server.local_url(), server.fingerprint(), name, platform).await
+    }
+
+    /// Ask and then poll like a real device: the answer is `202` at first, and
+    /// the device comes back with its secret until a person approves it.
+    async fn pair_until_answered_at(
+        base: &str,
+        fingerprint: &str,
+        name: &str,
+        platform: Option<&str>,
+    ) -> (u16, Value) {
+        let (status, body) = ask_to_pair_at(
+            base,
+            fingerprint,
+            &json!({ "name": name, "platform": platform }),
+        )
+        .await;
+        assert_eq!(status, 202, "{body}");
+        let id = body["requestId"].as_str().unwrap().to_owned();
+        let secret = body["requestSecret"].as_str().unwrap().to_owned();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let (status, body) = ask_to_pair_at(
+                base,
+                fingerprint,
+                &json!({ "name": name, "requestId": id, "requestSecret": secret }),
+            )
+            .await;
+            if status != 202 {
+                return (status, body);
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the ask was never approved"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
     /// One ask for a pairing, from a device holding no bearer.
     async fn ask_to_pair(
         server: &DirectServer,
@@ -1682,17 +1652,12 @@ mod tests {
             "the host's own bearer is a device entry"
         );
 
-        // A device with no bearer waits; the host sees the ask and approves.
+        // A device with no bearer polls; the host sees the ask and approves.
         let ask = {
             let base = server.local_url();
             let fingerprint = server.fingerprint().to_owned();
             tokio::spawn(async move {
-                ask_to_pair_at(
-                    &base,
-                    &fingerprint,
-                    &json!({ "name": "Wing's iPhone", "platform": "ios" }),
-                )
-                .await
+                pair_until_answered_at(&base, &fingerprint, "Wing's iPhone", Some("ios")).await
             })
         };
         // Wait for the ask to land (a person would see it in Settings).
@@ -1748,7 +1713,7 @@ mod tests {
             let base = server.local_url();
             let fingerprint = server.fingerprint().to_owned();
             tokio::spawn(async move {
-                ask_to_pair_at(&base, &fingerprint, &json!({ "name": "old laptop" })).await
+                pair_until_answered_at(&base, &fingerprint, "old laptop", None).await
             })
         };
         let request = wait_for_request(&server, "old laptop").await;
@@ -1821,7 +1786,7 @@ mod tests {
             let base = server.local_url();
             let fingerprint = server.fingerprint().to_owned();
             tokio::spawn(async move {
-                ask_to_pair_at(&base, &fingerprint, &json!({ "name": "doomed phone" })).await
+                pair_until_answered_at(&base, &fingerprint, "doomed phone", None).await
             })
         };
         let request = wait_for_request(&server, "doomed phone").await;
@@ -1878,73 +1843,71 @@ mod tests {
         );
     }
 
-    /// ADR 0077: an ask whose asker hung up before the person decided leaves
-    /// no working device behind. The row still shows (a person may have been
-    /// about to click), but approving it mints nothing.
+    /// ADR 0077: a person's click mints only for a device that is still
+    /// there to take the bearer. An ask whose device stopped polling before
+    /// the click leaves no working device behind, and its row stays only for
+    /// the TTL so a person can see who asked and left.
     #[tokio::test]
-    async fn approving_an_ask_whose_asker_left_creates_no_device() {
+    async fn a_click_after_the_device_stopped_polling_mints_nothing() {
         let (server, _dir) = start().await;
-        server.set_pair_approval_wait(std::time::Duration::from_millis(120));
         let (status, body) = ask_to_pair(&server, &json!({ "name": "gone phone" })).await;
         assert_eq!(status, 202, "{body}");
         let id = body["requestId"].as_str().unwrap().to_owned();
-        // The asker is no longer waiting; the row is still on the list.
-        assert_eq!(server.pending_pair_requests().len(), 1);
+
+        // The device stops polling for longer than PAIR_ASK_FRESH: its row
+        // is still on the list (a person may look), but nobody is there.
+        tokio::time::sleep(PAIR_ASK_FRESH + std::time::Duration::from_millis(100)).await;
+        assert_eq!(server.pending_pair_requests().len(), 1, "still listed");
 
         assert!(
             server.approve_pairing(&id).is_none(),
-            "nobody is waiting for this answer"
-        );
-        assert_eq!(
-            server.devices().len(),
-            1,
-            "only the host: no device was minted"
-        );
-        // A second click is a no-op too, not a silent success.
-        assert!(server.approve_pairing(&id).is_none());
-        // The row itself stays until its TTL (a person can see who asked and
-        // gave up); what matters is that it mints nothing.
-        assert_eq!(server.devices().len(), 1);
-    }
-
-    /// The reviewer's repro: a device that hangs up on its *own* timeout (a
-    /// phone on a bad network) leaves the host's wait running, so `left` is
-    /// false and a click on its row must still mint nothing. The earlier test
-    /// only covered the host's deadline expiring.
-    #[tokio::test]
-    async fn a_device_that_hangs_up_before_the_hosts_wait_ends_mints_nothing() {
-        let (server, _dir) = start().await;
-        // The production wait, not a shortened one: the point is that the
-        // client gives up first.
-        server.set_pair_approval_wait(std::time::Duration::from_secs(30));
-        let ask = {
-            let base = server.local_url();
-            let fingerprint = server.fingerprint().to_owned();
-            tokio::spawn(async move {
-                ask_to_pair_at(&base, &fingerprint, &json!({ "name": "ghost phone" })).await
-            })
-        };
-        let request = wait_for_request(&server, "ghost phone").await;
-        let id = request.id;
-        // The device goes away first: drop its request, as a closed socket or
-        // its own HTTP timeout does.
-        ask.abort();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-
-        assert_eq!(
-            server.pending_pair_requests().len(),
-            1,
-            "the row is still there for a person to look at"
-        );
-        assert!(
-            server.approve_pairing(&id).is_none(),
-            "nobody is waiting for this answer, so nothing is minted"
+            "nobody is there to take the answer"
         );
         assert_eq!(
             server.devices().len(),
             1,
             "only the host: the person's click created no device"
         );
+        // A second click is a no-op too, not a silent success.
+        assert!(server.approve_pairing(&id).is_none());
+    }
+
+    /// The reviewer's repro, restated for the polling protocol: a real HTTP
+    /// client gets its `202` at once, then stops polling. Its row must stay
+    /// un-approvable — a click cannot mint a device nobody will collect.
+    #[tokio::test]
+    async fn a_client_that_stops_polling_leaves_no_device() {
+        let (server, _dir) = start().await;
+        let http = pinned_http(server.fingerprint());
+        let base = server.local_url();
+        let (status, body): (u16, Value) = {
+            let reply = http
+                .post(format!("{base}/direct/pair-requests"))
+                .json(&json!({ "name": "ghost phone" }))
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+                .await
+                .expect("the ask answers at once");
+            (reply.status().as_u16(), reply.json().await.unwrap())
+        };
+        assert_eq!(status, 202, "{body}");
+        let id = body["requestId"].as_str().unwrap().to_owned();
+
+        // The client stops polling (its own timeout, a dead radio).
+        tokio::time::sleep(PAIR_ASK_FRESH + std::time::Duration::from_millis(100)).await;
+        assert_eq!(server.pending_pair_requests().len(), 1, "still listed");
+        assert!(
+            server.approve_pairing(&id).is_none(),
+            "the person's click created no device for a client that had gone"
+        );
+        assert_eq!(server.devices().len(), 1);
+        let rows = http
+            .get(format!("{base}/registry/local/rows?since=0"))
+            .bearer_auth(server.token())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rows.status().as_u16(), 200, "the host still works");
     }
 
     /// The cap must not become one anonymous peer's way to take a real
@@ -1958,13 +1921,12 @@ mod tests {
             let base = server.local_url();
             let fingerprint = server.fingerprint().to_owned();
             tokio::spawn(async move {
-                ask_to_pair_at(&base, &fingerprint, &json!({ "name": "real laptop" })).await
+                pair_until_answered_at(&base, &fingerprint, "real laptop", None).await
             })
         };
         let real_id = wait_for_request(&server, "real laptop").await.id;
 
-        // A flood, each asker giving up at once.
-        server.set_pair_approval_wait(std::time::Duration::from_millis(20));
+        // A flood, each asker gone at once (a bare ask, never polled).
         for n in 0..(MAX_PENDING_ASKS * 3) {
             let _ = ask_to_pair(&server, &json!({ "name": format!("flood {n}") })).await;
         }
@@ -1985,15 +1947,22 @@ mod tests {
     }
 
     /// The ask list is a person's to read, and `POST /direct/pair-requests`
-    /// is unauthenticated: it must not grow without bound.
+    /// is unauthenticated: it must not grow without bound. Past the cap a
+    /// host **refuses** new asks rather than evicting a device still there —
+    /// the flooder pays, not the device a person is looking at.
     #[tokio::test]
     async fn the_ask_list_is_capped_however_many_anonymous_asks_arrive() {
         let (server, _dir) = start().await;
-        server.set_pair_approval_wait(std::time::Duration::from_millis(30));
-        for n in 0..(MAX_PENDING_ASKS + 20) {
+        let mut accepted = 0;
+        let mut refused = 0;
+        for n in 0..(MAX_PENDING_ASKS * 3) {
             let (status, _) =
                 ask_to_pair(&server, &json!({ "name": format!("flood {n}") })).await;
-            assert_eq!(status, 202);
+            match status {
+                202 => accepted += 1,
+                403 => refused += 1,
+                other => panic!("unexpected {other}"),
+            }
         }
         let waiting = server.pending_pair_requests();
         assert!(
@@ -2001,6 +1970,12 @@ mod tests {
             "the list kept {} asks",
             waiting.len()
         );
+        assert_eq!(
+            accepted,
+            MAX_PENDING_ASKS,
+            "it filled to the cap, then turned the rest away"
+        );
+        assert!(refused > 0, "a flood past the cap is refused, not queued");
     }
 
     #[tokio::test]
@@ -2045,12 +2020,7 @@ mod tests {
             let base = server.local_url();
             let fingerprint = server.fingerprint().to_owned();
             tokio::spawn(async move {
-                ask_to_pair_at(
-                    &base,
-                    &fingerprint,
-                    &json!({ "name": "Wing's iPhone", "platform": "ios" }),
-                )
-                .await
+                pair_until_answered_at(&base, &fingerprint, "Wing's iPhone", Some("ios")).await
             })
         };
         let request = wait_for_request(&server, "Wing's iPhone").await;
