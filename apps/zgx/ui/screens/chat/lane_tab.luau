@@ -44,6 +44,9 @@ local ZeronCommands = require("@app/screens/chat/zeron_commands")
 local look = require("@app/screens/shell/project_look")
 local Appshots = require("@app/screens/chat/appshots")
 local DropOverlay = require("@ds/drop_overlay")
+local Icon = require("@ds/icon")
+local ContextUsage = require("@ds/context_usage")
+local FadeText = require("@ds/fade_text")
 
 -- Two places in a transcript (ds/transcript's `keep`), the same.
 local function same(a: any, b: any): boolean
@@ -65,6 +68,175 @@ local function same(a: any, b: any): boolean
 	end
 	return true
 end
+
+-- A read-only footer for a thread lane: the same details as the composer's
+-- footer, with no picker controls or composer above it.
+local ThreadFooter = ui.component(function(props: { chat: string, view: any }): Node
+	local session = props.view.session
+	local function fixed(): any
+		local s = session:get()
+		if not s then
+			return nil
+		end
+		local p = nil
+		for _, project in sessions.projects:get() do
+			if project.id == s.project then
+				p = project
+				break
+			end
+		end
+		local device = nil
+		for _, d in sessions.devices:get() do
+			if d.id == s.device then
+				device = d.name
+				break
+			end
+		end
+		return { session = s, project = p, device = device }
+	end
+	local catalog = store.catalog
+	local function model_name(): string
+		local f = fixed()
+		local s = if f then f.session else nil
+		if not s then
+			return ""
+		end
+		for _, m in catalog:get().models do
+			if m.value == s.model then
+				return m.label
+			end
+		end
+		return s.model_label or s.model or s.harness or ""
+	end
+	local function effort_name(): string
+		local f = fixed()
+		local s = if f then f.session else nil
+		if not s or not s.effort then
+			return ""
+		end
+		for _, m in catalog:get().models do
+			if m.value == s.model then
+				for _, e in m.efforts or {} do
+					if e.value == s.effort then
+						return e.label
+					end
+				end
+			end
+		end
+		return s.effort
+	end
+	local function access_name(): string
+		local f = fixed()
+		local s = if f then f.session else nil
+		local mode = if s then s.access else nil
+		return locale.s(if mode == "supervised" then "ds.composer.access.supervised"
+			elseif mode == "edits" then "ds.composer.access.edits"
+			elseif mode == "auto" then "ds.composer.access.auto"
+			else "ds.composer.access.full")
+	end
+	local function access_icon(): string
+		local f = fixed()
+		local s = if f then f.session else nil
+		local mode = if s then s.access else nil
+		return if mode == "supervised" then "access-supervised"
+			elseif mode == "edits" then "access-edits"
+			elseif mode == "auto" then "shield-check"
+			else "access-full"
+	end
+	local function context_fraction(): number
+		local f = fixed()
+		local s = if f then f.session else nil
+		return ContextUsage.fraction(if s then { tokens = s.context_tokens, window = s.context_window } else nil) or 0
+	end
+	local function location(): string
+		local f = fixed()
+		if not f then
+			return ""
+		end
+		local s, p = f.session, f.project
+		local parts = {}
+		if f.device and f.device ~= "" then
+			table.insert(parts, f.device)
+		end
+		if p then
+			table.insert(parts, p.name)
+		end
+		if s.branch and s.branch ~= "" then
+			table.insert(parts, s.branch)
+		end
+		return table.concat(parts, " › ")
+	end
+	return ui.row {
+		id = `thread-footer-{props.chat}`,
+		class = "thread-readonly-footer",
+		absolute = true,
+		left = 0,
+		right = 0,
+		bottom = 8,
+		px = "$space.6",
+		justify = "center",
+		ui.row {
+			w_full = true,
+			max_w = function(): number return prefs.conversation_width:get() end,
+			min_w = 0,
+			h = 32,
+			gap = "$space.1",
+			items = "center",
+			ui.row {
+				id = `thread-footer-access-{props.chat}`,
+				h = 24,
+				px = "$zeron.space.tight",
+				gap = "$zeron.space.tight",
+				items = "center",
+				shrink = 0,
+				Icon { name = access_icon :: any, size = 12 },
+				FadeText { access_name, text_size = "$font.size.sm", color = "$text.tertiary", shrink = 1 },
+			},
+			ui.row {
+				id = `thread-footer-location-{props.chat}`,
+				h = 24,
+				px = "$zeron.space.tight",
+				gap = "$zeron.space.tight",
+				items = "center",
+				min_w = 0,
+				shrink = 1,
+				Icon { name = function(): any
+					local f = fixed()
+					local s = if f then f.session else nil
+					return if s and s.cwd and s.project then "worktree" else "folder"
+				end, size = 12 },
+				FadeText { location, text_size = "$font.size.sm", color = "$text.tertiary", shrink = 1, fade = 16 },
+			},
+			ui.row {
+				id = `thread-footer-model-{props.chat}`,
+				h = 24,
+				px = "$zeron.space.tight",
+				gap = "$zeron.space.tight",
+				items = "center",
+				min_w = 0,
+				shrink = 0,
+				ui.presence(model_name, function(name: string): Node
+					return if name == "" then ui.div {} else FadeText { name, text_size = "$font.size.sm", color = "$text.tertiary", max_w = 160, shrink = 1 }
+				end),
+				ui.presence(effort_name, function(effort: string): Node
+					return if effort == "" then ui.div {} else FadeText { effort, text_size = "$font.size.xs", color = "$text.disabled", shrink = 0 }
+				end),
+			},
+			ui.show(function(): boolean
+				local f = fixed()
+				local s = if f then f.session else nil
+				return s ~= nil and s.context_window ~= nil and s.context_window > 0
+			end, ui.row {
+				id = `thread-footer-context-{props.chat}`,
+				h = 24,
+				px = "$zeron.space.tight",
+				items = "center",
+				aria_hidden = true,
+				ContextUsage.Ring { fraction = context_fraction },
+			}),
+		},
+	}
+end)
 
 -- What its tab says, and its icon, as the shipping app's.
 local M = {}
@@ -200,18 +372,7 @@ end
 
 -- A side chat's composer: the chat page's (ds.Composer), its footer the
 -- same row: the access mode, where it works, the model. Its draft is its
--- own. Its picks start as its chat has them (the engine's `harness/model`,
--- its access, its place), or, before its first message makes it, as its
--- parent's are (the shipping app's `create_child_chat` copies the parent's
--- config and place): the parent's agent and model (an agent with no model
--- named starts on that agent's first), its access, its project, device and
--- checkout. Until then where it works is a picker, as a new chat's (Cloud
--- left out: a side chat of a Cloud chat shares its machine); after, it's
--- said, fixed, as a session's is. A pick the person made stays theirs, kept
--- by the chat across tab switches and a reload, and every message goes with
--- what's picked (a changed agent, model or access becomes the chat's, as the
--- chat page's does). A message that didn't go says so on the composer's own
--- notice line, above it, never over it.
+-- own. A thread lane instead draws only a display-only copy of that footer.
 local function composer(chat: string, view: any, name: string, focus: State<number>, open_model: State<number>, split: boolean?, focused: (() -> boolean)?, own_draft: State<string>?, own_atoms: State<{ ComposerAtoms.AtomEntry }>?, dock_target: State<number>?): Node
 	-- (Its draft kept by the chat, as its picks: a switch of tabs or a
 	-- reload finds it as it was; a passage quoted from its transcript lands
@@ -1360,7 +1521,18 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end, { w_full = true, grow = 1, min_h = 0 })
 		else make_transcript()
 	if tab.kind == "subagent" then
-		return ui.column { id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, relative = true, transcript, find.Bar() }
+		return ui.column {
+			id = `lane-{slot}`,
+			class = "lane-tab subagent-tab",
+			provide = { session = chat },
+			grow = 1,
+			w_full = true,
+			min_h = 0,
+			relative = true,
+			transcript,
+			find.Bar(),
+			ThreadFooter { chat = chat, view = view },
+		}
 	end
 	return ui.column {
 		id = `lane-{slot}`,

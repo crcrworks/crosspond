@@ -97,9 +97,9 @@ store.catalog:set({
 		{ id = "codex", label = "Codex", mark = "openai" },
 	},
 	models = {
-		{ value = "claude-code/opus-5.5", label = "Opus 5.5", harness = "claude-code" },
-		{ value = "claude-code/sonnet-5", label = "Sonnet 5", harness = "claude-code" },
-		{ value = "codex/gpt-6.1", label = "GPT-6.1", harness = "codex" },
+		{ value = "claude-code/opus-5.5", label = "Opus 5.5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
+		{ value = "claude-code/sonnet-5", label = "Sonnet 5", harness = "claude-code", efforts = { { value = "low", label = "Low" }, { value = "high", label = "High" } } },
+		{ value = "codex/gpt-6.1", label = "GPT-6.1", harness = "codex", efforts = { { value = "low", label = "Low" }, { value = "medium", label = "Medium" }, { value = "high", label = "High" } } },
 		{ value = "codex/gpt-6.1-mini", label = "GPT-6.1 mini", harness = "codex" },
 	},
 } :: any)
@@ -232,13 +232,13 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 		-- identity over its words, not the bot whose thread it is. `s11` is a
 		-- reviewer subbot of this profile.)
 		if id == "sub-rev" then
-			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", subbot = "s11", bot_thread = true, device = "d", cwd = "/proj", running = false })
+			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", subbot = "s11", bot_thread = true, device = "d", project = "p1", branch = "main", access = "supervised", harness = "claude-code", model = "claude-code/opus-5.5", effort = "high", cwd = "/proj", context_tokens = 52000, context_window = 200000, running = false })
 			lanes.view(slot).messages:set({ { id = "rv1", role = "assistant", text = "The criteria hold." } } :: any)
 		end
 		-- (A thread that names no other subbot runs its bot's `worker`: its
 		-- lane names that, never the bot. Issue #385.)
 		if id == "sub-worker" then
-			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", subbot = "bot-ada:worker", bot_thread = true, device = "d", cwd = "/proj", running = false })
+			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", subbot = "bot-ada:worker", bot_thread = true, device = "d", project = "p1", branch = "main", access = "supervised", harness = "claude-code", model = "claude-code/opus-5.5", effort = "high", cwd = "/proj", running = false })
 			lanes.view(slot).messages:set({ { id = "wk1", role = "assistant", text = "The fuzz target is in." } } :: any)
 		end
 		-- (A collaboration thread (issue #159), as the engine publishes it: a
