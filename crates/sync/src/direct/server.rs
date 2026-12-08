@@ -65,12 +65,14 @@ use crate::tailscale::HostIdentity;
 /// How long a peer has to send its request head, and later a chat hello.
 const HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// How long an unapproved device waits for a person at this machine: long
-/// enough to find Settings, short enough that a sweep is not held open.
+/// How long an unapproved device should keep polling for a person's answer:
+/// long enough to find Settings, short enough that a device does not wait
+/// forever on a host nobody is watching.
 ///
-/// This is the device's budget, not the host's: the ask answers immediately
-/// as pending, and the device comes back for its answer in short polls until
-/// this runs out. See [`PAIR_ASK_FRESH`].
+/// The device's budget, not the host's — the ask answers `202` at once and the
+/// host keeps the row while it is polled ([`PAIR_ASK_FRESH`], [`PAIR_ASK_TTL`]).
+/// It is exported so the platform clients (which do the polling) share one
+/// number instead of inventing their own.
 pub const PAIR_APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// How recently a device must have asked (or polled) for its ask to be
@@ -91,9 +93,18 @@ pub const PAIR_ASK_FRESH: std::time::Duration = std::time::Duration::from_secs(2
 /// by far and far shorter than a person's attention.
 pub const PAIR_ASK_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// The most asks one host keeps at once. Past it, the oldest are dropped:
-/// the list is a person's to read, not a queue an anonymous caller fills.
+/// The most asks one host keeps at once: the list is a person's to read, not
+/// a queue an anonymous caller fills.
 pub const MAX_PENDING_ASKS: usize = 32;
+
+/// The most fresh asks one source (an address) may hold at once.
+///
+/// The global cap alone made a denial of service possible: a client with no
+/// credential at all could hold every slot, and a legitimate device's first
+/// ask was then refused (ADR 0077). A device pairs from one address, so
+/// capping per source leaves room for the others: taking every slot from one
+/// address is impossible, and the person's list still stays short.
+pub const MAX_PENDING_ASKS_PER_SOURCE: usize = 4;
 
 /// A running direct listener.
 pub struct DirectServer {
@@ -150,15 +161,11 @@ struct PairingDesk {
     /// Set when this host takes pairing requests; a host on a public bind
     /// with nobody watching leaves it off.
     accepting: std::sync::atomic::AtomicBool,
-    approved: tokio::sync::Notify,
     /// What to cut when a device is revoked: the listener registers itself
     /// here, so a WebSocket authenticated before the click ends with it. A
     /// bearer checked only at the handshake would leave a revoked device
     /// streaming until it reconnected.
     on_revoke: std::sync::Mutex<Vec<Box<dyn Fn(&str) + Send + Sync>>>,
-    /// How long one ask waits for a person (`PAIR_APPROVAL_WAIT` in
-    /// production; a test shortens it).
-    approval_wait: std::sync::atomic::AtomicU64,
 }
 
 struct PendingRequest {
@@ -177,6 +184,9 @@ struct PendingRequest {
     /// chooses from must not grow without bound, and `POST
     /// /direct/pair-requests` is unauthenticated (ADR 0077).
     last_seen: std::time::Instant,
+    /// The address the ask came from. The per-source cap is what stops one
+    /// anonymous caller from holding every slot (ADR 0077).
+    source: std::net::IpAddr,
 }
 
 impl PendingRequest {
@@ -193,11 +203,7 @@ impl PairingDesk {
             tokens: std::sync::Mutex::new(tokens),
             pending: std::sync::Mutex::new(Vec::new()),
             accepting: std::sync::atomic::AtomicBool::new(true),
-            approved: tokio::sync::Notify::new(),
             on_revoke: std::sync::Mutex::new(Vec::new()),
-            approval_wait: std::sync::atomic::AtomicU64::new(
-                PAIR_APPROVAL_WAIT.as_millis() as u64,
-            ),
         }
     }
 
@@ -262,11 +268,27 @@ impl PairingDesk {
         });
     }
 
-    /// Whether a *new* ask may be recorded. A host whose list is at the cap
-    /// with every row still waiting turns a new ask away rather than evicting
-    /// a device a person is looking at: flooding must cost the flooder, not
-    /// the device waiting for its answer.
-    fn has_room(&self, pending: &[PendingRequest]) -> bool {
+    /// Whether a *new* ask from `source` may be recorded.
+    ///
+    /// Two limits, both aimed at the same thing: one anonymous caller must not
+    /// be able to deny the approval flow to everybody else (ADR 0077).
+    ///
+    /// - **Per source**: `MAX_PENDING_ASKS_PER_SOURCE` fresh asks. A device
+    ///   pairs from one address, so taking every slot from one address is
+    ///   impossible regardless of how many it sends.
+    /// - **In total**: `MAX_PENDING_ASKS` rows. When the list is full, a slot
+    ///   is reused by dropping a row whose device has gone (it can only grow
+    ///   back by polling, so a flooder's own stale rows are its own cost); the
+    ///   answer is never "refuse a legitimate device" while a stale row sits
+    ///   there.
+    fn has_room(&self, pending: &[PendingRequest], source: std::net::IpAddr) -> bool {
+        let from_source = pending
+            .iter()
+            .filter(|entry| entry.source == source && entry.is_live())
+            .count();
+        if from_source >= MAX_PENDING_ASKS_PER_SOURCE {
+            return false;
+        }
         pending.len() < MAX_PENDING_ASKS || pending.iter().any(|entry| !entry.is_live())
     }
 
@@ -324,7 +346,6 @@ impl PairingDesk {
                 }
             }
         }
-        self.approved.notify_waiters();
         Some(device)
     }
 
@@ -337,7 +358,6 @@ impl PairingDesk {
         };
         entry.refused = true;
         entry.granted = None;
-        self.approved.notify_waiters();
         true
     }
 
@@ -380,12 +400,7 @@ impl PairingDesk {
     /// The approval is *consumed* here: the entry's `granted` is taken, so no
     /// later caller — with the same name or the same id — can be handed the
     /// same bearer.
-    async fn wait_for(
-        &self,
-        id: &str,
-        secret: &str,
-        _timeout: std::time::Duration,
-    ) -> (PairOutcome, bool) {
+    async fn wait_for(&self, id: &str, secret: &str) -> (PairOutcome, bool) {
         {
             {
                 let mut pending = self.pending_lock();
@@ -438,6 +453,7 @@ impl PairingDesk {
         name: &str,
         platform: Option<&str>,
         resume: Option<(&str, &str)>,
+        source: std::net::IpAddr,
     ) -> (PairOutcome, bool) {
         let (id, secret) = match resume {
             Some((id, secret)) => {
@@ -472,7 +488,7 @@ impl PairingDesk {
                 let id = request.id.clone();
                 let mut pending = self.pending_lock();
                 self.prune(&mut pending);
-                if !self.has_room(&pending) {
+                if !self.has_room(&pending, source) {
                     // Every row is a device still waiting for a person. A new
                     // anonymous ask must not displace one of them.
                     return (PairOutcome::Refused, false);
@@ -483,15 +499,13 @@ impl PairingDesk {
                     granted: None,
                     refused: false,
                     last_seen: std::time::Instant::now(),
+                    source,
                 });
                 drop(pending);
                 (id, secret)
             }
         };
-        let wait = std::time::Duration::from_millis(
-            self.approval_wait.load(std::sync::atomic::Ordering::Relaxed),
-        );
-        self.wait_for(&id, &secret, wait).await
+        self.wait_for(&id, &secret).await
     }
 
 }
@@ -687,6 +701,7 @@ impl DirectServer {
                     let identity = IdentityInfo {
                         name: name_loop.clone(),
                         port: addr.port(),
+                        source: peer.ip(),
                     };
                     let device_slot = Arc::new(std::sync::Mutex::new(None::<String>));
                     connections.spawn(device_slot.clone(), async move {
@@ -775,6 +790,23 @@ impl DirectServer {
         self.pairing.list_pending()
     }
 
+    /// File one pairing ask as if it came from `source`; `false` when the
+    /// host turned it away (per-source or total cap).
+    ///
+    /// The listener's own loopback client cannot vary its address, so this is
+    /// how a test shows the per-source rule: it goes through the same
+    /// `PairingDesk::ask` the HTTP route calls.
+    pub async fn try_ask_from(
+        &self,
+        name: &str,
+        source: std::net::IpAddr,
+    ) -> bool {
+        matches!(
+            self.pairing.ask(name, None, None, source).await.0,
+            PairOutcome::Pending { .. }
+        )
+    }
+
     /// Approve one ask by its id (`Settings → Devices`). `None` = unknown id.
     pub fn approve_pairing(&self, id: &str) -> Option<PairedDevice> {
         self.pairing.approve(id)
@@ -789,14 +821,6 @@ impl DirectServer {
     /// list forgets it.
     pub fn revoke_device(&self, id: &str) -> bool {
         self.pairing.revoke(id)
-    }
-
-    /// How long an ask waits before it is answered as pending (the request
-    /// stays on the list for a person to approve later).
-    pub fn set_pair_approval_wait(&self, wait: std::time::Duration) {
-        self.pairing
-            .approval_wait
-            .store(wait.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether this host takes pairing requests at all.
@@ -843,11 +867,14 @@ impl Drop for DirectServer {
     }
 }
 
-/// What every connection needs to know about the host it reached.
+/// What every connection needs to know about the host it reached, and who
+/// reached it.
 #[derive(Clone)]
 struct IdentityInfo {
     name: String,
     port: u16,
+    /// The peer's address: the per-source cap on pairing asks is keyed by it.
+    source: std::net::IpAddr,
 }
 
 async fn serve_connection(
@@ -888,7 +915,14 @@ async fn serve_connection(
     if path.starts_with("/direct/pair") {
         let body = read_request_body(&mut stream, &mut buf, &head).await?;
         let host_token = bearer_of(&head);
-        let reply = route_pairing(&head, &body, &pairing, host_token.as_deref()).await;
+        let reply = route_pairing(
+            &head,
+            &body,
+            &pairing,
+            host_token.as_deref(),
+            identity.source,
+        )
+        .await;
         return http::respond(&mut stream, reply).await;
     }
     // Bearer-authenticated from here on: everything below is a room or a row.
@@ -933,12 +967,13 @@ async fn route_pairing(
     body: &[u8],
     pairing: &PairingDesk,
     host_token: Option<&str>,
+    source: std::net::IpAddr,
 ) -> HttpReply {
     let segments: Vec<&str> = head.path().split('/').filter(|s| !s.is_empty()).collect();
     match (head.method.as_str(), segments.as_slice()) {
-        // A device asks to be paired (or resumes an ask with the secret it
-        // was given); the call blocks until a person answers or
-        // `PAIR_APPROVAL_WAIT` passes.
+        // A device asks to be paired (or polls with the secret it was
+        // given); the answer is `202` at once, approved/refused once a
+        // person has answered.
         ("POST", ["direct", "pair-requests"]) => {
             let parsed: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
             let name = parsed
@@ -952,7 +987,7 @@ async fn route_pairing(
                 .get("requestId")
                 .and_then(|value| value.as_str())
                 .zip(parsed.get("requestSecret").and_then(|value| value.as_str()));
-            let (outcome, _answered) = pairing.ask(name, platform, resume).await;
+            let (outcome, _answered) = pairing.ask(name, platform, resume, source).await;
             match outcome {
                 PairOutcome::Approved { device } => HttpReply::json(
                     200,
@@ -1781,7 +1816,6 @@ mod tests {
     #[tokio::test]
     async fn revocation_cuts_the_devices_live_socket_not_just_its_next_request() {
         let (server, _dir) = start().await;
-        server.set_pair_approval_wait(std::time::Duration::from_secs(3));
         let ask = {
             let base = server.local_url();
             let fingerprint = server.fingerprint().to_owned();
@@ -1916,7 +1950,6 @@ mod tests {
     #[tokio::test]
     async fn a_flood_of_anonymous_asks_cannot_evict_a_waiting_device() {
         let (server, _dir) = start().await;
-        server.set_pair_approval_wait(std::time::Duration::from_secs(10));
         let real = {
             let base = server.local_url();
             let fingerprint = server.fingerprint().to_owned();
@@ -1946,22 +1979,48 @@ mod tests {
         assert!(listed.len() <= MAX_PENDING_ASKS, "{}", listed.len());
     }
 
+    /// The review's finding: a client with **no credential at all** must not
+    /// be able to hold every slot and lock a legitimate device out.
+    #[tokio::test]
+    async fn one_source_cannot_take_every_slot_and_lock_a_device_out() {
+        let (server, _dir) = start().await;
+        let flooder = std::net::IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 7));
+        let elsewhere = std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9));
+        let mut accepted = 0;
+        for n in 0..(MAX_PENDING_ASKS * 2) {
+            if server.try_ask_from(&format!("flood {n}"), flooder).await {
+                accepted += 1;
+            }
+        }
+        assert_eq!(
+            accepted, MAX_PENDING_ASKS_PER_SOURCE,
+            "one address holds at most its own share"
+        );
+
+        // A device from another address pairs normally.
+        assert!(
+            server.try_ask_from("real laptop", elsewhere).await,
+            "a legitimate device was locked out"
+        );
+        assert_eq!(server.pending_pair_requests().len(), accepted + 1);
+    }
+
     /// The ask list is a person's to read, and `POST /direct/pair-requests`
-    /// is unauthenticated: it must not grow without bound. Past the cap a
-    /// host **refuses** new asks rather than evicting a device still there —
-    /// the flooder pays, not the device a person is looking at.
+    /// is unauthenticated: it must not grow without bound even from many
+    /// addresses at once.
     #[tokio::test]
     async fn the_ask_list_is_capped_however_many_anonymous_asks_arrive() {
         let (server, _dir) = start().await;
         let mut accepted = 0;
-        let mut refused = 0;
-        for n in 0..(MAX_PENDING_ASKS * 3) {
-            let (status, _) =
-                ask_to_pair(&server, &json!({ "name": format!("flood {n}") })).await;
-            match status {
-                202 => accepted += 1,
-                403 => refused += 1,
-                other => panic!("unexpected {other}"),
+        // 40 addresses, each asking to its own per-source limit.
+        for at in 0..40u8 {
+            let source = std::net::IpAddr::V4(std::net::Ipv4Addr::new(
+                198, 51, 100, at,
+            ));
+            for n in 0..MAX_PENDING_ASKS_PER_SOURCE {
+                if server.try_ask_from(&format!("flood {at} {n}"), source).await {
+                    accepted += 1;
+                }
             }
         }
         let waiting = server.pending_pair_requests();
@@ -1970,12 +2029,7 @@ mod tests {
             "the list kept {} asks",
             waiting.len()
         );
-        assert_eq!(
-            accepted,
-            MAX_PENDING_ASKS,
-            "it filled to the cap, then turned the rest away"
-        );
-        assert!(refused > 0, "a flood past the cap is refused, not queued");
+        assert_eq!(accepted, MAX_PENDING_ASKS, "it filled to the cap");
     }
 
     #[tokio::test]
@@ -1994,7 +2048,6 @@ mod tests {
     #[tokio::test]
     async fn an_ask_nobody_answers_is_delivered_as_pending_then_refused() {
         let (server, _dir) = start().await;
-        server.set_pair_approval_wait(std::time::Duration::from_millis(150));
         let (status, body) =
             ask_to_pair(&server, &json!({ "name": "patient phone" })).await;
         assert_eq!(status, 202, "the device is told to wait: {body}");
@@ -2014,7 +2067,6 @@ mod tests {
         let (server, _dir) = start().await;
         // Long enough that the real device is still waiting when the person
         // approves; short enough that a test does not sit for two minutes.
-        server.set_pair_approval_wait(std::time::Duration::from_secs(3));
         // The real device asks first; its ask is the one a person will see.
         let first = {
             let base = server.local_url();
@@ -2120,7 +2172,6 @@ mod tests {
     #[tokio::test]
     async fn a_pending_ask_is_resumed_only_with_its_own_secret() {
         let (server, _dir) = start().await;
-        server.set_pair_approval_wait(std::time::Duration::from_millis(120));
         let (status, body) = ask_to_pair(&server, &json!({ "name": "patient phone" })).await;
         assert_eq!(status, 202);
         let id = body["requestId"].as_str().unwrap().to_owned();

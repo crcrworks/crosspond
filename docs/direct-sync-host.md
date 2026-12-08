@@ -183,11 +183,11 @@ approval:
 The list of waiting asks is served to the host's own bearer alone
 (`GET /direct/pair-requests`), never to a peer — the pin is public, so an
 unauthenticated list would hand any listener the names to copy. It is also
-bounded: at most 32 rows are kept and a row nobody has polled for ten minutes
-is retired. The cap never drops a device that is still polling — eviction only
-considers asks whose device has gone, and a host whose list is full of live
-asks refuses a new one, so a flood costs the flooder rather than the device you
-were about to approve.
+bounded twice: one address may hold at most four fresh asks, and at most 32
+rows are kept overall (a row nobody has polled for ten minutes is retired).
+One peer cannot fill the list and lock your other devices out; when the list is
+full a slot is reused by dropping a row whose device has gone, never a device
+that is still polling.
 
 The same screen lists the devices a host has let in (`ListDirectDevices`) and
 revokes one (`ResolveDirectDevice`). A revocation is per device and takes

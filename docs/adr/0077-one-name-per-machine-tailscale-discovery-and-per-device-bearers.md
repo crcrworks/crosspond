@@ -139,14 +139,17 @@ on and the daemon reports `Running`, loopback otherwise.
     (`PAIR_ASK_FRESH`). A row whose device stopped polling stays on the list
     for the TTL (so a person sees who asked and left) but cannot become a
     device; a panel that shows it can say so.
-  - The list is bounded: at most `MAX_PENDING_ASKS` (32) rows are kept, and a
-    row nobody has polled for `PAIR_ASK_TTL` (ten minutes) is retired.
-    `POST /direct/pair-requests` is unauthenticated by necessity, so an
-    unbounded list would be one anonymous caller's to fill. **The cap never
-    evicts a fresh ask**: eviction only considers rows whose device has gone,
-    and when the list is full of fresh asks the host refuses a new one. A
-    flood therefore costs the flooder, never the device a person is about to
-    approve.
+  - The list is bounded twice, because a single global cap is itself a denial
+    of service: a client with no credential can fill every slot, and a
+    legitimate device's first ask is then refused (verified in review).
+    - **Per source** (`MAX_PENDING_ASKS_PER_SOURCE`, 4): one address holds at
+      most its own share of fresh asks, so taking every slot from one address
+      is impossible however many it sends. A device pairs from one address.
+    - **In total** (`MAX_PENDING_ASKS`, 32), with a row retired after
+      `PAIR_ASK_TTL` (ten minutes) unpolled. When the list is full a slot is
+      reused by dropping a row whose device has gone — which can only grow
+      back by polling, so a flooder's own stale rows are its own cost — and a
+      fresh ask is never evicted.
 - `GET /direct/pair-requests` (who is asking) is served to **this host's own
   bearer** alone, not to a peer: the list of askers is the person's at this
   machine, and handing it to a paired phone would be the first step of the
