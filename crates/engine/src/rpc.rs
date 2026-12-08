@@ -1033,6 +1033,10 @@ pub struct EngineRpc {
     /// Direct sync as this runtime serves it (ADR 0038), for `GetDirectSync`:
     /// off in a bare test assembly, which serves no listener.
     direct_sync: crate::direct_sync::DirectSyncStatus,
+    /// The bots' own Dashboard scripts (issue #425, Phase 2): read from their
+    /// homes and watched, so a rewritten file reaches every Dashboard showing
+    /// it. One per engine: the watch and the readers share its signal.
+    bot_dashboards: crate::bot_dashboards::BotDashboards,
     /// This runtime's direct listener, when it serves one: the devices it
     /// lets in and the pairing asks waiting for a person (issue #436 §4).
     direct: Option<std::sync::Arc<zeron_sync::direct::DirectServer>>,
@@ -1071,6 +1075,7 @@ impl EngineRpc {
             },
             build: Some(crate::build_id().to_owned()),
         };
+        let bot_dashboards = crate::bot_dashboards::BotDashboards::new(repos.data_dir());
         let github = GitHubCli::new().with_store(repos.data_dir());
         let forge: std::sync::Arc<dyn crate::ForgePublisher> =
             std::sync::Arc::new(crate::source_control::GitHubForge::new());
@@ -1104,6 +1109,7 @@ impl EngineRpc {
             mcp_servers: None,
             desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
+            bot_dashboards,
             direct: None,
             engine_info,
         }
@@ -3161,6 +3167,12 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_MCP_SERVERS
             | methods::WATCH_MCP_SERVERS
             | methods::REFRESH_MCP_SERVERS
+            // A bot's Dashboard script lives in its home, on one device — the
+            // one that runs it. The app shows the Dashboard from wherever it
+            // is, so it asks that device for the file (issue #425, Phase 2).
+            | methods::GET_BOT_DASHBOARD
+            | methods::LIST_BOT_DASHBOARDS
+            | methods::WATCH_BOT_DASHBOARD
     )
 }
 
@@ -3185,6 +3197,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
             | methods::WATCH_BOTS
+            | methods::WATCH_BOT_DASHBOARD
     )
 }
 
@@ -5298,6 +5311,9 @@ impl RpcService for EngineRpc {
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
+            methods::GET_BOT_DASHBOARD => self.get_bot_dashboard(params),
+            methods::LIST_BOT_DASHBOARDS => self.list_bot_dashboards(params),
+            methods::WATCH_BOT_DASHBOARD => self.watch_bot_dashboard(params),
             // A write that can drive the run to a stage's gate publishes forge
             // steps first (issue #292): box the futures that may hold one, so
             // the dispatcher's own frame stays small.
