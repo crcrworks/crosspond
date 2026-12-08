@@ -301,9 +301,9 @@ impl EngineRpc {
         Ok((bot, parent))
     }
 
-    /// Start one thread of `bot`, parented by its conversation: the limits (the
-    /// turn's cohort, the bot's open threads), where it works, the child chat,
-    /// and the durable row the supervisor sends.
+    /// Start one thread of `bot`, parented by its conversation: the limit (the
+    /// bot's open threads, issue #453), where it works, the child chat, and the
+    /// durable row the supervisor sends.
     ///
     /// `StartTask` starts its thread through this too, so a task's thread is an
     /// ordinary thread — the same limits, the same send, the same model — and

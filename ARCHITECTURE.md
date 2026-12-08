@@ -825,9 +825,10 @@ changes; repository, source or multi-file investigation and diagnosis even when
 brief; command execution and verification (tests, logs, builds); creating or
 changing an artifact; research beyond a quick factual lookup; and anything
 long-running or potentially long-running. One thread per independent task: not
-one per step, and not the conversation itself. The bot acknowledges work in one
-line, starts the thread, and ends its turn; the result comes back as a
-`[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
+one per step, and not the conversation itself. The bot starts the thread first
+and acknowledges it in one line afterwards — a turn that only says it is looking
+into it has started nothing (issue #437) — then ends its turn; the result comes
+back as a `[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
 (`crates/mcp/src/tools.rs`) states the same boundary and keeps the brief
 discipline (one paragraph, usually under 100 words, links over copied state, the
 approach belongs to the thread). Worker threads are unchanged: `VOICE` and

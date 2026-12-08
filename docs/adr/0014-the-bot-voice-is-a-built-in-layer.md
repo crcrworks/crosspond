@@ -43,7 +43,9 @@ is a worker whose result goes back to the bot.
 
 4. **The text** adapts Jaz's core line, and keeps its two discipline points
    because they are what stops the style from being cosmetic: answer a quick
-   question at once, acknowledge real work in one line and hand it to a thread;
+   question at once, make the thread's creation the first act of a work turn
+   and say in one line what was started (issue #437: the acknowledgement follows
+   the call, and a bot that cannot start the thread says so);
    during longer work, update at meaningful steps only, never narrating tool
    mechanics or retries.
 

@@ -154,6 +154,26 @@ do
 	end
 end
 
+-- A desktop tab's view (screens/panel/desktop), loaded the same way: a
+-- task's Linux GUI machine, live, with the person's takeover (issue #442).
+type DesktopModule = {
+	title: () -> string,
+	close: (tab: string) -> (),
+	stage: (tab: string) -> string,
+	Desktop: (props: { key: string, tab: string, project: any?, session: any? }) -> Node,
+}
+local Desktop: DesktopModule? = nil
+do
+	local ok, found = pcall(function(): DesktopModule
+		return (require :: any)("@app/screens/panel/desktop")
+	end)
+	if ok then
+		Desktop = found
+	else
+		print(`zeron-zgx: the panel's desktop viewer didn't load: {found}`)
+	end
+end
+
 -- A browser tab's view (screens/panel/browser), loaded the same way.
 type BrowserModule = {
 	title: (tab: state.Tab) -> string?,
@@ -680,6 +700,9 @@ local function title_of(tab: Tab): (string, boolean)
 	if tab.kind == "plugin" then
 		return tab.title or ui.t("panel.tab.plugin"):get(), false
 	end
+	if tab.kind == "desktop" then
+		return if Desktop then Desktop.title() else ui.t("panel.tab.desktop"):get(), false
+	end
 	if tab.kind == "browser" then
 		local t = if Browser then Browser.title(tab) else nil
 		return if t and t ~= "" then t else ui.t("panel.tab.browser"):get(), false
@@ -758,6 +781,12 @@ M.Panel = ui.component(function(props: Props): Node
 	local function let_go(tab: Tab)
 		if tab.kind == "terminal" and Terminal and Terminal.close then
 			Terminal.close(tab)
+		elseif tab.kind == "desktop" then
+			-- (Letting go of the stream, never the machine: hiding is not
+			-- stopping, and the agent's work goes on.)
+			if Desktop then
+				Desktop.close(tab.id)
+			end
 		elseif tab.kind == "browser" and Browser then
 			Browser.close(tab)
 		elseif (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
@@ -888,6 +917,7 @@ M.Panel = ui.component(function(props: Props): Node
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
+			elseif tab.kind == "desktop" then Icon { name = "monitor", size = 14 }
 			elseif tab.kind == "bot_threads" then Icon { name = "side-chat", size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
@@ -1557,6 +1587,18 @@ M.Panel = ui.component(function(props: Props): Node
 				fill = true,
 				title = ui.t("panel.broken.browser.title") :: any,
 				body = ui.t("panel.broken.browser.body") :: any,
+			}
+		end
+		if tab.kind == "desktop" then
+			if Desktop then
+				return Desktop.Desktop { key = k, tab = tab.id, project = project, session = session }
+			end
+			return ds.EmptyState {
+				icon = "monitor",
+				size = "sm",
+				fill = true,
+				title = ui.t("panel.broken.desktop.title") :: any,
+				body = ui.t("panel.broken.desktop.body") :: any,
 			}
 		end
 		if tab.kind == "files" then

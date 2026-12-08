@@ -50,8 +50,8 @@ pub(crate) fn spawn_thread(
     };
     // Admission is the same one `SpawnBotThread` passes (issue #406): an
     // automation's thread is a thread of its bot, so it counts against the
-    // turn's cohort and the bot's open threads exactly as one the bot started
-    // itself. Before this, an automation was a way round both caps.
+    // bot's open threads exactly as one the bot started itself. Before this, an
+    // automation was a way round the cap.
     let limits =
         ResolvedThreadLimits::resolve(&bot.thread_limits, &doc_host.thread_limit_settings());
     let parent_turn_id =
