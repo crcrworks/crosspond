@@ -1764,8 +1764,8 @@ impl EngineRpc {
         Ok(self.bot_dashboards.of(&bot))
     }
 
-    /// `MessageBot {bot?, botId?, name?, text, fromChatId?}` → `{turnId,
-    /// botId, chatId}`: a bot writes to another bot, loosely and in its own
+    /// `MessageBot {bot?, botId?, name?, chat?, chatId?, text, fromChatId?}` →
+    /// `{turnId, botId, chatId}`: a bot writes to another bot, in its own
     /// words.
     ///
     /// The sender is the calling chat when an agent asks (its `zeron mcp`
@@ -1777,6 +1777,16 @@ impl EngineRpc {
     /// Delivery is the turn queue's ([`crate::bot_turns`]): this writes the row
     /// and answers, so the sender carries on and is answered later, as a
     /// `[reply from …]` turn — never blocking, never waiting.
+    ///
+    /// Where it lands is the recipient's own **chat**, named outright (issue
+    /// #470): one bot delegating to one bot is a chat of that bot's, not a
+    /// collaboration thread and not an implicit main conversation. `chat`/
+    /// `chatId` picks it — a chat of the recipient, which the sender reuses for
+    /// every follow-up — and an answer goes back to the chat the question was
+    /// asked in. With no chat named, a message continues the pair's own exchange
+    /// ([`Self::pair_chat`]: the last chat the two used, else the single chat the
+    /// target has), and fails by name rather than guessing — never a chat this
+    /// creates.
     pub(super) fn message_bot(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
@@ -1804,6 +1814,20 @@ impl EngineRpc {
             expectation_id: Option<String>,
             #[serde(default)]
             from_chat_id: Option<String>,
+            /// The recipient's chat this lands in (issue #470): one of *its*
+            /// user-facing chats. Omitted, the pair chat this sender already
+            /// uses with that bot, else the bot's main conversation.
+            #[serde(default)]
+            chat: Option<String>,
+            #[serde(default)]
+            chat_id: Option<String>,
+            /// Make the named chat when it is not there (issue #470): a
+            /// delegating bot's first message to a bot it has not written to
+            /// yet. Only ever a chat of the recipient, made the way `NewBotChat`
+            /// makes one, and only with `chat`/`chatId` naming it — nothing is
+            /// made on a guess.
+            #[serde(default)]
+            create_chat: bool,
         }
         let p: Params = super::parse_params(params)?;
         if p.text.trim().is_empty() {
@@ -1819,6 +1843,18 @@ impl EngineRpc {
                 "a reply answers a wait; it cannot ask for one (`expectsReply` is for the \
                  question)"
                     .into(),
+            ));
+        }
+        let named_chat = p
+            .chat
+            .as_deref()
+            .or(p.chat_id.as_deref())
+            .map(str::trim)
+            .filter(|chat| !chat.is_empty())
+            .map(str::to_string);
+        if p.create_chat && named_chat.is_none() {
+            return Err(RpcError::BadParams(
+                "createChat makes the chat it names: pass chat (or chatId) with it".into(),
             ));
         }
         let sender_chat = match zeron_rpc::caller() {
@@ -1872,13 +1908,16 @@ impl EngineRpc {
         } else {
             None
         };
-        // Where the message lands: the bot's main conversation, which is the
-        // address for anything that did not come from a more specific chat. An
-        // answer is the exception (issue #180): it goes back to the chat the
-        // question was asked in, so the person reads each exchange where they
-        // started it — and a bot's second chat does not have its answers
-        // collected in the first.
-        let asked_in = wait
+        // Where the message lands (issue #470). In order: the chat the question
+        // was asked in when this is the answer (issue #180, so each exchange is
+        // read where it started); the chat the caller named — the target bot's
+        // own chat, which is where one bot delegating to one bot works; the
+        // pair chat this sender already uses with that bot ([`Self::pair_chat`]:
+        // its durable record, then a still-open wait, then the single chat the
+        // target has), so a reply continues the exchange it came from; and,
+        // with more than one candidate and no record, a refusal naming the bot
+        // rather than a guess. Never the target's `conversation_chat_id`.
+        let answered_in = wait
             .as_ref()
             .and_then(|row| {
                 self.workspace
@@ -1889,14 +1928,18 @@ impl EngineRpc {
             })
             .filter(|chat| chat.is_bot_user_chat_of(&target) && !chat.archived)
             .map(|chat| chat.id);
-        let chat_id = match asked_in.or_else(|| target.conversation_chat_id.clone()) {
+        let chat_id = match answered_in {
             Some(chat_id) => chat_id,
-            None => {
-                return Err(RpcError::Failed(format!(
-                    "bot {} has no conversation yet",
-                    target.id
-                )));
-            }
+            None => match named_chat.as_deref() {
+                Some(named) => self.recipient_chat(&target, named, p.create_chat, &sender_chat)?,
+                None => self.pair_chat(&target, &sender_chat)?.ok_or_else(|| {
+                    RpcError::Failed(format!(
+                        "which chat of {}? name one of its chats with chat (createChat makes it), \
+                         or read list_chats for the one the two of you already use",
+                        target.id
+                    ))
+                })?,
+            },
         };
         let chat = self
             .workspace
@@ -1942,6 +1985,13 @@ impl EngineRpc {
             }),
             expectation_id: expectation_id.clone(),
         });
+        // The pair's chat, recorded durably both ways (issue #470): a reply that
+        // carries no durable expectation has no queued turn left once the ask
+        // settles, so the record — not the queue — is what routes its answer
+        // back. The recipient's later answer comes from `chat_id` to
+        // `sender_chat`, so that direction is recorded too.
+        turns.record_pair(&sender_chat, &target.id, &chat_id);
+        turns.record_pair(&chat_id, &sender.id, &sender_chat);
         let mut opened = None;
         if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.clone()) {
             match store.create_with_id(
@@ -1996,6 +2046,169 @@ impl EngineRpc {
             "expectationClosed": answered,
             "alreadyClosed": already_closed,
         }))
+    }
+
+    /// The recipient's chat a `chat`/`chatId` name points at (issue #470): one
+    /// of *its* user-facing chats, by id, unique id prefix or exact title.
+    ///
+    /// `create` is the first message of a delegation to a bot the sender has
+    /// not written to yet: the named chat is made the way `NewBotChat` makes
+    /// one — the recipient's device, its binding, its home, marked a chat from
+    /// its first row — so a bot's own chat is what a one-to-one delegation
+    /// works in, not a shared thread. A chat of anybody else, a thread the
+    /// recipient started, and an archived chat are refused by name: the named
+    /// id is the caller's, so saying *whose* it is is what keeps a delegation
+    /// pointed at the bot it was meant for.
+    fn recipient_chat(
+        &self,
+        target: &Bot,
+        key: &str,
+        create: bool,
+        sender_chat: &str,
+    ) -> Result<String, RpcError> {
+        let chats: Vec<Chat> = self
+            .workspace
+            .read_chats()
+            .map_err(failed)?
+            .into_iter()
+            .filter(|chat| chat.is_bot_user_chat_of(target))
+            .collect();
+        let found = match chats.iter().find(|chat| chat.id == key).cloned() {
+            Some(chat) => Some(chat),
+            None => {
+                let by_prefix: Vec<&Chat> = chats
+                    .iter()
+                    .filter(|chat| chat.id.starts_with(key))
+                    .collect();
+                match by_prefix.as_slice() {
+                    [one] => Some((*one).clone()),
+                    several if several.len() > 1 => {
+                        return Err(RpcError::BadParams(format!(
+                            "{key} fits {} chats of {}: name one by its whole id",
+                            several.len(),
+                            target.id
+                        )));
+                    }
+                    _ => {
+                        let titled: Vec<&Chat> = chats
+                            .iter()
+                            .filter(|chat| {
+                                chat.title
+                                    .as_deref()
+                                    .is_some_and(|title| title.trim().eq_ignore_ascii_case(key))
+                            })
+                            .collect();
+                        match titled.as_slice() {
+                            [one] => Some((*one).clone()),
+                            several if several.len() > 1 => {
+                                return Err(RpcError::BadParams(format!(
+                                    "{key} titles {} chats of {}: name one by its id",
+                                    several.len(),
+                                    target.id
+                                )));
+                            }
+                            _ => None,
+                        }
+                    }
+                }
+            }
+        };
+        match found {
+            Some(chat) if chat.archived => Err(RpcError::Failed(format!(
+                "the chat {key} is archived: it takes no turns — name or make another chat of {}",
+                target.id
+            ))),
+            Some(chat) => Ok(chat.id),
+            None if create => {
+                // Main's own chat-making (issue #180/#455): the bot's device,
+                // binding and home, admission-controlled, marked a chat from its
+                // first row — a bot opening it for itself, so `created_by` names
+                // the delegating chat.
+                self.make_bot_chat(target, None, Some(key.to_string()), Some(sender_chat))
+            }
+            None => Err(RpcError::Failed(format!(
+                "no chat {key} of {}: name one of its chats, or pass createChat to make it",
+                target.id
+            ))),
+        }
+    }
+
+    /// The chat this sender already works with `target` in (issue #470).
+    ///
+    /// The durable pair record decides it first: the chat the two last
+    /// exchanged in, written when the message is queued and kept after the turn
+    /// settles — so a `reply: true` that carries no durable expectation still
+    /// routes back to the chat its question came from, however many chats the
+    /// sender owns. Failing that, the still-open ledger row of a question, then
+    /// the single chat of the target's that exists, else `None`.
+    ///
+    /// Never a chat this creates, and never a guessed id: a delegation with no
+    /// record and more than one candidate says which chat it means, and
+    /// `createChat` makes that one.
+    fn pair_chat(&self, target: &Bot, sender_chat: &str) -> Result<Option<String>, RpcError> {
+        let turns = self.doc_host.bot_turns();
+        // The durable record of the pair's last exchange, either direction.
+        let recorded = turns
+            .as_ref()
+            .and_then(|turns| turns.pair_chat(sender_chat, &target.id));
+        if let Some(chat) = recorded
+            // The recorded chat must still be there and still take turns: one
+            // the person deleted or archived since is not the one to use, and
+            // handing it back would fail the send with "conversation is missing".
+            && self
+                .workspace
+                .chat(&chat)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| !chat.archived && chat.is_bot_user_chat_of(target))
+        {
+            return Ok(Some(chat));
+        }
+        // No usable record: the still-open ledger row of a question, or a
+        // pending turn, names the chat next.
+        let mut used: Vec<(chrono::DateTime<chrono::Utc>, String)> = Vec::new();
+        if let Some(turns) = turns.as_ref() {
+            used.extend(
+                turns
+                    .pending()
+                    .into_iter()
+                    .filter(|turn| {
+                        turn.bot_id == target.id
+                            && turn
+                                .reply_to
+                                .as_ref()
+                                .is_some_and(|reply| reply.chat_id == sender_chat)
+                    })
+                    .map(|turn| (turn.created_at, turn.chat_id)),
+            );
+        }
+        if let Some(expectations) = self.doc_host.reply_expectations() {
+            used.extend(
+                expectations
+                    .all()
+                    .into_iter()
+                    .filter(|row| {
+                        row.sender_chat_id == sender_chat && row.recipient_bot_id == target.id
+                    })
+                    .map(|row| (row.created_at, row.recipient_chat_id)),
+            );
+        }
+        used.sort();
+        used.dedup_by(|a, b| a.1 == b.1);
+        if let Some((_, chat)) = used.last() {
+            return Ok(Some(chat.clone()));
+        }
+        let chats: Vec<Chat> = self
+            .workspace
+            .read_chats()
+            .map_err(failed)?
+            .into_iter()
+            .filter(|chat| chat.is_bot_user_chat_of(target) && !chat.archived)
+            .collect();
+        match chats.as_slice() {
+            [one] => Ok(Some(one.id.clone())),
+            _ => Ok(None),
+        }
     }
 
     /// The bot whose *own* conversation `chat_id` is. A chat the bot spawned

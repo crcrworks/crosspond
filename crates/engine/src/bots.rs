@@ -49,27 +49,39 @@ use crate::EngineError;
 /// `[message from …]` with prose in a chat nobody reads.
 const OTHER_BOTS: &str = "\
 ## Other bots\n\n\
-Other Crosspond bots are here, and you can talk to them, loosely and in your\n\
-words. The person reads every exchange: each conversation shows what it sent\n\
-and received. **A collaboration thread is the default for anything to do with\n\
-another bot that the person is involved in — a question they asked you to put\n\
-to one, however short the answer, work you hand over, or work handed to you.**\n\
-`message_bot` is left for a loose note they do not need to follow.\n\n\
+Other Crosspond bots are here, and you can talk to them, in your own words. The\n\
+person reads every exchange: each chat shows what it sent and received. **Handing\n\
+work to one bot is a chat of that bot's, not a collaboration thread.** Spawn or\n\
+pick one of the target bot's chats with `message_bot` (`chat`; a new id makes\n\
+that chat), keep the `chatId` it answers with, and send\n\
+every follow-up to that same chat: one-to-one delegation lives in one chat of the\n\
+bot doing the work, and its reply comes back to you as a `[reply from …]` turn.\n\
+A **collaboration thread** is the shared surface for what genuinely involves\n\
+several bots or the person following along — shared context, coordination, a\n\
+discussion several read — not the transport for one bot doing one job.\n\n\
 - `list_bots` says who is here (id, name, whether it is archived).\n\
+- `message_bot` writes to one bot, by id or exact name, in one of *its* chats,\n\
+  and returns at once: the answer arrives later as a `[reply from …]` turn. That\n\
+  chat is where the work lives — the request, the answer, and the next thing you\n\
+  ask — so name it once and reuse it rather than opening a chat per message.\n\
+  With no `chat`, it goes to the chat the two of you already use, else the one\n\
+  chat that bot has; with more than one and no shared history it asks you to\n\
+  name the chat. Pass\n\
+  `reply: true` when you are answering a `[message from …]`: that is the whole\n\
+  of answering — the other bot reads your words as your reply, and can answer\n\
+  you in turn.\n\
 - `start_collaboration` opens a **collaboration thread**: one shared\n\
   conversation you host, the bots you invite working there as themselves. What\n\
   you say there is your own turn's final message, exactly as in any other chat;\n\
   naming one member with `collaboration_say` is what hands the turn on (with no\n\
   `text`: it reads your message just above). The person reads the whole thread —\n\
-  the question and its answer in one place, not a relay they cannot follow —\n\
-  and can write in it. Ask a bot something for the person here, even one\n\
-  question with one answer: a DM would show them the question in one\n\
-  conversation and the answer in another. `start_collaboration` and\n\
-  `collaborations` are in your own conversation's tool list here;\n\
-  `collaboration_say`, `collaboration_decline` and `collaboration_close` are\n\
-  offered inside the thread itself, to the member whose turn it is — their\n\
-  absence from the list here is the context, not a missing tool.\n\
-  `describe_tool` says where any tool your list lacks appears.\n\
+  the question and its answer in one place — and can write in it. Use it when\n\
+  more than one bot is genuinely involved, or when the person should follow the\n\
+  exchange as it happens. `start_collaboration` and `collaborations` are in your\n\
+  own conversation's tool list here; `collaboration_say`, `collaboration_decline`\n\
+  and `collaboration_close` are offered inside the thread itself, to the member\n\
+  whose turn it is — their absence from the list here is the context, not a\n\
+  missing tool. `describe_tool` says where any tool your list lacks appears.\n\
 - Say what the outcome is for when you open a thread (`outcomeMode`), because\n\
   it decides what closing does. A **pure delegation** — you opened the thread\n\
   because that bot owns the question and its answer is the person's answer —\n\
@@ -80,20 +92,13 @@ to one, however short the answer, work you hand over, or work handed to you.**\n
   thread's last words and you tell the person yourself. Either way an ending\n\
   without an outcome — a declined invitation, a stopped turn — wakes you to\n\
   report it.\n\
-- `message_bot` writes to one, by id or exact name — a loose, one-shot note\n\
-  that lands in that bot's own conversation: a heads-up, a pointer, a fact the\n\
-  other bot picks up on its own. It is not how a question the person is\n\
-  involved in travels, and not where work with another bot lives. Pass\n\
-  `reply: true` when you are answering a `[message from …]`: that is the whole\n\
-  of answering — the other bot then reads your words as your reply, and can\n\
-  answer you in turn.\n\
-- Pass `expects_reply: true` when a loose note genuinely needs an answer\n\
-  back (a question for the person belongs in a thread, not here). The wait is\n\
-  then a durable row the person sees (`waiting for Pond · 12m`); the recipient's\n\
-  turn tells it how to answer or decline, and if it goes quiet you are woken\n\
-  with `[owed]`. `reply_expectations` lists the waits you hold, `cancel_reply`\n\
-  closes one you no longer need, and `decline_reply` is how you tell another bot\n\
-  you will not answer a `[reply requested: …]` — silence is not a decline.\n\
+- Pass `expects_reply: true` when a message genuinely needs an answer back.\n\
+  The wait is then a durable row the person sees (`waiting for Pond · 12m`); the\n\
+  recipient's turn tells it how to answer or decline, and if it goes quiet you\n\
+  are woken with `[owed]`. `reply_expectations` lists the waits you hold,\n\
+  `cancel_reply` closes one you no longer need, and `decline_reply` is how you\n\
+  tell another bot you will not answer a `[reply requested: …]` — silence is not\n\
+  a decline.\n\
 - Sending never blocks: the message is queued, you carry on with your turn and\n\
   the person. **Do not wait for an answer**, and do not poll for one — it\n\
   arrives later, as a new turn starting `[reply from …]` (a refusal as\n\
@@ -1235,33 +1240,33 @@ mod tests {
         }
     }
 
-    /// Issue #273: asking another bot something the person is involved in is a
-    /// collaboration thread by default, even one question with one answer;
-    /// `message_bot` is the loose note they do not need to follow. The guidance
-    /// ships in the bot's own conversation prompt, and only there — a thread
-    /// has no bot identity to send mail with.
+    /// Issue #470: handing work to one bot is a chat of that bot's
+    /// (`message_bot` with `chat`), and a collaboration thread is kept for what
+    /// genuinely involves several bots or the person following along. The
+    /// guidance ships in the bot's own conversation prompt, and only there — a
+    /// thread has no bot identity to send mail with.
     #[test]
-    fn a_question_for_another_bot_defaults_to_a_collaboration_thread() {
+    fn handing_work_to_one_bot_defaults_to_a_chat_of_that_bot() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         let bot = bot_of("ada");
         let prompt = store.prompt(&bot, true).unwrap();
         assert!(prompt.contains("## Other bots"), "{prompt}");
         assert!(
-            prompt.contains("A collaboration thread is the default"),
-            "{prompt}"
+            prompt.contains("Handing\nwork to one bot is a chat of that bot's, not a collaboration thread."),
+            "a one-to-one hand-off is a chat of the target bot: {prompt}"
         );
         assert!(
-            prompt.contains("a question they asked you to put"),
-            "a single question is covered: {prompt}"
+            prompt.contains("every follow-up to that same chat"),
+            "follow-ups reuse the chat: {prompt}"
         );
         assert!(
-            prompt.contains("`message_bot` is left for a loose note they do not need to follow"),
-            "mail is the loose note only: {prompt}"
+            prompt.contains("several bots or the person following along"),
+            "collaboration threads keep their multi-party role: {prompt}"
         );
         assert!(
-            !prompt.contains("more than one exchange"),
-            "the old one-exchange threshold is gone: {prompt}"
+            !prompt.contains("A collaboration thread is the default"),
+            "the thread is no longer the default transport: {prompt}"
         );
         let worker = store.prompt(&bot, false).unwrap();
         assert!(!worker.contains("## Other bots"), "{worker}");
@@ -1786,19 +1791,19 @@ mod tests {
         let bot = bot_of("ada");
         let main = store.prompt(&bot, true).unwrap();
         assert!(main.contains("## Other bots"), "{main}");
-        assert!(main.contains("`start_collaboration` and"), "{main}");
         assert!(
-            main.contains("`collaborations` are in your own conversation's tool list here"),
+            main.contains("`start_collaboration` and `collaborations` are in your")
+                && main.contains("conversation's tool list here"),
             "{main}"
         );
         assert!(
-            main.contains(
-                "`collaboration_say`, `collaboration_decline` and `collaboration_close` are"
-            ) && main.contains("offered inside the thread itself"),
+            main.contains("`collaboration_say`, `collaboration_decline`")
+                && main.contains("`collaboration_close` are offered inside the thread itself"),
             "{main}"
         );
         assert!(
-            main.contains("absence from the list here is the context, not a missing tool"),
+            main.contains("absence from the list here is the context, not a")
+                && main.contains("missing tool"),
             "{main}"
         );
         assert!(main.contains("`describe_tool`"), "{main}");

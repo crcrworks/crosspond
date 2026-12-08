@@ -673,8 +673,8 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "bot": { "type": "string", "description": "The bot to write to: its id, a unique id prefix, or its exact name." },
-                    "botId": { "type": "string", "description": "The bot's id, when `bot` is not used." },
-                    "name": { "type": "string", "description": "The bot's exact name, when neither id is known (refused if two bots share it; see list_bots)." },
+                    "name": { "type": "string", "description": "The bot's exact name, when its id is unknown (refused if two bots share it)." },
+                    "chat": { "type": "string", "description": "Which of that bot's chats this lands in: its id, a unique id prefix, or its exact title. A one-to-one delegation works in the target's chat — name it once, reuse it; a new id makes that chat. Omitted: the pair's chat, else the one chat it has." },
                     "text": { "type": "string", "description": "What to say, in your own words." },
                     "reply": { "type": "boolean", "default": false, "description": "Set when this answers a `[message from …]` you were woken with: the other bot reads it as your reply, and its answer can come back to you." },
                     "expects_reply": { "type": "boolean", "default": false, "description": "Set when this asks for an answer. The wait becomes a durable row (the person sees `waiting for Bo · 12m`), the recipient's turn says how to answer or decline it, and a quiet wait is raised back to you as an `[owed]` turn." },
@@ -1417,13 +1417,16 @@ archived bot takes no turns), and whether its turns run on this device (mail rea
 The person reads every bot-to-bot exchange.";
 
 const MESSAGE_BOT_DESCRIPTION: &str = "\
-Write one loose note to another bot, in your own words: a heads-up, a pointer, a finding it will pick \
-up on its own — it lands in that bot's own conversation. This is the loose channel, not where a \
-question for the person travels: a question they asked you to put to a bot belongs in a \
-collaboration thread you host (`start_collaboration`), even one that closes in its answer, so the \
-question and the answer live in one thread they can follow instead of a relay across two \
-conversations. The person \
-reads it (it shows in both conversations), and the bot is woken with it as a `[message from …]` \
+Write to one other bot, in your own words, in one of **its** chats: how a bot hands work to one \
+bot. A one-to-one delegation defaults to this, not to a collaboration thread — pass `chat` naming a \
+chat of the target bot (a new id makes that chat), keep the `chatId` the \
+reply carries, and pass that same `chat` on every follow-up so the work continues in one chat \
+rather than a new one per message. The request lands there, that bot's own turn runs in it, and \
+its answer comes back to you as a turn starting `[reply from …]`. A collaboration thread is for \
+what genuinely involves more than one bot, or the person following along: shared context, \
+coordination, a discussion several read — `start_collaboration` opens one; it is not the transport \
+for work you hand to a single bot. The person \
+reads it (it shows in both chats), and the bot is woken with it as a `[message from …]` \
 turn. This returns at once and does NOT wait for an answer: the answer arrives later, as a new turn \
 of yours starting `[reply from …]` (or `[undelivered to …]` if it could not be delivered). Carry on \
 with your own turn; never poll or wait for the reply. Answering a `[message from …]` you were given: \
@@ -1431,12 +1434,13 @@ pass `reply: true` so the other bot reads it as your reply. Keep it short: the r
 belongs in your own answer to them.";
 
 const START_COLLABORATION_DESCRIPTION: &str = "\
-Open a collaboration thread: one shared conversation, with you as its host, that you invite other \
-bots into so you can ask one, are asked back, hand over, answer, put two heads on it. This is the \
-default for anything with another bot that the person is involved in — a question they asked you to \
-put to a bot even when it closes in its answer, and work handed over or handed to you — because the \
-question and the answer then live in one thread they read instead of a relay across two \
-conversations; `message_bot` is only the loose one-shot note they do not need to follow. The thread \
+Open a collaboration thread: one shared conversation, with you as its host, that you invite several \
+bots into — or one bot and the person — so they can coordinate, share context and be read in one \
+place. This is not how you hand work to one bot: a one-to-one delegation is `message_bot` into a \
+chat of that bot (`chat`), where it replies as a \
+`[reply from …]` turn and you continue in the same chat. Use a thread when the work genuinely \
+involves more than one other bot, when the person should follow the exchange as it happens, or when \
+the shared transcript itself is the point. The thread \
 is a chat of its \
 own (the person sees it under your conversation, reads every word, and can write in it), each member \
 runs with its own identity and model there, and nothing is copied into anyone's conversation. Name \
@@ -1540,6 +1544,13 @@ struct MessageBotArgs {
     /// The wait an answer closes.
     #[serde(default)]
     expectation_id: Option<String>,
+    /// The recipient's chat this lands in (issue #470): one of the target
+    /// bot's own chats. Omitted, the chat the pair already uses, else the one
+    /// chat that bot has.
+    #[serde(default)]
+    chat: Option<String>,
+    #[serde(default)]
+    chat_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3305,6 +3316,19 @@ impl Tools {
         {
             params["expectationId"] = json!(id);
         }
+        let chat = args
+            .chat
+            .as_deref()
+            .or(args.chat_id.as_deref())
+            .map(str::trim)
+            .filter(|chat| !chat.is_empty());
+        if let Some(chat) = chat {
+            // Naming a chat id that is not there yet makes it as that bot's own
+            // chat (issue #470): a delegation's first message, or a fresh task
+            // in its own chat.
+            params["chat"] = json!(chat);
+            params["createChat"] = json!(true);
+        }
         let sent = self
             .zeron
             .call_rpc(methods::MESSAGE_BOT, params)
@@ -3328,8 +3352,9 @@ impl Tools {
              starting `[reply from …]`; if it goes quiet, you are woken with `[owed]`. Don't wait \
              inside this turn."
         } else {
-            "Queued. It goes to that bot's next turn; its answer, if it writes one, comes back to \
-             you later as a turn starting `[reply from …]`. Don't wait for it."
+            "Queued. It goes to that bot's next turn in the chat `chatId` names; its answer, if it \
+             writes one, comes back to you later as a turn starting `[reply from …]`. Don't wait for \
+             it, and pass that same `chat` on a follow-up so the work continues in it."
         };
         Ok(json!({
             "botId": sent["botId"],
@@ -4138,27 +4163,44 @@ mod tests {
     use std::sync::Mutex;
     use zeron_rpc::{RpcError, RpcReply, RpcService, memory_client, methods};
 
-    /// Issue #273: `message_bot` describes itself as the loose note, and sends a
-    /// question the person is involved in — even one with one answer — to a
-    /// collaboration thread instead.
+    /// Issue #470: `message_bot` describes one-to-one delegation as the target
+    /// bot's own chat, and leaves collaboration threads to what involves several
+    /// bots or the person.
     #[test]
-    fn the_mail_description_leaves_questions_to_collaboration_threads() {
-        assert!(MESSAGE_BOT_DESCRIPTION.contains("loose note"), "{MESSAGE_BOT_DESCRIPTION}");
+    fn the_mail_description_makes_one_to_one_delegation_a_chat() {
         assert!(
-            MESSAGE_BOT_DESCRIPTION.contains("even one that closes in its answer"),
+            MESSAGE_BOT_DESCRIPTION.contains("A one-to-one delegation defaults to this, not to a \
+             collaboration thread"),
             "{MESSAGE_BOT_DESCRIPTION}"
         );
         assert!(
-            START_COLLABORATION_DESCRIPTION.contains("even when it closes in its answer"),
+            MESSAGE_BOT_DESCRIPTION.contains("pass that same `chat` on every follow-up"),
+            "follow-ups reuse the chat: {MESSAGE_BOT_DESCRIPTION}"
+        );
+        assert!(
+            START_COLLABORATION_DESCRIPTION.contains("This is not how you hand work to one bot"),
             "{START_COLLABORATION_DESCRIPTION}"
         );
-        for old in ["a question, a finding", "more than one exchange"] {
-            assert!(!MESSAGE_BOT_DESCRIPTION.contains(old), "{MESSAGE_BOT_DESCRIPTION}");
-            assert!(
-                !START_COLLABORATION_DESCRIPTION.contains(old),
-                "{START_COLLABORATION_DESCRIPTION}"
-            );
-        }
+        assert!(
+            START_COLLABORATION_DESCRIPTION.contains("more than one other bot"),
+            "the thread keeps its multi-party role: {START_COLLABORATION_DESCRIPTION}"
+        );
+        assert!(
+            !START_COLLABORATION_DESCRIPTION.contains("the default for anything"),
+            "the thread is no longer the default transport: {START_COLLABORATION_DESCRIPTION}"
+        );
+    }
+
+    /// Issue #470: the schema offers the target bot's chat, and the flag that
+    /// makes the first one — so a caller can spawn or reuse it deliberately.
+    #[test]
+    fn the_mail_schema_offers_the_target_bots_chat() {
+        let tool = catalog()
+            .into_iter()
+            .find(|tool| tool.name == MESSAGE_BOT)
+            .expect("the tool is in the catalog");
+        let properties = &tool.input_schema["properties"];
+        assert!(properties.get("chat").is_some(), "the schema names chat: {properties}");
     }
 
     /// Issue #303: what a collaboration's outcome is *for* is the opener's
@@ -7591,6 +7633,47 @@ mod tests {
         // A recipient is named, and text is not empty.
         assert!(ada.call(MESSAGE_BOT, json!({ "text": "hi" })).await.is_err());
         assert!(ada.call(MESSAGE_BOT, json!({ "bot": "bo", "text": "  " })).await.is_err());
+    }
+
+    /// Issue #470: one-to-one delegation names the target bot's chat, and the
+    /// flag that makes it, so the engine lands the work there and the caller can
+    /// reuse it on every follow-up.
+    #[tokio::test]
+    async fn mail_hands_the_target_bots_chat_to_the_engine() {
+        let world = Arc::new(World::default());
+        let ada = tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("ada-chat".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        ada.call(
+            MESSAGE_BOT,
+            json!({
+                "bot": "bo",
+                "text": "audit the parser",
+                "chat": "bo-audit-chat",
+            }),
+        )
+        .await
+        .unwrap();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes.last().unwrap();
+            assert_eq!(params["chat"], "bo-audit-chat");
+            assert_eq!(params["createChat"], true);
+            assert_eq!(params["bot"], "bo");
+        }
+        // The engine's receipt names the chat, so a follow-up can reuse it.
+        let sent = ada
+            .call(MESSAGE_BOT, json!({ "bot": "bo", "text": "and the fuzz target?", "chat": "bo-audit-chat" }))
+            .await
+            .unwrap();
+        assert_eq!(sent["chatId"], "bo-chat", "the engine's resolved chat: {sent}");
+        // A named chat makes it, so the engine is asked with `createChat`.
+        assert_eq!(world.writes.lock().unwrap().last().unwrap().1["createChat"], true);
     }
 
     /// Reply expectations (issue #79): asking for an answer is explicit, the
