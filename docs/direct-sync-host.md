@@ -151,16 +151,26 @@ the bearer is not discoverable — so the first connection still takes one
 approval:
 
 1. The device asks the host to be paired (`POST /direct/pair-requests` with
-   its name).
+   its name). The answer is that ask's own `requestId` + `requestSecret`;
+   only the connection that asked holds the secret, so no other peer can join
+   the ask, and a peer that copies the name from a list gets its own ask.
 2. The host's person approves it in **Settings → Devices**, which mints that
    device's own bearer.
-3. The device receives the bearer once and reconnects with it from then on.
+3. The asking connection receives the bearer once and reconnects with it from
+   then on. If it hung up before the decision, no device is created.
+
+The list of waiting asks is served to the host's own bearer alone
+(`GET /direct/pair-requests`), never to a peer — the pin is public, so an
+unauthenticated list would hand any listener the names to copy.
 
 The same screen lists the devices a host has let in (`ListDirectDevices`) and
 revokes one (`ResolveDirectDevice`). A revocation is per device: the others
 keep working, which was not possible with the old single `direct/token`
 (ADR 0071). The host's own entry cannot be revoked — it is what `pairing.txt`
-prints and what the engine's self-client dials with.
+prints and what the engine's self-client dials with. A host upgraded from
+before per-device tokens also shows one `legacy` row: the old shared bearer.
+Revoking it retires that token; the devices that used it pair again and get
+their own.
 
 If (1) is missing, the log says why before anything else: look for
 `engine profile resolved workspace_scope=…` (which profile it opened), then

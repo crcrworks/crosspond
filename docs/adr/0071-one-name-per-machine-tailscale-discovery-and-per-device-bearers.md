@@ -106,16 +106,31 @@ on and the daemon reports `Running`, loopback otherwise.
   paired_at }` per device, plus a permanent `host` entry. The host entry is
   what `pairing.txt` prints and what the engine's self-client dials with; it
   cannot be revoked (the self-client would lose the rooms with no way back).
-- The first boot after an upgrade migrates `direct/token` into the `host`
-  entry, so every string already printed keeps working and no paired device
-  re-pairs.
+- The first boot after an upgrade imports `direct/token` as one **`legacy`**
+  row and deletes the file. Devices still holding that shared token keep
+  working, but they hold a row a person can revoke — which the single shared
+  bearer never could be. Revoking it retires the old credential; those devices
+  then pair again, each getting its own bearer. (An earlier cut of this ADR put
+  the old token into the `host` row, where it could never be revoked; that
+  shape is migrated aside too.)
 - Auth compares a presented bearer against every entry in a single fold, so a
   miss does not say which device was tried.
 - Pairing is a request, not a token: an unpaired device POSTs
   `/direct/pair-requests {name, platform}`, which waits (up to two minutes)
   while a person approves it in Settings → Devices, then answers with its own
-  bearer once. A device that gave up leaves a pending ask a person can still
-  approve; a refusal is a `403` the device can show.
+  bearer once, to that connection.
+  - Every ask is its own (`requestId` + a `requestSecret` only the asking
+    connection receives). A peer that learns a device's name — from the list,
+    or otherwise — cannot join its ask or collect its token; the name is a
+    label, the secret is the identity of the ask.
+  - The approved bearer is adopted into `devices.json` only when the asking
+    connection takes it. An ask whose connection hung up before the person
+    decided leaves no working device behind.
+- `GET /direct/pair-requests` (who is asking) is served to **this host's own
+  bearer** alone, not to a peer: the list of askers is the person's at this
+  machine, and handing it to a paired phone would be the first step of the
+  copy-the-name attack above. `POST /direct/pair-requests` is the only
+  unauthenticated write, and it can only create an ask.
 - `DELETE`/revoke by device id removes exactly that entry: its next request is
   a `401`, and every other device (including the host's) keeps working.
 
@@ -130,7 +145,8 @@ requests}` (never a token: the list says who is in, not what they hold) and
   still takes one approval, because the bearer is not discoverable.
 - A host advertising a tailnet name now listens only where that name routes,
   and its self-client still uses loopback.
-- Revoking a lost device is one click and affects one device.
+- Revoking a lost device is one click and affects one device. The pre-#436
+  shared bearer is retired by revoking the `legacy` row.
 - A pairing string may carry `name=`; readers that ignore it still verify the
   pin and token, so old and new clients interoperate.
 - Not in this phase (per #436's scope): the mobile device list and switching,

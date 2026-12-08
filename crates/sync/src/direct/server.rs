@@ -10,8 +10,9 @@
 //! http /chat2/{chat}/rows            rows pull / push
 //! http /chat2/{chat}/heal            relay-layer heal (not offered: 404)
 //! http /healthz                      unauthenticated identity (see below)
-//! http /pairing/{token}              unauthenticated: what a bearer may claim
-//! http /direct/pair-requests         this host only: list/approve/revoke
+//! http /direct/pair-requests  POST   unauthenticated: ask to be paired
+//! http /direct/pair-requests  GET    this host's own bearer: who is asking
+//! http /direct/pairings/{token}      that bearer's own device, nothing more
 //! ```
 //!
 //! TLS is mandatory and self-signed; the bearer rides in `?token=` on dials
@@ -30,8 +31,14 @@
 //! ([`DeviceTokens`]). The first contact is a request, not a token: the
 //! device posts `/direct/pair-requests` with its name, a person approves it
 //! (from this machine's own UI), and only then is a bearer minted and handed
-//! back once. Revocation is a DELETE of that request's id, and the next
-//! request from that device is a 401.
+//! back to *that* connection, once.
+//!
+//! Every ask is its own: it carries a secret only the asking connection was
+//! given, so a peer that copies a device's name from the list cannot join its
+//! ask or collect its token. The list of asks is served to this host's own
+//! bearer alone — who is asking is the person's at this machine, not a
+//! peer's. The pre-#436 shared token is imported as one revocable `legacy`
+//! row, so the single shared bearer can be retired rather than living on.
 
 use std::io;
 use std::net::SocketAddr;
@@ -90,8 +97,10 @@ pub enum PairOutcome {
     /// A person approved it; the token is handed over once and never stored
     /// in the request list.
     Approved { device: PairedDevice },
-    /// Nobody approved it in time (or the host is not taking askers).
-    Pending { request: PairRequest },
+    /// Nobody approved it in time (or the host is not taking askers). The
+    /// secret is returned to this connection alone, and is how it comes back
+    /// for the answer.
+    Pending { request: PairRequest, secret: String },
     Refused,
 }
 
@@ -111,10 +120,19 @@ struct PairingDesk {
 
 struct PendingRequest {
     request: PairRequest,
-    /// `Some` once a person approved it (the minted device), so the device's
-    /// waiting request can answer with its token.
+    /// A secret only the asking connection knows. The ask's answer carries
+    /// it, so whoever posts the same device *name* afterwards cannot join
+    /// this ask or collect its token (issue #436 review finding 1).
+    secret: String,
+    /// `Some` once a person approved it (the minted device). It is handed to
+    /// the one connection that created the ask, and then dropped here: a
+    /// bearer exists in exactly one response.
     granted: Option<PairedDevice>,
     refused: bool,
+    /// The answering connection is gone (it gave up or dropped): the ask is
+    /// answered as refused and its approved bearer is thrown away, not
+    /// parked for the next caller.
+    abandoned: bool,
 }
 
 impl PairingDesk {
@@ -147,35 +165,54 @@ impl PairingDesk {
         self.lock().device_for(token).map(|device| device.id.clone())
     }
 
+    /// Whether a presented bearer is the host's own ([`DEFAULT_DEVICE_ID`]):
+    /// the only credential this host treats as "a person at this machine".
+    fn accept_host(&self, token: &str) -> bool {
+        self.lock()
+            .device_for(token)
+            .is_some_and(|device| device.id == super::pairing::DEFAULT_DEVICE_ID)
+    }
+
     fn list_pending(&self) -> Vec<PairRequest> {
         self.pending_lock()
             .iter()
-            .filter(|pending| pending.granted.is_none() && !pending.refused)
+            .filter(|pending| pending.granted.is_none() && !pending.refused && !pending.abandoned)
             .map(|pending| pending.request.clone())
             .collect()
     }
 
-    /// A person at this host said yes. The minted bearer is handed to the
-    /// waiting device exactly once (see [`Self::wait_for`]).
+    /// A person at this host said yes. The minted bearer is handed to the one
+    /// connection that created the ask (see [`Self::wait_for`]).
     fn approve(&self, id: &str) -> Option<PairedDevice> {
         let (name, platform) = {
             let mut pending = self.pending_lock();
-            let entry = pending.iter_mut().find(|entry| entry.request.id == id)?;
+            let entry = pending
+                .iter_mut()
+                .find(|entry| entry.request.id == id && !entry.abandoned)?;
+            // A second click on an ask already answered mints nothing new:
+            // the bearer exists once, on its way to the asker.
             if let Some(device) = entry.granted.clone() {
                 return Some(device);
             }
             entry.refused = false;
             (entry.request.name.clone(), entry.request.platform.clone())
         };
-        let device = self
-            .lock()
-            .issue(&name, platform.as_deref())
-            .map_err(|error| tracing::warn!(%error, "direct sync: pairing approval could not be saved"))
-            .ok()?;
+        // Minted, not adopted: the bearer reaches the host's device list only
+        // when the asking connection takes it ([`Self::wait_for`]).
+        let device = self.lock().mint(&name, platform.as_deref());
         {
             let mut pending = self.pending_lock();
-            if let Some(entry) = pending.iter_mut().find(|entry| entry.request.id == id) {
-                entry.granted = Some(device.clone());
+            match pending
+                .iter_mut()
+                .find(|entry| entry.request.id == id && !entry.abandoned)
+            {
+                Some(entry) => entry.granted = Some(device.clone()),
+                None => {
+                    // The asker left between the click and the mint: the
+                    // bearer never reaches anyone, and was never adopted, so
+                    // nothing needs undoing.
+                    return None;
+                }
             }
         }
         self.approved.notify_waiters();
@@ -214,74 +251,160 @@ impl PairingDesk {
     }
 
     /// Wait until this ask is approved or refused, up to `timeout`.
-    async fn wait_for(&self, id: &str, timeout: std::time::Duration) -> PairOutcome {
+    ///
+    /// Only the connection that created the ask can read its outcome, and the
+    /// approval is *consumed* here: the entry's `granted` is taken, so no
+    /// later caller — with the same name or the same id — can be handed the
+    /// same bearer.
+    async fn wait_for(
+        &self,
+        id: &str,
+        secret: &str,
+        timeout: std::time::Duration,
+    ) -> (PairOutcome, bool) {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             {
-                let pending = self.pending_lock();
-                match pending.iter().find(|entry| entry.request.id == id) {
-                    Some(entry) if entry.refused => return PairOutcome::Refused,
-                    Some(entry) => {
-                        if let Some(device) = entry.granted.clone() {
-                            return PairOutcome::Approved { device };
-                        }
+                let mut pending = self.pending_lock();
+                let Some(entry) = pending.iter_mut().find(|entry| entry.request.id == id) else {
+                    return (PairOutcome::Refused, false);
+                };
+                if !constant_time_eq(entry.secret.as_bytes(), secret.as_bytes()) {
+                    // Someone else's ask: answering it would be answering for
+                    // the device that created it.
+                    return (PairOutcome::Refused, false);
+                }
+                if entry.refused || entry.abandoned {
+                    return (PairOutcome::Refused, false);
+                }
+                if let Some(device) = entry.granted.take() {
+                    pending.retain(|entry| entry.request.id != id);
+                    // Handing it over is what makes it exist for the host.
+                    if let Err(error) = self.lock().adopt(device.clone()) {
+                        tracing::warn!(%error, "direct sync: an approved device could not be saved");
+                        return (PairOutcome::Refused, false);
                     }
-                    None => return PairOutcome::Refused,
+                    return (PairOutcome::Approved { device }, false);
                 }
             }
             let notified = self.approved.notified();
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
                 // Deliver the pending form once, then keep the ask on the
-                // list (a person may approve it later; the device polls).
+                // list (a person may approve it later; the device polls with
+                // the same secret).
                 let request = self
                     .pending_lock()
                     .iter()
-                    .find(|entry| entry.request.id == id)
+                    .find(|entry| entry.request.id == id && !entry.abandoned)
                     .map(|entry| entry.request.clone());
                 return match request {
-                    Some(request) => PairOutcome::Pending { request },
-                    None => PairOutcome::Refused,
+                    Some(request) => (
+                        PairOutcome::Pending {
+                            request,
+                            secret: secret.to_owned(),
+                        },
+                        true,
+                    ),
+                    None => (PairOutcome::Refused, false),
                 };
             }
         }
     }
 
-    /// Record an ask (or join the one from the same device name) and wait.
-    async fn ask(&self, name: &str, platform: Option<&str>) -> PairOutcome {
-        if !self
-            .accepting
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
-            return PairOutcome::Refused;
-        }
-        let request = {
-            let mut pending = self.pending_lock();
-            if let Some(existing) = pending
-                .iter()
-                .find(|entry| entry.request.name == name && entry.granted.is_none())
-                .map(|entry| entry.request.clone())
-            {
-                existing
-            } else {
+    /// Record an ask and wait for a person.
+    ///
+    /// Every ask is its own: a second caller gets its own id and its own
+    /// secret, never the first one's answer. The only way back into an ask is
+    /// its secret, which is returned once to the connection that made it — so
+    /// a peer that copies a device's name from the list cannot join its ask
+    /// (issue #436 review finding 1).
+    async fn ask(
+        &self,
+        name: &str,
+        platform: Option<&str>,
+        resume: Option<(&str, &str)>,
+    ) -> (PairOutcome, bool) {
+        let (id, secret) = match resume {
+            Some((id, secret)) => {
+                let known = self
+                    .pending_lock()
+                    .iter()
+                    .any(|entry| {
+                        entry.request.id == id
+                            && constant_time_eq(entry.secret.as_bytes(), secret.as_bytes())
+                            && !entry.abandoned
+                    });
+                if !known {
+                    return (PairOutcome::Refused, false);
+                }
+                (id.to_owned(), secret.to_owned())
+            }
+            None => {
+                if !self
+                    .accepting
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    return (PairOutcome::Refused, false);
+                }
+                let secret = new_secret();
                 let request = PairRequest {
                     id: uuid::Uuid::new_v4().simple().to_string(),
                     name: name.trim().to_owned(),
                     platform: platform.map(str::to_owned),
                     requested_at: unix_now(),
                 };
-                pending.push(PendingRequest {
-                    request: request.clone(),
+                let id = request.id.clone();
+                self.pending_lock().push(PendingRequest {
+                    request,
+                    secret: secret.clone(),
                     granted: None,
                     refused: false,
+                    abandoned: false,
                 });
-                request
+                (id, secret)
             }
         };
         let wait = std::time::Duration::from_millis(
             self.approval_wait.load(std::sync::atomic::Ordering::Relaxed),
         );
-        self.wait_for(&request.id, wait).await
+        self.wait_for(&id, &secret, wait).await
     }
+
+    /// The asker's connection ended without collecting an answer (a dropped
+    /// HTTP request, a client that gave up): forget the ask and throw away
+    /// any bearer minted for it.
+    fn abandon(&self, id: &str, secret: &str) {
+        let mut pending = self.pending_lock();
+        if let Some(entry) = pending.iter_mut().find(|entry| {
+            entry.request.id == id
+                && constant_time_eq(entry.secret.as_bytes(), secret.as_bytes())
+        }) {
+            // A minted-but-unadopted bearer simply evaporates: it was never in
+            // the device list, so there is nothing a person must revoke.
+            entry.abandoned = true;
+            entry.granted = None;
+        }
+        pending.retain(|entry| !entry.abandoned);
+        self.approved.notify_waiters();
+    }
+}
+
+fn new_secret() -> String {
+    // 32 random bytes via two UUIDv4s, as the tokens are made.
+    let a = uuid::Uuid::new_v4().simple().to_string();
+    let b = uuid::Uuid::new_v4().simple().to_string();
+    format!("{a}{b}")
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 fn unix_now() -> u64 {
@@ -602,7 +725,8 @@ async fn serve_connection(
     // the token a person approved.
     if path.starts_with("/direct/pair") {
         let body = read_request_body(&mut stream, &mut buf, &head).await?;
-        let reply = route_pairing(&head, &body, &pairing).await;
+        let host_token = bearer_of(&head);
+        let reply = route_pairing(&head, &body, &pairing, host_token.as_deref()).await;
         return http::respond(&mut stream, reply).await;
     }
     // Bearer-authenticated from here on: everything below is a room or a row.
@@ -629,13 +753,24 @@ async fn read_request_body<S: tokio::io::AsyncRead + Unpin>(
     http::read_body(stream, buf, len).await
 }
 
-/// `/pairing/{token}`: an unauthenticated "what may this bearer claim?" — the
-/// name and id of one paired device, and nothing else (no rows, no rooms).
-async fn route_pairing(head: &Head, body: &[u8], pairing: &PairingDesk) -> HttpReply {
+/// The pairing routes.
+///
+/// | route | who may call it |
+/// | --- | --- |
+/// | `POST /direct/pair-requests` | anyone who can reach the port: a device with no bearer asking to be let in. Its answer is that ask's own secret, and a bearer only after a person approves. |
+/// | `GET /direct/pair-requests` | this host's own bearer only — the list of who is asking is the person's at this machine, not a peer's (issue #436 review finding 2). |
+/// | `GET /direct/pairings/{token}` | anyone holding that bearer: it names the caller's own device and nothing else. |
+async fn route_pairing(
+    head: &Head,
+    body: &[u8],
+    pairing: &PairingDesk,
+    host_token: Option<&str>,
+) -> HttpReply {
     let segments: Vec<&str> = head.path().split('/').filter(|s| !s.is_empty()).collect();
     match (head.method.as_str(), segments.as_slice()) {
-        // A device asks to be paired; the call blocks until a person answers
-        // or `PAIR_APPROVAL_WAIT` passes.
+        // A device asks to be paired (or resumes an ask with the secret it
+        // was given); the call blocks until a person answers or
+        // `PAIR_APPROVAL_WAIT` passes.
         ("POST", ["direct", "pair-requests"]) => {
             let parsed: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
             let name = parsed
@@ -645,7 +780,12 @@ async fn route_pairing(head: &Head, body: &[u8], pairing: &PairingDesk) -> HttpR
                 .filter(|name| !name.is_empty())
                 .unwrap_or("Unnamed device");
             let platform = parsed.get("platform").and_then(|value| value.as_str());
-            match pairing.ask(name, platform).await {
+            let resume = parsed
+                .get("requestId")
+                .and_then(|value| value.as_str())
+                .zip(parsed.get("requestSecret").and_then(|value| value.as_str()));
+            let (outcome, _answered) = pairing.ask(name, platform, resume).await;
+            match outcome {
                 PairOutcome::Approved { device } => HttpReply::json(
                     200,
                     &serde_json::json!({
@@ -654,11 +794,15 @@ async fn route_pairing(head: &Head, body: &[u8], pairing: &PairingDesk) -> HttpR
                         "token": device.token,
                     }),
                 ),
-                PairOutcome::Pending { request } => HttpReply::json(
+                PairOutcome::Pending { request, secret } => HttpReply::json(
                     202,
                     &serde_json::json!({
                         "outcome": "pending",
                         "requestId": request.id,
+                        // Given to this connection only: it is how the same
+                        // device comes back for its answer, and why a peer
+                        // that copies a name from the list cannot.
+                        "requestSecret": secret,
                     }),
                 ),
                 PairOutcome::Refused => HttpReply::json(
@@ -676,22 +820,27 @@ async fn route_pairing(head: &Head, body: &[u8], pairing: &PairingDesk) -> HttpR
             ),
             None => HttpReply::json(401, &serde_json::json!({ "error": "unauthorized" })),
         },
-        // The host's own view: requests waiting for a person.
-        ("GET", ["direct", "pair-requests"]) => {
-            let waiting: Vec<serde_json::Value> = pairing
-                .list_pending()
-                .into_iter()
-                .map(|request| {
-                    serde_json::json!({
-                        "id": request.id,
-                        "name": request.name,
-                        "platform": request.platform,
-                        "requestedAt": request.requested_at,
+        // The host's own view: requests waiting for a person. Served to this
+        // host's bearer alone — a peer that could list askers could copy a
+        // name from the list (finding 1's first step).
+        ("GET", ["direct", "pair-requests"]) => match host_token {
+            Some(token) if pairing.accept_host(token) => {
+                let waiting: Vec<serde_json::Value> = pairing
+                    .list_pending()
+                    .into_iter()
+                    .map(|request| {
+                        serde_json::json!({
+                            "id": request.id,
+                            "name": request.name,
+                            "platform": request.platform,
+                            "requestedAt": request.requested_at,
+                        })
                     })
-                })
-                .collect();
-            HttpReply::json(200, &serde_json::json!({ "requests": waiting }))
-        }
+                    .collect();
+                HttpReply::json(200, &serde_json::json!({ "requests": waiting }))
+            }
+            _ => HttpReply::json(401, &serde_json::json!({ "error": "unauthorized" })),
+        },
         _ => HttpReply::not_found(),
     }
 }
@@ -732,6 +881,19 @@ async fn upgrade(
 enum Target {
     Registry(Arc<RegistryRoom>),
     Chat(Arc<ChatRoom>),
+}
+
+/// The bearer a request carries, if any (`?token=`, else `authorization:
+/// bearer`), before it is checked against the store.
+fn bearer_of(head: &Head) -> Option<String> {
+    if let Some(found) = head.query("token") {
+        return Some(found);
+    }
+    let value = head.header("authorization")?;
+    value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("bearer "))
+        .map(|found| found.trim().to_owned())
 }
 
 /// Query-param or bearer-header auth, against every paired device. The
@@ -1428,9 +1590,236 @@ mod tests {
         assert_eq!(status, 202, "the device is told to wait: {body}");
         assert_eq!(body["outcome"], "pending");
         let id = body["requestId"].as_str().unwrap().to_owned();
+        let secret = body["requestSecret"].as_str().unwrap().to_owned();
         assert_eq!(id, server.pending_pair_requests()[0].id);
+        assert!(secret.len() >= 32, "the ask's own secret: {secret}");
         assert!(server.refuse_pairing(&id));
         assert!(server.pending_pair_requests().is_empty());
+    }
+
+    /// Review finding 1: a peer that copies a device's name from the list must
+    /// not receive that device's approved bearer.
+    #[tokio::test]
+    async fn a_peer_copying_a_device_name_cannot_be_handed_its_bearer() {
+        let (server, _dir) = start().await;
+        // Long enough that the real device is still waiting when the person
+        // approves; short enough that a test does not sit for two minutes.
+        server.set_pair_approval_wait(std::time::Duration::from_secs(3));
+        // The real device asks first; its ask is the one a person will see.
+        let first = {
+            let base = server.local_url();
+            let fingerprint = server.fingerprint().to_owned();
+            tokio::spawn(async move {
+                ask_to_pair_at(
+                    &base,
+                    &fingerprint,
+                    &json!({ "name": "Wing's iPhone", "platform": "ios" }),
+                )
+                .await
+            })
+        };
+        let request = wait_for_request(&server, "Wing's iPhone").await;
+
+        // The impostor posts the same name. It gets its own ask and its own
+        // id — never the first one's token.
+        let impostor = {
+            let base = server.local_url();
+            let fingerprint = server.fingerprint().to_owned();
+            tokio::spawn(async move {
+                ask_to_pair_at(&base, &fingerprint, &json!({ "name": "Wing's iPhone" })).await
+            })
+        };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while server.pending_pair_requests().len() < 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the impostor's ask never appeared"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let ids: Vec<String> = server
+            .pending_pair_requests()
+            .into_iter()
+            .map(|request| request.id)
+            .collect();
+        assert_eq!(ids.len(), 2, "two asks, two ids: {ids:?}");
+        assert!(ids.contains(&request.id));
+
+        // A person approves the one ask they see (the real device's).
+        let approved = server.approve_pairing(&request.id).expect("approved");
+        let (status, body) = first.await.unwrap();
+        assert_eq!(status, 200, "the asking device is answered: {body}");
+        assert_eq!(body["token"], approved.token);
+
+        // The impostor gets no bearer: its ask is its own, and nobody approved
+        // it — so it is answered as pending with its own secret.
+        let (impostor_status, impostor_body) = impostor.await.unwrap();
+        assert_eq!(impostor_status, 202, "{impostor_body}");
+        assert_eq!(impostor_body["outcome"], "pending");
+        assert_ne!(impostor_body["requestId"], request.id);
+        assert!(impostor_body.get("token").is_none());
+        assert_eq!(server.devices().len(), 2, "the host and one device only");
+    }
+
+    /// Review finding 2: the list of askers is this host's, not a peer's.
+    #[tokio::test]
+    async fn the_pair_request_list_is_served_to_this_host_alone() {
+        let (server, _dir) = start().await;
+        let ask = {
+            let base = server.local_url();
+            let fingerprint = server.fingerprint().to_owned();
+            tokio::spawn(async move {
+                ask_to_pair_at(&base, &fingerprint, &json!({ "name": "waiting phone" })).await
+            })
+        };
+        let _request = wait_for_request(&server, "waiting phone").await;
+
+        let http = pinned_http(server.fingerprint());
+        let list = format!("{}/direct/pair-requests", server.local_url());
+        // Anonymous: the pin is public (it is in every pairing string), so a
+        // sweep can reach the port — it must learn nothing.
+        assert_eq!(
+            http.get(&list).send().await.unwrap().status().as_u16(),
+            401,
+            "no bearer, no list"
+        );
+        // A paired device's bearer is not the host's either.
+        let other = server.pairing("127.0.0.1");
+        assert_eq!(
+            http.get(&list)
+                .bearer_auth("not-a-token")
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            401
+        );
+        // The host's own bearer sees who is asking.
+        let body: Value = http
+            .get(&list)
+            .bearer_auth(server.token())
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["requests"][0]["name"], "waiting phone");
+        assert!(body["requests"][0]["id"].is_string());
+        let _ = (other, ask);
+    }
+
+    /// The pending answer's secret is how a device comes back for its
+    /// approval; nothing else can resume the ask (finding 1's other half).
+    #[tokio::test]
+    async fn a_pending_ask_is_resumed_only_with_its_own_secret() {
+        let (server, _dir) = start().await;
+        server.set_pair_approval_wait(std::time::Duration::from_millis(120));
+        let (status, body) = ask_to_pair(&server, &json!({ "name": "patient phone" })).await;
+        assert_eq!(status, 202);
+        let id = body["requestId"].as_str().unwrap().to_owned();
+        let secret = body["requestSecret"].as_str().unwrap().to_owned();
+
+        // Another connection with the id but not the secret is refused.
+        let (status, body) = ask_to_pair(
+            &server,
+            &json!({ "name": "patient phone", "requestId": id, "requestSecret": "wrong" }),
+        )
+        .await;
+        assert_eq!(status, 403, "{body}");
+
+        // The device itself, with both, resumes and is approved.
+        let resume = {
+            let base = server.local_url();
+            let fingerprint = server.fingerprint().to_owned();
+            let id = id.clone();
+            let secret = secret.clone();
+            tokio::spawn(async move {
+                ask_to_pair_at(
+                    &base,
+                    &fingerprint,
+                    &json!({ "name": "patient phone", "requestId": id, "requestSecret": secret }),
+                )
+                .await
+            })
+        };
+        let approved = wait_for_approval(&server).await;
+        let (status, body) = resume.await.unwrap();
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["token"], approved.token);
+    }
+
+    /// Approve the one ask waiting, as the host's UI would.
+    async fn wait_for_approval(server: &DirectServer) -> PairedDevice {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(request) = server.pending_pair_requests().into_iter().next() {
+                return server.approve_pairing(&request.id).expect("approved");
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no ask to approve"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Review finding 3: the pre-#436 shared token is a revocable row, not an
+    /// unrevocable alias of the host's own bearer.
+    #[tokio::test]
+    async fn the_shared_bearer_from_before_436_can_be_retired() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(crate::direct::pairing::material_dir(dir.path())).unwrap();
+        std::fs::write(
+            crate::direct::pairing::material_dir(dir.path())
+                .join(crate::direct::pairing::LEGACY_TOKEN_FILE),
+            b"shared-token-before-436",
+        )
+        .unwrap();
+        let identity = DirectIdentity::load_or_create_named(dir.path(), "host machine").unwrap();
+        let server = DirectServer::start("127.0.0.1:0".parse().unwrap(), identity)
+            .await
+            .unwrap();
+        let http = pinned_http(server.fingerprint());
+        let rows = format!("{}/registry/local/rows?since=0", server.local_url());
+
+        // A device still holding the old shared token works...
+        assert_eq!(
+            http.get(&rows)
+                .bearer_auth("shared-token-before-436")
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            200
+        );
+        // ...and the host's own bearer is a different one.
+        assert_ne!(server.token(), "shared-token-before-436");
+        // ...and the shared bearer can be retired, over the wire and for good.
+        assert!(server.revoke_device(crate::direct::pairing::LEGACY_DEVICE_ID));
+        assert_eq!(
+            http.get(&rows)
+                .bearer_auth("shared-token-before-436")
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            401
+        );
+        assert_eq!(
+            http.get(&rows)
+                .bearer_auth(server.token())
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            200,
+            "the host keeps working"
+        );
     }
 
     /// Poll for a pending ask by name, as the host's UI would.

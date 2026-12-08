@@ -12,6 +12,11 @@
 //! informational: the pin decides trust, so a reader that does not know the
 //! parameter still verifies the pairing.
 //!
+//! The token in that string is the host's **own** bearer ([`DEFAULT_DEVICE_ID`]),
+//! which is how a person pairs a device by hand. A device that pairs from the
+//! host's screen asks instead and gets a bearer of its own (see
+//! [`super::server`]).
+//!
 //! The pin is the whole trust decision: the client verifies the server's leaf
 //! certificate by comparing its SHA-256 with the pinned value, and never
 //! consults a root store. Names in the certificate exist only so a human (or
@@ -30,8 +35,9 @@ pub const PAIRING_SCHEME: &str = "crosspond-sync";
 /// Files under `<data dir>/direct/`.
 pub const CERT_FILE: &str = "cert.der";
 pub const KEY_FILE: &str = "key.der";
-/// The pre-#436 single bearer. Read once into [`DEFAULT_DEVICE_ID`] so a
-/// device paired before per-device tokens keeps working; never written again.
+/// The pre-#436 single bearer. Imported once as the [`LEGACY_DEVICE_ID`] row
+/// — so a device paired before per-device tokens keeps working — and the file
+/// is then removed, so revoking that row sticks across restarts.
 pub const LEGACY_TOKEN_FILE: &str = "token";
 /// Every paired device, with its own bearer (issue #436 §4).
 pub const DEVICES_FILE: &str = "devices.json";
@@ -45,6 +51,15 @@ pub const DEFAULT_PORT: u16 = 47821;
 /// engine's self-client dials with. A stable id, so restarts keep the string
 /// a person copied yesterday.
 pub const DEFAULT_DEVICE_ID: &str = "host";
+
+/// The row the pre-#436 `direct/token` becomes. A normal, revocable device:
+/// every device that paired before per-device bearers holds this one token,
+/// and cutting them all off is deleting this row (they then re-pair, each
+/// getting its own).
+pub const LEGACY_DEVICE_ID: &str = "legacy";
+
+/// What the legacy row is called in the device list.
+pub const LEGACY_DEVICE_NAME: &str = "Paired before per-device tokens";
 
 /// One device the host lets in. Its bearer is the whole credential; the id
 /// and name exist so a person can see the list and revoke one line of it.
@@ -63,6 +78,10 @@ pub struct PairedDevice {
     /// Unix seconds the pairing was made (0 for a migrated legacy token).
     #[serde(default)]
     pub paired_at: u64,
+    /// The pre-#436 shared bearer, kept as one revocable row (see
+    /// [`LEGACY_DEVICE_ID`]). Never set on a device this version paired.
+    #[serde(default)]
+    pub legacy: bool,
 }
 
 /// The host's per-device bearer store (`<data dir>/direct/devices.json`,
@@ -75,51 +94,70 @@ pub struct DeviceTokens {
 }
 
 impl DeviceTokens {
-    /// Load the store, migrating the pre-#436 `direct/token` into the default
-    /// device the first time. `local_name` names that default entry (the
-    /// host's machine name) when it has to be created.
+    /// Load the store, importing the pre-#436 `direct/token` the first time.
+    ///
+    /// That shared token becomes the [`LEGACY_DEVICE_ID`] row rather than the
+    /// host's own: devices still holding it keep working, but they hold a row
+    /// a person can revoke — which the single shared bearer could never be.
+    /// Revoking it is how a host retires the old credential; those devices
+    /// then pair again, each with its own bearer.
     pub fn load(data_dir: &Path, local_name: &str) -> std::io::Result<Self> {
         let dir = material_dir(data_dir);
         std::fs::create_dir_all(&dir)?;
         let path = dir.join(DEVICES_FILE);
-        let devices: Vec<PairedDevice> = match read(&path) {
+        let mut devices: Vec<PairedDevice> = match read(&path) {
             Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                // A store that cannot be read is regenerated: the default
-                // entry is what a printed pairing string carries, and a
-                // corrupt file would otherwise fail every boot.
+                // A store that cannot be read is regenerated: the host entry
+                // is what a printed pairing string carries, and a corrupt
+                // file would otherwise fail every boot.
                 tracing::warn!(%error, "direct sync: devices.json unreadable; starting over");
                 Vec::new()
             }),
             None => Vec::new(),
         };
-        let legacy = read(&dir.join(LEGACY_TOKEN_FILE))
+        let legacy_path = dir.join(LEGACY_TOKEN_FILE);
+        if let Some(token) = read(&legacy_path)
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .map(|token| token.trim().to_owned())
-            .filter(|token| !token.is_empty());
-        let mut store = Self { path, devices };
-        if let Some(token) = legacy {
-            // The old token was the host's own, printed in pairing.txt and
-            // used by its self-client: it becomes the default device.
-            if store.find(DEFAULT_DEVICE_ID).is_none() {
-                store.devices.insert(0, PairedDevice {
-                    id: DEFAULT_DEVICE_ID.to_owned(),
-                    name: local_name.to_owned(),
-                    token,
-                    platform: None,
-                    paired_at: 0,
-                });
+            .filter(|token| !token.is_empty())
+        {
+            if let Some(existing) = devices.iter_mut().find(|device| device.token == token) {
+                existing.legacy = true;
+                // An earlier build adopted the shared token as the host's
+                // own. The host gets its own bearer now, and the shared one
+                // stays as the revocable legacy row.
+                if existing.id == DEFAULT_DEVICE_ID {
+                    existing.token = new_token();
+                    existing.legacy = false;
+                    existing.paired_at = now_secs();
+                    if devices.iter().all(|device| device.id != LEGACY_DEVICE_ID) {
+                        devices.push(legacy_entry(token));
+                    }
+                }
+            } else if devices.iter().all(|device| device.id != LEGACY_DEVICE_ID) {
+                devices.push(legacy_entry(token));
             }
+            // The file is the "already imported" marker: removing it is what
+            // makes a revocation of the legacy row survive a restart.
+            let _ = std::fs::remove_file(&legacy_path);
         }
-        if store.find(DEFAULT_DEVICE_ID).is_none() {
-            let token = new_token();
-            store.devices.insert(0, PairedDevice {
+        match devices.iter_mut().find(|device| device.id == DEFAULT_DEVICE_ID) {
+            Some(host) => {
+                // The host row is named after this machine, always.
+                host.name = local_name.to_owned();
+            }
+            None => devices.push(PairedDevice {
                 id: DEFAULT_DEVICE_ID.to_owned(),
                 name: local_name.to_owned(),
-                token,
+                token: new_token(),
                 platform: None,
                 paired_at: now_secs(),
-            });
+                legacy: false,
+            }),
         }
+        // The host's own row first; the rest keep their order.
+        devices.sort_by_key(|device| device.id != DEFAULT_DEVICE_ID);
+        let store = Self { path, devices };
         store.save()?;
         Ok(store)
     }
@@ -141,20 +179,41 @@ impl DeviceTokens {
 
     /// Mint a bearer for one device and persist it.
     pub fn issue(&mut self, name: &str, platform: Option<&str>) -> std::io::Result<PairedDevice> {
-        let device = PairedDevice {
-            id: uuid::Uuid::new_v4().simple().to_string(),
-            name: name.trim().to_owned(),
-            token: new_token(),
-            platform: platform.map(str::to_owned),
-            paired_at: now_secs(),
-        };
+        let device = self.mint(name, platform);
         self.devices.push(device.clone());
         self.save()?;
         Ok(device)
     }
 
+    /// Mint a device and its bearer **without persisting it**: an approved
+    /// ask whose connection never collects the answer must not leave a
+    /// working device behind. [`Self::adopt`] is the other half, called when
+    /// the asking connection takes the token.
+    pub fn mint(&self, name: &str, platform: Option<&str>) -> PairedDevice {
+        PairedDevice {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            name: name.trim().to_owned(),
+            token: new_token(),
+            platform: platform.map(str::to_owned),
+            paired_at: now_secs(),
+            legacy: false,
+        }
+    }
+
+    /// Persist a previously [`Self::mint`]ed device: the moment its bearer
+    /// starts to exist for the host.
+    pub fn adopt(&mut self, device: PairedDevice) -> std::io::Result<()> {
+        if self.find(&device.id).is_none() {
+            self.devices.push(device);
+            self.save()?;
+        }
+        Ok(())
+    }
+
     /// Forget one device's bearer. Its next request is a 401, and the
-    /// pairing string it kept no longer grants anything.
+    /// pairing string it kept no longer grants anything. The legacy row
+    /// (the pre-#436 shared token) is revoked exactly like any other, which
+    /// is how the one shared bearer is retired.
     pub fn revoke(&mut self, id: &str) -> std::io::Result<bool> {
         let before = self.devices.len();
         // The host's own entry is not a pairing to revoke: the engine's
@@ -189,6 +248,17 @@ impl DeviceTokens {
         let bytes = serde_json::to_vec_pretty(&self.devices)
             .map_err(|error| std::io::Error::other(format!("devices.json: {error}")))?;
         write_secret(&self.path, &bytes)
+    }
+}
+
+fn legacy_entry(token: String) -> PairedDevice {
+    PairedDevice {
+        id: LEGACY_DEVICE_ID.to_owned(),
+        name: LEGACY_DEVICE_NAME.to_owned(),
+        token,
+        platform: None,
+        paired_at: 0,
+        legacy: true,
     }
 }
 
@@ -694,26 +764,74 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_shared_token_migrates_into_the_default_device() {
+    fn the_pre_436_shared_token_becomes_one_revocable_legacy_row() {
         let dir = tempfile::tempdir().unwrap();
         let material = material_dir(dir.path());
         std::fs::create_dir_all(&material).unwrap();
         // What a pre-#436 host wrote: one bearer for every device.
-        std::fs::write(material.join(LEGACY_TOKEN_FILE), b"legacy-token-1234").unwrap();
+        std::fs::write(material.join(LEGACY_TOKEN_FILE), b"shared-token-before-436").unwrap();
         let identity = DirectIdentity::load_or_create_named(dir.path(), "CRCRのMac Studio").unwrap();
-        let default = identity.tokens.default_device();
-        assert_eq!(default.id, DEFAULT_DEVICE_ID);
-        assert_eq!(default.token, "legacy-token-1234");
-        assert_eq!(default.name, "CRCRのMac Studio");
-        // The pairing string a person copied before the upgrade still works.
-        assert_eq!(
-            identity.pairing("box.ts.net", 1).token,
-            "legacy-token-1234"
-        );
-        // And it is written as a device store, so the next load is the list.
-        assert!(material.join(DEVICES_FILE).is_file());
-        let again = DirectIdentity::load_or_create_named(dir.path(), "other name").unwrap();
-        assert_eq!(again.tokens.default_device().token, "legacy-token-1234");
+
+        // A device still holding the old token keeps working...
+        let legacy = identity
+            .tokens
+            .device_for("shared-token-before-436")
+            .expect("the old token still lets its devices in");
+        assert_eq!(legacy.id, LEGACY_DEVICE_ID);
+        assert!(legacy.legacy);
+
+        // ...but the host's own bearer is its own, not the shared one.
+        let host = identity.tokens.default_device();
+        assert_eq!(host.id, DEFAULT_DEVICE_ID);
+        assert_eq!(host.name, "CRCRのMac Studio");
+        assert_ne!(host.token, "shared-token-before-436");
+        assert_eq!(identity.pairing("box.ts.net", 1).token, host.token);
+
+        // The single shared bearer can be retired — which it never could
+        // when it *was* the host entry (review finding 3).
+        assert!(material.join(LEGACY_TOKEN_FILE).is_file() == false, "the file is the import marker and is gone");
+        let mut tokens = identity.tokens.clone();
+        assert!(tokens.revoke(LEGACY_DEVICE_ID).unwrap());
+        assert!(!tokens.accepts("shared-token-before-436"));
+        assert!(tokens.accepts(&host.token), "the host keeps its own");
+    }
+
+    #[test]
+    fn a_store_that_adopted_the_shared_token_as_the_host_moves_it_aside() {
+        // The first cut of #436 wrote the old token into the `host` row. An
+        // upgrade from that build must still end with a revocable legacy row
+        // and a host bearer of its own.
+        let dir = tempfile::tempdir().unwrap();
+        let material = material_dir(dir.path());
+        std::fs::create_dir_all(&material).unwrap();
+        std::fs::write(material.join(LEGACY_TOKEN_FILE), b"shared-token-before-436").unwrap();
+        std::fs::write(
+            material.join(DEVICES_FILE),
+            br#"[{"id":"host","name":"old","token":"shared-token-before-436","platform":null,"paired_at":0}]"#,
+        )
+        .unwrap();
+        let mut identity = DirectIdentity::load_or_create_named(dir.path(), "host").unwrap();
+        let host = identity.tokens.default_device().clone();
+        assert_ne!(host.token, "shared-token-before-436");
+        let legacy = identity
+            .tokens
+            .device_for("shared-token-before-436")
+            .expect("the shared token moved to the legacy row");
+        assert_eq!(legacy.id, LEGACY_DEVICE_ID);
+        assert!(identity.tokens.revoke(LEGACY_DEVICE_ID).unwrap());
+    }
+
+    #[test]
+    fn a_revoked_legacy_row_stays_revoked_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let material = material_dir(dir.path());
+        std::fs::create_dir_all(&material).unwrap();
+        std::fs::write(material.join(LEGACY_TOKEN_FILE), b"shared-token-before-436").unwrap();
+        let mut identity = DirectIdentity::load_or_create_named(dir.path(), "host").unwrap();
+        assert!(identity.tokens.revoke(LEGACY_DEVICE_ID).unwrap());
+        // A restart must not resurrect it from the old file.
+        let again = DirectIdentity::load_or_create_named(dir.path(), "host").unwrap();
+        assert!(!again.tokens.accepts("shared-token-before-436"));
         assert_eq!(again.tokens.devices().len(), 1);
     }
 

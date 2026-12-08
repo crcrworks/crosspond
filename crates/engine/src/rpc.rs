@@ -3819,9 +3819,11 @@ impl EngineRpc {
                     "platform": device.platform,
                     "pairedAt": device.paired_at,
                     // The bearer is never listed: the list says who is in,
-                    // not what they hold. `isHost` is the entry that cannot
-                    // be revoked.
+                    // not what they hold. `isHost` cannot be revoked (its
+                    // self-client needs it); `legacy` is the pre-#436 shared
+                    // token, revocable like any other device.
                     "isHost": device.id == zeron_sync::direct::pairing::DEFAULT_DEVICE_ID,
+                    "legacy": device.legacy,
                 })
             })
             .collect();
