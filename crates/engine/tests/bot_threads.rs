@@ -407,7 +407,10 @@ impl Rig {
             prompts,
             Arc::default(),
         );
-        Self { turns: Some(turns), ..rig }
+        Self {
+            turns: Some(turns),
+            ..rig
+        }
     }
 
     /// Let the held turn of `chat` finish (one permit ends one turn).
@@ -943,7 +946,10 @@ async fn a_new_user_message_starts_a_new_turn_for_the_thread_limit() {
             && rig.core.sessions.answered_message(&chat_id).as_deref() == Some(&first)
     })
     .await;
-    assert!(rig.core.sessions.has_run(&chat_id), "the session parked warm");
+    assert!(
+        rig.core.sessions.has_run(&chat_id),
+        "the session parked warm"
+    );
 
     // The person's next message joins that warm run. Its turn is this message,
     // so it starts a cohort of its own: the fourth thread is admitted.
@@ -963,7 +969,8 @@ async fn a_new_user_message_starts_a_new_turn_for_the_thread_limit() {
     );
     let spawned = rig.spawn("ada", "the next turn's work").await;
     assert_eq!(
-        spawned["parentTurnId"], second.as_str(),
+        spawned["parentTurnId"],
+        second.as_str(),
         "the new turn, not the one before it: {spawned}"
     );
     assert_eq!(
