@@ -9,11 +9,29 @@
 //! http /chat2/{chat}/checkpoint-part one slice of a large checkpoint
 //! http /chat2/{chat}/rows            rows pull / push
 //! http /chat2/{chat}/heal            relay-layer heal (not offered: 404)
-//! http /healthz                      unauthenticated liveness
+//! http /healthz                      unauthenticated identity (see below)
+//! http /pairing/{token}              unauthenticated: what a bearer may claim
+//! http /direct/pair-requests         this host only: list/approve/revoke
 //! ```
 //!
 //! TLS is mandatory and self-signed; the bearer rides in `?token=` on dials
 //! and `authorization: bearer` on HTTPS. There is no plaintext mode.
+//!
+//! `/healthz` used to answer `ok` to anyone who asked, which proves only that
+//! *something* listens. It now answers a product identity
+//! ([`HostIdentity`]: `product: "crosspond"`, the machine name, the port)
+//! unauthenticated — a discovery sweep needs that much to tell a Crosspond
+//! host from any other listener — and nothing more.
+//!
+//! # Per-device bearers (issue #436 §4)
+//!
+//! One shared bearer could not be revoked: taking one device away meant
+//! re-pairing every other one. Each device now gets its own token
+//! ([`DeviceTokens`]). The first contact is a request, not a token: the
+//! device posts `/direct/pair-requests` with its name, a person approves it
+//! (from this machine's own UI), and only then is a bearer minted and handed
+//! back once. Revocation is a DELETE of that request's id, and the next
+//! request from that device is a 401.
 
 use std::io;
 use std::net::SocketAddr;
@@ -25,22 +43,252 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
 use super::http::{self, Head, HttpReply, PrefixedStream};
-use super::pairing::{DirectIdentity, Pairing};
+use super::pairing::{DirectIdentity, DeviceTokens, PairedDevice, Pairing};
 use super::rooms::{self, ChatRoom, DirectRooms, RegistryRoom};
+use crate::tailscale::HostIdentity;
 
 /// How long a peer has to send its request head, and later a chat hello.
 const HANDSHAKE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// How long an unapproved device waits for a person at this machine: long
+/// enough to find Settings, short enough that a sweep is not held open.
+pub const PAIR_APPROVAL_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// A running direct listener.
 pub struct DirectServer {
     addr: SocketAddr,
-    identity: DirectIdentity,
+    fingerprint: String,
+    /// This machine's name: `/healthz`'s identity and every device row.
+    device_name: String,
+    /// The bearers this listener accepts, and the pairing requests waiting
+    /// for a person ([`PairingDesk`] wraps both).
+    pairing: Arc<PairingDesk>,
     rooms: Arc<DirectRooms>,
     stop: Arc<Notify>,
     task: tokio::task::JoinHandle<()>,
     /// Live peer connections: cut on shutdown, and by a test that needs to
     /// see a device redial and resync.
     connections: Arc<Connections>,
+}
+
+/// What a device asks for while it has no bearer yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairRequest {
+    /// The id a person approves or refuses — never the device's token.
+    pub id: String,
+    /// What the device calls itself (`Wing's iPhone`).
+    pub name: String,
+    /// `ios` / `macos` / `linux` / … when it said.
+    pub platform: Option<String>,
+    /// Unix seconds the ask arrived.
+    pub requested_at: u64,
+}
+
+/// Outcome of one ask: another ask from the same named device joins it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PairOutcome {
+    /// A person approved it; the token is handed over once and never stored
+    /// in the request list.
+    Approved { device: PairedDevice },
+    /// Nobody approved it in time (or the host is not taking askers).
+    Pending { request: PairRequest },
+    Refused,
+}
+
+/// Bearers plus the approvals in flight. The listener is the only writer;
+/// reads are cheap (a handful of devices).
+struct PairingDesk {
+    tokens: std::sync::Mutex<DeviceTokens>,
+    pending: std::sync::Mutex<Vec<PendingRequest>>,
+    /// Set when this host takes pairing requests; a host on a public bind
+    /// with nobody watching leaves it off.
+    accepting: std::sync::atomic::AtomicBool,
+    approved: tokio::sync::Notify,
+    /// How long one ask waits for a person (`PAIR_APPROVAL_WAIT` in
+    /// production; a test shortens it).
+    approval_wait: std::sync::atomic::AtomicU64,
+}
+
+struct PendingRequest {
+    request: PairRequest,
+    /// `Some` once a person approved it (the minted device), so the device's
+    /// waiting request can answer with its token.
+    granted: Option<PairedDevice>,
+    refused: bool,
+}
+
+impl PairingDesk {
+    fn new(tokens: DeviceTokens) -> Self {
+        Self {
+            tokens: std::sync::Mutex::new(tokens),
+            pending: std::sync::Mutex::new(Vec::new()),
+            accepting: std::sync::atomic::AtomicBool::new(true),
+            approved: tokio::sync::Notify::new(),
+            approval_wait: std::sync::atomic::AtomicU64::new(
+                PAIR_APPROVAL_WAIT.as_millis() as u64,
+            ),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, DeviceTokens> {
+        self.tokens
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn pending_lock(&self) -> std::sync::MutexGuard<'_, Vec<PendingRequest>> {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The device a presented bearer names, if it is still paired.
+    fn accept(&self, token: &str) -> Option<String> {
+        self.lock().device_for(token).map(|device| device.id.clone())
+    }
+
+    fn list_pending(&self) -> Vec<PairRequest> {
+        self.pending_lock()
+            .iter()
+            .filter(|pending| pending.granted.is_none() && !pending.refused)
+            .map(|pending| pending.request.clone())
+            .collect()
+    }
+
+    /// A person at this host said yes. The minted bearer is handed to the
+    /// waiting device exactly once (see [`Self::wait_for`]).
+    fn approve(&self, id: &str) -> Option<PairedDevice> {
+        let (name, platform) = {
+            let mut pending = self.pending_lock();
+            let entry = pending.iter_mut().find(|entry| entry.request.id == id)?;
+            if let Some(device) = entry.granted.clone() {
+                return Some(device);
+            }
+            entry.refused = false;
+            (entry.request.name.clone(), entry.request.platform.clone())
+        };
+        let device = self
+            .lock()
+            .issue(&name, platform.as_deref())
+            .map_err(|error| tracing::warn!(%error, "direct sync: pairing approval could not be saved"))
+            .ok()?;
+        {
+            let mut pending = self.pending_lock();
+            if let Some(entry) = pending.iter_mut().find(|entry| entry.request.id == id) {
+                entry.granted = Some(device.clone());
+            }
+        }
+        self.approved.notify_waiters();
+        Some(device)
+    }
+
+    /// A person said no: the asking device is answered with a refusal it can
+    /// show, and nothing is minted.
+    fn refuse(&self, id: &str) -> bool {
+        let mut pending = self.pending_lock();
+        let Some(entry) = pending.iter_mut().find(|entry| entry.request.id == id) else {
+            return false;
+        };
+        entry.refused = true;
+        entry.granted = None;
+        self.approved.notify_waiters();
+        true
+    }
+
+    /// Revoke one device's bearer: its next request is a 401.
+    fn revoke(&self, id: &str) -> bool {
+        let removed = self.lock().revoke(id).unwrap_or_else(|error| {
+            tracing::warn!(%error, "direct sync: revocation could not be saved");
+            false
+        });
+        if removed {
+            self.pending_lock().retain(|entry| {
+                entry.granted.as_ref().map(|device| device.id.as_str()) != Some(id)
+            });
+        }
+        removed
+    }
+
+    fn devices(&self) -> Vec<PairedDevice> {
+        self.lock().devices().to_vec()
+    }
+
+    /// Wait until this ask is approved or refused, up to `timeout`.
+    async fn wait_for(&self, id: &str, timeout: std::time::Duration) -> PairOutcome {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            {
+                let pending = self.pending_lock();
+                match pending.iter().find(|entry| entry.request.id == id) {
+                    Some(entry) if entry.refused => return PairOutcome::Refused,
+                    Some(entry) => {
+                        if let Some(device) = entry.granted.clone() {
+                            return PairOutcome::Approved { device };
+                        }
+                    }
+                    None => return PairOutcome::Refused,
+                }
+            }
+            let notified = self.approved.notified();
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                // Deliver the pending form once, then keep the ask on the
+                // list (a person may approve it later; the device polls).
+                let request = self
+                    .pending_lock()
+                    .iter()
+                    .find(|entry| entry.request.id == id)
+                    .map(|entry| entry.request.clone());
+                return match request {
+                    Some(request) => PairOutcome::Pending { request },
+                    None => PairOutcome::Refused,
+                };
+            }
+        }
+    }
+
+    /// Record an ask (or join the one from the same device name) and wait.
+    async fn ask(&self, name: &str, platform: Option<&str>) -> PairOutcome {
+        if !self
+            .accepting
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return PairOutcome::Refused;
+        }
+        let request = {
+            let mut pending = self.pending_lock();
+            if let Some(existing) = pending
+                .iter()
+                .find(|entry| entry.request.name == name && entry.granted.is_none())
+                .map(|entry| entry.request.clone())
+            {
+                existing
+            } else {
+                let request = PairRequest {
+                    id: uuid::Uuid::new_v4().simple().to_string(),
+                    name: name.trim().to_owned(),
+                    platform: platform.map(str::to_owned),
+                    requested_at: unix_now(),
+                };
+                pending.push(PendingRequest {
+                    request: request.clone(),
+                    granted: None,
+                    refused: false,
+                });
+                request
+            }
+        };
+        let wait = std::time::Duration::from_millis(
+            self.approval_wait.load(std::sync::atomic::Ordering::Relaxed),
+        );
+        self.wait_for(&request.id, wait).await
+    }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
 }
 
 /// Every accepted peer's task, keyed so the whole set can be cut at once.
@@ -71,12 +319,39 @@ impl Connections {
 }
 
 impl DirectServer {
-    /// Bind and start accepting. `bind` may be `127.0.0.1:0` for an ephemeral
-    /// port (tests); the real engine binds `0.0.0.0:<configured port>` so a
-    /// tailnet/LAN peer can reach it.
+    /// Bind and start accepting on one address. `bind` may be
+    /// `127.0.0.1:0` for an ephemeral port (tests).
     pub async fn start(bind: SocketAddr, identity: DirectIdentity) -> io::Result<Self> {
-        let listener = TcpListener::bind(bind).await?;
-        let addr = listener.local_addr()?;
+        Self::start_many(&[bind], identity).await
+    }
+
+    /// Bind every address in `binds` (the same port on each: the tailnet
+    /// address *and* loopback, so a local client and a tailnet peer reach
+    /// one listener — issue #436 §3). Binding an address that is not up yet
+    /// is skipped, not fatal, as long as at least one binds; `*:0` picks the
+    /// port that every later address then reuses.
+    pub async fn start_many(
+        binds: &[SocketAddr],
+        identity: DirectIdentity,
+    ) -> io::Result<Self> {
+        let mut identity = identity;
+        let mut listeners = Vec::new();
+        let mut port = binds.iter().map(|bind| bind.port()).find(|port| *port != 0);
+        for bind in binds {
+            let bind = SocketAddr::new(bind.ip(), port.unwrap_or(bind.port()));
+            match TcpListener::bind(bind).await {
+                Ok(listener) => {
+                    let local = listener.local_addr()?;
+                    port.get_or_insert(local.port());
+                    listeners.push(listener);
+                }
+                Err(error) if listeners.is_empty() => return Err(error),
+                Err(error) => {
+                    tracing::warn!(%bind, %error, "direct sync: an address did not bind");
+                }
+            }
+        }
+        let addr = listeners[0].local_addr()?;
         let tls = TlsAcceptor::from(
             identity
                 .server_config()
@@ -84,24 +359,54 @@ impl DirectServer {
         );
         let rooms = Arc::new(DirectRooms::new());
         let stop = Arc::new(Notify::new());
-        let token = Arc::new(identity.token.clone());
+        let pairing = Arc::new(PairingDesk::new(identity.take_tokens()));
+        let device_name = identity.device_name.clone();
+        let fingerprint = identity.fingerprint.clone();
         let connections = Arc::new(Connections::default());
         let task = {
             let connections = connections.clone();
             let rooms = rooms.clone();
             let stop = stop.clone();
+            let pairing_loop = pairing.clone();
+            let name_loop = device_name.clone();
             tokio::spawn(async move {
+                // One accept loop per bound address (the tailnet address and
+                // loopback share the port), each feeding the same queue: an
+                // address that is not ready never starves the other.
+                let (accepted_tx, mut accepted_rx) = tokio::sync::mpsc::channel(64);
+                for listener in listeners.drain(..) {
+                    let stop = stop.clone();
+                    let accepted_tx = accepted_tx.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            let accepted = tokio::select! {
+                                _ = stop.notified() => return,
+                                accepted = listener.accept() => accepted,
+                            };
+                            let Ok(pair) = accepted else {
+                                continue;
+                            };
+                            if accepted_tx.send(pair).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+                drop(accepted_tx);
                 loop {
-                    let accepted = tokio::select! {
+                    let Some((socket, peer)) = (tokio::select! {
                         _ = stop.notified() => return,
-                        accepted = listener.accept() => accepted,
-                    };
-                    let Ok((socket, peer)) = accepted else {
-                        continue;
+                        pair = accepted_rx.recv() => pair,
+                    }) else {
+                        return;
                     };
                     let tls = tls.clone();
                     let rooms = rooms.clone();
-                    let token = token.clone();
+                    let pairing = pairing_loop.clone();
+                    let identity = IdentityInfo {
+                        name: name_loop.clone(),
+                        port: addr.port(),
+                    };
                     connections.spawn(async move {
                         let Ok(stream) = tokio::time::timeout(HANDSHAKE_DEADLINE, tls.accept(socket))
                             .await
@@ -111,7 +416,7 @@ impl DirectServer {
                         else {
                             return;
                         };
-                        if let Err(err) = serve_connection(stream, rooms, &token).await {
+                        if let Err(err) = serve_connection(stream, rooms, pairing, identity).await {
                             tracing::debug!(%peer, error = %err, "direct connection ended");
                         }
                     });
@@ -120,7 +425,9 @@ impl DirectServer {
         };
         Ok(Self {
             addr,
-            identity,
+            fingerprint,
+            device_name,
+            pairing,
             rooms,
             stop,
             task,
@@ -146,16 +453,83 @@ impl DirectServer {
         self.url_for("127.0.0.1")
     }
 
+    /// The pairing string for this host's *own* bearer — what `pairing.txt`
+    /// holds and what a person pastes on a device.
     pub fn pairing(&self, host: &str) -> Pairing {
-        self.identity.pairing(host, self.addr.port())
+        let device = self.pairing.lock().default_device().clone();
+        Pairing {
+            host: host.to_owned(),
+            port: self.addr.port(),
+            token: device.token,
+            fingerprint: self.fingerprint.clone(),
+            name: Some(self.device_name.clone()),
+        }
     }
 
-    pub fn token(&self) -> &str {
-        &self.identity.token
+    /// This machine's name, as `/healthz` and every device row show it.
+    pub fn device_name(&self) -> &str {
+        &self.device_name
+    }
+
+    /// The host's own bearer (the `DEFAULT_DEVICE_ID` device): a self-client
+    /// dials with it, and it is what `pairing()` carries.
+    pub fn token(&self) -> String {
+        self.pairing.lock().default_device().token.clone()
     }
 
     pub fn fingerprint(&self) -> &str {
-        &self.identity.fingerprint
+        &self.fingerprint
+    }
+
+    /// Every device this host lets in, own entry first.
+    pub fn devices(&self) -> Vec<PairedDevice> {
+        self.pairing.devices()
+    }
+
+    /// Asks waiting for a person at this machine.
+    pub fn pending_pair_requests(&self) -> Vec<PairRequest> {
+        self.pairing.list_pending()
+    }
+
+    /// Approve one ask by its id (`Settings → Devices`). `None` = unknown id.
+    pub fn approve_pairing(&self, id: &str) -> Option<PairedDevice> {
+        self.pairing.approve(id)
+    }
+
+    /// Refuse one ask by its id. `false` = unknown id.
+    pub fn refuse_pairing(&self, id: &str) -> bool {
+        self.pairing.refuse(id)
+    }
+
+    /// Revoke one device: its bearer stops working at once, and the request
+    /// list forgets it.
+    pub fn revoke_device(&self, id: &str) -> bool {
+        self.pairing.revoke(id)
+    }
+
+    /// How long an ask waits before it is answered as pending (the request
+    /// stays on the list for a person to approve later).
+    pub fn set_pair_approval_wait(&self, wait: std::time::Duration) {
+        self.pairing
+            .approval_wait
+            .store(wait.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether this host takes pairing requests at all.
+    pub fn set_accepting_pairings(&self, accepting: bool) {
+        self.pairing
+            .accepting
+            .store(accepting, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The identity `/healthz` answers.
+    pub fn identity(&self) -> HostIdentity {
+        HostIdentity {
+            product: HostIdentity::PRODUCT.to_owned(),
+            name: self.device_name.clone(),
+            port: self.addr.port(),
+            pairing: true,
+        }
     }
 
     pub fn rooms(&self) -> Arc<DirectRooms> {
@@ -185,34 +559,141 @@ impl Drop for DirectServer {
     }
 }
 
+/// What every connection needs to know about the host it reached.
+#[derive(Clone)]
+struct IdentityInfo {
+    name: String,
+    port: u16,
+}
+
 async fn serve_connection(
     mut stream: TlsStream<tokio::net::TcpStream>,
     rooms: Arc<DirectRooms>,
-    token: &str,
+    pairing: Arc<PairingDesk>,
+    identity: IdentityInfo,
 ) -> io::Result<()> {
     let mut buf = Vec::new();
     let Some(head) = http::read_head(&mut stream, &mut buf).await? else {
         return Ok(());
     };
+    let path = head.path().to_owned();
     // `/health` is what the client's edge health probe asks for: the same
-    // answer, so a paired device needs no special case.
-    if matches!(head.path(), "/healthz" | "/health") {
-        return http::respond(&mut stream, HttpReply::text(200, "ok")).await;
+    // answer, so a paired device needs no special case. The answer names the
+    // product and the machine — a discovery sweep's "are you a host?" — and
+    // never a secret.
+    if matches!(path.as_str(), "/healthz" | "/health") {
+        let identity = HostIdentity {
+            product: HostIdentity::PRODUCT.to_owned(),
+            name: identity.name,
+            port: identity.port,
+            pairing: true,
+        };
+        return http::respond(
+            &mut stream,
+            HttpReply {
+                status: 200,
+                headers: vec![("content-type", "application/json".into())],
+                body: identity.to_json(),
+            },
+        )
+        .await;
     }
-    if !authorized(&head, token) {
+    // Pairing: a device with no bearer yet asks to be let in, then collects
+    // the token a person approved.
+    if path.starts_with("/direct/pair") {
+        let body = read_request_body(&mut stream, &mut buf, &head).await?;
+        let reply = route_pairing(&head, &body, &pairing).await;
+        return http::respond(&mut stream, reply).await;
+    }
+    // Bearer-authenticated from here on: everything below is a room or a row.
+    if authorized_device(&head, &pairing).is_none() {
         return http::respond(&mut stream, HttpReply::text(401, "unauthorized")).await;
     }
     if head.is_websocket_upgrade() {
         return upgrade(stream, head, rooms).await;
     }
-    let body = if head.method == "POST" {
-        let len = head.content_length();
-        http::read_body(&mut stream, &mut buf, len).await?
-    } else {
-        Vec::new()
-    };
+    let body = read_request_body(&mut stream, &mut buf, &head).await?;
     let reply = route_http(&head, &body, &rooms);
     http::respond(&mut stream, reply).await
+}
+
+async fn read_request_body<S: tokio::io::AsyncRead + Unpin>(
+    stream: &mut S,
+    buf: &mut Vec<u8>,
+    head: &Head,
+) -> io::Result<Vec<u8>> {
+    if head.method != "POST" && head.method != "PUT" && head.method != "DELETE" {
+        return Ok(Vec::new());
+    }
+    let len = head.content_length();
+    http::read_body(stream, buf, len).await
+}
+
+/// `/pairing/{token}`: an unauthenticated "what may this bearer claim?" — the
+/// name and id of one paired device, and nothing else (no rows, no rooms).
+async fn route_pairing(head: &Head, body: &[u8], pairing: &PairingDesk) -> HttpReply {
+    let segments: Vec<&str> = head.path().split('/').filter(|s| !s.is_empty()).collect();
+    match (head.method.as_str(), segments.as_slice()) {
+        // A device asks to be paired; the call blocks until a person answers
+        // or `PAIR_APPROVAL_WAIT` passes.
+        ("POST", ["direct", "pair-requests"]) => {
+            let parsed: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+            let name = parsed
+                .get("name")
+                .and_then(|value| value.as_str())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("Unnamed device");
+            let platform = parsed.get("platform").and_then(|value| value.as_str());
+            match pairing.ask(name, platform).await {
+                PairOutcome::Approved { device } => HttpReply::json(
+                    200,
+                    &serde_json::json!({
+                        "outcome": "approved",
+                        "deviceId": device.id,
+                        "token": device.token,
+                    }),
+                ),
+                PairOutcome::Pending { request } => HttpReply::json(
+                    202,
+                    &serde_json::json!({
+                        "outcome": "pending",
+                        "requestId": request.id,
+                    }),
+                ),
+                PairOutcome::Refused => HttpReply::json(
+                    403,
+                    &serde_json::json!({ "outcome": "refused" }),
+                ),
+            }
+        }
+        // What this host lets a bearer see about itself. Only the bearer's
+        // own device, and nothing that could be replayed as another.
+        ("GET", ["direct", "pairings", token]) => match pairing.lock().device_for(token) {
+            Some(device) => HttpReply::json(
+                200,
+                &serde_json::json!({ "deviceId": device.id, "name": device.name }),
+            ),
+            None => HttpReply::json(401, &serde_json::json!({ "error": "unauthorized" })),
+        },
+        // The host's own view: requests waiting for a person.
+        ("GET", ["direct", "pair-requests"]) => {
+            let waiting: Vec<serde_json::Value> = pairing
+                .list_pending()
+                .into_iter()
+                .map(|request| {
+                    serde_json::json!({
+                        "id": request.id,
+                        "name": request.name,
+                        "platform": request.platform,
+                        "requestedAt": request.requested_at,
+                    })
+                })
+                .collect();
+            HttpReply::json(200, &serde_json::json!({ "requests": waiting }))
+        }
+        _ => HttpReply::not_found(),
+    }
 }
 
 async fn upgrade(
@@ -253,31 +734,20 @@ enum Target {
     Chat(Arc<ChatRoom>),
 }
 
-/// Query-param or bearer-header auth. The token is long and random; a fold
-/// keeps the comparison from leaking its prefix through timing.
-fn authorized(head: &Head, token: &str) -> bool {
+/// Query-param or bearer-header auth, against every paired device. The
+/// tokens are long and random; the store's comparison folds over all of
+/// them, so a miss does not say which device was tried or how far it got.
+fn authorized_device(head: &Head, pairing: &PairingDesk) -> Option<String> {
     if let Some(found) = head.query("token") {
-        return constant_time_eq(found.as_bytes(), token.as_bytes());
+        return pairing.accept(&found);
     }
-    let Some(value) = head.header("authorization") else {
-        return false;
-    };
-    let Some(found) = value.strip_prefix("Bearer ").or_else(|| value.strip_prefix("bearer ")) else {
-        return false;
-    };
-    constant_time_eq(found.trim().as_bytes(), token.as_bytes())
+    let value = head.header("authorization")?;
+    let found = value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("bearer "))?;
+    pairing.accept(found.trim())
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
 
 fn route_http(head: &Head, body: &[u8], rooms: &DirectRooms) -> HttpReply {
     let path = head.path();
@@ -333,7 +803,10 @@ fn route_http(head: &Head, body: &[u8], rooms: &DirectRooms) -> HttpReply {
             HttpReply::text(200, room.rows_push(&device, &batch, body.to_vec()))
         }
         ("POST", ["chat2", chat, "heal"]) => rooms.chat(chat).heal(),
-        ("GET", ["healthz"] | ["health"]) => HttpReply::text(200, "ok"),
+        ("GET", ["healthz"] | ["health"]) => HttpReply::json(
+            200,
+            &serde_json::json!({ "product": crate::tailscale::HostIdentity::PRODUCT }),
+        ),
         (_, ["registry", ..] | ["chat2", ..]) => {
             HttpReply::text(405, r#"{"error":"method not allowed"}"#)
         }
@@ -421,8 +894,8 @@ mod tests {
     #[tokio::test]
     async fn the_registry_room_merges_pushes_and_fans_them_out() {
         let (server, _dir) = start().await;
-        let mut a = dial(&server, "/registry/org/ws", server.token()).await;
-        let mut b = dial(&server, "/registry/org/ws", server.token()).await;
+        let mut a = dial(&server, "/registry/org/ws", &server.token()).await;
+        let mut b = dial(&server, "/registry/org/ws", &server.token()).await;
         for ws in [&mut a, &mut b] {
             ws.send(WsMessage::Text(
                 json!({"t":"hello","cursor":null,"device":"dev"}).to_string().into(),
@@ -477,7 +950,7 @@ mod tests {
     #[tokio::test]
     async fn a_chat_room_answers_hello_rows_and_push_with_the_edge_frames() {
         let (server, _dir) = start().await;
-        let mut ws = dial(&server, "/chat2/chat-1/ws", server.token()).await;
+        let mut ws = dial(&server, "/chat2/chat-1/ws", &server.token()).await;
         ws.send(WsMessage::Binary(
             chat_frames::encode(
                 frame_type::HELLO,
@@ -551,6 +1024,7 @@ mod tests {
         let base = server.local_url();
         let http = pinned_http(server.fingerprint());
         let token = server.token();
+        let token = token.as_str();
         // No checkpoint yet.
         let res = http
             .get(format!("{base}/chat2/c/checkpoint"))
@@ -734,5 +1208,247 @@ mod tests {
 
     fn pinned_http(fingerprint: &str) -> reqwest::Client {
         crate::direct::pinned_http_client(fingerprint).unwrap()
+    }
+
+    /// One ask for a pairing, from a device holding no bearer.
+    async fn ask_to_pair(
+        server: &DirectServer,
+        body: &serde_json::Value,
+    ) -> (u16, Value) {
+        ask_to_pair_at(&server.local_url(), server.fingerprint(), body).await
+    }
+
+    /// The same ask, addressed by value so it can run in its own task.
+    async fn ask_to_pair_at(
+        base: &str,
+        fingerprint: &str,
+        body: &serde_json::Value,
+    ) -> (u16, Value) {
+        let http = pinned_http(fingerprint);
+        let reply = http
+            .post(format!("{base}/direct/pair-requests"))
+            .json(body)
+            .send()
+            .await
+            .expect("the ask reaches the host");
+        let status = reply.status().as_u16();
+        (status, reply.json().await.unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn healthz_names_the_product_and_the_machine_without_a_bearer() {
+        let (server, _dir) = start().await;
+        let http = pinned_http(server.fingerprint());
+        // No token: a discovery sweep has none yet.
+        let reply = http
+            .get(format!("{}/healthz", server.local_url()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status().as_u16(), 200);
+        assert_eq!(
+            reply.headers()["content-type"],
+            "application/json",
+            "a bare 200 could be any listener"
+        );
+        let body: crate::tailscale::HostIdentity =
+            serde_json::from_str(&reply.text().await.unwrap()).unwrap();
+        assert!(body.is_crosspond());
+        assert_eq!(body.name, server.device_name());
+        assert_eq!(body.port, server.port());
+        assert!(body.pairing, "per-device pairing is offered");
+        // `/health` is the same answer, so the client's probe needs no case.
+        let alias: crate::tailscale::HostIdentity = http
+            .get(format!("{}/health", server.local_url()))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(alias, body);
+    }
+
+    #[tokio::test]
+    async fn an_unpaired_device_asks_a_person_and_gets_its_own_bearer() {
+        let (server, _dir) = start().await;
+        let host_token = server.token();
+        assert!(
+            server.devices().iter().any(|device| device.token == host_token),
+            "the host's own bearer is a device entry"
+        );
+
+        // A device with no bearer waits; the host sees the ask and approves.
+        let ask = {
+            let base = server.local_url();
+            let fingerprint = server.fingerprint().to_owned();
+            tokio::spawn(async move {
+                ask_to_pair_at(
+                    &base,
+                    &fingerprint,
+                    &json!({ "name": "Wing's iPhone", "platform": "ios" }),
+                )
+                .await
+            })
+        };
+        // Wait for the ask to land (a person would see it in Settings).
+        let request = wait_for_request(&server, "Wing's iPhone").await;
+        assert_eq!(request.platform.as_deref(), Some("ios"));
+        let approved = server.approve_pairing(&request.id).expect("approved");
+        assert_ne!(approved.token, host_token, "one bearer per device");
+
+        let (status, body) = ask.await.unwrap();
+        assert_eq!(status, 200, "an approval answers the waiting ask: {body}");
+        assert_eq!(body["outcome"], "approved");
+        assert_eq!(body["token"], approved.token);
+        assert_eq!(body["deviceId"], approved.id);
+
+        // The device's own bearer opens the rooms; the host's still does too.
+        let http = pinned_http(server.fingerprint());
+        for token in [approved.token.as_str(), host_token.as_str()] {
+            let reply = http
+                .get(format!(
+                    "{}/registry/local/rows?since=0&device=dev",
+                    server.local_url()
+                ))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(reply.status().as_u16(), 200, "token {token}");
+        }
+        // The host's own bearer is not the device's, and vice versa: a
+        // device can only be identified by its own.
+        let me: Value = http
+            .get(format!(
+                "{}/direct/pairings/{}",
+                server.local_url(),
+                approved.token
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(me["name"], "Wing's iPhone");
+        assert_eq!(me["deviceId"], approved.id);
+        assert_eq!(server.devices().len(), 2, "host + one device");
+    }
+
+    #[tokio::test]
+    async fn a_revoked_device_is_refused_and_the_others_keep_working() {
+        let (server, _dir) = start().await;
+        let host_token = server.token();
+        let ask = {
+            let base = server.local_url();
+            let fingerprint = server.fingerprint().to_owned();
+            tokio::spawn(async move {
+                ask_to_pair_at(&base, &fingerprint, &json!({ "name": "old laptop" })).await
+            })
+        };
+        let request = wait_for_request(&server, "old laptop").await;
+        let device = server.approve_pairing(&request.id).expect("approved");
+        let (status, _) = ask.await.unwrap();
+        assert_eq!(status, 200);
+
+        let http = pinned_http(server.fingerprint());
+        assert_eq!(
+            http.get(format!("{}/registry/local/rows?since=0", server.local_url()))
+                .bearer_auth(&device.token)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            200
+        );
+
+        assert!(server.revoke_device(&device.id), "the device was listed");
+        assert_eq!(
+            http.get(format!("{}/registry/local/rows?since=0", server.local_url()))
+                .bearer_auth(&device.token)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            401,
+            "a revoked bearer stops working at once"
+        );
+        // Everyone else is untouched — that is the point of per-device
+        // tokens (a single shared bearer could not do this).
+        assert_eq!(
+            http.get(format!("{}/registry/local/rows?since=0", server.local_url()))
+                .bearer_auth(&host_token)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            200
+        );
+        // The host's own entry is not revocable (its self-client would lose
+        // the rooms with no way back).
+        assert!(
+            !server.revoke_device(crate::direct::pairing::DEFAULT_DEVICE_ID),
+            "the default device is not a pairing"
+        );
+        assert_eq!(
+            http.get(format!("{}/registry/local/rows?since=0", server.local_url()))
+                .bearer_auth(&host_token)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            200
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_that_takes_no_askers_answers_a_refusal() {
+        let (server, _dir) = start().await;
+        server.set_accepting_pairings(false);
+        let (status, body) = ask_to_pair(&server, &json!({ "name": "stranger" })).await;
+        assert_eq!(status, 403);
+        assert_eq!(body["outcome"], "refused");
+        assert!(
+            server.pending_pair_requests().is_empty(),
+            "a refusal to listen leaves no ask behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_ask_nobody_answers_is_delivered_as_pending_then_refused() {
+        let (server, _dir) = start().await;
+        server.set_pair_approval_wait(std::time::Duration::from_millis(150));
+        let (status, body) =
+            ask_to_pair(&server, &json!({ "name": "patient phone" })).await;
+        assert_eq!(status, 202, "the device is told to wait: {body}");
+        assert_eq!(body["outcome"], "pending");
+        let id = body["requestId"].as_str().unwrap().to_owned();
+        assert_eq!(id, server.pending_pair_requests()[0].id);
+        assert!(server.refuse_pairing(&id));
+        assert!(server.pending_pair_requests().is_empty());
+    }
+
+    /// Poll for a pending ask by name, as the host's UI would.
+    async fn wait_for_request(server: &DirectServer, name: &str) -> PairRequest {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            if let Some(request) = server
+                .pending_pair_requests()
+                .into_iter()
+                .find(|request| request.name == name)
+            {
+                return request;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no ask from {name} arrived"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 }

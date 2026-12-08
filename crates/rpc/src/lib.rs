@@ -828,6 +828,15 @@ pub mod methods {
     /// `DeviceStats`. Another of the account's devices answers through its
     /// relay within a few seconds, or the call says it's offline or too old.
     pub const DEVICE_STATS: &str = "DeviceStats";
+    /// The devices this machine lets into its direct listener, and the
+    /// pairing asks waiting for a person (`{targetDeviceId?}` → `{devices,
+    /// requests, listening}`). A host answers for itself; another device
+    /// answers through its relay.
+    pub const LIST_DIRECT_DEVICES: &str = "ListDirectDevices";
+    /// Approve (`{requestId, approve: true}`) or refuse one pairing ask, and
+    /// revoke a paired device (`{deviceId}` → `{ok}`). A person's click on
+    /// the host machine ([`LIST_DIRECT_DEVICES`]'s peer).
+    pub const RESOLVE_DIRECT_DEVICE: &str = "ResolveDirectDevice";
     /// Readiness barrier for the engine runtime. The call completes once stores
     /// and journals are assembled, or fails with the assembly error.
     pub const ENGINE_READY: &str = "EngineReady";
@@ -1534,6 +1543,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LOCAL_DEVICE
             | methods::WATCH_DEVICES
             | methods::DEVICE_STATS
+            | methods::LIST_DIRECT_DEVICES
             | methods::WATCH_SPACES
             | methods::WATCH_CHATS
             | methods::WATCH_SESSIONS

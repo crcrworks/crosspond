@@ -1,12 +1,16 @@
 //! Pairing material for the direct sync transport (ADR 0038).
 //!
-//! A host's direct listener is pinned by a self-signed certificate and a
-//! bearer token, both generated on first boot and persisted in the profile's
-//! data directory. Pairing is one string:
+//! A host's direct listener is pinned by a self-signed certificate (generated
+//! on first boot) and by a bearer **per device** ([`DeviceTokens`], issue
+//! #436 §4), persisted in the profile's data directory. Pairing is one string:
 //!
 //! ```text
-//! crosspond-sync://host:port?token=<hex>&pin=<sha256 hex of the cert DER>
+//! crosspond-sync://host:port?token=<hex>&pin=<sha256 hex of the cert DER>&name=<machine>
 //! ```
+//!
+//! `name` is the host's machine name ([`crate::device_name`]) and is
+//! informational: the pin decides trust, so a reader that does not know the
+//! parameter still verifies the pairing.
 //!
 //! The pin is the whole trust decision: the client verifies the server's leaf
 //! certificate by comparing its SHA-256 with the pinned value, and never
@@ -26,7 +30,174 @@ pub const PAIRING_SCHEME: &str = "crosspond-sync";
 /// Files under `<data dir>/direct/`.
 pub const CERT_FILE: &str = "cert.der";
 pub const KEY_FILE: &str = "key.der";
-pub const TOKEN_FILE: &str = "token";
+/// The pre-#436 single bearer. Read once into [`DEFAULT_DEVICE_ID`] so a
+/// device paired before per-device tokens keeps working; never written again.
+pub const LEGACY_TOKEN_FILE: &str = "token";
+/// Every paired device, with its own bearer (issue #436 §4).
+pub const DEVICES_FILE: &str = "devices.json";
+
+/// The port a host listens on unless it was configured otherwise. Fixed (not
+/// ephemeral) so a pairing string, and a discovered host, stay valid across
+/// restarts.
+pub const DEFAULT_PORT: u16 = 47821;
+
+/// The host's own device entry: what `pairing.txt` prints and what the
+/// engine's self-client dials with. A stable id, so restarts keep the string
+/// a person copied yesterday.
+pub const DEFAULT_DEVICE_ID: &str = "host";
+
+/// One device the host lets in. Its bearer is the whole credential; the id
+/// and name exist so a person can see the list and revoke one line of it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PairedDevice {
+    /// Stable id the host minted (`host`, or a random id for an approved
+    /// device). A revocation names this, never the token.
+    pub id: String,
+    /// The device's name as its person recognises it (`Wing's iPhone`).
+    pub name: String,
+    /// The bearer this device alone carries.
+    pub token: String,
+    /// `ios` / `macos` / … when the device said so.
+    #[serde(default)]
+    pub platform: Option<String>,
+    /// Unix seconds the pairing was made (0 for a migrated legacy token).
+    #[serde(default)]
+    pub paired_at: u64,
+}
+
+/// The host's per-device bearer store (`<data dir>/direct/devices.json`,
+/// mode 0600). Replaces the single `direct/token`: one device leaving is a
+/// revocation, not a re-pair for everyone else.
+#[derive(Clone, Debug)]
+pub struct DeviceTokens {
+    path: PathBuf,
+    devices: Vec<PairedDevice>,
+}
+
+impl DeviceTokens {
+    /// Load the store, migrating the pre-#436 `direct/token` into the default
+    /// device the first time. `local_name` names that default entry (the
+    /// host's machine name) when it has to be created.
+    pub fn load(data_dir: &Path, local_name: &str) -> std::io::Result<Self> {
+        let dir = material_dir(data_dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(DEVICES_FILE);
+        let devices: Vec<PairedDevice> = match read(&path) {
+            Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                // A store that cannot be read is regenerated: the default
+                // entry is what a printed pairing string carries, and a
+                // corrupt file would otherwise fail every boot.
+                tracing::warn!(%error, "direct sync: devices.json unreadable; starting over");
+                Vec::new()
+            }),
+            None => Vec::new(),
+        };
+        let legacy = read(&dir.join(LEGACY_TOKEN_FILE))
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .map(|token| token.trim().to_owned())
+            .filter(|token| !token.is_empty());
+        let mut store = Self { path, devices };
+        if let Some(token) = legacy {
+            // The old token was the host's own, printed in pairing.txt and
+            // used by its self-client: it becomes the default device.
+            if store.find(DEFAULT_DEVICE_ID).is_none() {
+                store.devices.insert(0, PairedDevice {
+                    id: DEFAULT_DEVICE_ID.to_owned(),
+                    name: local_name.to_owned(),
+                    token,
+                    platform: None,
+                    paired_at: 0,
+                });
+            }
+        }
+        if store.find(DEFAULT_DEVICE_ID).is_none() {
+            let token = new_token();
+            store.devices.insert(0, PairedDevice {
+                id: DEFAULT_DEVICE_ID.to_owned(),
+                name: local_name.to_owned(),
+                token,
+                platform: None,
+                paired_at: now_secs(),
+            });
+        }
+        store.save()?;
+        Ok(store)
+    }
+
+    pub fn devices(&self) -> &[PairedDevice] {
+        &self.devices
+    }
+
+    /// The host's own entry: the pairing string in `pairing.txt` and the
+    /// bearer the engine's self-client dials with.
+    pub fn default_device(&self) -> &PairedDevice {
+        self.find(DEFAULT_DEVICE_ID)
+            .expect("the default device is created at load")
+    }
+
+    pub fn find(&self, id: &str) -> Option<&PairedDevice> {
+        self.devices.iter().find(|device| device.id == id)
+    }
+
+    /// Mint a bearer for one device and persist it.
+    pub fn issue(&mut self, name: &str, platform: Option<&str>) -> std::io::Result<PairedDevice> {
+        let device = PairedDevice {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            name: name.trim().to_owned(),
+            token: new_token(),
+            platform: platform.map(str::to_owned),
+            paired_at: now_secs(),
+        };
+        self.devices.push(device.clone());
+        self.save()?;
+        Ok(device)
+    }
+
+    /// Forget one device's bearer. Its next request is a 401, and the
+    /// pairing string it kept no longer grants anything.
+    pub fn revoke(&mut self, id: &str) -> std::io::Result<bool> {
+        let before = self.devices.len();
+        // The host's own entry is not a pairing to revoke: the engine's
+        // self-client would lose its rooms with no way to pair again.
+        self.devices.retain(|device| device.id != id || device.id == DEFAULT_DEVICE_ID);
+        let removed = self.devices.len() != before;
+        if removed {
+            self.save()?;
+        }
+        Ok(removed)
+    }
+
+    /// The device a presented bearer belongs to, comparing every token in
+    /// full (a fold over all entries keeps the comparison from naming which
+    /// byte differed, and a miss from returning early).
+    pub fn device_for(&self, token: &str) -> Option<&PairedDevice> {
+        let presented = token.trim().as_bytes();
+        let mut found: Option<&PairedDevice> = None;
+        for device in &self.devices {
+            if constant_time_eq(presented, device.token.as_bytes()) {
+                found = Some(device);
+            }
+        }
+        found
+    }
+
+    pub fn accepts(&self, token: &str) -> bool {
+        self.device_for(token).is_some()
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec_pretty(&self.devices)
+            .map_err(|error| std::io::Error::other(format!("devices.json: {error}")))?;
+        write_secret(&self.path, &bytes)
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
 
 /// The long-lived secret material a direct host serves with.
 #[derive(Clone)]
@@ -35,18 +206,23 @@ pub struct DirectIdentity {
     pub cert_der: Vec<u8>,
     /// PKCS#8 private key, DER.
     pub key_der: Vec<u8>,
-    /// Bearer token every pairing string carries.
-    pub token: String,
     /// Lowercase hex SHA-256 of `cert_der`.
     pub fingerprint: String,
+    /// This machine's name ([`crate::device_name::local_device_name`]): the
+    /// `/healthz` identity and the default device entry's name.
+    pub device_name: String,
+    /// Per-device bearers, taken by the listener at start.
+    pub tokens: DeviceTokens,
 }
 
 impl fmt::Debug for DirectIdentity {
-    /// Never print the key or the token: this struct rides in config logs.
+    /// Never print the key or a token: this struct rides in config logs.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DirectIdentity")
             .field("fingerprint", &self.fingerprint)
             .field("cert_bytes", &self.cert_der.len())
+            .field("device_name", &self.device_name)
+            .field("devices", &self.tokens.devices().len())
             .finish()
     }
 }
@@ -58,13 +234,19 @@ pub fn material_dir(data_dir: &Path) -> PathBuf {
 
 impl DirectIdentity {
     /// Load the persisted identity or mint one. Idempotent across restarts:
-    /// a paired device keeps trusting the same certificate and token.
+    /// a paired device keeps trusting the same certificate, and each paired
+    /// device keeps its own bearer.
     pub fn load_or_create(data_dir: &Path) -> std::io::Result<Self> {
+        Self::load_or_create_named(data_dir, &crate::device_name::local_device_name(""))
+    }
+
+    /// As [`Self::load_or_create`], with the machine's name supplied by the
+    /// caller that already resolved it (the engine's `local_device_name`).
+    pub fn load_or_create_named(data_dir: &Path, device_name: &str) -> std::io::Result<Self> {
         let dir = material_dir(data_dir);
         std::fs::create_dir_all(&dir)?;
         let cert_path = dir.join(CERT_FILE);
         let key_path = dir.join(KEY_FILE);
-        let token_path = dir.join(TOKEN_FILE);
         let (cert_der, key_der) = match (read(&cert_path), read(&key_path)) {
             (Some(cert), Some(key)) if valid_cert_and_key(&cert, &key) => (cert, key),
             _ => {
@@ -74,29 +256,41 @@ impl DirectIdentity {
                 (cert, key)
             }
         };
-        let token = match read(&token_path).and_then(|bytes| String::from_utf8(bytes).ok()) {
-            Some(token) if !token.trim().is_empty() => token.trim().to_owned(),
-            _ => {
-                let token = new_token();
-                write_secret(&token_path, token.as_bytes())?;
-                token
-            }
+        let device_name = device_name.trim();
+        let device_name = if device_name.is_empty() {
+            crate::device_name::local_device_name("")
+        } else {
+            device_name.to_owned()
         };
+        let tokens = DeviceTokens::load(data_dir, &device_name)?;
         Ok(Self {
             fingerprint: fingerprint_hex(&cert_der),
             cert_der,
             key_der,
-            token,
+            device_name,
+            tokens,
         })
     }
 
+    /// The pairing string for the host's own bearer ([`DEFAULT_DEVICE_ID`]).
     pub fn pairing(&self, host: &str, port: u16) -> Pairing {
+        let device = self.tokens.default_device();
         Pairing {
             host: host.to_owned(),
             port,
-            token: self.token.clone(),
+            token: device.token.clone(),
             fingerprint: self.fingerprint.clone(),
+            name: Some(self.device_name.clone()),
         }
+    }
+
+    /// Take the bearer store into the listener, which is the only writer
+    /// (approvals and revocations happen there).
+    pub fn take_tokens(&mut self) -> DeviceTokens {
+        std::mem::replace(&mut self.tokens, DeviceTokens {
+            path: PathBuf::new(),
+            devices: Vec::new(),
+        })
     }
 
     /// Serve-side TLS config: exactly this certificate, no client certificates.
@@ -116,6 +310,19 @@ impl DirectIdentity {
     }
 }
 
+/// Fold comparison over two byte strings: equal lengths and no diff byte.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+
 /// One parsed/printed pairing string.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Pairing {
@@ -124,6 +331,10 @@ pub struct Pairing {
     pub token: String,
     /// Lowercase hex SHA-256 of the host certificate's DER.
     pub fingerprint: String,
+    /// The host's machine name, when the string carried one (`name=`). The
+    /// same `local_device_name` a device row shows (issue #436 §4), so a
+    /// paired device lists the host under the name its own screen uses.
+    pub name: Option<String>,
 }
 
 impl fmt::Debug for Pairing {
@@ -132,19 +343,72 @@ impl fmt::Debug for Pairing {
             .field("host", &self.host)
             .field("port", &self.port)
             .field("fingerprint", &self.fingerprint)
+            .field("name", &self.name)
             .finish()
     }
 }
 
 impl fmt::Display for Pairing {
-    /// The one string a person copies: URL + token + pin side by side.
+    /// The one string a person copies: URL + token + pin side by side. A
+    /// `name` rides along when there is one; it is informational (the pin
+    /// decides trust), so an older reader simply ignores it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
             "{PAIRING_SCHEME}://{}:{}?token={}&pin={}",
             self.host, self.port, self.token, self.fingerprint
-        )
+        )?;
+        if let Some(name) = self.name.as_deref().map(str::trim).filter(|name| !name.is_empty()) {
+            write!(f, "&name={}", percent_encode(name))?;
+        }
+        Ok(())
     }
+}
+
+/// Query-values safe form for a machine name (` ` → `%20`, `%` → `%25`).
+fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                match u8::from_str_radix(hex, 16) {
+                    Ok(byte) => {
+                        out.push(byte);
+                        i += 3;
+                    }
+                    Err(_) => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 impl Pairing {
@@ -175,6 +439,7 @@ impl Pairing {
         }
         let mut token = None;
         let mut fingerprint = None;
+        let mut name = None;
         for pair in query.split('&') {
             let Some((key, value)) = pair.split_once('=') else {
                 continue;
@@ -182,6 +447,13 @@ impl Pairing {
             match key {
                 "token" => token = Some(value.to_owned()),
                 "pin" => fingerprint = Some(value.to_ascii_lowercase()),
+                "name" => {
+                    let decoded = percent_decode(value);
+                    let trimmed = decoded.trim();
+                    if !trimmed.is_empty() {
+                        name = Some(trimmed.to_owned());
+                    }
+                }
                 _ => {}
             }
         }
@@ -195,6 +467,7 @@ impl Pairing {
             port,
             token,
             fingerprint,
+            name,
         })
     }
 }
@@ -387,10 +660,13 @@ mod tests {
         let first = DirectIdentity::load_or_create(dir.path()).unwrap();
         let second = DirectIdentity::load_or_create(dir.path()).unwrap();
         assert_eq!(first.fingerprint, second.fingerprint);
-        assert_eq!(first.token, second.token);
+        assert_eq!(
+            first.tokens.default_device().token,
+            second.tokens.default_device().token
+        );
         assert_eq!(first.cert_der, second.cert_der);
         assert_eq!(first.fingerprint.len(), 64);
-        assert_eq!(first.token.len(), 64);
+        assert_eq!(first.tokens.default_device().token.len(), 64);
     }
 
     #[test]
@@ -400,6 +676,7 @@ mod tests {
             port: 47821,
             token: "a".repeat(64),
             fingerprint: "b".repeat(64),
+            name: None,
         };
         let text = pairing.to_string();
         assert_eq!(
@@ -414,6 +691,71 @@ mod tests {
         assert_eq!(pairing.base_url(), "https://mac-studio.tail1234.ts.net:47821");
         assert!(Pairing::parse("https://example.com").is_err());
         assert!(Pairing::parse("crosspond-sync://host:1?token=t").is_err());
+    }
+
+    #[test]
+    fn a_legacy_shared_token_migrates_into_the_default_device() {
+        let dir = tempfile::tempdir().unwrap();
+        let material = material_dir(dir.path());
+        std::fs::create_dir_all(&material).unwrap();
+        // What a pre-#436 host wrote: one bearer for every device.
+        std::fs::write(material.join(LEGACY_TOKEN_FILE), b"legacy-token-1234").unwrap();
+        let identity = DirectIdentity::load_or_create_named(dir.path(), "CRCRのMac Studio").unwrap();
+        let default = identity.tokens.default_device();
+        assert_eq!(default.id, DEFAULT_DEVICE_ID);
+        assert_eq!(default.token, "legacy-token-1234");
+        assert_eq!(default.name, "CRCRのMac Studio");
+        // The pairing string a person copied before the upgrade still works.
+        assert_eq!(
+            identity.pairing("box.ts.net", 1).token,
+            "legacy-token-1234"
+        );
+        // And it is written as a device store, so the next load is the list.
+        assert!(material.join(DEVICES_FILE).is_file());
+        let again = DirectIdentity::load_or_create_named(dir.path(), "other name").unwrap();
+        assert_eq!(again.tokens.default_device().token, "legacy-token-1234");
+        assert_eq!(again.tokens.devices().len(), 1);
+    }
+
+    #[test]
+    fn each_device_gets_its_own_bearer_and_one_revocation_leaves_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut identity = DirectIdentity::load_or_create_named(dir.path(), "host").unwrap();
+        let host_token = identity.tokens.default_device().token.clone();
+        let phone = identity.tokens.issue("phone", Some("ios")).unwrap();
+        let laptop = identity.tokens.issue("laptop", Some("macos")).unwrap();
+        assert_ne!(phone.token, host_token);
+        assert_ne!(phone.token, laptop.token);
+        assert_eq!(phone.token.len(), 64);
+
+        // A restarted host remembers both: a paired device keeps its bearer.
+        let reloaded = DirectIdentity::load_or_create_named(dir.path(), "host").unwrap();
+        assert!(reloaded.tokens.accepts(&phone.token));
+        assert_eq!(
+            reloaded.tokens.device_for(&laptop.token).map(|d| d.name.as_str()),
+            Some("laptop")
+        );
+
+        let mut identity = identity;
+        assert!(identity.tokens.revoke(&phone.id).unwrap());
+        assert!(!identity.tokens.accepts(&phone.token), "revoked");
+        assert!(identity.tokens.accepts(&laptop.token), "the other device");
+        assert!(identity.tokens.accepts(&host_token), "the host's own");
+        assert!(!identity.tokens.revoke(&phone.id).unwrap(), "already gone");
+        // The host's own entry is not a pairing to revoke.
+        assert!(!identity.tokens.revoke(DEFAULT_DEVICE_ID).unwrap());
+        assert!(identity.tokens.accepts(&host_token));
+    }
+
+    #[test]
+    fn an_unreadable_device_store_is_rebuilt_rather_than_failing_boot() {
+        let dir = tempfile::tempdir().unwrap();
+        let material = material_dir(dir.path());
+        std::fs::create_dir_all(&material).unwrap();
+        std::fs::write(material.join(DEVICES_FILE), b"{ not json").unwrap();
+        let identity = DirectIdentity::load_or_create_named(dir.path(), "host").unwrap();
+        assert_eq!(identity.tokens.devices().len(), 1);
+        assert_eq!(identity.tokens.default_device().id, DEFAULT_DEVICE_ID);
     }
 
     #[test]

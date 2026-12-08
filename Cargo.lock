@@ -8776,6 +8776,7 @@ dependencies = [
  "block2",
  "chrono",
  "futures",
+ "gethostname",
  "loro",
  "loro-protocol",
  "rcgen",

@@ -171,7 +171,7 @@ impl DeferredEngine {
         tokio::spawn(async move {
             match Engine::assemble_runtime_with_lock(&config, auth, profile, lock).await {
                 Ok(runtime) => {
-                    let service: Arc<dyn RpcService> = runtime.core().rpc_service();
+                    let service: Arc<dyn RpcService> = runtime.rpc_service_with_direct();
                     if let Some(port) = served_ipc_port {
                         // (Its bearer first: a run revived on boot waits
                         // on the port, then reads both.)
