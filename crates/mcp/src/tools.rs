@@ -28,6 +28,7 @@ mod automations;
 mod declarations;
 mod bot_threads;
 mod bots_admin;
+mod browser;
 mod commitments;
 mod commands;
 mod desktop;
@@ -261,6 +262,12 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // walks a task — and not in the bot's own conversation, which
             // coordinates rather than does (issue #412).
             desktop::DESKTOP => bot_workspace && own.is_none() && in_chat,
+            // A chat's own browser tabs (issue #472): the pages the app shows,
+            // worked one step at a time. A thread's, like a GUI machine's (ADR
+            // 0071): the work is done there, while the bot's own conversation
+            // coordinates it — and the declaration a thread's surface can hold
+            // is the one measured.
+            browser::BROWSER => bot_workspace && own.is_none() && in_chat,
             WAIT_ON_BACKGROUND => waits,
             // A thread reports back to a bot: only a bot's own
             // conversation can start one (ADR 0006).
@@ -372,6 +379,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WORKFLOW_STATE => IN_ANY_CHAT,
         WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
         desktop::DESKTOP => IN_A_THREAD,
+        browser::BROWSER => IN_A_THREAD,
         WORKFLOW_VERDICT => IN_REVIEW_THREAD,
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
@@ -1256,6 +1264,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(themes::catalog());
     tools.extend(commands::catalog());
     tools.extend(desktop::catalog());
+    tools.extend(browser::catalog());
     tools.extend(mcp_servers::catalog());
     tools
 }
@@ -2314,6 +2323,7 @@ impl Tools {
                 return self.commands(command, args).await;
             }
             desktop::DESKTOP => Box::pin(self.desktop(args)).await,
+            browser::BROWSER => Box::pin(self.browser(args)).await,
             theme if themes::NAMES.contains(&theme) => {
                 return self.themes(theme, args).await;
             }

@@ -1085,6 +1085,15 @@ pub mod methods {
     pub const DESKTOP_TICKET: &str = "DesktopTicket";
     /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
     pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
+    /// `{action, tab?, url?, ref?, text?, key?, …, owner?}` → `BrowserReply`:
+    /// a bot's browser tabs in the app that shows them (issue #472). The
+    /// engine resolves the owner from the calling chat and reaches the app's
+    /// own door (`browser-host.json`), so a name in the call grants nothing;
+    /// `list` and `open` come back with the caller's tabs, `snapshot` with a
+    /// bounded tree of refs, and an act with the one line it did. A page is
+    /// never addressed by JavaScript or a coordinate: only by a ref the app
+    /// handed out, which its next change retires.
+    pub const BROWSER: &str = "Browser";
     /// Checkout-diff stream for the target device's chats (DataRpc,
     /// relay-forwardable — diffs are produced where the checkout lives).
     pub const WATCH_CHECKOUT_DIFFS: &str = "WatchCheckoutDiffs";
@@ -1736,6 +1745,12 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::DESKTOP_STATUS
             | methods::DESKTOP_STOP
             | methods::DESKTOP_TICKET
+            // A bot's browser tabs (issue #472): the pages the app shows,
+            // asked through its own loopback door. The engine takes the owner
+            // from the calling chat, so a tab named in the call is still only
+            // that chat's, and the pages run this app's scripts, never a
+            // caller's JavaScript.
+            | methods::BROWSER
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the
