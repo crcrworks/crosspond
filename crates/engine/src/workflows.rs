@@ -193,11 +193,18 @@ impl SeedOutcome {
 /// - **run once per home**: the `.seeded` record means a file the person deleted
 ///   stays deleted (issue #80). The engine's own copy still answers for a home
 ///   with no file, and `workflow_templates` says which copy did;
+/// - **a home that predates the file is seeded too** (issue #444): the record is
+///   absent on a home made before #421, so the pair is written there exactly as
+///   it is for a home made today. What marks a home as seeded is the record,
+///   never the `workflows/` folder: a bare folder (made by another path) is not
+///   evidence that the person ever saw the pair;
 /// - **never fail a caller**: a seed that cannot be written is a warning, and the
 ///   engine's copy still makes `start_task` with no workflow work.
 ///
 /// A second call on a seeded home changes nothing (`recorded: true`), which is
-/// what makes it safe to call from `BotStore::ensure_home` on every path.
+/// what makes it safe to call from `BotStore::ensure_home` on every path, from
+/// [`seed_development_for_bots`] at boot, and from `Sessions::seed_development`
+/// on the one home a run stands in before its turn.
 pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
     let dir = home.join(WORKFLOWS_DIR);
     std::fs::create_dir_all(&dir)?;
@@ -224,6 +231,66 @@ pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
     }
     std::fs::write(&record, format!("{DEFAULT_WORKFLOW}\n"))?;
     Ok(outcome)
+}
+
+/// The engine's `development` pair for the homes this device holds, including
+/// ones made before the pair existed (issue #444).
+///
+/// [`seed_development`] is called where a home is *made* (a bot create, a subbot
+/// create, the settings-bot seed) and by any home-file write, which goes through
+/// `BotStore::ensure_home`. A home that is only *read* — which is most of a bot's
+/// life — reaches none of those, so a home from before #421 could wait forever
+/// for a seed it never meets. This walks the bot rows and the subbot rows the
+/// caller reads and seeds each home — the whole profile, once, at boot (ADR
+/// 0072 §2). It is the route that needs no write at all; a bot turn has its own,
+/// `Sessions::seed_development`.
+///
+/// The per-turn path does not go through here: `Sessions::seed_development`
+/// knows the one home its run stands in and calls [`seed_development`] on it
+/// directly, because a run's identity is a single folder, not a row list. This
+/// walk is for a caller that knows many homes at once.
+///
+/// [`seed_development`]'s `.seeded` record keeps it a no-op for a home that
+/// already has the pair — or whose files were deleted — so one call per launch is
+/// all a caller needs.
+///
+/// It never creates a home (ADR 0072 §2: the seed is not what makes one) and
+/// never fails: a home that cannot be written is logged and skipped, so one bad
+/// folder does not stop the rest. Returns the homes it wrote.
+///
+/// The worker is a row on a configured bot and its home is its parent's, so it is
+/// skipped — `store.home("<bot>:worker")` is not a folder this store makes.
+pub fn seed_development_for_bots(
+    store: &crate::bots::BotStore,
+    bots: &[zeron_proto::Bot],
+    subbots: &[zeron_proto::Subbot],
+) -> Vec<PathBuf> {
+    let mut written = Vec::new();
+    let mut seed = |home: PathBuf| {
+        if !home.is_dir() {
+            return;
+        }
+        match seed_development(&home) {
+            Ok(outcome) if !outcome.is_empty() => {
+                tracing::info!(home = %home.display(), files = ?outcome.written, "workflows: seeded `development` into an existing home");
+                written.push(home);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(home = %home.display(), %error, "workflows: could not seed `development`")
+            }
+        }
+    };
+    for bot in bots {
+        seed(store.home(&bot.id));
+    }
+    // A subbot has a bot-shaped home of its own; the worker's is its parent
+    // bot's, already walked above — and its id (`<bot>:worker`) is not a folder
+    // this store has.
+    for subbot in subbots.iter().filter(|subbot| !subbot.is_worker()) {
+        seed(store.home(&subbot.id));
+    }
+    written
 }
 
 /// The shipped YAML as a bot's home file: the seed marker (and a line saying
@@ -3452,6 +3519,7 @@ fn prune(state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bots::BotStore;
     use zeron_proto::workflow::IMPLEMENTER_ROLE;
 
     fn store(dir: &Path) -> WorkflowStore {
@@ -4431,6 +4499,148 @@ mod tests {
             library.view()["templates"][0]["bundled"],
             serde_json::json!(true)
         );
+    }
+
+    /// Issue #444: a home that predates the pair — its `workflows/` folder is
+    /// there and empty, or absent entirely — is seeded by the walk, and the
+    /// `.seeded` record keeps a second walk, and a deleted pair, as they are.
+    #[test]
+    fn an_existing_home_is_seeded_and_a_deleted_pair_stays_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        // The shape a pre-#421 home has: a home with no `workflows/` at all.
+        let old = store.home("old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(crate::bots::INSTRUCTIONS_FILE), "mine").unwrap();
+        // And one with an empty `workflows/`, which is the shape this device
+        // shows for a home made by a path that does not seed.
+        let bare = store.home("bare");
+        std::fs::create_dir_all(bare.join(WORKFLOWS_DIR)).unwrap();
+        // A subbot's own home is bot-shaped and seeded the same way.
+        let subbot_home = store.home("ada-reviewer");
+        std::fs::create_dir_all(&subbot_home).unwrap();
+
+        let bots = [test_bot("old"), test_bot("bare")];
+        // The worker is a row on a configured bot; its home is its parent's, so
+        // the walk must not treat `<bot>:worker` as a folder of its own.
+        let mut worker = test_subbot("ada:worker");
+        worker.name = zeron_proto::WORKER_NAME.into();
+        let subbots = [test_subbot("ada-reviewer"), worker];
+        let seeded = seed_development_for_bots(&store, &bots, &subbots);
+        assert_eq!(seeded.len(), 3, "{seeded:?}");
+        assert!(
+            !store.home("ada:worker").exists(),
+            "a worker has no home of its own"
+        );
+        for home in [&old, &bare, &subbot_home] {
+            assert!(home.join(WORKFLOWS_DIR).join("development.yaml").is_file());
+            assert!(home.join(WORKFLOWS_DIR).join("development.md").is_file());
+            assert!(home.join(WORKFLOWS_DIR).join(SEED_RECORD).is_file());
+        }
+        assert_eq!(
+            std::fs::read_to_string(old.join(crate::bots::INSTRUCTIONS_FILE)).unwrap(),
+            "mine",
+            "a seed leaves the home's instructions alone"
+        );
+        assert!(
+            !old.join(crate::bots::MEMORY_FILE).exists(),
+            "the seed makes no file it was not given"
+        );
+
+        // A second walk — the next boot, or the next turn — writes nothing.
+        assert!(seed_development_for_bots(&store, &bots, &subbots).is_empty());
+
+        // Deleting the pair after the seed is the person choosing the engine's
+        // own copy: the record is there, and nothing puts the files back.
+        std::fs::remove_file(bare.join(WORKFLOWS_DIR).join("development.yaml")).unwrap();
+        std::fs::remove_file(bare.join(WORKFLOWS_DIR).join("development.md")).unwrap();
+        assert!(seed_development_for_bots(&store, &bots, &subbots).is_empty());
+        assert!(!bare.join(WORKFLOWS_DIR).join("development.yaml").exists());
+        let library = TemplateLibrary::for_bot_home(&bare);
+        assert!(
+            library
+                .get("development")
+                .expect("the engine's copy")
+                .bundled
+        );
+
+        // A home the walk is told about but that does not exist is not made.
+        let missing = store.home("nowhere");
+        seed_development_for_bots(&store, &[test_bot("nowhere")], &[]);
+        assert!(!missing.exists(), "the seed never makes a home");
+    }
+
+    /// Issue #444: the walk seeds the home of the identity it is given — a
+    /// subbot's own, not its parent bot's.
+    #[test]
+    fn a_walk_seeds_the_home_of_the_identity_it_is_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        // An existing bot and an existing subbot, neither seeded: exactly what
+        // a pre-#421 profile holds.
+        let bot_home = store.home("ada");
+        let subbot_home = store.home("ada-reviewer");
+        std::fs::create_dir_all(&bot_home).unwrap();
+        std::fs::create_dir_all(&subbot_home).unwrap();
+        // A run standing in the subbot's home is told the subbot, so that is
+        // the home the seed reaches.
+        seed_development_for_bots(&store, &[test_bot("ada-reviewer")], &[]);
+        assert!(
+            subbot_home
+                .join(WORKFLOWS_DIR)
+                .join("development.yaml")
+                .is_file()
+        );
+        assert!(
+            !bot_home
+                .join(WORKFLOWS_DIR)
+                .join("development.yaml")
+                .exists()
+        );
+    }
+
+    /// One bot row for a walk, with nothing but the id the home is named after.
+    fn test_bot(id: &str) -> zeron_proto::Bot {
+        zeron_proto::Bot {
+            id: id.into(),
+            name: id.into(),
+            device_id: "dev".into(),
+            home: None,
+            backend: zeron_proto::BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: None,
+                reasoning: None,
+            },
+            conversation_chat_id: None,
+            projects: Vec::new(),
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            thread_limits: Default::default(),
+            send_mode: None,
+            created_at: chrono::Utc::now(),
+            updated_at: None,
+            archived_at: None,
+        }
+    }
+
+    /// One subbot row for a walk: its id is its home's folder.
+    fn test_subbot(id: &str) -> zeron_proto::Subbot {
+        zeron_proto::Subbot {
+            id: id.into(),
+            name: "reviewer".into(),
+            scope: zeron_proto::SubbotScope::Own,
+            owner_bot_id: Some("ada".into()),
+            device_id: "dev".into(),
+            home: None,
+            model: zeron_proto::SubbotModel::default(),
+            memory: zeron_proto::SubbotMemory::Inherit,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            read_only: false,
+            done_at: None,
+            created_at: chrono::Utc::now(),
+            updated_at: None,
+        }
     }
 
     /// Issue #420: a broken seeded file is refused by name with its reason, and

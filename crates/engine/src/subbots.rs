@@ -31,8 +31,6 @@
 //! `SandboxLevel::ReadOnly` at every dispatch (`DocHost::harness_for_turn`), so
 //! the capability is enforced rather than described.
 
-use std::path::PathBuf;
-
 use zeron_proto::{Bot, BotBinding, Subbot, WORKER_NAME};
 
 use crate::EngineError;
@@ -354,18 +352,6 @@ pub fn worker_binding(
 /// worker's home is the parent bot's, every other subbot's is its own.
 pub fn home_cwd(subbot: &Subbot, bot: &Bot) -> String {
     BotStore::home_cwd(subbot.home_owner_id(bot))
-}
-
-/// The same folder as a path on this device.
-pub fn home(store: &BotStore, subbot: &Subbot, bot: &Bot) -> PathBuf {
-    store.home(subbot.home_owner_id(bot))
-}
-
-/// Make the subbot's home (a `BOTS.md` / `MEMORY.md` starter and an empty
-/// `memory/`) when it is not there yet. The worker's is the bot's own home,
-/// already made with the bot; a distinct subbot's is made when it acts.
-pub fn ensure_home(store: &BotStore, subbot: &Subbot, bot: &Bot) -> Result<PathBuf, EngineError> {
-    store.ensure_home(subbot.home_owner_id(bot))
 }
 
 /// The identity a run of `subbot` actually uses when it acts for `bot`: the bot
