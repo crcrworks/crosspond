@@ -100,7 +100,7 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
         let by_name: Vec<&Subbot> = visible
             .iter()
             .copied()
-            .filter(|row| row.name.trim() == named)
+            .filter(|row| row.name.trim().eq_ignore_ascii_case(named))
             .collect();
         match (prefix.as_slice(), by_name.as_slice()) {
             ([one], _) | (_, [one]) => Some((*one).clone()),
@@ -130,14 +130,40 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
         }
     };
     let Some(subbot) = found else {
+        // The refusal names what this bot can actually run, not every row the
+        // profile has: another bot's own subbot and a retired one are refused
+        // by name a few lines below, so naming them here would send the caller
+        // after a subbot it still cannot use (issue #443).
+        let mut usable: Vec<&Subbot> = visible
+            .iter()
+            .copied()
+            .filter(|row| row.serves(&bot.id) && !row.is_done())
+            .collect();
+        usable.sort_by(|a, b| {
+            (a.scope != zeron_proto::SubbotScope::Own)
+                .cmp(&(b.scope != zeron_proto::SubbotScope::Own))
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let hint = if usable.is_empty() {
+            format!(
+                "{} has no subbot to run but its worker; name nothing for the worker, or add one \
+                 before naming it",
+                bot.name.trim()
+            )
+        } else {
+            format!(
+                "{} can run: {} (name none for its worker)",
+                bot.name.trim(),
+                usable
+                    .iter()
+                    .map(|row| row.name.trim())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
         return Err(EngineError::Other(format!(
-            "no such subbot: {named} ({} has its worker{}; add one before naming it)",
-            bot.name.trim(),
-            if visible.is_empty() {
-                ""
-            } else {
-                " and its own"
-            }
+            "no such subbot: {named} ({hint})"
         )));
     };
     if !subbot.serves(&bot.id) {
@@ -770,5 +796,58 @@ mod tests {
         assert!(check_name("worker").is_err());
         assert!(check_name("  ").is_err());
         assert!(check_name("reviewer").is_ok());
+    }
+
+    #[test]
+    fn resolve_matches_names_case_insensitively_and_reports_ambiguity() {
+        let bot = bot();
+        let rows = vec![
+            subbot("res-1", "Researcher", SubbotScope::Shared, None),
+            subbot("imp-1", "implementer", SubbotScope::Own, Some("ada")),
+        ];
+        assert_eq!(resolve(&rows, &bot, Some("researcher")).unwrap().id, "res-1");
+        assert_eq!(resolve(&rows, &bot, Some("IMPLEMENTER")).unwrap().id, "imp-1");
+
+        // Two rows whose names differ only by case take the existing ambiguous error path.
+        let dup_rows = vec![
+            subbot("res-1", "Researcher", SubbotScope::Shared, None),
+            subbot("res-2", "researcher", SubbotScope::Own, Some("ada")),
+        ];
+        let error = resolve(&dup_rows, &bot, Some("RESEARCHER"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("names 2 subbots") && error.contains("res-1") && error.contains("res-2"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn no_such_subbot_lists_only_subbots_serving_this_bot() {
+        let bot = bot();
+        // Another bot's own subbot must not make Ada look like she has subbots.
+        let other_only = vec![subbot("theirs", "reviewer", SubbotScope::Own, Some("bob"))];
+        let error = resolve(&other_only, &bot, Some("ghost"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("has no subbot to run but its worker"),
+            "{error}"
+        );
+        assert!(!error.contains("reviewer"), "{error}");
+
+        // Shared subbots (and own subbots) serving Ada are listed cleanly.
+        let with_shared = vec![
+            subbot("theirs", "reviewer", SubbotScope::Own, Some("bob")),
+            subbot("shared", "Researcher", SubbotScope::Shared, None),
+            subbot("mine", "implementer", SubbotScope::Own, Some("ada")),
+        ];
+        let error = resolve(&with_shared, &bot, Some("ghost"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Ada can run: implementer, Researcher") && !error.contains("reviewer"),
+            "{error}"
+        );
     }
 }

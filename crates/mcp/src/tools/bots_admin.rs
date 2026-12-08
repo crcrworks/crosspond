@@ -618,11 +618,21 @@ impl Tools {
     }
 
     /// `list_subbots`: the identities this profile has, or the ones one bot may
-    /// use (its `worker` first).
+    /// use (its `worker` first). `bot` omitted is the calling bot, so any bot's
+    /// own conversation reads what it can run (issue #443); the settings bot
+    /// names bots, and naming none reads the profile's rows.
     pub(super) async fn list_subbots(&self, args: ListSubbotsArgs) -> anyhow::Result<Value> {
         let mut params = json!({});
         if let Some(bot) = args.bot.as_deref().map(str::trim).filter(|bot| !bot.is_empty()) {
             params["botId"] = json!(self.resolve_bot_id(bot).await?);
+        } else if let Some(caller) = self
+            .zeron
+            .origin()
+            .bot_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && *id != zeron_proto::SETTINGS_BOT_ID)
+        {
+            params["botId"] = json!(caller);
         }
         let listed = self.subbot_call(methods::LIST_SUBBOTS, params).await?;
         Ok(json!({
