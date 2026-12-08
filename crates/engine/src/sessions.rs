@@ -321,6 +321,18 @@ struct Inner {
     /// Where this engine publishes its IPC bearer (`{data_dir}/ipc-token`),
     /// handed to the injected `zeron mcp` as a PATH, never the token itself.
     ipc_token_file: Mutex<Option<std::path::PathBuf>>,
+    /// The run tokens this engine mints ([`zeron_rpc::ipc_auth::RunTokens`]):
+    /// shared with the IPC server it serves, so a `zeron mcp` dial presenting
+    /// one is pinned to the chat it names. Unset in an engine serving no port.
+    run_tokens: Mutex<Option<Arc<zeron_rpc::ipc_auth::RunTokens>>>,
+    /// Where a run's token file goes (`{data_dir}`), for a `zeron mcp` that
+    /// reads its bearer from `$ZERON_IPC_TOKEN_FILE`.
+    run_token_dir: Mutex<Option<std::path::PathBuf>>,
+    /// Each chat's current stdio run token: its file is held here so the
+    /// bearer it names stays valid; a new run of the same chat replaces it
+    /// (revoking the old file and token). A leftover token names only its own
+    /// chat, so it is never wider than that chat's current run.
+    run_token_files: Mutex<Vec<(String, Arc<zeron_rpc::ipc_auth::RunTokenFile>)>>,
     /// The engine's own agent MCP endpoint ([`SessionsEngine::serve_mcp_endpoint`]):
     /// runs get a token for it instead of a `zeron mcp` process.
     mcp_endpoint: Mutex<Option<Arc<zeron_mcp::http::McpHttpServer>>>,
@@ -568,6 +580,9 @@ impl SessionsEngine {
                 ipc_ready: tokio::sync::Notify::new(),
                 ipc_none: std::sync::atomic::AtomicBool::new(false),
                 ipc_token_file: Mutex::new(None),
+                run_tokens: Mutex::new(None),
+                run_token_dir: Mutex::new(None),
+                run_token_files: Mutex::new(Vec::new()),
                 mcp_endpoint: Mutex::new(None),
                 viewers: Arc::default(),
                 journal,
@@ -705,6 +720,19 @@ impl SessionsEngine {
     /// at dial time, so it follows token rotation across engine restarts.
     pub fn set_ipc_token_file(&self, path: std::path::PathBuf) {
         *lock(&self.inner.ipc_token_file) = Some(path);
+    }
+
+    /// Record the run-token registry this engine's IPC server checks
+    /// (`serve_ipc`), and the folder a run's token file is written in. A run
+    /// started from now on gets a token of its own naming its chat — the only
+    /// way a WS agent names one.
+    pub fn set_run_tokens(
+        &self,
+        tokens: Arc<zeron_rpc::ipc_auth::RunTokens>,
+        dir: std::path::PathBuf,
+    ) {
+        *lock(&self.inner.run_tokens) = Some(tokens);
+        *lock(&self.inner.run_token_dir) = Some(dir);
     }
 
     /// Serve Crosspond's MCP tools to this engine's agents from the engine itself
@@ -4142,11 +4170,46 @@ fn own_conversation_bot(
         if port == 0 {
             return None;
         }
+        // A stdio `zeron mcp` presents a bearer too, and it must name this
+        // chat: the shared agent token names none, so it would be a run with
+        // no identity (and every calling-chat method would refuse it). Mint a
+        // token for this run alone and hand it over as a file PATH — some
+        // harnesses put this env on a command line (Claude's inline
+        // `--mcp-config`), so where there is no folder to write in the run
+        // gets the shared token and no chat rather than a token in its argv.
+        let run_token = match (lock(&self.run_tokens).clone(), lock(&self.run_token_dir).clone()) {
+            (Some(tokens), Some(dir)) => match tokens.mint(chat_id) {
+                Ok(run) => match zeron_rpc::ipc_auth::RunTokenFile::publish(
+                    run,
+                    zeron_rpc::ipc_auth::run_token_path(&dir, &crate::new_id()),
+                ) {
+                    Ok(file) => {
+                        let mut held = lock(&self.run_token_files);
+                        // One live token a chat: a new run replaces the last,
+                        // so the old token is revoked with it (a chat runs
+                        // one turn at a time). Held until this engine stops.
+                        held.retain(|(chat, _file)| chat != chat_id);
+                        held.push((chat_id.to_owned(), Arc::new(file)));
+                        held.iter().rev().find(|(chat, _)| chat == chat_id).map(|(_, file)| file.clone())
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, chat = chat_id, "no run token file; the agent's MCP server gets the shared token and no chat");
+                        None
+                    }
+                },
+                Err(err) => {
+                    tracing::warn!(error = %err, chat = chat_id, "no run token; the agent's MCP server gets the shared token and no chat");
+                    None
+                }
+            },
+            _ => None,
+        };
         env.insert("ZERON_IPC_PORT".to_owned(), port.to_string());
-        if let Some(path) = lock(&self.ipc_token_file)
-            .as_ref()
-            .and_then(|path| path.to_str())
-        {
+        let token_file = match &run_token {
+            Some(file) => Some(file.path().to_path_buf()),
+            None => lock(&self.ipc_token_file).clone(),
+        };
+        if let Some(path) = token_file.as_ref().and_then(|path| path.to_str()) {
             env.insert(
                 zeron_rpc::ipc_auth::TOKEN_FILE_ENV.to_owned(),
                 path.to_owned(),

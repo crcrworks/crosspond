@@ -83,14 +83,22 @@ Implementation: `crates/rpc` (server `server.rs`, client `client.rs`, framing
   1. any handshake carrying an `Origin` header is refused — browsers always send
      one and cannot forge its absence, so this keeps web pages out;
   2. an `Authorization: Bearer <token>` is required, compared in constant time.
-- **Two tokens** (`crates/rpc/src/ipc_auth.rs`), minted on every engine start and
-  written atomically owner-only:
-  - `{data_dir}/ipc-token` — the full token (app, CLI);
-  - `{data_dir}/ipc-token-agent` — the agent-scoped token the engine hands the
-    `zeron mcp` servers it injects into agents. It reaches only the methods in
-    `zeron_rpc::agent_allowed`, and `x-zeron-chat` pins it to one chat.
-  Client resolution: `$ZERON_IPC_TOKEN_FILE` alone when set, else
+- **Three bearers** (`crates/rpc/src/ipc_auth.rs`), minted on every engine start
+  and written atomically owner-only (run tokens are not written to any file):
+  - `{data_dir}/ipc-token` — the full token (app, CLI), served as `Caller::Local`;
+  - `{data_dir}/ipc-token-agent` — the **shared** agent-scoped token. It reaches
+    only the methods in `zeron_rpc::agent_allowed` and **names no chat**:
+    `x-zeron-chat` is a claim the engine records and never trusts, so a method
+    that needs a calling chat refuses a connection that presented only this;
+  - a **run token** (`ipc_auth::RunTokens`, one per run, in memory) that names
+    exactly one chat. The server pins the connection to it, so the calling
+    chat is the engine's own answer however the client sets the header.
+  Client resolution: `$ZERON_IPC_TOKEN_FILE` alone when set (what the engine
+  hands each injected `zeron mcp`: that run's token file), else
   `$ZERON_IPC_TOKEN`, else `{data_dir}/ipc-token`.
+  The in-process transport (`memory_client`) and the full-token socket set
+  `Caller::Local` themselves; a task that lost its caller is `Caller::Unknown`,
+  which holds the least and is not the person (`rpc::caller`).
 - In-process transports (`memory_client`) exercise the exact same code path, so
   tests never need a socket.
 

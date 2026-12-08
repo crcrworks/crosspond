@@ -3259,7 +3259,9 @@ impl Plugins {
         match zeron_rpc::caller() {
             zeron_rpc::Caller::Local => claimed,
             zeron_rpc::Caller::Peer { device: Some(device) } => device,
-            zeron_rpc::Caller::Peer { device: None } | zeron_rpc::Caller::Agent { .. } => {
+            zeron_rpc::Caller::Peer { device: None }
+            | zeron_rpc::Caller::Agent { .. }
+            | zeron_rpc::Caller::Unknown => {
                 *unverified = true;
                 String::new()
             }

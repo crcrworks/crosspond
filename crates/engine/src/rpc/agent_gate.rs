@@ -33,10 +33,13 @@
 //!   it gains nothing; anything less would let a supervised agent do
 //!   through it what it would itself have to ask for.
 //!
-//! The calling chat is the one its MCP server names (`x-zeron-chat`): the
-//! engine sets that server's environment, so a sandboxed agent can't change
-//! it. A server with no chat (one someone configured by hand) is capped by
-//! nothing but still can't forge a header.
+//! The calling chat is the one the engine minted the caller's **run token**
+//! for ([`zeron_rpc::ipc_auth::RunTokens`]): an in-process run is
+//! `agent_service`'s, a stdio `zeron mcp` presents a token of its own naming
+//! one chat, and neither can change it. `x-zeron-chat` is a header a client
+//! chooses, so it is only a record ([`zeron_rpc::ipc_auth::CHAT_HEADER`]): a
+//! server holding the shared agent token names no chat at all, and every gate
+//! below that needs one refuses it rather than falling back to the request.
 
 use serde_json::{Value, json};
 use zeron_proto::{AccessMode, Chat, SandboxLevel, agent_messages, cap_access};
@@ -165,12 +168,95 @@ impl EngineRpc {
         Ok(())
     }
 
+    /// Methods whose whole scope is the bot of the **calling chat**: an
+    /// agent runs them as its conversation's bot
+    /// ([`super::bot_threads::calling_chat`]), never as the person. A
+    /// connection that names no chat (the shared agent token — a hand-started
+    /// `zeron mcp`, or a run whose token it lost) is refused by name rather
+    /// than falling through to the person's view.
+    const BOT_SCOPED_METHODS: &[&str] = &[
+        methods::SPAWN_BOT_THREAD,
+        methods::LIST_BOT_THREADS,
+        methods::START_TASK,
+        methods::LIST_TASKS,
+        methods::SET_TASK_STATUS,
+        methods::MEMORY_SEARCH,
+        methods::CREATE_AUTOMATION,
+        methods::LIST_AUTOMATIONS,
+        methods::SET_AUTOMATION_PAUSED,
+        methods::DELETE_AUTOMATION,
+        methods::LIST_AUTOMATION_RUNS,
+        methods::POST_AUTOMATION_EVENT,
+        methods::CREATE_COMMITMENT,
+        methods::LIST_COMMITMENTS,
+        methods::UPDATE_COMMITMENT,
+        methods::CLOSE_COMMITMENT,
+        methods::LIST_REPLY_EXPECTATIONS,
+        methods::DECLINE_REPLY,
+        methods::CANCEL_REPLY,
+        methods::MESSAGE_BOT,
+        methods::START_COLLABORATION,
+        methods::COLLABORATION_SAY,
+        methods::DECLINE_COLLABORATION,
+        methods::CLOSE_COLLABORATION,
+        methods::LIST_COLLABORATIONS,
+        methods::START_WORKFLOW,
+        methods::GET_WORKFLOW_STATE,
+        methods::ADVANCE_WORKFLOW,
+        methods::SET_WORKFLOW_CRITERIA,
+        methods::LIST_WORKFLOW_RUNS,
+        methods::GET_WORKFLOW_SKILL,
+        methods::LIST_WORKFLOW_TEMPLATES,
+        methods::RECORD_WORKFLOW_ARTIFACT,
+        methods::START_WORKFLOW_REVIEW,
+        methods::RECORD_WORKFLOW_VERDICT,
+        methods::START_WORKFLOW_FAN_OUT,
+        methods::RECORD_WORKFLOW_CHILD_OUTCOME,
+        methods::JOIN_WORKFLOW_FAN_OUT,
+        methods::ABANDON_WORKFLOW_FAN_OUT,
+        methods::LIST_MODEL_REGISTRY,
+        methods::SET_MODEL_REGISTRY_ENTRY,
+        methods::DELETE_MODEL_REGISTRY_ENTRY,
+        methods::DESKTOP,
+        methods::DESKTOP_STATUS,
+        methods::DESKTOP_STOP,
+        methods::DESKTOP_TICKET,
+        methods::LIST_SUBBOTS,
+        methods::CONFIGURE_SUBBOT,
+        methods::CREATE_SUBBOT,
+        methods::SET_SUBBOT_DONE,
+        methods::SET_ROLE_BINDING,
+        methods::LIST_ROLE_BINDINGS,
+        methods::NEW_BOT,
+        methods::BOT_SETTINGS,
+        methods::SET_BOT_BINDING,
+        methods::RENAME_BOT,
+        methods::DELETE_BOT,
+        methods::SET_BOT_SKILLS,
+        methods::SET_BOT_MCP_SERVERS,
+    ];
+
     /// `params` as an agent may send them for `method`, or why not. Every
     /// other caller's pass untouched.
     pub(super) fn agent_gate(&self, method: &str, mut params: Value) -> Result<Value, RpcError> {
         let Caller::Agent { chat } = zeron_rpc::caller() else {
+            // A task that lost its caller (`Unknown`) is not the person: a
+            // bot-scoped method cannot resolve one, so it is refused rather
+            // than run over every bot's rows.
+            if zeron_rpc::caller().is_unknown() && Self::BOT_SCOPED_METHODS.contains(&method) {
+                return Err(RpcError::Failed(format!(
+                    "{method} is scoped to one bot's conversation, and this call lost the chat it came from"
+                )));
+            }
             return Ok(params);
         };
+        // A run with no chat of its own (the shared agent token) reaches no
+        // bot: it is refused by name, never treated as the person.
+        if chat.is_none() && Self::BOT_SCOPED_METHODS.contains(&method) {
+            return Err(RpcError::Failed(format!(
+                "{method} belongs to a bot's own conversation, and this agent's connection names no chat"
+            )));
+        }
         // A bot message is signed by the conversation its MCP server runs in,
         // whatever chat it names: a chat cannot send as another bot.
         if method == methods::MESSAGE_BOT {
@@ -873,6 +959,49 @@ mod tests {
         })
         .await;
         assert!(sleep.is_err(), "sleep is the person's to set");
+        core.sessions.shutdown().await;
+    }
+
+    /// Issue #433: a connection whose token names no chat (the shared agent
+    /// token, a hand-started `zeron mcp`) reaches no bot's rows, and a lost
+    /// caller is not the person either.
+    #[tokio::test]
+    async fn an_agent_with_no_chat_reaches_no_bots_rows_and_a_lost_caller_reaches_none() {
+        let (_temp, core) = core().await;
+        let rpc = core.rpc_service();
+        for method in [
+            methods::LIST_TASKS,
+            methods::LIST_BOT_THREADS,
+            methods::MEMORY_SEARCH,
+            methods::LIST_AUTOMATIONS,
+            methods::LIST_COMMITMENTS,
+            methods::LIST_WORKFLOW_RUNS,
+        ] {
+            let refused = with_caller(Caller::Agent { chat: None }, async {
+                rpc.agent_gate(method, json!({"botId": "ada"}))
+            })
+            .await;
+            assert!(refused.is_err(), "a chatless agent reached {method}");
+            let lost = with_caller(Caller::Unknown, async {
+                rpc.agent_gate(method, json!({"botId": "ada"}))
+            })
+            .await;
+            assert!(lost.is_err(), "a lost caller reached {method}");
+            // The app itself (the call the IPC server serves as `Local`)
+            // still reaches them.
+            with_caller(Caller::Local, async {
+                rpc.agent_gate(method, json!({"botId": "ada"}))
+            })
+            .await
+            .unwrap();
+        }
+        // What does not depend on a bot's conversation still passes: an
+        // agent reads discovery methods with no chat.
+        with_caller(Caller::Agent { chat: None }, async {
+            rpc.agent_gate(methods::LIST_PLUGINS, json!({}))
+        })
+        .await
+        .unwrap();
         core.sessions.shutdown().await;
     }
 }
