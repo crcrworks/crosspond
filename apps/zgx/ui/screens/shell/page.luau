@@ -99,6 +99,11 @@ return function(props: Props): Node
 	local function on_plugin(): boolean
 		return route.current:get().name == "plugin"
 	end
+	-- A bot's Dashboard open (`/bot/:id`, issue #425): a page of its own, as a
+	-- plugin's is — no chat under it, and no composer over it.
+	local function on_dashboard(): boolean
+		return route.current:get().name == "bot"
+	end
 
 	-- What the chat route shows, under the title bar: a new chat, or a
 	-- session (a page swap; another session is the same page, showing it,
@@ -294,9 +299,10 @@ return function(props: Props): Node
 		end,
 		top = 0,
 		bottom = 0,
-		-- (Under a plugin's page, kept and unseen: it comes back as it was.)
+		-- (Under a plugin's page or a bot's Dashboard, kept and unseen: it
+		-- comes back as it was.)
 		opacity = function(): number
-			return if on_plugin() then 0 else 1
+			return if on_plugin() or on_dashboard() then 0 else 1
 		end,
 		-- (In a split, the panes show the chats: the chat page isn't made.)
 		ui.show(function(): boolean
@@ -515,7 +521,7 @@ return function(props: Props): Node
 	local lone_near = ui.use_state(false)
 	tracks_near(pane, lone_near)
 	table.insert(pane, ui.show(function(): boolean
-		return has_chat:get() and not on_plugin() and not grouped()
+		return has_chat:get() and not on_plugin() and not on_dashboard() and not grouped()
 	end, pane_grip(function(): string?
 		local s = route.session:peek()
 		return if s then s.id else nil
@@ -528,7 +534,7 @@ return function(props: Props): Node
 			function(): boolean
 				-- (Not over a plugin's page: it's a page of its own, not the chat.)
 				-- (In a split, each pane's head says its own.)
-				return has_chat:get() and not on_plugin() and not grouped()
+				return has_chat:get() and not on_plugin() and not on_dashboard() and not grouped()
 			end,
 			-- (`#session-header`: what plugins place on a session's head by,
 			-- the session under them; `#page-title`, its name.)
@@ -636,6 +642,36 @@ return function(props: Props): Node
 				end, plugin_page, { w_full = true, h_full = true }),
 			}
 		)
+	)
+
+	-- A bot's Dashboard (`/bot/:id`, issue #425): the bot's own page, where
+	-- its row in the sidebar lands — its chats, threads, tasks, automations
+	-- and settings, not a chat. It fills the page as a plugin's page does,
+	-- and the chat's own frame is kept unseen under it.
+	local Dashboard: any = boundary.load("@app/screens/bot/dashboard")
+	table.insert(
+		pane,
+		ui.show(on_dashboard, ui.column {
+			id = "bot-dashboard-area",
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = TITLE_H - INSET,
+			bottom = 0,
+			-- (The bot the route names, which comes once: the page itself follows
+			-- the bot's row, so a relaunch onto a saved `/bot/:id` — before
+			-- `WatchBots` has streamed the bots — fills in as the row arrives,
+			-- rather than sitting on "gone" — issue #425.)
+			ui.presence(function(): string
+				local c = route.current:get()
+				return if c.name == "bot" then (c.bot or "") else ""
+			end, function(bot: string): Node
+				if Dashboard == nil then
+					return ui.div {}
+				end
+				return Dashboard { bot = bot }
+			end, { w_full = true, h_full = true }),
+		})
 	)
 
 	-- A session's files, beside it: its card growing in from the window's

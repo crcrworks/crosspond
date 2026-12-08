@@ -834,6 +834,37 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot renamed from its row's menu while its Dashboard is open (issue
+-- #425's review): `RenameBot` moves the bot's row, and the Dashboard's head
+-- reads the row.
+ui.command {
+	id = "fixture.bot_renamed",
+	title = "Fixture: a bot renamed from its row",
+	run = function()
+		stub.rename_bot("umi", "Juno")
+	end,
+}
+-- A bot's chats, as `ListBots` would stream them again: an empty chat under
+-- Umi, for the Dashboard's `+` and the sidebar's to agree on (issue #212).
+ui.command {
+	id = "fixture.bot_empty_chat",
+	title = "Fixture: a bot with an empty chat it made",
+	run = function()
+		table.insert(model.chats, {
+			id = "bot-umi-empty",
+			title = "Umi 4",
+			project = "atlas",
+			device = "mac",
+			updated = NOW,
+			created = NOW,
+			agent = "claude",
+			bot = "umi",
+			bot_kind = "chat",
+			empty = true,
+		})
+		publish()
+	end,
+}
 -- One of those bots' conversations moving, as its chat's row does.
 for _, word in { "working", "waiting", "input", "approval", "failed", "done" } do
 	ui.command {
@@ -2302,6 +2333,35 @@ ui.command { id = "fixture.project_icons", title = "Fixture: projects with icons
 	end
 	publish()
 end }
+
+-- A bot's Dashboard's work (issue #425): Umi's threads, its tasks (one in
+-- each state the Kanban board's columns read) and an automation that will
+-- wake it, seeded as the engine's stores list them. The reads are the
+-- accounts' own (`bot_threads.seed`, `tasks.seed`, `automations.seed`), so
+-- nothing here asks a host this fixture has none of.
+ui.command {
+	id = "fixture.bot_work",
+	title = "Fixture: a bot's threads, tasks and an automation",
+	run = function()
+		local at = NOW
+		local threads = require("@account/bot_threads")
+		local tasks = require("@account/tasks")
+		local automations = require("@account/automations")
+		threads.seed("bot-umi", {
+			{ id = "t1", bot = "umi", chat = "bot-umi-t1", parent = "bot-umi", turn = "x1", title = "Ingest the wiki", brief = "Read it", device = "mac", status = "running", created = at - 600, updated = at - 30, settled = 0 },
+			{ id = "t2", bot = "umi", chat = "bot-umi-t2", parent = "bot-umi", turn = "x2", title = "Tidy the index", brief = "Tidy it", device = "mac", status = "completed", created = at - 3600, updated = at - 3000, settled = at - 3000, result = "Done" },
+		})
+		tasks.seed("bot-umi", {
+			{ id = "k1", bot = "umi", chat = "bot-umi", title = "Sort the invoices", status = "open", open = true, criteria = {}, threads = {}, created = at - 400, updated = at - 300, closed = 0 },
+			{ id = "k2", bot = "umi", chat = "bot-umi", title = "Read the wiki", status = "inProgress", open = true, criteria = { "Every page is read" }, threads = {}, created = at - 500, updated = at - 200, closed = 0 },
+			{ id = "k3", bot = "umi", chat = "bot-umi", title = "Answer the reviewer", status = "waitingUser", open = true, criteria = {}, threads = {}, created = at - 600, updated = at - 100, closed = 0 },
+			{ id = "k4", bot = "umi", chat = "bot-umi", title = "Ship the notes", status = "done", open = false, criteria = {}, threads = {}, created = at - 900, updated = at - 800, closed = at - 800 },
+		})
+		automations.seed("umi", {
+			{ id = "a1", bot = "umi", name = "Read the nightly notes", trigger = "Every day at 09:00", status = "active", paused = false, keepRunning = false, next = at + 3600, lastAt = at - 3600, lastStatus = "completed" },
+		})
+	end,
+}
 
 publish()
 

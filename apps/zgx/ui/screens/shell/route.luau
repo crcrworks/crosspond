@@ -7,8 +7,8 @@
 --
 --   route.make()            the router made (the shell, as it's built)
 --   route.can_back()        a step back to take (`can_forward`, ahead)
---   route.current:get()     { name = "home" | "session" | "settings",
---                             project?, session?, page? } (ids)
+--   route.current:get()     { name = "home" | "session" | "bot" | "settings",
+--                             project?, session?, bot?, page? } (ids)
 --   route.project:get()     the project worked in: { id, device, path, name },
 --                           nil for none (a new chat's choice, or the open
 --                           session's)
@@ -19,6 +19,9 @@
 --   route.projects:get()    the projects a new chat can work in, as
 --                           ds.Composer takes them ({ value, label, hue? })
 --   route.open_session(id)  to that session
+--   route.open_bot(id)      to that bot's Dashboard (`/bot/:id`, issue #425):
+--                           the bot's operational home, its chats reachable
+--                           from it
 --   route.keep_keys()       the next arrival leaves the keys where they are
 --                           (a tab strip's arrows; `take_keys_kept()`)
 --   route.new_chat(project?, device?) to a new chat (in that project, a
@@ -57,7 +60,7 @@ local look = require("@app/screens/shell/project_look")
 
 local M = {}
 
-export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string? }
+export type Current = { name: string, project: string?, session: string?, page: string?, plugin: string?, bot: string? }
 export type Project = { id: string, device: string?, path: string?, name: string? }
 export type Session = { id: string, device: string?, cwd: string?, title: string?, project: string? }
 export type Choice = { value: string, label: string, hue: string?, src: string?, emoji: string?, project: string? }
@@ -65,6 +68,9 @@ export type Choice = { value: string, label: string, hue: string?, src: string?,
 local ROUTES = {
 	home = "/",
 	session = "/session/:id",
+	-- A bot's Dashboard (issue #425): its chats, threads, tasks, automations
+	-- and settings, where its sidebar row lands instead of a chat.
+	bot = "/bot/:id",
 	settings = "/settings/:page",
 	plugin = "/plugin/:plugin/:page",
 }
@@ -83,6 +89,10 @@ local function parse(path: string): Route
 	local id = string.match(path, "^/session/([^/]+)$")
 	if id then
 		return { name = "session", params = { id = id }, path = path }
+	end
+	local bot = string.match(path, "^/bot/([^/]+)$")
+	if bot then
+		return { name = "bot", params = { id = bot }, path = path }
 	end
 	local page = string.match(path, "^/settings/([^/]+)$")
 	if page then
@@ -308,6 +318,8 @@ local where = steady(function(): Current
 		return { name = "settings", page = r.params.page }
 	elseif r.name == "plugin" then
 		return { name = "plugin", plugin = r.params.plugin, page = r.params.page }
+	elseif r.name == "bot" then
+		return { name = "bot", bot = r.params.id }
 	end
 	local p = chosen:get()
 	-- A chosen project since deleted: none chosen.
@@ -322,6 +334,8 @@ M.current = where
 -- its own over the window), the chat route it was opened from, held, so
 -- what shows a chat (the page, the composer, the files pane) keeps it. A
 -- plugin's page is a route of its own, as a chat is: no chat is open on it.
+-- So is a bot's Dashboard (`/bot/:id`, issue #425): it fills the page with
+-- the bot's own surface, and its chats are opened from there.
 -- (Held in a named state, so a reload of the scripts in settings still
 -- has the chats where they were under it.)
 local held = ui.state("shell_chat_route", { name = "home" } :: Current)
@@ -347,6 +361,12 @@ M.page = steady(function(): { plugin: string, id: string }?
 		return nil
 	end
 	return { plugin = c.plugin, id = c.page }
+end)
+
+-- The bot whose Dashboard is open (`/bot/:id`), nil on any other place.
+M.bot = steady(function(): string?
+	local c = M.chat:get()
+	return if c.name == "bot" then c.bot else nil
 end)
 
 -- What a new chat's composer has picked: where its panel works. (Not `chosen`: that's
@@ -386,7 +406,11 @@ end)
 -- and none not chosen ("No project"). Its page asks for one in the
 -- composer's place.
 M.needs_project = ui.computed(function(): boolean
-	return sessions.state:get() == "ready" and #sessions.projects:get() == 0 and M.chat:get().name == "home" and chosen:get() ~= "none"
+	local name = M.chat:get().name
+	return sessions.state:get() == "ready"
+		and #sessions.projects:get() == 0
+		and name == "home"
+		and chosen:get() ~= "none"
 end)
 
 -- A project's hue: one of the palette's, the same for it every time (a
@@ -713,6 +737,17 @@ ui.effect(function()
 	end
 end)
 
+-- To a bot's Dashboard (issue #425): the bot's row in the sidebar, and what
+-- its chats, threads, tasks and automations are read from. The same bot
+-- again is nothing (a click on its row while it is open).
+function M.open_bot(id: string)
+	local r = at()
+	if r.name == "bot" and r.params.id == id then
+		return
+	end
+	go("bot", { id = id })
+end
+
 -- To a plugin's page ("pages.add", listed in the sidebar). One replaces
 -- another, so a step back from any is back to the chats.
 function M.plugin_page(plugin: string, page: string)
@@ -740,6 +775,10 @@ function M.leave_settings()
 	local c = M.chat:peek()
 	if c.name == "session" and c.session then
 		go("session", { id = c.session })
+	elseif c.name == "bot" and c.bot then
+		-- (Settings opened over a bot's Dashboard: back to its Dashboard, as
+		-- back to the chat it was opened from.)
+		go("bot", { id = c.bot })
 	else
 		go("home")
 	end
