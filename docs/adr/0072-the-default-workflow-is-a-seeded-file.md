@@ -1,10 +1,14 @@
 # 0072 — The default workflow is a seeded file, not engine data
 
 - Status: Accepted (implemented: `crates/engine/workflows/development.yaml` and
-  `development.md`, `workflows::seed_development`, `TemplateLibrary::bundled`
-  and `for_bot_home`, `BotStore::ensure_memory`)
+  `development.md`, `workflows::seed_development` and
+  `workflows::seed_development_for_bots`, `TemplateLibrary::bundled` and
+  `for_bot_home`, `BotStore::ensure_memory`, the engine's boot walk, and
+  `Sessions::sync_bot_skills`)
 - Date: 2026-12-07
-- Issue: [#420](https://github.com/crcrworks/crosspond/issues/420)
+- Issue: [#420](https://github.com/crcrworks/crosspond/issues/420), amended by
+  [#444](https://github.com/crcrworks/crosspond/issues/444) (homes made before
+  this change reach the seed)
 - Amends: [0021](0021-lightweight-workflows.md) §2 ("the procedure is bundled
   data, not code") — the procedure *and* the template are now shipped files the
   engine seeds into the bot's home, and the engine keeps no second copy of the
@@ -47,8 +51,7 @@ and what a seeded file does when a later release changes the engine's copy.
    would read the bot's copy.
 
 2. **The pair is seeded into the bot's home, once, under `workflows/`.**
-   `BotStore::ensure_memory` (which `ensure_home`,
-   `ensure_home_without_memory` and every subbot home go through) calls
+   `BotStore::ensure_memory` and `ensure_home_without_memory` call
    `workflows::seed_development`, which follows `bot_skills::sync`'s contract:
 
    - **create only what is absent** — a file that is already there is the
@@ -60,6 +63,31 @@ and what a seeded file does when a later release changes the engine's copy.
      starting point, not a sync;
    - **never fail a caller** — a seed that cannot be written is a warning, and
      the home is still a home.
+
+   A home is *made* only once, so those two paths reach a new home and never an
+   existing one again (amendment: #444). `workflows::seed_development_for_bots`
+   is the path for a home that already exists — it walks the bot rows and subbot
+   rows a caller reads and seeds each home, and it is called from two places
+   every engine and every turn already take:
+
+   - once at boot, beside the settings-bot seed, over `read_bots` and
+     `read_subbots`, so a home from before this change gains the pair without
+     anything else happening;
+   - before every bot turn, from `Sessions::sync_bot_skills` (the path run
+     assembly already takes), so a home reaches the pair with no restart. It
+     seeds the home the run's effective identity names — the subbot's own for a
+     subbot, the bot's for the worker. It is deliberately not a call to
+     `ensure_home`: that would write a deleted `BOTS.md` back (issue #80), which
+     is exactly what `bot_skills::sync` refuses to do.
+
+   The `.seeded` record is what makes both callers cheap and safe: a home that
+   was seeded, or whose pair was deleted after seeding, is a no-op. A bare
+   `workflows/` folder is not evidence of a seed, so a home whose folder exists
+   without the record (the shape a pre-#421 home has) is seeded like a new one.
+
+   Every subbot home goes through `CreateSubbot`'s `ensure_home` /
+   `ensure_home_without_memory` when the row is made; there is no
+   `subbots::ensure_home` — it had no caller and was removed (#444).
 
    The seed writes the YAML behind a `# zeron-seed: <sha256>` comment and a
    short note saying the file is the bot's to edit. The marker is a YAML
@@ -124,9 +152,9 @@ and what a seeded file does when a later release changes the engine's copy.
 - A change to the default method is a file edit in the shipped assets, not a
   Rust literal — the engine still has to ship the file for other bots, but it
   no longer *knows* the stages.
-- Every existing home gets the pair on its next `ensure_home` (a bot turn, a
-  settings write, a subbot home) and keeps whatever it had. Nothing migrates;
-  there is nothing to migrate.
+- Every existing home gets the pair on its next boot or its next bot turn
+  (amendment: #444) and keeps whatever it had. Nothing migrates; there is
+  nothing to migrate.
 - Two copies of "the default" now exist on a seeded device: the engine's asset
   and the home file. They are reported apart (`bundled`, `staleSeeded`) rather
   than kept identical by overwriting. A person who wants the engine's copy back
