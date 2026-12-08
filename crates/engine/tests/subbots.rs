@@ -524,7 +524,7 @@ async fn an_own_subbot_runs_in_its_own_home_with_its_own_identity() {
             reasoning: None,
         }),
     };
-    row.home = Some(rig.home_of("ada-reviewer").to_string_lossy().into_owned());
+    row.home = Some(dir.path().join("bots/ada-reviewer").to_string_lossy().into_owned());
     rig.core.workspace.upsert_subbot(&row).unwrap();
     let home = rig.home_of("ada-reviewer");
     std::fs::create_dir_all(&home).unwrap();
