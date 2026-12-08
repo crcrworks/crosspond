@@ -1376,6 +1376,10 @@ impl EngineRpc {
                 Some(&self.sessions),
                 &parent.id,
             ),
+            // (Issue #418: a review's parent chat is usually answering its own
+            // turn, so this adds nothing; where its chip stands instead is the
+            // anchor below.)
+            spawn_turn_id: None,
             chip_chat_id: anchor.as_ref().map(|(chat, _)| chat.clone()),
             chip_turn_id: anchor.map(|(_, turn)| turn),
             child_chat_id: review_chat_id.to_string(),
@@ -1478,6 +1482,7 @@ impl EngineRpc {
             thread.status = BotThreadStatus::Queued;
             thread.message_id = message_id.to_string();
             thread.parent_turn_id = turn;
+            thread.spawn_turn_id = None;
             // (The new round's chip stands where the row's does: the task's
             // starting turn has not moved.)
             thread.chip_chat_id = anchor.as_ref().map(|(chat, _)| chat.clone());

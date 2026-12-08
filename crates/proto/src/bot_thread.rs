@@ -200,6 +200,16 @@ pub struct BotThread {
     /// The turn of the bot's conversation that started this one: a cohort is
     /// what one turn delegated, and results of one cohort come back together.
     pub parent_turn_id: String,
+    /// The newest user entry of the conversation at the moment of the spawn,
+    /// when that is not `parent_turn_id` (issue #418): a message that joins a
+    /// live run (a steer, a wake's reply, a queued promotion) is a newer user
+    /// entry without opening a turn, so the run answers `parent_turn_id` while
+    /// the spawn really happened under this one. The transcript draws the chip
+    /// on the reply answering either, which is what puts it on the reply that
+    /// handed the work out rather than on the run's first. Equal to
+    /// `parent_turn_id` for a fresh turn, so it adds nothing there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_turn_id: Option<String>,
     /// Where the transcript draws this thread's chip, when that is not the
     /// turn above (issue #352): a run's reviewer is parented to the chat that
     /// did the work — the implement → review edge (ADR 0062) — while the chip
@@ -424,6 +434,7 @@ mod tests {
             bot_id: "ada".into(),
             parent_chat_id: "ada-chat".into(),
             parent_turn_id: "turn-1".into(),
+            spawn_turn_id: None,
             chip_chat_id: None,
             chip_turn_id: None,
             child_chat_id: "child-1".into(),

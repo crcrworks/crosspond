@@ -189,3 +189,61 @@ test("the thread store's stamp moves when a review thread under a child moves", 
 	expect(app:state("stamp_probe")).to_be("moved")
 	expect(app:error()).to_be(nil)
 end)
+
+-- A message that joins a live run (a steer) does not open a turn: the run goes
+-- on answering the prompt it was dispatched with, so its later replies carry
+-- that prompt's `answers` too. A thread spawned while the steer ran is keyed to
+-- the steer (`spawn_turn`), and its chip must stand on the reply that followed
+-- it — not on the run's first reply, which is where the shared `answers` put it
+-- before issue #418.
+test("a thread spawned while a steer ran chips on the reply that handed it out", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("thread_chips_steered")
+	app:frames(30)
+	-- (One chip, and it is on the steered reply `x5`.)
+	expect(app:count(".message-assistant >> .message-thread-chip")).to_be(1)
+	expect(app:has('.message-assistant >> role:button "Open thread Check the release notes"')).to_be(true)
+	-- (Not on the steer itself: the person asked, the bot handed the work out.)
+	expect(app:count(".message-user >> .message-thread-chip")).to_be(0)
+	app:click('role:button "Open thread Check the release notes"')
+	app:frames(30)
+	expect(app:state("calls")).to_contain("open_lane:s2:subagent:k30")
+	expect(app:error()).to_be(nil)
+end)
+
+-- The threads a turn's first reply hands out stay there when a steer joins the
+-- run: a steer with nothing spawned under it moves no chip off the reply that
+-- did the handing out (issue #418 keeps issue #256's rule).
+test("a steer with nothing handed out leaves the turn's chips where they were", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("thread_chips")
+	app:command("thread_chips_steered")
+	app:frames(30)
+	-- (Three from `x2`, one from `x5`: four chips, each on its own reply.)
+	expect(app:count(".message-assistant >> .message-thread-chip")).to_be(4)
+	expect(app:has('.message-assistant >> role:button "Open thread Audit the parser\'s fuzz targets"')).to_be(true)
+	expect(app:has('.message-assistant >> role:button "Open thread Check the release notes"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+-- A row written before #410 (resolved at read time, issue #418): its turn is
+-- the run's start (`x1`, which `x2` answers too), and the message it was really
+-- handed out under is the steer (`spawn_turn` `x4`). The chip stands on the
+-- steered reply, never twice and never on the prompt.
+test("a resolved legacy row chips on the reply its spawn sat under", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("go_s2")
+	app:frames(30)
+	app:command("thread_chips_steered_legacy")
+	app:frames(30)
+	expect(app:count(".message-assistant >> .message-thread-chip")).to_be(1)
+	expect(app:has('.message-assistant >> role:button "Open thread Check the release notes twice"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)

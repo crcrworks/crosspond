@@ -40,6 +40,11 @@ export type Thread = {
 	chat: string,
 	parent: string,
 	turn: string,
+	-- The newest message of the parent's conversation when the thread was
+	-- started, when that is not `parent`/`turn` (issue #418): a message that
+	-- joined a live run is a newer user entry the run does not answer, so the
+	-- chip stands on the reply answering either id.
+	spawn_turn: string?,
 	-- Where its chip stands, when that is not `parent`/`turn` (issue #352): a
 	-- run's reviewer is parented to the chat that did the work, so its chip
 	-- belongs to the conversation turn that started the task.

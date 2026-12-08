@@ -2326,12 +2326,19 @@ async fn a_thread_spawned_during_a_joined_run_is_keyed_to_the_turns_own_prompt()
     })
     .await;
 
-    // The thread is spawned while the run is live: its turn is the prompt that
-    // opened the run, not the steer that joined it.
+    // The thread is spawned while the run is live: its cohort turn is the
+    // prompt that opened the run, not the steer that joined it (`of_turn`
+    // counts against that), while the message it was really handed out under
+    // is the steer — the reply answering the steer is where its chip stands
+    // (issue #418).
     let spawned = rig.spawn("ada", "audit the flaky test").await;
     assert_eq!(
         spawned["parentTurnId"], "m-open",
         "the spawn is keyed to the run's own prompt: {spawned}"
+    );
+    assert_eq!(
+        spawned["spawnTurnId"], "m-join",
+        "the spawn records the message it sat under: {spawned}"
     );
 
     // Let the turn end; the reply it writes answers the same message the thread
@@ -2351,6 +2358,112 @@ async fn a_thread_spawned_during_a_joined_run_is_keyed_to_the_turns_own_prompt()
             })
     })
     .await;
+    rig.core.sessions.shutdown().await;
+}
+
+/// A row written before #410 kept the newest user entry at the spawn — a
+/// steer, or a wake — while the reply carried the run's start in `answers`, so
+/// no reply ever answered the row's turn and its chip could not appear
+/// (issue #418). Listing the threads resolves such a row to the message its
+/// run's reply answers, once, without rewriting what the disk holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_written_before_the_fix_is_resolved_to_the_reply_that_answers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (rig, started) = Rig::parked(dir.path());
+    let chat_id = rig.bot("ada").await;
+    rig.core
+        .sessions
+        .dispatch(
+            &chat_id,
+            HarnessId::Mock,
+            RunRequest {
+                prompt: "opening".into(),
+                reply_to: None,
+                mcp: None,
+                env: Default::default(),
+                harness: Some(HarnessId::Mock),
+                model: Some("mock-1".into()),
+                reasoning: Some(ReasoningLevel::High),
+                model_options: Default::default(),
+                cwd: "/tmp".into(),
+                sandbox: SandboxLevel::WorkspaceWrite,
+                auto_approve: false,
+                access: Default::default(),
+                plan: false,
+                code_mode: false,
+                zeron_mcp_only: false,
+                attachments: Vec::new(),
+                worktree: None,
+                resume: None,
+                extra_mcp: Vec::new(),
+            },
+            Some("m-open".into()),
+        )
+        .await
+        .expect("the opening turn starts");
+    started.acquire().await.unwrap().forget();
+    assert_eq!(
+        rig.core
+            .sessions
+            .steer(&chat_id, "joined", Some("m-join".into()))
+            .await
+            .expect("the steer is accepted"),
+        zeron_engine::SteerOutcome::Accepted
+    );
+    let spawned = rig.spawn("ada", "audit the flaky test").await;
+    assert_eq!(spawned["spawnTurnId"], "m-join");
+
+    // What an old build wrote: the steer's id as the turn, and no record of
+    // where the spawn really sat.
+    let thread_id = spawned["threadId"].as_str().unwrap().to_string();
+    rig.core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .update_thread(&thread_id, |thread| {
+            thread.parent_turn_id = "m-join".to_string();
+            thread.spawn_turn_id = None;
+        })
+        .expect("the row is updated");
+
+    // The run's reply answers `m-open`, so the row as written matches no
+    // reply at all.
+    let release = rig.release.clone().expect("a parked rig has a release");
+    release.add_permits(1);
+    rig.wait_for("the run's reply is written", |rig| {
+        rig.core
+            .doc_host
+            .open(&chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry.role == zeron_doc::MessageRole::Assistant
+                        && entry.answers.as_deref() == Some("m-open")
+                })
+            })
+    })
+    .await;
+
+    let listed = rig.threads(&chat_id).await;
+    let row = listed
+        .iter()
+        .find(|t| t["threadId"] == thread_id.as_str())
+        .expect("the thread is listed");
+    assert_eq!(
+        row["spawnTurnId"], "m-open",
+        "the row's turn is resolved to the message its run's reply answers: {row}"
+    );
+    // (What the disk holds is untouched: the resolution is the read's.)
+    let held = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(spawned["childChatId"].as_str().unwrap())
+        .expect("the row");
+    assert_eq!(held.parent_turn_id, "m-join");
+    assert_eq!(held.spawn_turn_id, None);
     rig.core.sessions.shutdown().await;
 }
 

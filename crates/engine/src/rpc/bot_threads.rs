@@ -345,6 +345,10 @@ impl EngineRpc {
         // The cohort: this turn of the bot's conversation.
         let parent_turn_id =
             crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &parent_chat_id);
+        // Where the transcript draws the chip (issue #418): the newest user
+        // entry, which a joined run (a steer, a wake) is not answering.
+        let spawn_turn_id = crate::delegation::latest_user_turn(&self.doc_host, &parent_chat_id)
+            .filter(|turn| *turn != parent_turn_id);
         // The same admission an automation's spawn passes (issue #406): the
         // limits resolved for this bot — its own, then this device's, then the
         // built-in defaults — and a refusal that interpolates the number
@@ -529,6 +533,7 @@ impl EngineRpc {
             bot_id: bot.id.clone(),
             parent_chat_id: parent_chat_id.clone(),
             parent_turn_id,
+            spawn_turn_id,
             chip_chat_id: None,
             chip_turn_id: None,
             child_chat_id: child_chat_id.clone(),
@@ -787,12 +792,86 @@ impl EngineRpc {
                     }
                 }
                 listed.sort_by_key(|thread| thread.created_at);
+                for thread in &mut listed {
+                    self.resolve_spawn_turn(thread);
+                }
                 listed
             }
             (None, Some(bot_id)) => threads.of_bot(bot_id),
             (None, None) => Vec::new(),
         };
         RpcReply::value(&serde_json::json!({ "threads": listed }))
+    }
+
+    /// Where a row's chip can stand in its parent's transcript, resolved as it
+    /// is read (issue #418). A row the engine wrote since #408 is already
+    /// right, and one from before it kept whatever the newest user entry was
+    /// at the spawn — a steer, a queued promotion, a wake that is no message at
+    /// all — while its run's replies all carry the run's start in `answers`, so
+    /// no reply answered the row's turn and no chip could appear.
+    ///
+    /// Two readings, both taken from the transcript rather than invented: the
+    /// reply that answered the row's turn (when that turn is a message here),
+    /// or else the first reply written after the row itself — the reply that
+    /// was being written when the thread was handed out, which is what
+    /// `parent_turn_id` was meant to be. Nothing is written back: the rows on
+    /// disk stay as their builds left them, and a row whose parent chat cannot
+    /// be read keeps what it has (no chip, as before).
+    fn resolve_spawn_turn(&self, thread: &mut BotThread) {
+        if thread.spawn_turn_id.is_some() {
+            return;
+        }
+        let Ok(handle) = self.doc_host.open(&thread.parent_chat_id) else {
+            return;
+        };
+        let Ok(entries) = handle.doc().read_entries() else {
+            return;
+        };
+        // Already consistent: some reply answers the row's turn.
+        let answered = |turn: &str| {
+            entries.iter().any(|entry| {
+                entry.role == zeron_doc::MessageRole::Assistant
+                    && entry.answers.as_deref() == Some(turn)
+            })
+        };
+        if answered(&thread.parent_turn_id) {
+            return;
+        }
+        let reply_after = |at: usize| {
+            entries
+                .iter()
+                .skip(at + 1)
+                .find(|entry| {
+                    entry.role == zeron_doc::MessageRole::Assistant
+                        && entry.answers.as_deref().is_some_and(|a| !a.is_empty())
+                })
+                .and_then(|entry| entry.answers.clone())
+        };
+        let resolved = match entries
+            .iter()
+            .rposition(|entry| entry.id == thread.parent_turn_id)
+        {
+            Some(at) => reply_after(at),
+            // (No such message — a wake's turn, which the transcript keeps as a
+            // machinery row at best: the reply written from the row's own
+            // moment on is the one that handed the work out.)
+            None => {
+                let created = thread.created_at.timestamp_millis();
+                entries
+                    .iter()
+                    .position(|entry| {
+                        entry.role == zeron_doc::MessageRole::Assistant
+                            && entry.created_at >= created
+                            && entry.answers.as_deref().is_some_and(|a| !a.is_empty())
+                    })
+                    .and_then(|at| entries[at].answers.clone())
+            }
+        };
+        if let Some(turn) = resolved
+            && turn != thread.parent_turn_id
+        {
+            thread.spawn_turn_id = Some(turn);
+        }
     }
 }
 
