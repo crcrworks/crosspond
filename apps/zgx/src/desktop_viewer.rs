@@ -311,28 +311,22 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     });
     // The drawn box's points to the machine's pixels, and zgx's key event to
     // a chord the engine sends: asked from the script, which has the box.
+    // The box's points to the machine's pixels, as `contain` draws it (the
+    // picture centred in the box, one scale both ways), and zgx's key event to
+    // a chord the engine sends: asked from the script, which has the box.
     host.function("desktop.map", |arg| {
-        let n = |key: &str| arg.field(key).and_then(Value::as_f64).unwrap_or(0.0);
-        let guest_w = n("guestW").max(1.0) as u32;
-        let guest_h = n("guestH").max(1.0) as u32;
-        Value::record([
-            (
-                "x",
-                Value::from(f64::from(map_point(
-                    n("x") as f32,
-                    n("drawnW") as f32,
-                    guest_w,
-                ))),
-            ),
-            (
-                "y",
-                Value::from(f64::from(map_point(
-                    n("y") as f32,
-                    n("drawnH") as f32,
-                    guest_h,
-                ))),
-            ),
-        ])
+        let n = |key: &str| arg.field(key).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+        let guest = (n("guestW").max(1.0) as u32, n("guestH").max(1.0) as u32);
+        let box_points = (n("boxW"), n("boxH"));
+        match map_contain((n("x"), n("y")), box_points, guest) {
+            Some((x, y)) => Value::record([
+                ("x", Value::from(f64::from(x))),
+                ("y", Value::from(f64::from(y))),
+            ]),
+            // (A point on a black band is not the guest: the script drops the
+            // event rather than sending it to a corner.)
+            None => Value::Nil,
+        }
     });
     host.function("desktop.chord", |arg| {
         let key = text(arg.field("key"));
@@ -594,18 +588,42 @@ async fn stop(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
     Ok(Value::Nil)
 }
 
-/// Where the person's pointer is, in the machine's own pixels: the drawn box
-/// is in the window's points, the machine's resolution in pixels, and
-/// `gx = round(lx * guest_width / drawn_width)`.
+/// Where the person's pointer is, in the machine's own pixels, for a picture
+/// drawn with `fit = "contain"` in a box of `box` points.
 ///
-/// Kept here (and tested) rather than in the script: a click landing a pixel
-/// off is a bug nobody reports, they just click again.
-pub fn map_point(local: f32, drawn: f32, guest: u32) -> u16 {
-    if drawn <= 0.0 || guest == 0 {
-        return 0;
+/// The picture is scaled by one factor on both axes and centred, so a box of
+/// another aspect than the machine's has black bands above/below (or left/
+/// right) that are **not** the guest: a point inside a band maps to nothing
+/// (`None`), and a point inside the picture is offset by the centring and
+/// divided by the scale. Dividing by the whole box instead — as this did
+/// before — is right only at the picture's middle, which is the one point a
+/// test that clicks the middle cannot tell apart.
+///
+/// Kept here (and tested) rather than in the script: a click landing a quarter
+/// screen off is a bug nobody reports, they just click again.
+pub fn map_contain(
+    point: (f32, f32),
+    box_points: (f32, f32),
+    guest: (u32, u32),
+) -> Option<(u16, u16)> {
+    let (box_w, box_h) = box_points;
+    let (guest_w, guest_h) = (guest.0 as f32, guest.1 as f32);
+    if box_w <= 0.0 || box_h <= 0.0 || guest_w <= 0.0 || guest_h <= 0.0 {
+        return None;
     }
-    let scaled = local * (guest as f32) / drawn;
-    scaled.round().clamp(0.0, guest as f32 - 1.0) as u16
+    let scale = (box_w / guest_w).min(box_h / guest_h);
+    if scale <= 0.0 {
+        return None;
+    }
+    let (drawn_w, drawn_h) = (guest_w * scale, guest_h * scale);
+    let (left, top) = ((box_w - drawn_w) / 2.0, (box_h - drawn_h) / 2.0);
+    let (x, y) = (point.0 - left, point.1 - top);
+    if !(0.0..=drawn_w).contains(&x) || !(0.0..=drawn_h).contains(&y) {
+        return None;
+    }
+    let axis =
+        |local: f32, guest: f32| -> u16 { (local / scale).round().clamp(0.0, guest - 1.0) as u16 };
+    Some((axis(x, guest_w), axis(y, guest_h)))
 }
 
 /// An X11 keysym for one of zgx's key events (`key`, and the modifiers held),
@@ -719,16 +737,52 @@ mod tests {
     }
 
     #[test]
-    fn a_click_maps_from_the_drawn_box_to_the_machines_pixels() {
-        // The issue's own numbers: a 640-wide box over a 1280-wide machine.
-        assert_eq!(map_point(320.0, 640.0, 1280), 640);
-        assert_eq!(map_point(0.0, 640.0, 1280), 0);
-        // Past the box (a drag that left it) stays inside the machine.
-        assert_eq!(map_point(700.0, 640.0, 1280), 1279);
-        assert_eq!(map_point(-10.0, 640.0, 1280), 0);
-        // Scaled the other way (a small machine shown large) it rounds.
-        assert_eq!(map_point(100.0, 800.0, 400), 50);
-        assert_eq!(map_point(10.0, 0.0, 400), 0, "no box, no point");
+    fn a_click_maps_from_the_picture_as_contain_draws_it() {
+        // The box matches the machine's aspect: one scale, no bands, and the
+        // middle is the middle.
+        let guest = (1280, 800);
+        assert_eq!(
+            map_contain((320.0, 200.0), (640.0, 400.0), guest),
+            Some((640, 400))
+        );
+        assert_eq!(map_contain((0.0, 0.0), (640.0, 400.0), guest), Some((0, 0)));
+        assert_eq!(
+            map_contain((640.0, 400.0), (640.0, 400.0), guest),
+            Some((1279, 799))
+        );
+        // The picture's own far edge maps to the last pixel; past it is not
+        // the guest (a drag that left the picture is dropped, not clamped).
+        assert_eq!(
+            map_contain((640.0, 400.0), (640.0, 400.0), guest),
+            Some((1279, 799))
+        );
+        assert_eq!(map_contain((700.0, 200.0), (640.0, 400.0), guest), None);
+        // A box taller than the machine's aspect: the picture is drawn
+        // 1280-wide and *centred*, with bands above and below. The review's
+        // own shape: a 518×820 box draws it 518×323.75, 248.125 points in
+        // from the top, so 10 points down is the guest's y≈25 — not the 252 a
+        // box-division would give (and 24.7 rounds to 25).
+        assert_eq!(
+            map_contain((259.0, 248.125 + 10.0), (518.0, 820.0), guest),
+            Some((640, 25))
+        );
+        // A point in the band is not the guest at all.
+        assert_eq!(map_contain((259.0, 10.0), (518.0, 820.0), guest), None);
+        assert_eq!(map_contain((259.0, 810.0), (518.0, 820.0), guest), None);
+        // And a box wider than the picture: bands left and right. A
+        // 1000×400 box draws the picture 640×400, 180 points in from the
+        // left, so 180+320=500 is its middle.
+        assert_eq!(
+            map_contain((500.0, 200.0), (1000.0, 400.0), guest),
+            Some((640, 400))
+        );
+        assert_eq!(
+            map_contain((180.0, 200.0), (1000.0, 400.0), guest),
+            Some((0, 400))
+        );
+        assert_eq!(map_contain((10.0, 200.0), (1000.0, 400.0), guest), None);
+        // A box with no room is no point.
+        assert_eq!(map_contain((1.0, 1.0), (0.0, 0.0), guest), None);
     }
 
     #[test]

@@ -168,16 +168,26 @@ M.Desktop = ui.component(function(props: Props): Node
 		end
 	end
 
-	-- The picture's box, for mapping a click into the machine's pixels (the
-	-- ratio comes from the drawn box, never the window).
+	-- The picture's box, for mapping a click into the machine's pixels. The
+	-- ratio comes from the picture **as drawn**, not from the box: the image is
+	-- `fit = "contain"`, so a box of another shape than the machine's
+	-- letterboxes it and the black bands are not the guest. The rule lives in
+	-- the host (`desktop.map`, tested there): scale = min(box/guest) both ways,
+	-- minus the centring offset, and `nil` for a point on a band.
 	local box = ui.use_state(nil :: any)
 	local function to_guest(local_x: number, local_y: number): (number?, number?)
 		local m = current()
 		local b = box:peek()
-		if not m or not b or not m.width or not b.width or b.width <= 0 or b.height <= 0 then
+		if not m or not b or not m.width or not b.width or not b.height then
 			return nil, nil
 		end
-		local mapped = api.map(local_x, local_y, b.width, b.height, m.width, m.height or m.width)
+		if b.width <= 0 or b.height <= 0 then
+			return nil, nil
+		end
+		local mapped: any = api.map(local_x, local_y, b.width, b.height, m.width, m.height or m.width)
+		if type(mapped) ~= "table" then
+			return nil, nil
+		end
 		return mapped.x, mapped.y
 	end
 

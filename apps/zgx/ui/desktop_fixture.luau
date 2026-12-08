@@ -159,17 +159,30 @@ function M.stop(tab: string, _chat: string?): any
 	return settled(nil)
 end
 
--- The drawn box's points to the machine's pixels (the real host does this in
--- Rust; here in Luau, so the test reads the same numbers).
-function M.map(x: number, y: number, drawn_w: number, drawn_h: number, guest_w: number, guest_h: number): { x: number, y: number }
-	local function one(local_: number, drawn: number, guest: number): number
-		if drawn <= 0 then
-			return 0
-		end
-		return math.clamp(math.round(local_ * guest / drawn), 0, guest - 1)
+-- A point in the picture's box to the machine's pixels, as `contain` draws it
+-- (the same rule the host's `desktop.map` has, in Luau for the test): one
+-- scale both ways, the picture centred, and `nil` for a point on a band.
+function M.map(x: number, y: number, box_w: number, box_h: number, guest_w: number, guest_h: number): { x: number, y: number }?
+	if box_w <= 0 or box_h <= 0 or guest_w <= 0 or guest_h <= 0 then
+		return nil
 	end
-	local point = { x = one(x, drawn_w, guest_w), y = one(y, drawn_h, guest_h) }
-	mapped:set(`{point.x},{point.y}`)
+	local scale = math.min(box_w / guest_w, box_h / guest_h)
+	if scale <= 0 then
+		return nil
+	end
+	local drawn_w, drawn_h = guest_w * scale, guest_h * scale
+	local left, top = (box_w - drawn_w) / 2, (box_h - drawn_h) / 2
+	local gx, gy = x - left, y - top
+	if gx < 0 or gy < 0 or gx > drawn_w or gy > drawn_h then
+		return nil
+	end
+	local function axis(local_: number, guest: number): number
+		return math.clamp(math.round(local_ / scale), 0, guest - 1)
+	end
+	local point = { x = axis(gx, guest_w), y = axis(gy, guest_h) }
+	-- (What the pane passed, so a test can see it is the box — not the
+	-- picture as drawn — that the contain rule measures.)
+	mapped:set(`{point.x},{point.y} in {box_w}x{box_h}`)
 	return point
 end
 

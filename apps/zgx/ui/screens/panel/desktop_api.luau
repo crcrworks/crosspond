@@ -9,7 +9,9 @@
 --   api.input(tab, chat, event)      one pointer or key event (the machine's
 --                                     own pixels: `api.map` first)
 --   api.stop(tab, chat)              stop the machine (the one verb a person has)
---   api.map(x, y, drawn_w, drawn_h, guest_w, guest_h)   box points -> pixels
+--   api.map(x, y, box_w, box_h, guest_w, guest_h)        a point in the box's
+--                                 points -> the guest's pixels, for a picture
+--                                 drawn `contain` (nil on a letterbox band)
 --   api.chord(key, ctrl, alt, shift, meta)              zgx's key -> a chord
 --
 -- `api.state(tab)` is the shared state itself, for `ui.presence` and text:
@@ -46,19 +48,19 @@ function M.stop(tab: string, chat: string?): any
 	return ui.call("desktop.stop", { tab = tab, chat = chat })
 end
 
-function M.map(x: number, y: number, drawn_w: number, drawn_h: number, guest_w: number, guest_h: number): { x: number, y: number }
+function M.map(x: number, y: number, box_w: number, box_h: number, guest_w: number, guest_h: number): { x: number, y: number }?
 	local mapped: any = (ui :: any).call_sync("desktop.map", {
 		x = x,
 		y = y,
-		drawnW = drawn_w,
-		drawnH = drawn_h,
+		boxW = box_w,
+		boxH = box_h,
 		guestW = guest_w,
 		guestH = guest_h,
 	})
 	if type(mapped) == "table" then
 		return mapped
 	end
-	return { x = 0, y = 0 }
+	return nil
 end
 
 function M.chord(key: string, ctrl: boolean?, alt: boolean?, shift: boolean?, meta: boolean?): string?

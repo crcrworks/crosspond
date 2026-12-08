@@ -105,6 +105,12 @@ test("Operate sends the pointer at the machine's resolution and refuses the agen
 	expect(eventually(app, function(): boolean
 		return calls(app):find("input:wheel:1:640:400", 1, true) ~= nil
 	end)).to_be(true)
+	-- …and it was mapped from the **box** (the picture is `contain` in it, so
+	-- a box of another aspect letterboxes the picture and the box's own
+	-- middle is the picture's; the mapping rule — and a point on a black
+	-- band mapping to nothing — is `desktop_viewer`'s own unit test, since a
+	-- click here can only aim at a target's middle).
+	expect(app:state("test_desktop_map")).to_contain(" in ")
 	app:key("a")
 	expect(eventually(app, function(): boolean
 		return calls(app):find("input:key:a", 1, true) ~= nil
