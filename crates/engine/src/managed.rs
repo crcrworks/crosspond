@@ -418,12 +418,22 @@ impl Engine {
             runtime: engine.runtime.clone(),
             quit: quit.clone(),
         });
+        // The run tokens this engine's own `zeron mcp` servers present: one
+        // per run, naming its chat, shared with the server below.
+        let run_tokens = zeron_rpc::ipc_auth::RunTokens::new();
         // The app is waiting on this port; bind as soon as the data dir is
         // ours, retrying while a predecessor's listener closes.
         let server = {
             let deadline = std::time::Instant::now() + HANDOFF;
             loop {
-                match crate::serve_ipc(config.ipc_port, &config.data_dir, service.clone()).await {
+                match crate::serve_ipc_with_run_tokens(
+                    config.ipc_port,
+                    &config.data_dir,
+                    service.clone(),
+                    run_tokens.clone(),
+                )
+                .await
+                {
                     Ok(server) => break server,
                     Err(err) if std::time::Instant::now() >= deadline => return Err(err.into()),
                     Err(_) => tokio::time::sleep(Duration::from_millis(250)).await,
@@ -450,6 +460,7 @@ impl Engine {
             config.clone(),
             lock,
             Some(config.ipc_port),
+            run_tokens,
             move |runtime| {
                 if let Some(updater) = runtime.core().updater() {
                     updater.restart_when_superseded();

@@ -836,7 +836,11 @@ pub(super) fn calling_chat() -> Option<String> {
         zeron_rpc::Caller::Agent { chat } => chat,
         // The app and a peer device name the bot themselves, as they do for
         // every other bot call: the gate here is about an agent's own run.
-        zeron_rpc::Caller::Local | zeron_rpc::Caller::Peer { .. } => None,
+        // A task that lost its caller (`Unknown`) is not the app either: it
+        // names no chat, so every gate above refuses it rather than guessing.
+        zeron_rpc::Caller::Local
+        | zeron_rpc::Caller::Peer { .. }
+        | zeron_rpc::Caller::Unknown => None,
     }
 }
 
