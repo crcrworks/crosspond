@@ -67,6 +67,7 @@ subbots.seed(({
 	{
 		id = "s1",
 		name = "implementer",
+		description = "Builds the change and runs the tests.",
 		scope = "shared",
 		device = "mac",
 		model = { inherit = true },
@@ -90,6 +91,7 @@ subbots.seed(({
 	{
 		id = "s3",
 		name = "draft",
+		description = "",
 		scope = "shared",
 		device = "mac",
 		model = { inherit = true },

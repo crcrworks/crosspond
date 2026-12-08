@@ -29,6 +29,10 @@
 -- the Left and Right; tabs drag to reorder; "+" opens the empty page.
 -- ⌘W closes the active tab; ⌃Tab and ⌃⇧Tab step through them.
 --
+-- A bot's conversation keeps its own tab first in the strip (ADR 0076): the
+-- bot's avatar alone, never closed, which the pane falls back to when its
+-- last ordinary tab closes instead of shutting.
+--
 --   Panel.close_active_tab()     (the app's ⌘W) closes the visible panel's
 --                                 active tab, asking first as × does;
 --                                 false if hidden or no tab is active
@@ -58,6 +62,7 @@ local control = require("@ds/control")
 local token = require("@ds/token")
 local motion = require("@ds/motion")
 local TabStrip = require("@ds/tab_strip")
+local Tooltip = require("@ds/tooltip")
 local Icon = require("@ds/icon")
 local FileIcon = require("@ds/file_icons")
 local FadeText = require("@ds/fade_text")
@@ -149,6 +154,26 @@ do
 	end
 end
 
+-- A desktop tab's view (screens/panel/desktop), loaded the same way: a
+-- task's Linux GUI machine, live, with the person's takeover (issue #442).
+type DesktopModule = {
+	title: () -> string,
+	close: (tab: string) -> (),
+	stage: (tab: string) -> string,
+	Desktop: (props: { key: string, tab: string, project: any?, session: any? }) -> Node,
+}
+local Desktop: DesktopModule? = nil
+do
+	local ok, found = pcall(function(): DesktopModule
+		return (require :: any)("@app/screens/panel/desktop")
+	end)
+	if ok then
+		Desktop = found
+	else
+		print(`zeron-zgx: the panel's desktop viewer didn't load: {found}`)
+	end
+end
+
 -- A browser tab's view (screens/panel/browser), loaded the same way.
 type BrowserModule = {
 	title: (tab: state.Tab) -> string?,
@@ -183,6 +208,24 @@ do
 	else
 		print(`zeron-zgx: the panel's home didn't load: {found}`)
 	end
+end
+
+-- A session's chat id out of a panel key (`chat:<id>`): the same id the
+-- bot's pane reads, so the archive and the pane cannot pick different ones.
+local function chat_of_key(k: string?): string?
+	if k and string.sub(k, 1, 5) == "chat:" then
+		return string.sub(k, 6)
+	end
+	return nil
+end
+
+-- The bot whose surface `k` shows, if it is one's: its conversation, or a
+-- thread a bot started (ADR 0016).
+local function bot_context(k: string?): BotInfo.Context?
+	if not k then
+		return nil
+	end
+	return BotInfo.context(chat_of_key(k))
 end
 
 type Tab = state.Tab
@@ -657,6 +700,9 @@ local function title_of(tab: Tab): (string, boolean)
 	if tab.kind == "plugin" then
 		return tab.title or ui.t("panel.tab.plugin"):get(), false
 	end
+	if tab.kind == "desktop" then
+		return if Desktop then Desktop.title() else ui.t("panel.tab.desktop"):get(), false
+	end
 	if tab.kind == "browser" then
 		local t = if Browser then Browser.title(tab) else nil
 		return if t and t ~= "" then t else ui.t("panel.tab.browser"):get(), false
@@ -735,6 +781,12 @@ M.Panel = ui.component(function(props: Props): Node
 	local function let_go(tab: Tab)
 		if tab.kind == "terminal" and Terminal and Terminal.close then
 			Terminal.close(tab)
+		elseif tab.kind == "desktop" then
+			-- (Letting go of the stream, never the machine: hiding is not
+			-- stopping, and the agent's work goes on.)
+			if Desktop then
+				Desktop.close(tab.id)
+			end
 		elseif tab.kind == "browser" and Browser then
 			Browser.close(tab)
 		elseif (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
@@ -747,17 +799,19 @@ M.Panel = ui.component(function(props: Props): Node
 	local function close_now(k: string, id: string)
 		local tab = state.find(k, id)
 		state.close(k, id)
-		-- Its last tab gone, the panel closes for this session (as the
-		-- shipping app's `collapse_surfaces_if_empty`), leaving expanded with
-		-- it, easing shut as the title bar's toggle closes it; opened again,
-		-- it shows its empty page. Settings → General can keep it open on its
-		-- home instead (on by default). Only a person's close comes here:
-		-- switching sessions or tearing the panel down closes no tab.
+		-- Its last tab gone: in a bot's context the pane stays open, on the bot's
+		-- own pinned tab (the bot at work, ADR 0016/0076) — never shut by the
+		-- last ordinary tab's closing. Elsewhere the panel closes for this
+		-- session (as the shipping app's `collapse_surfaces_if_empty`), leaving
+		-- expanded with it, easing shut as the title bar's toggle closes it;
+		-- opened again, it shows its empty page. Settings → General can keep it
+		-- open on its home instead (on by default). Only a person's close comes
+		-- here: switching sessions or tearing the panel down closes no tab.
 		local close_with_last = require("@app/screens/settings/prefs").close_panel_with_last_tab:peek() == true
 		if not tab then
 			return
 		end
-		if close_with_last and #state.of(k).tabs == 0 then
+		if close_with_last and #state.of(k).tabs == 0 and bot_context(k) == nil then
 			local shell_files = if shell_view then shell_view.files else nil
 			local was_open = shell_files ~= nil and shell_files:peek() == true
 			local on_last = props.on_last_closed
@@ -863,6 +917,7 @@ M.Panel = ui.component(function(props: Props): Node
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
+			elseif tab.kind == "desktop" then Icon { name = "monitor", size = 14 }
 			elseif tab.kind == "bot_threads" then Icon { name = "side-chat", size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
@@ -1276,6 +1331,68 @@ M.Panel = ui.component(function(props: Props): Node
 		pinned_now = needs > room + 0.5
 		return pinned_now
 	end)
+	-- The bot whose pane this is, if it is one's (ADR 0016): its pinned tab
+	-- stands first in the strip (ADR 0076), and the pane falls back to it.
+	local bot = ui.computed(function(): BotInfo.Context?
+		return bot_context(key:get())
+	end)
+
+	-- The bot's own tab, first in the strip and never closed: its face alone,
+	-- a small square at the strip's start, in front (on the chosen wash) while
+	-- the pane shows the bot itself. A click comes back to it; it has no ×, no
+	-- menu's Close, and ⌘W leaves it be.
+	local pinned_hover = ui.use_state(false)
+	local function pinned_chip(): Node
+		local function front(): boolean
+			return active() == nil
+		end
+		local function name(): string
+			local c = bot:get()
+			return if c then c.bot.name else ""
+		end
+		return ui.row {
+			id = "panel-bot-tab",
+			role = "tab",
+			label = name,
+			selected = front,
+			tooltip = Tooltip { name },
+			tooltip_placement = { side = "bottom", align = "center", offset = 6 },
+			w = CHIP_H,
+			h = CHIP_H,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			rounded = "$radius.lg",
+			cursor = "pointer",
+			relative = true,
+			active = { bg = "$pressed" },
+			bg = function(): string
+				return if front() then "$zeron.selected.flat.bg" else "#00000000"
+			end,
+			TabStrip.Wash(function(): boolean
+				return pinned_hover:get() and not front()
+			end),
+			on_hover = function(inside: boolean)
+				pinned_hover:set(inside)
+			end,
+			on_click = function()
+				local k = key:peek()
+				if k then
+					state.activate(k, nil)
+				end
+			end,
+			ui.presence(function(): string
+				local c = bot:get()
+				return if c then c.bot.id else ""
+			end, function(seed: string): Node
+				if seed == "" then
+					return ui.div { w = 0, h = 0 }
+				end
+				return ds.Avatar { seed = seed, size = 18, label = name }
+			end),
+		}
+	end
+
 	local strip_row = ui.row(strip.zone {
 		id = "panel-strip",
 		role = "tablist",
@@ -1292,6 +1409,10 @@ M.Panel = ui.component(function(props: Props): Node
 		-- (The band's room: a scroll sized by nothing else is 320 wide.
 		-- Its empty part still moves the window, as nothing there takes a
 		-- press.)
+		-- A bot's own tab, pinned before the scroll so it never scrolls away.
+		ui.show(function(): boolean
+			return bot:get() ~= nil
+		end, pinned_chip()),
 		strip.Frame(ui.scroll_x {
 			ref = strip_ref,
 			offset = strip_offset,
@@ -1395,16 +1516,6 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		return nil
 	end
-	-- A session's chat id out of a panel key (`chat:<id>`): the same id the
-	-- bot's pane reads, so the archive and the pane cannot pick different
-	-- ones.
-	local function chat_of_key(k: string): string?
-		if string.sub(k, 1, 5) == "chat:" then
-			return string.sub(k, 6)
-		end
-		return nil
-	end
-
 	-- A tab's body: its kind's view, keyed by the tab (a real swap: another
 	-- tab is another view; each keeps its state outside, so coming back
 	-- finds it as it was).
@@ -1476,6 +1587,18 @@ M.Panel = ui.component(function(props: Props): Node
 				fill = true,
 				title = ui.t("panel.broken.browser.title") :: any,
 				body = ui.t("panel.broken.browser.body") :: any,
+			}
+		end
+		if tab.kind == "desktop" then
+			if Desktop then
+				return Desktop.Desktop { key = k, tab = tab.id, project = project, session = session }
+			end
+			return ds.EmptyState {
+				icon = "monitor",
+				size = "sm",
+				fill = true,
+				title = ui.t("panel.broken.desktop.title") :: any,
+				body = ui.t("panel.broken.desktop.body") :: any,
 			}
 		end
 		if tab.kind == "files" then
@@ -1552,14 +1675,6 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 	end)
 
-	-- The bot whose surface `k` shows, if it is one's: its conversation, or a
-	-- thread a bot started (ADR 0016).
-	local function bot_context(k: string?): BotInfo.Context?
-		if not k then
-			return nil
-		end
-		return BotInfo.context(chat_of_key(k))
-	end
 	-- A bot's pane: who it is, its threads, its automations, its archive, and
 	-- (behind the gear) its settings. Its rows open the child's chat as the
 	-- archive's do; the archive row shows this panel's archive, and its own
@@ -1784,13 +1899,11 @@ M.Panel = ui.component(function(props: Props): Node
 			w_full = true,
 			shrink = 0,
 			hidden = function(): boolean
-				-- (A bot's pane has no tab bar until a tab is open on it: no
-				-- tabs means no mode to switch between, ADR 0016. Shut, its
-				-- tabs stay built but nothing shows: `closed` keeps them out
-				-- of Tab, as it does for every other conversation.)
-				if bot_context(key:get()) then
-					return closed() or #tabs() == 0
-				end
+				-- (A bot's pane keeps a tab bar — its own pinned tab — from the
+				-- first (ADR 0076), so its strip stands even with no ordinary tab
+				-- open: that pinned tab is how a person comes back to the bot at
+				-- work. Shut, its tabs stay built but nothing shows: `closed` keeps
+				-- them out of Tab, as it does for every other conversation.)
 				return closed()
 			end,
 			strip_row,

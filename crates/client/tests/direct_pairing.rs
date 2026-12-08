@@ -35,6 +35,7 @@ fn a_pairing_string_carries_the_url_the_token_and_the_pin() {
     assert_eq!(paired.url, "https://mac-studio.tail1234.ts.net:47821");
     assert_eq!(paired.token, "a".repeat(64));
     assert_eq!(paired.fingerprint, "b".repeat(64));
+    assert_eq!(paired.name, None);
     // What a person pastes wrongly.
     assert!(PairedHost::parse("https://example.com/?token=x&pin=y").is_err());
     assert!(PairedHost::parse("crosspond-sync://host:1?token=t").is_err());
@@ -111,6 +112,67 @@ async fn a_token_the_host_did_not_mint_is_named() {
         }
         other => panic!("expected an auth failure, got {other:?}"),
     }
+}
+
+#[test]
+fn a_pairing_string_carries_the_machines_name_as_the_host_prints_it() {
+    // Issue #436 §4: the name a person sees on the host's own screen rides in
+    // the string, so a paired device lists it under the same name (with a
+    // space, and non-ASCII, both encoded and read back whole).
+    let text = format!(
+        "crosspond-sync://mac-studio.tail1234.ts.net:47821?token={}&pin={}&name=CRCR%E3%81%AEMac%20Studio",
+        "a".repeat(64),
+        "b".repeat(64)
+    );
+    let paired = PairedHost::parse(&text).unwrap();
+    assert_eq!(paired.name.as_deref(), Some("CRCRのMac Studio"));
+    assert_eq!(paired.display_name(), "CRCRのMac Studio");
+    // A host that printed no name falls back to the address, not to "Local".
+    let bare = PairedHost::parse(&format!(
+        "crosspond-sync://box.tail1234.ts.net:47821?token={}&pin={}",
+        "a".repeat(64),
+        "b".repeat(64)
+    ))
+    .unwrap();
+    assert_eq!(bare.display_name(), "box.tail1234.ts.net");
+}
+
+#[tokio::test]
+async fn a_real_host_identifies_itself_as_crosspond_and_nothing_else_does() {
+    let (server, _dir) = host().await;
+    // What a discovery sweep asks, unauthenticated: the product, the machine
+    // name the host's own screen shows, and the port it answers on.
+    let identity = zeron_client::discovery::identify_host("127.0.0.1", server.port())
+        .await
+        .unwrap()
+        .expect("a Crosspond host answers");
+    assert!(identity.is_crosspond());
+    assert_eq!(identity.name, server.device_name());
+    assert_eq!(identity.port, server.port());
+    assert!(identity.pairing);
+
+    // A `/healthz` that says only "ok" (an older Crosspond, or any other
+    // listener) is not a host: 200 alone proves nothing (issue #436 §2).
+    let bare = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = bare.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = bare.accept().await {
+            use tokio::io::AsyncWriteExt as _;
+            let _ = socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                )
+                .await;
+        }
+    });
+    // The bare listener speaks no TLS, so the probe sees no identity at all:
+    // "not a host", not an error.
+    assert!(
+        zeron_client::discovery::identify_host("127.0.0.1", port)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

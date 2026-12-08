@@ -1862,9 +1862,7 @@
       "limits": {
         "title": "线程上限",
         "terms": "线程 上限 并发 并行 扇出 回合 任务 thread limits fan out parallel turn task",
-        "description": "一个机器人可以启动多少线程、同时挂起多少、一个任务里放多少。这里是本设备的默认值：每个机器人可以在自己的侧栏里设自己的，而且没有「不限」这一档。",
-        "per_turn": "每轮线程数",
-        "per_turn_description": "机器人的一轮可以启动几个线程。1 到 8。",
+        "description": "一个机器人可以同时挂起多少线程、一个任务里放多少。这里是本设备的默认值：每个机器人可以在自己的侧栏里设自己的，而且没有「不限」这一档。没有每轮上限：线程结束后就交回自己的名额。",
         "open_per_bot": "每个机器人同时打开的线程",
         "open_per_bot_description": "同一个机器人可以同时运行几个线程。1 到 24。",
         "max_per_task": "每个任务的线程数",
@@ -2853,14 +2851,21 @@
         "save": "保存",
         "failed": "名字没有改成"
       },
+      "blurb": {
+        "label": "描述",
+        "description": "用你自己的话说明什么时候用它：机器人决定一件工作该交给谁时，会在名字旁边读到这一句。留空的话，它就只剩名字可以猜。",
+        "placeholder": "只看 diff，不看作者。",
+        "save": "保存"
+      },
       "add": {
         "title": "新建子机器人",
-        "terms": "新建 创建 子机器人",
+        "terms": "新建 创建 子机器人 描述 什么时候用",
         "description": "给它一个名字，并说明它属于谁。它的模型、记忆和权限，在它建好后到它自己的行里修改。",
         "scope": "属于谁",
         "owner": "机器人",
         "action": "新建"
-      }
+      },
+      "blurb_failed": "描述没有改成"
     }
   },
   "common": {
@@ -3700,7 +3705,8 @@
       "close_left": "关闭左侧标签页",
       "close_right": "关闭右侧标签页",
       "unsaved": "未保存的更改",
-      "bot_threads": "Bot threads"
+      "bot_threads": "Bot threads",
+      "desktop": "桌面"
     },
     "strip": {
       "label": "面板标签页",
@@ -3715,7 +3721,8 @@
       "title": "打开标签页",
       "side_chat": "侧边对话",
       "fork": "分叉对话",
-      "bot_threads": "Bot threads"
+      "bot_threads": "Bot threads",
+      "desktop": "桌面"
     },
     "plugin_off": "其插件目前未启用。",
     "broken": {
@@ -3730,6 +3737,10 @@
       "tab": {
         "title": "此标签页未能载入",
         "body": "修复后再次保存文件，即可在此恢复原状。"
+      },
+      "desktop": {
+        "title": "桌面查看器未加载",
+        "body": "这个构建里缺少面板的桌面标签页。"
       }
     },
     "escape_hint": "按 Escape 前往文件所在的标签页",
@@ -3924,14 +3935,13 @@
         "automations": "自动化"
       },
       "limits": {
-        "note": "这个机器人能分出多少线程。这里设的值属于它自己；没设的项按设备默认，设备默认在「设置 → 机器人」里改。",
-        "per_turn": "每轮线程数",
+        "note": "这个机器人能分出多少线程。这里设的值属于它自己；没设的项按设备默认，设备默认在「设置 → 机器人」里改。受限的是同时挂起的数量，不是一轮里启动了几个。",
         "open_per_bot": "同时打开的线程",
         "max_per_task": "每个任务的线程数",
         "from_device": "设备默认（{n}）",
         "its_own": "这个机器人自己的值",
         "reset": "{label} 改回设备默认",
-        "summary": "{per_turn} / {open} / {task}",
+        "summary": "{open} / {task}",
         "failed": "线程上限没有改成"
       },
       "send_mode": {
@@ -4052,6 +4062,24 @@
         "empty": "还没有 workflow 声明角色，所以这里没有可设的。",
         "failed": "这个机器人的角色没有改成",
         "subbot_overall": "整体设置（{subbot}）"
+      }
+    },
+    "desktop": {
+      "none_title": "还没有 GUI 机器",
+      "none_body": "这个任务还没有启动它的 Linux GUI 机器。它第一次需要桌面时会自己启动 —— 这里不会替它启动。",
+      "stopped_title": "GUI 机器已停止",
+      "stopped_body": "桌面随之消失，已登录的东西也一并消失。代理下次需要桌面时会启动新的机器。",
+      "operate": "操作",
+      "reconnect": "重新获取画面",
+      "stop": "停止",
+      "stage": {
+        "none": "没有机器",
+        "idle": "未连接",
+        "connecting": "正在连接…",
+        "connected": "已连接",
+        "expired": "画面已超时",
+        "stopped": "已停止",
+        "error": "无法获取画面"
       }
     }
   },
