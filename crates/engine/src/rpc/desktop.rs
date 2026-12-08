@@ -112,13 +112,11 @@ impl EngineRpc {
     /// else's". The app and another of the person's devices are the person
     /// acting — they may name any owner, as they may for every other tool.
     ///
-    /// Where the chat comes from is the transport's business: an engine-launched
-    /// run is `agent_service`, which is **pinned** to the chat the engine minted
-    /// its token for; a WS agent presents a token and claims `x-zeron-chat`,
-    /// which the whole engine treats as a claim (bot identity, message
-    /// attribution and every calling-chat method rest on the same header). This
-    /// is therefore as strong as the engine's own notion of "the calling chat",
-    /// no stronger and no weaker — and an agent whose token names no chat is
+    /// Where the chat comes from is the engine's, never the request's: an
+    /// in-process run is `agent_service`'s, and a `zeron mcp` over WS presents
+    /// a **run token** the engine minted for one chat
+    /// ([`zeron_rpc::ipc_auth::RunTokens`]); `x-zeron-chat` is only a record.
+    /// An agent whose connection names no chat (the shared agent token) is
     /// refused outright rather than trusted with `chatId` from the arguments.
     pub(crate) fn desktop_owner(
         &self,

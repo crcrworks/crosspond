@@ -404,7 +404,48 @@ impl EngineRpc {
             #[serde(default)]
             bot_id: Option<String>,
         }
-        let p: Params = super::parse_params(params)?;
+        let mut p: Params = super::parse_params(params)?;
+        // An agent reads only its own bot's identities: a run of one bot
+        // naming another's id used to get that bot's rows (its home, its
+        // model, its memory policy) — review round 3. A chatless agent and a
+        // lost caller are already refused above; this is the "names a
+        // different bot" case, which is narrowed rather than refused so a
+        // bot's own call keeps working however it spells its own id.
+        //
+        // "Its own bot" is the chat row's `botId`, not the bot's *conversation*
+        // (`bot_conversation`): a thread a bot started carries the bot's id and
+        // is still that bot's work, and asking the stricter question here made
+        // a thread's listing error where it used to answer `[]`. A run whose
+        // chat belongs to no bot reads none.
+        if let Some(calling) = super::bot_threads::calling_chat() {
+            let own = self
+                .workspace
+                .chat(&calling)
+                .map_err(failed)?
+                .and_then(|chat| chat.bot_id)
+                .filter(|id| !id.is_empty());
+            let Some(own) = own else {
+                return Err(RpcError::Failed(format!(
+                    "A run reads the identities of the bot whose chat it runs in, and {calling} is no bot's"
+                )));
+            };
+            // The settings bot is the exception, and the same one the write
+            // side already makes: it administers every bot's subbots
+            // (`subbot_for_edit`: "the app's footing"), so it must be able to
+            // read what it may edit. Narrowing it to its own would let it
+            // create a bot's subbot and then never list or verify it — which
+            // is exactly the workflow its instructions describe.
+            if !crate::settings_bot::is_settings(&own) {
+                match p.bot_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                    Some(named) if named != own => {
+                        return Err(RpcError::Failed(format!(
+                            "That bot isn't yours: a run reads the identities of the bot whose chat it runs in ({own})"
+                        )));
+                    }
+                    _ => p.bot_id = Some(own),
+                }
+            }
+        }
         let rows = self.subbot_rows()?;
         let subbots = match p.bot_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
             Some(bot_id) => {

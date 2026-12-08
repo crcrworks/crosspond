@@ -33,7 +33,9 @@ pub use device_room::{
     TokenError, TokenSource, caller_proof_message, decode_device_frame, device_room_ws_url,
     encode_device_frame, is_liveness_probe,
 };
-pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
+pub use server::{
+    agent_service, serve_connection, serve_connection_as, serve_ws_listener, serve_ws_listener_scoped,
+};
 
 /// RPC method names — single source of truth for both ends.
 /// Full surface: docs/research/feature-inventory.md §2.
@@ -2767,6 +2769,141 @@ mod tests {
             let asked = app.call(method, serde_json::json!({})).await.unwrap();
             assert_eq!(asked, serde_json::json!("Local"), "{method}");
         }
+    }
+
+    /// A connection presenting the **shared** agent token cannot name a chat
+    /// by setting `x-zeron-chat`: the header is a claim, and the run token is
+    /// the authority. A run's own token pins the connection to the chat the
+    /// engine minted it for.
+    ///
+    /// This is half of the hole issue #433 found: the shared token plus a
+    /// forged `x-zeron-chat` reached another chat's tasks, threads, memory and
+    /// transcript, and `PublishVisual` into another live turn. Here the
+    /// engine's own pinned-method rule (`CALLING_CHAT_METHODS`) is what a
+    /// forged header meets: the connection names no chat at all, so the call
+    /// is refused, and the run token's chat is the only one a call acts on.
+    ///
+    /// The other half is the engine's own: the argument-addressed methods
+    /// (`WatchDocMessages` and the queue, which are not calling-chat methods)
+    /// used to trust the `chatId` they were handed. That is tested against a
+    /// real `EngineRpc` in `crates/engine/tests/agent_scope_ws.rs`, because a
+    /// stub like this one cannot see it.
+    #[tokio::test]
+    async fn a_forged_chat_header_on_the_shared_agent_token_names_no_chat() {
+        let tokens = ipc_auth::IpcTokens::generate().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve_ws_listener_scoped(
+            listener,
+            Arc::new(WhatChat),
+            tokens.clone(),
+        ));
+        let url = format!("ws://127.0.0.1:{port}");
+
+        // The shared token + `x-zeron-chat: victim` still arrives as an agent
+        // with no chat: the header is never the caller's identity.
+        let spoofed = dial_with(
+            &url,
+            &tokens.agent,
+            Some((ipc_auth::CHAT_HEADER, "victim")),
+        )
+        .await;
+        let seen = spoofed.call(methods::PUBLISH_VISUAL, serde_json::json!({})).await;
+        match seen {
+            Err(RpcError::Failed(message)) => assert!(
+                message.contains("names none") || message.contains("acts on the calling chat only"),
+                "{message}"
+            ),
+            other => panic!("a forged header reached PublishVisual: {other:?}"),
+        }
+        // A read that needs a bot's conversation resolves nothing either: the
+        // caller names no chat, so the engine's own gate has nothing to use.
+        let asked = spoofed
+            .call(methods::LIST_TASKS, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(asked, serde_json::json!("agent:none"), "{asked}");
+
+        // A run token names its chat, and only it.
+        let run = tokens.runs.mint("mine").unwrap();
+        let pinned = dial_with(&url, run.token(), Some((ipc_auth::CHAT_HEADER, "victim"))).await;
+        let asked = pinned
+            .call(methods::LIST_TASKS, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(asked, serde_json::json!("agent:mine"), "{asked}");
+        // Its own chat's visual is accepted; another chat's is not.
+        let own = pinned
+            .call(
+                methods::PUBLISH_VISUAL,
+                serde_json::json!({ "chatId": "mine" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(own, serde_json::json!("agent:mine"), "{own}");
+        let refused = pinned
+            .call(
+                methods::PUBLISH_VISUAL,
+                serde_json::json!({ "chatId": "victim" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("acts on the calling chat only"),
+            "{refused}"
+        );
+        // The app's full token is the person: no chat claim applies.
+        let app = dial_with(&url, &tokens.full, Some((ipc_auth::CHAT_HEADER, "victim"))).await;
+        let asked = app
+            .call(methods::LIST_TASKS, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(asked, serde_json::json!("local"), "{asked}");
+    }
+
+    /// Answers the chat a call runs as: `local`, `agent:<chat>`, or
+    /// `agent:none` when the caller names no chat (a shared agent token).
+    struct WhatChat;
+    #[async_trait]
+    impl RpcService for WhatChat {
+        async fn handle(
+            &self,
+            _method: &str,
+            _params: serde_json::Value,
+        ) -> Result<RpcReply, RpcError> {
+            let who = match crate::caller() {
+                crate::Caller::Local => "local".to_owned(),
+                crate::Caller::Agent { chat: Some(chat) } => format!("agent:{chat}"),
+                crate::Caller::Agent { chat: None } => "agent:none".to_owned(),
+                other => format!("{other:?}"),
+            };
+            Ok(RpcReply::Value(serde_json::json!(who)))
+        }
+    }
+
+    /// Dial `url` with `token` and any extra headers (a chat claim).
+    async fn dial_with(url: &str, token: &str, headers: Option<(&str, &str)>) -> RpcClient {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = url.into_client_request().unwrap();
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        if let Some((name, value)) = headers {
+            request.headers_mut().insert(
+                tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(name.as_bytes())
+                    .unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        let (ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let (out_tx, out_rx) = tokio::sync::mpsc::channel::<String>(256);
+        let (in_tx, in_rx) = tokio::sync::mpsc::channel::<String>(256);
+        let client = RpcClient::new(out_tx, in_rx);
+        tokio::spawn(async move {
+            crate::ws::pump(ws, out_rx, in_tx).await;
+        });
+        client
     }
 
     /// Your other devices review, allow and install plugins here (the

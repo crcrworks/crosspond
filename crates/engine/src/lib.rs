@@ -2005,7 +2005,17 @@ impl Engine {
             stop_tx,
             data_dir: config.data_dir.clone(),
         });
-        let server = serve_ipc(config.ipc_port, &config.data_dir, service).await?;
+        // The run tokens this engine's own `zeron mcp` servers present: a
+        // token each, naming its chat, so a WS agent's identity is the
+        // engine's answer rather than a header it could choose.
+        let run_tokens = zeron_rpc::ipc_auth::RunTokens::new();
+        let server = serve_ipc_with_run_tokens(
+            config.ipc_port,
+            &config.data_dir,
+            service,
+            run_tokens.clone(),
+        )
+        .await?;
         // Only a port this process actually serves goes to agents: the
         // injected MCP server must dial back into THIS engine. (Its bearer
         // first: a run revived on boot waits on the port, then reads both.)
@@ -2013,6 +2023,10 @@ impl Engine {
             .core()
             .sessions
             .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&config.data_dir));
+        runtime
+            .core()
+            .sessions
+            .set_run_tokens(run_tokens, config.data_dir.clone());
         // Agents' Crosspond tools come from this engine itself (before the port:
         // a run revived on boot waits on the port, then reads both).
         if let Err(err) = runtime
@@ -2157,7 +2171,20 @@ pub async fn serve_ipc(
     data_dir: &Path,
     service: std::sync::Arc<dyn zeron_rpc::RpcService>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
-    let tokens = zeron_rpc::ipc_auth::issue_tokens(data_dir)?;
+    serve_ipc_with_run_tokens(port, data_dir, service, zeron_rpc::ipc_auth::RunTokens::new()).await
+}
+
+/// [`serve_ipc`] with the run-token registry an engine's runs are minted
+/// against. Hand the same `runs` to the engine
+/// ([`SessionsEngine::set_run_tokens`]) or every stdio `zeron mcp` dials with
+/// a token the server doesn't know.
+pub async fn serve_ipc_with_run_tokens(
+    port: u16,
+    data_dir: &Path,
+    service: std::sync::Arc<dyn zeron_rpc::RpcService>,
+    runs: std::sync::Arc<zeron_rpc::ipc_auth::RunTokens>,
+) -> std::io::Result<tokio::task::JoinHandle<()>> {
+    let tokens = zeron_rpc::ipc_auth::issue_tokens(data_dir)?.with_runs(runs);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!(port, "IPC server listening");
     Ok(tokio::spawn(zeron_rpc::serve_ws_listener_scoped(

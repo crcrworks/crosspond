@@ -58,10 +58,13 @@ async fn as_app(
 ) -> Result<serde_json::Value, String> {
     let rpc = core.rpc_service();
     let method = method.to_string();
-    let reply = rpc
-        .handle(&method, params)
-        .await
-        .map_err(|error| error.to_string())?;
+    // The IPC server serves the app's full-token connection as `Local`; a
+    // direct `handle` starts with no caller (`Unknown`), so say so here.
+    let reply = zeron_rpc::with_caller(zeron_rpc::Caller::Local, async move {
+        rpc.handle(&method, params).await
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     match reply {
         zeron_rpc::RpcReply::Value(value) => Ok(value),
         zeron_rpc::RpcReply::Stream(_) => Err("a stream, not a value".into()),
