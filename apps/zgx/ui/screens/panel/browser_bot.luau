@@ -110,6 +110,12 @@ local function drain()
 	local done = function(ok: boolean, value: any, err: string?)
 		answer(first.id, ok, value, err)
 		draining = false
+		-- (A request that came while this one ran: the effect that noticed
+		-- it was told this turn was busy, so it is taken on the next.)
+		local list = requests:peek()
+		if type(list) == "table" and #list > 0 then
+			ui.after(0, drain)
+		end
 	end
 
 	local web_id, op, arg = first.web, first.op, first.arg
