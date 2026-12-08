@@ -113,6 +113,11 @@ struct PairingDesk {
     /// with nobody watching leaves it off.
     accepting: std::sync::atomic::AtomicBool,
     approved: tokio::sync::Notify,
+    /// What to cut when a device is revoked: the listener registers itself
+    /// here, so a WebSocket authenticated before the click ends with it. A
+    /// bearer checked only at the handshake would leave a revoked device
+    /// streaming until it reconnected.
+    on_revoke: std::sync::Mutex<Vec<Box<dyn Fn(&str) + Send + Sync>>>,
     /// How long one ask waits for a person (`PAIR_APPROVAL_WAIT` in
     /// production; a test shortens it).
     approval_wait: std::sync::atomic::AtomicU64,
@@ -129,10 +134,6 @@ struct PendingRequest {
     /// bearer exists in exactly one response.
     granted: Option<PairedDevice>,
     refused: bool,
-    /// The answering connection is gone (it gave up or dropped): the ask is
-    /// answered as refused and its approved bearer is thrown away, not
-    /// parked for the next caller.
-    abandoned: bool,
 }
 
 impl PairingDesk {
@@ -142,6 +143,7 @@ impl PairingDesk {
             pending: std::sync::Mutex::new(Vec::new()),
             accepting: std::sync::atomic::AtomicBool::new(true),
             approved: tokio::sync::Notify::new(),
+            on_revoke: std::sync::Mutex::new(Vec::new()),
             approval_wait: std::sync::atomic::AtomicU64::new(
                 PAIR_APPROVAL_WAIT.as_millis() as u64,
             ),
@@ -176,7 +178,7 @@ impl PairingDesk {
     fn list_pending(&self) -> Vec<PairRequest> {
         self.pending_lock()
             .iter()
-            .filter(|pending| pending.granted.is_none() && !pending.refused && !pending.abandoned)
+            .filter(|pending| pending.granted.is_none() && !pending.refused)
             .map(|pending| pending.request.clone())
             .collect()
     }
@@ -188,7 +190,7 @@ impl PairingDesk {
             let mut pending = self.pending_lock();
             let entry = pending
                 .iter_mut()
-                .find(|entry| entry.request.id == id && !entry.abandoned)?;
+                .find(|entry| entry.request.id == id)?;
             // A second click on an ask already answered mints nothing new:
             // the bearer exists once, on its way to the asker.
             if let Some(device) = entry.granted.clone() {
@@ -204,7 +206,7 @@ impl PairingDesk {
             let mut pending = self.pending_lock();
             match pending
                 .iter_mut()
-                .find(|entry| entry.request.id == id && !entry.abandoned)
+                .find(|entry| entry.request.id == id)
             {
                 Some(entry) => entry.granted = Some(device.clone()),
                 None => {
@@ -232,6 +234,14 @@ impl PairingDesk {
         true
     }
 
+    /// Let the listener cut a revoked device's live sockets.
+    fn register_revoke(&self, cut: impl Fn(&str) + Send + Sync + 'static) {
+        self.on_revoke
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(Box::new(cut));
+    }
+
     /// Revoke one device's bearer: its next request is a 401.
     fn revoke(&self, id: &str) -> bool {
         let removed = self.lock().revoke(id).unwrap_or_else(|error| {
@@ -242,6 +252,13 @@ impl PairingDesk {
             self.pending_lock().retain(|entry| {
                 entry.granted.as_ref().map(|device| device.id.as_str()) != Some(id)
             });
+            let cuts = self
+                .on_revoke
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for cut in cuts.iter() {
+                cut(id);
+            }
         }
         removed
     }
@@ -274,7 +291,7 @@ impl PairingDesk {
                     // the device that created it.
                     return (PairOutcome::Refused, false);
                 }
-                if entry.refused || entry.abandoned {
+                if entry.refused {
                     return (PairOutcome::Refused, false);
                 }
                 if let Some(device) = entry.granted.take() {
@@ -295,7 +312,7 @@ impl PairingDesk {
                 let request = self
                     .pending_lock()
                     .iter()
-                    .find(|entry| entry.request.id == id && !entry.abandoned)
+                    .find(|entry| entry.request.id == id)
                     .map(|entry| entry.request.clone());
                 return match request {
                     Some(request) => (
@@ -332,7 +349,6 @@ impl PairingDesk {
                     .any(|entry| {
                         entry.request.id == id
                             && constant_time_eq(entry.secret.as_bytes(), secret.as_bytes())
-                            && !entry.abandoned
                     });
                 if !known {
                     return (PairOutcome::Refused, false);
@@ -359,7 +375,6 @@ impl PairingDesk {
                     secret: secret.clone(),
                     granted: None,
                     refused: false,
-                    abandoned: false,
                 });
                 (id, secret)
             }
@@ -370,23 +385,6 @@ impl PairingDesk {
         self.wait_for(&id, &secret, wait).await
     }
 
-    /// The asker's connection ended without collecting an answer (a dropped
-    /// HTTP request, a client that gave up): forget the ask and throw away
-    /// any bearer minted for it.
-    fn abandon(&self, id: &str, secret: &str) {
-        let mut pending = self.pending_lock();
-        if let Some(entry) = pending.iter_mut().find(|entry| {
-            entry.request.id == id
-                && constant_time_eq(entry.secret.as_bytes(), secret.as_bytes())
-        }) {
-            // A minted-but-unadopted bearer simply evaporates: it was never in
-            // the device list, so there is nothing a person must revoke.
-            entry.abandoned = true;
-            entry.granted = None;
-        }
-        pending.retain(|entry| !entry.abandoned);
-        self.approved.notify_waiters();
-    }
 }
 
 fn new_secret() -> String {
@@ -414,19 +412,36 @@ fn unix_now() -> u64 {
         .unwrap_or(0)
 }
 
-/// Every accepted peer's task, keyed so the whole set can be cut at once.
+/// Every accepted peer's task, so the whole set can be cut at once — and one
+/// device's sockets cut on revocation (a socket authenticated at upgrade would
+/// otherwise keep streaming after a person revoked its bearer).
 #[derive(Default)]
 struct Connections {
-    handles: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    handles: std::sync::Mutex<Vec<LiveConnection>>,
+}
+
+struct LiveConnection {
+    /// The device the socket's bearer named, filled in when it authenticated.
+    /// A pairing ask holds no bearer yet, so it stays `None` and no
+    /// revocation can reach it.
+    device: Arc<std::sync::Mutex<Option<String>>>,
+    handle: tokio::task::JoinHandle<()>,
 }
 
 impl Connections {
-    fn spawn(&self, fut: impl std::future::Future<Output = ()> + Send + 'static) {
+    /// Spawn one peer's task; `device` is the slot its device id is recorded
+    /// in once it authenticates (the caller also hands that slot to
+    /// `serve_connection`).
+    fn spawn(
+        &self,
+        device: Arc<std::sync::Mutex<Option<String>>>,
+        fut: impl std::future::Future<Output = ()> + Send + 'static,
+    ) {
         let handle = tokio::spawn(fut);
         self.handles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(handle);
+            .push(LiveConnection { device, handle });
     }
 
     /// Cut every live socket (finished task handles abort as a no-op).
@@ -435,9 +450,37 @@ impl Connections {
             .handles
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for handle in handles.drain(..) {
-            handle.abort();
+        for live in handles.drain(..) {
+            live.handle.abort();
         }
+    }
+
+    /// Cut every socket one device holds. The revoked bearer is already
+    /// refused at the next handshake; this is what makes the revocation take
+    /// effect *now*, on a socket it authenticated before the person clicked.
+    fn abort_device(&self, device_id: &str) {
+        let mut handles = self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for live in handles.iter() {
+            let named = live
+                .device
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref()
+                == Some(device_id);
+            if named {
+                live.handle.abort();
+            }
+        }
+        handles.retain(|live| {
+            live.device
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref()
+                != Some(device_id)
+        });
     }
 }
 
@@ -486,6 +529,12 @@ impl DirectServer {
         let device_name = identity.device_name.clone();
         let fingerprint = identity.fingerprint.clone();
         let connections = Arc::new(Connections::default());
+        {
+            // One revoked device's live sockets end with the click, not at
+            // their next handshake: a WebSocket is one long request.
+            let connections = connections.clone();
+            pairing.register_revoke(move |id| connections.abort_device(id));
+        }
         let task = {
             let connections = connections.clone();
             let rooms = rooms.clone();
@@ -530,7 +579,8 @@ impl DirectServer {
                         name: name_loop.clone(),
                         port: addr.port(),
                     };
-                    connections.spawn(async move {
+                    let device_slot = Arc::new(std::sync::Mutex::new(None::<String>));
+                    connections.spawn(device_slot.clone(), async move {
                         let Ok(stream) = tokio::time::timeout(HANDSHAKE_DEADLINE, tls.accept(socket))
                             .await
                             .unwrap_or_else(|_| {
@@ -539,7 +589,9 @@ impl DirectServer {
                         else {
                             return;
                         };
-                        if let Err(err) = serve_connection(stream, rooms, pairing, identity).await {
+                        if let Err(err) =
+                            serve_connection(stream, rooms, pairing, identity, device_slot).await
+                        {
                             tracing::debug!(%peer, error = %err, "direct connection ended");
                         }
                     });
@@ -694,6 +746,7 @@ async fn serve_connection(
     rooms: Arc<DirectRooms>,
     pairing: Arc<PairingDesk>,
     identity: IdentityInfo,
+    device: Arc<std::sync::Mutex<Option<String>>>,
 ) -> io::Result<()> {
     let mut buf = Vec::new();
     let Some(head) = http::read_head(&mut stream, &mut buf).await? else {
@@ -730,9 +783,15 @@ async fn serve_connection(
         return http::respond(&mut stream, reply).await;
     }
     // Bearer-authenticated from here on: everything below is a room or a row.
-    if authorized_device(&head, &pairing).is_none() {
+    let Some(device_id) = authorized_device(&head, &pairing) else {
         return http::respond(&mut stream, HttpReply::text(401, "unauthorized")).await;
-    }
+    };
+    // Named for revocation: a socket this host authenticated before a person
+    // revoked the device must end with the revocation, not at its next
+    // request.
+    *device
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(device_id);
     if head.is_websocket_upgrade() {
         return upgrade(stream, head, rooms).await;
     }
@@ -1565,6 +1624,74 @@ mod tests {
                 .status()
                 .as_u16(),
             200
+        );
+    }
+
+    /// A socket this host authenticated before the click must end with the
+    /// revocation: a WebSocket is one long request, so checking the bearer
+    /// only at the handshake would let a revoked device keep streaming.
+    #[tokio::test]
+    async fn revocation_cuts_the_devices_live_socket_not_just_its_next_request() {
+        let (server, _dir) = start().await;
+        server.set_pair_approval_wait(std::time::Duration::from_secs(3));
+        let ask = {
+            let base = server.local_url();
+            let fingerprint = server.fingerprint().to_owned();
+            tokio::spawn(async move {
+                ask_to_pair_at(&base, &fingerprint, &json!({ "name": "doomed phone" })).await
+            })
+        };
+        let request = wait_for_request(&server, "doomed phone").await;
+        let device = server.approve_pairing(&request.id).expect("approved");
+        let (status, body) = ask.await.unwrap();
+        assert_eq!(status, 200, "{body}");
+
+        // The device opens a room and is streaming on it.
+        let mut ws = dial(&server, "/registry/org/ws", &device.token).await;
+        ws.send(WsMessage::Text(
+            json!({"t":"hello","cursor":null,"device":"phone"}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+        let state = next_text(&mut ws).await;
+        assert_eq!(state["t"], "state");
+
+        // A person revokes it while that socket is open.
+        assert!(server.revoke_device(&device.id));
+
+        // The socket ends. Nothing new is accepted on the revoked bearer.
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match ws.next().await {
+                    None => return true,
+                    Some(Err(_)) => return true,
+                    Some(Ok(_)) => continue,
+                }
+            }
+        })
+        .await;
+        assert!(matches!(ended, Ok(true)), "the live socket survived the revocation");
+
+        let url = format!("wss://127.0.0.1:{}/chat2/c/ws?token={}", server.port(), device.token);
+        let request =
+            tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+                url.as_str(),
+            )
+            .unwrap();
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", server.port()))
+            .await
+            .unwrap();
+        let tls = crate::direct::pinned_client_config(server.fingerprint()).unwrap();
+        assert!(
+            tokio_tungstenite::client_async_tls_with_config(
+                request,
+                tcp,
+                None,
+                Some(tokio_tungstenite::Connector::Rustls(tls)),
+            )
+            .await
+            .is_err(),
+            "a revoked bearer must not open a new room"
         );
     }
 

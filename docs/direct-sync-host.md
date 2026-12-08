@@ -180,7 +180,9 @@ The list of waiting asks is served to the host's own bearer alone
 unauthenticated list would hand any listener the names to copy.
 
 The same screen lists the devices a host has let in (`ListDirectDevices`) and
-revokes one (`ResolveDirectDevice`). A revocation is per device: the others
+revokes one (`ResolveDirectDevice`). A revocation is per device and takes
+effect at once: the device's next request is a `401` *and* the sockets it
+already holds are closed, since a WebSocket is one long request. The others
 keep working, which was not possible with the old single `direct/token`
 (ADR 0077). The host's own entry cannot be revoked — it is what `pairing.txt`
 prints and what the engine's self-client dials with. A host upgraded from

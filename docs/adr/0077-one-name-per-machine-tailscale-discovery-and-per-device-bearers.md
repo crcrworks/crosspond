@@ -136,7 +136,12 @@ on and the daemon reports `Running`, loopback otherwise.
   copy-the-name attack above. `POST /direct/pair-requests` is the only
   unauthenticated write, and it can only create an ask.
 - `DELETE`/revoke by device id removes exactly that entry: its next request is
-  a `401`, and every other device (including the host's) keeps working.
+  a `401`, every other device (including the host's) keeps working, and **the
+  sockets it already holds are cut with the click**. A WebSocket is one long
+  request, so a bearer checked only at the handshake would leave a revoked
+  device streaming until it happened to reconnect; the listener registers a
+  cutter with the token store and every live connection records the device its
+  bearer named.
 
 The app surface is two RPC methods answered by the host:
 `ListDirectDevices {targetDeviceId?}` → `{listening, name, port, devices,
