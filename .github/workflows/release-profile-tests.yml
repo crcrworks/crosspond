@@ -27,5 +27,6 @@ jobs:
         with:
           rust-cache: release-profile-core
       - name: Harness, engine, sync, update, doc and preview tests (release)
+        timeout-minutes: 50
         run: scripts/ci/test-core.sh --release
 

@@ -14,7 +14,8 @@
 #   zeron-cli, zeron-launch, zeron-notify   `zeron`'s command line, the engine
 #                  helper's start-up and the zeron:// links, shared by the apps
 #   zeron-engine   lib + the integration tests named below (plugin_services: the
-#                  plugin host's services, end to end; also on macOS in zgx-tests.yml). Engine has many other
+#                  plugin host's services, end to end; the only thing zgx-tests.yml
+#                  ran on macOS alone, until issue #460 removed that job). Engine has many other
 #                  integration binaries (live agents etc.) that no workflow ran, so
 #                  they are listed instead of globbed to avoid compiling them.
 #   voice (moved from voice-tests.yml offline-linux, which ran them as 14 separate

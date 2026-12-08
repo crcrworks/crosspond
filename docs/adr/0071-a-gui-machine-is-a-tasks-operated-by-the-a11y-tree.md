@@ -99,5 +99,8 @@ Signing follows: no `.dylib` in the app bundle to notarise.
   the honest one.
 - The base image is a real OS floor and therefore large; it is pulled once and
   every boot is copy-on-write, so the per-task cost is seconds, not packages.
-- The live viewer is the app's own WebSocket proxy in front of the loopback RFB
-  port, with the ticket redeemed on the way in — the UI half of this issue.
+- The live viewer is the app's own half (issue #442): it follows the engine's
+  incremental stream (`WatchDesktop`) on a display ticket, and the ticket is
+  spent by its first use. Nothing serves a WebSocket in front of the loopback
+  RFB port, because that port speaks no HTTP — the engine's own RPC is the
+  door, and its ticket is what the door opens.

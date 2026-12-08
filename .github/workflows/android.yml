@@ -144,6 +144,7 @@ jobs:
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: assemble release APK and Play App Bundle
+        timeout-minutes: 40
         working-directory: apps/android
         run: ./gradlew :app:assembleRelease :app:bundleRelease -PzeronVersionCode="$BUILD_NUMBER" --console=plain --no-configuration-cache
 
@@ -237,6 +238,8 @@ jobs:
     needs: apk
     runs-on: ubuntu-latest
     environment: cloudflare
+    # A few wrangler uploads: minutes, not the job's default 6 hours.
+    timeout-minutes: 20
     concurrency:
       group: android-publish
       cancel-in-progress: false
