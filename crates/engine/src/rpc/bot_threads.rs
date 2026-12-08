@@ -350,13 +350,8 @@ impl EngineRpc {
         // built-in defaults — and a refusal that interpolates the number
         // actually enforced, not the constant.
         let limits = self.resolved_thread_limits(&bot);
-        crate::bot_thread_spawn::admit_thread(
-            &threads,
-            &bot,
-            &parent_turn_id,
-            &limits,
-        )
-        .map_err(|error| RpcError::Failed(error.to_string()))?;
+        crate::bot_thread_spawn::admit_thread(&threads, &bot, &limits)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
         let title = title
             .as_deref()
             .map(str::trim)

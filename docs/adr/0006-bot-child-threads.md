@@ -129,13 +129,21 @@ delivery, the same busy-deferral and the same exactly-once story as
    `dispatch_queued` writes the user entry under the row's id, so a retry
    cannot produce a second brief.
 
-8. **Fan-out is bounded, by name.** `FANOUT_PER_TURN = 3` (measured against the
-   turn's own `parentTurnId`, so a new turn is a new cohort) and
-   `OPEN_PER_BOT = 6` across turns. Both refuse with the reason and the current
-   count rather than trimming silently: writing is single-threaded where it
-   matters (Cognition's "Multi-Agents: What's Actually Working"; sequentially
-   dependent work parallelised is up to 70% worse, Kim et al.), so more of the
-   same does not help and a bot should be told to do it itself instead.
+8. **Fan-out is bounded by what a bot has open, by name.**
+   `OPEN_PER_BOT = 6` counts a bot's threads across turns, and a settling thread
+   gives its slot back. It refuses with the reason and the current count rather
+   than trimming silently. Writing is still single-threaded where it matters
+   (Cognition's "Multi-Agents: What's Actually Working"; sequentially dependent
+   work parallelised is up to 70% worse, Kim et al.), so a bot that wants more
+   is told to do it itself instead.
+
+   The per-turn cap (`FANOUT_PER_TURN = 3`) was **removed** by issue #453: it
+   refused ordinary work — a thread stopped and restarted as another subbot, a
+   `start_task` after a `create_thread`, a turn whose `parentTurnId` never
+   advanced, which blocked the bot for the whole session — and it duplicated a
+   bound the open cap already makes. The open cap is the guard against a runaway
+   loop, and it is configurable: per device, and per bot over that (issue #406,
+   `SetThreadLimits` / `SetBotThreadLimits`).
 
 9. **A thread on code gets its own worktree.** When the bot's conversation has
    a project whose folder is a git checkout, the `Run` carries a

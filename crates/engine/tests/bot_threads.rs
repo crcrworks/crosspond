@@ -752,44 +752,59 @@ async fn a_thread_written_before_a_restart_runs_on_the_next_boot() {
     rig.core.shutdown().await;
 }
 
-/// Two limits, refused by name: a turn's fan-out, and how many of one bot's
-/// threads run at once. Neither is silently trimmed.
+/// The per-turn cap is gone (issue #453): a bot may start as many threads in one
+/// turn as it has room for open, so stopping a thread and restarting it, or a
+/// `start_task` after a `create_thread`, is not refused for the turn it is in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_is_told_when_it_has_started_enough_threads() {
+async fn a_bot_starts_as_many_threads_in_a_turn_as_its_open_cap_allows() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let chat_id = rig.bot("ada").await;
-    // Nothing runs, so the threads stay open: the per-turn limit is what bites.
+    // Nothing runs, so the threads stay open: the open cap is what bounds this.
     rig.core.doc_host.hold_work();
-    for n in 0..zeron_proto::bot_thread::FANOUT_PER_TURN {
+    rig.rpc(
+        methods::SET_THREAD_LIMITS,
+        json!({ "settings": { "openPerBot": 5 } }),
+    )
+    .await
+    .expect("setThreadLimits");
+    // Five in one turn, in the same cohort: what a per-turn cap of 3 refused.
+    let first = rig.spawn("ada", "task 0").await;
+    for n in 1..5 {
         rig.spawn("ada", &format!("task {n}")).await;
     }
+    let threads = rig.threads(&chat_id).await;
+    assert_eq!(threads.len(), 5, "{threads:?}");
+    assert!(
+        threads
+            .iter()
+            .all(|thread| thread["parentTurnId"] == first["parentTurnId"]),
+        "the five are one turn's cohort: {threads:?}"
+    );
+    // The open cap still refuses the sixth, by name and with its number.
     let refused = rig
         .rpc(
             methods::SPAWN_BOT_THREAD,
             json!({ "botId": "ada", "brief": "one more" }),
         )
         .await
-        .expect_err("the fan-out limit refuses a fourth");
-    assert!(refused.contains("limit is"), "{refused}");
-
-    // A new turn of the bot's conversation starts its own cohort: the bot's
-    // own turn (a wake, here) is what the cohort is counted against.
+        .expect_err("the open cap refuses a sixth");
+    assert!(refused.contains("already has 5 threads running"), "{refused}");
+    assert!(refused.contains("limit is 5"), "{refused}");
+    // A settled thread gives its slot back, so a bot that reads its results is
+    // never blocked by what it already finished.
     rig.core.doc_host.lift_quiesce();
-    rig.rpc(
-        methods::WAKE_BOT,
-        json!({ "botId": "ada", "text": "carry on" }),
-    )
-    .await
-    .expect("wakeBot");
-    rig.wait_for("the bot's own turn started", |rig| {
-        rig.ran().iter().any(|prompt| prompt.ends_with("carry on"))
+    rig.wait_for("a thread settled", |rig| {
+        rig.core
+            .doc_host
+            .bot_threads()
+            .map(|threads| threads.open_of_bot("ada"))
+            == Some(0)
     })
     .await;
-    // A thread started inside that turn is the next cohort's.
-    let next = rig.spawn("ada", "the fourth").await;
-    assert_eq!(rig.threads(&chat_id).await.len(), 4, "{next:?}");
-    assert_ne!(next["parentTurnId"], "start");
+    rig.core.doc_host.hold_work();
+    rig.spawn("ada", "the sixth, after one settled").await;
+    assert_eq!(rig.threads(&chat_id).await.len(), 6);
     rig.core.shutdown().await;
 }
 
@@ -803,17 +818,22 @@ async fn a_bots_thread_limits_resolve_through_the_device_to_the_refusal() {
     rig.bot("ada").await;
     rig.core.doc_host.hold_work();
 
-    // The device default names five per turn; a bot that names none is held to
-    // it, and the refusal says five — not the built-in three.
+    // The device default names five open; a bot that names none is held to it,
+    // and the refusal says five — not the built-in six.
     let saved = rig
         .rpc(
             methods::SET_THREAD_LIMITS,
-            json!({ "settings": { "perTurn": 5 } }),
+            json!({ "settings": { "openPerBot": 5 } }),
         )
         .await
         .expect("setThreadLimits");
-    assert_eq!(saved["resolved"]["perTurn"], 5);
-    assert_eq!(saved["settings"]["perTurn"], 5);
+    assert_eq!(saved["resolved"]["openPerBot"], 5);
+    assert_eq!(saved["settings"]["openPerBot"], 5);
+    assert_eq!(
+        saved["resolved"].get("perTurn"),
+        None,
+        "there is no per-turn cap to resolve: {saved}"
+    );
     for n in 0..5 {
         rig.spawn("ada", &format!("task {n}")).await;
     }
@@ -831,50 +851,30 @@ async fn a_bots_thread_limits_resolve_through_the_device_to_the_refusal() {
     let row = rig
         .rpc(
             methods::SET_BOT_THREAD_LIMITS,
-            json!({ "botId": "ada", "perTurn": 2, "openPerBot": 7 }),
+            json!({ "botId": "ada", "openPerBot": 2, "maxPerTask": 30 }),
         )
         .await
         .expect("setBotThreadLimits");
-    assert_eq!(row["threadLimits"]["perTurn"], 2);
+    assert_eq!(row["threadLimits"]["openPerBot"], 2);
     assert_eq!(
         row["threadLimits"].get("maxPerTask"),
-        None,
-        "a field the caller left out is not overridden: {row}"
+        Some(&json!(30)),
+        "the field the caller named is stored: {row}"
     );
-    // The device's per-turn is five and the bot's is two: a fresh cohort is
-    // refused after the second thread, by the resolved two.
-    rig.core.doc_host.lift_quiesce();
-    rig.rpc(
-        methods::WAKE_BOT,
-        json!({ "botId": "ada", "text": "carry on" }),
-    )
-    .await
-    .expect("wakeBot");
-    rig.wait_for("the bot's own turn started", |rig| {
-        rig.ran().iter().any(|prompt| prompt.ends_with("carry on"))
-    })
-    .await;
-    rig.core.doc_host.hold_work();
-    rig.spawn("ada", "next one").await;
-    rig.spawn("ada", "next two").await;
-    let refused = rig
-        .rpc(
-            methods::SPAWN_BOT_THREAD,
-            json!({ "botId": "ada", "brief": "next three" }),
-        )
-        .await
-        .expect_err("the bot's own limit refuses the third");
-    assert!(refused.contains("limit is 2"), "{refused}");
-
+    assert_eq!(
+        row["threadLimits"].get("perTurn"),
+        None,
+        "a per-turn cap is not a field a bot has: {row}"
+    );
     // Out of range is refused, at both tiers, and changes nothing.
     for (method, params) in [
         (
             methods::SET_BOT_THREAD_LIMITS,
-            json!({ "botId": "ada", "perTurn": 9 }),
+            json!({ "botId": "ada", "openPerBot": 25 }),
         ),
         (
             methods::SET_THREAD_LIMITS,
-            json!({ "settings": { "perTurn": 0 } }),
+            json!({ "settings": { "openPerBot": 0 } }),
         ),
         (
             methods::SET_BOT_THREAD_LIMITS,
@@ -889,15 +889,26 @@ async fn a_bots_thread_limits_resolve_through_the_device_to_the_refusal() {
         .await
         .expect("getThreadLimits");
     assert_eq!(
-        status["settings"]["perTurn"], 5,
+        status["settings"]["openPerBot"], 5,
         "the refused write changed nothing"
     );
+    // A per-turn setting a caller still sends is not a cap this engine has: it
+    // is not read, and the rest of the write lands.
+    let saved = rig
+        .rpc(
+            methods::SET_THREAD_LIMITS,
+            json!({ "settings": { "perTurn": 2, "maxPerTask": 20 } }),
+        )
+        .await
+        .expect("setThreadLimits ignores the retired field");
+    assert_eq!(saved["settings"].get("perTurn"), None, "{saved}");
+    assert_eq!(saved["settings"]["maxPerTask"], 20, "{saved}");
     rig.core.shutdown().await;
 }
 
 /// The open-per-bot cap (issue #406): threads that stay open are counted
 /// across turns, and a spawn that would exceed the resolved cap is refused by
-/// name with that number — not with the per-turn one, which is not what bit.
+/// name with that number.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bot_is_refused_at_the_resolved_open_thread_cap() {
     let dir = tempfile::tempdir().unwrap();
@@ -905,11 +916,11 @@ async fn a_bot_is_refused_at_the_resolved_open_thread_cap() {
     rig.bot("ada").await;
     rig.core.doc_host.hold_work();
 
-    // Per turn allows more than open does, so the open cap is what refuses —
-    // and it is named from the device's setting, not the built-in 6.
+    // A device that names two open refuses the third, and it is named from the
+    // setting, not the built-in 6.
     rig.rpc(
         methods::SET_THREAD_LIMITS,
-        json!({ "settings": { "perTurn": 8, "openPerBot": 2 } }),
+        json!({ "settings": { "openPerBot": 2 } }),
     )
     .await
     .expect("setThreadLimits");

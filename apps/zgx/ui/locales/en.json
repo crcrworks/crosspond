@@ -1832,9 +1832,7 @@
       "limits": {
         "title": "Thread limits",
         "terms": "threads limits fan out fanout parallel turn task open",
-        "description": "How many threads a bot may start, hold open, and put in one task. These are this device's defaults: a bot's own pane can set its own, and nothing can be set to no limit at all.",
-        "per_turn": "Threads per turn",
-        "per_turn_description": "How many threads one turn of a bot may start. 1 to 8.",
+        "description": "How many threads a bot may hold open and put in one task. These are this device's defaults: a bot's own pane can set its own, and nothing can be set to no limit at all. There is no per-turn cap: a thread that finishes gives its slot back.",
         "open_per_bot": "Open threads per bot",
         "open_per_bot_description": "How many of one bot's threads may be running at once. 1 to 24.",
         "max_per_task": "Threads per task",
@@ -3894,14 +3892,13 @@
         "automations": "Automations"
       },
       "limits": {
-        "note": "How much this bot may fan out. A value here is the bot's own; the device's default applies where it sets none, and Settings → Bots changes that.",
-        "per_turn": "Threads per turn",
+        "note": "How much this bot may fan out. A value here is the bot's own; the device's default applies where it sets none, and Settings → Bots changes that. What is capped is what it has open at once, not what one turn started.",
         "open_per_bot": "Open threads",
         "max_per_task": "Threads per task",
         "from_device": "The device's default ({n})",
         "its_own": "This bot's own",
         "reset": "Use the device's default for {label}",
-        "summary": "{per_turn} / {open} / {task}",
+        "summary": "{open} open / {task} per task",
         "failed": "The thread limits weren't changed"
       },
       "send_mode": {
