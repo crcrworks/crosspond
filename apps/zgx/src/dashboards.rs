@@ -482,6 +482,9 @@ pub fn preload(bot: &str, source: &str, data: Json) {
         let mut entry = Entry::at(Load::Ready);
         entry.stamp = "test".into();
         entry.source = source.into();
+        // (As a real read records it: the page was started from these tables,
+        // so the component's first data pass is not a change.)
+        entry.data = data.clone();
         entry.rev += 1;
         entries.insert(bot.to_string(), entry);
     }

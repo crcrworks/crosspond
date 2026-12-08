@@ -1210,10 +1210,17 @@ function Page(props: PageProps): Node
 		end
 		return drew:get()
 	end
-	-- (The page is built as it draws: its tree is the sandbox's, and a
-	-- rebuild costs a tree of nodes — never a script run, which is the host's
-	-- and happens only when the script's shape changed.)
-	local function built(): Node
+	-- (The page is built as its shape draws: a rebuild costs a tree of nodes —
+	-- never a script run, which is the host's. `ui.presence` on the shape, as
+	-- a reply's visual does, is what makes a tree with one more row a new
+	-- build: keying a `ui.show` on "ready" alone would keep the first tree
+	-- mounted, and a chat added to the bot would never appear.)
+	local function built(key: string): Node
+		-- (The key carries the shape after "ready": every other value is a
+		-- state with no tree to draw.)
+		if not string.find(key, "^ready") then
+			return ui.div {}
+		end
 		local tree = snapshot().tree
 		if tree == nil then
 			return ui.div {}
@@ -1232,9 +1239,7 @@ function Page(props: PageProps): Node
 		label = props.bot,
 		w_full = true,
 		gap = "$space.3",
-		ui.show(function(): boolean
-			return snapshot().state == "ready"
-		end, built),
+		ui.presence(shape, built, { w_full = true }),
 		ui.show(function(): boolean
 			return error() ~= ""
 		end, problem(error, true)),

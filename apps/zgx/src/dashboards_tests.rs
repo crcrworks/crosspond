@@ -165,3 +165,41 @@ fn the_page_is_read_once_with_its_data_and_its_device() {
     assert!(!reads.contains("data=false"), "no read without the data: {reads:?}");
     assert_eq!(reads.matches("umi/").count(), 1, "one read: {reads:?}");
 }
+
+#[test]
+fn a_page_whose_shape_changes_draws_the_new_rows() {
+    // (The reviewer's probe: a page that lists its chats, one text each, kept
+    // the tree it was first built with — a `ui.show` keyed on "ready" alone —
+    // so a chat added to the bot never appeared, though the tree the host drew
+    // had it. The page now rebuilds on its shape, as a reply's visual does.)
+    crate::dashboards::preload(
+        "umi",
+        r##"
+return function()
+  local rows = {}
+  for i, chat in ipairs(data.chats) do
+    rows[i] = ui.text { chat.title }
+  end
+  return ui.column { gap = 4, table.unpack(rows) }
+end
+"##,
+        // (The fixture's own tables: it reads `data()` from these, so the page
+        // it starts with is the one the component keeps.)
+        json!({
+            "bot": { "id": "umi", "name": "Umi" },
+            "chats": [
+                { "id": "bot-umi", "title": "Main conversation" },
+                { "id": "bot-umi-2", "title": "Wiki articles" },
+            ],
+        }),
+    );
+    let mut app = mount();
+    // (The fixture's own data starts with two chats; its button adds one.)
+    assert!(app.find("~\"Main conversation\"").is_some(), "{}", app.tree());
+    assert!(app.find("~\"Wiki articles\"").is_some(), "{}", app.tree());
+    assert!(app.find("~\"Extra chat 1\"").is_none(), "{}", app.tree());
+    app.click("role:button \"Add a chat\"");
+    app.frames(30);
+    assert!(app.find("~\"Extra chat 1\"").is_some(), "{}", app.tree());
+    assert_eq!(app.error(), None, "{}", app.tree());
+}

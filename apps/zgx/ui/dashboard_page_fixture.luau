@@ -22,7 +22,13 @@ local reads: { any } = {}
 dashboards.follow = function(bot_id: string?, device: string?, data: any): ()
 	table.insert(reads, { bot = bot_id, device = device, data = data })
 end
-dashboards.data = function() end
+-- (`dashboards.data` is the real host action: the fixture's data moves when the
+-- bot's stores would, and a test reads what the page does with the newer
+-- tables.)
+
+-- (A control that adds a chat to the bot: what a store does from elsewhere —
+-- the page must show it without being reloaded.)
+local extra = ui.state("fixture_extra_chat", 0)
 
 local DATA = {
 	bot = { id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
@@ -48,7 +54,17 @@ return ui.column {
 	require("@app/screens/bot/page") {
 		bot = bot,
 		data = function(): any
-			return DATA
+			local now = {
+				bot = DATA.bot,
+				chats = { table.unpack(DATA.chats) },
+				threads = DATA.threads,
+				tasks = DATA.tasks,
+				automations = DATA.automations,
+			}
+			for i = 1, extra:get() do
+				now.chats[#now.chats + 1] = { id = `extra-{i}`, title = `Extra chat {i}`, main = false, unread = 0, updated = 100 + i }
+			end
+			return now
 		end,
 		device = function(): string?
 			return "mac"
@@ -64,6 +80,7 @@ return ui.column {
 			}
 		end,
 	},
+	ui.button { label = "Add a chat", on_click = function() extra:set(extra:get() + 1) end },
 	ui.text {
 		id = "fixture-reads",
 		function(): string

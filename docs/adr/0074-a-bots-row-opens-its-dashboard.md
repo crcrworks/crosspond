@@ -85,6 +85,12 @@ then removes the main conversation's role in a later phase.
    same plain data a visual's does, and `ds/visual`'s builders draw both, so a
    page and a visual cannot draw differently.
 
+   **The page draws from its shape.** `Visual.Page` builds through
+   `ui.presence` on the tree's signature — the same key a reply's visual uses —
+   so a chat added to the bot (a tree with one more row) is a new build. Keying
+   a `ui.show` on "ready" alone leaves the first tree mounted, and a page would
+   never show a record that appeared after it was first drawn.
+
    **The data rides with the read.** The Dashboard reads the script once, at
    one stamp, carrying both the bot's tables and the device that holds its home
    (`dashboards.follow(bot, device, data)`): a page is started from that read,
