@@ -1,4 +1,4 @@
-# ADR 0071 — One name per machine, a tailnet provider for discovery, and one bearer per device
+# ADR 0077 — One name per machine, a tailnet provider for discovery, and one bearer per device
 
 - Status: accepted (phase 1 of #436; Rust engine / sync / client core)
 - Date: 2026-12-08

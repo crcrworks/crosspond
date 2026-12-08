@@ -23,7 +23,7 @@ export ZERON_DIRECT_SYNC_PORT=47821
 | `ZERON_DIRECT_SYNC_BIND=<where>` | Where it listens: `loopback` (default), `tailnet` (the tailnet address plus `127.0.0.1`), `all`/`any` (`0.0.0.0`), or an explicit IP. |
 | `ZERON_DIRECT_SYNC_TAILSCALE=0` | Do not read `tailscale status` (no MagicDNS advertisement, no tailnet default bind). |
 
-### Where it listens (ADR 0071)
+### Where it listens (ADR 0077)
 
 The advertised name and the bound address are two decisions, and the default
 is the narrow one:
@@ -36,7 +36,7 @@ is the narrow one:
   when it is not already loopback). `all` is the old behaviour, and it is now
   something an operator asks for.
 
-Before ADR 0071, setting `ZERON_DIRECT_SYNC_HOST` (which the env path always
+Before ADR 0077, setting `ZERON_DIRECT_SYNC_HOST` (which the env path always
 did) bound `0.0.0.0`, so the listener was reachable from anything that could
 route to the port. It now binds the tailnet address or loopback, and a host
 name in a pairing string no longer widens it.
@@ -166,7 +166,7 @@ unauthenticated list would hand any listener the names to copy.
 The same screen lists the devices a host has let in (`ListDirectDevices`) and
 revokes one (`ResolveDirectDevice`). A revocation is per device: the others
 keep working, which was not possible with the old single `direct/token`
-(ADR 0071). The host's own entry cannot be revoked — it is what `pairing.txt`
+(ADR 0077). The host's own entry cannot be revoked — it is what `pairing.txt`
 prints and what the engine's self-client dials with. A host upgraded from
 before per-device tokens also shows one `legacy` row: the old shared bearer.
 Revoking it retires that token; the devices that used it pair again and get
