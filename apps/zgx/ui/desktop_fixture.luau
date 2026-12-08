@@ -139,7 +139,9 @@ function M.input(_tab: string, _chat: string?, event: { [string]: any }): any
 	if kind == "pointer" then
 		note(`input:pointer:{tostring(event.x)}:{tostring(event.y)}`)
 	elseif kind == "wheel" then
-		note(`input:wheel:{tostring(event.wheel)}`)
+		-- (The position too: a wheel at the guest's origin scrolls the wrong
+		-- place, and a fixture that dropped x/y would not catch it.)
+		note(`input:wheel:{tostring(event.wheel)}:{tostring(event.x)}:{tostring(event.y)}`)
 	elseif kind == "key" then
 		note(`input:key:{tostring(event.key)}`)
 	else

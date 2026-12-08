@@ -97,11 +97,13 @@ test("Operate sends the pointer at the machine's resolution and refuses the agen
 		return calls(app):find("input:key:a", 1, true) ~= nil
 	end)).to_be(true)
 
-	-- Wheel and keys reach the guest too, at the machine's own vocabulary:
-	-- a wheel step (`input:wheel:`), a letter and a chord (`input:key:`).
+	-- Wheel and keys reach the guest too, at the machine's own vocabulary.
+	-- The wheel is sent at the point the pointer is over, not the guest's
+	-- origin: the test's wheel lands at the picture's middle, which is the
+	-- middle of a 1280×800 machine (640, 400) — the same ratio a press uses.
 	app:wheel("#panel-desktop-frame-tab1", { dy = 40 })
 	expect(eventually(app, function(): boolean
-		return calls(app):find("input:wheel:1", 1, true) ~= nil
+		return calls(app):find("input:wheel:1:640:400", 1, true) ~= nil
 	end)).to_be(true)
 	app:key("a")
 	expect(eventually(app, function(): boolean

@@ -116,6 +116,11 @@ pub struct RfbClient {
     writer: TcpStream,
     pub width: u16,
     pub height: u16,
+    /// The live viewer's "still there" flag: `false` means it went away, and
+    /// a read of a message that has started gives up rather than wait for a
+    /// guest that is mid-frame (the client lives on for a screenshot, which
+    /// has no such flag).
+    alive: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl RfbClient {
@@ -132,6 +137,7 @@ impl RfbClient {
             writer,
             width: 0,
             height: 0,
+            alive: None,
         };
         client.handshake()?;
         Ok(client)
@@ -139,6 +145,68 @@ impl RfbClient {
 
     fn read_exact(&mut self, into: &mut [u8]) -> io::Result<()> {
         self.reader.read_exact(into)
+    }
+
+    /// The rest of a message already begun: a guest may take longer than one
+    /// read timeout to send a large tile, so a timeout here means "wait for
+    /// more", not "the display went away". The wait is bounded by
+    /// [`IO_TIMEOUT`] of *no progress*, and ends early when the viewer that
+    /// asked for it has gone ([`Self::set_alive`]).
+    fn read_exact_mid(&mut self, into: &mut [u8]) -> io::Result<()> {
+        use std::sync::atomic::Ordering as AtomicOrdering;
+        let mut filled = 0usize;
+        let mut deadline = Instant::now() + IO_TIMEOUT;
+        while filled < into.len() {
+            // (`alive == false` is the viewer gone: this session's reason to
+            // keep reading went with it.)
+            if self
+                .alive
+                .as_ref()
+                .is_some_and(|alive| !alive.load(AtomicOrdering::Relaxed))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "the viewer went away mid-frame",
+                ));
+            }
+            match self.reader.read(&mut into[filled..]) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "the display closed mid-frame",
+                    ));
+                }
+                Ok(read) => {
+                    filled += read;
+                    // Progress: the guest is still drawing this frame.
+                    deadline = Instant::now() + IO_TIMEOUT;
+                }
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    if Instant::now() > deadline {
+                        return Err(failed(
+                            "update",
+                            "a frame stopped part-way and never finished",
+                        ));
+                    }
+                    // (A short pause, so the check above runs rather than a
+                    // blocked read lasting the whole message.)
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
+    /// Give a live viewer's "still there" flag to this session: a message
+    /// that has started stops waiting for the guest when it goes false.
+    pub fn set_alive(&mut self, alive: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.alive = Some(alive);
     }
 
     fn handshake(&mut self) -> io::Result<()> {
@@ -255,6 +323,12 @@ impl RfbClient {
     ///
     /// Returns how many rectangles it carried (0 is an update that changed
     /// nothing: a shared session with no damage since the last one).
+    ///
+    /// A [`io::ErrorKind::WouldBlock`] from the *first* byte means nothing at
+    /// all has arrived — an idle tick, which a live viewer reads as "ask
+    /// again". Once a message has begun its bytes are waited for, however
+    /// slowly the guest sends them: a large frame on a slow VM is minutes of
+    /// nothing and one burst, not a display that went away.
     pub fn read_update(&mut self, frame: &mut Framebuffer) -> io::Result<usize> {
         let deadline = Instant::now() + IO_TIMEOUT;
         loop {
@@ -264,14 +338,20 @@ impl RfbClient {
             let mut kind = [0u8; 1];
             self.read_exact(&mut kind)?;
             match kind[0] {
-                0 => return self.read_rectangles(frame),
+                0 => {
+                    // The update's header, then its rectangles: from here on
+                    // the message is under way and a pause is the guest's.
+                    let mut header = [0u8; 3];
+                    self.read_exact_mid(&mut header)?;
+                    return self.read_rectangles(frame, header);
+                }
                 1 => {
                     // SetColourMapEntries: read and ignore (true colour only).
                     let mut header = [0u8; 5];
-                    self.read_exact(&mut header)?;
+                    self.read_exact_mid(&mut header)?;
                     let colours = u16::from_be_bytes([header[3], header[4]]);
                     let mut skip = vec![0u8; usize::from(colours) * 6];
-                    self.read_exact(&mut skip)?;
+                    self.read_exact_mid(&mut skip)?;
                 }
                 2 => {
                     // Bell.
@@ -279,10 +359,10 @@ impl RfbClient {
                 3 => {
                     // ServerCutText: read the reason byte and length, then drop it.
                     let mut header = [0u8; 7];
-                    self.read_exact(&mut header)?;
+                    self.read_exact_mid(&mut header)?;
                     let length = u32::from_be_bytes([header[3], header[4], header[5], header[6]]);
                     let mut skip = vec![0u8; length as usize];
-                    self.read_exact(&mut skip)?;
+                    self.read_exact_mid(&mut skip)?;
                 }
                 other => {
                     return Err(failed("update", format!("unknown message type {other}")));
@@ -301,14 +381,17 @@ impl RfbClient {
         }
     }
 
-    /// Read one FramebufferUpdate (rectangles, already blitted into `frame`).
-    fn read_rectangles(&mut self, frame: &mut Framebuffer) -> io::Result<usize> {
-        let mut header = [0u8; 3];
-        self.read_exact(&mut header)?;
+    /// Read one FramebufferUpdate's rectangles into `frame`, given the
+    /// update's 3-byte header (its first byte already read by `read_update`).
+    ///
+    /// Every byte after the message's first belongs to it: a guest may take
+    /// its time between them on a big tile, so these reads wait
+    /// ([`Self::read_exact_mid`]) rather than give the message up.
+    fn read_rectangles(&mut self, frame: &mut Framebuffer, header: [u8; 3]) -> io::Result<usize> {
         let count = u16::from_be_bytes([header[1], header[2]]);
         for _ in 0..count {
             let mut rect = [0u8; 12];
-            self.read_exact(&mut rect)?;
+            self.read_exact_mid(&mut rect)?;
             let x = u16::from_be_bytes([rect[0], rect[1]]);
             let y = u16::from_be_bytes([rect[2], rect[3]]);
             let w = u16::from_be_bytes([rect[4], rect[5]]);
@@ -317,7 +400,7 @@ impl RfbClient {
             match encoding {
                 0 => {
                     let mut pixels = vec![0u8; usize::from(w) * usize::from(h) * 4];
-                    self.read_exact(&mut pixels)?;
+                    self.read_exact_mid(&mut pixels)?;
                     blit(frame, x, y, w, h, &pixels);
                 }
                 _ => {
@@ -521,6 +604,96 @@ mod tests {
         fn asked(&self) -> Vec<bool> {
             self.asked.lock().unwrap().clone()
         }
+    }
+
+    /// A server that sends one update whose bytes are `pause` apart: the
+    /// message begun, then a slow guest's rest. The framing is exact, so the
+    /// client's per-byte reads are what the test is about.
+    struct SlowRfb {
+        port: u16,
+    }
+
+    impl SlowRfb {
+        fn new(pause: std::time::Duration) -> Self {
+            use std::io::Write as _;
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
+                let _ = stream.write_all(b"RFB 003.008\n");
+                let mut version = [0u8; 12];
+                if std::io::Read::read_exact(&mut stream, &mut version).is_err() {
+                    return;
+                }
+                let _ = stream.write_all(&[1, 1]);
+                let mut chosen = [0u8; 1];
+                if std::io::Read::read_exact(&mut stream, &mut chosen).is_err() {
+                    return;
+                }
+                let _ = stream.write_all(&[0, 0, 0, 0]);
+                let mut shared = [0u8; 1];
+                if std::io::Read::read_exact(&mut stream, &mut shared).is_err() {
+                    return;
+                }
+                let mut init = Vec::new();
+                init.extend_from_slice(&4u16.to_be_bytes());
+                init.extend_from_slice(&3u16.to_be_bytes());
+                init.extend_from_slice(&[0u8; 16]);
+                init.extend_from_slice(&0u32.to_be_bytes());
+                let _ = stream.write_all(&init);
+                let mut format = [0u8; 20];
+                if std::io::Read::read_exact(&mut stream, &mut format).is_err() {
+                    return;
+                }
+                let mut header = [0u8; 4];
+                if std::io::Read::read_exact(&mut stream, &mut header).is_err() {
+                    return;
+                }
+                let mut encodings =
+                    vec![0u8; usize::from(u16::from_be_bytes([header[2], header[3]])) * 4];
+                if std::io::Read::read_exact(&mut stream, &mut encodings).is_err() {
+                    return;
+                }
+                // The client's request, then the frame split in three — its
+                // bytes 400 ms apart, each longer than a live tick.
+                let mut request = [0u8; 10];
+                if std::io::Read::read_exact(&mut stream, &mut request).is_err() {
+                    return;
+                }
+                let _ = stream.write_all(&[0, 0, 0, 1]);
+                let _ = stream.flush();
+                std::thread::sleep(pause);
+                let mut middle = Vec::new();
+                middle.extend_from_slice(&0u16.to_be_bytes()); // x
+                middle.extend_from_slice(&0u16.to_be_bytes()); // y
+                middle.extend_from_slice(&1u16.to_be_bytes()); // w
+                middle.extend_from_slice(&1u16.to_be_bytes()); // h
+                middle.extend_from_slice(&0i32.to_be_bytes()); // Raw
+                let _ = stream.write_all(&middle);
+                let _ = stream.flush();
+                std::thread::sleep(pause);
+                let _ = stream.write_all(&[7u8, 8, 9, 255]);
+            });
+            Self { port }
+        }
+    }
+
+    #[test]
+    fn a_frame_arriving_slower_than_a_live_tick_is_kept_not_dropped() {
+        // The live session reads with a 250 ms timeout (so a departed viewer
+        // is noticed); a mid-message pause longer than that is the guest
+        // still drawing, not a display that went away.
+        let server = SlowRfb::new(std::time::Duration::from_millis(400));
+        let mut client = RfbClient::connect(("127.0.0.1", server.port)).unwrap();
+        client
+            .set_read_timeout(std::time::Duration::from_millis(250))
+            .unwrap();
+        let mut frame = Framebuffer::blank(client.width, client.height);
+        client.request(false).unwrap();
+        assert_eq!(client.read_update(&mut frame).unwrap(), 1);
+        assert_eq!(frame.pixel(0, 0), [7, 8, 9, 255]);
     }
 
     #[test]

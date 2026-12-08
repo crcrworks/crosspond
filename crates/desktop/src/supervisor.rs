@@ -1354,7 +1354,11 @@ fn live_loop(
     let Ok(mut client) = RfbClient::connect(("127.0.0.1", port)) else {
         return;
     };
+    // One tick of silence is How the viewer's flag is looked at between
+    // messages; a message already under way waits through a slow frame
+    // (`read_exact_mid`), and stops early if the viewer goes.
     let _ = client.set_read_timeout(LIVE_TICK);
+    client.set_alive(alive.clone());
     let size = (client.width, client.height);
     let mut frame = Framebuffer::blank(size.0, size.1);
     if client.request(false).is_err() {
@@ -1365,8 +1369,12 @@ fn live_loop(
         match client.read_update(&mut frame) {
             Ok(_) => {}
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                // Nothing to draw this tick: ask again on the next one, when
-                // the viewer's flag has been looked at.
+                // Either nothing has arrived this tick (ask again on the next
+                // one, when the viewer's flag has been looked at) or the
+                // viewer went away mid-frame (`read_exact_mid`'s signal).
+                if !alive.load(AtomicOrdering::Relaxed) {
+                    return;
+                }
                 continue;
             }
             Err(_) => return,

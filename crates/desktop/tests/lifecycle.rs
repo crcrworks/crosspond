@@ -656,11 +656,12 @@ async fn supervisor_and_display(
 #[tokio::test]
 async fn a_wheel_step_reaches_the_guest_as_button_four_and_five_presses() {
     let (supervisor, display) = supervisor_and_display(64, 48).await;
-    // One step down (`wheel = 1`, what the viewer sends) and one up (`dy`).
+    // Exactly what the viewer's pane sends for a wheel over a point: the step
+    // and where the pointer is (the pane maps its box's point first).
     supervisor
         .person_input(
             "task-a",
-            &serde_json::json!({ "action": "wheel", "x": 10, "y": 20, "wheel": 1 }),
+            &serde_json::json!({ "action": "wheel", "wheel": 1, "x": 10, "y": 20 }),
         )
         .await
         .unwrap();

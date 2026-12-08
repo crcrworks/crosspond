@@ -271,9 +271,18 @@ M.Desktop = ui.component(function(props: Props): Node
 				end
 				local c = chat:peek()
 				local dy = if e.dy and math.abs(e.dy) >= 1 then (if e.dy > 0 then 1 else -1) else 0
-				if dy ~= 0 and c then
-					api.input(id, c, { kind = "wheel", wheel = dy }):after(function() end, function() end)
+				if dy == 0 or not c then
+					return true
 				end
+				-- At the pointer, not at the guest's origin: a wheel is where
+				-- the person's pointer is, and `e.local_x`/`local_y` are that
+				-- point in this box (the same ratio a press uses).
+				-- (The box is read now: a viewer built at one size and shown at
+				-- another has a stale one, and every coordinate is a ratio of
+				-- it. A press measures too; the wheel may arrive first.)
+				measure()
+				local x, y = to_guest(e.local_x or 0, e.local_y or 0)
+				api.input(id, c, { kind = "wheel", wheel = dy, x = x or 0, y = y or 0 }):after(function() end, function() end)
 				return true
 			end,
 			on_key = function(e: any): boolean?
