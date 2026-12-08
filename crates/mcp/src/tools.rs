@@ -659,7 +659,7 @@ fn catalog() -> Vec<ToolDef> {
                     "bot": { "type": "string", "description": "The bot to write to: its id, a unique id prefix, or its exact name." },
                     "botId": { "type": "string", "description": "The bot's id, when `bot` is not used." },
                     "name": { "type": "string", "description": "The bot's exact name, when neither id is known (refused if two bots share it; see list_bots)." },
-                    "chat": { "type": "string", "description": "Which of that bot's own chats this lands in: its id, a unique id prefix, or its exact title. A one-to-one delegation works in the target bot's chat, so name it once and pass the same one on every follow-up. Omitted: the chat the two of you already use, else its main conversation." },
+                    "chat": { "type": "string", "description": "Which of that bot's own chats this lands in: its id, a unique id prefix, or its exact title. A one-to-one delegation works in the target bot's chat, so name it once and pass the same one on every follow-up. Omitted: the chat the two of you already use, else the one chat that bot has; a bot with more than one and no shared history asks you to name it." },
                     "chatId": { "type": "string", "description": "The chat's id, when `chat` is not used." },
                     "create_chat": { "type": "boolean", "default": false, "description": "With `chat` naming an id that does not exist yet: make it as that bot's own chat (its device, its binding, its home) and write there. Only ever a chat of the recipient — the first message of a one-to-one delegation to a bot you have not written to before." },
                     "text": { "type": "string", "description": "What to say, in your own words." },
@@ -1520,8 +1520,8 @@ struct MessageBotArgs {
     #[serde(default)]
     expectation_id: Option<String>,
     /// The recipient's chat this lands in (issue #470): one of the target
-    /// bot's own chats. Omitted, the chat the pair already uses, else the
-    /// bot's main conversation.
+    /// bot's own chats. Omitted, the chat the pair already uses, else the one
+    /// chat that bot has.
     #[serde(default)]
     chat: Option<String>,
     #[serde(default)]

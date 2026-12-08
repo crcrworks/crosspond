@@ -64,8 +64,9 @@ discussion several read — not the transport for one bot doing one job.\n\n\
   and returns at once: the answer arrives later as a `[reply from …]` turn. That\n\
   chat is where the work lives — the request, the answer, and the next thing you\n\
   ask — so name it once and reuse it rather than opening a chat per message.\n\
-  With no `chat`, it goes to the chat the two of you already use, else that\n\
-  bot's main conversation; `create_chat: true` makes the chat you named. Pass\n\
+  With no `chat`, it goes to the chat the two of you already use, else the one\n\
+  chat that bot has; with more than one and no shared history it asks you to\n\
+  name the chat. `create_chat: true` makes the chat you named. Pass\n\
   `reply: true` when you are answering a `[message from …]`: that is the whole\n\
   of answering — the other bot reads your words as your reply, and can answer\n\
   you in turn.\n\

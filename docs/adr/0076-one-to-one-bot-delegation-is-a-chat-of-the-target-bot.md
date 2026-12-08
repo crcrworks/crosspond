@@ -49,14 +49,16 @@ outright, and continues in it.**
    already exists and is not the target's is refused; a chat an id points at
    that is archived is refused.
 
-3. **With no chat named, the record decides — never a default chat.** The chat
-   the pair already used (a queued turn's `reply_to`, or the ledger row of a
-   question already delivered), else the single chat of the target's that
-   exists. Two candidates is not a guess: the caller names the chat. This is how
-   a follow-up reuses the intended chat without opening a fresh one per message,
-   and it never falls back to `conversation_chat_id`, so it does not depend on,
-   create, or restore a bot's default chat — #425 Phase 3 drops that field with
-   nothing here to change.
+3. **With no chat named, a durable record decides — never a default chat.** The
+   queue remembers the chat a pair last exchanged in (`BotTurns::record_pair`,
+   written both ways when a message is queued and kept after the turn settles,
+   because a settled turn has no row left to route on), then a still-open wait's
+   ledger row, then the single chat of the target's that exists. More than one
+   candidate with no record is not a guess: the caller names the chat. This is
+   how a reply and a follow-up reuse the intended chat without opening a fresh
+   one per message, and it never falls back to `conversation_chat_id`, so it does
+   not depend on, create, or restore a bot's default chat — #425 Phase 3 drops
+   that field with nothing here to change.
 
 4. **A collaboration thread is narrowed, not removed.** It stays the shared
    surface for what genuinely involves more than one bot, or the person

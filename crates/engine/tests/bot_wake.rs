@@ -916,3 +916,143 @@ async fn creating_a_chat_that_exists_is_refused_and_changes_nothing() {
     assert_eq!(row.bot_id, None, "it did not become Bo's");
     rig.core.shutdown().await;
 }
+
+/// Issue #470 (review finding 1): reporting back must work when the delegating
+/// bot owns more than one chat. The pair's chat is recorded durably when the
+/// message is queued, so a plain `reply: true` with no durable expectation —
+/// whose ask has already settled out of the queue — still routes back to the
+/// chat the delegation came from, not a refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_routes_back_even_when_the_delegating_bot_has_many_chats() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let (ada_main, _bo_chat) = two_bots(&rig).await;
+    // Ada owns a second chat: the single-chat fallback no longer hides the
+    // routing, and the durable pair record is what decides.
+    let ada_second = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("a second chat of Ada's")["chatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Ada delegates from that second chat, making Bo's chat.
+    let delegated = send_as(
+        &rig,
+        &ada_second,
+        json!({
+            "bot": "bo",
+            "text": "audit the parser",
+            "chat": "bo-audit",
+            "createChat": true,
+        }),
+    )
+    .await
+    .expect("the delegation lands in Bo's chat");
+    assert_eq!(delegated["chatId"], "bo-audit");
+    rig.wait_for("Bo reads it", |rig| {
+        rig.ran().iter().any(|p| p.contains("audit the parser"))
+    })
+    .await;
+
+    // Bo reports back with a plain reply and no expectation id: it must return
+    // to the chat the delegation came from (Ada's second chat), not be refused.
+    let answered = send_as(
+        &rig,
+        "bo-audit",
+        json!({ "bot": "ada", "text": "parser is clean", "reply": true }),
+    )
+    .await
+    .expect("the report-back is routed, not refused");
+    assert_eq!(
+        answered["chatId"], ada_second,
+        "the reply returns to the chat the delegation came from"
+    );
+    assert_ne!(answered["chatId"], ada_main, "not Ada's main conversation");
+    rig.core.shutdown().await;
+}
+
+/// Issue #470: a named chat that is not the target bot's is refused by name, and
+/// nothing is made or queued — a delegation cannot be pointed at a chat of some
+/// other bot by a mistyped id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delegation_names_a_chat_of_the_target_bot_or_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let (ada_chat, _bo_chat) = two_bots(&rig).await;
+    rig.create_chat("plain").await;
+
+    // A chat that is nobody's bot.
+    let wrong = send_as(
+        &rig,
+        &ada_chat,
+        json!({ "bot": "bo", "text": "hi", "chat": "plain" }),
+    )
+    .await
+    .expect_err("a chat of nobody's is refused");
+    assert!(wrong.contains("no chat plain of bo"), "{wrong}");
+
+    // Ada's own chat is not Bo's.
+    let own = send_as(
+        &rig,
+        &ada_chat,
+        json!({ "bot": "bo", "text": "hi", "chat": ada_chat }),
+    )
+    .await
+    .expect_err("a chat of the sender's is not the target's");
+    assert!(own.contains("no chat") || own.contains("is not one of bo's chats"), "{own}");
+
+    // Creating without naming a chat is refused: nothing is made on a guess.
+    let unaimed = send_as(
+        &rig,
+        &ada_chat,
+        json!({ "bot": "bo", "text": "hi", "createChat": true }),
+    )
+    .await
+    .expect_err("createChat without a chat id is refused");
+    assert!(unaimed.contains("createChat makes the chat it names"), "{unaimed}");
+    rig.core.shutdown().await;
+}
+
+/// Issue #470: the "with no chat named" fallback is what the prompt and schema
+/// now say — the one chat the target has, else a refusal naming it when there
+/// are several and no shared history. This is the wording's promise, verified.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_without_a_chat_uses_the_single_chat_or_asks_for_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let (ada_chat, _bo_chat) = two_bots(&rig).await;
+
+    // Bo has exactly one chat: the message goes there without naming it.
+    let single = send_as(&rig, &ada_chat, json!({ "bot": "bo", "text": "hello" }))
+        .await
+        .expect("a single-chat bot takes it without a chat");
+    assert_eq!(single["chatId"], "bo-chat");
+
+    // Bo now has a second chat, and there is no shared history yet between Ada
+    // and Bo's second chat: the engine asks which, rather than guessing.
+    rig.rpc(methods::NEW_BOT_CHAT, json!({ "botId": "bo" }))
+        .await
+        .expect("a second chat of Bo's");
+    // (The first message above recorded the pair's chat, so a follow-up with no
+    // chat still goes there — the record, not a guess.)
+    let follow = send_as(&rig, &ada_chat, json!({ "bot": "bo", "text": "again" }))
+        .await
+        .expect("the recorded pair chat is reused");
+    assert_eq!(follow["chatId"], "bo-chat");
+
+    // A fresh sender with no history and a target that has two chats is asked.
+    let (cy_chat, _) = {
+        let cy = rig.bot("cy").await;
+        (cy, ())
+    };
+    rig.rpc(methods::NEW_BOT_CHAT, json!({ "botId": "bo" }))
+        .await
+        .expect("a third chat of Bo's");
+    let refused = send_as(&rig, &cy_chat, json!({ "bot": "bo", "text": "hi" }))
+        .await
+        .expect_err("more than one chat and no history asks which");
+    assert!(refused.contains("which chat of bo"), "{refused}");
+    rig.core.shutdown().await;
+}

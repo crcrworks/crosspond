@@ -1690,10 +1690,11 @@ impl EngineRpc {
         // was asked in when this is the answer (issue #180, so each exchange is
         // read where it started); the chat the caller named — the target bot's
         // own chat, which is where one bot delegating to one bot works; the
-        // pair chat this sender already uses with that bot, so a reply-less
-        // follow-up continues it rather than opening a second one; and only
-        // then the bot's main conversation, which is the address rows written
-        // before a bot could own several chats still resolve to.
+        // pair chat this sender already uses with that bot ([`Self::pair_chat`]:
+        // its durable record, then a still-open wait, then the single chat the
+        // target has), so a reply continues the exchange it came from; and,
+        // with more than one candidate and no record, a refusal naming the bot
+        // rather than a guess. Never the target's `conversation_chat_id`.
         let answered_in = wait
             .as_ref()
             .and_then(|row| {
@@ -1762,6 +1763,13 @@ impl EngineRpc {
             }),
             expectation_id: expectation_id.clone(),
         });
+        // The pair's chat, recorded durably both ways (issue #470): a reply that
+        // carries no durable expectation has no queued turn left once the ask
+        // settles, so the record — not the queue — is what routes its answer
+        // back. The recipient's later answer comes from `chat_id` to
+        // `sender_chat`, so that direction is recorded too.
+        turns.record_pair(&sender_chat, &target.id, &chat_id);
+        turns.record_pair(&chat_id, &sender.id, &sender_chat);
         let mut opened = None;
         if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.clone()) {
             match store.create_with_id(
@@ -1934,19 +1942,38 @@ impl EngineRpc {
 
     /// The chat this sender already works with `target` in (issue #470).
     ///
-    /// The record decides it: the chat a settled exchange between the two used
-    /// — a turn still queued, or the ledger row of a question already delivered
-    /// — and, with several, the most recent of them (a delegation's continuing
-    /// chat is the one it last wrote in). With nothing on record, the single
-    /// chat of the target's that exists (its main conversation today, so an
-    /// older pair keeps working); `None` when more than one is a candidate.
+    /// The durable pair record decides it first: the chat the two last
+    /// exchanged in, written when the message is queued and kept after the turn
+    /// settles — so a `reply: true` that carries no durable expectation still
+    /// routes back to the chat its question came from, however many chats the
+    /// sender owns. Failing that, the still-open ledger row of a question, then
+    /// the single chat of the target's that exists, else `None`.
     ///
-    /// Never a chat this creates, and never a guessed id: a delegation that has
-    /// no record and no single chat says which chat it means, and `createChat`
-    /// makes that one.
+    /// Never a chat this creates, and never a guessed id: a delegation with no
+    /// record and more than one candidate says which chat it means, and
+    /// `createChat` makes that one.
     fn pair_chat(&self, target: &Bot, sender_chat: &str) -> Result<Option<String>, RpcError> {
+        let turns = self.doc_host.bot_turns();
+        // The durable record of the pair's last exchange, either direction.
+        let recorded = turns
+            .as_ref()
+            .and_then(|turns| turns.pair_chat(sender_chat, &target.id));
+        if let Some(chat) = recorded {
+            // A recorded chat that has since been archived is not the one to use.
+            let archived = self
+                .workspace
+                .chat(&chat)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| chat.archived);
+            if !archived {
+                return Ok(Some(chat));
+            }
+        }
+        // No usable record: the still-open ledger row of a question, or a
+        // pending turn, names the chat next.
         let mut used: Vec<(chrono::DateTime<chrono::Utc>, String)> = Vec::new();
-        if let Some(turns) = self.doc_host.bot_turns() {
+        if let Some(turns) = turns.as_ref() {
             used.extend(
                 turns
                     .pending()
