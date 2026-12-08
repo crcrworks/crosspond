@@ -1196,6 +1196,98 @@ async fn a_worker_cannot_be_renamed() {
     rig.core.shutdown().await;
 }
 
+/// Issue #443: the reserved `worker` name is read without case wherever it is
+/// spoken, and a row may not claim it in another case — that row would become
+/// what `WORKER` silently resolves to, which is the worker's opposite.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_worker_name_is_reserved_in_any_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+
+    let reserved = rig
+        .create_subbot(json!({
+            "subbotId": "ada-workerish",
+            "name": "Worker",
+            "scope": "own",
+            "ownerBotId": "ada",
+        }))
+        .await
+        .expect_err("`Worker` is the reserved name");
+    assert!(reserved.contains("worker"), "{reserved}");
+    assert!(rig.core.workspace.subbot("ada-workerish").unwrap().is_none());
+
+    // Every case of the name is the worker itself, and the worker is the run a
+    // thread that names no subbot is — so it writes no identity of its own.
+    // (Three spawns in one turn are fine since issue #453: the open cap, not a
+    // per-turn one, is what bounds a bot.)
+    for named in ["worker", "Worker"] {
+        let spawned = rig
+            .spawn(json!({ "botId": "ada", "brief": "tidy the shed notes", "subbot": named }))
+            .await
+            .expect("the worker runs");
+        assert!(spawned.get("subbotId").is_none(), "{named}: {spawned}");
+    }
+
+    // A `Worker` row that belongs to another bot answers for nobody here, so it
+    // must not turn Ada's plain `worker` into an error (issue #443, review
+    // round 2). Written straight to the workspace, since `CreateSubbot` now
+    // refuses the name.
+    let foreign = zeron_proto::Subbot {
+        id: "bob-workerish".into(),
+        name: "Worker".into(),
+        scope: zeron_proto::SubbotScope::Own,
+        owner_bot_id: Some("bo".into()),
+        device_id: rig.core.device_id.clone(),
+        home: None,
+        model: Default::default(),
+        memory: Default::default(),
+        skills: Vec::new(),
+        mcp_servers: Vec::new(),
+        read_only: false,
+        done_at: None,
+        created_at: chrono::Utc::now(),
+        updated_at: None,
+    };
+    rig.core.workspace.upsert_subbot(&foreign).unwrap();
+    rig.spawn(json!({ "botId": "ada", "brief": "tidy the pond notes", "subbot": "WORKER" }))
+        .await
+        .expect("another bot's Worker row does not shadow Ada's worker");
+    rig.core.shutdown().await;
+}
+
+/// A retired `Worker` row answers for nobody either: retiring a subbot is how
+/// a row stops being an identity a name can reach, so it must not make the
+/// worker's own name ambiguous (issue #443, review round 2).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retired_worker_named_row_does_not_shadow_the_bots_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+
+    let retired = zeron_proto::Subbot {
+        id: "bob-old".into(),
+        name: "Worker".into(),
+        scope: zeron_proto::SubbotScope::Own,
+        owner_bot_id: Some("bo".into()),
+        device_id: rig.core.device_id.clone(),
+        home: None,
+        model: Default::default(),
+        memory: Default::default(),
+        skills: Vec::new(),
+        mcp_servers: Vec::new(),
+        read_only: false,
+        done_at: Some(chrono::Utc::now()),
+        created_at: chrono::Utc::now(),
+        updated_at: None,
+    };
+    rig.core.workspace.upsert_subbot(&retired).unwrap();
+    rig.spawn(json!({ "botId": "ada", "brief": "tidy the shed notes", "subbot": "worker" }))
+        .await
+        .expect("a retired Worker row does not shadow Ada's worker");
+    rig.core.shutdown().await;
+}
+
 /// A bot may not be made on a subbot's id either: both are bot-shaped folders
 /// under one root, keyed by the same id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

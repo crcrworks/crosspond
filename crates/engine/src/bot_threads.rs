@@ -228,15 +228,6 @@ impl BotThreads {
             .count()
     }
 
-    /// How many threads one turn of a bot started: its cohort.
-    pub fn of_turn(&self, parent_turn_id: &str) -> usize {
-        lock(&self.inner.state)
-            .threads
-            .iter()
-            .filter(|thread| thread.parent_turn_id == parent_turn_id)
-            .count()
-    }
-
     /// Write a thread down. Durable before the caller returns, and rouses the
     /// supervisor: the send is the supervisor's, so a row that is written is a
     /// row that goes out.
@@ -992,7 +983,6 @@ mod tests {
         store.insert(thread());
         assert_eq!(store.of_bot("ada").len(), 1);
         assert_eq!(store.of_parent("ada-chat").len(), 1);
-        assert_eq!(store.of_turn("turn-1"), 1);
         assert_eq!(store.open_of_bot("ada"), 1);
         assert_eq!(BotThreads::open(dir.path()).of_child("child").unwrap().thread_id, "t-1");
     }

@@ -3163,6 +3163,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_WORKSPACE_GIT_STATUS
             | methods::WATCH_CHECKOUT_CHANGE_REQUEST
             | methods::WATCH_WORKSPACE_FILES
+            | methods::WATCH_DESKTOP
             | methods::UPDATE_STATUS
             | methods::WATCH_HARNESS_UPDATES
             | methods::WATCH_PLUGINS
@@ -6638,6 +6639,10 @@ impl RpcService for EngineRpc {
             | methods::DESKTOP_MACHINES
             | methods::DESKTOP_STOP
             | methods::DESKTOP_TICKET
+            | methods::WATCH_DESKTOP
+            | methods::DESKTOP_FRAMES
+            | methods::DESKTOP_TAKEOVER
+            | methods::DESKTOP_INPUT
             | methods::DESKTOP_SETTINGS => self.desktop_rpc(method, params).await,
             methods::RUN_COMMAND => {
                 let p: RunCommandParams = parse_params(params)?;

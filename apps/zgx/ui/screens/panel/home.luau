@@ -1232,6 +1232,11 @@ M.Page = ui.component(function(props: Props): Node
 		{ id = "panel-open-terminal", icon = "terminal", label = "panel.empty.terminal", key = "T", run = function()
 			props.open_kind("terminal")
 		end },
+		-- A task's Linux GUI machine, live (issue #442). The conversation's
+		-- only: a project's page has no task to show.
+		if sid then { id = "panel-open-desktop", icon = "monitor", label = "panel.empty.desktop", key = "D", run = function()
+			props.open_kind("desktop")
+		end } else nil,
 	}
 	-- (A new chat with no project: no folder for a file viewer to show.)
 	if props.key == "no-project" then

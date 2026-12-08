@@ -1832,9 +1832,7 @@
       "limits": {
         "title": "Thread limits",
         "terms": "threads limits fan out fanout parallel turn task open",
-        "description": "How many threads a bot may start, hold open, and put in one task. These are this device's defaults: a bot's own pane can set its own, and nothing can be set to no limit at all.",
-        "per_turn": "Threads per turn",
-        "per_turn_description": "How many threads one turn of a bot may start. 1 to 8.",
+        "description": "How many threads a bot may hold open and put in one task. These are this device's defaults: a bot's own pane can set its own, and nothing can be set to no limit at all. There is no per-turn cap: a thread that finishes gives its slot back.",
         "open_per_bot": "Open threads per bot",
         "open_per_bot_description": "How many of one bot's threads may be running at once. 1 to 24.",
         "max_per_task": "Threads per task",
@@ -3670,7 +3668,8 @@
       "close_left": "Close Tabs to the Left",
       "close_right": "Close Tabs to the Right",
       "unsaved": "Unsaved changes",
-      "bot_threads": "Bot threads"
+      "bot_threads": "Bot threads",
+      "desktop": "Desktop"
     },
     "strip": {
       "label": "Panel tabs",
@@ -3685,7 +3684,8 @@
       "title": "Open a tab",
       "side_chat": "Side chat",
       "fork": "Fork chat",
-      "bot_threads": "Bot threads"
+      "bot_threads": "Bot threads",
+      "desktop": "Desktop"
     },
     "plugin_off": "Its plugin isn't on right now.",
     "broken": {
@@ -3700,6 +3700,10 @@
       "tab": {
         "title": "This tab didn't load",
         "body": "Save the file again once it's fixed, and it comes back here as it was."
+      },
+      "desktop": {
+        "title": "The desktop viewer did not load",
+        "body": "This build is missing the panel's desktop tab."
       }
     },
     "escape_hint": "Escape moves to the file's tab",
@@ -3894,14 +3898,13 @@
         "automations": "Automations"
       },
       "limits": {
-        "note": "How much this bot may fan out. A value here is the bot's own; the device's default applies where it sets none, and Settings → Bots changes that.",
-        "per_turn": "Threads per turn",
+        "note": "How much this bot may fan out. A value here is the bot's own; the device's default applies where it sets none, and Settings → Bots changes that. What is capped is what it has open at once, not what one turn started.",
         "open_per_bot": "Open threads",
         "max_per_task": "Threads per task",
         "from_device": "The device's default ({n})",
         "its_own": "This bot's own",
         "reset": "Use the device's default for {label}",
-        "summary": "{per_turn} / {open} / {task}",
+        "summary": "{open} open / {task} per task",
         "failed": "The thread limits weren't changed"
       },
       "send_mode": {
@@ -4022,6 +4025,24 @@
         "empty": "No workflow names a role yet, so there is nothing to set here.",
         "failed": "That role wasn't changed for this bot",
         "subbot_overall": "The overall setting ({subbot})"
+      }
+    },
+    "desktop": {
+      "none_title": "No GUI machine yet",
+      "none_body": "This task has not started its Linux GUI machine. It starts one itself the first time it needs a desktop — nothing here starts one for it.",
+      "stopped_title": "The GUI machine was stopped",
+      "stopped_body": "Its desktop went with it, and so did anything that was signed in. The agent starts a new one when it next needs a desktop.",
+      "operate": "Operate",
+      "reconnect": "Get the screen again",
+      "stop": "Stop",
+      "stage": {
+        "none": "No machine",
+        "idle": "Not connected",
+        "connecting": "Connecting…",
+        "connected": "Connected",
+        "expired": "The screen timed out",
+        "stopped": "Stopped",
+        "error": "Could not reach the screen"
       }
     }
   },

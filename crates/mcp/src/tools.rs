@@ -191,14 +191,14 @@ const WORKFLOW_CHILD_REPORT_DESCRIPTION: &str = "Report what you produced to the
 /// conversation (a plain chat has no bot to report back to), and described with
 /// the boundary and brief discipline the engine states in the bot's prompt
 /// (issue 67: threads are the default place for work, not only for large tasks).
-const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rather than conversation: this is the default place for work, not only for unusually large tasks. A thread owns code or file changes; repository, source or multi-file investigation and diagnosis, even when brief; running commands and verification (tests, logs, builds); creating or changing an artifact; research beyond a quick factual lookup; and anything long-running or potentially long-running. Your own conversation keeps quick factual answers and clarifying questions, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Acknowledge the work in one line, start the thread, then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A repository URL you do not have yet is intake first: clone it into your home's `repos/`, register it with `add_project`, then name that project — the `development` skill's §0 is the procedure — because naming it is what gives the thread a worktree of its own. A small follow-up on work a thread already did is not a new thread: `send_message` it to that same thread. When a fresh thread must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. What the thread runs is the `subbot` it runs as (leave it out for your `worker`, which is you); a subbot's model configuration picks from the device's model catalog, so name the subbot rather than a model. A few threads per turn, a few open at once; more is refused and says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own. Name a `device` (from `list_devices`) only when the work has to run on another of your person's computers — the files or the checkout are there: the thread then runs on that machine, in a worktree of its own there, and its result still comes back to this conversation. Leave it out and the thread runs here. An offline device, a phone or a Cloud machine is refused now rather than queued, so pick one that is online or keep the work here.";
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rather than conversation: this is the default place for work, not only for unusually large tasks. A thread owns code or file changes; repository, source or multi-file investigation and diagnosis, even when brief; running commands and verification (tests, logs, builds); creating or changing an artifact; research beyond a quick factual lookup; and anything long-running or potentially long-running. Your own conversation keeps quick factual answers and clarifying questions, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Start the thread first and say so after: this call is the turn's first act, and a turn that ends with a line saying it is looking into it, and no call behind it, has started nothing — the person waits on work that does not exist. Then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A repository URL you do not have yet is intake first: clone it into your home's `repos/`, register it with `add_project`, then name that project — the `development` skill's §0 is the procedure — because naming it is what gives the thread a worktree of its own. A small follow-up on work a thread already did is not a new thread: `send_message` it to that same thread. When a fresh thread must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. What the thread runs is the `subbot` it runs as (leave it out for your `worker`, which is you); a subbot's model configuration picks from the device's model catalog, so name the subbot rather than a model. A few threads open at once is the bound (it is what this device or this bot allows): a thread that finishes gives its slot back, so start as many in a turn as you have room for, and what is refused says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own. Name a `device` (from `list_devices`) only when the work has to run on another of your person's computers — the files or the checkout are there: the thread then runs on that machine, in a worktree of its own there, and its result still comes back to this conversation. Leave it out and the thread runs here. An offline device, a phone or a Cloud machine is refused now rather than queued, so pick one that is online or keep the work here.";
 
 
 const MODEL_ENTRIES_DESCRIPTION: &str = "The device's model catalog: entries (`implementation`, `review`, `japanese`) your person or you set up, each naming an agent, a model and an effort. They are what a subbot's model configuration picks from — a subbot runs on its own entry, or on yours when it inherits — so this is not a list of what a thread may be started on: a thread runs the subbot it was started as. Shared presets and your own are listed together.";
 
 /// A bot opening a top-level conversation of its own (issue #455), and the
 /// bound that keeps it from filling the sidebar (issue #425).
-const NEW_BOT_CONVERSATION_DESCRIPTION: &str = "Open a top-level conversation of your own: a new chat the person talks to you in, running as you (not a thread — `create_thread`). Bounded: a few held, a few a day";
+const NEW_BOT_CONVERSATION_DESCRIPTION: &str = "Open a top-level conversation of your own, as you. Not a thread; a few held a day";
 const REGISTER_MODEL_DESCRIPTION: &str = "Register an entry in the device's model catalog — or retune one by registering its label again. This is what a subbot's model configuration picks from (set a subbot's model with the subbot tools); it does not choose what a thread runs. Name only a harness and model the device actually offers (`list_harnesses`, `list_models`): the engine refuses anything else by name rather than swapping in a model, because a subbot silently running on something else is a lie about where the work went. A label is a nickname between you and your person; the engine never interprets it. Registering a label without `botId` makes a shared preset every bot may use — say so, since it changes what the others can pick from. `remove` deletes one entry, and a subbot already configured on it keeps what it holds.";
 
 /// A bot's unit of work: the container the sidepane lists (issue #47, ADR 0022).
@@ -270,12 +270,15 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             desktop::DESKTOP => bot_workspace && own.is_none() && in_chat,
             WAIT_ON_BACKGROUND => waits,
             // A thread reports back to a bot: only a bot's own
-            // conversation can start one (ADR 0006).
-            CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => own.is_some(),
+            // conversation can start one (ADR 0006), and any bot may list the
+            // subbots it can run there.
+            CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH | LIST_SUBBOTS => own.is_some(),
             // A bot opens a top-level conversation of its own (issue #455):
             // the same authority as a thread — a bot's own conversation with
-            // its person, not a thread it started and not a collaboration.
-            NEW_BOT_CONVERSATION => own.is_some(),
+            // its person, not a thread it started and not a collaboration. A
+            // delegated child is not that conversation: its reply goes to the
+            // parent that delegated to it, not to a person.
+            NEW_BOT_CONVERSATION => own.is_some() && delegation != Delegation::Child,
             // A task is a container the bot's own conversation holds: the
             // thread it starts does the work, but the container is not the
             // thread's (issue #47, ADR 0022). Offered only where the engine
@@ -322,7 +325,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // and the engine refuses any other caller as well.
             CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
             | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
-            | SET_ROLE_BINDING | LIST_SUBBOTS => own == Some(zeron_proto::SETTINGS_BOT_ID),
+            | SET_ROLE_BINDING => own == Some(zeron_proto::SETTINGS_BOT_ID),
             _ => true,
         })
         .collect();
@@ -368,11 +371,9 @@ fn appears_rule(name: &str) -> Option<&'static str> {
     }
     Some(match name {
         LIST_BOTS | MESSAGE_BOT | START_COLLABORATION | CREATE_THREAD | BOT_THREAD_STATUS
-        | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | MODEL_ENTRIES | REGISTER_MODEL
-        | NEW_BOT_CONVERSATION
-        | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS | COMMITMENT | COMMITMENTS => {
-            IN_BOT_CONVERSATION
-        }
+        | LIST_SUBBOTS | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | MODEL_ENTRIES
+        | REGISTER_MODEL | NEW_BOT_CONVERSATION | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS
+        | COMMITMENT | COMMITMENTS => IN_BOT_CONVERSATION,
         COLLABORATION_SAY | COLLABORATION_DECLINE | COLLABORATION_CLOSE => IN_COLLABORATION,
         COLLABORATIONS | REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => {
             IN_BOT_OR_COLLABORATION
@@ -388,7 +389,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
         | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
-        | SET_ROLE_BINDING | LIST_SUBBOTS => IN_SETTINGS_BOT,
+        | SET_ROLE_BINDING => IN_SETTINGS_BOT,
         _ => return None,
     })
 }
@@ -495,7 +496,7 @@ fn subbot_tools() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "bot": { "type": "string", "description": "List only the subbots this bot may use (its `worker` first): its id or exact name. Omit for every subbot of this profile." }
+                    "bot": { "type": "string", "description": "A bot whose list to read, by id or name. Omitted is the caller's." }
                 }
             }),
         },
@@ -1083,8 +1084,8 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "title": { "type": "string", "description": "Its name; omitted, the engine names it (`Ada 2`)." },
-                    "chatId": { "type": "string", "description": "Its id, so a retry returns this chat, not a second one." }
+                    "title": { "type": "string", "description": "Its name; omitted, the engine names it." },
+                    "chatId": { "type": "string", "description": "Its id: a retry returns this chat." }
                 }
             }),
         },
@@ -1401,10 +1402,8 @@ role with no subbot runs the acting bot's `worker`. `clearSubbot` / `clearModel`
 away and leave the other. This is the step that makes \"a bot that develops\" actually work.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
-The subbots this profile has (id, name, scope, owner, device, model, memory, skills, MCP servers, \
-readOnly, whether retired), or the ones one bot may use with its `worker` first. A retired subbot \
-stays listed so old threads still resolve; a bot's `worker` comes only with its bot, never in the \
-account's list.";
+Subbots a bot may use (id, name, scope, owner, device, model, memory, skills, MCP servers, \
+readOnly, retired), `worker` first. Omitted `bot`: the caller's list, or Settings' profile.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
 The other Crosspond bots in this workspace: id (the address), name, whether it is archived (an \
@@ -4402,14 +4401,17 @@ mod tests {
                     { "id": "bo", "name": "Bo", "archived": false, "deviceId": "dev-local", "local": true },
                     { "id": "cy", "name": "Cy", "archived": true, "deviceId": "dev-local", "local": true },
                 ]})),
-                methods::LIST_SUBBOTS => RpcReply::Value(json!({ "subbots": [
+                methods::LIST_SUBBOTS => {
+                    self.reads.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "subbots": [
                     { "id": "sub-reviewer", "name": "Tester", "scope": "own",
                       "ownerBotId": "ada", "skills": ["review"], "readOnly": true,
                       "mcpServers": [], "doneAt": null },
                     { "id": "ada:worker", "name": "Worker", "scope": "own",
                       "ownerBotId": "ada", "skills": [], "readOnly": false,
                       "mcpServers": [], "doneAt": null },
-                ]})),
+                    ]}))
+                }
                 methods::CREATE_SUBBOT | methods::CONFIGURE_SUBBOT | methods::SET_ROLE_BINDING => {
                     self.writes
                         .lock()
@@ -5956,13 +5958,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let surface = [
-            CREATE_SUBBOT,
-            CONFIGURE_SUBBOT,
-            SET_ROLE_BINDING,
-            LIST_SUBBOTS,
-        ];
-        for name in surface {
+        let settings_only = [CREATE_SUBBOT, CONFIGURE_SUBBOT, SET_ROLE_BINDING];
+        for name in settings_only {
             assert!(tools.has(name), "{name}");
         }
         let other = agent_tools(
@@ -5974,8 +5971,40 @@ mod tests {
                 ..Default::default()
             },
         );
-        for name in surface {
+        for name in settings_only {
             assert!(!other.has(name), "another bot is not Settings: {name}");
+        }
+
+        // Issue #443: `list_subbots` reads what a bot can run, and a bot's own
+        // conversation reads its own list without naming itself.
+        assert!(tools.has(LIST_SUBBOTS));
+        assert!(other.has(LIST_SUBBOTS), "any bot reads its subbots");
+        other
+            .call(LIST_SUBBOTS, json!({}))
+            .await
+            .expect("the calling bot's own subbots");
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::LIST_SUBBOTS)
+                .unwrap_or_else(|| panic!("ListSubbots was not called: {reads:?}"));
+            assert_eq!(params["botId"], json!("ada"), "{params}");
+        }
+        // The settings bot names no bot and reads the profile's rows, as before.
+        tools
+            .call(LIST_SUBBOTS, json!({}))
+            .await
+            .expect("the profile's subbots");
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::LIST_SUBBOTS)
+                .expect("ListSubbots");
+            assert!(params.get("botId").is_none(), "{params}");
         }
 
         // A read-only reviewer for Ada, holding the review skill.
@@ -6093,21 +6122,24 @@ mod tests {
             .await
             .expect("set_role_binding");
         assert_eq!(bound["roles"][0]["subbotId"], json!("sub-reviewer"));
-        tools
-            .call(
-                SET_ROLE_BINDING,
-                json!({ "role": "implementer", "subbot": "Ada:worker" }),
-            )
-            .await
-            .expect("clear a role");
-        {
+        // The reserved name is read without case here too (issue #443): a
+        // `WORKER` binding is the unbound role, not a subbot lookup that could
+        // find a row named `Worker`.
+        for worker in ["Ada:worker", "worker", "Worker", "WORKER"] {
+            tools
+                .call(
+                    SET_ROLE_BINDING,
+                    json!({ "role": "implementer", "subbot": worker }),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("clear a role with {worker}: {error}"));
             let writes = world.writes.lock().unwrap();
             let (_, params) = writes
                 .iter()
                 .rev()
                 .find(|(method, _)| method == methods::SET_ROLE_BINDING)
                 .expect("SetRoleBinding");
-            assert!(params.get("subbot").is_none(), "{params}");
+            assert!(params.get("subbot").is_none(), "{worker}: {params}");
         }
         let error = tools
             .call(
@@ -7761,6 +7793,18 @@ mod tests {
                     chat_id: Some("collab-chat".into()),
                     device_id: Some("dev-local".into()),
                     collaboration: Some("collaboration-1".into()),
+                    ..Default::default()
+                },
+            ),
+            // A delegated child answers its parent, not a person, so it opens
+            // no conversation of its own — even carrying the bot's id.
+            (
+                "delegated child",
+                Origin {
+                    bot_id: Some("ada".into()),
+                    chat_id: Some("child-chat".into()),
+                    device_id: Some("dev-local".into()),
+                    delegation: crate::zeron::Delegation::Child,
                     ..Default::default()
                 },
             ),

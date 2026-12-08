@@ -189,7 +189,7 @@ pin, sections, archive or delete (ADR 0048).
 ### A bot's child threads
 A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the chat that started it (any of the bot's chats, ADR 0037), configured from the bot's binding (or from the subbot it names, below) — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?, project?, device?, subbot?}` writes the row
 (this is the spawn the `model` refusal below is about: the parameter is gone —
-ADR 0054) (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the chat that started it through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. A thread runs where it was placed at birth (ADR 0030, issue #90): `device` names another of the account's computers, and the child chat's row then carries that host, so *that* engine drains the brief and makes the worktree, while the row, the supervision and the result turn stay in the bot's engine. Omitted, the thread is hosted by the bot's own device, as before. A placement is checked when the row is written — the device must be known, not Cloud (deferred), not a phone (no engine runs there) and online within the 70 s window `list_devices` reports — and refused by name otherwise, so a bot learns an unreachable machine now instead of queueing a thread that may start someday. The send is the same durable local write either way (`queue_command`), carried to the host by chat2's rows or the peer escort and deduped there by the client-minted command id, and the supervisor reads the reply only once the child's transcript has caught up: a remote child's turn-ended signal (the registry) and its words (chat2) are different channels, and reading on the first alone reports an empty result. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose chat is calling, refusing any chat that is not a user-facing chat of that bot (a child thread carries the bot's `botId` but is not one, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
+ADR 0054) (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the chat that started it through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. A thread runs where it was placed at birth (ADR 0030, issue #90): `device` names another of the account's computers, and the child chat's row then carries that host, so *that* engine drains the brief and makes the worktree, while the row, the supervision and the result turn stay in the bot's engine. Omitted, the thread is hosted by the bot's own device, as before. A placement is checked when the row is written — the device must be known, not Cloud (deferred), not a phone (no engine runs there) and online within the 70 s window `list_devices` reports — and refused by name otherwise, so a bot learns an unreachable machine now instead of queueing a thread that may start someday. The send is the same durable local write either way (`queue_command`), carried to the host by chat2's rows or the peer escort and deduped there by the client-minted command id, and the supervisor reads the reply only once the child's transcript has caught up: a remote child's turn-ended signal (the registry) and its words (chat2) are different channels, and reading on the first alone reports an empty result. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose chat is calling, refusing any chat that is not a user-facing chat of that bot (a child thread carries the bot's `botId` but is not one, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 6 threads open per bot, configurable per device and per bot (issue #406), and a settling thread gives its slot back. There is no per-turn cap (issue #453): it refused ordinary work — a thread restarted as another subbot, a `start_task` after a `create_thread` — and the open cap already bounds a runaway loop. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
 
 ### A bot's subbots: an identity per role, and the `worker` it always has (ADR 0046)
 A bot can act in a thread under a narrower identity than its own: a **subbot**
@@ -825,9 +825,10 @@ changes; repository, source or multi-file investigation and diagnosis even when
 brief; command execution and verification (tests, logs, builds); creating or
 changing an artifact; research beyond a quick factual lookup; and anything
 long-running or potentially long-running. One thread per independent task: not
-one per step, and not the conversation itself. The bot acknowledges work in one
-line, starts the thread, and ends its turn; the result comes back as a
-`[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
+one per step, and not the conversation itself. The bot starts the thread first
+and acknowledges it in one line afterwards — a turn that only says it is looking
+into it has started nothing (issue #437) — then ends its turn; the result comes
+back as a `[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
 (`crates/mcp/src/tools.rs`) states the same boundary and keeps the brief
 discipline (one paragraph, usually under 100 words, links over copied state, the
 approach belongs to the thread). Worker threads are unchanged: `VOICE` and
@@ -1000,7 +1001,10 @@ person.
   `confirm` refuses the move into the terminal stage until the person's own
   verdict is on the run. The default `development` is a
   shipped file (`crates/engine/workflows/development.yaml`, seeded into a bot's
-  home — ADR 0072) and carries the five methods as named paths — `feature`
+  home once by `workflows::seed_development` and, for a home that already
+  existed, by `seed_development_for_bots` over the profile at boot and by
+  `Sessions::seed_development` on a run's own home before its turn — ADR 0072)
+  and carries the five methods as named paths — `feature`
   (the default route: `implement, review, fix, merge-proposal, done`), `bug-fix`,
   `perf`, `why`, `refactoring`, `swarm-race` — over one stage set and one edge
   set (ADR 0073). A bot's own templates are
@@ -1362,7 +1366,7 @@ container of one unit of work, which a sidepane lists per bot (#38).
   supervises anything: Crosspond keeps two executors, a bot and a chat.
 - **`StartTask` starts the thread and writes the task in one call.** It goes
   through the same `thread_owner`/`start_thread` helpers as `SpawnBotThread`
-  (same brief discipline, same fan-out and open-thread limits, the same durable
+  (same brief discipline, the same open-thread limit, the same durable
   row written before the send, the same `[result for …]` return), then records
   the container. The order is thread, run, task: a crash in the window leaves a
   thread that works and is not grouped yet, rather than a task whose work never

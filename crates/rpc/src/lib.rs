@@ -324,8 +324,8 @@ pub mod methods {
     /// The bot's *private* skills (`<home>/.agents/skills/<name>`) are the
     /// person's files and are untouched by this call.
     pub const SET_BOT_SKILLS: &str = "SetBotSkills";
-    /// `SetBotThreadLimits {botId, perTurn?, openPerBot?, maxPerTask?}` → the
-    /// bot row: this bot's own thread limits, over this device's (issue #406),
+    /// `SetBotThreadLimits {botId, openPerBot?, maxPerTask?}` → the bot row:
+    /// this bot's own thread limits, over this device's (issue #406, #453),
     /// written whole so two devices editing at once end on one of their
     /// choices. A field absent is the device's — and the built-in default when
     /// the device has none — and the ranges are
@@ -450,7 +450,8 @@ pub mod methods {
     /// subbot is refused by name, never substituted for the `worker`.
     /// Written down before it is sent, so an engine that stops in between sends
     /// the brief once on its next start, and its result comes back as a
-    /// `[result for …]` turn. Bounded: a few per turn, a few open.
+    /// `[result for …]` turn. Bounded by what the bot has open (issue #453):
+    /// a few at once, and a settling thread gives its slot back.
     pub const SPAWN_BOT_THREAD: &str = "SpawnBotThread";
     /// `ListBotThreads {botId? | chatId?}` → `{threads}`: the threads a bot
     /// started, with their state — what its conversation's strip shows running
@@ -965,12 +966,13 @@ pub mod methods {
     /// limits for bots (issue #406) — the tier under a bot's own overrides —
     /// and the numbers a bot with no override is actually held to.
     pub const GET_THREAD_LIMITS: &str = "GetThreadLimits";
-    /// `SetThreadLimits {settings: {perTurn?, openPerBot?,
-    /// maxPerTask?}}` → the status `GetThreadLimits` answers: this device's defaults. Every
-    /// field absent is the built-in default (3, 6, 12); a value out of its
-    /// range (1..=8, 1..=24, 1..=48) is refused by name, never clamped, and
-    /// there is no zero and no "unlimited" — the caps exist so a bot that
-    /// delegates has a bound.
+    /// `SetThreadLimits {settings: {openPerBot?, maxPerTask?}}` → the status
+    /// `GetThreadLimits` answers: this device's defaults. Every field absent is
+    /// the built-in default (6, 12); a value out of its range (1..=24,
+    /// 1..=48) is refused by name, never clamped, and there is no zero and no
+    /// "unlimited" — the caps exist so a bot that delegates has a bound. There
+    /// is no per-turn cap any more (issue #453): what one turn started refused
+    /// ordinary work, and the open cap already bounds a runaway loop.
     ///
     /// The person's, not an agent's: raising a bot's fan-out is a decision about
     /// what it may do unattended, which is Settings → Bots'.
@@ -1098,10 +1100,36 @@ pub mod methods {
     /// `{owner?|chatId?, why?}` → `{ok}`: stop one machine and give its
     /// resources back.
     pub const DESKTOP_STOP: &str = "DesktopStop";
-    /// `{owner?|chatId?}` → `{ticket, url, expiresInSeconds}`: a short-lived way
-    /// into the unauthenticated loopback display, which is what keeps it inside
-    /// Crosspond's own authentication.
+    /// `{owner?|chatId?}` → `{ticket, owner, width, height, expiresInSeconds}`:
+    /// a short-lived way into the unauthenticated loopback display, which is
+    /// what keeps it inside Crosspond's own authentication.
+    ///
+    /// A ticket is **spent by its first use** (`WatchDesktop`,
+    /// `DesktopFrames`, `Desktop`'s `screenshot`): the string that opened one
+    /// connection cannot open a second. There is no `url`, because the RFB port
+    /// speaks no HTTP and the engine — not the machine — is what a viewer talks
+    /// to.
     pub const DESKTOP_TICKET: &str = "DesktopTicket";
+    /// `{ticket}` → stream of `{width, height, x, y, w, h, rgba}`: the live
+    /// display, a whole frame first and then only the rectangles that changed
+    /// (base64 RGBA). The stream ends when the connection drops or the ticket's
+    /// machine stops; the ticket is spent when the stream opens.
+    pub const WATCH_DESKTOP: &str = "WatchDesktop";
+    /// `{owner?|chatId?}` → `{png, width, height, ticket, expiresInSeconds}`:
+    /// one frame as PNG, for a caller that wants a still rather than a stream
+    /// (and the fallback a viewer can use when a stream cannot open). The
+    /// ticket it answers with is fresh and unspent, so a caller may follow it.
+    pub const DESKTOP_FRAMES: &str = "DesktopFrames";
+    /// `{owner?|chatId?, on}` → `{taken}`: the person takes the machine's
+    /// pointer and keyboard (or gives them back). While `on`, every agent input
+    /// call is refused with a reason, so a person dragging a slider is not
+    /// fought by an agent's click.
+    pub const DESKTOP_TAKEOVER: &str = "DesktopTakeover";
+    /// `{owner?|chatId?, kind, ...}` → `{ok}`: the person's own input from the
+    /// viewer. `pointer` (`x`, `y`, `buttons?`, `wheel?`), `key` (a chord in
+    /// `key`), or `key_event` (`keysym`, `down`). Not refused by a takeover:
+    /// this is the takeover.
+    pub const DESKTOP_INPUT: &str = "DesktopInput";
     /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
     pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
     /// Checkout-diff stream for the target device's chats (DataRpc,
