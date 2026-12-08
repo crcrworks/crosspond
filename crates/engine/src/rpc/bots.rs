@@ -1958,17 +1958,18 @@ impl EngineRpc {
         let recorded = turns
             .as_ref()
             .and_then(|turns| turns.pair_chat(sender_chat, &target.id));
-        if let Some(chat) = recorded {
-            // A recorded chat that has since been archived is not the one to use.
-            let archived = self
+        if let Some(chat) = recorded
+            // The recorded chat must still be there and still take turns: one
+            // the person deleted or archived since is not the one to use, and
+            // handing it back would fail the send with "conversation is missing".
+            && self
                 .workspace
                 .chat(&chat)
                 .ok()
                 .flatten()
-                .is_some_and(|chat| chat.archived);
-            if !archived {
-                return Ok(Some(chat));
-            }
+                .is_some_and(|chat| !chat.archived && chat.is_bot_user_chat_of(target))
+        {
+            return Ok(Some(chat));
         }
         // No usable record: the still-open ledger row of a question, or a
         // pending turn, names the chat next.

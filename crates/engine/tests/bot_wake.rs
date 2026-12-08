@@ -1056,3 +1056,50 @@ async fn a_message_without_a_chat_uses_the_single_chat_or_asks_for_one() {
     assert!(refused.contains("which chat of bo"), "{refused}");
     rig.core.shutdown().await;
 }
+
+/// Issue #470 (review v2): a recorded pair chat that the person has *deleted* is
+/// not handed back — the reply falls through to a chat that still exists rather
+/// than failing with "conversation is missing".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_pair_chat_does_not_strand_the_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let (ada_main, _bo_chat) = two_bots(&rig).await;
+    let ada_second = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("a second chat of Ada's")["chatId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    send_as(
+        &rig,
+        &ada_second,
+        json!({ "bot": "bo", "text": "audit", "chat": "bo-audit", "createChat": true }),
+    )
+    .await
+    .expect("the delegation lands and records the pair");
+    rig.wait_for("Bo ran it", |rig| {
+        rig.ran().iter().any(|p| p.contains("audit"))
+    })
+    .await;
+
+    // The person deletes Ada's second chat — the one the pair record names.
+    rig.rpc(methods::MUTATE, json!({ "op": "deleteChat", "chatId": ada_second }))
+        .await
+        .expect("deleteChat");
+
+    // The reply must not be stranded on the deleted chat.
+    let answered = send_as(
+        &rig,
+        "bo-audit",
+        json!({ "bot": "ada", "text": "parser is clean", "reply": true }),
+    )
+    .await
+    .expect("the reply routes to a chat that still exists");
+    assert_eq!(
+        answered["chatId"], ada_main,
+        "it falls through to Ada's surviving chat, not the deleted one"
+    );
+    rig.core.shutdown().await;
+}
