@@ -300,9 +300,12 @@ pub const ANSWERS: &str = "browser.answers";
 /// needs (the rest of the work is the scripts', through the shared keys).
 pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
     let ui = cx.ui.downgrade();
-    let pages = host.shared(PAGES, Value::Nil).signal();
+    // (The scripts' shapes: a map for the pages and the answers, a list for
+    // the requests. The first script to ask makes the value, so both ends
+    // start from the same one.)
+    let pages = host.shared(PAGES, Value::Map(Rc::from([]))).signal();
     let requests = host.shared(REQUESTS, Value::List(Rc::from([]))).signal();
-    let answers = host.shared(ANSWERS, Value::Nil).signal();
+    let answers = host.shared(ANSWERS, Value::Map(Rc::from([]))).signal();
     // (The scripts' answers are read by id and removed as they are taken:
     // the signal is theirs to write, this side reads it.)
     let make_pages: Pages = {

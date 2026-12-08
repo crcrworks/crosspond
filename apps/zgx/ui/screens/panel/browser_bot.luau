@@ -64,13 +64,24 @@ local function eval(web: any, script: string, cb: (string?, string?) -> ())
 	end
 end
 
--- The page `web` for a tab: the panel's own factory (a `ui.web` controller
--- the host keeps by id).
+-- The controllers this module made, by id: the panel's own factory makes
+-- them (`browser_api.web`), so a bot's page and a person's are one kind.
+local made: { [string]: any } = {}
+
+-- The page `web_id` for a tab: the one made here, else the panel's (a tab
+-- that is showing).
 local function page(web_id: string): any
+	if made[web_id] then
+		return made[web_id]
+	end
 	local ok, found = pcall(function(): any
-		return (require :: any)("@app/screens/panel/browser_api").bot(web_id)
+		return (require :: any)("@app/screens/panel/browser_api").web(web_id)
 	end)
-	return if ok then found else nil
+	local web = if ok then found else nil
+	if web then
+		made[web_id] = web
+	end
+	return web
 end
 
 -- Drain what the host asks: the page's own work, one request at a time (a
@@ -88,22 +99,31 @@ local function drain()
 		draining = false
 		return
 	end
-	local first = table.remove(list, 1)
-	requests:set(list)
+	-- (A state's table is not a script's to change in place: the rest of the
+	-- list is written back as its own.)
+	local first = list[1]
+	local rest = table.clone(list)
+	table.remove(rest, 1)
+	-- (The next request waits for this one: a page's `eval` answers on a
+	-- later turn, and `done` is what lets the drain take the next.)
+	requests:set(rest)
 	local done = function(ok: boolean, value: any, err: string?)
 		answer(first.id, ok, value, err)
 		draining = false
 	end
+
 	local web_id, op, arg = first.web, first.op, first.arg
+	if op == "make" then
+		local made = M.make(first.owner or web_id, web_id, arg)
+		done(made ~= nil, nil, if made then nil else "the window could not make the page")
+		return
+	end
 	local web = page(web_id)
 	if not web then
 		done(false, nil, `the tab's page ({web_id}) is not in this window`)
 		return
 	end
-	if op == "make" then
-		local made = M.make(first.owner or web_id, web_id, arg)
-		done(made ~= nil, nil, if made then nil else "the window could not make the page")
-	elseif op == "load" then
+	if op == "load" then
 		pcall(function()
 			web:load(arg)
 		end)
@@ -143,47 +163,60 @@ local function drain()
 	end
 end
 
--- Where each page is, as the host reads it: written as the page moves (its
--- own `on_load`, `on_title`; a tab's view writes the rest as it shows).
-local writes: { [string]: any } = {}
-function M.follow(web_id: string, web: any)
-	if writes[web_id] then
-		return
-	end
-	local last = ui.state(`browser_page_{web_id}`, "")
-	writes[web_id] = ui.effect(function()
-		local now = {
-			url = (web :: any).url,
-			title = (web :: any).title,
-			loading = (web :: any).loading == true,
-		}
-		local encoded = `{now.url}\0{now.title}\0{tostring(now.loading)}`
-		if encoded == last:peek() then
-			return
+-- Where each page is, as the host reads it: one effect, made once with
+-- the module (`install`), that reads every page this module made and writes
+-- what it finds. (An effect per page, made while another runs, would be
+-- dropped with it; one effect that reads them all follows each.)
+-- (Bumped when a page is made: the publish effect follows it, so a page the
+-- host asks for after the effect ran is still read.)
+local generation = ui.state("browser_bot_pages", 0)
+
+local function publish()
+	local _ = generation:get()
+	local out: { [string]: any } = {}
+	for web_id, web in made do
+		local ok, url = pcall(function()
+			return (web :: any).url
+		end)
+		local ok_title, title = pcall(function()
+			return (web :: any).title
+		end)
+		local ok_loading, loading = pcall(function()
+			return (web :: any).loading
+		end)
+		if ok then
+			out[web_id] = {
+				url = if type(url) == "string" then url else "",
+				title = if ok_title and type(title) == "string" then title else "",
+				loading = ok_loading and loading == true,
+			}
 		end
-		last:set(encoded)
-		local all = pages:peek()
-		pages:set_key(web_id, now)
-		local _ = all
-	end)
+	end
+	pages:set(out)
+end
+
+-- (The panel's own pages, which this module does not make: followed the
+-- same way, so a bot's tab showing one reads where it is.)
+function M.follow(web_id: string, web: any)
+	made[web_id] = web
+	generation:add(1)
 end
 
 -- A tab's page for `owner`: the host's id names it, so the panel's strip and
 -- the host's registry agree.
 function M.make(owner: string, web_id: string, url: string?): any
-	local web = page(web_id)
-	if web then
-		return web
+	local existing = made[web_id]
+	if existing then
+		return existing
 	end
 	local ok, found = pcall(function()
 		return (require :: any)("@app/screens/panel/browser_api").web(web_id, {
-			profile = nil,
 			messages = false,
 			new_windows = false,
 			inspectable = false,
 		})
 	end)
-	if not ok then
+	if not ok or not found then
 		return nil
 	end
 	M.follow(web_id, found)
@@ -192,6 +225,7 @@ function M.make(owner: string, web_id: string, url: string?): any
 			found:load(url)
 		end)
 	end
+	local _ = owner
 	return found
 end
 
@@ -207,6 +241,9 @@ function M.install()
 			drain()
 		end
 	end)
+	-- (What the host reads of each page: its address, title and whether it
+	-- is loading, followed to `browser.pages`.)
+	ui.effect(publish)
 end
 
 M.views = {}

@@ -34,6 +34,8 @@ local api = require("@app/screens/panel/browser_api")
 local Previews = require("@app/screens/panel/previews")
 local data = require("@app/screens/panel/browser_data")
 local Suggest = require("@app/screens/panel/browser_suggest")
+-- A bot's tab (issue #472): the page the host made, and where it is.
+local Bot = require("@app/screens/panel/browser_bot")
 local ContextMenu = require("@ds/context_menu")
 local SCRIPT = require("@app/screens/panel/annotate_script")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
@@ -383,6 +385,9 @@ local function page_for(id: string, profile: string): any
 			inspectable = data.inspectable:peek(),
 		})
 		webs[id] = web
+		-- (Where the page is, for a bot's tab: the host reads it without a
+		-- window of its own, and the panel writes it for every page it makes.)
+		Bot.follow(`panel-browser-{id}`, web)
 	end
 	if was ~= profile then
 		made_for:set_key(id, profile)
