@@ -336,10 +336,22 @@ impl Harness for HeldRecorder {
                                 next_assistant_message_id: None,
                             }))
                             .await;
+                        // The boundary opens a segment; its own words are what
+                        // an after-boundary entry is written from.
+                        let _ = tx
+                            .send(Ok(AgentEvent::TextDelta {
+                                text: "done: the steer's answer".into(),
+                            }))
+                            .await;
                     }
                     // One permit ends one turn; the stream stays open, as a
                     // persistent session's does, so the run parks warm.
                     _ = turns.acquire() => {
+                        let _ = tx
+                            .send(Ok(AgentEvent::TextDelta {
+                                text: "done: the held turn".into(),
+                            }))
+                            .await;
                         let _ = tx
                             .send(Ok(AgentEvent::Done {
                                 status: DoneStatus::Completed,
@@ -613,6 +625,33 @@ impl Rig {
                     "timed out waiting: {what}\nsessions: {rows:?}\nthreads: {threads:?}\nprompts: {:?}",
                     self.ran()
                 );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Whether some assistant entry in `chat` answers message `id` — with a
+    /// bounded wait for the boundary's segment to be written.
+    async fn wait_for_answered_entry(&self, chat: &str, id: &str) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let found = self
+                .core
+                .doc_host
+                .open(chat)
+                .ok()
+                .and_then(|handle| handle.doc().read_entries().ok())
+                .is_some_and(|entries| {
+                    entries.iter().any(|entry| {
+                        entry.role == zeron_doc::MessageRole::Assistant
+                            && entry.answers.as_deref() == Some(id)
+                    })
+                });
+            if found {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -958,10 +997,21 @@ async fn a_new_user_message_starts_a_new_turn_for_the_thread_limit() {
         .doc_host
         .queue_message(&chat_id, "one more thing", Vec::new())
         .expect("the person's next message");
-    rig.wait_for("the next turn started", |rig| {
-        rig.core.sessions.answered_message(&chat_id).as_deref() == Some(&second)
-    })
-    .await;
+    // Bounded, and it says what is stuck rather than only that time ran out:
+    // before the fix the run kept answering the opening prompt for ever.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if rig.core.sessions.answered_message(&chat_id).as_deref() == Some(&second) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "after the person's next message the run still answers {:?}, not the new turn {second:?} \
+             (the run's `user_message_id`, which `delegation::current_turn` reads, did not move)",
+            rig.core.sessions.answered_message(&chat_id),
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(
         rig.ran()
             .iter()
@@ -977,6 +1027,82 @@ async fn a_new_user_message_starts_a_new_turn_for_the_thread_limit() {
         rig.threads(&chat_id).await.len(),
         zeron_proto::bot_thread::FANOUT_PER_TURN + 1
     );
+    rig.core.shutdown().await;
+}
+
+/// The mechanism itself, with no wait to hide behind: the entries written after
+/// a steer boundary answer **that** message, and the run's live turn moves with
+/// them (issue #454). Before the fix every entry of the session answered the
+/// opening prompt, which is why a later turn's threads were counted against it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_entries_after_a_boundary_answer_the_message_that_opened_its_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::held(dir.path());
+    let chat_id = rig.bot("ada").await;
+
+    let first = rig
+        .core
+        .doc_host
+        .queue_message(&chat_id, "opening", Vec::new())
+        .expect("the person's opening message");
+    rig.wait_for("the first turn started", |rig| {
+        rig.ran().iter().any(|prompt| prompt.ends_with("opening"))
+    })
+    .await;
+    rig.core.doc_host.lift_quiesce();
+    rig.end_turn();
+    rig.wait_for("the first turn ended", |rig| {
+        rig.core
+            .sessions
+            .session_status(&chat_id)
+            .is_some_and(|row| row.status == zeron_proto::SessionStatus::Idle)
+    })
+    .await;
+
+    // The next message joins the warm run and its boundary confirms it.
+    let second = rig
+        .core
+        .doc_host
+        .queue_message(&chat_id, "one more thing", Vec::new())
+        .expect("the person's next message");
+    rig.wait_for("the second message was read", |rig| {
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.ends_with("one more thing"))
+    })
+    .await;
+    // Its turn is the second message: the id every later entry answers.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if rig.core.sessions.answered_message(&chat_id).as_deref() == Some(&second) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the confirmed message did not become the run's turn: {:?}",
+            rig.core.sessions.answered_message(&chat_id),
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Give the boundary's own segment a moment to land, then read the
+    // transcript: an entry answering the second message is the record.
+    rig.end_turn();
+    let answered = rig.wait_for_answered_entry(&chat_id, &second).await;
+    assert!(
+        answered,
+        "no assistant entry answers the second message: {:?}",
+        rig.core
+            .doc_host
+            .open(&chat_id)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| (entry.id, entry.role, entry.answers))
+            .collect::<Vec<_>>()
+    );
+    assert_ne!(first, second);
     rig.core.shutdown().await;
 }
 
