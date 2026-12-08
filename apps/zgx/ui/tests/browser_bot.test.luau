@@ -141,6 +141,26 @@ test("browser bot: the page tells the host when it changed, and when the person 
 	expect(app:state("test_bot_host")).to_be("changed:bot-1,takeover:bot-1:true,shown:bot-1:false,takeover:bot-1:false")
 end)
 
+test("browser bot: two pages' scripts run at the same time", function()
+	local app = panel()
+	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
+	ask(app, { id = "", web = "bot-2", op = "make", arg = "https://b.test/" })
+	-- (Both pages hold their next script open. A drain that takes one request
+	-- for the whole window leaves the second page waiting, so the most pages
+	-- ever running would be 1; two pages' queues show 2.)
+	app:set_state("test_bot_hold", { ["bot-1"] = true, ["bot-2"] = true })
+	ask(app, { id = "p1", web = "bot-1", op = "eval", arg = "(() => 1)()" })
+	ask(app, { id = "p2", web = "bot-2", op = "eval", arg = "(() => 1)()" })
+	expect(eventually(app, function()
+		return (app:state("test_bot_most_running") or 0) >= 2
+	end)).to_be(true)
+	-- (Both answers land: one page's answer does not overwrite the other's.)
+	app:set_state("test_bot_release", { ["bot-1"] = true, ["bot-2"] = true })
+	expect(eventually(app, function()
+		return answer(app, "p1") ~= nil and answer(app, "p2") ~= nil
+	end)).to_be(true)
+end)
+
 test("browser bot: closing a page lets its controller go", function()
 	local app = panel()
 	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })

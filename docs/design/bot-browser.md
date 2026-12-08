@@ -53,9 +53,10 @@ browser { action: "fill",   ref: "e9", text: "cats" }
   generation. A ref from before is refused, with the words to take a new
   snapshot. A ref is never a selector.
 - **One queue per tab.** Two calls on a page are one after the other; two pages
-  are at the same time, because the door serves each connection on a thread of
-  its own (it is the way in, not a queue). A person's click in another tab is
-  never queued behind a bot's.
+  are at the same time, because the door serves each connection on a thread of its
+  own and the app takes a request per page, not one for the window (a `wait`'s
+  polls name no ref, so they are unarmed and never refused on a generation).
+  A person's click in another tab is never queued behind a bot's.
 - **A person's field.** A password, a payment, a one-time code or a
   confirmation is marked sensitive, never read, and refused for `fill`/`click`.
   A tab the person takes over is refused for acting until they let it go.

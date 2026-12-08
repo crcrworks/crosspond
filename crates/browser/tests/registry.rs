@@ -112,17 +112,22 @@ impl Page for FakePage {
             tokio::time::sleep(slow).await;
         }
         // (The page's own generation: an act's armed generation is checked
-        // here, as `script::ACT` checks it.)
-        if action != "base" && action != "snapshot" && action != "text" && action != "settled" {
+        // here exactly as `script::ACT` checks it — `null` is unarmed, and a
+        // number that is not the page's is stale. Nothing is exempt: a test
+        // whose fake skips the check would pass on a script that always
+        // answered "stale".)
+        if action != "base" && action != "snapshot" {
             let armed = script
                 .split("const armed = ")
                 .nth(1)
                 .and_then(|rest| rest.split(';').next())
-                .and_then(|armed| armed.trim().parse::<u64>().ok());
-            if let Some(armed) = armed
-                && armed != *self.page_generation.lock().unwrap()
-            {
-                return Ok(r#"{"ok":false,"error":"refs went stale"}"#.to_owned());
+                .map(|armed| armed.trim().to_owned())
+                .unwrap_or_else(|| "null".to_owned());
+            if armed != "null" {
+                let armed = armed.parse::<u64>().unwrap_or(u64::MAX);
+                if armed != *self.page_generation.lock().unwrap() {
+                    return Ok(r#"{"ok":false,"error":"refs went stale"}"#.to_owned());
+                }
             }
         }
         self.running.fetch_sub(1, Ordering::SeqCst);
@@ -489,8 +494,13 @@ async fn a_verb_the_browser_does_not_know_is_refused_by_name() {
 }
 
 #[tokio::test]
-async fn wait_polls_for_what_was_asked_and_says_what_it_saw() {
+async fn wait_polls_unarmed_so_the_pages_generation_never_makes_it_stale() {
     let page = FakePage::answering(&two_nodes(1));
+    // (The page's generation is 1 after `BASE`; a poll armed at 0 would be
+    // refused as stale and the wait would say it did not come. The fake now
+    // checks the armed generation for every action, as `script::ACT` does,
+    // so this fails if a poll is armed at a generation of its own.)
+    *page.page_generation.lock().unwrap() = 1;
     page.acts.borrow_mut().insert(
         "text".into(),
         r#"{"ok":true,"changed":false,"found":true}"#.into(),

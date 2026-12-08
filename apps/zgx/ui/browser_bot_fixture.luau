@@ -17,6 +17,31 @@ end
 -- so a host that forgets it fails here exactly as in a window.
 local based: { [string]: boolean } = {}
 
+-- A page whose script is held open a turn (a test's way to see two pages at
+-- once): `test_bot_hold` names the pages.
+local held = ui.state("test_bot_hold", {} :: { [string]: boolean })
+-- (The pages a held script is running in now, and the most at once: a test
+-- reads these to see two pages in flight.)
+local running = ui.state("test_bot_running", {} :: { [string]: number })
+local most_running = ui.state("test_bot_most_running", 0)
+-- (Held scripts' replies, by page: answered when `test_bot_release` names
+-- them.)
+local pending: { [string]: any } = {}
+local release = ui.state("test_bot_release", {} :: { [string]: boolean })
+ui.effect(function()
+	local wanted = release:get()
+	for web_id in wanted do
+		local reply = pending[web_id]
+		if reply then
+			pending[web_id] = nil
+			reply('{"nodes":[],"truncated":false,"url":"https://a.test/","generation":1}', nil)
+			local now = table.clone(running:peek())
+			now[web_id] = nil
+			running:set(now)
+		end
+	end
+end)
+
 -- The host's own actions, stood in for: a test reads what the page told the
 -- host (`test_bot_host`).
 local host_said = ui.state("test_bot_host", "")
@@ -80,6 +105,27 @@ api.web = function(id: string, _options: any?): any
 			end
 			if key == "eval" then
 				return function(_self: any, script: string, reply: ((value: any, err: string?) -> ())?)
+					-- (A script that is held: the test wants to see two pages in
+					-- flight at once. `test_bot_hold` holds every eval until
+					-- `test_bot_held` names it, and the page counts what is
+					-- running — `test_bot_running` is the peak.)
+					if held:peek()[id] then
+						-- (The peak across pages: `all` holds each page still
+						-- running, so the test reads how many at once. The
+						-- answer waits for `test_bot_release` to name the page,
+						-- which the test does after it has looked.)
+						local all = table.clone(running:peek())
+						all[id] = (all[id] or 0) + 1
+						running:set(all)
+						local count = 0
+						for _ in all do
+							count += 1
+						end
+						most_running:set(math.max(most_running:peek(), count))
+						held:set_key(id, false)
+						pending[id] = reply
+						return
+					end
 					-- (The page's own scripts, as `crates/browser/src/script.rs`
 					-- runs them: `BASE` arms the refs, `SNAPSHOT` reads them and
 					-- `ACT` works one. Before `BASE`, both answer as the real

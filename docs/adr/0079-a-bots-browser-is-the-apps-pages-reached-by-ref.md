@@ -58,10 +58,13 @@ name an element it was not handed.
 **Four, one queue per tab.** A call holds its tab's queue while it runs; another
 tab's call takes its own and goes ahead. Two calls on one page never interleave
 (a page's script can take a second), and a person's click in another tab is
-never behind a bot's. The door serves each connection on a thread of its own: it
-is the way in, not a queue, so two chats' pages are two pages (measured: two
-300 ms calls, 614 ms before this change when the door answered one at a time;
-~310 ms after).
+never behind a bot's. The door serves each connection on a thread of its own, and the app's own
+requests are taken one in flight **per page** (`browser_bot.luau`): two chats'
+pages are two pages, at the wire and in the app. Measured: two 300 ms calls
+took 614 ms when the door answered one at a time (~310 ms now), and two pages
+holding their scripts open run at 2 at once in the app's drain (1 before). A
+`wait`'s polls name no ref, so they are armed `null` (unarmed) and never
+refused on a page's generation.
 
 **Five, a person's field stays the person's.** A node that asks for a password,
 a payment, a one-time code or a confirmation is marked sensitive in the

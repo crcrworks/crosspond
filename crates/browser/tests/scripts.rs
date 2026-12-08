@@ -41,7 +41,11 @@ class Node_ {
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   hasAttribute(name) { return this.attributes.has(name); }
   get labels() { return undefined; }
-  get innerText() { return this.textContent; }
+  // (A page's words, as `document.body.innerText` reads them: this element's
+  // own text and its subtree's.)
+  get innerText() {
+    return [this.textContent, ...this.childNodes.map((child) => (child.nodeType === 3 ? child.textContent : child.innerText || ''))].filter(Boolean).join(' ');
+  }
   focus() { this.focused = true; }
   scrollIntoView() {}
   scrollBy() {}
@@ -133,6 +137,18 @@ results.push({ what: 'password', sensitive: secret.sensitive, states: secret.sta
 // moved.
 const second = JSON.parse(run(SNAPSHOT));
 results.push({ what: 'again', generation: second.generation, nodes: second.nodes.length });
+// The polls a `wait` runs name no ref: armed at `null` they are never stale
+// (a poll armed at a generation of its own would answer "refs went stale"
+// on every page whose generation is not that one).
+const page = window.__zeronBrowser.generation;
+const waitText = JSON.parse(run(window.__substitute(ACT, { action: 'text', text: 'Settings', generation: undefined })));
+results.push({ what: 'wait-text', ok: waitText.ok, found: waitText.found, page });
+const waitSettled = JSON.parse(run(window.__substitute(ACT, { action: 'settled', generation: undefined })));
+results.push({ what: 'wait-settled', ok: waitSettled.ok, found: waitSettled.found });
+// (The same polls armed at a stale generation are refused: which is why the
+// host must not arm them.)
+const stalePoll = JSON.parse(run(window.__substitute(ACT, { action: 'text', text: 'Settings', generation: 0 })));
+results.push({ what: 'wait-stale', ok: stalePoll.ok, error: stalePoll.error });
 console.log(JSON.stringify(results));
 "#;
 
@@ -153,13 +169,13 @@ fn the_scripts_read_act_and_retire_a_ref_on_a_real_dom() {
         return;
     }
     let substitute = r#"
-window.__substitute = (script, { action, ref, generation }) => {
+window.__substitute = (script, { action, ref, text, generation }) => {
   const quote = (value) => (value === null || value === undefined ? 'null' : JSON.stringify(value));
   return script
     .replace('%GENERATION%', generation === undefined ? 'null' : String(generation))
     .replace('%ACTION%', quote(action))
     .replace('%REF%', quote(ref))
-    .replace('%TEXT%', 'null')
+    .replace('%TEXT%', quote(text))
     .replace('%KEY%', 'null')
     .replace('%DIRECTION%', 'null')
     .replace('%CLEAR%', 'true')
@@ -219,4 +235,20 @@ window.__substitute = (script, { action, ref, generation }) => {
     let again = &results[4];
     assert!(again["generation"].as_u64().unwrap() > generation, "a new snapshot's generation: {again}");
     assert!(again["nodes"].as_u64().unwrap() >= 3);
+
+    // A `wait`'s polls name no ref, so they are unarmed (`null`) and are
+    // never refused on a generation: `wait` works on a page whose
+    // generation has moved.
+    let wait_text = &results[5];
+    assert_eq!(wait_text["ok"], true, "an unarmed text poll: {wait_text}");
+    assert_eq!(wait_text["found"], true, "the text is on the page: {wait_text}");
+    assert!(wait_text["page"].as_u64().unwrap() >= 1);
+    let wait_settled = &results[6];
+    assert_eq!(wait_settled["ok"], true, "an unarmed settled poll: {wait_settled}");
+    assert_eq!(wait_settled["found"], true, "a page that is complete has settled: {wait_settled}");
+    // (Armed at a stale generation the same poll is refused — the bug the
+    // fix removed, and what a test that only armed it would see.)
+    let wait_stale = &results[7];
+    assert_eq!(wait_stale["ok"], false, "a poll armed at a stale generation: {wait_stale}");
+    assert!(wait_stale["error"].as_str().unwrap_or_default().contains("stale"));
 }

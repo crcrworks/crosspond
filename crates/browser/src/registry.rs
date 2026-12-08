@@ -505,13 +505,22 @@ impl Registry {
     }
 
     /// An act's script: each argument quoted as JSON, never pasted as text.
-    fn act_script(call: &BrowserCall, page_generation: u64) -> String {
+    ///
+    /// `page_generation` is the generation the act's refs were read at
+    /// (`Some`), or `None` for an act that names no ref (`text`, `settled`):
+    /// the script treats an armed `null` as unarmed, so a poll never goes
+    /// stale on a generation it never used.
+    fn act_script(call: &BrowserCall, page_generation: Option<u64>) -> String {
         let quoted = |value: Option<&str>| match value {
             Some(value) => serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into()),
             None => "null".into(),
         };
         let number = |value: Option<u32>, default: u32| value.unwrap_or(default).to_string();
-        ACT.replace("%GENERATION%", &page_generation.to_string())
+        let armed = match page_generation {
+            Some(generation) => generation.to_string(),
+            None => "null".to_owned(),
+        };
+        ACT.replace("%GENERATION%", &armed)
             .replace("%ACTION%", &quoted(Some(&call.verb())))
             .replace("%REF%", &quoted(call.reference()))
             .replace("%TEXT%", &quoted(call.text.as_deref()))
@@ -562,7 +571,7 @@ impl Registry {
             .await
             .map_err(|why| BrowserError::Refused { why })?;
         let answer = page
-            .evaluate(&Self::act_script(call, page_generation))
+            .evaluate(&Self::act_script(call, Some(page_generation)))
             .await
             .map_err(|why| BrowserError::Refused { why })?;
         let result: serde_json::Value =
@@ -631,7 +640,7 @@ impl Registry {
                         action: "text".into(),
                         text: Some(text.clone()),
                         ..Default::default()
-                    }, 0);
+                    }, None);
                     page.evaluate(&script)
                         .await
                         .ok()
@@ -648,7 +657,7 @@ impl Registry {
                     let script = Self::act_script(&BrowserCall {
                         action: "settled".into(),
                         ..Default::default()
-                    }, 0);
+                    }, None);
                     page.evaluate(&script)
                         .await
                         .ok()

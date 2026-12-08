@@ -44,10 +44,9 @@ local function answer(id: string?, ok: boolean, value: any, err: string?)
 	if not id or id == "" then
 		return
 	end
-	local now = answers:peek()
-	local next = table.clone(now)
-	next[id] = if ok then { ok = true, value = value } else { ok = false, error = err or "the page refused it" }
-	answers:set(next)
+	-- (Keyed, not a whole-map clone: two pages' answers can land in the same
+	-- turn, and a clone-then-set would drop one.)
+	answers:set_key(id, if ok then { ok = true, value = value } else { ok = false, error = err or "the page refused it" })
 end
 
 -- Run one of the host's scripts in a page, as the page says: its own `eval`,
@@ -91,45 +90,59 @@ local function page(web_id: string): any
 	return web
 end
 
--- Drain what the host asks: the page's own work, one request at a time (a
--- page's script answers once; the next request waits for it).
-local draining = false
-local function drain()
-	if draining then
-		return
+-- Drain what the host asks. **One request in flight per page**, not one for
+-- the whole window: two tabs are two pages, and their scripts run at the
+-- same time (the host's registry orders one page's calls; this is the scripts'
+-- half of the same rule). Each page's request keeps its own `busy` flag; a
+-- request for a page already busy waits for that page's turn.
+local busy: { [string]: boolean } = {}
+
+-- Take the first request for any page that is not busy (the list is the
+-- host's, in the order it asked).
+local function next_free(list: { any }): (number?, any)
+	for index, request in list do
+		local web_id = request and request.web
+		if type(web_id) == "string" and not busy[web_id] then
+			return index, request
+		end
 	end
-	draining = true
+	return nil, nil
+end
+
+local function drain()
 	-- (Read and taken in one turn: a request made while this runs is the
 	-- next turn's.)
 	local list = requests:peek()
 	if type(list) ~= "table" or #list == 0 then
-		draining = false
 		return
 	end
-	-- (A state's table is not a script's to change in place: the rest of the
-	-- list is written back as its own.)
-	local first = list[1]
+	local index, first = next_free(list)
+	if not first then
+		return
+	end
 	local rest = table.clone(list)
-	table.remove(rest, 1)
-	-- (The next request waits for this one: a page's `eval` answers on a
-	-- later turn, and `done` is what lets the drain take the next.)
+	table.remove(rest, index)
 	requests:set(rest)
+	local web_id, op, arg = first.web, first.op, first.arg
+	if op == "make" then
+		local made = M.make(first.owner or web_id, web_id, arg)
+		answer(first.id, made ~= nil, nil, if made then nil else "the window could not make the page")
+		drain()
+		return
+	end
+	-- (This page is busy until its script answers, and only its own requests
+	-- wait: `done` frees it, and whatever the list holds then, this page's
+	-- next request included, is taken.)
+	busy[web_id] = true
 	local done = function(ok: boolean, value: any, err: string?)
 		answer(first.id, ok, value, err)
-		draining = false
+		busy[web_id] = nil
 		-- (A request that came while this one ran: the effect that noticed
 		-- it was told this turn was busy, so it is taken on the next.)
 		local list = requests:peek()
 		if type(list) == "table" and #list > 0 then
 			ui.after(0, drain)
 		end
-	end
-
-	local web_id, op, arg = first.web, first.op, first.arg
-	if op == "make" then
-		local made = M.make(first.owner or web_id, web_id, arg)
-		done(made ~= nil, nil, if made then nil else "the window could not make the page")
-		return
 	end
 	local web = page(web_id)
 	if not web then
@@ -172,6 +185,21 @@ local function drain()
 		end)
 	else
 		done(false, nil, `the host asked for \`{op}\`, which a page does not do`)
+	end
+end
+
+-- Start what is free now: called as the list changes, and again after a
+-- request's turn ends.
+local function pump()
+	drain()
+	local list = requests:peek()
+	if type(list) == "table" then
+		for _, request in list do
+			if request and type(request.web) == "string" and not busy[request.web] then
+				ui.after(0, drain)
+				return
+			end
+		end
 	end
 end
 
@@ -278,7 +306,7 @@ function M.install()
 	installed = true
 	ui.effect(function()
 		if requests:get() ~= nil then
-			drain()
+			pump()
 		end
 	end)
 	-- (What the host reads of each page: its address, title and whether it
