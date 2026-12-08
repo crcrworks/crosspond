@@ -1219,8 +1219,8 @@ async fn the_worker_name_is_reserved_in_any_case() {
 
     // Every case of the name is the worker itself, and the worker is the run a
     // thread that names no subbot is — so it writes no identity of its own.
-    // (One spawn is held back for the shadowing row below: a turn starts at
-    // most three threads.)
+    // (Three spawns in one turn are fine since issue #453: the open cap, not a
+    // per-turn one, is what bounds a bot.)
     for named in ["worker", "Worker"] {
         let spawned = rig
             .spawn(json!({ "botId": "ada", "brief": "tidy the shed notes", "subbot": named }))

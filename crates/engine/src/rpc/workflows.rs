@@ -831,21 +831,17 @@ impl EngineRpc {
                 RpcError::Failed(format!("chat {parent_chat_id} is gone: no work to review"))
             })?;
         let bot = self.review_bot(run)?;
-        // Admission (issue #406): a review thread is a thread of the work's bot,
-        // so it counts against that bot's open threads exactly as a spawned one
-        // does. It was a way round the cap before this — and it is not the
-        // turn's cohort, because the engine opens it (a stage's edge), not the
-        // model mid-turn.
+        // Admission (issue #406, #453): a review thread is a thread of the
+        // work's bot, so it passes the same check a spawned one does and counts
+        // against that bot's open threads — one reading of the cap for every
+        // path that starts a bot thread, rather than a second copy of the rule
+        // here. It was a way round the cap before #406. (The per-turn cap it
+        // also used to bypass is gone: it refused ordinary work, and the open
+        // cap is what bounds a runaway loop.)
         if let Some(threads) = self.doc_host.bot_threads() {
             let limits = self.resolved_thread_limits(&bot);
-            let open = threads.open_of_bot(&bot.id);
-            if open as u32 >= limits.open_per_bot {
-                return Err(RpcError::Failed(format!(
-                    "{} already has {open} threads running (the limit is {}): wait for one to come back before opening a review",
-                    bot.name.trim(),
-                    limits.open_per_bot
-                )));
-            }
+            crate::bot_thread_spawn::admit_thread(&threads, &bot, &limits)
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
         }
         // Who reviews, and what it runs: through the one chain (issue #387) —
         // this bot's override → the account's default → the bot's thread model,
@@ -1810,9 +1806,10 @@ impl EngineRpc {
             ));
         }
         // The ledger's own bound, interpolated rather than written twice (the
-        // `8` this used to say by hand): a fan-out is not a bot thread, so the
-        // per-bot thread limits (issue #406) do not move it — they bound what one
-        // turn and one bot start, and this bounds one stage's children.
+        // `8` this used to say by hand): a fan-out child is a chat the engine
+        // builds for a stage, not a bot thread, so the bot thread limits
+        // (issue #406, #453) do not move it — they bound what a bot has open,
+        // and this bounds one stage's children.
         if p.children.len() > workflows::FANOUT_CHILDREN {
             return Err(RpcError::BadParams(format!(
                 "a fan-out has at most {} children and this one names {}: more is several \

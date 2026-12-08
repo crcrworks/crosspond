@@ -81,9 +81,11 @@ const KEEP_ARTIFACTS: usize = 50;
 const KEEP_FANOUTS: usize = 20;
 /// The most children one fan-out may name: the ledger's own bound, so a fan-out
 /// cannot outgrow what a join and a stage's evidence were designed for. It is
-/// separate from the per-bot thread limits (issue #406): those bound what a turn
-/// and a bot start, this bounds one stage's children — and a refusal names it
-/// rather than the literal it used to repeat.
+/// deliberately separate from the bot thread limits (issue #406, #453): a
+/// fan-out child is a chat the engine builds for a stage, not a thread the bot
+/// started, so the bot's open-thread cap does not count it — this bounds a
+/// stage's children, and a refusal names it rather than the literal it used to
+/// repeat.
 pub const FANOUT_CHILDREN: usize = 8;
 
 /// How much of one child's handover the ledger accepts: the evidence is the

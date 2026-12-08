@@ -1234,14 +1234,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let answer = engine::get().call("SetBotBinding", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
-    // A bot's own thread limits (issue #406), from its settings pane:
-    // `SetBotThreadLimits` takes the three caps whole, and a field the person
-    // left on the device's default is sent as nil rather than a copied number —
-    // so a bot follows a change to the device's defaults instead of pinning a
-    // copy of what they were the day it was configured.
+    // A bot's own thread limits (issue #406, revised by #453), from its
+    // settings pane: `SetBotThreadLimits` takes the caps whole, and a field the
+    // person left on the device's default is sent as nil rather than a copied
+    // number — so a bot follows a change to the device's defaults instead of
+    // pinning a copy of what they were the day it was configured.
     host.async_action("sessions.set_bot_thread_limits", move |args| async move {
         let mut params = json!({ "botId": args.field("bot").map(text).unwrap_or_default() });
-        for key in ["perTurn", "openPerBot", "maxPerTask"] {
+        for key in ["openPerBot", "maxPerTask"] {
             match args.field(key).and_then(Value::as_f64) {
                 Some(n) if n >= 1.0 => params[key] = Json::from(n.round() as u64),
                 _ => {}
@@ -1966,7 +1966,7 @@ fn send_mode_of(mode: &Json) -> Value {
     mode.as_str().map_or(Value::Nil, Value::from)
 }
 
-/// A bot's own thread limits as the scripts read them (issue #406): the three
+/// A bot's own thread limits as the scripts read them (issue #406, #453): the
 /// caps it overrides, a field absent when the device's choice holds instead.
 fn thread_limits_of(limits: &Json) -> Value {
     let cap = |key: &str| {
@@ -1975,7 +1975,6 @@ fn thread_limits_of(limits: &Json) -> Value {
             .map_or(Value::Nil, |n| Value::from(n as f64))
     };
     Value::record([
-        ("perTurn", cap("perTurn")),
         ("openPerBot", cap("openPerBot")),
         ("maxPerTask", cap("maxPerTask")),
     ])
@@ -2505,8 +2504,8 @@ impl Sessions {
                         )
                         .unwrap_or(Value::List(vec![].into())),
                     ),
-                    // This bot's own thread limits (issue #406), over this
-                    // device's: `{perTurn?, openPerBot?, maxPerTask?}`, a field
+                    // This bot's own thread limits (issue #406, #453), over
+                    // this device's: `{openPerBot?, maxPerTask?}`, a field
                     // absent meaning "the device's choice". One shape here
                     // (an empty record when nothing is overridden), so the
                     // pane's steppers read one thing.
