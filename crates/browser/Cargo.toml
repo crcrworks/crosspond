@@ -1,0 +1,19 @@
+[package]
+name = "zeron-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The wire the engine and the zgx host speak (`BrowserCall` and its answers).
+zeron-proto.workspace = true
+# One queue per tab: a page's script can take a second, and another tab's
+# call must not wait on it.
+tokio = { workspace = true, features = ["sync"] }
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }

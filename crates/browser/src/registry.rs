@@ -1,0 +1,728 @@
+//! The tabs: one registry by owner, one queue by tab, and the acts a caller
+//! takes on them (issue #472).
+//!
+//! The host that owns the pages (`apps/zgx/src/browser.rs`) gives the registry
+//! a way to make one ([`Pages`]) and tells it when a page moved on
+//! ([`Registry::changed`]); everything else — who may name which tab, what a
+//! snapshot holds, which refs are still good, and how two calls on one page are
+//! ordered — lives here so it is tested without a window.
+//!
+//! **One queue per tab, not one for the service.** A call holds its tab's
+//! queue for as long as it runs (a page's script can take a second); another
+//! tab's call takes its own queue and goes ahead. The table itself is a
+//! `RefCell` on the host's thread and no borrow of it is held across an await.
+//!
+//! **Nothing in a tab outlives its page.** `close` drops the page and the
+//! refs; a ref of another generation is [`BrowserError::StaleRef`].
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use zeron_proto::browser::{
+    ACTIONS, BrowserCall, BrowserError, BrowserReply, MAX_WAIT_MS, Snapshot, TabInfo,
+};
+
+use crate::Page;
+use crate::script::{ACT, SNAPSHOT};
+use crate::snapshot::{is_sensitive, parse_snapshot};
+
+/// How many tabs one caller may hold, and how many the host keeps at all.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub per_owner: usize,
+    pub total: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            per_owner: 8,
+            total: 32,
+        }
+    }
+}
+
+/// How the host makes a page for a tab: an `http(s)` address already checked,
+/// and what the caller said it is for. A refusal is the host's words.
+pub type Pages = Rc<dyn Fn(&str, &BrowserCall) -> Result<Rc<dyn Page>, String>>;
+
+/// One ref a snapshot handed out: what acting on it means, and whether it is
+/// the person's to touch.
+#[derive(Clone, Debug)]
+struct Held {
+    name: String,
+    role: String,
+    sensitive: bool,
+    generation: u64,
+}
+
+struct Tab {
+    page: Rc<dyn Page>,
+    owner: String,
+    title: Option<String>,
+    /// The last address the tab was sent to (the page's own `url` may lag it).
+    url: String,
+    /// Bumped whenever the page moved on; a ref of an older generation is
+    /// stale.
+    generation: u64,
+    refs: BTreeMap<String, Held>,
+    taken_over: bool,
+    visible: bool,
+    last_used: u64,
+    /// Its own queue: held for the length of one call on this tab.
+    queue: Rc<tokio::sync::Mutex<()>>,
+}
+
+struct State {
+    tabs: BTreeMap<String, Tab>,
+    next: u64,
+}
+
+/// A registry of pages, by the caller (a chat) that opened them.
+pub struct Registry {
+    limits: Limits,
+    pages: Pages,
+    state: RefCell<State>,
+}
+
+impl Registry {
+    pub fn new(pages: Pages, limits: Limits) -> Self {
+        Self {
+            limits,
+            pages,
+            state: RefCell::new(State {
+                tabs: BTreeMap::new(),
+                next: 0,
+            }),
+        }
+    }
+
+    /// The tab a call means: the one it names, else the owner's showing tab,
+    /// else the owner's last used. Another chat's tab is no tab.
+    pub fn resolve(&self, owner: &str, named: Option<&str>) -> Result<String, BrowserError> {
+        let state = self.state.borrow();
+        match named.map(str::trim).filter(|tab| !tab.is_empty()) {
+            Some(tab) => match state.tabs.get(tab) {
+                Some(held) if held.owner == owner => Ok(tab.to_owned()),
+                _ => Err(BrowserError::NoSuchTab {
+                    tab: tab.to_owned(),
+                }),
+            },
+            None => state
+                .tabs
+                .iter()
+                .filter(|(_, tab)| tab.owner == owner)
+                .max_by_key(|(id, tab)| (tab.visible, tab.last_used, (*id).clone()))
+                .map(|(id, _)| id.to_string())
+                .ok_or_else(|| BrowserError::NoSuchTab {
+                    tab: "current".into(),
+                }),
+        }
+    }
+
+    fn info_of(tab: &Tab) -> TabInfo {
+        TabInfo {
+            id: String::new(),
+            owner: tab.owner.clone(),
+            title: tab.title.clone(),
+            url: if tab.url.is_empty() { tab.page.url() } else { tab.url.clone() },
+            page_title: tab.page.title(),
+            loading: tab.page.loading(),
+            taken_over: tab.taken_over,
+            visible: tab.visible,
+        }
+    }
+
+    /// The tabs one caller holds, in the order they were opened.
+    pub fn tabs(&self, owner: &str) -> Vec<TabInfo> {
+        let state = self.state.borrow();
+        state
+            .tabs
+            .iter()
+            .filter(|(_, tab)| tab.owner == owner)
+            .map(|(id, tab)| {
+                let mut info = Self::info_of(tab);
+                info.id = id.clone();
+                info
+            })
+            .collect()
+    }
+
+    /// Every tab the host holds (the app's panel reads this to show them).
+    pub fn all(&self) -> Vec<TabInfo> {
+        let state = self.state.borrow();
+        state
+            .tabs
+            .iter()
+            .map(|(id, tab)| {
+                let mut info = Self::info_of(tab);
+                info.id = id.clone();
+                info
+            })
+            .collect()
+    }
+
+    /// One tab's page, by id, if it is the owner's.
+    pub fn page_of(&self, owner: &str, id: &str) -> Option<Rc<dyn Page>> {
+        self.state
+            .borrow()
+            .tabs
+            .get(id)
+            .filter(|tab| tab.owner == owner)
+            .map(|tab| tab.page.clone())
+    }
+
+    /// A tab whose page changed under a caller (a navigation, a DOM swap): its
+    /// refs are retired, and the next call with one is told to take a new one.
+    pub fn changed(&self, id: &str) {
+        // (The refs stay, one generation behind: a call naming one is told it
+        // is stale, not that it never existed.)
+        if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
+            tab.generation += 1;
+        }
+    }
+
+    /// The person is using the tab: calls that act on its page are refused
+    /// until they hand it back.
+    pub fn take_over(&self, id: &str) {
+        if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
+            tab.taken_over = true;
+            tab.url = tab.page.url();
+        }
+    }
+
+    /// The person let go: a caller may act on it again, with a new snapshot.
+    pub fn release(&self, id: &str) {
+        if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
+            tab.taken_over = false;
+            tab.generation += 1;
+            tab.url = tab.page.url();
+        }
+    }
+
+    /// Whether the app's panel is showing the tab (a person can watch it).
+    pub fn set_visible(&self, id: &str, visible: bool) {
+        if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
+            tab.visible = visible;
+        }
+    }
+
+    /// The person closed the tab in the app: its page goes, and any call
+    /// naming it from now on is told there is no such tab.
+    pub fn closed_by_person(&self, id: &str) {
+        if let Some(tab) = self.state.borrow_mut().tabs.remove(id) {
+            tab.page.close();
+        }
+    }
+
+    /// The whole of what a caller may ask, dispatched to its tab.
+    pub async fn call(&self, owner: &str, call: BrowserCall) -> Result<BrowserReply, BrowserError> {
+        let action = call.verb();
+        match action.as_str() {
+            "list" => {
+                return Ok(BrowserReply {
+                    action,
+                    tabs: self.tabs(owner),
+                    ..Default::default()
+                });
+            }
+            "open" => return self.open(owner, &call, &action).await,
+            _ if !ACTIONS.contains(&action.as_str()) => {
+                return Err(BrowserError::Refused {
+                    why: format!(
+                        "`{action}` is not a browser action (one of: {})",
+                        ACTIONS.join(", ")
+                    ),
+                });
+            }
+            _ => {}
+        }
+        let id = self.resolve(owner, call.tab.as_deref())?;
+        // The tab's queue, cloned out so the table's borrow ends before the
+        // await: another tab's call takes its own and never waits on this one.
+        let queue = match self.state.borrow().tabs.get(&id) {
+            Some(tab) => tab.queue.clone(),
+            None => {
+                return Err(BrowserError::NoSuchTab {
+                    tab: id,
+                });
+            }
+        };
+        let _turn = queue.lock().await;
+        // (A tab closed while this call waited for its turn is gone.)
+        if !self.state.borrow().tabs.contains_key(&id) {
+            return Err(BrowserError::NoSuchTab { tab: id });
+        }
+        match action.as_str() {
+            "close" => self.close(&id, &action),
+            "navigate" => self.navigate(&id, &call, &action).await,
+            "snapshot" => self.snapshot(&id, &action).await,
+            "click" | "fill" | "press" | "scroll" => self.act(&id, &call, &action).await,
+            "wait" => self.wait(&id, &call, &action).await,
+            "back" | "forward" | "reload" => self.go(&id, &action),
+            "screenshot" => self.screenshot(&id, &call, &action),
+            _ => self.status(&id, &action),
+        }
+    }
+
+    async fn open(
+        &self,
+        owner: &str,
+        call: &BrowserCall,
+        action: &str,
+    ) -> Result<BrowserReply, BrowserError> {
+        let url = call
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| BrowserError::Refused {
+                why: "`open` needs a `url`".into(),
+            })?;
+        let (held, total) = {
+            let state = self.state.borrow();
+            (
+                state.tabs.values().filter(|tab| tab.owner == owner).count(),
+                state.tabs.len(),
+            )
+        };
+        if held >= self.limits.per_owner {
+            return Err(BrowserError::Refused {
+                why: format!(
+                    "this chat holds {} tabs already (the limit): close one before opening another",
+                    self.limits.per_owner
+                ),
+            });
+        }
+        if total >= self.limits.total {
+            // (Another chat's least recently used tab, one nobody took over,
+            // gives its place up: the host is a window, not a tab farm.)
+            let idle = self
+                .state
+                .borrow()
+                .tabs
+                .iter()
+                .filter(|(_, tab)| tab.owner != owner && !tab.taken_over)
+                .min_by_key(|(_, tab)| tab.last_used)
+                .map(|(id, _)| id.to_string());
+            match idle {
+                Some(idle) => self.closed_by_person(&idle),
+                None => {
+                    return Err(BrowserError::Refused {
+                        why: format!("this host holds {} tabs, none of them idle", self.limits.total),
+                    });
+                }
+            }
+        }
+        let page = (self.pages)(owner, call).map_err(|why| BrowserError::Refused { why })?;
+        page.navigate(url)
+            .map_err(|why| BrowserError::Refused { why })?;
+        let mut state = self.state.borrow_mut();
+        state.next += 1;
+        let id = format!("tab-{}", state.next);
+        let tab = Tab {
+            page,
+            owner: owner.to_owned(),
+            title: call.title.clone(),
+            url: url.to_owned(),
+            generation: 1,
+            refs: BTreeMap::new(),
+            taken_over: false,
+            visible: true,
+            last_used: now(),
+            queue: Rc::new(tokio::sync::Mutex::new(())),
+        };
+        let mut info = Self::info_of(&tab);
+        info.id = id.clone();
+        state.tabs.insert(id, tab);
+        drop(state);
+        Ok(BrowserReply {
+            action: action.to_owned(),
+            tabs: self.tabs(owner),
+            tab: Some(info),
+            said: Some(format!("opened {url}")),
+            ..Default::default()
+        })
+    }
+
+    fn touch(&self, id: &str) {
+        if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
+            tab.last_used = now();
+        }
+    }
+
+    fn close(&self, id: &str, action: &str) -> Result<BrowserReply, BrowserError> {
+        let removed = self.state.borrow_mut().tabs.remove(id);
+        match removed {
+            Some(tab) => {
+                tab.page.close();
+                Ok(BrowserReply {
+                    action: action.to_owned(),
+                    said: Some(format!("closed {}", if tab.url.is_empty() { id } else { &tab.url })),
+                    ..Default::default()
+                })
+            }
+            None => Err(BrowserError::NoSuchTab { tab: id.to_owned() }),
+        }
+    }
+
+    async fn navigate(
+        &self,
+        id: &str,
+        call: &BrowserCall,
+        action: &str,
+    ) -> Result<BrowserReply, BrowserError> {
+        let url = call
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| BrowserError::Refused {
+                why: "`navigate` needs a `url`".into(),
+            })?;
+        self.check_page(id)?;
+        let page = self.page(id)?;
+        page.navigate(url)
+            .map_err(|why| BrowserError::Refused { why })?;
+        self.changed(id);
+        if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
+            tab.url = url.to_owned();
+        }
+        page.settle(Duration::from_secs(5)).await;
+        self.touch(id);
+        Ok(BrowserReply {
+            action: action.to_owned(),
+            tab: self.info(id),
+            said: Some(format!("went to {url}")),
+            ..Default::default()
+        })
+    }
+
+    async fn snapshot(&self, id: &str, action: &str) -> Result<BrowserReply, BrowserError> {
+        self.check_page(id)?;
+        let page = self.page(id)?;
+        let answer = page
+            .evaluate(SNAPSHOT)
+            .await
+            .map_err(|why| BrowserError::Refused { why })?;
+        let snapshot = self.read(id, &answer)?;
+        self.touch(id);
+        Ok(BrowserReply {
+            action: action.to_owned(),
+            tab: self.info(id),
+            snapshot: Some(snapshot),
+            said: Some("took a snapshot".into()),
+            ..Default::default()
+        })
+    }
+
+    /// Read an answer into a snapshot and keep its refs for the tab.
+    fn read(&self, id: &str, answer: &str) -> Result<Snapshot, BrowserError> {
+        let snapshot = parse_snapshot(id, answer).map_err(|why| BrowserError::Refused { why })?;
+        let mut state = self.state.borrow_mut();
+        let Some(tab) = state.tabs.get_mut(id) else {
+            return Err(BrowserError::NoSuchTab { tab: id.to_owned() });
+        };
+        tab.generation += 1;
+        let generation = tab.generation;
+        tab.refs = snapshot
+            .nodes
+            .iter()
+            .map(|node| {
+                (
+                    node.reference.clone(),
+                    Held {
+                        name: node.name.clone(),
+                        role: node.role.clone(),
+                        sensitive: is_sensitive(node),
+                        generation,
+                    },
+                )
+            })
+            .collect();
+        let mut snapshot = snapshot;
+        snapshot.generation = generation;
+        Ok(snapshot)
+    }
+
+    fn page(&self, id: &str) -> Result<Rc<dyn Page>, BrowserError> {
+        self.state
+            .borrow()
+            .tabs
+            .get(id)
+            .map(|tab| tab.page.clone())
+            .ok_or_else(|| BrowserError::NoSuchTab { tab: id.to_owned() })
+    }
+
+    fn check_page(&self, id: &str) -> Result<(), BrowserError> {
+        let state = self.state.borrow();
+        let Some(tab) = state.tabs.get(id) else {
+            return Err(BrowserError::NoSuchTab { tab: id.to_owned() });
+        };
+        if tab.taken_over {
+            return Err(BrowserError::TakenOver { tab: id.to_owned() });
+        }
+        Ok(())
+    }
+
+    fn info(&self, id: &str) -> Option<TabInfo> {
+        self.state.borrow().tabs.get(id).map(|tab| {
+            let mut info = Self::info_of(tab);
+            info.id = id.to_owned();
+            info
+        })
+    }
+
+    /// The ref a call names, checked against the tab's live snapshot.
+    fn held(&self, id: &str, reference: &str) -> Result<Held, BrowserError> {
+        let state = self.state.borrow();
+        let Some(tab) = state.tabs.get(id) else {
+            return Err(BrowserError::NoSuchTab { tab: id.to_owned() });
+        };
+        match tab.refs.get(reference) {
+            Some(held) if held.generation == tab.generation => Ok(held.clone()),
+            Some(_) => Err(BrowserError::StaleRef {
+                reference: reference.to_owned(),
+            }),
+            None => Err(BrowserError::UnknownRef {
+                reference: reference.to_owned(),
+            }),
+        }
+    }
+
+    /// An act's script: each argument quoted as JSON, never pasted as text.
+    fn act_script(call: &BrowserCall) -> String {
+        let quoted = |value: Option<&str>| match value {
+            Some(value) => serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into()),
+            None => "null".into(),
+        };
+        let number = |value: Option<u32>, default: u32| value.unwrap_or(default).to_string();
+        ACT.replace("%ACTION%", &quoted(Some(&call.verb())))
+            .replace("%REF%", &quoted(call.reference()))
+            .replace("%TEXT%", &quoted(call.text.as_deref()))
+            .replace("%KEY%", &quoted(call.key.as_deref()))
+            .replace("%DIRECTION%", &quoted(call.direction.as_deref()))
+            .replace(
+                "%CLEAR%",
+                if call.clear.unwrap_or(true) { "true" } else { "false" },
+            )
+            .replace("%TIMES%", &number(call.times, 3))
+            .replace("%AMOUNT%", &number(call.amount, 400))
+    }
+
+    async fn act(
+        &self,
+        id: &str,
+        call: &BrowserCall,
+        action: &str,
+    ) -> Result<BrowserReply, BrowserError> {
+        self.check_page(id)?;
+        let reference = call.reference().map(str::to_owned);
+        let held = match &reference {
+            Some(reference) => Some(self.held(id, reference)?),
+            None if action == "press" => None,
+            None => {
+                return Err(BrowserError::Refused {
+                    why: format!("`{action}` acts on an element: name its `ref` from a snapshot"),
+                });
+            }
+        };
+        if let Some(held) = &held {
+            // A person's field is a person's: nothing typed into it, nothing
+            // clicked in it, on a model's word.
+            if held.sensitive {
+                return Err(BrowserError::Sensitive {
+                    reference: reference.clone().unwrap_or_default(),
+                    why: format!("{} {}", held.role, held.name).trim().to_owned(),
+                });
+            }
+        }
+        let page = self.page(id)?;
+        let answer = page
+            .evaluate(&Self::act_script(call))
+            .await
+            .map_err(|why| BrowserError::Refused { why })?;
+        let result: serde_json::Value =
+            serde_json::from_str(&answer).unwrap_or(serde_json::Value::Null);
+        if result.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
+            let why = result
+                .get("error")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("the page refused the action")
+                .to_owned();
+            // A node the page's own tree dropped is a stale ref, said so.
+            if why.contains("stale") {
+                self.changed(id);
+                if let Some(reference) = reference {
+                    return Err(BrowserError::StaleRef { reference });
+                }
+            }
+            return Err(BrowserError::Refused { why });
+        }
+        // (A click that navigated, or a press that submitted, retires the
+        // refs: the page says whether it moved.)
+        let changed = result
+            .get("changed")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        if changed && matches!(action, "click" | "press") {
+            self.changed(id);
+        }
+        self.touch(id);
+        let said = result
+            .get("said")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| action.to_owned());
+        Ok(BrowserReply {
+            action: action.to_owned(),
+            tab: self.info(id),
+            said: Some(said),
+            ..Default::default()
+        })
+    }
+
+    async fn wait(
+        &self,
+        id: &str,
+        call: &BrowserCall,
+        action: &str,
+    ) -> Result<BrowserReply, BrowserError> {
+        self.check_page(id)?;
+        let page = self.page(id)?;
+        let until = Instant::now() + Duration::from_millis(call.wait_ms().min(MAX_WAIT_MS));
+        let text = call
+            .text_as
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        let reference = call.reference().map(str::to_owned);
+        let mut polls = 0;
+        let found;
+        loop {
+            polls += 1;
+            let found_now = match (&text, &reference) {
+                (Some(text), _) => {
+                    let script = Self::act_script(&BrowserCall {
+                        action: "text".into(),
+                        text: Some(text.clone()),
+                        ..Default::default()
+                    });
+                    page.evaluate(&script)
+                        .await
+                        .ok()
+                        .and_then(|answer| found_in(&answer))
+                        .unwrap_or(false)
+                }
+                (None, Some(reference)) => self
+                    .state
+                    .borrow()
+                    .tabs
+                    .get(id)
+                    .is_some_and(|tab| tab.refs.contains_key(reference)),
+                _ => {
+                    let script = Self::act_script(&BrowserCall {
+                        action: "settled".into(),
+                        ..Default::default()
+                    });
+                    page.evaluate(&script)
+                        .await
+                        .ok()
+                        .and_then(|answer| found_in(&answer))
+                        .unwrap_or(false)
+                }
+            };
+            if found_now || Instant::now() >= until {
+                found = found_now;
+                break;
+            }
+            page.pause(Duration::from_millis(150)).await;
+        }
+        self.touch(id);
+        let said = match (&text, &reference, found) {
+            (_, _, false) => format!("waited {} ms, and it did not come", call.wait_ms()),
+            (Some(text), _, true) => format!("`{text}` appeared ({polls} polls)"),
+            (None, Some(reference), true) => format!("`{reference}` is in the page ({polls} polls)"),
+            (None, None, true) => format!("the page settled ({polls} polls)"),
+        };
+        Ok(BrowserReply {
+            action: action.to_owned(),
+            tab: self.info(id),
+            said: Some(said),
+            ..Default::default()
+        })
+    }
+
+    fn go(&self, id: &str, action: &str) -> Result<BrowserReply, BrowserError> {
+        self.check_page(id)?;
+        let page = self.page(id)?;
+        match action {
+            "back" => page.back(),
+            "forward" => page.forward(),
+            _ => page.reload(),
+        }
+        .map_err(|why| BrowserError::Refused { why })?;
+        self.changed(id);
+        self.touch(id);
+        Ok(BrowserReply {
+            action: action.to_owned(),
+            tab: self.info(id),
+            said: Some(match action {
+                "back" => "went back".to_owned(),
+                "forward" => "went forward".to_owned(),
+                _ => "reloaded".to_owned(),
+            }),
+            ..Default::default()
+        })
+    }
+
+    fn screenshot(
+        &self,
+        id: &str,
+        call: &BrowserCall,
+        action: &str,
+    ) -> Result<BrowserReply, BrowserError> {
+        self.check_page(id)?;
+        let page = self.page(id)?;
+        let (png, width, height) = page
+            .screenshot(call.max_side.unwrap_or(1280))
+            .map_err(|why| BrowserError::Refused { why })?;
+        Ok(BrowserReply {
+            action: action.to_owned(),
+            tab: self.info(id),
+            png: Some(png),
+            width: Some(width),
+            height: Some(height),
+            said: Some("took a picture of the page".into()),
+            ..Default::default()
+        })
+    }
+
+    fn status(&self, id: &str, action: &str) -> Result<BrowserReply, BrowserError> {
+        let info = self
+            .info(id)
+            .ok_or_else(|| BrowserError::NoSuchTab { tab: id.to_owned() })?;
+        Ok(BrowserReply {
+            action: action.to_owned(),
+            tab: Some(info),
+            ..Default::default()
+        })
+    }
+}
+
+fn found_in(answer: &str) -> Option<bool> {
+    serde_json::from_str::<serde_json::Value>(answer)
+        .ok()?
+        .get("found")
+        .and_then(serde_json::Value::as_bool)
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
