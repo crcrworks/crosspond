@@ -1057,6 +1057,194 @@ async fn creation_and_configuration_refuse_by_name() {
     rig.core.shutdown().await;
 }
 
+/// A subbot says when to use it, in the person's words (issue #452): the
+/// description is written at birth, changed on its own, and taken away again
+/// without touching the rest of the row. The `worker` has none — it is the bot
+/// itself — and a description longer than a sentence is refused by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subbot_says_when_to_use_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+    let created = rig
+        .create_subbot(json!({
+            "subbotId": "ada-reviewer",
+            "name": "reviewer",
+            "description": "  Reviews a diff, never the author.  ",
+            "scope": "own",
+            "ownerBotId": "ada",
+        }))
+        .await
+        .expect("createSubbot");
+    assert_eq!(
+        created["description"],
+        json!("Reviews a diff, never the author."),
+        "the row keeps the trimmed sentence"
+    );
+
+    let changed = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada-reviewer", "description": "Reviews a plan, never the author." }),
+        )
+        .await
+        .expect("configureSubbot");
+    assert_eq!(changed["description"], json!("Reviews a plan, never the author."));
+    assert_eq!(changed["name"], json!("reviewer"), "only what was named changed");
+
+    // A description left out is the one it keeps; `clearDescription` takes it
+    // away, which is the only way to say "none" (an empty string is none too).
+    let kept = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada-reviewer", "readOnly": true }),
+        )
+        .await
+        .expect("configureSubbot");
+    assert_eq!(kept["description"], json!("Reviews a plan, never the author."));
+    let cleared = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada-reviewer", "clearDescription": true }),
+        )
+        .await
+        .expect("configureSubbot");
+    assert!(cleared.get("description").is_none(), "{cleared}");
+
+    let two_things = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({
+                "subbotId": "ada-reviewer",
+                "description": "one",
+                "clearDescription": true,
+            }),
+        )
+        .await
+        .expect_err("writing and clearing at once");
+    assert!(two_things.contains("clearDescription"), "{two_things}");
+
+    let too_long = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada-reviewer", "description": "x".repeat(501) }),
+        )
+        .await
+        .expect_err("a description is a sentence");
+    assert!(too_long.contains("500"), "{too_long}");
+
+    // The worker is the bot itself: it needs no introduction, and the prompt
+    // introduces the bot before it lists specialists.
+    let worker = rig
+        .rpc(
+            methods::CONFIGURE_SUBBOT,
+            json!({ "subbotId": "ada:worker", "description": "does things" }),
+        )
+        .await
+        .expect_err("the worker needs no description");
+    assert!(worker.contains("worker"), "{worker}");
+    rig.core.shutdown().await;
+}
+
+/// The bot's own conversation is told which specialists it may hand work to
+/// (issue #452): each subbot's name, what it is for and whether its runs are
+/// read-only, so naming one on `create_thread` is a choice rather than a guess
+/// from its name. The listing is the bot's own (`ListSubbots {botId}`): its own
+/// subbots and the shared ones, never a retired one, and never its `worker`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_conversation_lists_the_subbots_it_may_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot("ada", "Ada").await;
+    rig.create_subbot(json!({
+        "subbotId": "ada-impl",
+        "name": "implementer",
+        "description": "Builds the change and runs the tests.",
+        "scope": "own",
+        "ownerBotId": "ada",
+    }))
+    .await
+    .expect("createSubbot");
+    rig.create_subbot(json!({
+        "subbotId": "critic",
+        "name": "reviewer",
+        "description": "Reviews a diff, never the author.",
+        "scope": "shared",
+        "readOnly": true,
+    }))
+    .await
+    .expect("createSubbot");
+    rig.create_subbot(json!({
+        "subbotId": "retired-reviewer",
+        "name": "old reviewer",
+        "description": "Not used any more.",
+        "scope": "shared",
+    }))
+    .await
+    .expect("createSubbot");
+    rig.rpc(
+        methods::SET_SUBBOT_DONE,
+        json!({ "subbotId": "retired-reviewer", "done": true }),
+    )
+    .await
+    .expect("retire it");
+    // The description is the row's, so every surface that reads the row (the
+    // app, the MCP tools) has it, not only the prompt.
+    let listed = rig.subbots(Some("ada")).await;
+    let implementer = listed
+        .iter()
+        .find(|row| row["id"] == json!("ada-impl"))
+        .expect("implementer listed");
+    assert_eq!(
+        implementer["description"],
+        json!("Builds the change and runs the tests.")
+    );
+
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": chat, "text": "what should I hand off?" }),
+    )
+    .await
+    .expect("queueMessage");
+    rig.wait_for("the bot's own turn ran", |rig| {
+        rig.ran()
+            .iter()
+            .any(|request| request.prompt.contains("## Your subbots"))
+    })
+    .await;
+    let run = rig
+        .ran()
+        .into_iter()
+        .filter(|request| request.prompt.contains("## Your subbots"))
+        .next_back()
+        .expect("the listing reached the prompt");
+    let prompt = run.prompt;
+    assert!(
+        prompt.contains("- `implementer` — Builds the change and runs the tests."),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("- `reviewer` — Reviews a diff, never the author. (read-only)"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("old reviewer"), "a retired subbot starts no run: {prompt}");
+    assert!(!prompt.contains("- `worker`"), "the worker is the bot itself: {prompt}");
+
+    // A thread's prompt does not repeat it: only the bot's own conversation
+    // starts threads, and a worker has no specialists of its own.
+    rig.spawn(json!({ "botId": "ada", "brief": "tidy the pond notes" }))
+        .await
+        .expect("spawnBotThread");
+    rig.wait_for("the thread ran", |rig| {
+        rig.ran().iter().any(|request| request.prompt.contains("tidy the pond notes"))
+    })
+    .await;
+    let thread = rig.run_containing("tidy the pond notes");
+    assert!(!thread.prompt.contains("## Your subbots"), "{}", thread.prompt);
+    assert!(!thread.prompt.contains("Builds the change and runs the tests."));
+    rig.core.shutdown().await;
+}
+
 /// `readOnly` is a capability, not a label: a run that resolves to a read-only
 /// subbot executes read-only, whether the thread was spawned as it or runs as a
 /// `worker` that was narrowed — and the chat row it runs under says so too, so a

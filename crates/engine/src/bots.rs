@@ -626,6 +626,7 @@ impl BotStore {
                 Situation::of_conversation(main_conversation),
                 &[],
                 None,
+                None,
             )
             .0)
     }
@@ -642,6 +643,7 @@ impl BotStore {
             bot,
             Situation::of_conversation(main_conversation),
             &[],
+            None,
             None,
         )
     }
@@ -668,7 +670,14 @@ impl BotStore {
         if bot.is_archived() {
             return (String::new(), Vec::new());
         }
-        self.assemble(bot, Situation::Subbot, projects, workspace, memory.as_ref())
+        self.assemble(
+            bot,
+            Situation::Subbot,
+            projects,
+            workspace,
+            memory.as_ref(),
+            None,
+        )
     }
 
     /// A collaboration thread's member (issue #159): the same identity,
@@ -681,7 +690,7 @@ impl BotStore {
         bot: &Bot,
         projects: &[LinkedProject],
     ) -> (String, Vec<PathBuf>) {
-        self.prompt_for(bot, Situation::Collaboration, projects, None)
+        self.prompt_for(bot, Situation::Collaboration, projects, None, None)
     }
 
     /// The same prompt, with the projects this bot may work in resolved for
@@ -697,11 +706,29 @@ impl BotStore {
         projects: &[LinkedProject],
         workspace: Option<&LinkedProject>,
     ) -> (String, Vec<PathBuf>) {
+        self.prompt_with_links_and_subbots(bot, main_conversation, projects, workspace, None)
+    }
+
+    /// [`Self::prompt_with_links`], with the subbots this bot may run as: its
+    /// own and the shared ones, as `ListSubbots {botId}` answers them (issue
+    /// #452). The prompt then lists each one's name, what it is for and whether
+    /// its runs are read-only, so the bot knows when to name a specialist on a
+    /// thread instead of guessing from a name. `None` is a caller with no
+    /// listing to give (the engine's own tests, a surface that has none).
+    pub fn prompt_with_links_and_subbots(
+        &self,
+        bot: &Bot,
+        main_conversation: bool,
+        projects: &[LinkedProject],
+        workspace: Option<&LinkedProject>,
+        subbots: Option<&[Subbot]>,
+    ) -> (String, Vec<PathBuf>) {
         self.prompt_for(
             bot,
             Situation::of_conversation(main_conversation),
             projects,
             workspace,
+            subbots,
         )
     }
 
@@ -711,6 +738,7 @@ impl BotStore {
         situation: Situation,
         projects: &[LinkedProject],
         workspace: Option<&LinkedProject>,
+        subbots: Option<&[Subbot]>,
     ) -> (String, Vec<PathBuf>) {
         if bot.is_archived() {
             return (String::new(), Vec::new());
@@ -720,7 +748,7 @@ impl BotStore {
             home: self.home(&bot.id),
             site_scope: None,
         };
-        self.assemble(bot, situation, projects, workspace, Some(&memory))
+        self.assemble(bot, situation, projects, workspace, Some(&memory), subbots)
     }
 
     fn assemble(
@@ -730,6 +758,7 @@ impl BotStore {
         projects: &[LinkedProject],
         workspace: Option<&LinkedProject>,
         memory_source: Option<&MemorySource>,
+        subbots: Option<&[Subbot]>,
     ) -> (String, Vec<PathBuf>) {
         let main_conversation = situation == Situation::Conversation;
         let name = bot.name.trim();
@@ -901,6 +930,18 @@ impl BotStore {
                 None => "; edit it when it should change".to_string(),
             },
         ));
+        // The specialists this bot's threads may run as, by name and what each
+        // is for (issue #452): a parent bot can only guess a subbot's purpose
+        // from its name otherwise, and a guess is what makes a thread run as
+        // the wrong identity — or none. A list rather than a paragraph: one
+        // line per subbot, the same way skills are introduced. Only the bot's
+        // own conversation starts threads, so only there is the list due.
+        if let Some(subbots) = subbots.filter(|_| main_conversation) {
+            let listing = subbots_listing(subbots);
+            if !listing.is_empty() {
+                out.push_str(&format!("\n{listing}"));
+            }
+        }
         // How it hands work to its own threads: the bot is the one delegating,
         // so only its main conversation is taught the brief discipline.
         if main_conversation {
@@ -987,6 +1028,51 @@ impl BotStore {
             }
         }
     }
+}
+
+/// The subbots a bot's threads may run as, as its prompt lists them (issue
+/// #452): one line each — the name to pass to `create_thread`, what the subbot
+/// is for, and its capability — so the bot can tell which specialist a piece of
+/// work belongs to instead of guessing from a name.
+///
+/// The list is the bot's own `worker` first (the identity a thread runs when
+/// none is named), then its own subbots and the shared ones, in the order
+/// `ListSubbots` gives them. A retired subbot is left out: it starts no run, so
+/// naming it would only be refused. When only the worker is here there is
+/// nothing to choose between, and the section is empty rather than one line
+/// saying "you".
+fn subbots_listing(subbots: &[Subbot]) -> String {
+    let mut lines = String::new();
+    let mut any = false;
+    for subbot in subbots {
+        if subbot.is_done() || subbot.is_worker() {
+            continue;
+        }
+        any = true;
+        let description = subbot
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("(no description: ask the person what it is for)");
+        lines.push_str(&format!(
+            "- `{}` — {description}{}\n",
+            subbot.name.trim(),
+            if subbot.read_only { " (read-only)" } else { "" },
+        ));
+    }
+    if !any {
+        return String::new();
+    }
+    format!(
+        "\n## Your subbots\n\n\
+         Your threads can run as one of these specialists instead of your `worker` \
+         (`create_thread` with `subbot`):\n\n{lines}\n\
+         Name one when a piece of work is that specialist's — a reviewer for a diff, a test \
+         writer for a suite — and leave `subbot` out when it is your own work. A read-only \
+         one cannot change what it reads, so never hand it work that has to be written. \
+         The `worker` is you, and it is what a thread runs when you name nothing.\n",
+    )
 }
 
 /// The one paragraph a bot's own brief is held to, stated where the bot reads
@@ -1742,6 +1828,91 @@ mod tests {
         assert_eq!(problems, vec![home.join(MEMORY_FILE)]);
         // `prompt` is the prompt half of the same call.
         assert_eq!(store.prompt(&bot, true).unwrap(), prompt);
+    }
+
+    /// The specialists a bot may hand work to are in its own conversation's
+    /// prompt (issue #452): name, what it is for, and whether its runs are
+    /// read-only — so it can name one on `create_thread` instead of guessing
+    /// from a name. A retired one is left out (it starts no run), the `worker`
+    /// is not a specialist, and a subbot nobody described says so.
+    #[test]
+    fn the_prompt_lists_the_subbots_a_bot_may_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        store.ensure_home("ada").unwrap();
+        let bot = bot_of("ada");
+        let row = |id: &str, name: &str, description: Option<&str>, read_only: bool, done: bool| {
+            let mut subbot = Subbot::worker(&bot);
+            subbot.id = id.into();
+            subbot.name = name.into();
+            subbot.description = description.map(str::to_string);
+            subbot.read_only = read_only;
+            subbot.done_at = done.then(Utc::now);
+            subbot
+        };
+        let rows = vec![
+            Subbot::worker(&bot),
+            row(
+                "ada-impl",
+                "implementer",
+                Some("Builds the change and runs the tests."),
+                false,
+                false,
+            ),
+            row(
+                "ada-reviewer",
+                "reviewer",
+                Some("Reviews a diff, never the author."),
+                true,
+                false,
+            ),
+            row("ada-draft", "draft", None, false, false),
+            row(
+                "ada-old",
+                "retired one",
+                Some("Not used any more."),
+                false,
+                true,
+            ),
+        ];
+        let (prompt, _) = store.prompt_with_links_and_subbots(&bot, true, &[], None, Some(&rows));
+        assert!(prompt.contains("## Your subbots"), "{prompt}");
+        assert!(
+            prompt.contains("- `implementer` — Builds the change and runs the tests."),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("- `reviewer` — Reviews a diff, never the author. (read-only)"),
+            "the capability is said beside the description: {prompt}"
+        );
+        assert!(
+            prompt.contains("- `draft` — (no description: ask the person what it is for)"),
+            "an undescribed subbot is not invented: {prompt}"
+        );
+        assert!(
+            !prompt.contains("retired one"),
+            "a retired subbot starts no run: {prompt}"
+        );
+        assert!(
+            !prompt.contains("- `worker`"),
+            "the worker is the bot itself: {prompt}"
+        );
+
+        // A bot whose only identity is its `worker` has no section: there is
+        // nothing to choose between, so nothing is said about choosing.
+        let (bare, _) = store.prompt_with_links_and_subbots(
+            &bot,
+            true,
+            &[],
+            None,
+            Some(&[Subbot::worker(&bot)]),
+        );
+        assert!(!bare.contains("## Your subbots"), "{bare}");
+
+        // A thread's prompt does not list them: only the bot's own conversation
+        // starts threads, and a worker has no specialists of its own.
+        let (thread, _) = store.prompt_with_links_and_subbots(&bot, false, &[], None, Some(&rows));
+        assert!(!thread.contains("## Your subbots"), "{thread}");
     }
 
     #[test]

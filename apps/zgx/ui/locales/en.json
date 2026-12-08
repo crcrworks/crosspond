@@ -2774,7 +2774,7 @@
     },
     "subbots": {
       "title": "Subbots",
-      "terms": "subbot subbots worker implementer reviewer role roles identity",
+      "terms": "subbot subbots worker implementer reviewer role roles identity description when to use",
       "description": "The identities a bot's threads run as. They act in threads and never talk to you: a bot answers for them, and what that bot may do is the ceiling on what they may.",
       "never": "Never talks to you",
       "retire": "Retire",
@@ -2823,14 +2823,21 @@
         "save": "Save",
         "failed": "The name wasn't changed"
       },
+      "blurb": {
+        "label": "Description",
+        "description": "When to use it, in your words: the line a bot reads beside the name when it decides which specialist a piece of work belongs to. Leave it empty and the bot only has the name to go on.",
+        "placeholder": "Reviews a diff, never the author.",
+        "save": "Save"
+      },
       "add": {
         "title": "Add a subbot",
-        "terms": "add create subbot new",
+        "terms": "add create subbot new description when to use",
         "description": "Give it a name and say whose it is. Its model, memory and capability are changed in its own row once it exists.",
         "scope": "Whose",
         "owner": "Bot",
         "action": "Add"
-      }
+      },
+      "blurb_failed": "The description wasn't changed"
     }
   },
   "common": {

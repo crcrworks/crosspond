@@ -1147,7 +1147,15 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 								},
 							}
 							for _, s in subbots.pickable() do
-								table.insert(out, { value = s.id, label = s.name, description = subbots.describe(s) })
+								-- What it is for first, then what it runs (issue
+								-- #452): the picker chooses a specialist.
+								local hint = subbots.hint(s)
+								local model = subbots.describe(s)
+								table.insert(out, {
+									value = s.id,
+									label = s.name,
+									description = if hint then `{hint} · {model}` else model,
+								})
 							end
 							return out
 						end,

@@ -639,7 +639,10 @@ job. Make the bot first (`create-bot`), then:
    `reviewer` is worth making: name it plainly, run it on the bot's own model
    unless there is a reason not to (leave the model out; to hand one back later,
    `configure_subbot` with `inheritModel`), attach the skills it needs, and set
-   `readOnly: true` — a reviewer that can write is not a reviewer. A model the
+   `readOnly: true` — a reviewer that can write is not a reviewer. Say in its
+   `description` when to use it, in the person's words (`Reviews a diff, never
+   the author`): the bot reads that line beside the name when it decides where
+   a piece of work belongs, so a name alone leaves it guessing. A model the
    role alone needs is `set_role_binding`'s `harness`/`model`, not the subbot's:
    the role's model inherits bot override → account default → threads model.
 3. **`scope: own` with `owner`** for a subbot that answers for this bot; `shared`
@@ -652,7 +655,8 @@ job. Make the bot first (`create-bot`), then:
    different model for a role is that bot's override: `set_role_binding {role,
    bot, harness, model}`, and only that bot moves.
 5. **Say what runs where** in one or two lines: the bot's model, each subbot's
-   (or \"the bot's own\"), which is read-only, and any assumption you made.
+   (or \"the bot's own\"), what it is for, which is read-only, and any
+   assumption you made.
 
 ## What not to do
 

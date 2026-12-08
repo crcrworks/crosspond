@@ -36,6 +36,13 @@ use crate::{Bot, BotBinding};
 /// its stages by — never a sentence, and never a subbot's name.
 pub const MAX_ROLE_BYTES: usize = 64;
 
+/// How long a subbot's description may be, in **bytes**. A description is a
+/// sentence a parent bot reads beside the subbot's name when it decides where a
+/// piece of work belongs (`create_thread`), not a manual: the prompt carries one
+/// line per subbot, so a paragraph there would crowd out the work itself (issue
+/// #452).
+pub const MAX_DESCRIPTION_BYTES: usize = 500;
+
 /// One workflow role: who fills it and what it runs, for the account or for one
 /// bot on top of the account (ADR 0046 §5, issues #241, #310, #365 and #387).
 ///
@@ -244,6 +251,13 @@ impl SubbotMemory {
 pub struct Subbot {
     pub id: String,
     pub name: String,
+    /// When to use it, in the person's words — the one line a parent bot reads
+    /// beside the subbot's name when it decides whether a piece of work belongs
+    /// to this specialist (`create_thread`, issue #452). `None` on a row that
+    /// was never described, and on the implicit `worker`, which is the bot
+    /// itself and needs no introduction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub scope: SubbotScope,
     /// The bot that owns an [`SubbotScope::Own`] subbot. `None` on a shared one,
     /// and never changed after the row is made: ownership is what the row
@@ -303,6 +317,7 @@ impl Subbot {
         Self {
             id: Self::worker_id(&bot.id),
             name: WORKER_NAME.to_owned(),
+            description: None,
             scope: SubbotScope::Own,
             owner_bot_id: Some(bot.id.clone()),
             device_id: bot.device_id.clone(),
@@ -317,6 +332,27 @@ impl Subbot {
             created_at: bot.created_at,
             updated_at: None,
         }
+    }
+
+    /// A subbot's description as the row keeps it: trimmed, and `None` when it
+    /// says nothing — an empty line describes nothing, and a row with none is
+    /// what the prompt leaves out (issue #452). Refused by name when it is
+    /// longer than [`MAX_DESCRIPTION_BYTES`], so the prompt stays a list.
+    pub fn clean_description(description: Option<&str>) -> Result<Option<String>, String> {
+        let Some(description) = description else {
+            return Ok(None);
+        };
+        let description = description.trim();
+        if description.is_empty() {
+            return Ok(None);
+        }
+        if description.len() > MAX_DESCRIPTION_BYTES {
+            return Err(format!(
+                "a description is one sentence a bot reads beside the name: `{description}` is \
+                 longer than {MAX_DESCRIPTION_BYTES} bytes"
+            ));
+        }
+        Ok(Some(description.to_string()))
     }
 
     /// The id of `bot_id`'s implicit worker.
@@ -472,6 +508,7 @@ mod tests {
         let shared = Subbot {
             id: "reviewer".into(),
             name: "reviewer".into(),
+            description: Some("Reviews a diff, never the author.".into()),
             scope: SubbotScope::Shared,
             owner_bot_id: None,
             device_id: "device-2".into(),
@@ -542,6 +579,7 @@ mod tests {
         let subbot = Subbot {
             id: "reviewer".into(),
             name: "reviewer".into(),
+            description: None,
             scope: SubbotScope::Own,
             owner_bot_id: Some("ada".into()),
             device_id: "device-1".into(),
@@ -559,6 +597,10 @@ mod tests {
         assert_eq!(value["scope"], serde_json::json!("own"));
         assert_eq!(value["readOnly"], serde_json::json!(true));
         assert!(value.get("doneAt").is_none());
+        assert!(
+            value.get("description").is_none(),
+            "an undescribed row says nothing"
+        );
         // A row from before `readOnly`/`model` existed still decodes.
         let old: Subbot = serde_json::from_value(serde_json::json!({
             "id": "reviewer",
@@ -571,5 +613,9 @@ mod tests {
         assert!(old.model.inherit_parent);
         assert!(!old.read_only);
         assert!(old.owner_bot_id.is_none());
+        assert!(
+            old.description.is_none(),
+            "a row written before `description` still decodes"
+        );
     }
 }

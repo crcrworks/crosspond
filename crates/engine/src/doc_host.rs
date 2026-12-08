@@ -2539,6 +2539,18 @@ impl DocHost {
         // identity is the subbot, so its instructions are its own file and its
         // threads read them (ADR 0046).
         let as_subbot = bot.id != bot_id;
+        // The specialists this bot may run (issue #452): the same listing
+        // `ListSubbots {botId}` answers — its `worker` first, then its own and
+        // the shared ones — so a bot's own conversation can say which one a
+        // piece of work belongs to when it starts a thread. A listing that
+        // cannot be read costs the section, never the prompt.
+        let subbots: Option<Vec<zeron_proto::Subbot>> = match main_conversation {
+            true => workspace
+                .read_subbots()
+                .ok()
+                .map(|rows| crate::subbots::for_bot(&rows, &bot)),
+            false => None,
+        };
         let (prompt, problems) = if collaboration.is_some() {
             // A collaboration thread is a room the bot was invited into, not a
             // worker it started (issue #159, ADR 0036): the thread-started
@@ -2557,7 +2569,13 @@ impl DocHost {
                 _ => bots.prompt_with_links(&bot, main_conversation, &projects, standing),
             }
         } else {
-            bots.prompt_with_links(&bot, main_conversation, &projects, standing)
+            bots.prompt_with_links_and_subbots(
+                &bot,
+                main_conversation,
+                &projects,
+                standing,
+                subbots.as_deref(),
+            )
         };
         for path in problems {
             // One unreadable home file costs its section, not the bot: the

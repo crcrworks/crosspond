@@ -208,9 +208,20 @@ made — in both directions (`CreateSubbot` refuses a bot's id, `CreateBot` a
 subbot's) and for the `<botId>:worker` shape, which is a bot's reserved worker.
 
 The row is a registry row (`subbots`, `crates/doc/src/registry.rs`), so it syncs
-and survives a restart with the chats: `{id, name, scope, ownerBotId?, deviceId,
-home?, model, memory, skills, mcpServers, readOnly, doneAt?, createdAt,
-updatedAt}`.
+and survives a restart with the chats: `{id, name, description?, scope,
+ownerBotId?, deviceId, home?, model, memory, skills, mcpServers, readOnly,
+doneAt?, createdAt, updatedAt}`.
+
+`description` (issue #452) says **when to use it**, in the person's words — one
+sentence, at most `MAX_DESCRIPTION_BYTES` (500), trimmed and `None` when empty.
+It is the line a parent bot reads beside the name: `BotStore::assemble` lists the
+subbots a bot may run (its own and the shared ones, retired ones left out, the
+`worker` never among them) in its own conversation's prompt, with each one's
+`name`, `description` and `readOnly`, the same way skills introduce themselves —
+so a bot can name a specialist on `create_thread` instead of guessing from a
+name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
+away; the `worker` keeps none, being the bot itself.
+
 `SubbotScope` is ownership: `own` means the bot `ownerBotId` names may use it,
 `shared` means any bot may. Its model configuration is the explicit choice ADR
 0046 asks for — `SubbotModel {inheritParent, binding?}`, the parent's binding by

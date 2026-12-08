@@ -4366,6 +4366,7 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
         .upsert_subbot(&zeron_proto::Subbot {
             id: "reviewer".into(),
             name: "Reviewer".into(),
+            description: Some("Reviews the diff and the run's evidence.".into()),
             scope: zeron_proto::SubbotScope::Own,
             owner_bot_id: Some("ada".into()),
             device_id: rig.core.device_id.clone(),

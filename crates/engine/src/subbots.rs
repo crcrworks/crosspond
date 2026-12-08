@@ -472,6 +472,7 @@ mod tests {
         Subbot {
             id: id.into(),
             name: name.into(),
+            description: None,
             scope,
             owner_bot_id: owner.map(str::to_string),
             device_id: "device-1".into(),

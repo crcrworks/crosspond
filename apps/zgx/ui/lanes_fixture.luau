@@ -261,7 +261,7 @@ end
 -- A thread's lane that runs as a reviewer subbot (issue #385).
 ui.command { id = "subbot_lane", title = "A reviewer subbot's thread opens", run = function()
 	require("@account/subbots").seed({
-		{ id = "s11", name = "Ada's reviewer", scope = "own", owner = "bot-ada", device = "d", model = { inherit = true }, memory = "own", readOnly = true, done = false, worker = false },
+		{ id = "s11", name = "Ada's reviewer", description = "Reviews a diff, never the author.", scope = "own", owner = "bot-ada", device = "d", model = { inherit = true }, memory = "own", readOnly = true, done = false, worker = false },
 	})
 	require("@app/screens/chat/lanes").open("chat-1", { kind = "subagent", id = "sub-rev", title = "Review · review · the pond fix" })
 end }
