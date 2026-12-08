@@ -306,8 +306,7 @@ impl EngineRpc {
                  {WORKER_NAME} (`<botId>{WORKER_ID_SEPARATOR}`), so the two would be the same identity"
             )));
         }
-        let name = p.name.trim();
-        subs::check_name(name).map_err(failed)?;
+        let name = subs::clean_name(&p.name).map_err(failed)?;
         let description =
             Subbot::clean_description(p.description.as_deref()).map_err(RpcError::BadParams)?;
         // The owner is the bot the subbot answers for, and — for an own subbot
@@ -367,7 +366,7 @@ impl EngineRpc {
         };
         let subbot = Subbot {
             id: id.to_string(),
-            name: name.to_string(),
+            name: name.clone(),
             description,
             scope: p.scope,
             owner_bot_id: owner,
@@ -480,10 +479,7 @@ impl EngineRpc {
                     subbot.id
                 )));
             }
-            Some(name) => {
-                subs::check_name(name).map_err(failed)?;
-                Some(name.trim().to_string())
-            }
+            Some(name) => Some(subs::clean_name(name).map_err(failed)?),
             None => None,
         };
         if p.clear_description && p.description.is_some() {

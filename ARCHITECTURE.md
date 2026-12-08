@@ -218,7 +218,10 @@ when empty. Whitespace is collapsed to single spaces (`Subbot::one_line`), both
 when the row is written and again where the prompt renders it: a description is
 interpolated beside the subbot's name in the bot's own prompt, so an interior
 newline must never be able to fabricate a section there, whichever surface (or
-older peer) wrote the row.
+older peer) wrote the row. **The name gets the same rule** (`subbots::clean_name`,
+and `subbots_listing` again at render): it sits on that same prompt line, so a
+name is one line too — collapsed rather than refused, since "Umi's reviewer" with
+a stray newline is still the name.
 It is the line a parent bot reads beside the name: `BotStore::assemble` lists the
 subbots a bot may run (its own and the shared ones, retired ones left out, the
 `worker` never among them) in its own conversation's prompt, with each one's

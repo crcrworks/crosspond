@@ -172,8 +172,12 @@ local function name_field(id: string): Node
 		local live = subbots.get(id)
 		local typed = ui.use_state(if live then live.name else "")
 		local focused = ui.use_state(false)
+		-- One line, as the engine stores it (issue #452): a name sits beside the
+		-- description in the bot's prompt, so a newline in the field is not sent
+		-- as one. The engine collapses it again, whoever writes the row.
 		local function current(): string
-			return (string.gsub(typed:get(), "^%s*(.-)%s*$", "%1"))
+			local said = string.gsub(typed:get(), "%s+", " ")
+			return (string.gsub(said, "^%s*(.-)%s*$", "%1"))
 		end
 		local function save()
 			local now = subbots.get(id)

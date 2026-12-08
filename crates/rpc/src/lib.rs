@@ -229,6 +229,11 @@ pub mod methods {
     /// nothing written, and a search says so by name). `readOnly` narrows every
     /// run of it to a read-only sandbox.
     ///
+    /// `name` and `description` are each one line: whitespace in either — a
+    /// newline, a blank line before a heading — is collapsed to a single space
+    /// when the row is written (issue #452), because both are interpolated into
+    /// the bot's own prompt beside each other.
+    ///
     /// Refused by name: an id already used by a bot or a subbot, the reserved
     /// name `worker` (every bot has that subbot already), an `own` subbot with no
     /// owner, an owner that does not exist, a device that is not one of the
@@ -248,7 +253,9 @@ pub mod methods {
     /// model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot row, each
     /// field applied only when named (one call may change several).
     /// `description` (issue #452) says when to use it, and `clearDescription`
-    /// takes one away — a description left out is the one it keeps.
+    /// takes one away — a description left out is the one it keeps. `name` and
+    /// `description` are written as one line, whitespace collapsed, for the same
+    /// reason [`CREATE_SUBBOT`] says.
     ///
     /// `model` is the whole configuration: `{inheritParent: true}` runs the
     /// parent bot's model, `{inheritParent: false, binding}` runs its own — the
