@@ -114,6 +114,16 @@ install -m 755 "$ENGINE_BIN" "$STAGE/zeron-engine"
 install -m 644 "$ROOT/dist/zeron.desktop" "$STAGE/zeron.desktop"
 install -m 644 "$ROOT/dist/zeron.png" "$STAGE/zeron.png"
 install -m 644 "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/"
+# The GUI machine's operation helper (issue #412): a guest binary the engine
+# installs from beside itself at boot. Without it `desktop` can only say what to
+# build, so a Linux package must carry the arm64 build (there is no x86_64 GUI
+# machine yet — see docs/design/desktop-machines.md).
+DESKTOP_HELPER="${DESKTOP_HELPER:-$ROOT/crates/desktop/helper/dist/zeron-atspi-helper}"
+if [[ -f "$DESKTOP_HELPER" ]]; then
+  install -m 755 "$DESKTOP_HELPER" "$STAGE/zeron-atspi-helper"
+else
+  echo "warning: no GUI helper at $DESKTOP_HELPER; \`desktop\` will refuse to start a machine" >&2
+fi
 mkdir -p "$STAGE/licenses/fonts"
 cp "$ROOT/assets/fonts/licenses/"* "$STAGE/licenses/fonts/"
 cp "$ROOT/crates/voice/NOTICE.md" "$STAGE/licenses/speech-models.txt"

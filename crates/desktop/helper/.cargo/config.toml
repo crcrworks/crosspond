@@ -1,0 +1,5 @@
+# The helper is built for the guest (Linux musl, arm64), never for the host it
+# is compiled on. `scripts/desktop/build-helper.sh` names the linker
+# (`rust-lld` from the host toolchain): `cc` cannot link a musl target on macOS,
+# and `zig cc` duplicates `_start` against the musl self-contained crt objects.
+[target.aarch64-unknown-linux-musl]

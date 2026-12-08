@@ -395,6 +395,22 @@ pub async fn handle_request(tools: &Tools, id: Value, method: &str, params: Valu
                 .cloned()
                 .unwrap_or_else(|| json!({}));
             match tools.call(name, arguments).await {
+                // A tool whose reply carries images (the `desktop` tool's
+                // screenshot, issue #412) says so in the result itself: MCP's
+                // image content block is what a harness turns into something
+                // the model can look at, and one text block is all any other
+                // tool needs.
+                Ok(value) if value.get(TOOL_IMAGES).is_some() => {
+                    let blocks = image_content(&value);
+                    ok_response(
+                        id,
+                        json!({
+                            "content": blocks,
+                            "structuredContent": wrap_structured(strip_images(value)),
+                            "isError": false,
+                        }),
+                    )
+                }
                 Ok(value) => ok_response(
                     id,
                     json!({
@@ -443,16 +459,45 @@ fn spawn_progress(token: Value, out: mpsc::Sender<String>) -> tokio::task::JoinH
     })
 }
 
+/// Drop image blocks from a reply before it is cut for size.
+///
+/// A screenshot is tens of kilobytes of base64 — well under [`MAX_REPLY_BYTES`]
+/// on its own — but a reply that also carried a giant text would be cut at a
+/// character boundary inside the image's data, and a broken image is worse
+/// than a smaller reply without it: the text still says what it showed.
+fn drop_images(response: &mut Value) {
+    let Some(blocks) = response
+        .pointer_mut("/result/content")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    blocks.retain(|block| block.get("type").and_then(Value::as_str) != Some("image"));
+}
+
 /// `response`, cut down to [`MAX_REPLY_BYTES`] when it is bigger: the
 /// structured copy goes, and the text is truncated with a pointer to paging.
 pub(crate) fn cap_reply(response: Value) -> Value {
     if response.to_string().len() <= MAX_REPLY_BYTES {
         return response;
     }
+    let mut response = response;
+    drop_images(&mut response);
+    if response.to_string().len() <= MAX_REPLY_BYTES {
+        return response;
+    }
     let Some(result) = response.get("result") else {
         return response;
     };
-    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    // The first *text* block, not necessarily the first block: a reply that
+    // still carries an image has its text beside it.
+    let text = result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+        .and_then(|block| block["text"].as_str())
+        .unwrap_or_default();
     let mut end = (MAX_REPLY_BYTES / 2).min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
@@ -472,6 +517,41 @@ pub(crate) fn cap_reply(response: Value) -> Value {
 }
 
 /// `structuredContent` must be an object; arrays and scalars are wrapped.
+/// The key a tool's reply uses to hand MCP image blocks to this layer: an
+/// object with the `text` beside them and an `images` array of
+/// `{type: "image", mimeType, data}` entries.
+pub(crate) const TOOL_IMAGES: &str = "__images";
+
+/// The `content` array for a reply that carries images: its text first (what
+/// the tool said), then one block per image.
+fn image_content(value: &Value) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    let payload = value.get(TOOL_IMAGES);
+    if let Some(text) = payload.and_then(|images| images.get("text"))
+        && !text.is_null()
+    {
+        blocks.push(json!({ "type": "text", "text": pretty(text) }));
+    }
+    for image in payload
+        .and_then(|images| images.get("images"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        blocks.push(image.clone());
+    }
+    blocks
+}
+
+/// The reply without its image payloads: `structuredContent` keeps the facts
+/// (the size, the owner) but not megabytes of base64.
+fn strip_images(mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.remove(TOOL_IMAGES);
+    }
+    value
+}
+
 fn wrap_structured(value: Value) -> Value {
     if value.is_object() {
         value
@@ -710,6 +790,59 @@ mod tests {
         assert_eq!(cut["id"], 2);
         assert!(cut["result"].get("structuredContent").is_none());
         assert!(cut["result"]["content"][0]["text"].as_str().unwrap().ends_with("`offset`.)"));
+    }
+
+    #[test]
+    fn a_tool_result_with_images_becomes_text_then_image_blocks() {
+        // What the `desktop` tool's screenshot hands back: the facts as text,
+        // the PNG as MCP's own image block, and no base64 repeated into
+        // `structuredContent` (issue #412).
+        let value = json!({
+            TOOL_IMAGES: {
+                "text": "A screenshot of this task's GUI machine (1280×800).",
+                "images": [{ "type": "image", "mimeType": "image/png", "data": "aGVsbG8=" }],
+            },
+            "owner": "task-a",
+            "width": 1280,
+            "height": 800,
+        });
+        let blocks = image_content(&value);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "text");
+        assert!(blocks[0]["text"].as_str().unwrap().contains("1280×800"));
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["mimeType"], "image/png");
+        let facts = strip_images(value);
+        assert!(facts.get(TOOL_IMAGES).is_none());
+        assert_eq!(facts["width"], 1280);
+    }
+
+    #[test]
+    fn a_reply_cut_for_size_loses_its_image_not_the_text_beside_it() {
+        // A huge text beside a small image: the image goes first, so the cut
+        // can never land inside base64 and leave a broken picture.
+        let response = ok_response(
+            json!(3),
+            json!({
+                "content": [
+                    { "type": "text", "text": "x".repeat(MAX_REPLY_BYTES + 1) },
+                    { "type": "image", "mimeType": "image/png", "data": "aGVsbG8=" },
+                ],
+                "isError": false,
+            }),
+        );
+        let cut = cap_reply(response);
+        let blocks = cut["result"]["content"].as_array().unwrap();
+        assert!(
+            blocks.iter().all(|block| block["type"] != "image"),
+            "the image was dropped rather than truncated"
+        );
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block["text"].as_str().is_some_and(|text| text.ends_with("`offset`.)"))),
+            "the text is still there, cut: {cut}"
+        );
     }
 
     #[tokio::test(start_paused = true)]

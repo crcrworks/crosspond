@@ -1041,6 +1041,27 @@ pub mod methods {
     /// now and each time one starts or ends. The chat's host follows its
     /// agent's commands on other devices with it (its background band).
     pub const WATCH_BACKGROUND_COMMANDS: &str = "WatchBackgroundCommands";
+    /// `{action, owner?, ...}` → the task's or thread's GUI machine (issue
+    /// #412): `start`, `status`, `list`, `stop`, `run`, `tree`, `find`,
+    /// `activate`, `setValue`, `setText`, `focus`, `scroll`, `key`, `click`,
+    /// `screenshot`, `ticket`. The machine runs on the device the task is
+    /// worked on; `Desktop*` below is the lifecycle half the engine owns (the
+    /// reaper, the cap, the viewer), this is the operation half.
+    pub const DESKTOP: &str = "Desktop";
+    /// `{owner?|chatId?}` → `Desktop` (or null): a machine, without starting one.
+    pub const DESKTOP_STATUS: &str = "DesktopStatus";
+    /// `{}` → `[Desktop]`: every GUI machine this device holds, for a viewer
+    /// list and for the cap.
+    pub const DESKTOP_MACHINES: &str = "DesktopMachines";
+    /// `{owner?|chatId?, why?}` → `{ok}`: stop one machine and give its
+    /// resources back.
+    pub const DESKTOP_STOP: &str = "DesktopStop";
+    /// `{owner?|chatId?}` → `{ticket, url, expiresInSeconds}`: a short-lived way
+    /// into the unauthenticated loopback display, which is what keeps it inside
+    /// Crosspond's own authentication.
+    pub const DESKTOP_TICKET: &str = "DesktopTicket";
+    /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
+    pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
     /// Checkout-diff stream for the target device's chats (DataRpc,
     /// relay-forwardable — diffs are produced where the checkout lives).
     pub const WATCH_CHECKOUT_DIFFS: &str = "WatchCheckoutDiffs";
@@ -1683,6 +1704,15 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::RECORD_WORKFLOW_CHILD_OUTCOME
             | methods::JOIN_WORKFLOW_FAN_OUT
             | methods::ABANDON_WORKFLOW_FAN_OUT
+            // A task's GUI machine (issue #412): the desktop an agent starts and
+            // drives for what a shell cannot reach. The engine resolves the
+            // owner from the calling chat and refuses a machine that is not
+            // that chat's, so a name in the call grants nothing; the display
+            // itself stays closed behind a ticket only this engine mints.
+            | methods::DESKTOP
+            | methods::DESKTOP_STATUS
+            | methods::DESKTOP_STOP
+            | methods::DESKTOP_TICKET
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the

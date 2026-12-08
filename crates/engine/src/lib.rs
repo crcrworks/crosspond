@@ -251,6 +251,9 @@ pub struct EngineCore {
     pub terminals: Terminals,
     /// Agents' shell commands on this device ([`commands`]).
     pub commands: commands::Commands,
+    /// GUI machines for agents, one per task or thread ([`crate::desktop`],
+    /// issue #412).
+    pub desktops: Arc<zeron_desktop::Supervisor>,
     /// I/O routing for terminals on other devices (direct link or relay).
     pub remote_terminals: remote_terminals::RemoteTerminals,
     pub project_actions: ProjectActionsStore,
@@ -678,6 +681,10 @@ impl EngineCore {
         let commands = commands::Commands::default();
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());
+        // GUI machines for agents (issue #412): owned here, so a closed task,
+        // an idle machine and engine shutdown all stop one, and a boot reclaims
+        // what a crash left behind.
+        let desktops = zeron_desktop::Supervisor::open(data_dir, &device_id);
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let previews = zeron_preview::PreviewService::new(
@@ -787,6 +794,7 @@ impl EngineCore {
             workspace_files,
             terminals,
             commands,
+            desktops,
             remote_terminals: Default::default(),
             project_actions,
             previews,
@@ -1006,6 +1014,7 @@ impl EngineCore {
         .with_previews(self.previews.clone())
         .with_remote_terminals(self.remote_terminals.clone())
         .with_commands(self.commands.clone())
+        .with_desktops(self.desktops.clone())
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
@@ -1073,6 +1082,62 @@ impl EngineCore {
             .map(|cloud| cloud.broker().clone())
     }
 
+    /// Install the operation helper, reap orphans from a previous engine, and
+    /// keep the reaper going (issue #412). Called once, at boot.
+    pub fn start_desktops(self: &Arc<Self>, _data_dir: PathBuf) {
+        let desktops = self.desktops.clone();
+        let tasks = self.doc_host.tasks();
+        let workspace = self.workspace.clone();
+        tokio::spawn(async move {
+            // The helper is part of this build's distribution: install it from
+            // beside the executable (or the checkout's `dist/`), so a clean
+            // install can start a machine without a manual copy. Reinstalling
+            // per boot is what keeps a machine's helper the engine's own
+            // version; `prepare_helper` copies only when the build differs.
+            let shipped = zeron_desktop::supervisor::Supervisor::shipped_helper();
+            if let Err(err) = desktops.install_shipped_helper(shipped.as_deref()) {
+                tracing::info!(error = %err, "desktop: the operation helper is not installed");
+            } else if shipped.is_none() {
+                tracing::info!(
+                    "desktop: no operation helper in this build; \"desktop\" says what to build"
+                );
+            }
+            // Then reclaim what a previous engine left behind, and keep the
+            // reaper going.
+            desktops.boot(None).await;
+            loop {
+                tokio::time::sleep(crate::rpc::desktop::REAP_EVERY).await;
+                let open = |owner: &str, is_task: bool| -> bool {
+                    if is_task {
+                        return tasks
+                            .as_ref()
+                            .and_then(|tasks| tasks.get(owner))
+                            .is_some_and(|task| {
+                                matches!(
+                                    task.status,
+                                    zeron_proto::task::TaskStatus::Open
+                                        | zeron_proto::task::TaskStatus::InProgress
+                                        | zeron_proto::task::TaskStatus::WaitingUser
+                                )
+                            });
+                    }
+                    workspace
+                        .chat(owner)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|chat| !chat.archived)
+                };
+                match desktops.reap(open).await {
+                    Ok(0) => {}
+                    Ok(machines) => {
+                        tracing::info!(machines, "desktop: reaped idle GUI machines")
+                    }
+                    Err(err) => tracing::info!(error = %err, "desktop: the reaper could not run"),
+                }
+            }
+        });
+    }
+
     pub async fn shutdown(&self) {
         // Stop the runner heartbeat + credential refresher first.
         self.cloud
@@ -1100,6 +1165,9 @@ impl EngineCore {
         self.sessions.shutdown().await;
         self.terminals.shutdown();
         self.commands.shutdown().await;
+        // A GUI machine is a micro VM: none may outlive the engine that ran it,
+        // and smolvm's own registry is cleaned so the next boot finds nothing.
+        self.desktops.stop_all("the engine is shutting down").await;
         self.sessions.stop_activity_projection().await;
         self.agent_accounts.shutdown();
         self.change_requests.shutdown();
@@ -1146,7 +1214,7 @@ pub struct Engine {
 /// keeps this device reachable. Used by both the headless server and the headed
 /// in-process engine so their production authentication paths cannot diverge.
 pub struct EngineRuntime {
-    core: EngineCore,
+    core: std::sync::Arc<EngineCore>,
     host_relay: std::sync::Mutex<Option<zeron_rpc::HostRelay>>,
     /// The direct listener this runtime serves, when direct sync is on, and
     /// the `host` it was started advertising (ADR 0038: fixed at startup, the
@@ -1267,6 +1335,12 @@ impl RpcService for HeadlessRpc {
 impl EngineRuntime {
     pub fn core(&self) -> &EngineCore {
         &self.core
+    }
+
+    /// The engine core as an `Arc`, for a task that has to keep it (the GUI
+    /// machine reaper, issue #412).
+    pub fn core_arc(&self) -> std::sync::Arc<EngineCore> {
+        self.core.clone()
     }
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
@@ -1803,6 +1877,15 @@ impl Engine {
         // a sandbox's lazy CLI shims install themselves when merely probed.
         if !runner::is_cloud_platform() {
             zeron_harness::acp::prewarm_managed_adapters();
+        }
+        // GUI machines (issue #412): install the operation helper from this
+        // build's distribution, reclaim what a previous engine left behind,
+        // then keep watching for idle machines and closed tasks. A device with
+        // no smolvm boots exactly as before; `desktop` says what is missing
+        // when it is first called.
+        let core = std::sync::Arc::new(core);
+        if !runner::is_cloud_platform() {
+            core.start_desktops(config.data_dir.clone());
         }
 
         let host_relay = edge.as_ref().filter(|_| edge_remote).map(|edge| {

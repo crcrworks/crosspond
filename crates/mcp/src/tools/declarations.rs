@@ -332,6 +332,17 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              read its output with command_output and stop it with stop_command, and it stops when \
              this chat is archived or deleted. Only a chat with full access may use this."
         }
+        super::desktop::DESKTOP => {
+            "A Linux GUI machine for this task (or thread), for what a shell cannot do: a browser \
+             login or OAuth flow, an installer, checking a layout. `start` boots one; it stays for \
+             the task. **Operate it through the accessibility tree, not by pixel**: `tree` lists \
+             roles, names, values, bounds, states; `find` gets one by `role`/`nameContains`; \
+             `activate`, `set_text`, `set_value`, `focus`, `scroll` act on its `id` and return it \
+             afterwards. `run` is a shell **inside** the machine; `key` reaches what the tree \
+             cannot; `click` at `x`/`y` is the last resort. `screenshot` only when the look itself \
+             is the question: one PNG, dearer than a tree line. `status`/`stop`; an idle machine \
+             stops itself. The only folder it sees is an explicit `worktree`."
+        }
         super::SHOW_VISUAL => {
             "Show an interactive visual (chart, table, dashboard, diagram, simulation, 3D view) \
              inline in this chat, above your final text reply: call it before that reply. For an \
@@ -465,6 +476,9 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::COMMITMENT, "sourceThreadId") => Some("The thread it was raised in."),
         (super::COMMITMENT, "status") => Some("`inProgress` or `waitingUser`."),
         (super::COMMITMENT, "title") => Some("What is owed, in one line."),
+        // Every field's meaning is in the description and the enum is the
+        // actions themselves: no schema prose to spend the budget on.
+        (super::desktop::DESKTOP, _) => None,
         (super::WORKFLOW_FANOUT, "readOnly") => Some("Default true: cannot edit what it checks."),
         (super::WORKFLOW_FANOUT, _) => None,
         (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => Some("`oauth` (default) or `none`."),

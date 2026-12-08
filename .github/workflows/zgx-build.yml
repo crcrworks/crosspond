@@ -101,6 +101,10 @@ jobs:
             echo "NOTARY_KEY_ID=$AC_API_KEY_ID"
             echo "NOTARY_ISSUER_ID=$AC_API_ISSUER_ID"
           } >>"$GITHUB_ENV"
+      - name: build the GUI machine's helper
+        # The guest binary a package carries (issue #412): static musl arm64,
+        # installed by the engine at boot from beside itself.
+        run: scripts/desktop/build-helper.sh
       - name: package dmg
         env:
           CARGO_FLAGS: --locked
@@ -177,6 +181,8 @@ jobs:
           # refuses an engine that has them.
           LUAU_CXXFLAGS: -DNDEBUG
         run: cargo build --release --locked -p zeron --bin zeron-engine
+      - name: build the GUI machine's helper
+        run: scripts/desktop/build-helper.sh
       - name: package
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-linux.sh
       - name: inspect and install the tarball

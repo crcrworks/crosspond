@@ -72,6 +72,7 @@ mod reply_expectations;
 mod settings_bot;
 mod subbots;
 mod tasks;
+pub(crate) mod desktop;
 mod voice_chat;
 mod voice_remote;
 mod workflows;
@@ -1026,6 +1027,9 @@ pub struct EngineRpc {
     plugins: Option<crate::plugins::Plugins>,
     /// Managed external MCP servers (absent in bare test assemblies).
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
+    /// The GUI machines this engine holds (issue #412); absent in bare test
+    /// assemblies.
+    desktops: Option<std::sync::Arc<zeron_desktop::Supervisor>>,
     /// Direct sync as this runtime serves it (ADR 0038), for `GetDirectSync`:
     /// off in a bare test assembly, which serves no listener.
     direct_sync: crate::direct_sync::DirectSyncStatus,
@@ -1095,9 +1099,24 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
             engine_info,
         }
+    }
+
+    /// Attach the GUI-machine supervisor (the Desktop* methods, issue #412).
+    pub fn with_desktops(
+        mut self,
+        desktops: std::sync::Arc<zeron_desktop::Supervisor>,
+    ) -> Self {
+        self.desktops = Some(desktops);
+        self
+    }
+
+    /// The GUI machines, when this engine has a supervisor.
+    pub(crate) fn desktops(&self) -> Option<&std::sync::Arc<zeron_desktop::Supervisor>> {
+        self.desktops.as_ref()
     }
 
     /// Attach the plugins service (the Plugin* methods).
@@ -6587,6 +6606,12 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            methods::DESKTOP
+            | methods::DESKTOP_STATUS
+            | methods::DESKTOP_MACHINES
+            | methods::DESKTOP_STOP
+            | methods::DESKTOP_TICKET
+            | methods::DESKTOP_SETTINGS => self.desktop_rpc(method, params).await,
             methods::RUN_COMMAND => {
                 let p: RunCommandParams = parse_params(params)?;
                 // Its chat's folder by default, when the chat runs here.

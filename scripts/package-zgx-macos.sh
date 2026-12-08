@@ -139,6 +139,15 @@ plutil -lint "$PLIST" >/dev/null
 
 # The scripts and Crosspond's own plugins (read where they lie: templates and
 # plugins live in the data dir). Not zgx's generated types or the tests.
+# The GUI machine's operation helper (issue #412): a guest binary the engine
+# installs from beside itself at boot. `Supervisor::shipped_helper` looks in
+# `Contents/MacOS` and `Contents/Resources`.
+DESKTOP_HELPER="${DESKTOP_HELPER:-$ROOT/crates/desktop/helper/dist/zeron-atspi-helper}"
+if [[ -f "$DESKTOP_HELPER" ]]; then
+  install -m 755 "$DESKTOP_HELPER" "$APP/Contents/MacOS/zeron-atspi-helper"
+else
+  echo "warning: no GUI helper at $DESKTOP_HELPER; \`desktop\` will refuse to start a machine" >&2
+fi
 rsync -a --exclude '.zgx/' --exclude '/tests/' --exclude '.lock' --exclude '.DS_Store' \
   "$ROOT/apps/zgx/ui/" "$APP/Contents/Resources/ui/"
 rsync -a --exclude '.zgx/' --exclude '.DS_Store' \
