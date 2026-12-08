@@ -94,11 +94,13 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
         // `check_name` reserves the name in any case, so a row answering to
         // `Worker` should not exist; one that does — written before that rule,
         // or by an older device — must not become what `WORKER` silently
-        // resolves to. Two identities answer to the name, so it is refused by
-        // name rather than guessed, as every other ambiguity here is.
+        // resolves to. Only a row that would answer for this bot is a second
+        // identity here: another bot's own subbot and a retired one are refused
+        // by name further down, so they must not turn the worker's plain name
+        // into an error for a bot they cannot act for.
         if let Some(impostor) = rows
             .iter()
-            .filter(|row| !row.is_worker())
+            .filter(|row| !row.is_worker() && row.serves(&bot.id) && !row.is_done())
             .find(|row| row.name.trim().eq_ignore_ascii_case(WORKER_NAME))
         {
             return Err(EngineError::Other(format!(
@@ -843,13 +845,64 @@ mod tests {
 
         // A row that answers to `Worker` anyway (one written before the name
         // was reserved in every case) is an ambiguity, not the actor `WORKER`
-        // silently becomes.
+        // silently becomes — so long as it would answer for this bot.
         let shadow = subbot("shadow", "Worker", SubbotScope::Own, Some("ada"));
         let error = resolve(&[shadow], &bot, Some("WORKER"))
             .unwrap_err()
             .to_string();
         assert!(
             error.contains("names Ada's worker and subbot Worker (shadow)") && error.contains("use the id"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn another_bots_worker_named_row_does_not_shadow_this_bots_worker() {
+        let bot = bot();
+
+        // Another bot's own `Worker` answers for that bot only: Ada's plain
+        // `worker` is still her own worker, not an error about a row she could
+        // never run (issue #443, review round 2).
+        let foreign = subbot("bob-workerish", "Worker", SubbotScope::Own, Some("bob"));
+        for named in ["worker", "WORKER"] {
+            assert_eq!(
+                resolve(std::slice::from_ref(&foreign), &bot, Some(named))
+                    .unwrap()
+                    .id,
+                "ada:worker",
+                "{named}"
+            );
+        }
+
+        // A retired one does not shadow either — it takes no run at all.
+        let mut retired_foreign = foreign.clone();
+        retired_foreign.id = "bob-old".into();
+        retired_foreign.done_at = Some(Utc::now());
+        for named in ["worker", "WORKER"] {
+            assert_eq!(
+                resolve(std::slice::from_ref(&retired_foreign), &bot, Some(named))
+                    .unwrap()
+                    .id,
+                "ada:worker",
+                "{named}"
+            );
+        }
+
+        // A retired shared `Worker` is likewise not an identity to refuse for.
+        let mut retired_shared = subbot("shared-old", "Worker", SubbotScope::Shared, None);
+        retired_shared.done_at = Some(Utc::now());
+        assert_eq!(
+            resolve(&[retired_shared], &bot, Some("WORKER")).unwrap().id,
+            "ada:worker"
+        );
+
+        // A live shared `Worker` does answer for Ada, so it is the ambiguity.
+        let shared = subbot("shared", "Worker", SubbotScope::Shared, None);
+        let error = resolve(&[shared], &bot, Some("WORKER"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("subbot Worker (shared)") && error.contains("use the id"),
             "{error}"
         );
     }
