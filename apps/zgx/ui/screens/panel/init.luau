@@ -31,7 +31,9 @@
 --
 -- A bot's conversation keeps its own tab first in the strip (ADR 0076): the
 -- bot's avatar alone, never closed, which the pane falls back to when its
--- last ordinary tab closes instead of shutting.
+-- last ordinary tab closes instead of shutting. "+" is not another way back
+-- to it: it opens the empty page there too (state.show_home), so a bot's
+-- pane offers what an ordinary chat's does.
 --
 --   Panel.close_active_tab()     (the app's ⌘W) closes the visible panel's
 --                                 active tab, asking first as × does;
@@ -1286,6 +1288,16 @@ M.Panel = ui.component(function(props: Props): Node
 			end
 		end
 	end)
+	-- The empty page: the panel's new-tab page, the list of what can open
+	-- here. Reached by "+" (and the letters it takes) in every context —
+	-- asked for over what this key shows with no tab in front, so a bot's
+	-- conversation opens it instead of its own surface (state.show_home).
+	local function new_page()
+		local k = key:peek()
+		if k then
+			state.show_home(k)
+		end
+	end
 	-- "+": a new tab (the empty page).
 	local function new_tab_button(): Node
 		return IconButton {
@@ -1297,10 +1309,7 @@ M.Panel = ui.component(function(props: Props): Node
 			h = CHIP_H,
 			rounded = "$radius.lg",
 			on_click = function()
-				local k = key:peek()
-				if k then
-					state.activate(k, nil)
-				end
+				new_page()
 			end,
 			Icon { name = "plus", size = 14 },
 		}
@@ -1343,8 +1352,10 @@ M.Panel = ui.component(function(props: Props): Node
 	-- menu's Close, and ⌘W leaves it be.
 	local pinned_hover = ui.use_state(false)
 	local function pinned_chip(): Node
+		-- (In front while the pane shows the bot itself: the empty page asked
+		-- for with "+" is not the bot, it is the panel's own, as on any chat.)
 		local function front(): boolean
-			return active() == nil
+			return active() == nil and not state.home(key:peek())
 		end
 		local function name(): string
 			local c = bot:get()
@@ -1439,9 +1450,14 @@ M.Panel = ui.component(function(props: Props): Node
 				}),
 				-- (Only with a tab open, as Crosspond's: the empty page is what it
 				-- opens. Here, after the last tab, while they all fit; pinned at
-				-- the strip's end, outside the scroll, once they don't.)
+				-- the strip's end, outside the scroll, once they don't. In a bot's
+				-- pane the empty page is too: "+" asks for it over the bot's own
+				-- surface, which its pinned tab already is.)
 				ui.show(function(): boolean
-					return #tabs() > 0 and not new_pinned:get()
+					-- (A bot's pane keeps it with nothing open too: its pinned tab
+					-- stands where a tab would, so the strip is never bare there,
+					-- and the empty page is the only way in it to a new tab.)
+					return (#tabs() > 0 or bot_context(key:get()) ~= nil) and not new_pinned:get()
 				end, new_tab_button()),
 				ui.row { hook = "panel.strip", items = "center", gap = "$space.1" },
 			},
@@ -1453,7 +1469,9 @@ M.Panel = ui.component(function(props: Props): Node
 	-- The empty page: the session's home (screens/panel/home): where it
 	-- runs, its project's actions, what can open here (each with its key,
 	-- heard wherever the keyboard is but in a text field: `M.home_key`), and
-	-- its side chats and subagents.
+	-- its side chats and subagents. In a bot's conversation it is what "+"
+	-- asked for (state.show_home), never what stands in for the bot's own
+	-- pane, which the pinned tab goes back to.
 	-- The bot whose conversation `chat` is, when it is one's.
 	local function open_kind(kind: state.Kind)
 		local k = key:peek()
@@ -1714,8 +1732,9 @@ M.Panel = ui.component(function(props: Props): Node
 		if closed() then
 			return "shut"
 		end
-		-- (A bot's conversation is the bot's surface, not the home's.)
-		if bot_context(k) then
+		-- (A bot's conversation is the bot's surface, not the home's — unless
+		-- the person asked for the new-tab page with "+" (state.show_home).)
+		if bot_context(k) and not state.home(k) then
 			return `{k}\0bot`
 		end
 		return `{k}\0empty`

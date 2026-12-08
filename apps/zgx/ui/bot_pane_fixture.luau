@@ -995,6 +995,11 @@ end
 return ui.column {
 	w_full = true,
 	h_full = true,
+	-- (As the shell's root: a key nothing took is the panel home's letter,
+	-- heard while the panel shows that page — as the panel_home fixture's.)
+	on_key = function(e): boolean
+		return Panel.home_key(e)
+	end,
 	-- (Under the window's own buttons, which this fixture has no shell to
 	-- stand them in: the pane starts where the title bar ends.)
 	pt = ui.raw(38, "the title bar's strip, which this fixture has no shell for"),
