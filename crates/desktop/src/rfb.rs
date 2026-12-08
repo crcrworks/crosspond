@@ -231,6 +231,12 @@ impl RfbClient {
         Ok(frame)
     }
 
+    /// How long a read may block: a live session lowers it so it can notice a
+    /// viewer that went away between frames (a screenshot keeps [`IO_TIMEOUT`]).
+    pub fn set_read_timeout(&mut self, timeout: Duration) -> io::Result<()> {
+        self.reader.get_ref().set_read_timeout(Some(timeout))
+    }
+
     /// Ask for an update: `incremental` asks only for what changed since the
     /// last one this connection received (the live viewer's request), while
     /// `false` asks for the whole desktop (a screenshot).

@@ -313,9 +313,10 @@ impl EngineRpc {
     /// a whole frame would be 4 MB per frame at 1280×800, which is not a
     /// stream, it is a slideshow.
     ///
-    /// The stream ends when the socket goes (the viewer closed the tab, or
-    /// the engine restarted), or when the machine stops; a closed viewer says
-    /// which in its own words, not a frozen picture.
+    /// The stream ends when its consumer goes (the viewer closed the tab, or
+    /// the engine restarted the socket): the session is dropped with it and
+    /// the display connection closes, whether or not the guest ever drew
+    /// again. A machine that stops takes its frames' source with it.
     async fn desktop_live(
         &self,
         desktop: &Supervisor,
@@ -328,13 +329,14 @@ impl EngineRpc {
         let owner = desktop.owner_of_ticket(&p.ticket).await.ok_or_else(|| {
             RpcError::Failed("that display ticket has expired: ask for the screen again".to_owned())
         })?;
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let frames = desktop
-            .live(&owner, &p.ticket, stop.clone())
-            .await
-            .map_err(failed)?;
-        let stream = futures::stream::unfold(frames, move |mut rx| async move {
-            let frame = rx.recv().await?;
+        // The session is the stream: while the stream is polled the session
+        // lives, and when the consumer goes (the viewer closed, the socket
+        // dropped) the session drops with it, which is what closes the
+        // display connection — not a frame failing to send, which a guest
+        // that never draws would never cause.
+        let session = desktop.live(&owner, &p.ticket).await.map_err(failed)?;
+        let stream = futures::stream::unfold(session, move |mut session| async move {
+            let frame = session.recv().await?;
             let value = json!({
                 "width": frame.width,
                 "height": frame.height,
@@ -347,11 +349,8 @@ impl EngineRpc {
                     &frame.rgba
                 ),
             });
-            Some((value, rx))
+            Some((value, session))
         });
-        // Ends with the stream: the receiver going is what tells the blocking
-        // reader to stop asking the display for more.
-        let _ = &stop;
         Ok(RpcReply::Stream(Box::pin(stream)))
     }
 
@@ -532,11 +531,22 @@ impl EngineRpc {
                 }))
             }
             "ticket" => {
-                let (ticket, port) = desktop.ticket(&owner).await.map_err(failed)?;
+                // The same answer `DesktopTicket` gives, and for the same
+                // reason: no `url`. The display's port speaks RFB, not HTTP,
+                // so a WebSocket URL there would point at a door nobody
+                // serves; the ticket is opened by `WatchDesktop` (or
+                // `DesktopFrames`) instead, and spent by that first use.
+                let (ticket, _port) = desktop.ticket(&owner).await.map_err(failed)?;
+                let machine = desktop.get(&owner).await.ok_or_else(|| {
+                    RpcError::Failed(format!("there is no GUI machine for {owner}"))
+                })?;
                 RpcReply::value(&json!({
                     "ticket": ticket,
-                    "url": format!("ws://127.0.0.1:{port}/desktop?ticket={ticket}"),
+                    "owner": owner,
+                    "width": machine.width,
+                    "height": machine.height,
                     "expiresInSeconds": zeron_desktop::TICKET_TTL.as_secs(),
+                    "spentOnUse": true,
                 }))
             }
             // Keys, typed text and coordinate clicks are the display's own

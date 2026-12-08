@@ -596,6 +596,20 @@ async fn a_display_ticket_names_no_url_and_answers_with_the_machines_size() {
     assert_eq!(ticket["height"], 800);
     assert_eq!(ticket["owner"], "task-a");
 
+    // The `desktop` tool's `ticket` action answers the same way — the agent's
+    // route to a ticket must not promise a door the tree does not have
+    // (`Desktop` is the operation half's one verb, and it answers no URL).
+    let from_tool = as_app(
+        &core,
+        methods::DESKTOP,
+        json!({ "action": "ticket", "owner": "task-a" }),
+    )
+    .await
+    .unwrap();
+    assert!(from_tool.get("url").is_none(), "{from_tool}");
+    assert_eq!(from_tool["spentOnUse"], true);
+    assert_eq!(from_tool["width"], 1280);
+
     // A ticket that is not one is refused by name, in the words the viewer
     // shows as "get the screen again" — before any socket is opened.
     let said = as_app(

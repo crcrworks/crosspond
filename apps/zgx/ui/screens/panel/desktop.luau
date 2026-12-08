@@ -122,6 +122,9 @@ M.Desktop = ui.component(function(props: Props): Node
 		opened:set(false)
 		pcall(api.close, id)
 	end)
+	-- (The picture's node, for the keyboard it takes and the box it maps a
+	-- click from; declared before the effect that focuses it.)
+	local frame_ref = ui.ref()
 	ui.after(0, function()
 		if opened:peek() then
 			return
@@ -132,6 +135,13 @@ M.Desktop = ui.component(function(props: Props): Node
 		end
 		opened:set(true)
 		api.open(id, c):after(function() end, function() end)
+		-- The guest's keyboard is the picture's: a viewer turned to takes it,
+		-- as the panel's terminal tab does, so Operate does not have to be
+		-- clicked twice (once to take the machine, once to move focus).
+		local el = frame_ref:peek()
+		if el and el.focus then
+			el:focus()
+		end
 	end)
 
 	-- "Operate": the person's input, and the keyboard back when it ends.
@@ -185,7 +195,6 @@ M.Desktop = ui.component(function(props: Props): Node
 	-- A frame's picture: `host:desktop:<tab>` follows each replacement. The
 	-- box is read on mount, which is where a click's ratio comes from (never
 	-- the window's): a click's event has no local point, only a press's does.
-	local frame_ref = ui.ref()
 	local function measure()
 		local el = frame_ref:peek()
 		if el then
@@ -212,12 +221,21 @@ M.Desktop = ui.component(function(props: Props): Node
 			items = "center",
 			justify = "center",
 			overflow = "hidden",
-			-- A press, not a click: zgx tells a click the modifiers held but
-			-- not where it landed, and a press is where the person put the
-			-- pointer — which is the whole point of operating the guest.
+			-- The guest's keyboard is this box's: while Operate is on the box
+			-- takes focus (on the switch, and on any press inside the picture),
+			-- so zgx routes every key to its `on_key` rather than to the
+			-- composer behind it. A press, not a click: zgx tells a click the
+			-- modifiers held but not where it landed, and a press is where the
+			-- person put the pointer — which is the whole point of operating
+			-- the guest.
+			focusable = true,
 			on_press = function(e: any)
 				if not operating:get() then
 					return
+				end
+				local el = frame_ref:peek()
+				if el and el.focus then
+					el:focus()
 				end
 				measure()
 				local x, y = to_guest(e.local_x or 0, e.local_y or 0)
@@ -345,6 +363,14 @@ M.Desktop = ui.component(function(props: Props): Node
 							-- when it goes off.)
 							local on = operated:peek()
 							operating:set(on)
+							-- The guest's keyboard is the picture's: taking the
+							-- machine over means the keys go there, not to the
+							-- composer the switch was clicked from. Giving it
+							-- back puts them back in that composer.
+							local el = frame_ref:peek()
+							if el and el.focus then
+								el:focus()
+							end
 							local c = chat:peek()
 							if c then
 								api.takeover(id, c, on):after(function()

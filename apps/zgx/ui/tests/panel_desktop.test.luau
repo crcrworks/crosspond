@@ -87,6 +87,35 @@ test("Operate sends the pointer at the machine's resolution and refuses the agen
 	local mapped = app:state("test_desktop_map") or ""
 	local x = tonumber(string.match(mapped, "^(%d+),") or "")
 	expect(x).to_be(640)
+	-- Keys reach the guest even after a click took the keyboard away from the
+	-- composer: a press inside the picture focuses it (so zgx routes keys to
+	-- its `on_key`), and the takeover carries them on.
+	app:click("#panel-desktop-frame-tab1")
+	app:frames(3)
+	app:key("a")
+	expect(eventually(app, function(): boolean
+		return calls(app):find("input:key:a", 1, true) ~= nil
+	end)).to_be(true)
+
+	-- Wheel and keys reach the guest too, at the machine's own vocabulary:
+	-- a wheel step (`input:wheel:`), a letter and a chord (`input:key:`).
+	app:wheel("#panel-desktop-frame-tab1", { dy = 40 })
+	expect(eventually(app, function(): boolean
+		return calls(app):find("input:wheel:1", 1, true) ~= nil
+	end)).to_be(true)
+	app:key("a")
+	expect(eventually(app, function(): boolean
+		return calls(app):find("input:key:a", 1, true) ~= nil
+	end)).to_be(true)
+	app:key("ctrl+l")
+	expect(eventually(app, function(): boolean
+		return calls(app):find("input:key:ctrl+l", 1, true) ~= nil
+	end)).to_be(true)
+	app:key("Return")
+	expect(eventually(app, function(): boolean
+		return calls(app):find("input:key:Return", 1, true) ~= nil
+	end)).to_be(true)
+
 	-- Turning it off hands the machine back, and the keyboard with it: the
 	-- chat's focus token, which is what the composer takes the keyboard with.
 	local before = tonumber(app:state("chat_focus") or 0) or 0

@@ -68,9 +68,10 @@ that says what is missing, and it says which script builds it.
   a two-minute ticket the engine mints for a caller it has already
   authenticated (`DesktopTicket`). A ticket is **spent by its first use**
   (`WatchDesktop`, `DesktopFrames`, a screenshot), so the string that opened
-  one connection cannot open a second. `DesktopTicket` answers with the ticket
-  and the machine's size, **not a URL**: the RFB port speaks no HTTP, so the
-  engine — not the machine — is what a viewer talks to.
+  one connection cannot open a second. Both `DesktopTicket` and the `desktop`
+  tool's `ticket` action answer with the ticket and the machine's size, **not a
+  URL**: the RFB port speaks no HTTP, so the engine — not the machine — is what
+  a viewer talks to.
 - **Live**: `WatchDesktop {ticket}` is the incremental stream — a whole frame
   first, then the rectangles that changed (`{width, height, x, y, w, h, rgba}`,
   RGBA in base64). `DesktopFrames` is the still-image fallback.

@@ -913,12 +913,7 @@ impl Supervisor {
     /// no authentication, so the engine is the only way in — and the
     /// connection closes when the returned receiver is dropped, so a viewer
     /// that goes away costs nothing.
-    pub async fn live(
-        &self,
-        owner: &str,
-        ticket: &str,
-        stop: Arc<std::sync::atomic::AtomicBool>,
-    ) -> Result<tokio::sync::mpsc::Receiver<LiveFrame>> {
+    pub async fn live(&self, owner: &str, ticket: &str) -> Result<LiveSession> {
         let port = self.redeem(ticket).await.ok_or_else(|| {
             DesktopError::refused("that display ticket has expired: ask for the screen again")
         })?;
@@ -928,10 +923,16 @@ impl Supervisor {
             .ok_or_else(|| DesktopError::refused(format!("there is no GUI machine for {owner}")))?;
         self.touch(owner).await;
         let (tx, rx) = tokio::sync::mpsc::channel(8);
+        // The viewer's end of this session: dropped by whoever holds it (the
+        // engine's stream, when its consumer goes), which is what stops the
+        // blocking thread — and with it the RFB connection — even for a guest
+        // that never draws again.
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let watching = alive.clone();
         tokio::task::spawn_blocking(move || {
-            live_loop(port, stop, tx);
+            live_loop(port, watching, tx);
         });
-        Ok(rx)
+        Ok(LiveSession { frames: rx, alive })
     }
 
     /// One screenshot for a ticket a caller was given: the display's own gate,
@@ -1105,15 +1106,22 @@ impl Supervisor {
                 }
                 "wheel" => {
                     // A wheel step where the pointer already is: a caller that
-                    // knows the position sends `pointer` instead.
+                    // knows the position sends `pointer` instead. Both names
+                    // are taken (`wheel` is what the viewer sends, `dy` what a
+                    // hand-written call may say), so neither spelling is
+                    // silently a no-op.
+                    let steps = spec["wheel"]
+                        .as_i64()
+                        .or_else(|| spec["dy"].as_i64())
+                        .unwrap_or(0);
                     let (x, y) = coordinates();
                     crate::input::pointer(
                         &mut client,
                         crate::input::Pointer {
                             x,
                             y,
-                            buttons: 0,
-                            wheel: spec["dy"].as_i64().unwrap_or(0) as i32,
+                            buttons: spec["buttons"].as_u64().unwrap_or(0) as u8,
+                            wheel: steps as i32,
                         },
                     )
                 }
@@ -1300,33 +1308,65 @@ pub struct LiveFrame {
     pub rgba: Vec<u8>,
 }
 
-/// Read frames off one RFB connection until `stop` is set or the display goes.
+/// One live display session: the frames as they arrive, and the flag that
+/// says the viewer is still there.
 ///
-/// Blocking (the socket has a read timeout): run on a blocking thread, and
-/// the sender it fills is bounded, so a viewer that stops reading makes the
-/// loop wait rather than pile frames up in memory.
+/// Dropping this ends the session — the blocking reader sees it between
+/// reads and closes the connection — so a tab that is closed (or hidden)
+/// costs nothing even when the guest never draws again.
+pub struct LiveSession {
+    frames: tokio::sync::mpsc::Receiver<LiveFrame>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl LiveSession {
+    /// The next rectangle that changed, or `None` when the session ended.
+    pub async fn recv(&mut self) -> Option<LiveFrame> {
+        self.frames.recv().await
+    }
+}
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        self.alive
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// How long a live read blocks before looking at whether the viewer is still
+/// there. Short enough that a closed tab releases its connection promptly,
+/// long enough that a quiet desktop costs one wake a second.
+const LIVE_TICK: Duration = Duration::from_millis(250);
+
+/// Read frames off one RFB connection until `alive` goes false or the display
+/// goes.
+///
+/// Blocking (the socket has a short read timeout, so the flag is looked at
+/// between reads): run on a blocking thread, and the sender it fills is
+/// bounded, so a viewer that stops reading makes the loop wait rather than
+/// pile frames up in memory.
 fn live_loop(
     port: u16,
-    stop: Arc<std::sync::atomic::AtomicBool>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
     tx: tokio::sync::mpsc::Sender<LiveFrame>,
 ) {
     use std::sync::atomic::Ordering as AtomicOrdering;
     let Ok(mut client) = RfbClient::connect(("127.0.0.1", port)) else {
         return;
     };
+    let _ = client.set_read_timeout(LIVE_TICK);
     let size = (client.width, client.height);
     let mut frame = Framebuffer::blank(size.0, size.1);
     if client.request(false).is_err() {
         return;
     }
-    while !stop.load(AtomicOrdering::Relaxed) {
+    while alive.load(AtomicOrdering::Relaxed) {
         frame.mark_clean();
         match client.read_update(&mut frame) {
             Ok(_) => {}
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                // The read timed out with nothing to draw: ask again (the
-                // guest may have had nothing to say). A viewer that stopped
-                // reading is felt in `send` below, not here.
+                // Nothing to draw this tick: ask again on the next one, when
+                // the viewer's flag has been looked at.
                 continue;
             }
             Err(_) => return,

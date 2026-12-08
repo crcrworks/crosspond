@@ -173,7 +173,14 @@ end
 
 -- zgx's key and its modifiers to a chord the engine's `input::keysym` knows.
 function M.chord(key: string, ctrl: boolean?, alt: boolean?, shift: boolean?, meta: boolean?): string?
-	local body = if key == "enter" then "Return" elseif key == "tab" then "Tab" elseif #key == 1 then key else nil
+	local lower = string.lower(key)
+	local body = if lower == "enter" or lower == "return" then "Return"
+		elseif lower == "tab" then "Tab"
+		elseif lower == "escape" then "Escape"
+		elseif lower == "backspace" then "Backspace"
+		elseif lower == "space" then "space"
+		elseif #key == 1 then key
+		else nil
 	if not body then
 		return nil
 	end
