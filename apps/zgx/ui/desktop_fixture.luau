@@ -1,0 +1,197 @@
+-- The desktop tab's host (screens/panel/desktop_api), stood in for: a
+-- machine whose stage, size and frames a test sets, whose input calls are
+-- noted, and whose pixels are a made-up PNG-free `host:` picture the pane
+-- draws as it would a real one.
+--
+-- What a test sets, by the first tab the viewer makes:
+--   `M.first_stage("none" | "connecting" | "connected" | "expired" | "error" | "stopped")`
+--   `M.first_taken(true)`            whether the person holds the input
+--   `M.first_size(w, h)`             the machine's own resolution
+-- What a test reads (`ui.state`):
+--   test_desktop_calls               "open:1,takeover:true,input:pointer:640:320,…"
+--   test_desktop_map                 the last mapped point, "x,y"
+--
+-- The tab's stage and size are `ui.state`s, so setting one redraws the pane
+-- exactly as a published frame would.
+
+local M = {}
+
+local said = ui.state("test_desktop_calls", "")
+local mapped = ui.state("test_desktop_map", "")
+-- A stage set before the tab exists (`M.first_stage`), applied as it is made.
+local pending_stage: string? = nil
+
+local function note(what: string)
+	said:set(if said:peek() == "" then what else `{said:peek()},{what}`)
+end
+
+local function state_of(tab: string): any
+	return {
+		stage = ui.state(`test_desktop_stage_{tab}`, "none"),
+		taken = ui.state(`test_desktop_taken_{tab}`, false),
+		size = ui.state(`test_desktop_size_{tab}`, { width = 1280, height = 800 }),
+		tab = tab,
+	}
+end
+
+local published: { [string]: any } = {}
+
+-- A promise settled a beat later, as a host's is.
+local function settled(value: any): any
+	return {
+		after = function(_self: any, done: ((any) -> ())?, _failed: ((any) -> ())?)
+			ui.after(0, function()
+				if done then
+					done(value)
+				end
+			end)
+		end,
+	}
+end
+
+-- The first tab's slot: what a test that does not name a tab means.
+function M.first_stage(stage: string)
+	for _, s in pairs(published) do
+		s.stage:set(stage)
+	end
+	if next(published) == nil then
+		pending_stage = stage
+	end
+end
+
+function M.first_taken(on: boolean)
+	for _, s in pairs(published) do
+		s.taken:set(on)
+	end
+end
+
+function M.first_size(width: number, height: number)
+	for _, s in pairs(published) do
+		s.size:set({ width = width, height = height })
+	end
+end
+
+function M.state(tab: string): any
+	local s = published[tab]
+	if not s then
+		s = state_of(tab)
+		if pending_stage then
+			s.stage:set(pending_stage)
+		end
+		published[tab] = s
+	end
+	-- What the pane reads: the tab's stage, size and takeover, followed.
+	return {
+		get = function(_self: any): any
+			local stage = s.stage:get()
+			local size = s.size:get()
+			local taken = s.taken:get()
+			return {
+				stage = stage,
+				taken = taken,
+				width = size.width,
+				height = size.height,
+				owner = "task-test",
+				reason = if stage == "error" then "the display refused a read" else nil,
+			}
+		end,
+		peek = function(_self: any): any
+			local stage = s.stage:peek()
+			local size = s.size:peek()
+			return {
+				stage = stage,
+				taken = s.taken:peek(),
+				width = size.width,
+				height = size.height,
+				owner = "task-test",
+			}
+		end,
+	}
+end
+
+function M.open(tab: string, chat: string?): any
+	note(`open:{chat}`)
+	-- (The stage is the test's: opening a viewer says what the machine is,
+	-- and a machine that does not exist keeps saying `none`.)
+	return settled(nil)
+end
+
+function M.close(tab: string): any
+	note(`close:{tab}`)
+	return settled(nil)
+end
+
+function M.status(_tab: string): any
+	return settled(nil)
+end
+
+function M.takeover(tab: string, _chat: string?, on: boolean): any
+	note(`takeover:{tostring(on)}`)
+	local s = published[tab]
+	if s then
+		s.taken:set(on)
+	end
+	return settled(nil)
+end
+
+function M.input(_tab: string, _chat: string?, event: { [string]: any }): any
+	local kind = tostring(event.kind)
+	if kind == "pointer" then
+		note(`input:pointer:{tostring(event.x)}:{tostring(event.y)}`)
+	elseif kind == "wheel" then
+		note(`input:wheel:{tostring(event.wheel)}`)
+	elseif kind == "key" then
+		note(`input:key:{tostring(event.key)}`)
+	else
+		note(`input:{kind}`)
+	end
+	return settled(nil)
+end
+
+function M.stop(tab: string, _chat: string?): any
+	note(`stop:{tab}`)
+	local s = published[tab]
+	if s then
+		s.stage:set("stopped")
+	end
+	return settled(nil)
+end
+
+-- The drawn box's points to the machine's pixels (the real host does this in
+-- Rust; here in Luau, so the test reads the same numbers).
+function M.map(x: number, y: number, drawn_w: number, drawn_h: number, guest_w: number, guest_h: number): { x: number, y: number }
+	local function one(local_: number, drawn: number, guest: number): number
+		if drawn <= 0 then
+			return 0
+		end
+		return math.clamp(math.round(local_ * guest / drawn), 0, guest - 1)
+	end
+	local point = { x = one(x, drawn_w, guest_w), y = one(y, drawn_h, guest_h) }
+	mapped:set(`{point.x},{point.y}`)
+	return point
+end
+
+-- zgx's key and its modifiers to a chord the engine's `input::keysym` knows.
+function M.chord(key: string, ctrl: boolean?, alt: boolean?, shift: boolean?, meta: boolean?): string?
+	local body = if key == "enter" then "Return" elseif key == "tab" then "Tab" elseif #key == 1 then key else nil
+	if not body then
+		return nil
+	end
+	local parts = {}
+	if ctrl then
+		table.insert(parts, "ctrl")
+	end
+	if alt then
+		table.insert(parts, "alt")
+	end
+	if shift then
+		table.insert(parts, "shift")
+	end
+	if meta then
+		table.insert(parts, "meta")
+	end
+	local out = table.concat(parts, "+")
+	return if out == "" then body else `{out}+{body}`
+end
+
+return M

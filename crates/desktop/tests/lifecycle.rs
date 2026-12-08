@@ -328,6 +328,83 @@ async fn a_screenshot_reads_the_display_through_a_ticket() {
 }
 
 #[tokio::test]
+async fn a_ticket_is_spent_once_and_an_expired_one_is_refused() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    let (ticket, _) = supervisor.ticket("task-a").await.unwrap();
+    assert!(
+        supervisor.redeem(&ticket).await.is_some(),
+        "the first use opens it"
+    );
+    assert!(
+        supervisor.redeem(&ticket).await.is_none(),
+        "the same string is refused the second time"
+    );
+    // A second ticket, expired: refused, and refused again.
+    let (short, _) = supervisor.ticket("task-a").await.unwrap();
+    supervisor.advance_clock(zeron_desktop::TICKET_TTL + Duration::from_secs(1));
+    assert!(supervisor.redeem(&short).await.is_none());
+    assert!(supervisor.redeem(&short).await.is_none());
+}
+
+#[tokio::test]
+async fn looking_at_a_ticket_does_not_spend_it_and_stopping_takes_the_takeover_with_it() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    let (ticket, port) = supervisor.ticket("task-a").await.unwrap();
+    assert_eq!(supervisor.look(&ticket).await, Some(port));
+    assert_eq!(supervisor.look(&ticket).await, Some(port), "still open");
+    assert_eq!(supervisor.redeem(&ticket).await, Some(port));
+    assert_eq!(supervisor.look(&ticket).await, None, "spent, so gone");
+
+    // The person's takeover: on, seen, and off again.
+    assert!(!supervisor.taken_over("task-a").await);
+    assert!(supervisor.take_over("task-a", true).await);
+    assert!(supervisor.taken_over("task-a").await);
+    assert!(
+        !supervisor.take_over("task-a", true).await,
+        "already theirs"
+    );
+    assert!(supervisor.take_over("task-a", false).await);
+    assert!(!supervisor.taken_over("task-a").await);
+    // A machine that stops holds no takeover either.
+    supervisor.take_over("task-a", true).await;
+    supervisor.stop("task-a", "done").await.unwrap();
+    assert!(!supervisor.taken_over("task-a").await);
+}
+
+#[tokio::test]
+async fn an_agents_input_is_refused_while_the_person_has_the_machine() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    supervisor.take_over("task-a", true).await;
+    let said = supervisor
+        .input(
+            "task-a",
+            &serde_json::json!({ "action": "key", "key": "Return" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("the person is operating"), "{said}");
+    // Let go: the refusal is not about the ticket, the display is next (and
+    // nothing listens on the fake's port).
+    supervisor.take_over("task-a", false).await;
+    let said = supervisor
+        .input(
+            "task-a",
+            &serde_json::json!({ "action": "key", "key": "Return" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!said.contains("the person is operating"), "{said}");
+}
+
+#[tokio::test]
 async fn a_folder_named_before_the_first_start_is_mounted_on_it() {
     let fake = Fake::new();
     let supervisor = supervisor(&fake).await;
@@ -382,9 +459,13 @@ async fn a_ticket_expires() {
     let supervisor = supervisor(&fake).await;
     supervisor.ensure("task-a", true).await.unwrap();
     let (ticket, port) = supervisor.ticket("task-a").await.unwrap();
-    assert_eq!(supervisor.redeem(&ticket).await, Some(port));
+    assert_eq!(supervisor.look(&ticket).await, Some(port));
     supervisor.advance_clock(zeron_desktop::TICKET_TTL + Duration::from_secs(1));
-    assert_eq!(supervisor.redeem(&ticket).await, None);
+    assert_eq!(
+        supervisor.redeem(&ticket).await,
+        None,
+        "an expired ticket opens nothing"
+    );
 }
 
 #[allow(dead_code)]

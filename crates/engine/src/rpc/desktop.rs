@@ -47,6 +47,54 @@ pub(crate) struct DesktopSettingsParams {
     desktop: Option<DesktopSettings>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopTakeoverParams {
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    on: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopInputParams {
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    chat_id: Option<String>,
+    /// `pointer`, `wheel`, `key`, `key_event` or `type`.
+    kind: String,
+    #[serde(default)]
+    x: Option<u16>,
+    #[serde(default)]
+    y: Option<u16>,
+    #[serde(default)]
+    buttons: Option<u8>,
+    #[serde(default)]
+    wheel: Option<i32>,
+    #[serde(default)]
+    dy: Option<i32>,
+    #[serde(default)]
+    keysym: Option<u32>,
+    #[serde(default)]
+    down: Option<bool>,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+/// The live stream a viewer's ticket opens: one `WatchDesktop` call, one
+/// connection, until it ends.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WatchDesktopParams {
+    ticket: String,
+}
+
 fn failed(err: DesktopError) -> RpcError {
     RpcError::Failed(err.to_string())
 }
@@ -155,7 +203,15 @@ impl EngineRpc {
             methods::DESKTOP_STATUS => {
                 let p: DesktopOwnerParams = parse_params(params)?;
                 let (owner, _) = self.desktop_owner(p.owner.as_deref(), p.chat_id.as_deref())?;
-                RpcReply::value(&desktop.get(&owner).await.map(|m| m.summary()))
+                // The viewer reads `taken` to say whether the agent's own input
+                // is being refused right now, so it belongs in the one status
+                // an agent and the pane both read.
+                let taken = desktop.taken_over(&owner).await;
+                RpcReply::value(&desktop.get(&owner).await.map(|machine| {
+                    let mut summary = machine.summary();
+                    summary["taken"] = json!(taken);
+                    summary
+                }))
             }
             methods::DESKTOP_MACHINES => {
                 let machines: Vec<Value> =
@@ -172,16 +228,69 @@ impl EngineRpc {
             methods::DESKTOP_TICKET => {
                 let p: DesktopOwnerParams = parse_params(params)?;
                 let (owner, _) = self.desktop_owner(p.owner.as_deref(), p.chat_id.as_deref())?;
-                let (ticket, port) = desktop.ticket(&owner).await.map_err(failed)?;
+                let (ticket, _port) = desktop.ticket(&owner).await.map_err(failed)?;
+                let machine = desktop.get(&owner).await.ok_or_else(|| {
+                    RpcError::Failed(format!("there is no GUI machine for {owner}"))
+                })?;
+                // No URL: the display's port speaks RFB, not HTTP, so nothing
+                // there could answer a WebSocket upgrade. The door is this
+                // engine's `WatchDesktop` (or `DesktopFrames`), which pass the
+                // ticket through [`Supervisor::redeem`] — once.
                 RpcReply::value(&json!({
                     "ticket": ticket,
                     "owner": owner,
-                    // Loopback only: smolvm's RFB listener binds 127.0.0.1 with
-                    // no authentication, and the ticket is what stands in for it.
-                    "url": format!("ws://127.0.0.1:{port}/desktop?ticket={ticket}"),
+                    "width": machine.width,
+                    "height": machine.height,
+                    "expiresInSeconds": zeron_desktop::TICKET_TTL.as_secs(),
+                    "spentOnUse": true,
+                }))
+            }
+            methods::WATCH_DESKTOP => self.desktop_live(desktop, params).await,
+            methods::DESKTOP_FRAMES => {
+                // One still, and a fresh ticket with it: the viewer's fallback
+                // when a stream cannot open (and what a plain screenshot of
+                // the pane is). The PNG goes back as it is encoded, never
+                // scaled: a viewer wants the machine's own pixels.
+                let p: DesktopOwnerParams = parse_params(params)?;
+                let (owner, _) = self.desktop_owner(p.owner.as_deref(), p.chat_id.as_deref())?;
+                let (ticket, _) = desktop.ticket(&owner).await.map_err(failed)?;
+                let (_, frame) = desktop
+                    .screenshot_with_ticket(
+                        &owner,
+                        &ticket,
+                        None,
+                        Some(zeron_desktop::image::HARD_MAX_SIDE),
+                    )
+                    .await
+                    .map_err(failed)?;
+                let png = zeron_desktop::to_png(&frame).map_err(RpcError::Failed)?;
+                RpcReply::value(&json!({
+                    "owner": owner,
+                    "ticket": ticket,
+                    "width": frame.width,
+                    "height": frame.height,
+                    "png": base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        &png
+                    ),
                     "expiresInSeconds": zeron_desktop::TICKET_TTL.as_secs(),
                 }))
             }
+            methods::DESKTOP_TAKEOVER => {
+                let p: DesktopTakeoverParams = parse_params(params)?;
+                let (owner, _) = self.desktop_owner(p.owner.as_deref(), p.chat_id.as_deref())?;
+                // A takeover only means something over a machine that is
+                // there: naming one that is not is refused by name, as every
+                // other desktop call is.
+                if desktop.get(&owner).await.is_none() {
+                    return Err(RpcError::Failed(format!(
+                        "there is no GUI machine for {owner}: there is nothing to operate"
+                    )));
+                }
+                desktop.take_over(&owner, p.on).await;
+                RpcReply::value(&json!({ "owner": owner, "taken": p.on }))
+            }
+            methods::DESKTOP_INPUT => self.desktop_input(desktop, params).await,
             methods::DESKTOP_SETTINGS => {
                 let p: DesktopSettingsParams = parse_params(params)?;
                 if let Some(settings) = p.desktop {
@@ -192,6 +301,94 @@ impl EngineRpc {
             methods::DESKTOP => self.desktop_call(desktop, params).await,
             other => Err(RpcError::UnknownMethod(other.to_owned())),
         }
+    }
+
+    /// `WatchDesktop {ticket}`: the display, live, from the ticket a viewer
+    /// was given.
+    ///
+    /// The ticket is spent here, so one ticket is one connection (which is
+    /// what makes a 2-minute ticket a door and not a password). Each item is
+    /// one rectangle that changed — `{width, height, x, y, w, h, rgba}` with
+    /// RGBA in base64 — which a viewer blits into the picture it already has:
+    /// a whole frame would be 4 MB per frame at 1280×800, which is not a
+    /// stream, it is a slideshow.
+    ///
+    /// The stream ends when the socket goes (the viewer closed the tab, or
+    /// the engine restarted), or when the machine stops; a closed viewer says
+    /// which in its own words, not a frozen picture.
+    async fn desktop_live(
+        &self,
+        desktop: &Supervisor,
+        params: Value,
+    ) -> Result<RpcReply, RpcError> {
+        let p: WatchDesktopParams = parse_params(params)?;
+        // Who the ticket belongs to is the engine's own record, not the
+        // caller's word: a viewer — and an agent — can only follow the ticket
+        // it was handed, and the gate is the ticket itself.
+        let owner = desktop.owner_of_ticket(&p.ticket).await.ok_or_else(|| {
+            RpcError::Failed("that display ticket has expired: ask for the screen again".to_owned())
+        })?;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let frames = desktop
+            .live(&owner, &p.ticket, stop.clone())
+            .await
+            .map_err(failed)?;
+        let stream = futures::stream::unfold(frames, move |mut rx| async move {
+            let frame = rx.recv().await?;
+            let value = json!({
+                "width": frame.width,
+                "height": frame.height,
+                "x": frame.x,
+                "y": frame.y,
+                "w": frame.w,
+                "h": frame.h,
+                "rgba": base64::Engine::encode(
+                    &base64::engine::general_purpose::STANDARD,
+                    &frame.rgba
+                ),
+            });
+            Some((value, rx))
+        });
+        // Ends with the stream: the receiver going is what tells the blocking
+        // reader to stop asking the display for more.
+        let _ = &stop;
+        Ok(RpcReply::Stream(Box::pin(stream)))
+    }
+
+    /// `DesktopInput`: the person's own pointer and keys, from the viewer.
+    ///
+    /// It is not refused by a takeover — it *is* the takeover (the engine
+    /// knows the person is operating because `DesktopTakeover` said so, and
+    /// that is what refuses the agent). Coordinates are the machine's own
+    /// pixels: the viewer maps its drawn box first, so nothing here has to
+    /// guess a scale.
+    async fn desktop_input(
+        &self,
+        desktop: &Supervisor,
+        params: Value,
+    ) -> Result<RpcReply, RpcError> {
+        let p: DesktopInputParams = parse_params(params)?;
+        let (owner, _) = self.desktop_owner(p.owner.as_deref(), p.chat_id.as_deref())?;
+        let mut request = json!({ "action": p.kind });
+        let mut put = |key: &str, value: Option<Value>| {
+            if let Some(value) = value {
+                request[key] = value;
+            }
+        };
+        put("x", p.x.map(|x| json!(x)));
+        put("y", p.y.map(|y| json!(y)));
+        put("buttons", p.buttons.map(|b| json!(b)));
+        put("wheel", p.wheel.map(|w| json!(w)));
+        put("dy", p.dy.map(|d| json!(d)));
+        put("keysym", p.keysym.map(|k| json!(k)));
+        put("down", p.down.map(|d| json!(d)));
+        put("key", p.key.map(|k| json!(k)));
+        put("text", p.text.map(|t| json!(t)));
+        desktop
+            .person_input(&owner, &request)
+            .await
+            .map_err(failed)?;
+        RpcReply::value(&json!({ "ok": true, "owner": owner }))
     }
 
     /// The operation half: everything an agent does to its machine.

@@ -20,4 +20,4 @@ pub mod supervisor;
 pub use environment::{DesktopSettings, LaunchSpec};
 pub use image::{crop_and_shrink, image_block, to_png};
 pub use rfb::{Framebuffer, RfbClient};
-pub use supervisor::{Desktop, DesktopError, State, Supervisor, TICKET_TTL};
+pub use supervisor::{Desktop, DesktopError, LiveFrame, State, Supervisor, TICKET_TTL};

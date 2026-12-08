@@ -1,0 +1,124 @@
+-- The panel's desktop tab (issue #442): the empty page opens one for the
+-- conversation's task's machine; without a machine it says so and draws no
+-- picture; while connected it draws the host's picture; "Operate" sends the
+-- person's pointer and keys to the guest at the machine's own resolution and
+-- the agent's input is refused; turning it off gives the keyboard back; Stop
+-- ends the machine, and closing the tab only lets go of the stream.
+-- On the panel in ui/panel_fixture.luau, its desktop host stood in for by
+-- ui/desktop_fixture.luau.
+
+local function eventually(app: any, ok: () -> boolean, ms: number?): boolean
+	local tries = math.ceil((ms or 15000) / 50)
+	for _ = 1, tries do
+		if ok() then
+			return true
+		end
+		app:wait('"never shown, only waited past"', { timeout_ms = 50 })
+	end
+	return ok()
+end
+
+local function open_panel(): any
+	local app = mount("panel_fixture.luau")
+	app:resize(900, 640)
+	app:frames(10)
+	expect(app:error()).to_be_nil()
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	return app
+end
+
+local function calls(app: any): string
+	return app:state("test_desktop_calls") or ""
+end
+
+-- The desktop tab, opened from the empty page.
+local function open_desktop(app: any)
+	app:click("#panel-open-desktop")
+	expect(app:wait("#panel-desktop-tab1", { timeout_ms = 15000 })).to_be(true)
+	app:frames(5)
+end
+
+test("the empty page opens a desktop tab, which says when there is no machine", function()
+	local app = open_panel()
+	expect(app:has("#panel-open-desktop")).to_be(true)
+	open_desktop(app)
+	-- No machine: a word, and no picture drawn over a black lie.
+	expect(eventually(app, function(): boolean
+		return app:has('"No GUI machine yet"')
+	end)).to_be(true)
+	expect(app:has("#panel-desktop-frame-tab1")).to_be(false)
+	-- The tab is named, and its stream was opened for the session's chat.
+	expect(app:has('role:tab "Desktop"')).to_be(true)
+	expect(calls(app)).to_contain("open:chat-1")
+end)
+
+test("a connected machine draws its picture, and Stop is the one verb that ends it", function()
+	local app = open_panel()
+	open_desktop(app)
+	app:set_state("test_desktop_stage_tab1", "connected")
+	expect(eventually(app, function(): boolean
+		return app:has('"Connected"')
+	end)).to_be(true)
+	expect(app:has("#panel-desktop-frame-tab1")).to_be(true)
+	app:click("#panel-desktop-stop-tab1")
+	expect(eventually(app, function(): boolean
+		return app:has('"The GUI machine was stopped"')
+	end)).to_be(true)
+	expect(calls(app)).to_contain("stop:tab1")
+end)
+
+test("Operate sends the pointer at the machine's resolution and refuses the agent", function()
+	local app = open_panel()
+	open_desktop(app)
+	app:set_state("test_desktop_stage_tab1", "connected")
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-operate-tab1")
+	end)).to_be(true)
+	app:click('role:switch "Operate"')
+	expect(eventually(app, function(): boolean
+		return calls(app):find("takeover:true", 1, true) ~= nil
+	end)).to_be(true)
+	-- A click at the middle of the drawn box: half of it maps to half of a
+	-- 1280-wide machine.
+	app:click("#panel-desktop-frame-tab1")
+	expect(eventually(app, function(): boolean
+		return calls(app):find("input:pointer:", 1, true) ~= nil
+	end)).to_be(true)
+	local mapped = app:state("test_desktop_map") or ""
+	local x = tonumber(string.match(mapped, "^(%d+),") or "")
+	expect(x).to_be(640)
+	-- Turning it off hands the machine back, and the keyboard with it: the
+	-- chat's focus token, which is what the composer takes the keyboard with.
+	local before = tonumber(app:state("chat_focus") or 0) or 0
+	app:click('role:switch "Operate"')
+	expect(eventually(app, function(): boolean
+		return calls(app):find("takeover:false", 1, true) ~= nil
+	end)).to_be(true)
+	expect(eventually(app, function(): boolean
+		return (tonumber(app:state("chat_focus") or 0) or 0) > before
+	end)).to_be(true)
+end)
+
+test("an expired screen offers to be taken again, and a closed tab drops the stream", function()
+	local app = open_panel()
+	open_desktop(app)
+	app:set_state("test_desktop_stage_tab1", "expired")
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-reconnect-tab1")
+	end)).to_be(true)
+	expect(app:has('"The screen timed out"')).to_be(true)
+	-- Taken again: a new open, not a frozen picture.
+	app:click("#panel-desktop-reconnect-tab1")
+	expect(eventually(app, function(): boolean
+		local count = select(2, string.gsub(calls(app), "open:", ""))
+		return count >= 2
+	end)).to_be(true)
+	-- Closing the tab lets the stream go, and the machine stays (no Stop).
+	app:click("#panel-strip >> role:tab \"Desktop\"")
+	app:key("cmd+w")
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-empty")
+	end)).to_be(true)
+	expect(calls(app)).to_contain("close:tab1")
+	expect(calls(app)).never.to_contain("stop:tab1")
+end)

@@ -51,7 +51,9 @@ that says what is missing, and it says which script builds it.
 | --- | --- |
 | `crates/desktop` | the lifecycle (`supervisor`), the launch shape and start script (`environment`), the host's RFB reader (`rfb`), key/pointer input (`input`), the screenshot's crop and PNG (`image`) |
 | `crates/desktop/helper` | the AT-SPI2 operation helper: a static musl arm64 binary, **not** in the image |
-| `crates/engine/src/rpc/desktop.rs` | `Desktop*` RPCs, ownership, the reaper, display tickets |
+| `crates/engine/src/rpc/desktop.rs` | `Desktop*` RPCs, the live stream, the takeover, ownership, the reaper, display tickets |
+| `apps/zgx/src/desktop_viewer.rs` | the app's half: the stream drawn into a `host:desktop:<tab>` picture, the state the pane shows, the person's input mapped to the guest's pixels |
+| `apps/zgx/ui/screens/panel/desktop.luau` | the panel's desktop tab: the states, the takeover switch, Stop, the reconnect |
 | `crates/mcp/src/tools/desktop.rs` | the `desktop` tool (one tool, `action`) |
 
 ## What is guaranteed
@@ -64,7 +66,19 @@ that says what is missing, and it says which script builds it.
 - **Display**: `SMOLVM_VNC` binds `127.0.0.1`; the port has no authentication
   (smolvm's own documentation says so), so a viewer and a screenshot go through
   a two-minute ticket the engine mints for a caller it has already
-  authenticated (`DesktopTicket`).
+  authenticated (`DesktopTicket`). A ticket is **spent by its first use**
+  (`WatchDesktop`, `DesktopFrames`, a screenshot), so the string that opened
+  one connection cannot open a second. `DesktopTicket` answers with the ticket
+  and the machine's size, **not a URL**: the RFB port speaks no HTTP, so the
+  engine — not the machine — is what a viewer talks to.
+- **Live**: `WatchDesktop {ticket}` is the incremental stream — a whole frame
+  first, then the rectangles that changed (`{width, height, x, y, w, h, rgba}`,
+  RGBA in base64). `DesktopFrames` is the still-image fallback.
+- **Takeover**: `DesktopTakeover {on}` marks the machine's pointer and keyboard
+  as the person's, in memory; while it holds, every agent input (`key`,
+  `type`, `click`, `pointer`, `wheel`) is refused with a reason, and
+  `DesktopStatus` says `taken`. `DesktopInput` is the person's own input and is
+  not refused — it is the takeover.
 - **Lifetime**: a closed task, `idleSecs`, engine shutdown, and a boot-time
   reaper all stop a machine; past `maxRunning` the least recently used is
   stopped.
@@ -113,10 +127,33 @@ The first frame is the slow one: the compositor presents on its first damage.
   empty and the whole design has nothing to act on.
 - **GTK's bridge is opt-in**: `NO_AT_BRIDGE=0`, `GTK_MODULES=gail:atk-bridge`.
 
-## Not in this slice
+## The app's live viewer (issue #442)
 
-- The app's live viewer pane (the WebSocket proxy in front of the loopback RFB
-  port); the engine's half — tickets and `DesktopTicket` — is here.
+The panel's `desktop` tab shows the machine a conversation's task owns —
+never one it names, so "one machine per task" is true of the UI as it is of
+the agent — and lets the person take the pointer and keyboard.
+
+- **The stream**: the app asks `DesktopTicket` for the chat (the engine
+  resolves the task), then follows `WatchDesktop` on that ticket. Each item is
+  a rectangle of RGBA that changed, blitted into one picture the script shows
+  as `host:desktop:<tab>`; a quiet guest sends nothing, so an idle desktop
+  costs nothing. The fallback for a stream that cannot open is
+  `DesktopFrames` (one PNG).
+- **The states**: `none` (the task has started no machine — the viewer never
+  starts one), `connecting`, `connected`, `expired` (the ticket aged out: the
+  pane offers "get the screen again"), `error`, `stopped`, `idle` (the engine
+  connection went). They are a shared state the host publishes, not a poll.
+- **Hide and Stop** are different: closing the tab drops the stream and the
+  machine keeps running (the agent's work is not the viewer's to end); Stop is
+  the one verb the person has over the machine's lifetime.
+- **Operate** sends the person's pointer (move, press, release, wheel) and
+  keys; the drawn box's points are mapped to the machine's pixels by the app.
+  While it is on, the agent's input is refused with a reason. Turning it off
+  gives the machine back and returns the keyboard to where it was.
+- **Not yet**: IME and dead keys (the key vocabulary is a keysym chord), and
+  the person's clipboard.
+
+## Not in this slice
 - macOS guests (Apple's two-per-host quota makes "one per task" impossible; a
   pool-and-queue design, a later issue).
 - Windows guests, GPU passthrough, audio, Cloud sandboxes.
