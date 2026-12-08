@@ -3,8 +3,8 @@
 - Status: Accepted (implemented: `crates/engine/workflows/development.yaml` and
   `development.md`, `workflows::seed_development` and
   `workflows::seed_development_for_bots`, `TemplateLibrary::bundled` and
-  `for_bot_home`, `BotStore::ensure_memory`, the engine's boot walk, and
-  `Sessions::sync_bot_skills`)
+  `for_bot_home`, `BotStore::ensure_memory`, and — for a home that already
+  exists — the boot walk and `Sessions::seed_development`)
 - Date: 2026-12-07
 - Issue: [#420](https://github.com/crcrworks/crosspond/issues/420), amended by
   [#444](https://github.com/crcrworks/crosspond/issues/444) (homes made before
@@ -65,20 +65,21 @@ and what a seeded file does when a later release changes the engine's copy.
      the home is still a home.
 
    A home is *made* only once, so those two paths reach a new home and never an
-   existing one again (amendment: #444). `workflows::seed_development_for_bots`
-   is the path for a home that already exists — it walks the bot rows and subbot
-   rows a caller reads and seeds each home, and it is called from two places
-   every engine and every turn already take:
+   existing one again (amendment: #444). Two callers reach a home that already
+   exists, and they are deliberately not the same function:
 
-   - once at boot, beside the settings-bot seed, over `read_bots` and
-     `read_subbots`, so a home from before this change gains the pair without
-     anything else happening;
-   - before every bot turn, from `Sessions::sync_bot_skills` (the path run
-     assembly already takes), so a home reaches the pair with no restart. It
-     seeds the home the run's effective identity names — the subbot's own for a
-     subbot, the bot's for the worker. It is deliberately not a call to
-     `ensure_home`: that would write a deleted `BOTS.md` back (issue #80), which
-     is exactly what `bot_skills::sync` refuses to do.
+   - **at boot**, `workflows::seed_development_for_bots` walks the bot rows and
+     subbot rows the profile holds (`read_bots`, `read_subbots`) and seeds each
+     home, beside the settings-bot seed. A home from before this change gains
+     the pair on the next launch without anything else happening;
+   - **before every bot turn**, `Sessions::seed_development` (called from
+     `Sessions::sync_bot_skills`, the path run assembly already takes) seeds the
+     one home the run's effective identity names — the subbot's own for a
+     subbot, the bot's for the worker — by calling `workflows::seed_development`
+     on it directly. A run's identity is a single folder, not a row list, so it
+     does not go through the walk. Neither path calls `ensure_home`: that would
+     write a deleted `BOTS.md` back (issue #80), which is exactly what
+     `bot_skills::sync` refuses to do.
 
    The `.seeded` record is what makes both callers cheap and safe: a home that
    was seeded, or whose pair was deleted after seeding, is a no-op. A bare

@@ -202,8 +202,9 @@ impl SeedOutcome {
 ///   engine's copy still makes `start_task` with no workflow work.
 ///
 /// A second call on a seeded home changes nothing (`recorded: true`), which is
-/// what makes it safe to call from `BotStore::ensure_home` on every path — and
-/// from [`seed_development_for_bots`] before a turn.
+/// what makes it safe to call from `BotStore::ensure_home` on every path, from
+/// [`seed_development_for_bots`] at boot, and from `Sessions::seed_development`
+/// on the one home a run stands in before its turn.
 pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
     let dir = home.join(WORKFLOWS_DIR);
     std::fs::create_dir_all(&dir)?;
@@ -238,20 +239,23 @@ pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
 /// [`seed_development`] runs where a home is *made*; an existing bot's home is
 /// never made again, so a home from before #421 would wait forever for a seed it
 /// never reaches. This walks the bot rows and the subbot rows the caller reads
-/// and seeds each home. [`seed_development`]'s `.seeded` record keeps it a no-op
-/// for a home that already has the pair — or whose files were deleted — so it is
-/// safe to call whenever a caller wants its homes up to date: at boot, and before
-/// a bot turn.
+/// and seeds each home — the whole profile, once, at boot (ADR 0072 §2).
+///
+/// The per-turn path does not go through here: `Sessions::seed_development`
+/// knows the one home its run stands in and calls [`seed_development`] on it
+/// directly, because a run's identity is a single folder, not a row list. This
+/// walk is for a caller that knows many homes at once.
+///
+/// [`seed_development`]'s `.seeded` record keeps it a no-op for a home that
+/// already has the pair — or whose files were deleted — so one call per launch is
+/// all a caller needs.
 ///
 /// It never creates a home (ADR 0072 §2: the seed is not what makes one) and
 /// never fails: a home that cannot be written is logged and skipped, so one bad
 /// folder does not stop the rest. Returns the homes it wrote.
 ///
-/// The rows a caller passes are its own list, so a walk may be narrower than this
-/// device: a caller that knows one bot (a turn) passes that bot and no subbots,
-/// and one that knows the whole profile (boot) passes everything. The worker is a
-/// row on a configured bot and its home is its parent's, so it is skipped —
-/// `store.home("<bot>:worker")` is not a folder this store makes.
+/// The worker is a row on a configured bot and its home is its parent's, so it is
+/// skipped — `store.home("<bot>:worker")` is not a folder this store makes.
 pub fn seed_development_for_bots(
     store: &crate::bots::BotStore,
     bots: &[zeron_proto::Bot],
