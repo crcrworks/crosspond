@@ -423,13 +423,21 @@ impl EngineRpc {
                     "A run reads the identities of the bot whose chat it runs in, and {calling} is no bot's"
                 )));
             };
-            match p.bot_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
-                Some(named) if named != own => {
-                    return Err(RpcError::Failed(format!(
-                        "That bot isn't yours: a run reads the identities of the bot whose chat it runs in ({own})"
-                    )));
+            // The settings bot is the exception, and the same one the write
+            // side already makes: it administers every bot's subbots
+            // (`subbot_for_edit`: "the app's footing"), so it must be able to
+            // read what it may edit. Narrowing it to its own would let it
+            // create a bot's subbot and then never list or verify it — which
+            // is exactly the workflow its instructions describe.
+            if !crate::settings_bot::is_settings(&own) {
+                match p.bot_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                    Some(named) if named != own => {
+                        return Err(RpcError::Failed(format!(
+                            "That bot isn't yours: a run reads the identities of the bot whose chat it runs in ({own})"
+                        )));
+                    }
+                    _ => p.bot_id = Some(own),
                 }
-                _ => p.bot_id = Some(own),
             }
         }
         let rows = self.subbot_rows()?;

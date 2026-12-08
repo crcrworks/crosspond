@@ -1558,6 +1558,36 @@ mod tests {
         let text = from_thread.to_string();
         assert!(text.contains("bob-helper"), "a thread reads its bot's: {text}");
         assert!(!text.contains("ada"), "{text}");
+        // The settings bot administers every bot's subbots (the same footing
+        // the write side gives it), so it reads any bot's list.
+        let settings = zeron_proto::SETTINGS_BOT_ID;
+        let settings_chat = core
+            .workspace
+            .read_bots()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|b| b.id == settings)
+            .and_then(|b| b.conversation_chat_id)
+            .expect("the settings bot ships with a conversation");
+        for named in [Some("ada"), Some("bob"), None] {
+            let params = match named {
+                Some(id) => json!({ "botId": id }),
+                None => json!({}),
+            };
+            let listed = with_caller(agent(&settings_chat), async {
+                rpc.handle(methods::LIST_SUBBOTS, params).await
+            })
+            .await
+            .unwrap_or_else(|error| panic!("settings {named:?}: {error}"));
+            let zeron_rpc::RpcReply::Value(listed) = listed else {
+                panic!("a stream")
+            };
+            let text = listed.to_string();
+            assert!(
+                text.contains("ada-helper") || text.contains("bob-helper"),
+                "settings {named:?} read no bot's identities: {text}"
+            );
+        }
         // A chat that belongs to no bot reads none, by name.
         chat(&core, "plain", "Plain", "workspace-write", "full-access").await;
         let none = with_caller(agent("plain"), async {
