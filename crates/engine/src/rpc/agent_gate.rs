@@ -95,6 +95,10 @@ fn refused(message: impl Into<String>) -> RpcError {
 impl EngineRpc {
     fn calling(&self, chat_id: &str, chats: &[Chat]) -> Calling {
         let chat = chats.iter().find(|c| c.id == chat_id);
+        // `None` here means one thing and only one: a voice orchestrator, the
+        // person speaking, which is uncapped. Callers must not read it as "no
+        // opinion, use a floor" — a run with no chat is a *different* absence
+        // (`calling` itself is `None`), and that one means the least.
         let ceiling = if zeron_proto::voice::is_orchestrator_chat(chat_id) {
             None
         } else {
@@ -480,18 +484,39 @@ impl EngineRpc {
                     let Some(config) = params.get_mut("config").filter(|c| c.is_object()) else {
                         return Err(refused("An agent's new chat names its config (harness, sandbox, access)"));
                     };
-                    if let Some((max_sandbox, max_access)) = calling.as_ref().and_then(|c| c.ceiling) {
-                        let sandbox = serde_json::from_value(config["sandbox"].clone())
-                            .unwrap_or(SandboxLevel::DangerFullAccess);
-                        let access = serde_json::from_value(config["access"].clone()).unwrap_or_default();
-                        let (sandbox, access, capped) =
-                            cap_access((sandbox, access), (max_sandbox, max_access));
-                        if capped {
-                            tracing::info!(chat = ?chat, "agents: a new chat's access capped at its creator's");
-                        }
-                        config["sandbox"] = json!(sandbox);
-                        config["access"] = json!(access);
+                    // The cap is the creating chat's, and there are two
+                    // different absences to tell apart:
+                    //
+                    // - **no calling chat at all** (`calling` is `None`: the
+                    //   shared agent token, a lost caller) has no ceiling to
+                    //   measure against, and that must read as the least:
+                    //   such a run creates a chat at the bottom of the scale,
+                    //   never a full-access one it could then drive.
+                    // - **a calling chat with no ceiling on purpose** (a voice
+                    //   orchestrator: the person speaking) is uncapped, which
+                    //   is what `main` did and what a voice-created worker
+                    //   needs.
+                    //
+                    // Folding both into one `unwrap_or(floor)` turned every
+                    // voice-created chat into a read-only one; review round 3
+                    // caught that. The cap is skipped only in the second case.
+                    let ceiling = match calling.as_ref() {
+                        None => Some((SandboxLevel::ReadOnly, AccessMode::Supervised)),
+                        Some(c) => c.ceiling,
+                    };
+                    let sandbox = serde_json::from_value(config["sandbox"].clone())
+                        .unwrap_or(SandboxLevel::DangerFullAccess);
+                    let access = serde_json::from_value(config["access"].clone()).unwrap_or_default();
+                    let (sandbox, access, capped) = match ceiling {
+                        Some(ceiling) => cap_access((sandbox, access), ceiling),
+                        // The person speaking: no ceiling, as it always was.
+                        None => (sandbox, access, false),
+                    };
+                    if capped {
+                        tracing::info!(chat = ?chat, "agents: a new chat's access capped at its creator's");
                     }
+                    config["sandbox"] = json!(sandbox);
+                    config["access"] = json!(access);
                     Ok(params)
                 }
                 "renameChat" | "setChatArchived" | "markChatSeen" => Ok(params),
@@ -1338,6 +1363,173 @@ mod tests {
             matches!(&refused, Err(zeron_rpc::RpcError::Failed(m)) if m.contains("names no chat")),
             "{refused:?}"
         );
+        core.sessions.shutdown().await;
+    }
+
+    /// Issue #433, review round 3: a run the engine did not name (the shared
+    /// agent token, a lost caller) creates a chat at the bottom of the scale.
+    /// The cap used to be `if let Some(ceiling)`, so "no calling chat" skipped
+    /// it and the run made a **full-access** chat it could then drive — an
+    /// escalation the gates above do not catch, because the chat is its own
+    /// and the run is allowed to start one.
+    #[tokio::test]
+    async fn a_run_with_no_chat_creates_a_chat_at_the_bottom_of_the_scale() {
+        let (_temp, core) = core().await;
+        chat(&core, "careful", "Careful", "read-only", "supervised").await;
+        let rpc = core.rpc_service();
+        for (id, caller) in [
+            ("from-chatless", Caller::Agent { chat: None }),
+            ("from-unknown", Caller::Unknown),
+        ] {
+            with_caller(caller.clone(), async {
+                rpc.handle(
+                    methods::MUTATE,
+                    json!({"op":"createChat", "chatId": id, "deviceId": core.device_id,
+                        "config":{"harness":"codex","sandbox":"danger-full-access","access":"full-access"}}),
+                )
+                .await
+            })
+            .await
+            .unwrap_or_else(|error| panic!("{caller:?}: {error}"));
+            let made = core.workspace.chat(id).unwrap().unwrap().config.unwrap();
+            assert_eq!(
+                (made.sandbox, made.access),
+                (zeron_proto::SandboxLevel::ReadOnly, zeron_proto::AccessMode::Supervised),
+                "{caller:?} made a chat with more access than nothing"
+            );
+        }
+        // A run with a chat still gets its own chat's ceiling, not the floor.
+        with_caller(agent("careful"), async {
+            rpc.handle(
+                methods::MUTATE,
+                json!({"op":"createChat", "chatId":"from-careful", "deviceId": core.device_id,
+                    "config":{"harness":"codex","sandbox":"workspace-write","access":"full-access"}}),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+        let made = core.workspace.chat("from-careful").unwrap().unwrap().config.unwrap();
+        assert_eq!(
+            (made.sandbox, made.access),
+            (zeron_proto::SandboxLevel::ReadOnly, zeron_proto::AccessMode::Supervised)
+        );
+        // The person speaking (a voice orchestrator) is uncapped, as on main:
+        // its `None` ceiling means "the person", not "no opinion". Folding it
+        // into the floor would silently strip every voice-created chat.
+        let orchestrator = format!("{}voice", zeron_proto::voice::ORCHESTRATOR_CHAT_PREFIX);
+        with_caller(agent(&orchestrator), async {
+            rpc.handle(
+                methods::MUTATE,
+                json!({"op":"createChat", "chatId":"from-voice", "deviceId": core.device_id,
+                    "config":{"harness":"codex","sandbox":"danger-full-access","access":"full-access"}}),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+        let made = core.workspace.chat("from-voice").unwrap().unwrap().config.unwrap();
+        assert_eq!(
+            (made.sandbox, made.access),
+            (
+                zeron_proto::SandboxLevel::DangerFullAccess,
+                zeron_proto::AccessMode::FullAccess
+            )
+        );
+        // The person is untouched by the floor.
+        with_caller(Caller::Local, async {
+            rpc.handle(
+                methods::MUTATE,
+                json!({"op":"createChat", "chatId":"from-app", "deviceId": core.device_id,
+                    "config":{"harness":"codex","sandbox":"danger-full-access","access":"full-access"}}),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+        let made = core.workspace.chat("from-app").unwrap().unwrap().config.unwrap();
+        assert_eq!(
+            (made.sandbox, made.access),
+            (zeron_proto::SandboxLevel::DangerFullAccess, zeron_proto::AccessMode::FullAccess)
+        );
+        core.sessions.shutdown().await;
+    }
+
+    /// Issue #433, review round 3: a run of one bot naming another bot's id
+    /// used to read that bot's subbot rows — its home path, its model, its
+    /// memory policy. A run reads only its own bot's identities.
+    #[tokio::test]
+    async fn a_run_reads_only_its_own_bots_subbots() {
+        // A registry with a harness whose binary this test can satisfy (the
+        // mock is what the engine's own tests run everywhere else): creating
+        // a bot checks that its backend is installed.
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(crate::default_registry()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        for (bot, chat) in [("ada", "ada-chat"), ("bob", "bob-chat")] {
+            // The chat a bot's conversation is must exist before the bot does.
+            with_caller(Caller::Local, async {
+                rpc.handle(
+                    methods::MUTATE,
+                    json!({"op":"createChat", "chatId": chat, "deviceId": core.device_id,
+                        "config":{"harness":"mock","sandbox":"workspace-write","access":"full-access"}}),
+                )
+                .await
+            })
+            .await
+            .unwrap();
+            with_caller(Caller::Local, async {
+                rpc.handle(
+                    methods::CREATE_BOT,
+                    json!({"botId": bot, "name": bot,
+                        "backend": {"harness": "mock", "model": "mock-1"},
+                        "conversationChatId": chat}),
+                )
+                .await
+            })
+            .await
+            .unwrap();
+            with_caller(Caller::Local, async {
+                rpc.handle(
+                    methods::CREATE_SUBBOT,
+                    json!({"subbotId": format!("{bot}-helper"), "name": format!("{bot} helper"),
+                        "scope": "own", "ownerBotId": bot, "model": {"inheritParent": false,
+                            "binding": {"harness": "mock", "model": "mock-1"}}}),
+                )
+                .await
+            })
+            .await
+            .unwrap();
+        }
+        // Bob's run naming Ada's id is refused, not served.
+        let leaked = with_caller(agent("bob-chat"), async {
+            rpc.handle(methods::LIST_SUBBOTS, json!({ "botId": "ada" })).await
+        })
+        .await
+        .err()
+        .map(|error| error.to_string());
+        assert!(
+            leaked.as_deref().is_some_and(|m| m.contains("isn't yours")),
+            "{leaked:?}"
+        );
+        // Its own listing works, and holds its own rows only.
+        let own = with_caller(agent("bob-chat"), async {
+            rpc.handle(methods::LIST_SUBBOTS, json!({ "botId": "bob" })).await
+        })
+        .await
+        .unwrap();
+        let zeron_rpc::RpcReply::Value(own) = own else {
+            panic!("a stream")
+        };
+        let text = own.to_string();
+        assert!(text.contains("bob-helper"), "{text}");
+        assert!(!text.contains("ada"), "{text}");
         core.sessions.shutdown().await;
     }
 

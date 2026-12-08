@@ -398,7 +398,24 @@ impl EngineRpc {
             #[serde(default)]
             bot_id: Option<String>,
         }
-        let p: Params = super::parse_params(params)?;
+        let mut p: Params = super::parse_params(params)?;
+        // An agent reads only its own bot's identities: a run of one bot
+        // naming another's id used to get that bot's rows (its home, its
+        // model, its memory policy) — review round 3. A chatless agent and a
+        // lost caller are already refused above; this is the "names a
+        // different bot" case, which is narrowed rather than refused so a
+        // bot's own call keeps working however it spells its own id.
+        if let Some(calling) = super::bot_threads::calling_chat() {
+            let own = self.bot_conversation(&calling)?;
+            match p.bot_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                Some(named) if named != own => {
+                    return Err(RpcError::Failed(format!(
+                        "That bot isn't yours: a run reads the identities of the bot whose conversation it runs in ({own})"
+                    )));
+                }
+                _ => p.bot_id = Some(own),
+            }
+        }
         let rows = self.subbot_rows()?;
         let subbots = match p.bot_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
             Some(bot_id) => {
