@@ -43,7 +43,7 @@ use serde_json::{Value as Json, json};
 use zgx_script::{ScriptHost, Value};
 
 use zeron_browser::{Limits, Page, Pages, Registry};
-use zeron_proto::browser::{BrowserCall, BrowserReply};
+use zeron_proto::browser::BrowserCall;
 
 /// How long a page's scripts get to answer one request before this host says
 /// they did not (a wedged web process must not hold a bot's turn).
@@ -133,7 +133,10 @@ impl NativePage {
             if std::time::Instant::now() >= until {
                 return Err("the page did not answer (its web process may be wedged)".into());
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            // (A task on the window's own executor: zgx's timer keeps this
+            // window's loop ticking, so the scripts' answer — a later turn —
+            // gets one.)
+            zgx::timer::sleep(Duration::from_millis(20)).await;
         }
     }
 }
@@ -199,7 +202,7 @@ impl Page for NativePage {
         self.request("eval", Some(script)).await
     }
     async fn pause(&self, d: Duration) {
-        tokio::time::sleep(d).await;
+        zgx::timer::sleep(d).await;
     }
     fn screenshot(&self, max_side: u32) -> Result<(String, u32, u32), String> {
         let node = VIEWS.with(|views| views.borrow().get(&self.web_id).copied());
@@ -237,7 +240,7 @@ fn decode_picture(encoded: &str) -> Option<(String, u32, u32)> {
 }
 
 struct Host {
-    registry: Registry,
+    registry: Rc<Registry>,
     /// The window's UI, for a picture of a page (`WeakUi`: dropped with it).
     ui: Option<zgx::widgets::WeakUi>,
 }
@@ -246,12 +249,9 @@ fn with<T>(work: impl FnOnce(&mut Host) -> T) -> Option<T> {
     HOST.with(|host| host.borrow_mut().as_mut().map(work))
 }
 
-/// One call for `owner`, on this window's thread, from the engine's door.
-pub fn call(owner: &str, call: BrowserCall) -> Result<BrowserReply, String> {
-    match with(move |host| host.registry.call_blocking(owner, call)) {
-        Some(result) => result.map_err(|err| err.to_string()),
-        None => Err("this window has no browser: its page is not open".into()),
-    }
+/// The window's registry, while it has one (a window's scripts go with it).
+pub fn registry() -> Option<Rc<Registry>> {
+    with(|host| host.registry.clone())
 }
 
 /// A page moved on (a navigation, a DOM swap the page's own observer saw):
@@ -336,7 +336,7 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
     };
     HOST.with(|host| {
         *host.borrow_mut() = Some(Host {
-            registry: Registry::new(make_pages, Limits::default()),
+            registry: Rc::new(Registry::new(make_pages, Limits::default())),
             ui: Some(ui.clone()),
         });
     });
@@ -384,7 +384,10 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
         let owner = arg.field("owner").map(crate::auth::text).unwrap_or_default();
         let asked = call_from(&arg);
         async move {
-            let reply = call(&owner, asked)?;
+            let Some(registry) = registry() else {
+                return Err("this window has no browser".to_owned());
+            };
+            let reply = registry.call(&owner, asked).await.map_err(|err| err.to_string())?;
             Ok(value(&serde_json::to_value(reply).unwrap_or_default()))
         }
     });

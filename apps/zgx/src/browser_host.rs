@@ -20,16 +20,20 @@ use std::time::Duration;
 use zeron_browser::door::{self, Door};
 use zeron_proto::browser::{BrowserCall, BrowserReply};
 
-/// What waits to run: a call, and where its answer goes.
+/// What waits to run: a call, where its answer goes, and whether the window
+/// has taken it already.
 struct Pending {
+    id: u64,
     owner: String,
     call: BrowserCall,
+    started: bool,
     answer: Option<Result<BrowserReply, String>>,
 }
 
 #[derive(Default)]
 struct Queue {
     waiting: Vec<Pending>,
+    next: u64,
 }
 
 /// The door and its queue, kept while the window lives.
@@ -45,31 +49,42 @@ impl Host {
     pub fn open(data_dir: Option<std::path::PathBuf>, version: impl Into<String>) -> std::io::Result<Arc<Self>> {
         let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
         let answering = queue.clone();
+        let until = Duration::from_secs(120);
         let door = door::serve(data_dir, version, move |owner: &str, call: BrowserCall| {
             let (lock, wake) = &*answering;
             let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            queue.next += 1;
+            let id = queue.next;
             queue.waiting.push(Pending {
+                id,
                 owner: owner.to_owned(),
                 call,
+                started: false,
                 answer: None,
             });
             wake.notify_all();
-            // (The answer arrives from the window's task: wait on the queue,
-            // not on a timer, so an idle app costs nothing.)
-            let ours = queue.waiting.len() - 1;
+            // (The window's task runs the call and answers it; this thread
+            // waits on the queue's own wake, never on a timer.)
             loop {
-                if let Some(answer) = queue.waiting[ours].answer.take() {
-                    queue.waiting.remove(ours);
-                    return answer;
+                if let Some(index) = queue.waiting.iter().position(|pending| pending.id == id) {
+                    if let Some(answer) = queue.waiting[index].answer.take() {
+                        queue.waiting.remove(index);
+                        return answer;
+                    }
+                } else {
+                    return Err("the window dropped this call".into());
                 }
-                queue = wake
-                    .wait_timeout(queue, Duration::from_secs(120))
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .0;
-                // (A call still unanswered at the timeout is a window that
-                // stopped pumping: say so rather than hold the bot forever.)
-                if queue.waiting.get(ours).is_some_and(|pending| pending.answer.is_none()) {
-                    continue;
+                let (next, timeout) = wake
+                    .wait_timeout(queue, until)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                queue = next;
+                if timeout.timed_out() {
+                    // (A window that stopped running it: say so rather than
+                    // hold the bot forever.)
+                    if let Some(index) = queue.waiting.iter().position(|pending| pending.id == id) {
+                        queue.waiting.remove(index);
+                    }
+                    return Err("Crosspond's window did not answer in time".into());
                 }
             }
         })?;
@@ -83,27 +98,44 @@ impl Host {
         &self.door
     }
 
-    /// Take every call waiting, on the window's thread, and answer it:
-    /// `run` is `crate::browser::call`.
-    pub fn drain(&self, mut run: impl FnMut(&str, BrowserCall) -> Result<BrowserReply, String>) {
-        let (lock, wake) = &*self.queue;
-        let calls: Vec<(usize, String, BrowserCall)> = {
-            let queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            queue
-                .waiting
-                .iter()
-                .enumerate()
-                .map(|(index, pending)| (index, pending.owner.clone(), pending.call.clone()))
-                .collect()
-        };
-        for (index, owner, call) in calls {
-            let answer = run(&owner, call);
+    /// Start every call waiting, as its own task on the window's own
+    /// executor (`spawn` is `TaskSpawner::spawn`), so the window's loop keeps
+    /// ticking while a page's script answers. `run` is the future's body:
+    /// `crate::browser::call_future`.
+    pub fn drain(
+        &self,
+        spawn: &impl Fn(std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>),
+        registry: std::rc::Rc<zeron_browser::Registry>,
+    ) {
+        let (lock, _) = &*self.queue;
+        let started: Vec<(u64, String, BrowserCall)> = {
             let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(pending) = queue.waiting.get_mut(index) {
-                pending.answer = Some(answer);
+            let mut started = Vec::new();
+            for pending in queue.waiting.iter_mut() {
+                if pending.started {
+                    continue;
+                }
+                pending.started = true;
+                started.push((pending.id, pending.owner.clone(), pending.call.clone()));
             }
-            drop(queue);
-            wake.notify_all();
+            started
+        };
+        for (id, owner, call) in started {
+            let queue = self.queue.clone();
+            let registry = registry.clone();
+            spawn(Box::pin(async move {
+                let answer = registry
+                    .call(&owner, call)
+                    .await
+                    .map_err(|err| err.to_string());
+                let (lock, wake) = &*queue;
+                let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(pending) = queue.waiting.iter_mut().find(|pending| pending.id == id) {
+                    pending.answer = Some(answer);
+                }
+                drop(queue);
+                wake.notify_all();
+            }));
         }
     }
 
@@ -145,22 +177,40 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(host.waiting(), "the call never reached the window");
-        host.drain(|owner, call| {
-            assert_eq!(owner, "chat-a");
-            Ok(BrowserReply {
-                action: call.action,
-                said: Some("from the window".into()),
-                ..Default::default()
-            })
+        // (A registry with no pages answers "list" as itself: the tab list is
+        // the registry's, not a page's.)
+        let pages: zeron_browser::Pages = std::rc::Rc::new(|_owner, _call| {
+            Err("no pages in this test".into())
         });
+        let registry = std::rc::Rc::new(zeron_browser::Registry::new(pages, zeron_browser::Limits::default()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        host.drain(
+            &|future| {
+                // (On this thread, to its end: a test's whole window.)
+                runtime.block_on(future);
+            },
+            registry,
+        );
         let reply = asking.join().unwrap().unwrap();
-        assert_eq!(reply.said.as_deref(), Some("from the window"));
+        assert_eq!(reply.action, "list");
+        assert!(reply.tabs.is_empty());
     }
 
     #[test]
-    fn a_refusal_reaches_the_engine_in_its_own_words() {
+    fn a_tab_another_chat_holds_is_no_tab_of_this_one() {
         let host = Host::open(None, "test").unwrap();
         let door = host.door().clone();
+        let pages: zeron_browser::Pages = std::rc::Rc::new(|_owner, _call| {
+            Err("no pages in this test".into())
+        });
+        let registry = std::rc::Rc::new(zeron_browser::Registry::new(pages, zeron_browser::Limits::default()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         let asking = {
             let door = door.clone();
             std::thread::spawn(move || {
@@ -169,6 +219,7 @@ mod tests {
                     "chat-a",
                     BrowserCall {
                         action: "snapshot".into(),
+                        tab: Some("tab-from-another-chat".into()),
                         ..Default::default()
                     },
                 )
@@ -178,8 +229,8 @@ mod tests {
         while !host.waiting() && std::time::Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
-        host.drain(|_, _| Err("ref `e2` is stale: take a new snapshot".into()));
+        host.drain(&|future| runtime.block_on(future), registry);
         let why = asking.join().unwrap().unwrap_err();
-        assert!(why.contains("stale"));
+        assert!(why.contains("no tab"), "{why}");
     }
 }

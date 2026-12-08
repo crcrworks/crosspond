@@ -597,16 +597,25 @@ fn open(cx: &mut WindowContext, entry: &str, inspect: bool) {
 /// them, so the door's socket thread waits and this task runs the call.
 fn browser_pump(
     browser: std::sync::Arc<browser_host::Host>,
+    tasks: zgx_desktop::TaskSpawner,
 ) -> impl std::future::Future<Output = ()> + 'static {
-    let wait = browser.clone();
     async move {
         loop {
-            if wait.waiting() {
-                browser.drain(|owner, call| crate::browser::call(owner, call));
+            // (Each call becomes a task of its own on this window's executor,
+            // so a page's answer — a later turn, on this same thread — gets
+            // one while the call waits.)
+            if browser.waiting()
+                && let Some(registry) = crate::browser::registry()
+            {
+                let spawn = tasks.clone();
+                browser.drain(
+                    &move |future| spawn.spawn(future),
+                    registry,
+                );
             }
-            // (Off the door's condvar: a short sleep is the cost of a loop
-            // that wakes the window only when a call waits. zgx has no
-            // channel from a socket thread to its executor.)
+            // (Off the door's condvar: a short sleep is what a loop that is
+            // woken by a socket thread costs. zgx has no channel from one to
+            // its executor.)
             zgx::timer::sleep(std::time::Duration::from_millis(25)).await;
         }
     }
@@ -933,7 +942,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         let data_dir = engine::data_dir();
         match browser_host::Host::open(data_dir, about::APP_VERSION) {
             Ok(browser) => {
-                cx.tasks.spawn(browser_pump(browser));
+                let tasks = cx.tasks.clone();
+                cx.tasks.spawn(browser_pump(browser, tasks));
             }
             Err(error) => eprintln!("zeron-zgx: browser: the door didn't open: {error}"),
         }
