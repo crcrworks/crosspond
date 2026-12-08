@@ -39,6 +39,7 @@ pub mod auth;
 pub mod automations;
 pub mod bot_dashboards;
 pub mod bot_memory;
+pub mod bot_model_default;
 pub mod bot_mentions;
 pub mod bot_skills;
 mod bot_thread_limits;
@@ -80,7 +81,6 @@ pub mod managed;
 pub mod mcp_servers;
 mod model_catalogs;
 pub mod model_publish;
-pub mod model_registry;
 pub mod orchestration;
 mod plugin_agents;
 pub mod plugins;
@@ -697,12 +697,13 @@ impl EngineCore {
         // through the same durable queue as every other wake).
         let bot_threads = bot_threads::BotThreads::open(profile.store_root());
         doc_host.set_bot_threads(bot_threads.clone());
-        // The purpose-labelled models a thread may be started on (issue #33):
-        // a closed choice set over the harness catalog, written by the app or a
-        // bot and read when a spawn names an entry.
-        let model_registry = model_registry::ModelRegistry::open(profile.store_root());
-        doc_host.set_model_registry(model_registry.clone());
-        workspace.set_model_registry(model_registry);
+        // The device's shared bot default (issue #85, ADR 0026): what a bot
+        // whose own binding pins no model runs in its conversation. It lived
+        // beside the model catalog until issue #475 removed it; the setting
+        // itself stays, on its own file.
+        let bot_model_default = bot_model_default::BotModelDefault::open(profile.store_root());
+        doc_host.set_bot_model_default(bot_model_default.clone());
+        workspace.set_bot_model_default(bot_model_default);
         bot_threads::Supervisor {
             threads: bot_threads.clone(),
             doc_host: doc_host.clone(),

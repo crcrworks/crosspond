@@ -884,8 +884,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         cloud::install(cx, &host);
         // The sessions behind the main window (src/sessions.rs).
         sessions::install(cx, &host);
-        // The model registry a bot's threads are started from
-        // (src/models.rs): Settings → Bots and the bot's own pane.
+        // The device's shared bot default (src/models.rs): Settings → Bots'
+        // Defaults card.
         models::install(&host);
         // Subbots, and which one fills which workflow role (src/subbots.rs,
         // ADR 0046): Settings → Subbots and the bot's own pane.

@@ -41,8 +41,7 @@ mod workflows;
 pub use plugins::ListedTool;
 use automations::{AUTOMATION, AUTOMATION_RUNS, AUTOMATIONS};
 use bot_threads::{
-    BOT_THREAD_STATUS, CREATE_THREAD, MODEL_ENTRIES, NEW_BOT_CONVERSATION, REGISTER_MODEL,
-    NewBotConversationArgs,
+    BOT_THREAD_STATUS, CREATE_THREAD, NEW_BOT_CONVERSATION, NewBotConversationArgs,
 };
 use commitments::{
     COMMITMENT, COMMITMENTS, CommitmentArgs, CommitmentListArgs,
@@ -191,15 +190,12 @@ const WORKFLOW_CHILD_REPORT_DESCRIPTION: &str = "Report what you produced to the
 /// conversation (a plain chat has no bot to report back to), and described with
 /// the boundary and brief discipline the engine states in the bot's prompt
 /// (issue 67: threads are the default place for work, not only for large tasks).
-const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rather than conversation: this is the default place for work, not only for unusually large tasks. A thread owns code or file changes; repository, source or multi-file investigation and diagnosis, even when brief; running commands and verification (tests, logs, builds); creating or changing an artifact; research beyond a quick factual lookup; and anything long-running or potentially long-running. Your own conversation keeps quick factual answers and clarifying questions, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Start the thread first and say so after: this call is the turn's first act, and a turn that ends with a line saying it is looking into it, and no call behind it, has started nothing — the person waits on work that does not exist. Then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A repository URL you do not have yet is intake first: clone it into your home's `repos/`, register it with `add_project`, then name that project — the `development` skill's §0 is the procedure — because naming it is what gives the thread a worktree of its own. A small follow-up on work a thread already did is not a new thread: `send_message` it to that same thread. When a fresh thread must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. What the thread runs is the `subbot` it runs as (leave it out for your `worker`, which is you); a subbot's model configuration picks from the device's model catalog, so name the subbot rather than a model. A few threads open at once is the bound (it is what this device or this bot allows): a thread that finishes gives its slot back, so start as many in a turn as you have room for, and what is refused says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own. Name a `device` (from `list_devices`) only when the work has to run on another of your person's computers — the files or the checkout are there: the thread then runs on that machine, in a worktree of its own there, and its result still comes back to this conversation. Leave it out and the thread runs here. An offline device, a phone or a Cloud machine is refused now rather than queued, so pick one that is online or keep the work here.";
+const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rather than conversation: this is the default place for work, not only for unusually large tasks. A thread owns code or file changes; repository, source or multi-file investigation and diagnosis, even when brief; running commands and verification (tests, logs, builds); creating or changing an artifact; research beyond a quick factual lookup; and anything long-running or potentially long-running. Your own conversation keeps quick factual answers and clarifying questions, decisions and thinking with the person, coordination, and auditing and synthesising what a thread returns. Start one thread per independent task: do not split a task into a thread per step, and do not move the conversation itself into a thread. Give the whole task in `brief`: one paragraph, usually under 100 words, saying what to achieve and how you will know it is done — link the issue, file or branch instead of copying it, and leave the approach to the thread. Start the thread first and say so after: this call is the turn's first act, and a turn that ends with a line saying it is looking into it, and no call behind it, has started nothing — the person waits on work that does not exist. Then end your turn when you have nothing else to do: it runs in the background on this device, and you get its result back as a turn labelled `[result for …]` to audit and pass on. Name a `project` (one of your linked projects, as your prompt lists them) when the work belongs to a repository: the thread then runs in that checkout instead of your home. A repository URL you do not have yet is intake first: clone it into your home's `repos/`, register it with `add_project`, then name that project — the `development` skill's §0 is the procedure — because naming it is what gives the thread a worktree of its own. A small follow-up on work a thread already did is not a new thread: `send_message` it to that same thread. When a fresh thread must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. What the thread runs is the `subbot` it runs as (leave it out for your `worker`, which is you); a subbot carries its own model configuration, so name the subbot rather than a model. A few threads open at once is the bound (it is what this device or this bot allows): a thread that finishes gives its slot back, so start as many in a turn as you have room for, and what is refused says why. Only a bot's own conversation starts threads — the thread it starts cannot start another of its own. Name a `device` (from `list_devices`) only when the work has to run on another of your person's computers — the files or the checkout are there: the thread then runs on that machine, in a worktree of its own there, and its result still comes back to this conversation. Leave it out and the thread runs here. An offline device, a phone or a Cloud machine is refused now rather than queued, so pick one that is online or keep the work here.";
 
-
-const MODEL_ENTRIES_DESCRIPTION: &str = "The device's model catalog: entries (`implementation`, `review`, `japanese`) your person or you set up, each naming an agent, a model and an effort. They are what a subbot's model configuration picks from — a subbot runs on its own entry, or on yours when it inherits — so this is not a list of what a thread may be started on: a thread runs the subbot it was started as. Shared presets and your own are listed together.";
 
 /// A bot opening a top-level conversation of its own (issue #455), and the
 /// bound that keeps it from filling the sidebar (issue #425).
 const NEW_BOT_CONVERSATION_DESCRIPTION: &str = "Open a top-level conversation of your own, as you. Not a thread; bounded";
-const REGISTER_MODEL_DESCRIPTION: &str = "Register an entry in the device's model catalog — or retune one by registering its label again. This is what a subbot's model configuration picks from (set a subbot's model with the subbot tools); it does not choose what a thread runs. Name only a harness and model the device actually offers (`list_harnesses`, `list_models`): the engine refuses anything else by name rather than swapping in a model, because a subbot silently running on something else is a lie about where the work went. A label is a nickname between you and your person; the engine never interprets it. Registering a label without `botId` makes a shared preset every bot may use — say so, since it changes what the others can pick from. `remove` deletes one entry, and a subbot already configured on it keeps what it holds.";
 
 /// A bot's unit of work: the container the sidepane lists (issue #47, ADR 0022).
 const START_TASK_DESCRIPTION: &str = "Start one unit of work: a task — the container the person sees, which holds the thread that does the work. Use it instead of `create_thread` when the work is one thing the person asked for and will want to see settled (an investigation, a fix, a feature, research): the task carries its title and status, groups its thread(s), and, when `workflow` is named, freezes the acceptance criteria you pass and starts the task's run at the workflow's entry stage. `development` walks implement → review → fix loop (three rounds at most) → merge-proposal → done, and its thread records each move with `advance`; with no workflow the task is plain (simple research, a one-off): no stages, no frozen goal. Put the whole task in `brief` — one paragraph, link state instead of copying it — and name a `project` when the work belongs to a repository; a repository URL is not a project yet, so do the intake first (`workflow_skill` for `development`, §0: clone into your home's `repos/`, `add_project`, then name it) — the thread gets the worktree and the clone stays a source. A small follow-up on work a thread already did is not a new task: `send_message` it to that same thread. When a fresh task must continue the same branch, name its `worktree` (the earlier thread's `cwd`, from `get_chat`) rather than letting a second checkout be cut. Choose the `workflow` that fits the work — read `workflow_templates` first, since your person can write methods too (`workflows/<id>.yaml` in your home are yours) — and let their explicit choice override yours; with no workflow the task is plain, with no stages and no frozen goal. The thread runs in the background and its result comes back as a `[result for …]` turn; end your turn rather than polling, and close the task with `update_task` when it is settled.";
@@ -284,10 +280,6 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // thread's (issue #47, ADR 0022). Offered only where the engine
             // stamps the bot's identity, exactly like `create_thread`.
             START_TASK | TASKS | UPDATE_TASK => own.is_some(),
-            // The device's model catalog is the bot's own choice set (issue
-            // #33): offered where a thread can start, and a subbot's model
-            // configuration picks from it (issue #243).
-            MODEL_ENTRIES | REGISTER_MODEL => own.is_some(),
             // An automation wakes a bot: only a bot's own conversation
             // holds them (ADR 0017).
             AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS => own.is_some(),
@@ -371,8 +363,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
     }
     Some(match name {
         LIST_BOTS | MESSAGE_BOT | START_COLLABORATION | CREATE_THREAD | BOT_THREAD_STATUS
-        | LIST_SUBBOTS | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | MODEL_ENTRIES
-        | REGISTER_MODEL | NEW_BOT_CONVERSATION | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS
+        | LIST_SUBBOTS | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | NEW_BOT_CONVERSATION | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS
         | COMMITMENT | COMMITMENTS => IN_BOT_CONVERSATION,
         COLLABORATION_SAY | COLLABORATION_DECLINE | COLLABORATION_CLOSE => IN_COLLABORATION,
         COLLABORATIONS | REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => {
@@ -1090,27 +1081,6 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "Its name; omitted, the engine names it." },
                     "chatId": { "type": "string", "description": "Its id: a retry returns this chat." }
                 }
-            }),
-        },
-        ToolDef {
-            name: MODEL_ENTRIES,
-            description: MODEL_ENTRIES_DESCRIPTION,
-            input_schema: json!({ "type": "object", "properties": {} }),
-        },
-        ToolDef {
-            name: REGISTER_MODEL,
-            description: REGISTER_MODEL_DESCRIPTION,
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "label": { "type": "string", "description": "The purpose, in the person's words: `implementation`, `review`, `japanese`. Free-form — the engine never interprets it. Registering a label that exists retunes that entry." },
-                    "harness": { "type": "string", "description": "The agent it runs on (see list_harnesses), e.g. claude-code or deepseek. Required unless `remove`." },
-                    "model": { "type": "string", "description": "The model as that agent declares it (see list_models). Omit for the agent's own default — a real choice, not a gap." },
-                    "reasoning": { "type": "string", "description": "The effort level that model offers, when it should be pinned (e.g. high)." },
-                    "botId": { "type": "string", "description": "Whose arrangement this is: omit for a shared preset every bot may name; your own bot's id for an arrangement only it names. You can only name yourself." },
-                    "remove": { "type": "boolean", "description": "Delete this entry instead of writing it." }
-                },
-                "required": ["label"]
             }),
         },
         ToolDef {
@@ -2253,8 +2223,6 @@ impl Tools {
             START_TASK => Box::pin(self.start_task(parse::<StartTaskArgs>(args)?)).await,
             TASKS => Box::pin(self.list_tasks(parse::<TasksArgs>(args)?)).await,
             UPDATE_TASK => Box::pin(self.move_task(parse::<UpdateTaskArgs>(args)?)).await,
-            MODEL_ENTRIES => Box::pin(self.model_entries()).await,
-            REGISTER_MODEL => Box::pin(self.register_model(parse(args)?)).await,
             MEMORY_SEARCH => Box::pin(self.memory_search(parse::<MemorySearchArgs>(args)?)).await,
             AUTOMATION => Box::pin(self.automation(parse(args)?)).await,
             // The list of what the bot holds, with no action to name: the
@@ -4648,25 +4616,6 @@ mod tests {
                         "messageId": "m-1",
                         "createdAt": "2026-09-01T00:00:00Z",
                         "updatedAt": "2026-09-01T00:00:00Z",
-                    }))
-                }
-                methods::LIST_MODEL_REGISTRY => RpcReply::Value(json!({ "entries": [{
-                    "id": "entry-1", "label": "review", "harness": "claude-code",
-                    "model": "claude-opus-4", "reasoning": "high",
-                    "createdAt": "2026-09-01T00:00:00Z",
-                }] })),
-                methods::SET_MODEL_REGISTRY_ENTRY => {
-                    self.writes.lock().unwrap().push((method.into(), params.clone()));
-                    let mut entry = params["entry"].clone();
-                    entry["id"] = json!("entry-new");
-                    RpcReply::Value(entry)
-                }
-                methods::DELETE_MODEL_REGISTRY_ENTRY => {
-                    self.writes.lock().unwrap().push((method.into(), params.clone()));
-                    RpcReply::Value(json!({
-                        "id": "entry-1",
-                        "label": params["entry"],
-                        "harness": "claude-code",
                     }))
                 }
                 methods::LIST_BOT_THREADS => RpcReply::Value(json!({ "threads": [{
@@ -8090,56 +8039,6 @@ mod tests {
                 .is_err(),
             "a status is named"
         );
-    }
-
-    /// The catalog is machine-operable, not UI-only: a bot lists the entries and
-    /// registers one for itself (issue #33). It no longer names what a thread
-    /// runs (issue #243) — a subbot's model configuration picks from it.
-    #[tokio::test]
-    async fn a_bot_lists_and_registers_model_entries() {
-        let world = Arc::new(World::default());
-        let bot = agent_tools(
-            world.clone(),
-            Origin {
-                chat_id: Some("chat-alpha-1".into()),
-                bot_id: Some("ada".into()),
-                ..Default::default()
-            },
-        );
-        assert!(bot.has("model_entries"));
-        assert!(bot.has("register_model"));
-
-        let listed = bot.call("model_entries", json!({})).await.expect("the list");
-        assert_eq!(listed["entries"][0]["label"], "review");
-
-        let saved = bot
-            .call(
-                "register_model",
-                json!({ "label": " implementation ", "harness": "mock", "reasoning": "high" }),
-            )
-            .await
-            .expect("register");
-        assert_eq!(saved["entry"]["label"], "implementation");
-        let writes = world.writes.lock().unwrap();
-        let (_, params) = writes
-            .iter()
-            .find(|(method, _)| method == methods::SET_MODEL_REGISTRY_ENTRY)
-            .expect("SetModelRegistryEntry");
-        // The tool trims the label and sends nothing else: the engine scopes a
-        // bot's writes to its own bot (or to shared entries).
-        assert_eq!(params["entry"]["label"], "implementation");
-        assert_eq!(params["entry"]["harness"], "mock");
-        assert!(params["entry"].get("botId").is_none(), "{params}");
-        drop(writes);
-
-        // A label is required; the removal path deletes rather than writes.
-        let empty = bot.call("register_model", json!({ "label": " " })).await;
-        assert!(empty.unwrap_err().contains("needs a label"));
-        let removed = bot
-            .call("register_model", json!({ "label": "review", "remove": true }))
-            .await
-            .expect("remove");
-        assert_eq!(removed["removed"]["label"], "review");
     }
 
     #[tokio::test]

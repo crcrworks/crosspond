@@ -451,9 +451,10 @@ automations — and the gear or the back control returns. The profile's name is
 a field (`RenameBot`); the model group's binding picker and effort write
 `SetBotBinding`, and its worker's picker writes `ConfigureSubbot` on that
 `worker` row. A thread's model is the subbot it was started as, so the group has
-no thread rows to read beside its two models — the thread default and the
-purpose labels are gone (issue #243, ADR 0054) and the catalog is edited on the
-Bots page below. Narrow first: every value wraps
+no thread rows to read beside its two models — the thread default, the purpose
+labels (issue #243, ADR 0054) and the named catalog (issue #475, ADR 0079) are
+gone, and a role's model is picked on the Bots page below. Narrow first: every
+value wraps
 under its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
 chat's panel is unchanged, and a tab in front still covers the pane: the bot's
 tools open real tabs there, and that is the only strip a bot's panel shows.
@@ -465,30 +466,25 @@ as **Bots**). It lists every bot this profile knows — its face, `@handle`, the
 device it runs on and the model its own turns run (a picker per row) — with a
 box per row. A box selection plus the section's trail picker sets one model on
 every selected bot at once, the bulk edit a settings bot makes by calling
-`configure_bot_model` per bot. The **Model catalog** is edited here (issue #243,
-ADR 0054): an entry is added with the model it means and its scope (shared, or
-one bot's own, which wins over a shared entry of the same name), retuned or
-deleted from the row that lists it. It is a catalog — the names a subbot's
-model configuration picks from — and no entry of it decides what a thread runs:
-a thread runs the subbot it was started as, so the page has no thread-default
-section and no per-bot thread row (the `default` entry and the resolution that
-picked it are gone). Above every bot the page opens with a **Defaults** card
-(issue #85, ADR 0026) holding the device-wide fallback. **Bot default model** is
+`configure_bot_model` per bot. There is no **Model catalog** (issue #475): a
+workflow role picks a model directly, account-wide and per bot (issue #387), and
+a subbot carries its own model configuration, so a named set of catalog entries
+was a second name for what those rows already hold. Above every bot the page
+opens with a **Defaults** card (issue #85, ADR 0026) holding the device-wide
+fallback. **Bot default model** is
 what a bot whose own binding pins no
 model runs in its own conversation: a bot's own turns run, in order, its pinned
 binding → the shared bot default → the harness's own default. It is resolved
-from the bot row and the registry on each turn, so a change lands on every
+from the bot row and that one setting on each turn, so a change lands on every
 unpinned bot's next turn with no restart and nothing rewritten, and a bot that
 pinned a model keeps it whatever the default says (`GetBotModelDefault` /
-`SetBotModelDefault` in `model-registry.json`, checked against the catalog like
-a bot's own binding). Both
+`SetBotModelDefault` in `bot-model-default.json`, checked against the catalog
+like a bot's own binding). Both
 surfaces are views of the same
-rows (`WatchBots`, `ListModelRegistry`, `chat.catalog`) and write through the
-same engine calls (`SetBotBinding`, `RenameBot`, `SetModelRegistryEntry`,
-`DeleteModelRegistryEntry`), so nothing they do is UI-only: the settings bot's
-`rename_bot`, `configure_bot_model`, `register_model` and `model_entries`
-cover the same ground over IPC/MCP, an entry in any bot's scope included —
-`register_model` names `botId` there as the page does (ADR 0022).
+rows (`WatchBots`, `chat.catalog`) and write through the
+same engine calls (`SetBotBinding`, `SetBotModelDefault`, `RenameBot`), so
+nothing they do is UI-only: the settings bot's `rename_bot` and
+`configure_bot_model` cover the same ground over IPC/MCP (ADR 0022).
 
 **Settings → Subbots** (`ui/screens/settings/subbots.luau`, registered beside
 **Bots** under Devices) lists the account's subbots as entities of their own
@@ -522,10 +518,9 @@ reachable only over RPC/MCP (`ListSubbots {botId}` still names it first), not
 on a screen.
 
 Settings pages are built once, so the rows that come and go are live rather
-than a snapshot: `Settings.Each` over `sessions.bots` and the catalog computed,
-descriptions as functions, and the entry rows in a component over
-`models.now` — a bot made while the app runs, or an entry registered by a tool
-call, shows without reopening the page.
+than a snapshot: `Settings.Each` over `sessions.bots` and over the account's
+role rows, descriptions as functions — a bot made while the app runs shows
+without reopening the page.
 
 **A workflow role is filled and tuned per scope** (issues #241, #365, #387, ADR
 0046 §5). A role row carries two facts — the subbot that acts (`subbotId`) and the
@@ -584,8 +579,8 @@ a value:
 The picker names the agent, so there is no Agent line and no harness row beside
 it, and the rows say values and the layer, never a resolution essay (issue #158).
 A thread's model is still the subbot it was started as when a role names one, so
-the pane writes no registry entry (issue #243, ADR 0054); the catalog is the Bots
-page's. The pane's writes are `SetBotBinding`, `SetRoleBinding` (with a `bot`) and
+the pane writes no catalog entry (issue #243, ADR 0054, ADR 0079); a role's own
+model is the Bots page's. The pane's writes are `SetBotBinding`, `SetRoleBinding` (with a `bot`) and
 `RenameBot` — the bot's own facts — and every one of them is the same call the
 account's page or the settings bot makes, so a surfaced value cannot disagree
 with what a run resolves.
@@ -709,31 +704,16 @@ task or fan-out child that names a `model` is refused by name: the call is told
 that a thread runs its subbot and that `ConfigureSubbot` is where the model is
 set ([ADR 0054](docs/adr/0054-the-registry-is-a-catalog-not-a-router.md)).
 
-The registry is still here, as the **catalog** a subbot's configuration picks
-from. An entry is a free-form name (`implementation`, `review`, `japanese`) the
-engine never interprets — it is the person's word for a model, not a routing
-key — plus a harness, an optional model and an optional effort. Entries live in
-a device-local registry (`model-registry.json`,
-`crates/engine/src/model_registry.rs`), written by `SetModelRegistryEntry`
-(deleting by `DeleteModelRegistryEntry`, listed by `ListModelRegistry`; an app
-can drive the same calls a bot's `register_model` tool uses) and either
-**shared** (no `botId`: every bot may pick it) or one bot's own (it wins over a
-shared entry of the same name). The catalog is a choice set over the harness
-catalog, never a second catalog: registration checks the harness, model and
-effort against what this device offers, and an entry whose model has left the
-catalog is refused by name when it is written or picked, rather than
-substituted, because a subbot silently running on another model is a lie about
-where the work went. An agent may only register or delete within its own bot's
-scope or the shared one
-([ADR 0021](docs/adr/0021-a-thread-runs-a-registered-model-entry.md)).
-
-There is no reserved label. The `default` entry was the thread fallback ADR 0025
-added, never a model called "default", so an entry left under that label is
-**dropped when the store opens** (case- and whitespace-insensitive, logged) and
-nothing else in the store is touched — the bot default below is a different
-setting. A thread row therefore no longer records a label: `BotThread` carries
-`harness`, `model` and `reasoning` and no `label`, `model_entry_id` or
-`model_requested`, which are gone with the resolution that wrote them
+The **Model catalog** that ADR 0021 introduced and ADR 0054 kept as a choice set
+is gone (issue #475, [ADR 0079](docs/adr/0079-a-model-is-named-where-it-is-used.md)).
+Nothing needs it: a subbot's model configuration, a workflow role's binding and
+a bot's own binding each name a harness, an optional model and an optional
+effort directly, checked against what this device offers at the moment they are
+written and again when a run is made. Persisted catalog rows are simply dropped
+when the store opens, with a log line; no persisted subbot, role or bot row ever
+referred to an entry by id (each holds its own binding), so an upgrade changes
+no thread's model. A thread row still carries `harness`, `model` and
+`reasoning` and no `label`, `model_entry_id` or `model_requested`
 ([ADR 0025](docs/adr/0025-a-default-thread-model-is-the-fallback-for-unnamed-spawns.md)).
 
 ### A bot's own turns fall back to the shared bot default (ADR 0026)
@@ -741,10 +721,13 @@ setting. A thread row therefore no longer records a label: `BotThread` carries
 What a bot's own conversation runs — the chat row that is the bot's
 `conversationChatId`, not a thread it spawned — is its binding; where the
 binding pins no model, the device's **shared bot default** answers, and only
-then the harness's own default. It is one binding in the same store
-(`botDefault` in `model-registry.json`), written by `SetBotModelDefault` (read
-by `GetBotModelDefault`, checked against the catalog exactly as `SetBotBinding`
-is, and gated like the rest of Settings → Bots), and it is resolved per turn in
+then the harness's own default. It is one binding in a store of its own
+(`botDefault` in `bot-model-default.json`,
+`crates/engine/src/bot_model_default.rs`; the same field, carried over once from
+the file the removed catalog shared with it), written by `SetBotModelDefault`
+(read by `GetBotModelDefault`, checked against the catalog exactly as
+`SetBotBinding` is, and gated like the rest of Settings → Bots), and it is
+resolved per turn in
 the host (`harness_for_turn`) rather than written into any bot's binding: a
 change reaches every unpinned bot's next turn with no restart, and a bot that
 pinned a model is untouched. Threads are not this — a thread runs its subbot's
@@ -1479,7 +1462,8 @@ including a folder path that is no project yet, which is registered first
 makes and greets its conversation — the row is in the sidebar before the answer.
 `BotSettings` is the read side (binding, linked projects, skills and MCP
 servers, whether it is archived), `SetBotBinding` the write side (scoped to a
-bot's binding; a per-purpose model registry is ADR 0021), `RenameBot` the name
+bot's binding; a per-purpose model catalog is ADR 0021, removed by ADR 0079),
+`RenameBot` the name
 (its id and home stay), and `DeleteBot` removes a row while refusing `settings`
 itself — whoever asks, the app included. The engine accepts all of those from
 an agent only in the settings bot's own conversation (the calling chat from its
