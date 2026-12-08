@@ -1332,6 +1332,13 @@ files_api.reveal = function(target: any, path: string): any
 	note(`reveal:{target.space or target.chat or ""}:{target.root or ""}:{path}`)
 	return settle(nil)
 end
+-- What a child chat answers (a task's held thread's card, issue #424): the
+-- store's `respond_child`, which `lanes.answer_task` calls.
+local store_stub = require("@app/screens/chat/store") :: any
+store_stub.respond_child = function(chat: string, request: string, decision: string, option: string?): any
+	note(`respond_child:{chat}:{request}:{option or decision}`)
+	return settle(nil)
+end
 -- A session's turn stopped (Remove project stops those running first).
 stub.stop = function(id: string): any
 	note(`stop:{id}`)

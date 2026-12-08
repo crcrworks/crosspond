@@ -1494,6 +1494,9 @@ local function Composer(): Node
 			chat = function(): string?
 				return session_id:get()
 			end,
+			failed = function(key: string)
+				own_notice:set { tone = "danger", key = key, dismissable = true }
+			end,
 		}
 		return ds.Composer {
 			dictation = dictation,
@@ -1531,6 +1534,11 @@ local function Composer(): Node
 			work = worked.work,
 			on_open_work = worked.on_open_work,
 			on_open_work_thread = worked.on_open_thread,
+			-- (The strip owns a held thread's Stop and its ask card, so this
+			-- composer has them too: issue #424's review found the chat page
+			-- wired and the other composers drawing a Stop that did nothing.)
+			on_stop_work_thread = worked.on_stop_thread,
+			on_answer_work_thread = worked.on_answer_thread,
 			value = shared.text,
 			atoms = shared.atoms,
 			placeholder = ui.t("chat.composer.placeholder"),

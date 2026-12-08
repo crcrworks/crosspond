@@ -986,6 +986,132 @@ do
 			sessions.now:set(now)
 		end,
 	}
+	-- s2 with one thread a task holds and one no task does (issue #424): the
+	-- task's thread is a row under its task in the Tasks tab, so the threads'
+	-- tray lists the loose one alone, and its count is that one.
+	ui.command {
+		id = "task_and_loose_threads",
+		title = "s2 has a task's thread and a thread no task holds",
+		run = function()
+			local tasks = require("@account/tasks")
+			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.s2 = {
+				{ id = "k20", parent = "s2", title = "the task's own thread", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 900 },
+				{ id = "k21", parent = "s2", title = "a thread of no task", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 600 },
+			}
+			now.children = children
+			sessions.now:set(now)
+			tasks.seed("s2", {
+				{
+					id = "tk20",
+					bot = "ada",
+					chat = "s2",
+					title = "Ship the invoice import",
+					status = "inProgress",
+					open = true,
+					criteria = {},
+					threads = { { id = "k20", chat = "k20", added = at - 900 } },
+					created = at - 900,
+					updated = at - 30,
+					closed = 0,
+				},
+			})
+		end,
+	}
+	-- The same conversation, its task closed (issue #424): what it no longer
+	-- holds is the conversation's own work again, so both threads are the
+	-- threads' tray's rows.
+	ui.command {
+		id = "task_and_loose_threads_closed",
+		title = "s2's task is done, its threads left to the threads' tray",
+		run = function()
+			local tasks = require("@account/tasks")
+			local at = os.time()
+			local list = {}
+			for _, t in tasks.of("s2") do
+				local row = table.clone(t)
+				row.status = "done"
+				row.open = false
+				row.updated = at
+				row.closed = at
+				table.insert(list, row)
+			end
+			tasks.seed("s2", list)
+		end,
+	}
+	-- `task_and_loose_threads`'s held thread settles while its task stays in
+	-- progress (issue #424's review): it is no longer a tray row, so the
+	-- Tasks tab has to keep it — a settled thread of a task still owed is
+	-- #232's rule.
+	ui.command {
+		id = "task_thread_settles",
+		title = "the task's thread settles, its task still in progress",
+		run = function()
+			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.s2 = {
+				{ id = "k20", parent = "s2", title = "the task's own thread", device = "mac", status = "done", bot = "ada", child_kind = "subagent", updated = at, created = at - 900 },
+				{ id = "k21", parent = "s2", title = "a thread of no task", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 600 },
+			}
+			now.children = children
+			sessions.now:set(now)
+			require("@account/bot_threads").seed("s2", {
+				{ id = "bt20", bot = "ada", chat = "k20", parent = "s2", turn = "t1", title = "the task's own thread", brief = "Do the import.", device = "mac", status = "completed", created = at - 900, updated = at, settled = at },
+			})
+		end,
+	}
+	-- The task cancelled while its thread still works (issue #424's review): a
+	-- cancelled task draws no Tasks row, so the thread's Stop has to be on its
+	-- own row again.
+	ui.command {
+		id = "task_cancelled_thread_runs",
+		title = "the task is cancelled and its thread still works",
+		run = function()
+			local tasks = require("@account/tasks")
+			local at = os.time()
+			local list = {}
+			for _, t in tasks.of("s2") do
+				local row = table.clone(t)
+				row.status = "cancelled"
+				row.open = false
+				row.updated = at
+				row.closed = at
+				table.insert(list, row)
+			end
+			tasks.seed("s2", list)
+		end,
+	}
+	-- The held thread asks for approval (issue #424's review): the tray row
+	-- that used to carry the card is gone, so the task's row must carry it.
+	ui.command {
+		id = "task_thread_asks",
+		title = "the task's thread asks to run a command",
+		run = function()
+			-- (The child's own row says it waits on the person, as the engine
+			-- leaves a child that asks: `input`.)
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			local mine = {}
+			for _, c in children.s2 or {} do
+				local row = table.clone(c)
+				if row.id == "k20" then
+					row.status = "input"
+					row.updated = os.time()
+				end
+				table.insert(mine, row)
+			end
+			children.s2 = mine
+			now.children = children
+			sessions.now:set(now)
+			ui.shared("chat.ask_details", {} :: { [string]: any }):set({
+				k20 = { request = "r20", kind = "approval", command = "cargo fuzz run parse -- -max_total_time=60" },
+			})
+			ui.shared("chat.asks", {} :: { [string]: string }):set({ k20 = "approval" })
+		end,
+	}
 	-- A collaboration thread (issue #159, ADR 0036) under s2: a chat two bots
 	-- and the person speak in, so its tray row says what it is — apart from
 	-- the chats s2 started for one agent.
