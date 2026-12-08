@@ -43,12 +43,19 @@ browser { action: "fill",   ref: "e9", text: "cats" }
   two constants. Every argument a call carries is quoted into them as JSON.
 - **Bounded snapshots.** 400 nodes, 24 deep, 200 characters a name, and the
   reply says when it was cut.
-- **A ref dies with its page.** A navigation, a DOM swap, a takeover, or a click
-  that reports a change bumps the page's generation: a ref from before is
-  refused, and the words say to take a new snapshot. A ref is never a selector.
+- **A ref dies with its page.** Every read and every act runs `script::BASE`
+  first (the refs' home and the page's `MutationObserver`), the snapshot carries
+  the page's own generation and an act carries it back; the page refuses one
+  whose generation moved. On the host's side a navigation or a DOM change
+  (`Registry::changed`, called by the panel's browser tab as its page
+  navigates, and `Bot.changed`), the person's take-over toggle
+  (`Bot.taken_over`), or a click that reports a change bumps the tab's
+  generation. A ref from before is refused, with the words to take a new
+  snapshot. A ref is never a selector.
 - **One queue per tab.** Two calls on a page are one after the other; two pages
-  are at the same time. A person's click in another tab is never queued behind a
-  bot's.
+  are at the same time, because the door serves each connection on a thread of
+  its own (it is the way in, not a queue). A person's click in another tab is
+  never queued behind a bot's.
 - **A person's field.** A password, a payment, a one-time code or a
   confirmation is marked sensitive, never read, and refused for `fill`/`click`.
   A tab the person takes over is refused for acting until they let it go.
@@ -77,8 +84,9 @@ unknown verb.
 
 ## Not in this slice
 
-- Showing a bot's tab in the panel's strip (it is one of the app's pages, but
-  the strip lists the person's tabs).
+- A bot's tab opens in the panel (`Panel.open_bot_tab`, with the take-over
+  toggle), but a bot that opens one while no chat of its is showing has a page
+  the panel does not mount: its calls then say the page did not answer.
 - A bot driving a tab on another of the person's devices: the door is this
   device's.
 - Downloads, a page's files, and cookies a script may read.

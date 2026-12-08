@@ -366,7 +366,7 @@ local made_for = ui.state("panel_browser_profile", {} :: { [string]: string })
 
 -- The page for a tab, made with the profile it's for (and the browser's
 -- settings: whether it may be inspected).
-local function page_for(id: string, profile: string): any
+local function page_for(id: string, profile: string, key: string): any
 	local was = made_for:peek()[id]
 	local web = webs[id]
 	if was and was ~= profile then
@@ -378,7 +378,12 @@ local function page_for(id: string, profile: string): any
 		webs[id] = nil
 	end
 	if not web then
-		web = api.web(`panel-browser-{id}`, {
+		-- (A bot's tab is a page the host made (`bot-<owner>-<n>`) and the
+		-- panel shows: the tab carries its id, so a person can watch the page
+		-- and take it over, and the host's registry is the same one.)
+		local t = state.find(key, id)
+		local web_id = if t and t.web then t.web else `panel-browser-{id}`
+		web = api.web(web_id, {
 			profile = profile,
 			messages = true,
 			new_windows = true,
@@ -387,7 +392,7 @@ local function page_for(id: string, profile: string): any
 		webs[id] = web
 		-- (Where the page is, for a bot's tab: the host reads it without a
 		-- window of its own, and the panel writes it for every page it makes.)
-		Bot.follow(`panel-browser-{id}`, web)
+		Bot.follow(web_id, web)
 	end
 	if was ~= profile then
 		made_for:set_key(id, profile)
@@ -427,7 +432,7 @@ Page = ui.component(function(props: Props): Node
 		return state.find(key, id)
 	end
 	local t0 = tab()
-	local web = page_for(id, profile)
+	local web = page_for(id, profile, key)
 	-- What the field says: the page's address, or what's being typed.
 	local address = ui.use_state(if t0 and t0.url then t0.url else "")
 	-- The address the field last showed of the page's, so typing over it
@@ -437,6 +442,8 @@ Page = ui.component(function(props: Props): Node
 	local problem = ui.use_state(nil :: string?)
 	-- Annotation mode, as the bar's toggle shows it.
 	local mode = ui.use_state(annotating:peek()[id] == true)
+	-- A bot's page taken over by the person (`panel-browser-takeover`).
+	local taken = ui.use_state(false)
 
 	-- This navigation, as the page tells it: whether its own document came
 	-- (committed: the page's content, not the host's error page), whether
@@ -474,6 +481,21 @@ Page = ui.component(function(props: Props): Node
 			web:load(url)
 		end)
 	end
+
+	-- (A bot's tab: it shows while this component is mounted, and stops when
+	-- the person switches away. A bot's call reads `visible` on its tab, so
+	-- the host is told.)
+	ui.effect(function()
+		local t1 = tab()
+		local web_id = if t1 and t1.web then t1.web else nil
+		if not web_id then
+			return
+		end
+		Bot.shown(web_id, true)
+		ui.on_cleanup(function()
+			Bot.shown(web_id, false)
+		end)
+	end)
 
 	-- What was typed and taken: the field keeps it until the page answers
 	-- (set to the address at once, the field would commit again on blur,
@@ -1110,6 +1132,28 @@ Page = ui.component(function(props: Props): Node
 				end
 			end,
 		},
+		-- (A bot's page: the person can use it themselves, which makes the
+		-- bot's calls that would act on it wait until they let it go.)
+		ui.show(function(): boolean
+			local t1 = tab()
+			return t1 ~= nil and t1.web ~= nil
+		end, ds.ToggleButton {
+			id = `panel-browser-takeover-{id}`,
+			on = taken,
+			icon = "drag-handle",
+			tone = "quiet",
+			label = ui.t("panel.browser.take_over"),
+			-- zgx-lint: allow(untracked-get)
+			tooltip = ui.t("panel.browser.take_over_tooltip"):get(),
+			tooltip_side = "bottom",
+			on_change = function(on: boolean)
+				taken:set(on)
+				local t1 = tab()
+				if t1 and t1.web then
+					Bot.taken_over(t1.web, on)
+				end
+			end,
+		}),
 		more_menu,
 		},
 	}
@@ -1595,6 +1639,12 @@ Page = ui.component(function(props: Props): Node
 				if type(e) == "table" and e.kind == "finished" then
 					restore_marks()
 					find_icon()
+				end
+				-- (A bot's refs are of the page that was: a navigation retires
+				-- them, in the host's own words when one is used.)
+				if type(e) == "table" and (e.kind == "started" or e.kind == "committed" or e.kind == "failed") then
+					local t0 = state.find(key, id)
+					Bot.changed(if t0 and t0.web then t0.web else `panel-browser-{id}`)
 				end
 			end,
 			on_download = function(d: any)

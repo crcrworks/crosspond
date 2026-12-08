@@ -45,7 +45,44 @@ local function answer(app: any, id: string): any
 	return if type(answers) == "table" then answers[id] else nil
 end
 
-test("the page's state is what the host reads, as the page moves", function()
+test("browser bot: a page without the refs' home answers an empty tree; with it, its nodes", function()
+	local app = panel()
+	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
+	-- (The fixture's page answers as the real scripts do: before `BASE` a
+	-- snapshot is an empty tree with no generation — which the host refuses —
+	-- and an act is "no page". The host runs `BASE` first
+	-- (`Registry::snapshot`, `Registry::act`), so this is the order that must
+	-- hold: a fixture that answers either way would hide a dead bootstrap.)
+	ask(app, { id = "b-pre", web = "bot-1", op = "eval", arg = "LIMIT = 400" })
+	expect(eventually(app, function()
+		return answer(app, "b-pre") ~= nil
+	end)).to_be(true)
+	expect(answer(app, "b-pre").value).to_contain('"nodes":[]')
+	expect(answer(app, "b-pre").value).never.to_contain("generation")
+
+	-- An act before the home is the page saying there is none.
+	ask(app, { id = "b-act-pre", web = "bot-1", op = "eval", arg = "const action = \"click\"" })
+	expect(eventually(app, function()
+		return answer(app, "b-act-pre") ~= nil
+	end)).to_be(true)
+	expect(answer(app, "b-act-pre").value).to_contain("no page")
+
+	-- `BASE` (the script the host sends first) arms the page.
+	ask(app, { id = "b-base", web = "bot-1", op = "eval", arg = "new MutationObserver(...)" })
+	expect(eventually(app, function()
+		return answer(app, "b-base") ~= nil
+	end)).to_be(true)
+
+	-- After: the same snapshot has nodes and a generation.
+	ask(app, { id = "b-post", web = "bot-1", op = "eval", arg = "LIMIT = 400" })
+	expect(eventually(app, function()
+		return answer(app, "b-post") ~= nil
+	end)).to_be(true)
+	expect(answer(app, "b-post").value).to_contain('"ref":"e1"')
+	expect(answer(app, "b-post").value).to_contain('"generation":1')
+end)
+
+test("browser bot: the page's state is what the host reads, as the page moves", function()
 	local app = panel()
 	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
 	expect(calls(app)).to_contain("web:bot-1")
@@ -56,14 +93,19 @@ test("the page's state is what the host reads, as the page moves", function()
 	expect(pages["bot-1"].url).to_be("https://a.test/")
 end)
 
-test("a page's script is run, and the page's eval answers as JSON", function()
+test("browser bot: a page's script is run, and the page's eval answers as JSON", function()
 	local app = panel()
 	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
 	-- `run`: the host's own script, in the page.
 	ask(app, { id = "", web = "bot-1", op = "run", arg = "window.__x = 1" })
 	expect(calls(app)).to_contain("run:")
+	-- `BASE` arms the page (the host sends it before any read), then
 	-- `eval`: its answer back, as JSON.
-	ask(app, { id = "b1", web = "bot-1", op = "eval", arg = "snapshot-script" })
+	ask(app, { id = "b1a", web = "bot-1", op = "eval", arg = "new MutationObserver(...)" })
+	expect(eventually(app, function()
+		return answer(app, "b1a") ~= nil
+	end)).to_be(true)
+	ask(app, { id = "b1", web = "bot-1", op = "eval", arg = "LIMIT = 400" })
 	expect(eventually(app, function()
 		return answer(app, "b1") ~= nil
 	end)).to_be(true)
@@ -72,7 +114,7 @@ test("a page's script is run, and the page's eval answers as JSON", function()
 	expect(said.value).to_contain('"ref":"e1"')
 end)
 
-test("a refusal comes back where the host reads it", function()
+test("browser bot: a refusal comes back where the host reads it", function()
 	local app = panel()
 	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
 	-- (An op a page does not do, and a page that is not in this window: the
@@ -86,7 +128,20 @@ test("a refusal comes back where the host reads it", function()
 	expect(said.error).to_contain("does not do")
 end)
 
-test("closing a page lets its controller go", function()
+test("browser bot: the page tells the host when it changed, and when the person took it", function()
+	local app = panel()
+	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
+	-- (The panel's browser tab calls these as the page navigates, and its
+	-- take-over toggle calls the other: a bot's refs must retire on both.)
+	app:set_state("test_bot_action", "changed:bot-1:")
+	app:set_state("test_bot_action", "takeover:bot-1:true")
+	app:set_state("test_bot_action", "shown:bot-1:false")
+	app:set_state("test_bot_action", "takeover:bot-1:false")
+	app:frames(3)
+	expect(app:state("test_bot_host")).to_be("changed:bot-1,takeover:bot-1:true,shown:bot-1:false,takeover:bot-1:false")
+end)
+
+test("browser bot: closing a page lets its controller go", function()
 	local app = panel()
 	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
 	ask(app, { id = "b3", web = "bot-1", op = "close" })

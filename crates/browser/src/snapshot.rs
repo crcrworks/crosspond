@@ -122,6 +122,7 @@ pub fn parse_raw(tab: &str, raw: RawSnapshot) -> Result<Snapshot, String> {
     Ok(Snapshot {
         tab: tab.to_owned(),
         generation: raw.generation,
+        page_generation: raw.generation,
         url: clipped(&raw.url),
         title: raw.title.map(|title| clipped(&title)),
         nodes,

@@ -26,7 +26,7 @@ use zeron_proto::browser::{
 };
 
 use crate::Page;
-use crate::script::{ACT, SNAPSHOT};
+use crate::script::{ACT, BASE, SNAPSHOT};
 use crate::snapshot::{is_sensitive, parse_snapshot};
 
 /// How many tabs one caller may hold, and how many the host keeps at all.
@@ -69,6 +69,9 @@ struct Tab {
     /// stale.
     generation: u64,
     refs: BTreeMap<String, Held>,
+    /// The page's own generation (`window.__zeronBrowser.generation`) the refs
+    /// were read at.
+    page_generation: u64,
     taken_over: bool,
     visible: bool,
     last_used: u64,
@@ -330,6 +333,7 @@ impl Registry {
             url: url.to_owned(),
             generation: 1,
             refs: BTreeMap::new(),
+            page_generation: 0,
             taken_over: false,
             visible: true,
             last_used: now(),
@@ -404,6 +408,12 @@ impl Registry {
     async fn snapshot(&self, id: &str, action: &str) -> Result<BrowserReply, BrowserError> {
         self.check_page(id)?;
         let page = self.page(id)?;
+        // (The refs' home first: a fresh page, or one that navigated since,
+        // has no `window.__zeronBrowser` until this runs. `BASE` returns at
+        // once where it is already there.)
+        page.evaluate(BASE)
+            .await
+            .map_err(|why| BrowserError::Refused { why })?;
         let answer = page
             .evaluate(SNAPSHOT)
             .await
@@ -428,6 +438,7 @@ impl Registry {
         };
         tab.generation += 1;
         let generation = tab.generation;
+        tab.page_generation = snapshot.page_generation;
         tab.refs = snapshot
             .nodes
             .iter()
@@ -494,13 +505,14 @@ impl Registry {
     }
 
     /// An act's script: each argument quoted as JSON, never pasted as text.
-    fn act_script(call: &BrowserCall) -> String {
+    fn act_script(call: &BrowserCall, page_generation: u64) -> String {
         let quoted = |value: Option<&str>| match value {
             Some(value) => serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into()),
             None => "null".into(),
         };
         let number = |value: Option<u32>, default: u32| value.unwrap_or(default).to_string();
-        ACT.replace("%ACTION%", &quoted(Some(&call.verb())))
+        ACT.replace("%GENERATION%", &page_generation.to_string())
+            .replace("%ACTION%", &quoted(Some(&call.verb())))
             .replace("%REF%", &quoted(call.reference()))
             .replace("%TEXT%", &quoted(call.text.as_deref()))
             .replace("%KEY%", &quoted(call.key.as_deref()))
@@ -540,9 +552,17 @@ impl Registry {
                 });
             }
         }
+        // The page generation the refs were read at: the script refuses an
+        // act where the DOM has moved since (its own observer bumped it), so
+        // a ref of a page that changed is stale even before the registry
+        // hears of it.
+        let page_generation = self.page_generation(id);
         let page = self.page(id)?;
+        page.evaluate(BASE)
+            .await
+            .map_err(|why| BrowserError::Refused { why })?;
         let answer = page
-            .evaluate(&Self::act_script(call))
+            .evaluate(&Self::act_script(call, page_generation))
             .await
             .map_err(|why| BrowserError::Refused { why })?;
         let result: serde_json::Value =
@@ -611,7 +631,7 @@ impl Registry {
                         action: "text".into(),
                         text: Some(text.clone()),
                         ..Default::default()
-                    });
+                    }, 0);
                     page.evaluate(&script)
                         .await
                         .ok()
@@ -628,7 +648,7 @@ impl Registry {
                     let script = Self::act_script(&BrowserCall {
                         action: "settled".into(),
                         ..Default::default()
-                    });
+                    }, 0);
                     page.evaluate(&script)
                         .await
                         .ok()
@@ -700,6 +720,15 @@ impl Registry {
             said: Some("took a picture of the page".into()),
             ..Default::default()
         })
+    }
+
+    /// The page's own generation the tab's refs were read at.
+    fn page_generation(&self, id: &str) -> u64 {
+        self.state
+            .borrow()
+            .tabs
+            .get(id)
+            .map_or(0, |tab| tab.page_generation)
     }
 
     fn status(&self, id: &str, action: &str) -> Result<BrowserReply, BrowserError> {

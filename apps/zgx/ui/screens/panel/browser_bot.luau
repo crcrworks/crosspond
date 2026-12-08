@@ -19,10 +19,18 @@
 -- state is written here as the page moves, so the host's `Page` (a Rust
 -- object with no window of its own) can read it.
 --
+-- (A tab's page is mounted by the panel (`screens/panel/browser`'s view for
+-- the tab it shows): zgx queues a page's commands until its view is in a
+-- window, so the panel is what lets a bot's script run. A tab no panel shows
+-- has no view, and its calls say the page did not answer.)
 --   Bot.install()                  the effect that drains the requests
---   Bot.make(owner, url, title)    a tab's page, made by the panel's factory
---   Bot.state(web)                 where the page is, as the host reads it
+--   Bot.make(owner, web, url)      a tab's page, made by the panel's factory
+--   Bot.follow(web, page)          the panel's own page, where the host reads it
+--   Bot.changed(web)               the page navigated, or its DOM moved on:
+--                                  the refs the host handed out are stale
 --   Bot.taken_over(web, on)        the person has the page, or lets it go
+--   Bot.shown(web, on)             the tab shows in the panel, or was
+--                                  switched away from
 
 local M = {}
 
@@ -224,13 +232,41 @@ function M.make(owner: string, web_id: string, url: string?): any
 		return nil
 	end
 	M.follow(web_id, found)
+	-- (A bot's tab is a tab of the panel: the person can watch the page and
+	-- take it over. The panel's session is the one the bot's chat runs in,
+	-- when it has one; a tab with none is the app's page alone.)
+	if owner ~= "" then
+		local ok, panel = pcall(function(): any
+			return (require :: any)("@app/screens/panel")
+		end)
+		if ok and panel and panel.open_bot_tab then
+			pcall(panel.open_bot_tab, owner, { web = web_id, url = url, owner = owner })
+		end
+	end
 	if url and url ~= "" then
 		pcall(function()
 			found:load(url)
 		end)
 	end
-	local _ = owner
 	return found
+end
+
+-- The page navigated, or a script of the page's own swapped its DOM: every
+-- ref the host handed out is of the page that was, so it is told to retire
+-- them (`browser.changed`, `apps/zgx/src/browser.rs`).
+function M.changed(web_id: string)
+	(require :: any)("@app/screens/panel/browser_api").changed(web_id)
+end
+
+-- The person has the page, or lets it go: their hands are on it, so a bot's
+-- call that would act on it is refused (`browser.takeover`).
+function M.taken_over(web_id: string, on: boolean)
+	(require :: any)("@app/screens/panel/browser_api").taken_over(web_id, on)
+end
+
+-- The tab is showing in the panel, or was switched away from.
+function M.shown(web_id: string, on: boolean)
+	(require :: any)("@app/screens/panel/browser_api").shown(web_id, on)
 end
 
 -- The effect that drains the host's requests, once per window.

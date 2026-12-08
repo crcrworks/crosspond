@@ -23,6 +23,10 @@ struct FakePage {
     acts: RefCell<HashMap<String, String>>,
     /// What it was asked, in order (`navigate:…`, `evaluate:…`, `close`).
     told: RefCell<Vec<String>>,
+    /// The page's own generation (`window.__zeronBrowser.generation`), which
+    /// a DOM swap there bumps: a snapshot answers with it, and an act whose
+    /// armed generation is not it is refused as stale.
+    page_generation: std::sync::Mutex<u64>,
     closed: RefCell<bool>,
     /// How long an evaluation takes, to show two tabs going at once.
     slow: RefCell<Duration>,
@@ -35,7 +39,17 @@ impl FakePage {
     fn answering(snapshot: &str) -> Rc<Self> {
         let page = Rc::new(Self::default());
         *page.snapshot.borrow_mut() = snapshot.to_owned();
+        // (A page's script starts at its first generation, as `BASE`'s does;
+        // a DOM swap moves it on.)
+        *page.page_generation.lock().unwrap() = 1;
         page
+    }
+
+    /// The page's own DOM moved (`script::BASE`'s observer): what it answers
+    /// from now is a later generation, and an act armed at the old one is
+    /// refused as stale before the host hears anything.
+    fn dom_moved(&self) {
+        *self.page_generation.lock().unwrap() += 1;
     }
 
     fn told_by(&self, prefix: &str) -> usize {
@@ -78,7 +92,11 @@ impl Page for FakePage {
     async fn evaluate(&self, script: &str) -> Result<String, String> {
         let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(running, Ordering::SeqCst);
-        let action = if script.contains("LIMIT = 400") {
+            // (The refs' home is idempotent and quick: a test's page counts it
+        // as `base`, not as work.)
+        let action = if script.contains("MutationObserver") {
+            "base".to_owned()
+        } else if script.contains("LIMIT = 400") {
             "snapshot".to_owned()
         } else {
             script
@@ -90,12 +108,35 @@ impl Page for FakePage {
         };
         self.told.borrow_mut().push(format!("evaluate:{action}"));
         let slow = *self.slow.borrow();
-        if !slow.is_zero() {
+        if !slow.is_zero() && action != "base" {
             tokio::time::sleep(slow).await;
+        }
+        // (The page's own generation: an act's armed generation is checked
+        // here, as `script::ACT` checks it.)
+        if action != "base" && action != "snapshot" && action != "text" && action != "settled" {
+            let armed = script
+                .split("const armed = ")
+                .nth(1)
+                .and_then(|rest| rest.split(';').next())
+                .and_then(|armed| armed.trim().parse::<u64>().ok());
+            if let Some(armed) = armed
+                && armed != *self.page_generation.lock().unwrap()
+            {
+                return Ok(r#"{"ok":false,"error":"refs went stale"}"#.to_owned());
+            }
         }
         self.running.fetch_sub(1, Ordering::SeqCst);
         match action.as_str() {
-            "snapshot" => Ok(self.snapshot.borrow().clone()),
+            "base" => Ok("null".into()),
+            "snapshot" => {
+                // (Its answer carries the page's own generation, as
+                // `script::SNAPSHOT` does.)
+                let answer = self
+                    .snapshot
+                    .borrow()
+                    .replace("\"generation\":1", &format!("\"generation\":{}", *self.page_generation.lock().unwrap()));
+                Ok(answer)
+            }
             other => Ok(self
                 .acts
                 .borrow()
@@ -200,6 +241,7 @@ async fn a_ref_acts_on_the_page_it_came_from_and_a_dom_swap_retires_it() {
     let opened = registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
     let snapshot = opened.snapshot.unwrap();
     assert_eq!(snapshot.nodes.len(), 3);
+    assert_eq!(page.told_by("evaluate:base"), 1, "the refs' home is run before a snapshot");
     assert_eq!(page.told_by("evaluate:snapshot"), 1);
 
     let clicked = registry
@@ -246,6 +288,22 @@ async fn a_page_that_says_it_changed_retires_its_own_refs() {
         .await
         .unwrap_err();
     assert!(matches!(refused, BrowserError::StaleRef { .. }));
+}
+
+#[tokio::test]
+async fn the_pages_own_swap_retires_a_ref_before_the_host_hears_of_it() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
+    // (No `changed` from the host: the page's own observer saw the swap, and
+    // an act at a ref of the generation before it is refused as stale.)
+    page.dom_moved();
+    let refused = registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::StaleRef { ref reference } if reference == "e2"));
 }
 
 #[tokio::test]

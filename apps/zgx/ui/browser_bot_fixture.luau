@@ -12,8 +12,29 @@ local function note(what: string)
 	calls:set(if calls:peek() == "" then what else `{calls:peek()},{what}`)
 end
 
+-- Whether the page's own bootstrap ran in it (`script::BASE`), as a real
+-- page's `window.__zeronBrowser` would be: the scripts answer only after it,
+-- so a host that forgets it fails here exactly as in a window.
+local based: { [string]: boolean } = {}
+
+-- The host's own actions, stood in for: a test reads what the page told the
+-- host (`test_bot_host`).
+local host_said = ui.state("test_bot_host", "")
+api.host_call = function(name: string, arg: any)
+	local what = if name == "browser.changed" then "changed"
+		elseif name == "browser.takeover" then "takeover"
+		elseif name == "browser.shown" then "shown"
+		else name
+	local detail = if name == "browser.changed" then `{arg.web}`
+		elseif name == "browser.takeover" then `{arg.web}:{tostring(arg.on)}`
+		elseif name == "browser.shown" then `{arg.web}:{tostring(arg.shown)}`
+		else tostring(arg)
+	host_said:set(if host_said:peek() == "" then `{what}:{detail}` else `{host_said:peek()},{what}:{detail}`)
+end
+
 api.web = function(id: string, _options: any?): any
 	note(`web:{id}`)
+	based[id] = based[id] or false
 	local url = ui.state(`test_bot_url_{id}`, "")
 	local title = ui.state(`test_bot_title_{id}`, "Example")
 	local loading = ui.state(`test_bot_loading_{id}`, false)
@@ -59,10 +80,39 @@ api.web = function(id: string, _options: any?): any
 			end
 			if key == "eval" then
 				return function(_self: any, script: string, reply: ((value: any, err: string?) -> ())?)
-					note(if string.find(script, "LIMIT = 400", 1, true) then "eval:snapshot" else "eval:other")
+					-- (The page's own scripts, as `crates/browser/src/script.rs`
+					-- runs them: `BASE` arms the refs, `SNAPSHOT` reads them and
+					-- `ACT` works one. Before `BASE`, both answer as the real
+					-- ones do — an empty tree, and "no page" — so a host that
+					-- never runs `BASE` fails here as in a window.)
+					if string.find(script, "MutationObserver", 1, true) then
+						note("eval:base")
+						based[id] = true
+						if reply then
+							reply(nil, nil)
+						end
+						return
+					end
+					if string.find(script, "LIMIT = 400", 1, true) then
+						note("eval:snapshot")
+						if reply then
+							reply(
+								if based[id]
+									then '{"nodes":[{"ref":"e1","role":"button","name":"Go","depth":1}],"truncated":false,"url":"https://a.test/","title":"A","generation":1}'
+									else '{"nodes":[],"truncated":false,"url":"https://a.test/","title":"A"}',
+								nil
+							)
+						end
+						return
+					end
+					note("eval:act")
 					if reply then
-						-- (What a page's script answers: a JSON text.)
-						reply('{"nodes":[{"ref":"e1","role":"button","name":"Go","depth":1}],"truncated":false,"url":"https://a.test/","generation":1}', nil)
+						reply(
+							if based[id]
+								then '{"ok":true,"changed":false,"said":"did it"}'
+								else '{"ok":false,"error":"no page"}',
+							nil
+						)
 					end
 				end
 			end
@@ -73,6 +123,27 @@ api.web = function(id: string, _options: any?): any
 		end,
 	})
 end
+
+-- What a test asks of the host's actions, through the page's own module:
+-- `test_bot_action` holds `name:web:...`, taken and called here (the fixture
+-- has no host, so `api.host_call` is the one that records).
+local wanted = ui.state("test_bot_action", "")
+ui.effect(function()
+	local what = wanted:get()
+	if type(what) ~= "string" or what == "" then
+		return
+	end
+	wanted:set("")
+	local name, rest = string.match(what, "^([^:]+):(.*)$")
+	local web, tail = string.match(rest or "", "^([^:]*):?(.*)$")
+	if name == "changed" then
+		Bot.changed(web)
+	elseif name == "takeover" then
+		Bot.taken_over(web, tail == "true")
+	elseif name == "shown" then
+		Bot.shown(web, tail == "true")
+	end
+end)
 
 Bot.install()
 

@@ -139,8 +139,16 @@ pub const ACT: &str = r#"
   const direction = %DIRECTION%, times = %TIMES%, amount = %AMOUNT%;
   const state = window.__zeronBrowser;
   if (!state) return JSON.stringify({ ok: false, error: 'no page' });
+  // The refs this act is allowed to use are the generation the snapshot
+  // armed them at: a DOM swap since then (the observer's bump) makes every
+  // ref of it stale, which the caller says in words rather than acting on a
+  // node that moved.
+  const armed = %GENERATION%;
+  if (armed !== null && state.generation !== armed) {
+    return JSON.stringify({ ok: false, error: 'refs went stale', generation: state.generation });
+  }
   const done = (changed, extra) => JSON.stringify(Object.assign({ ok: true, changed: !!changed,
-    url: location.href, title: document.title || null }, extra || {}));
+    url: location.href, title: document.title || null, generation: state.generation }, extra || {}));
   const fail = (why) => JSON.stringify({ ok: false, error: why, url: location.href });
   const el = ref ? state.refs.get(ref) : null;
   if (ref && !el) return fail('ref ' + ref + ' is stale');

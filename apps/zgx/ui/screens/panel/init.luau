@@ -611,6 +611,38 @@ function M.open_url(session: any, url: string?, project: any?, page: any?): bool
 	return true
 end
 
+-- A bot's browser tab (issue #472): the page the host made
+-- (`bot-<owner>-<n>`), shown in `session`'s panel as a browser tab. The tab
+-- carries the page's id, so the panel mounts it (`screens/panel/browser`),
+-- a person can watch it and take it over, and the host's registry is the one
+-- the bot's tool reaches.
+function M.open_bot_tab(session: any, tab: { [string]: any }): boolean
+	local k = state.key(session, tab.project, tab.page)
+	if not k then
+		return false
+	end
+	local web, owner = tab.web, tab.owner
+	if type(web) ~= "string" or web == "" then
+		return false
+	end
+	local found: string? = nil
+	for _, t in state.of(k).tabs do
+		if t.kind == "browser" and t.web == web then
+			found = t.id
+		end
+	end
+	if found then
+		state.activate(k, found)
+	else
+		state.open(k, "browser", { url = tab.url, web = web, owner = owner, title = tab.title })
+	end
+	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+	if set_files then
+		set_files(true)
+	end
+	return true
+end
+
 -- A plugin's tab in `session`'s panel (screens/plugins, asked by the plugin
 -- with "panel.tabs"): the one already showing that plugin's kind and title,
 -- else a new tab. The panel opens for the session showing.

@@ -148,8 +148,13 @@ pub struct Node {
 pub struct Snapshot {
     /// The tab it was taken from.
     pub tab: String,
-    /// The page it came from: every ref in it is this generation's.
+    /// This snapshot's refs' generation: every ref in it is this one's.
     pub generation: u64,
+    /// The page's own generation when it was read
+    /// (`window.__zeronBrowser.generation`): a later DOM swap bumps it, and
+    /// an act at a ref of an older one is stale.
+    #[serde(default)]
+    pub page_generation: u64,
     /// Its address and title at the moment it was read.
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]

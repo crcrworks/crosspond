@@ -112,6 +112,9 @@ pub fn forget(data_dir: &Path) {
     let _ = std::fs::remove_file(host_file(data_dir));
 }
 
+/// What runs a call, shared by the door's per-connection threads.
+type Handoff = std::sync::Arc<dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync>;
+
 /// Bind the door on a free loopback port and serve it from a thread of its
 /// own: `handoff` is what runs a call (on the app's own thread), and it is
 /// given the owner and the call, answering with the reply or why not.
@@ -121,7 +124,7 @@ pub fn forget(data_dir: &Path) {
 pub fn serve(
     data_dir: Option<PathBuf>,
     version: impl Into<String>,
-    handoff: impl Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + 'static,
+    handoff: impl Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync + 'static,
 ) -> std::io::Result<Door> {
     let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
     let port = listener.local_addr()?.port();
@@ -136,16 +139,25 @@ pub fn serve(
     if let Some(dir) = &data_dir {
         write(dir, &door)?;
     }
+    // **One thread per connection.** The door is the way in, not the queue:
+    // two chats' pages are two pages, and the per-tab queues in the registry
+    // are what order one page's calls. A door that answered one call at a
+    // time made every tab wait behind every other tab's script.
+    let handoff: Handoff = std::sync::Arc::new(handoff);
     std::thread::Builder::new()
         .name("browser-door".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let token = token.clone();
-                // (One connection at a time: a call runs the page's scripts
-                // on the app's thread anyway, and two bots' pages do not
-                // race through the door.)
-                let _ = answer(stream, &token, &handoff);
+                let handoff = handoff.clone();
+                // (A connection that cannot be served drops its answer; the
+                // caller reads a closed socket and says so.)
+                let _ = std::thread::Builder::new()
+                    .name("browser-call".into())
+                    .spawn(move || {
+                        let _ = answer(stream, &token, &*handoff);
+                    });
             }
         })?;
     Ok(door)
@@ -154,7 +166,7 @@ pub fn serve(
 fn answer(
     mut stream: TcpStream,
     token: &str,
-    handoff: &(impl Fn(&str, BrowserCall) -> Result<BrowserReply, String> + ?Sized),
+    handoff: &(dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync),
 ) -> std::io::Result<()> {
     let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
@@ -256,6 +268,42 @@ mod tests {
         let refused = ask(&door, "  ", BrowserCall { action: "list".into(), ..Default::default() })
             .unwrap_err();
         assert!(refused.contains("no conversation"));
+    }
+
+    /// Two calls at once are two calls: the door is the way in, not the
+    /// queue (the registry's per-tab queues order one page's calls).
+    #[test]
+    fn two_calls_are_served_at_the_same_time() {
+        let running = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let most = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (counted, peak) = (running.clone(), most.clone());
+        let door = serve(None, "test", move |owner: &str, call: BrowserCall| {
+            let now = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            peak.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            counted.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(BrowserReply {
+                action: call.action,
+                said: Some(owner.to_owned()),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+        let started = std::time::Instant::now();
+        let callers: Vec<_> = ["chat-a", "chat-b"]
+            .into_iter()
+            .map(|owner| {
+                let door = door.clone();
+                std::thread::spawn(move || {
+                    ask(&door, owner, BrowserCall { action: "list".into(), ..Default::default() })
+                })
+            })
+            .collect();
+        for caller in callers {
+            caller.join().unwrap().unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_millis(550), "the door serialized two chats: {:?}", started.elapsed());
+        assert_eq!(most.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     #[test]
