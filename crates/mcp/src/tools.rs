@@ -198,7 +198,7 @@ const MODEL_ENTRIES_DESCRIPTION: &str = "The device's model catalog: entries (`i
 
 /// A bot opening a top-level conversation of its own (issue #455), and the
 /// bound that keeps it from filling the sidebar (issue #425).
-const NEW_BOT_CONVERSATION_DESCRIPTION: &str = "Open a top-level conversation of your own, as you. Not a thread; a few held a day";
+const NEW_BOT_CONVERSATION_DESCRIPTION: &str = "Open a top-level conversation of your own, as you. Not a thread; bounded";
 const REGISTER_MODEL_DESCRIPTION: &str = "Register an entry in the device's model catalog — or retune one by registering its label again. This is what a subbot's model configuration picks from (set a subbot's model with the subbot tools); it does not choose what a thread runs. Name only a harness and model the device actually offers (`list_harnesses`, `list_models`): the engine refuses anything else by name rather than swapping in a model, because a subbot silently running on something else is a lie about where the work went. A label is a nickname between you and your person; the engine never interprets it. Registering a label without `botId` makes a shared preset every bot may use — say so, since it changes what the others can pick from. `remove` deletes one entry, and a subbot already configured on it keeps what it holds.";
 
 /// A bot's unit of work: the container the sidepane lists (issue #47, ADR 0022).

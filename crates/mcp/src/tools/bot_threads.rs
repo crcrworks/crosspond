@@ -225,7 +225,7 @@ impl Tools {
         Ok(json!({
             "chatId": answer["chatId"],
             "created": answer["created"],
-            "note": "A top-level conversation of your own, listed beside your other chats. The person talks to you there as they do anywhere; it is not where your threads report back (that is the chat that started them). Say which chat you opened and why — this is a new place for the person to read.",
+            "note": "A top-level conversation of your own, listed beside your other chats — not a thread (work to hand off is `create_thread`, and its result comes back to the chat that started it), and not where your threads report back. The person talks to you there as they do anywhere. The engine bounds how many you hold and how many you open for yourself in a day. Say which chat you opened and why — this is a new place for the person to read.",
         }))
     }
 
