@@ -220,8 +220,13 @@ export type Props = {
 	-- it likes (the app: until it quits).
 	expanded: State<{ [string]: boolean }>?,
 	-- Written: the sessions its list shows, in its order (those folded away
-	-- left out), what ⌘1–9 and the next and previous session go by.
+	-- left out), what ⌘1–9 go by.
 	order: State<{ string }>?,
+	-- Whether the bots' section is open, kept by the caller as `folded` is:
+	-- folded, the rows under it show nowhere. The shell writes it when its
+	-- title is pressed, so it knows whether they are part of the chats a
+	-- step goes through (issue #479).
+	bots_open: State<boolean>?,
 	-- Whether the first nine of those wear their jump's keys (⌘1–⌘9) in
 	-- place of their corner: while ⌘ is held alone (the caller's to say).
 	jump_hints: (() -> boolean)?,
@@ -5166,7 +5171,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- a bot's row is its name, its state and its context.)
 	if props.bots and not is_island then
 		local bots = props.bots
-		local bots_open = ui.use_state(true)
+		local bots_open: State<boolean> = props.bots_open or ui.use_state(true)
 		-- The list itself, as a plain table: read once, here, so that the rows
 		-- below never see the prop's own shape. The shell hands in a computed
 		-- (a state userdata, which a `for … in` over is an error, not a list),
