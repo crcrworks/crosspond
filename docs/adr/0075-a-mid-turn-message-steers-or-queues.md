@@ -1,4 +1,4 @@
-# 0074 — A mid-turn message steers or queues, and the sender decides
+# 0075 — A mid-turn message steers or queues, and the sender decides
 
 - Status: Accepted (implemented: `SendMode`/`SendModeStatus` in
   `crates/proto/src/send_mode.rs`, `Bot::send_mode` in

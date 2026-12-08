@@ -4055,6 +4055,33 @@
       }
     }
   },
+  "bot_dashboard": {
+    "conversations": "对话",
+    "conversations_empty": "还没有对话 —— 用上面的 + 开始一个。",
+    "main_conversation": "主对话",
+    "open_chat": "打开 {title}",
+    "new_chat": "新对话",
+    "threads": "会话",
+    "threads_empty": "目前没有运行中或已结束的会话。",
+    "tasks": "任务",
+    "tasks_empty": "还没有任务。",
+    "automations": "自动化",
+    "automations_empty": "还没有自动化。",
+    "main_chat": "主对话",
+    "open_main": "打开主对话",
+    "show_board": "看板",
+    "show_list": "列表",
+    "column_empty": "这里没有内容。",
+    "status": {
+      "open": "待处理",
+      "in_progress": "进行中",
+      "waiting_user": "等待你",
+      "done": "已完成",
+      "cancelled": "已取消"
+    },
+    "missing": "这个机器人已不存在",
+    "missing_body": "它的行已从侧栏离开，所以仪表盘没有可显示的内容。"
+  },
   "files": {
     "name_fallback": "文件",
     "delete": {

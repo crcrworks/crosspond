@@ -1968,6 +1968,205 @@ local function read_skills(chat: string, harness: string?)
 	end)
 end
 
+-- The bot's settings groups (the pane's own, and the Dashboard's
+-- `M.Settings`): one stack of cards, read from the bot's row, the MCP
+-- servers and the skills its agent declares.
+local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { any }, connected: number, skills: { string }): { Node }
+	local id = anchor
+	return {
+		group(id, "profile", locale.s("panel.bot_info.group.profile"), function(): string
+				return if bot then bot.name else ""
+			end, function(): Node
+				return ui.column {
+					w_full = true,
+					ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$space.2",
+						py = ui.raw(6, "the profile's face row, as a field's height"),
+						ds.Avatar {
+							seed = if bot then bot.id else "",
+							size = 20,
+							label = if bot then bot.name else "",
+						},
+						ui.text {
+							function(): string
+								return if bot then `@{bot.handle}` else ""
+							end,
+							grow = 1,
+							min_w = 0,
+							truncate = true,
+							text_size = "$font.size.sm",
+						},
+					},
+					if bot then name_field(bot.id) else nil,
+					field(locale.s("panel.bot_info.field.device"), (if bot then (device_name(bot.device) or bot.device) else "")),
+					field(locale.s("panel.bot_info.field.instructions"), "BOTS.md", locale.t("panel.bot_info.field.instructions_note")),
+				}
+			end),
+			-- One Model section (issues #106, #365 and #387): the three things a
+			-- person sets here — the model its own conversation runs (Conversation),
+			-- the model its threads run when no role says otherwise (Threads), and
+			-- what each workflow role runs **for this bot** (a bot's override of
+			-- the account's answer, with the resolved value shown and only the
+			-- overridden rows editable). Nothing is said about how a model is
+			-- resolved beyond the one line each role row carries (issue #158: the
+			-- docs' to explain). The picker names the agent itself, so there is no
+			-- separate Agent/harness line to read twice.
+			--
+			-- The account's own answers stay in Settings → Bots: a role is the same
+			-- job whichever bot's workflow runs it, and this card is only what this
+			-- bot says differently.
+			group(id, "model", locale.s("panel.bot_info.group.model"), function(): string
+				local model = if bot and bot.backend then bot.backend.model else nil
+				return model or locale.s("panel.bot_info.model.none")
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return ui.column {
+					w_full = true,
+					gap = "$zeron.space.hair",
+					part("panel-bot-info-model-part-bot", locale.s("panel.bot_info.model_part.bot")),
+					ui.column {
+						w_full = true,
+						gap = "$zeron.space.hair",
+						ui.text {
+							locale.t("panel.bot_info.model.bot_row"),
+							w_full = true,
+							text_size = SUB,
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
+						},
+						model_fields(bot.id),
+					},
+					rule(),
+					part("panel-bot-info-model-part-worker", locale.s("panel.bot_info.model_part.worker")),
+					WorkerCard { bot = bot.id },
+					rule(),
+					part("panel-bot-info-model-part-roles", locale.s("panel.bot_info.model_part.roles")),
+					BotRoles { bot = bot.id },
+				}
+			end),
+			-- How much it may fan out (issue #406): each cap its own value or this
+			-- device's default. The summary says the three, so a folded group
+			-- already answers what a thread start will be told.
+			group(id, "limits", locale.s("panel.bot_info.group.limits"), function(): string
+				local b = live_bot(id)
+				if b == nil then
+					return ""
+				end
+				local r = limits.resolved(b)
+				return locale.s("panel.bot_info.limits.summary", {
+					per_turn = r.perTurn,
+					open = r.openPerBot,
+					task = r.maxPerTask,
+				})
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return ThreadLimits { bot = bot.id }
+			end),
+			-- How a mid-turn message reaches it (issue #428): its own choice,
+			-- or this device's default where it sets none.
+			group(id, "send-mode", locale.s("panel.bot_info.group.send_mode"), function(): string
+				local b = live_bot(id)
+				if b == nil then
+					return ""
+				end
+				local mode = send_mode.resolved(b)
+				return if mode == "steer"
+					then locale.s("panel.bot_info.send_mode.steer"):get()
+					else locale.s("panel.bot_info.send_mode.queue"):get()
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return SendMode { bot = bot.id }
+			end),
+			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
+				local n = if bot then #link_of(bot.id) else 0
+				return if n == 0 then locale.s("panel.bot_info.projects.none") else locale.s("panel.bot_info.projects.summary", { n = n })
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return BotProjects { bot = bot.id }
+			end),
+			group(id, "mcp", locale.s("panel.bot_info.group.mcp"), function(): string
+				return locale.s("panel.bot_info.mcp.summary", { connected = connected, total = #servers })
+			end, function(): Node
+				if #servers == 0 then
+					return nothing("panel-bot-info-mcp-empty", locale.s("panel.bot_info.mcp.empty"))
+				end
+				local rows: { Node } = {}
+				for _, s in servers do
+					table.insert(rows, ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$space.2",
+						py = "$space.1",
+						ui.div {
+							w = 6,
+							h = 6,
+							shrink = 0,
+							rounded = "$radius.full",
+							bg = if s.status == "connected"
+								then "$zeron.status.done"
+								elseif s.status == "needsAuth" or s.status == "reauthRequired" or s.status == "error" then "$zeron.status.failed"
+								else "$text.tertiary",
+						},
+						ui.text { s.agentName or s.name, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm" },
+						ui.text {
+							if s.status == "connected"
+								then locale.s("panel.bot_info.mcp.connected")
+								elseif s.enabled then locale.s("panel.bot_info.mcp.problem")
+								else locale.s("panel.bot_info.mcp.off"),
+							shrink = 1,
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+					})
+				end
+				return ui.column { w_full = true, table.unpack(rows) }
+			end),
+			group(id, "skills", locale.s("panel.bot_info.group.skills"), function(): string
+				return tostring(#skills)
+			end, function(): Node
+				if #skills == 0 then
+					return nothing("panel-bot-info-skills-empty", locale.s("panel.bot_info.skills.empty"))
+				end
+				local chips: { Node } = {}
+				for _, name in skills do
+					table.insert(chips, badge.Badge { name, tone = "neutral", size = "sm" })
+				end
+				return ui.row { w_full = true, gap = "$space.1", flex_wrap = true, py = "$space.1", table.unpack(chips) }
+			end),
+			group(id, "memory", locale.s("panel.bot_info.group.memory"), function(): string
+				return "MEMORY.md"
+			end, function(): Node
+				return ui.column {
+					w_full = true,
+					field("MEMORY.md", "memory/"),
+					ui.text {
+						locale.t("panel.bot_info.memory.note"),
+						w_full = true,
+						wrap = true,
+						py = "$space.1",
+						text_size = SUB,
+						color = "$text.tertiary",
+					},
+				}
+			end),
+			group(id, "automations", locale.s("panel.bot_info.group.automations"), function(): string
+				return "0"
+			end, function(): Node
+				return nothing("panel-bot-info-automations-settings", locale.s("panel.bot_info.automations_empty"))
+			end),
+	}
+end
+
 function M.Pane(props: Props): Node
 	local chat = ui.computed(function(): string?
 		return props.chat()
@@ -2518,15 +2717,14 @@ function M.Pane(props: Props): Node
 		}
 	end
 
+
 	-- The bot's settings: a vertical stack of groups, each folded to its
-	-- summary. Narrow first — every value wraps under its name rather than
-	-- crossing the pane's edge.
-	local function settings(): Node
-		local id = chat:peek() or ""
-		local c = ctx:peek()
-		local bot = if c then c.bot else nil
+	-- summary (one implementation, shared with the Dashboard: `M.Settings`).
+	local function groups_for(anchor: string, which: sessions.Bot?): { Node }
+		local id = anchor
+		local bot = which
 		local harness = if bot and bot.backend then bot.backend.harness else nil
-		if c then
+		if bot then
 			read_skills(id, harness)
 		end
 		local servers = mcp.now:get().servers or {}
@@ -2537,6 +2735,10 @@ function M.Pane(props: Props): Node
 			end
 		end
 		local skills = skills_of:get()[id] or {}
+		return settings_groups(id, bot, servers, connected, skills)
+	end
+
+	local function settings(): Node
 		return ui.column {
 			id = "panel-bot-info-settings",
 			w_full = true,
@@ -2551,196 +2753,7 @@ function M.Pane(props: Props): Node
 				locale.s("panel.bot_info.back"),
 				BotView.OPS
 			),
-			group(id, "profile", locale.s("panel.bot_info.group.profile"), function(): string
-				return if bot then bot.name else ""
-			end, function(): Node
-				return ui.column {
-					w_full = true,
-					ui.row {
-						w_full = true,
-						items = "center",
-						gap = "$space.2",
-						py = ui.raw(6, "the profile's face row, as a field's height"),
-						ds.Avatar {
-							seed = if bot then bot.id else "",
-							size = 20,
-							label = if bot then bot.name else "",
-						},
-						ui.text {
-							function(): string
-								return if bot then `@{bot.handle}` else ""
-							end,
-							grow = 1,
-							min_w = 0,
-							truncate = true,
-							text_size = "$font.size.sm",
-						},
-					},
-					if bot then name_field(bot.id) else nil,
-					field(locale.s("panel.bot_info.field.device"), (if bot then (device_name(bot.device) or bot.device) else "")),
-					field(locale.s("panel.bot_info.field.instructions"), "BOTS.md", locale.t("panel.bot_info.field.instructions_note")),
-				}
-			end),
-			-- One Model section (issues #106, #365 and #387): the three things a
-			-- person sets here — the model its own conversation runs (Conversation),
-			-- the model its threads run when no role says otherwise (Threads), and
-			-- what each workflow role runs **for this bot** (a bot's override of
-			-- the account's answer, with the resolved value shown and only the
-			-- overridden rows editable). Nothing is said about how a model is
-			-- resolved beyond the one line each role row carries (issue #158: the
-			-- docs' to explain). The picker names the agent itself, so there is no
-			-- separate Agent/harness line to read twice.
-			--
-			-- The account's own answers stay in Settings → Bots: a role is the same
-			-- job whichever bot's workflow runs it, and this card is only what this
-			-- bot says differently.
-			group(id, "model", locale.s("panel.bot_info.group.model"), function(): string
-				local model = if bot and bot.backend then bot.backend.model else nil
-				return model or locale.s("panel.bot_info.model.none")
-			end, function(): Node
-				if bot == nil then
-					return nil
-				end
-				return ui.column {
-					w_full = true,
-					gap = "$zeron.space.hair",
-					part("panel-bot-info-model-part-bot", locale.s("panel.bot_info.model_part.bot")),
-					ui.column {
-						w_full = true,
-						gap = "$zeron.space.hair",
-						ui.text {
-							locale.t("panel.bot_info.model.bot_row"),
-							w_full = true,
-							text_size = SUB,
-							weight = "$font.weight.medium",
-							color = "$text.secondary",
-						},
-						model_fields(bot.id),
-					},
-					rule(),
-					part("panel-bot-info-model-part-worker", locale.s("panel.bot_info.model_part.worker")),
-					WorkerCard { bot = bot.id },
-					rule(),
-					part("panel-bot-info-model-part-roles", locale.s("panel.bot_info.model_part.roles")),
-					BotRoles { bot = bot.id },
-				}
-			end),
-			-- How much it may fan out (issue #406): each cap its own value or this
-			-- device's default. The summary says the three, so a folded group
-			-- already answers what a thread start will be told.
-			group(id, "limits", locale.s("panel.bot_info.group.limits"), function(): string
-				local b = live_bot(id)
-				if b == nil then
-					return ""
-				end
-				local r = limits.resolved(b)
-				return locale.s("panel.bot_info.limits.summary", {
-					per_turn = r.perTurn,
-					open = r.openPerBot,
-					task = r.maxPerTask,
-				})
-			end, function(): Node
-				if bot == nil then
-					return nil
-				end
-				return ThreadLimits { bot = bot.id }
-			end),
-			-- How a mid-turn message reaches it (issue #428): its own choice,
-			-- or this device's default where it sets none.
-			group(id, "send-mode", locale.s("panel.bot_info.group.send_mode"), function(): string
-				local b = live_bot(id)
-				if b == nil then
-					return ""
-				end
-				local mode = send_mode.resolved(b)
-				return if mode == "steer"
-					then locale.s("panel.bot_info.send_mode.steer"):get()
-					else locale.s("panel.bot_info.send_mode.queue"):get()
-			end, function(): Node
-				if bot == nil then
-					return nil
-				end
-				return SendMode { bot = bot.id }
-			end),
-			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
-				local n = if bot then #link_of(bot.id) else 0
-				return if n == 0 then locale.s("panel.bot_info.projects.none") else locale.s("panel.bot_info.projects.summary", { n = n })
-			end, function(): Node
-				if bot == nil then
-					return nil
-				end
-				return BotProjects { bot = bot.id }
-			end),
-			group(id, "mcp", locale.s("panel.bot_info.group.mcp"), function(): string
-				return locale.s("panel.bot_info.mcp.summary", { connected = connected, total = #servers })
-			end, function(): Node
-				if #servers == 0 then
-					return nothing("panel-bot-info-mcp-empty", locale.s("panel.bot_info.mcp.empty"))
-				end
-				local rows: { Node } = {}
-				for _, s in servers do
-					table.insert(rows, ui.row {
-						w_full = true,
-						items = "center",
-						gap = "$space.2",
-						py = "$space.1",
-						ui.div {
-							w = 6,
-							h = 6,
-							shrink = 0,
-							rounded = "$radius.full",
-							bg = if s.status == "connected"
-								then "$zeron.status.done"
-								elseif s.status == "needsAuth" or s.status == "reauthRequired" or s.status == "error" then "$zeron.status.failed"
-								else "$text.tertiary",
-						},
-						ui.text { s.agentName or s.name, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm" },
-						ui.text {
-							if s.status == "connected"
-								then locale.s("panel.bot_info.mcp.connected")
-								elseif s.enabled then locale.s("panel.bot_info.mcp.problem")
-								else locale.s("panel.bot_info.mcp.off"),
-							shrink = 1,
-							text_size = SUB,
-							color = "$text.tertiary",
-						},
-					})
-				end
-				return ui.column { w_full = true, table.unpack(rows) }
-			end),
-			group(id, "skills", locale.s("panel.bot_info.group.skills"), function(): string
-				return tostring(#skills)
-			end, function(): Node
-				if #skills == 0 then
-					return nothing("panel-bot-info-skills-empty", locale.s("panel.bot_info.skills.empty"))
-				end
-				local chips: { Node } = {}
-				for _, name in skills do
-					table.insert(chips, badge.Badge { name, tone = "neutral", size = "sm" })
-				end
-				return ui.row { w_full = true, gap = "$space.1", flex_wrap = true, py = "$space.1", table.unpack(chips) }
-			end),
-			group(id, "memory", locale.s("panel.bot_info.group.memory"), function(): string
-				return "MEMORY.md"
-			end, function(): Node
-				return ui.column {
-					w_full = true,
-					field("MEMORY.md", "memory/"),
-					ui.text {
-						locale.t("panel.bot_info.memory.note"),
-						w_full = true,
-						wrap = true,
-						py = "$space.1",
-						text_size = SUB,
-						color = "$text.tertiary",
-					},
-				}
-			end),
-			group(id, "automations", locale.s("panel.bot_info.group.automations"), function(): string
-				return "0"
-			end, function(): Node
-				return nothing("panel-bot-info-automations-settings", locale.s("panel.bot_info.automations_empty"))
-			end),
+			table.unpack(groups_for(chat:peek() or "", if ctx:peek() then ctx:peek().bot else nil)),
 		}
 	end
 
@@ -2969,6 +2982,30 @@ function M.Pane(props: Props): Node
 				end, { w_full = true }),
 			},
 		},
+	}
+end
+
+-- The bot's settings groups, for a surface of its own (the Bot Dashboard,
+-- under its own back row: issue #425): the same cards the pane's gear
+-- draws, read from the bot's row — one implementation, so the two can never
+-- say different things.
+function M.Settings(props: { bot: sessions.Bot }): Node
+	local bot = props.bot
+	local harness = if bot.backend then bot.backend.harness else nil
+	read_skills(bot.conversation or "", harness)
+	local servers = mcp.now:get().servers or {}
+	local connected = 0
+	for _, s in servers do
+		if s.enabled and s.status == "connected" then
+			connected += 1
+		end
+	end
+	local skills = skills_of:get()[bot.conversation or ""] or {}
+	return ui.column {
+		id = "bot-dashboard-settings",
+		w_full = true,
+		gap = SECTION_GAP,
+		settings_groups(bot.conversation or "", bot, servers, connected, skills),
 	}
 end
 

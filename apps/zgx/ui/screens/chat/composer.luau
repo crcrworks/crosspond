@@ -1531,7 +1531,8 @@ local function Composer(): Node
 	local dictation = Dictation.bind(shared.text, function(): string
 		return `{session_id:get() or ""}|{if editing:get() then editing:get().item else ""}|{route.current:get().name}`
 	end, function(): boolean
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
+		local name = route.current:get().name
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or name == "settings" or name == "plugin" or name == "bot"
 	end, "main")
 
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
@@ -2061,10 +2062,12 @@ local function Composer(): Node
 	-- hides the chat frame, its state kept: nothing here is made again.)
 	return ui.overlay {
 		ref = page,
-		-- Not seen over a plugin's page (the chat's is kept unseen under it),
-		-- nor anything placed round the composer: the page takes the pointer.
+		-- Not seen over a plugin's page or a bot's Dashboard (`/bot/:id`,
+		-- issue #425: a page of its own, with no chat under it), nor anything
+		-- placed round the composer: the page takes the pointer.
 		opacity = function(): number
-			return if route.current:get().name == "plugin" then 0 else 1
+			local name = route.current:get().name
+			return if name == "plugin" or name == "bot" then 0 else 1
 		end,
 		on_resize = function(size: { w: number, h: number })
 			-- (Hidden, Settings standing in its place, it has no height: not somewhere to
@@ -2155,7 +2158,8 @@ local function Composer(): Node
 				-- (And not over a plugin's page: the chat's page is kept unseen
 				-- under it, and so is this.)
 				ui.show(function(): boolean
-					return not route.needs_project:get() and route.current:get().name ~= "plugin"
+					local name = route.current:get().name
+					return not route.needs_project:get() and name ~= "plugin" and name ~= "bot"
 				end, composer()),
 			},
 			},
