@@ -930,12 +930,16 @@ impl SessionsEngine {
 
     /// The user message the chat's live run answers, when one is running.
     ///
-    /// A message that joins an active run (a steer, a warm dispatch, a reply
-    /// to a question) is a newer `User` entry in the doc without starting a
-    /// new turn: the run still answers the prompt it was dispatched with, and
-    /// that is the id its assistant entries carry in `answers`. The spawn path
-    /// keys a thread by this, so its chip lands on the same message the reply
-    /// does (issue #408).
+    /// A message that joins an active run before its turn is read (a warm
+    /// dispatch into a parked session, a reply to a question) is a newer `User`
+    /// entry in the doc without opening a new turn: the run still answers the
+    /// prompt it was dispatched with, and that is the id its assistant entries
+    /// carry in `answers`. A steer *is* read, and the boundary that confirms it
+    /// renames the turn to the steer's own message. The spawn path keys a
+    /// thread by this, so its chip lands on the same message the reply does,
+    /// and a turn's cohort is counted against the turn it belongs to — a new
+    /// user message starts a new cohort instead of spending the last one's
+    /// (issues #408, #454).
     pub fn answered_message(&self, chat_id: &str) -> Option<String> {
         lock(&self.inner.runs)
             .get(chat_id)
@@ -4748,6 +4752,18 @@ fn own_conversation_bot(
             runs.remove(chat_id);
         }
     }
+
+    /// A steer boundary renamed the turn this run answers: the message that
+    /// joined it is the newest turn now, for [`SessionsEngine::answered_message`]
+    /// and everything keyed off it (a thread's cohort, issue #454).
+    fn set_answered_message(&self, chat_id: &str, run_id: &str, message_id: &str) {
+        if let Some(handle) = lock(&self.runs)
+            .get_mut(chat_id)
+            .filter(|h| h.run_id == run_id)
+        {
+            handle.user_message_id = message_id.to_owned();
+        }
+    }
 }
 
 // ── run task ────────────────────────────────────────────────────────────────
@@ -5607,12 +5623,36 @@ fn folded_text(parts: &[MessagePart]) -> String {
         .join("\n")
 }
 
+/// The user message whose turn a segment being written belongs to.
+///
+/// Every assistant entry a run writes carries this in `answers`, so a bot's
+/// answer names the reply it came from (issue #64) and a thread's chip finds the
+/// turn that handed it out (issue #408). A run can outlive one turn: a message
+/// that joins it (a steer, or the person's next message to a warm parked
+/// session) opens a turn of its own, and the entries written after its
+/// [`AgentEvent::Steered`] boundary answer *that* message instead of the prompt
+/// the run was dispatched with (issue #454).
+#[derive(Debug, Clone)]
+struct Answers {
+    message_id: String,
+}
+
+impl Answers {
+    fn new(message_id: String) -> Self {
+        Self { message_id }
+    }
+
+    fn message_id(&self) -> &str {
+        &self.message_id
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_segment<'a>(
     doc: &'a SessionDoc,
     writer: &mut Option<SegmentWriter<'a>>,
     entry_id: &str,
-    answers: &str,
+    answers: &mut Answers,
     speaker: Option<&str>,
     device_id: &str,
     started_at: i64,
@@ -5627,7 +5667,7 @@ fn sync_segment<'a>(
         // The prompt whose turn opened this entry (issue #64): a bot's answer
         // names the user message it came from, so the transcript can show which
         // reply it answers.
-        w.set_answers(answers)?;
+        w.set_answers(answers.message_id())?;
         // Whose words these are (issue #159): in a collaboration thread several
         // bots answer in one chat, so the entry itself says who spoke.
         if let Some(speaker) = speaker {
@@ -5646,7 +5686,7 @@ fn finish_segment<'a>(
     doc: &'a SessionDoc,
     writer: Option<SegmentWriter<'a>>,
     entry_id: &str,
-    answers: &str,
+    answers: &Answers,
     speaker: Option<&str>,
     device_id: &str,
     started_at: i64,
@@ -5658,7 +5698,7 @@ fn finish_segment<'a>(
         Some(w) => w.finish(&rendered, status),
         None if !folded.is_empty() => {
             let mut w = SegmentWriter::begin(doc, entry_id, device_id, started_at)?;
-            w.set_answers(answers)?;
+            w.set_answers(answers.message_id())?;
             if let Some(speaker) = speaker {
                 w.set_speaker_bot(speaker)?;
             }
@@ -6137,7 +6177,7 @@ async fn drive_run(
     // The user message whose turn these segments answer (issue #64): stamped on
     // every assistant entry the run writes, so a bot's answer can name the reply
     // it came from (a steer boundary starts a new entry, still this turn's).
-    let answers = resume_state.user_message_id.clone();
+    let mut answers = Answers::new(resume_state.user_message_id.clone());
     // Whose words the segments are, when this chat is a collaboration thread
     // (issue #159): the member it addressed, stamped on each entry it writes.
     let speaker = collaboration_speaker(&inner, &chat_id);
@@ -6167,7 +6207,7 @@ async fn drive_run(
                 doc_ref,
                 &mut writer,
                 &entry_id,
-                &answers,
+                &mut answers,
                 speaker.as_deref(),
                 &device_id,
                 segment_started,
@@ -6986,7 +7026,7 @@ async fn drive_run(
                     if dirty {
                         tracing::debug!(target: "first_word", chat = %chat_id, "segment commit");
                         if let Err(err) = sync_segment(
-                            doc_ref, &mut writer, &entry_id, &answers, speaker.as_deref(), &device_id,
+                            doc_ref, &mut writer, &entry_id, &mut answers, speaker.as_deref(), &device_id,
                             segment_started, &folded,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
@@ -7680,13 +7720,25 @@ async fn drive_run(
                 .and_then(|h| lock(&h.routed_steers).pop_front());
             // Consumed: a steer carrying the fork history delivered it to
             // this runtime's provider session.
-            if confirmed.is_some_and(|steer| steer.fork_history)
+            if confirmed.as_ref().is_some_and(|steer| steer.fork_history)
                 && let Some(session) = lock(&inner.harness_sessions)
                     .get(&chat_id)
                     .map(|known| known.session_id.clone())
                     .filter(|id| !id.is_empty())
             {
                 let _ = doc.set_fork_history_session(&session);
+            }
+            // The message this boundary confirmed opens a turn of its own: the
+            // entries written from here answer it, not the prompt the run was
+            // dispatched with, and the run's live turn moves with them — what
+            // `current_turn` reads for a thread started in this turn (#454).
+            if let Some(joined) = confirmed.as_ref().map(|steer| steer.message_id.clone())
+                && joined != answers.message_id()
+            {
+                // (The boundary closed the entry above, so no writer is left
+                // holding the previous message.)
+                answers = Answers::new(joined.clone());
+                inner.set_answered_message(&chat_id, &run_id, &joined);
             }
             continue;
         }
