@@ -35,7 +35,6 @@
 //! `fill`, `press` and `scroll`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -50,9 +49,6 @@ use zeron_proto::browser::BrowserCall;
 const ANSWER_WAIT: Duration = Duration::from_secs(20);
 
 thread_local! {
-    /// The page nodes the panel's tabs mounted, by page id: where a picture
-    /// is cropped.
-    static VIEWS: RefCell<HashMap<String, zgx::scene::NodeId>> = RefCell::new(HashMap::new());
     static HOST: RefCell<Option<Host>> = RefCell::new(None);
     static NEXT_REQUEST: RefCell<u64> = const { RefCell::new(1) };
 }
@@ -204,24 +200,12 @@ impl Page for NativePage {
     async fn pause(&self, d: Duration) {
         zgx::timer::sleep(d).await;
     }
-    fn screenshot(&self, max_side: u32) -> Result<(String, u32, u32), String> {
-        let node = VIEWS.with(|views| views.borrow().get(&self.web_id).copied());
-        let Some(node) = node else {
-            return Err("the page isn't showing in a window: it has no picture to take".into());
-        };
-        // (The page is a native view: the window's own frame has it where it
-        // is, and the host's `picture` action hands that region back.)
-        let picture = with(|host| host.picture(node, max_side)).flatten();
-        let Some(encoded) = picture else {
-            return Err("the window could not take a picture of the page".into());
-        };
-        decode_picture(&encoded).ok_or_else(|| "the window's picture could not be read".to_owned())
-    }
+    // A page is the platform's view: zgx's picture of the window is what it
+    // drew under the page, not the page. The trait's refusal says so.
     fn id(&self) -> String {
         self.web_id.clone()
     }
     fn close(&self) {
-        VIEWS.with(|views| views.borrow_mut().remove(&self.web_id));
         append(
             &self.requests,
             Value::from_json(&json!({ "id": null, "web": self.web_id, "op": "close" }).to_string()).unwrap_or(Value::Nil),
@@ -229,20 +213,9 @@ impl Page for NativePage {
     }
 }
 
-/// `{ png, width, height }`, as the picture is written.
-fn decode_picture(encoded: &str) -> Option<(String, u32, u32)> {
-    let value: Json = serde_json::from_str(encoded).ok()?;
-    Some((
-        value.get("png")?.as_str()?.to_owned(),
-        value.get("width")?.as_u64()? as u32,
-        value.get("height")?.as_u64()? as u32,
-    ))
-}
 
 struct Host {
     registry: Rc<Registry>,
-    /// The window's UI, for a picture of a page (`WeakUi`: dropped with it).
-    ui: Option<zgx::widgets::WeakUi>,
 }
 
 fn with<T>(work: impl FnOnce(&mut Host) -> T) -> Option<T> {
@@ -276,21 +249,6 @@ pub fn taken_over(web_id: &str, on: bool) {
     });
 }
 
-/// The page node a tab's view mounted (for a picture's crop), and when it
-/// unmounts. The scripts call `browser.view` with each view's node as it
-/// mounts; a view that went away is dropped from here with its tab.
-#[allow(dead_code)]
-pub fn view_mounted(web_id: &str, node: zgx::scene::NodeId) {
-    VIEWS.with(|views| {
-        views.borrow_mut().insert(web_id.to_owned(), node);
-    });
-}
-
-#[allow(dead_code)]
-pub fn view_unmounted(web_id: &str) {
-    VIEWS.with(|views| views.borrow_mut().remove(&web_id.to_owned()));
-}
-
 /// The shared keys the host and `screens/panel/browser_bot.luau` speak on.
 pub const PAGES: &str = "browser.pages";
 pub const REQUESTS: &str = "browser.requests";
@@ -298,8 +256,7 @@ pub const ANSWERS: &str = "browser.answers";
 
 /// Install the browser: the registry, and the one host function a picture
 /// needs (the rest of the work is the scripts', through the shared keys).
-pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
-    let ui = cx.ui.downgrade();
+pub fn install(_cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
     // (The scripts' shapes: a map for the pages and the answers, a list for
     // the requests. The first script to ask makes the value, so both ends
     // start from the same one.)
@@ -337,46 +294,7 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
     HOST.with(|host| {
         *host.borrow_mut() = Some(Host {
             registry: Rc::new(Registry::new(make_pages, Limits::default())),
-            ui: Some(ui.clone()),
         });
-    });
-    // `browser.picture { node, max }`: the window's picture of a page's node,
-    // as `{ png, width, height }`. (A function: it reads the last frame.)
-    let picture_ui = ui.clone();
-    host.function("browser.picture", move |arg| {
-        let node = arg.field("node").and_then(number);
-        let max = arg.field("max").and_then(number).unwrap_or(1280.);
-        let Some(node) = node else {
-            return Value::Nil;
-        };
-        let Some(ui) = picture_ui.upgrade() else {
-            return Value::Nil;
-        };
-        let Some(node) = by_number(node.max(0.) as u32) else {
-            return Value::Nil;
-        };
-        let Some(picture) = ui.snapshot(node, (max.max(1.) as u32).min(4096)) else {
-            return Value::Nil;
-        };
-        let mut png = Vec::new();
-        let encoded = {
-            let mut encoder = png::Encoder::new(&mut png, picture.width(), picture.height());
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .and_then(|mut writer| writer.write_image_data(picture.pixels()))
-                .is_ok()
-        };
-        if !encoded {
-            return Value::Nil;
-        }
-        use base64::Engine as _;
-        let png = base64::engine::general_purpose::STANDARD.encode(&png);
-        Value::from_json(
-            &json!({ "png": png, "width": picture.width(), "height": picture.height() }).to_string(),
-        )
-        .unwrap_or(Value::Nil)
     });
     // `browser.call { owner, action, … }` → a reply: the app's own hand on
     // the registry the engine reaches (the bot pane's browser, a test).
@@ -409,33 +327,6 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
         let on = arg.field("on").map(Value::truthy).unwrap_or(true);
         taken_over(&web, on);
     });
-}
-
-impl Host {
-    /// The window's picture of `node`, as `{ png, width, height }`.
-    fn picture(&mut self, node: zgx::scene::NodeId, max: u32) -> Option<String> {
-        let ui = self.ui.as_ref()?.upgrade()?;
-        let picture = ui.snapshot(node, max.max(1).min(4096))?;
-        let mut png = Vec::new();
-        let encoded = {
-            let mut encoder = png::Encoder::new(&mut png, picture.width(), picture.height());
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .and_then(|mut writer| writer.write_image_data(picture.pixels()))
-                .is_ok()
-        };
-        if !encoded {
-            return None;
-        }
-        use base64::Engine as _;
-        let png = base64::engine::general_purpose::STANDARD.encode(&png);
-        Some(
-            json!({ "png": png, "width": picture.width(), "height": picture.height() })
-                .to_string(),
-        )
-    }
 }
 
 /// A call as the scripts write it (`browser.call`'s argument).
@@ -488,11 +379,6 @@ fn next_page() -> u64 {
 }
 
 /// A number a script wrote.
-/// The node a view registered (`view_mounted`), by the number it was handed.
-fn by_number(number: u32) -> Option<zgx::scene::NodeId> {
-    VIEWS.with(|views| views.borrow().values().copied().find(|node| node.number() == number))
-}
-
 fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Num(n) => Some(*n),

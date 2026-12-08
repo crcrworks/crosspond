@@ -23,7 +23,6 @@
 --   Bot.make(owner, url, title)    a tab's page, made by the panel's factory
 --   Bot.state(web)                 where the page is, as the host reads it
 --   Bot.taken_over(web, on)        the person has the page, or lets it go
---   Bot.views[web]                 the page's node, for a picture
 
 local M = {}
 
@@ -153,7 +152,6 @@ local function drain()
 		local ok, err = pcall(function()
 			web:close()
 		end)
-		M.views[web_id] = nil
 		done(ok, nil, if ok then nil else tostring(err))
 	elseif op == "run" then
 		local ok, err = pcall(function()
@@ -252,5 +250,4 @@ function M.install()
 	ui.effect(publish)
 end
 
-M.views = {}
 return M
