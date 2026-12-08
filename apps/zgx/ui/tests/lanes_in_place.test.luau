@@ -103,7 +103,7 @@ test("a collaboration thread in a lane names every member, never \"A bot\"", fun
 	expect(app:error()).to_be(nil)
 end)
 
-test("a lane of a thread running as a subbot names it, not the bot", function()
+test("a lane of a thread running as a subbot names it, has a read-only footer and no composer", function()
 	local app = open()
 	app:command("subbot_lane")
 	app:frames(30)
@@ -112,6 +112,14 @@ test("a lane of a thread running as a subbot names it, not the bot", function()
 	expect(app:has('.message-bot-speech >> "Ada\'s reviewer"')).to_be(true)
 	expect(app:has('.message-bot-speech >> "Ada"')).to_be(false)
 	expect(app:tree()).never.to_contain("A bot")
+	expect(app:has(".subagent-tab >> role:textbox")).to_be(false)
+	expect(app:has(".subagent-tab >> .thread-readonly-footer")).to_be(true)
+	expect(app:has('.subagent-tab >> #thread-footer-access-sub-rev >> "Supervised"')).to_be(true)
+	expect(app:has('.subagent-tab >> #thread-footer-location-sub-rev >> "Mac › atlas › main"')).to_be(true)
+	expect(app:has('.subagent-tab >> #thread-footer-model-sub-rev >> "Opus 5.5"')).to_be(true)
+	-- Footer contents are text, not focusable controls.
+	expect(app:has('.subagent-tab >> role:button "Access"')).to_be(false)
+	expect(app:has('.subagent-tab >> role:button "Model"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
