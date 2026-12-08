@@ -305,24 +305,23 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
     let answers = host.shared(ANSWERS, Value::Nil).signal();
     // (The scripts' answers are read by id and removed as they are taken:
     // the signal is theirs to write, this side reads it.)
-    let pages_for_pages = host.shared(PAGES, Value::Nil);
-    let requests_for_pages = host.shared(REQUESTS, Value::List(Rc::from([])));
-    let answers_for_pages = host.shared(ANSWERS, Value::Nil);
-    host.expose_shared(PAGES, None);
-    host.expose_shared(REQUESTS, None);
-    host.expose_shared(ANSWERS, None);
     let make_pages: Pages = {
-        let ui = ui.clone();
         Rc::new(move |owner: &str, call: &BrowserCall| {
             let url = call.url.clone().unwrap_or_default();
             if !allowed(&url) {
                 return Err(format!("`{url}` is not an http(s) address a bot may open"));
             }
-            let _ = &ui;
             let web_id = format!("bot-{}-{}", short(owner), next_page());
-            // (The page's state starts empty: the scripts write it as the
-            // page loads.)
-            let _ = &pages_for_pages;
+            // The page itself is the scripts' to make (they own `ui.web`):
+            // this is the id the host and the panel agree on, and the
+            // request list hands it over (`browser_bot.make`).
+            append(
+                &requests,
+                Value::from_json(
+                    &json!({ "id": null, "web": web_id, "op": "make", "arg": url }).to_string(),
+                )
+                .unwrap_or(Value::Nil),
+            );
             Ok(Rc::new(NativePage {
                 owner: owner.to_owned(),
                 web_id,
@@ -332,7 +331,6 @@ pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
             }) as Rc<dyn Page>)
         })
     };
-    let _ = (requests_for_pages, answers_for_pages);
     HOST.with(|host| {
         *host.borrow_mut() = Some(Host {
             registry: Registry::new(make_pages, Limits::default()),
