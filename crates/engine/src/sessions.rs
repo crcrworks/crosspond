@@ -4251,9 +4251,17 @@ fn own_conversation_bot(
     /// what a run of `chat_id` would see. Run assembly calls this before every
     /// bot turn, so an attachment made a moment ago is in place with no
     /// restart; a chat with no bot is left alone.
+    ///
+    /// The same run reaches the engine's `development` pair into the home the
+    /// run stands in (issue #444). `bot_skills::sync` deliberately does not call
+    /// `ensure_home` (issue 80: it must not resurrect a deleted `BOTS.md`), so a
+    /// home made before #421 would never be seeded by its bot turning — this is
+    /// the path every turn already takes, and the seed's `.seeded` record makes
+    /// it a no-op on a home that has the pair or deleted it.
     pub(super) fn sync_bot_skills(&self, chat_id: &str) -> Option<crate::bot_skills::SyncOutcome> {
         let store = lock(&self.bots).clone()?;
         let bot = self.capability_bot(chat_id)?;
+        self.seed_development(&store, &bot);
         let library = crate::bot_skills::SkillLibrary::beside(&store);
         match crate::bot_skills::sync(&store, &library, &bot) {
             Ok(outcome) => {
@@ -4274,6 +4282,28 @@ fn own_conversation_bot(
         }
     }
 
+    /// Seed the engine's `development` pair into the home a run of `bot` stands
+    /// in, when it is there and unseeded (issue #444).
+    ///
+    /// `bot` is the effective identity of the run ([`Self::capability_bot`]), so
+    /// its id is the home the run reads its template from: the subbot's own for a
+    /// subbot, the bot's for the worker. The seed never makes a home and never
+    /// fails a turn.
+    fn seed_development(&self, store: &crate::bots::BotStore, bot: &zeron_proto::Bot) {
+        let home = store.home(&bot.id);
+        if !home.is_dir() {
+            return;
+        }
+        match crate::workflows::seed_development(&home) {
+            Ok(outcome) if !outcome.is_empty() => {
+                tracing::info!(bot = %bot.id, files = ?outcome.written, "workflows: seeded `development` into an existing home")
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(bot = %bot.id, %error, "workflows: could not seed `development`")
+            }
+        }
+    }
 
     fn workspace(&self) -> Option<crate::workspace_host::WorkspaceHost> {
         self.doc_host().and_then(|host| host.workspace().cloned())

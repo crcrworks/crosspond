@@ -224,12 +224,16 @@ test("a wake is a backstage row naming what came back, and the reply goes on aft
 	local tree = app:tree("#transcript")
 	expect(tree).to_contain("The parser audit came back clean")
 	-- (Issue #57: compact, not a narration of the machinery; a failed task is
-	-- the person's, so the row arrives open saying so.)
+	-- the person's, so the row says it needs them. What Crosspond woke the bot
+	-- with — its own prompt around the results — is never unfolded on the page,
+	-- open or not (issue #434).)
 	expect(tree).to_contain("3 threads came back")
 	expect(tree).to_contain("Needs you")
-	expect(tree).to_contain("Draft the release notes failed")
+	expect(tree).never.to_contain("Draft the release notes failed")
+	expect(tree).never.to_contain("Cursor isn't signed in")
 	expect(tree).never.to_contain("reported back")
 	expect(tree).never.to_contain("Crosspond delegated")
+	expect(app:has('.message-backstage >> role:button "Show details"')).to_be(false)
 	expect(app:has('#transcript >> role:button "Open Audit the parser"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)

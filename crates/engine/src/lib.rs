@@ -466,6 +466,22 @@ impl EngineCore {
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "the settings bot could not be seeded"),
         }
+        // The `development` pair is seeded where a home is *made*, which an
+        // existing bot's home never is again: a home from before #421 would
+        // wait forever for the seed. This walks the rows this device holds and
+        // seeds each home once — the `.seeded` record keeps it a no-op after
+        // that, and a deleted pair stays deleted (issue #80).
+        {
+            let store = bots::BotStore::new(data_dir);
+            let seeded = workflows::seed_development_for_bots(
+                &store,
+                &workspace.read_bots().unwrap_or_default(),
+                &workspace.read_subbots().unwrap_or_default(),
+            );
+            if !seeded.is_empty() {
+                tracing::info!(homes = ?seeded, "seeded `development` into existing bot homes");
+            }
+        }
         let plugins = plugins::Plugins::new(data_dir, &device_id);
         plugins.set_workspace(workspace.clone());
         // A service's `zeron.folders()`: where this device's chats and

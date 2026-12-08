@@ -263,8 +263,9 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             desktop::DESKTOP => bot_workspace && own.is_none() && in_chat,
             WAIT_ON_BACKGROUND => waits,
             // A thread reports back to a bot: only a bot's own
-            // conversation can start one (ADR 0006).
-            CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => own.is_some(),
+            // conversation can start one (ADR 0006), and any bot may list the
+            // subbots it can run there.
+            CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH | LIST_SUBBOTS => own.is_some(),
             // A task is a container the bot's own conversation holds: the
             // thread it starts does the work, but the container is not the
             // thread's (issue #47, ADR 0022). Offered only where the engine
@@ -311,7 +312,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // and the engine refuses any other caller as well.
             CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
             | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
-            | SET_ROLE_BINDING | LIST_SUBBOTS => own == Some(zeron_proto::SETTINGS_BOT_ID),
+            | SET_ROLE_BINDING => own == Some(zeron_proto::SETTINGS_BOT_ID),
             _ => true,
         })
         .collect();
@@ -357,10 +358,9 @@ fn appears_rule(name: &str) -> Option<&'static str> {
     }
     Some(match name {
         LIST_BOTS | MESSAGE_BOT | START_COLLABORATION | CREATE_THREAD | BOT_THREAD_STATUS
-        | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | MODEL_ENTRIES | REGISTER_MODEL
-        | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS | COMMITMENT | COMMITMENTS => {
-            IN_BOT_CONVERSATION
-        }
+        | LIST_SUBBOTS | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | MODEL_ENTRIES
+        | REGISTER_MODEL | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS | COMMITMENT
+        | COMMITMENTS => IN_BOT_CONVERSATION,
         COLLABORATION_SAY | COLLABORATION_DECLINE | COLLABORATION_CLOSE => IN_COLLABORATION,
         COLLABORATIONS | REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => {
             IN_BOT_OR_COLLABORATION
@@ -376,7 +376,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
         | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
-        | SET_ROLE_BINDING | LIST_SUBBOTS => IN_SETTINGS_BOT,
+        | SET_ROLE_BINDING => IN_SETTINGS_BOT,
         _ => return None,
     })
 }
@@ -483,7 +483,7 @@ fn subbot_tools() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "bot": { "type": "string", "description": "List only the subbots this bot may use (its `worker` first): its id or exact name. Omit for every subbot of this profile." }
+                    "bot": { "type": "string", "description": "A bot whose list to read, by id or name. Omitted is the caller's." }
                 }
             }),
         },
@@ -1378,10 +1378,8 @@ role with no subbot runs the acting bot's `worker`. `clearSubbot` / `clearModel`
 away and leave the other. This is the step that makes \"a bot that develops\" actually work.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
-The subbots this profile has (id, name, scope, owner, device, model, memory, skills, MCP servers, \
-readOnly, whether retired), or the ones one bot may use with its `worker` first. A retired subbot \
-stays listed so old threads still resolve; a bot's `worker` comes only with its bot, never in the \
-account's list.";
+Subbots a bot may use (id, name, scope, owner, device, model, memory, skills, MCP servers, \
+readOnly, retired), `worker` first. Omitted `bot`: the caller's list, or Settings' profile.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
 The other Crosspond bots in this workspace: id (the address), name, whether it is archived (an \
@@ -4375,14 +4373,17 @@ mod tests {
                     { "id": "bo", "name": "Bo", "archived": false, "deviceId": "dev-local", "local": true },
                     { "id": "cy", "name": "Cy", "archived": true, "deviceId": "dev-local", "local": true },
                 ]})),
-                methods::LIST_SUBBOTS => RpcReply::Value(json!({ "subbots": [
+                methods::LIST_SUBBOTS => {
+                    self.reads.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "subbots": [
                     { "id": "sub-reviewer", "name": "Tester", "scope": "own",
                       "ownerBotId": "ada", "skills": ["review"], "readOnly": true,
                       "mcpServers": [], "doneAt": null },
                     { "id": "ada:worker", "name": "Worker", "scope": "own",
                       "ownerBotId": "ada", "skills": [], "readOnly": false,
                       "mcpServers": [], "doneAt": null },
-                ]})),
+                    ]}))
+                }
                 methods::CREATE_SUBBOT | methods::CONFIGURE_SUBBOT | methods::SET_ROLE_BINDING => {
                     self.writes
                         .lock()
@@ -5918,13 +5919,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let surface = [
-            CREATE_SUBBOT,
-            CONFIGURE_SUBBOT,
-            SET_ROLE_BINDING,
-            LIST_SUBBOTS,
-        ];
-        for name in surface {
+        let settings_only = [CREATE_SUBBOT, CONFIGURE_SUBBOT, SET_ROLE_BINDING];
+        for name in settings_only {
             assert!(tools.has(name), "{name}");
         }
         let other = agent_tools(
@@ -5936,8 +5932,40 @@ mod tests {
                 ..Default::default()
             },
         );
-        for name in surface {
+        for name in settings_only {
             assert!(!other.has(name), "another bot is not Settings: {name}");
+        }
+
+        // Issue #443: `list_subbots` reads what a bot can run, and a bot's own
+        // conversation reads its own list without naming itself.
+        assert!(tools.has(LIST_SUBBOTS));
+        assert!(other.has(LIST_SUBBOTS), "any bot reads its subbots");
+        other
+            .call(LIST_SUBBOTS, json!({}))
+            .await
+            .expect("the calling bot's own subbots");
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::LIST_SUBBOTS)
+                .unwrap_or_else(|| panic!("ListSubbots was not called: {reads:?}"));
+            assert_eq!(params["botId"], json!("ada"), "{params}");
+        }
+        // The settings bot names no bot and reads the profile's rows, as before.
+        tools
+            .call(LIST_SUBBOTS, json!({}))
+            .await
+            .expect("the profile's subbots");
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::LIST_SUBBOTS)
+                .expect("ListSubbots");
+            assert!(params.get("botId").is_none(), "{params}");
         }
 
         // A read-only reviewer for Ada, holding the review skill.
@@ -6055,21 +6083,24 @@ mod tests {
             .await
             .expect("set_role_binding");
         assert_eq!(bound["roles"][0]["subbotId"], json!("sub-reviewer"));
-        tools
-            .call(
-                SET_ROLE_BINDING,
-                json!({ "role": "implementer", "subbot": "Ada:worker" }),
-            )
-            .await
-            .expect("clear a role");
-        {
+        // The reserved name is read without case here too (issue #443): a
+        // `WORKER` binding is the unbound role, not a subbot lookup that could
+        // find a row named `Worker`.
+        for worker in ["Ada:worker", "worker", "Worker", "WORKER"] {
+            tools
+                .call(
+                    SET_ROLE_BINDING,
+                    json!({ "role": "implementer", "subbot": worker }),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("clear a role with {worker}: {error}"));
             let writes = world.writes.lock().unwrap();
             let (_, params) = writes
                 .iter()
                 .rev()
                 .find(|(method, _)| method == methods::SET_ROLE_BINDING)
                 .expect("SetRoleBinding");
-            assert!(params.get("subbot").is_none(), "{params}");
+            assert!(params.get("subbot").is_none(), "{worker}: {params}");
         }
         let error = tools
             .call(

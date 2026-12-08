@@ -1000,7 +1000,10 @@ person.
   `confirm` refuses the move into the terminal stage until the person's own
   verdict is on the run. The default `development` is a
   shipped file (`crates/engine/workflows/development.yaml`, seeded into a bot's
-  home — ADR 0072) and carries the five methods as named paths — `feature`
+  home once by `workflows::seed_development` and, for a home that already
+  existed, by `seed_development_for_bots` over the profile at boot and by
+  `Sessions::seed_development` on a run's own home before its turn — ADR 0072)
+  and carries the five methods as named paths — `feature`
   (the default route: `implement, review, fix, merge-proposal, done`), `bug-fix`,
   `perf`, `why`, `refactoring`, `swarm-race` — over one stage set and one edge
   set (ADR 0073). A bot's own templates are

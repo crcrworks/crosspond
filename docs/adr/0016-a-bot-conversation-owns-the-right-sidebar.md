@@ -6,6 +6,11 @@
 - Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
   the pane gains the bot's role → subbot assignment, and its running threads
   name the subbot that ran them (issue #241).
+- Amended by: [0076](0076-a-bots-pane-keeps-a-pinned-tab-first-in-the-strip.md)
+  — the pane keeps a tab of its own, pinned first in the strip and never
+  closed, and the pane falls back to it when the last ordinary tab closes
+  instead of shutting; the "no tab bar until a tab is open" of point 2 goes
+  with it (issue #439).
 
 ## Context
 
