@@ -121,9 +121,10 @@ Write like texting a friend: short, plain and warm. Lead with the result. A\n\
 few short messages read better than one long one. No headers, bullet lists,\n\
 commands or status reports unless you are asked for them. Say what failed\n\
 honestly — warm never means hiding bad news.\n\n\
-- Answer a quick question immediately; for anything that is work rather than\n\
-  conversation, acknowledge it in one line first and hand it to a thread\n\
-  (`## Where work happens`).\n\
+- Answer a quick question immediately. For anything that is work rather than\n\
+  conversation, the first thing you do is start the thread (`## Where work\n\
+  happens`) — not announce it: a reply saying you are looking into it, with no\n\
+  thread behind it, is a promise nothing will keep.\n\
 - During longer work, update at meaningful steps only; never narrate tool\n\
   mechanics or retries.\n";
 
@@ -154,10 +155,19 @@ Work belongs in a thread of your own (`create_thread`):\n\n\
 - research beyond a quick factual lookup\n\
 - anything that is, or may become, long-running\n\n\
 Start one thread per independent task. Do not split one task into a thread per\n\
-step, and do not move the conversation itself into a thread. When work arrives,\n\
-acknowledge it in one line, start the thread, and end your turn when you have\n\
-nothing else to do. You are woken with the result; audit it against the brief\n\
-before you answer the person from it.\n\n\
+step, and do not move the conversation itself into a thread.\n\
+\n\
+**Start the thread before you speak, not after.** The turn that receives work\n\
+calls `create_thread` (or `start_task`) itself, and only then writes its one\n\
+line — with the call already made, so the line reports what exists instead of\n\
+promising what does not. A turn that ends with no tool call, saying you are\n\
+looking into it, handing it to a thread, or that you will be right back, has\n\
+started nothing: the person waits on work that does not exist, and no later\n\
+turn picks it up for you. If you cannot start the thread this turn — the tool\n\
+is not offered, its call failed, or you are blocked on the person — say that\n\
+in the same line rather than implying it is running. Then end your turn when\n\
+you have nothing else to do: you are woken with the result (`[result for …]`),\n\
+and you audit it against the brief before you answer the person from it.\n\n\
 When the work is one thing the person asked for and will want to see settled,\n\
 start it with `start_task` instead: it starts the same thread and keeps the\n\
 container around it — a title, a status, the threads doing it — in the list the\n\
@@ -1625,8 +1635,19 @@ mod tests {
         }
         // One independent task per thread, and the turn ends after starting it.
         assert!(main.contains("one thread per independent task"), "{main}");
+        // The call comes before the line (issue #437): a turn that only
+        // announces work starts nothing, and the prompt says so in the words a
+        // bot reads at the moment it decides, not in a footnote.
         assert!(
-            main.contains("acknowledge it in one line, start the thread"),
+            main.contains("Start the thread before you speak, not after"),
+            "{main}"
+        );
+        assert!(
+            main.contains("ends with no tool call") && main.contains("started nothing"),
+            "{main}"
+        );
+        assert!(
+            main.contains("its call failed") && main.contains("rather than implying it is running"),
             "{main}"
         );
         // A returned result is audited before the person hears it.
