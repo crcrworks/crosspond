@@ -1,4 +1,4 @@
-# 0076 — One-to-one bot delegation is a chat of the target bot, not a collaboration thread
+# 0078 — One-to-one bot delegation is a chat of the target bot, not a collaboration thread
 
 - Status: Accepted (implemented: `MessageBot`'s `chat`/`chatId`/`createChat`
   in `crates/engine/src/rpc/bots.rs`, the `message_bot` schema and

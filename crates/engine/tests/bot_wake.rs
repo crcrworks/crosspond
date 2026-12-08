@@ -906,7 +906,10 @@ async fn creating_a_chat_that_exists_is_refused_and_changes_nothing() {
     )
     .await
     .expect_err("an existing chat is not remade");
-    assert!(refused.contains("already exists"), "{refused}");
+    assert!(
+        refused.contains("is not a chat of") || refused.contains("already exists"),
+        "{refused}"
+    );
     let row = rig
         .core
         .workspace

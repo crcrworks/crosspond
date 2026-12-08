@@ -331,7 +331,7 @@ backstage notice row, not speech (ADR 0032).
   every collaboration run gets, and both tools' descriptions say it in those
   words; the answering path (`reply: true`, ADR 0027's waits) is unchanged.
 
-  **Superseded for one-to-one work by ADR 0076 (issue #470).** The default it
+  **Superseded for one-to-one work by ADR 0078 (issue #470).** The default it
   names is narrowed: one bot handing work to one bot is a chat of the target
   bot's, reached with `message_bot` (`chat`, `createChat` on the first message)
   and continued there, and a collaboration thread is the shared surface for what

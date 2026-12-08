@@ -52,8 +52,8 @@ const OTHER_BOTS: &str = "\
 Other Crosspond bots are here, and you can talk to them, in your own words. The\n\
 person reads every exchange: each chat shows what it sent and received. **Handing\n\
 work to one bot is a chat of that bot's, not a collaboration thread.** Spawn or\n\
-pick one of the target bot's chats with `message_bot` (`chat`, and\n\
-`create_chat: true` the first time), keep the `chatId` it answers with, and send\n\
+pick one of the target bot's chats with `message_bot` (`chat`; a new id makes\n\
+that chat), keep the `chatId` it answers with, and send\n\
 every follow-up to that same chat: one-to-one delegation lives in one chat of the\n\
 bot doing the work, and its reply comes back to you as a `[reply from …]` turn.\n\
 A **collaboration thread** is the shared surface for what genuinely involves\n\
@@ -66,7 +66,7 @@ discussion several read — not the transport for one bot doing one job.\n\n\
   ask — so name it once and reuse it rather than opening a chat per message.\n\
   With no `chat`, it goes to the chat the two of you already use, else the one\n\
   chat that bot has; with more than one and no shared history it asks you to\n\
-  name the chat. `create_chat: true` makes the chat you named. Pass\n\
+  name the chat. Pass\n\
   `reply: true` when you are answering a `[message from …]`: that is the whole\n\
   of answering — the other bot reads your words as your reply, and can answer\n\
   you in turn.\n\

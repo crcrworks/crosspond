@@ -673,11 +673,8 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "bot": { "type": "string", "description": "The bot to write to: its id, a unique id prefix, or its exact name." },
-                    "botId": { "type": "string", "description": "The bot's id, when `bot` is not used." },
-                    "name": { "type": "string", "description": "The bot's exact name, when neither id is known (refused if two bots share it; see list_bots)." },
-                    "chat": { "type": "string", "description": "Which of that bot's own chats this lands in: its id, a unique id prefix, or its exact title. A one-to-one delegation works in the target bot's chat, so name it once and pass the same one on every follow-up. Omitted: the chat the two of you already use, else the one chat that bot has; a bot with more than one and no shared history asks you to name it." },
-                    "chatId": { "type": "string", "description": "The chat's id, when `chat` is not used." },
-                    "create_chat": { "type": "boolean", "default": false, "description": "With `chat` naming an id that does not exist yet: make it as that bot's own chat (its device, its binding, its home) and write there. Only ever a chat of the recipient — the first message of a one-to-one delegation to a bot you have not written to before." },
+                    "name": { "type": "string", "description": "The bot's exact name, when its id is unknown (refused if two bots share it)." },
+                    "chat": { "type": "string", "description": "Which of that bot's chats this lands in: its id, a unique id prefix, or its exact title. A one-to-one delegation works in the target's chat — name it once, reuse it; a new id makes that chat. Omitted: the pair's chat, else the one chat it has." },
                     "text": { "type": "string", "description": "What to say, in your own words." },
                     "reply": { "type": "boolean", "default": false, "description": "Set when this answers a `[message from …]` you were woken with: the other bot reads it as your reply, and its answer can come back to you." },
                     "expects_reply": { "type": "boolean", "default": false, "description": "Set when this asks for an answer. The wait becomes a durable row (the person sees `waiting for Bo · 12m`), the recipient's turn says how to answer or decline it, and a quiet wait is raised back to you as an `[owed]` turn." },
@@ -1422,7 +1419,7 @@ The person reads every bot-to-bot exchange.";
 const MESSAGE_BOT_DESCRIPTION: &str = "\
 Write to one other bot, in your own words, in one of **its** chats: how a bot hands work to one \
 bot. A one-to-one delegation defaults to this, not to a collaboration thread — pass `chat` naming a \
-chat of the target bot (`create_chat` to make one on the first message), keep the `chatId` the \
+chat of the target bot (a new id makes that chat), keep the `chatId` the \
 reply carries, and pass that same `chat` on every follow-up so the work continues in one chat \
 rather than a new one per message. The request lands there, that bot's own turn runs in it, and \
 its answer comes back to you as a turn starting `[reply from …]`. A collaboration thread is for \
@@ -1440,7 +1437,7 @@ const START_COLLABORATION_DESCRIPTION: &str = "\
 Open a collaboration thread: one shared conversation, with you as its host, that you invite several \
 bots into — or one bot and the person — so they can coordinate, share context and be read in one \
 place. This is not how you hand work to one bot: a one-to-one delegation is `message_bot` into a \
-chat of that bot (`chat`, with `create_chat` on the first message), where it replies as a \
+chat of that bot (`chat`), where it replies as a \
 `[reply from …]` turn and you continue in the same chat. Use a thread when the work genuinely \
 involves more than one other bot, when the person should follow the exchange as it happens, or when \
 the shared transcript itself is the point. The thread \
@@ -1554,10 +1551,6 @@ struct MessageBotArgs {
     chat: Option<String>,
     #[serde(default)]
     chat_id: Option<String>,
-    /// Make that chat when it is not there: the first message of a delegation
-    /// to a bot the sender has not written to yet.
-    #[serde(default)]
-    create_chat: bool,
 }
 
 #[derive(Deserialize)]
@@ -3330,13 +3323,10 @@ impl Tools {
             .map(str::trim)
             .filter(|chat| !chat.is_empty());
         if let Some(chat) = chat {
+            // Naming a chat id that is not there yet makes it as that bot's own
+            // chat (issue #470): a delegation's first message, or a fresh task
+            // in its own chat.
             params["chat"] = json!(chat);
-        }
-        if args.create_chat {
-            anyhow::ensure!(
-                chat.is_some(),
-                "create_chat makes the chat it names: pass `chat` with it"
-            );
             params["createChat"] = json!(true);
         }
         let sent = self
@@ -4210,10 +4200,7 @@ mod tests {
             .find(|tool| tool.name == MESSAGE_BOT)
             .expect("the tool is in the catalog");
         let properties = &tool.input_schema["properties"];
-        for field in ["chat", "chatId", "create_chat"] {
-            assert!(properties.get(field).is_some(), "the schema names {field}: {properties}");
-        }
-        assert_eq!(properties["create_chat"]["default"], json!(false), "{properties}");
+        assert!(properties.get("chat").is_some(), "the schema names chat: {properties}");
     }
 
     /// Issue #303: what a collaboration's outcome is *for* is the opener's
@@ -7668,7 +7655,6 @@ mod tests {
                 "bot": "bo",
                 "text": "audit the parser",
                 "chat": "bo-audit-chat",
-                "create_chat": true,
             }),
         )
         .await
@@ -7686,12 +7672,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(sent["chatId"], "bo-chat", "the engine's resolved chat: {sent}");
-        // `create_chat` without a chat is refused before the engine is asked.
-        assert!(
-            ada.call(MESSAGE_BOT, json!({ "bot": "bo", "text": "hi", "create_chat": true }))
-                .await
-                .is_err()
-        );
+        // A named chat makes it, so the engine is asked with `createChat`.
+        assert_eq!(world.writes.lock().unwrap().last().unwrap().1["createChat"], true);
     }
 
     /// Reply expectations (issue #79): asking for an answer is explicit, the

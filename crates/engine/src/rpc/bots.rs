@@ -1826,7 +1826,7 @@ impl EngineRpc {
         let chat_id = match answered_in {
             Some(chat_id) => chat_id,
             None => match named_chat.as_deref() {
-                Some(named) => self.recipient_chat(&target, named, p.create_chat)?,
+                Some(named) => self.recipient_chat(&target, named, p.create_chat, &sender_chat)?,
                 None => self.pair_chat(&target, &sender_chat)?.ok_or_else(|| {
                     RpcError::Failed(format!(
                         "which chat of {}? name one of its chats with chat (createChat makes it), \
@@ -1954,7 +1954,13 @@ impl EngineRpc {
     /// recipient started, and an archived chat are refused by name: the named
     /// id is the caller's, so saying *whose* it is is what keeps a delegation
     /// pointed at the bot it was meant for.
-    fn recipient_chat(&self, target: &Bot, key: &str, create: bool) -> Result<String, RpcError> {
+    fn recipient_chat(
+        &self,
+        target: &Bot,
+        key: &str,
+        create: bool,
+        sender_chat: &str,
+    ) -> Result<String, RpcError> {
         let chats: Vec<Chat> = self
             .workspace
             .read_chats()
@@ -2009,52 +2015,17 @@ impl EngineRpc {
             ))),
             Some(chat) => Ok(chat.id),
             None if create => {
-                self.make_bot_chat(target, key)?;
-                Ok(key.to_string())
+                // Main's own chat-making (issue #180/#455): the bot's device,
+                // binding and home, admission-controlled, marked a chat from its
+                // first row — a bot opening it for itself, so `created_by` names
+                // the delegating chat.
+                self.make_bot_chat(target, None, Some(key.to_string()), Some(sender_chat))
             }
             None => Err(RpcError::Failed(format!(
                 "no chat {key} of {}: name one of its chats, or pass createChat to make it",
                 target.id
             ))),
         }
-    }
-
-    /// Make one more user-facing chat of `bot` under `chat_id`, exactly as
-    /// `NewBotChat` makes one: the bot's device, its binding and its home,
-    /// marked a chat from its first row and named with the engine placeholder
-    /// until its content names it (issue #180, ADR 0049).
-    fn make_bot_chat(&self, bot: &Bot, chat_id: &str) -> Result<(), RpcError> {
-        if bot.is_archived() {
-            return Err(RpcError::Failed(format!(
-                "bot {} is archived: it takes no more chats",
-                bot.id
-            )));
-        }
-        if self.workspace.chat(chat_id).map_err(failed)?.is_some() {
-            return Err(RpcError::Failed(format!(
-                "chat {chat_id} already exists, and it is not one of {}'s chats",
-                bot.id
-            )));
-        }
-        let config = Self::conversation_config(&self.conversation_binding_for(bot));
-        self.workspace
-            .create_chat_hosted(
-                chat_id,
-                None,
-                Some(&bot.device_id),
-                Some(&bot.device_id),
-                Some(config),
-                Some(crate::bots::BotStore::home_cwd(&bot.id)),
-                None,
-                None,
-            )
-            .map_err(failed)?;
-        self.workspace
-            .set_chat_bot_as(chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
-            .map_err(failed)?;
-        let number = self.next_bot_chat_number(bot, chat_id)?;
-        self.name_bot_chat_placeholder(bot, chat_id, number)?;
-        Ok(())
     }
 
     /// The chat this sender already works with `target` in (issue #470).
