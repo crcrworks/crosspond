@@ -160,7 +160,7 @@ pub struct Snapshot {
 
 /// One host action's answer.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct BrowserReply {
     /// The verb answered.
     pub action: String,

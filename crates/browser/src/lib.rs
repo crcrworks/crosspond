@@ -25,6 +25,7 @@
 //! - **Ownership.** A tab belongs to the chat that opened it; another chat's
 //!   name for it is [`BrowserError::NoSuchTab`], never a peek at it.
 
+pub mod door;
 mod registry;
 mod script;
 mod snapshot;

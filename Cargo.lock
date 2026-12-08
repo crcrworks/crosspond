@@ -8445,6 +8445,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "zeron-proto",
+ "zeron-rpc",
 ]
 
 [[package]]
