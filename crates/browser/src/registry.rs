@@ -12,8 +12,9 @@
 //! tab's call takes its own queue and goes ahead. The table itself is a
 //! `RefCell` on the host's thread and no borrow of it is held across an await.
 //!
-//! **Nothing in a tab outlives its page.** `close` drops the page and the
-//! refs; a ref of another generation is [`BrowserError::StaleRef`].
+//! **A ref outlives neither its page nor a change in it.** `close` drops the
+//! page and its refs; a change bumps the generation, so a ref of an older one
+//! is [`BrowserError::StaleRef`] rather than a wait for a node that moved.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

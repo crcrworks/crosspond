@@ -10,7 +10,7 @@ publish.workspace = true
 zeron-proto.workspace = true
 # One queue per tab: a page's script can take a second, and another tab's
 # call must not wait on it.
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 serde.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true
