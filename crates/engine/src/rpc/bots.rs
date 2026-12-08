@@ -529,7 +529,7 @@ impl EngineRpc {
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
     }
 
-    /// `SetBotThreadLimits {botId, perTurn?, openPerBot?, maxPerTask?}` → the
+    /// `SetBotThreadLimits {botId, openPerBot?, maxPerTask?}` → the
     /// bot row: this bot's own thread limits, over this device's (issue #406).
     ///
     /// Written whole, like the capability sets, so two devices editing at once
@@ -546,8 +546,6 @@ impl EngineRpc {
         struct Params {
             bot_id: String,
             #[serde(default)]
-            per_turn: Option<u32>,
-            #[serde(default)]
             open_per_bot: Option<u32>,
             #[serde(default)]
             max_per_task: Option<u32>,
@@ -555,16 +553,10 @@ impl EngineRpc {
         let p: Params = super::parse_params(params)?;
         let bot = self.bot_for_capabilities(&p.bot_id)?;
         let limits = zeron_proto::BotThreadLimits {
-            per_turn: p.per_turn,
             open_per_bot: p.open_per_bot,
             max_per_task: p.max_per_task,
         };
         for (value, range, name) in [
-            (
-                limits.per_turn,
-                zeron_proto::PER_TURN_RANGE,
-                "threads per turn",
-            ),
             (
                 limits.open_per_bot,
                 zeron_proto::OPEN_PER_BOT_RANGE,

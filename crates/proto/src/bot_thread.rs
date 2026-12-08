@@ -28,11 +28,17 @@
 //!   between the two finds the thread either still running or already reported
 //!   — never the silent third case.
 //!
-//! Fan-out is bounded on purpose. Writing is single-threaded where it matters
-//! (Cognition's "Multi-Agents: What's Actually Working", and the measured
-//! −70% of parallelising sequentially dependent work): a bot gets a few
-//! children per turn and a few open at once, and asking for more is refused by
-//! name with the reason rather than quietly trimmed.
+//! Fan-out is bounded on purpose, but the bound is **what a bot has open**, not
+//! what one turn started (issue #453). A per-turn cap refused ordinary work — a
+//! thread stopped and restarted as another subbot, a `start_task` after a
+//! `create_thread`, a turn whose `parentTurnId` never advanced — and left the
+//! bot with no way to hear why. What remains is the one guard that actually
+//! bounds a runaway loop: how many of one bot's threads are open at once, which
+//! a settling thread gives back. Writing is still single-threaded where it
+//! matters (Cognition's "Multi-Agents: What's Actually Working", and the
+//! measured −70% of parallelising sequentially dependent work), and asking for
+//! more than the open cap is refused by name with the number enforced rather
+//! than quietly trimmed.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -40,11 +46,10 @@ use serde::{Deserialize, Serialize};
 use crate::HarnessId;
 use crate::task::MAX_THREADS;
 
-/// How many threads one bot turn may start. Small on purpose: more is a
-/// fan-out nobody reads, and a dependent chain parallelised is slower.
-pub const FANOUT_PER_TURN: usize = 3;
-/// How many of one bot's threads may be open at once (across turns). A bot
-/// that delegates without limit is a fork bomb with a budget.
+/// How many of one bot's threads may be open at once, across turns (issue
+/// #453): the one guard left, and the one a runaway loop trips. Settling a
+/// thread gives its slot back, so a bot that reads its results is never
+/// blocked by what it has already finished.
 pub const OPEN_PER_BOT: usize = 6;
 
 /// How a bot's thread limits are chosen, in two tiers (issue #406): a bot's own
@@ -58,9 +63,6 @@ pub const OPEN_PER_BOT: usize = 6;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BotThreadLimits {
-    /// Threads one bot turn may start ([`FANOUT_PER_TURN`] when unset).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub per_turn: Option<u32>,
     /// Threads one bot may have open at once ([`OPEN_PER_BOT`] when unset).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_per_bot: Option<u32>,
@@ -72,15 +74,15 @@ pub struct BotThreadLimits {
 impl BotThreadLimits {
     /// Every field: nothing chosen at this tier.
     pub fn is_empty(&self) -> bool {
-        self.per_turn.is_none() && self.open_per_bot.is_none() && self.max_per_task.is_none()
+        self.open_per_bot.is_none() && self.max_per_task.is_none()
     }
 }
 
 /// The inclusive bounds of one limit, and the built-in default between them: what
 /// a refusal interpolates, and what a setting may hold.
 ///
-/// One place for the three numbers, so the engine's checks, the settings' ranges
-/// and the refusal messages cannot drift apart.
+/// One place for the numbers, so the engine's checks, the settings' ranges and
+/// the refusal messages cannot drift apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitRange {
     pub default: u32,
@@ -88,12 +90,6 @@ pub struct LimitRange {
     pub max: u32,
 }
 
-/// Threads one bot turn may start (issue #406).
-pub const PER_TURN_RANGE: LimitRange = LimitRange {
-    default: FANOUT_PER_TURN as u32,
-    min: 1,
-    max: 8,
-};
 /// Threads one bot may have open at once (issue #406).
 pub const OPEN_PER_BOT_RANGE: LimitRange = LimitRange {
     default: OPEN_PER_BOT as u32,
@@ -134,7 +130,6 @@ impl LimitRange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedThreadLimits {
-    pub per_turn: u32,
     pub open_per_bot: u32,
     pub max_per_task: u32,
 }
@@ -142,7 +137,6 @@ pub struct ResolvedThreadLimits {
 impl Default for ResolvedThreadLimits {
     fn default() -> Self {
         Self {
-            per_turn: PER_TURN_RANGE.default,
             open_per_bot: OPEN_PER_BOT_RANGE.default,
             max_per_task: MAX_PER_TASK_RANGE.default,
         }
@@ -154,7 +148,6 @@ impl ResolvedThreadLimits {
     /// resolution every admission check uses.
     pub fn resolve(bot: &BotThreadLimits, device: &BotThreadLimits) -> Self {
         Self {
-            per_turn: PER_TURN_RANGE.resolve(bot.per_turn.or(device.per_turn)),
             open_per_bot: OPEN_PER_BOT_RANGE.resolve(bot.open_per_bot.or(device.open_per_bot)),
             max_per_task: MAX_PER_TASK_RANGE.resolve(bot.max_per_task.or(device.max_per_task)),
         }

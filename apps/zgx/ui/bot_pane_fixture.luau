@@ -179,7 +179,7 @@ local function write_thread_limits(arg: any): any
 	end
 	local bot = if type(arg.bot) == "string" then arg.bot else ""
 	local said = {}
-	for _, field in { "perTurn", "openPerBot", "maxPerTask" } do
+	for _, field in { "openPerBot", "maxPerTask" } do
 		table.insert(said, `{field}={arg[field] == nil and "default" or tostring(arg[field])}`)
 	end
 	note(`limits:{bot}:{table.concat(said, ":")}`)
@@ -187,11 +187,11 @@ local function write_thread_limits(arg: any): any
 	for _, b in sessions.now:get().bots do
 		local row = table.clone(b)
 		if b.id == bot then
-			-- (The write is the whole three caps, as `SetBotThreadLimits` takes
+			-- (The write is the whole set of caps, as `SetBotThreadLimits` takes
 			-- them: a field the pane sent nil is a cap handed back to the
 			-- device's default, so the row keeps only the numbers it named.)
 			local next_limits = {}
-			for _, field in { "perTurn", "openPerBot", "maxPerTask" } do
+			for _, field in { "openPerBot", "maxPerTask" } do
 				if type(arg[field]) == "number" then
 					next_limits[field] = arg[field]
 				end
@@ -496,10 +496,10 @@ ui.command {
 	end,
 }
 
--- Ada with thread limits of her own (issue #438): two caps overridden over
--- this device's defaults — `perTurn` 5 and `maxPerTask` 20, `openPerBot` left
--- to the device. The row is the engine's flat `threadLimits`
--- (`{perTurn?, openPerBot?, maxPerTask?}`), so the pane has to read it as it is
+-- Ada with thread limits of her own (issue #438): `maxPerTask` 20 overridden
+-- over this device's default, `openPerBot` left to the device. The row is the
+-- engine's flat `threadLimits` (`{openPerBot?, maxPerTask?}`), so the pane has
+-- to read it as it is
 -- and keep the fields it read when it writes one of the others.
 ui.command {
 	id = "test.bot_pane_overridden_limits",
@@ -509,7 +509,7 @@ ui.command {
 		for _, b in sessions.now:get().bots do
 			local row = table.clone(b)
 			if b.id == "Ada" then
-				row.threadLimits = { perTurn = 5, maxPerTask = 20 }
+				row.threadLimits = { maxPerTask = 20 }
 			end
 			table.insert(rows, row)
 		end

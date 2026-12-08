@@ -568,9 +568,9 @@ local function subbot_model_of_pick(value: string, effort: string?, fallback: st
 	return { inherit = false, harness = harness, model = declared_id(harness, value), reasoning = reasoning }
 end
 
--- A bot's thread limits (issue #406): how many threads one of its turns may
--- start, how many of it may be open at once, and how many one of its tasks may
--- hold. Each stepper shows the number that will actually bite — the bot's own
+-- A bot's thread limits (issue #406, revised by #453): how many of its threads
+-- may be open at once, and how many one of its tasks may hold. There is no
+-- per-turn cap any more. Each stepper shows the number that will actually bite — the bot's own
 -- where it sets one, this device's default otherwise — and the line under it
 -- says which of the two it is. A bot that has its own value can hand it back to
 -- the device's default, so the tier is never a number nobody can undo.
@@ -692,7 +692,6 @@ local ThreadLimits = ui.component(function(props: { bot: string }): Node
 			text_size = SUB,
 			color = "$text.tertiary",
 		},
-		row("perTurn", "panel-bot-info-limits-per-turn", locale.s("panel.bot_info.limits.per_turn")),
 		row("openPerBot", "panel-bot-info-limits-open", locale.s("panel.bot_info.limits.open_per_bot")),
 		row("maxPerTask", "panel-bot-info-limits-task", locale.s("panel.bot_info.limits.max_per_task")),
 	}
@@ -2066,7 +2065,6 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 				end
 				local r = limits.resolved(b)
 				return locale.s("panel.bot_info.limits.summary", {
-					per_turn = r.perTurn,
 					open = r.openPerBot,
 					task = r.maxPerTask,
 				})

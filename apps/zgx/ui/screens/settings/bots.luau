@@ -624,12 +624,6 @@ local LimitRows = ui.component(function(): Node
 	end
 	return ds.Settings.Group {
 		row(
-			"perTurn",
-			"settings-bots-limits-per-turn",
-			ui.t("settings.bots.limits.per_turn"):get(),
-			ui.t("settings.bots.limits.per_turn_description"):get()
-		),
-		row(
 			"openPerBot",
 			"settings-bots-limits-open",
 			ui.t("settings.bots.limits.open_per_bot"):get(),

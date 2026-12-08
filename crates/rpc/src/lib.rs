@@ -336,8 +336,8 @@ pub mod methods {
     /// The bot's *private* skills (`<home>/.agents/skills/<name>`) are the
     /// person's files and are untouched by this call.
     pub const SET_BOT_SKILLS: &str = "SetBotSkills";
-    /// `SetBotThreadLimits {botId, perTurn?, openPerBot?, maxPerTask?}` → the
-    /// bot row: this bot's own thread limits, over this device's (issue #406),
+    /// `SetBotThreadLimits {botId, openPerBot?, maxPerTask?}` → the bot row:
+    /// this bot's own thread limits, over this device's (issue #406, #453),
     /// written whole so two devices editing at once end on one of their
     /// choices. A field absent is the device's — and the built-in default when
     /// the device has none — and the ranges are
@@ -462,7 +462,8 @@ pub mod methods {
     /// subbot is refused by name, never substituted for the `worker`.
     /// Written down before it is sent, so an engine that stops in between sends
     /// the brief once on its next start, and its result comes back as a
-    /// `[result for …]` turn. Bounded: a few per turn, a few open.
+    /// `[result for …]` turn. Bounded by what the bot has open (issue #453):
+    /// a few at once, and a settling thread gives its slot back.
     pub const SPAWN_BOT_THREAD: &str = "SpawnBotThread";
     /// `ListBotThreads {botId? | chatId?}` → `{threads}`: the threads a bot
     /// started, with their state — what its conversation's strip shows running
@@ -958,12 +959,13 @@ pub mod methods {
     /// limits for bots (issue #406) — the tier under a bot's own overrides —
     /// and the numbers a bot with no override is actually held to.
     pub const GET_THREAD_LIMITS: &str = "GetThreadLimits";
-    /// `SetThreadLimits {settings: {perTurn?, openPerBot?,
-    /// maxPerTask?}}` → the status `GetThreadLimits` answers: this device's defaults. Every
-    /// field absent is the built-in default (3, 6, 12); a value out of its
-    /// range (1..=8, 1..=24, 1..=48) is refused by name, never clamped, and
-    /// there is no zero and no "unlimited" — the caps exist so a bot that
-    /// delegates has a bound.
+    /// `SetThreadLimits {settings: {openPerBot?, maxPerTask?}}` → the status
+    /// `GetThreadLimits` answers: this device's defaults. Every field absent is
+    /// the built-in default (6, 12); a value out of its range (1..=24,
+    /// 1..=48) is refused by name, never clamped, and there is no zero and no
+    /// "unlimited" — the caps exist so a bot that delegates has a bound. There
+    /// is no per-turn cap any more (issue #453): what one turn started refused
+    /// ordinary work, and the open cap already bounds a runaway loop.
     ///
     /// The person's, not an agent's: raising a bot's fan-out is a decision about
     /// what it may do unattended, which is Settings → Bots'.

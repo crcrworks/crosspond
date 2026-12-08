@@ -3874,7 +3874,6 @@ fn a_bots_thread_limits_travel_with_its_row() {
 
     // Set on the other device: the limits are part of the row, so they arrive.
     let limits = zeron_proto::BotThreadLimits {
-        per_turn: Some(5),
         open_per_bot: None,
         max_per_task: Some(30),
     };
@@ -3882,11 +3881,10 @@ fn a_bots_thread_limits_travel_with_its_row() {
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
     assert_eq!(host.bot("ada").unwrap().unwrap().thread_limits, limits);
 
-    // Written whole: an update replaces all three, and an upsert with none
+    // Written whole: an update replaces both caps, and an upsert with none
     // clears them (the row is re-asserted).
     std::thread::sleep(std::time::Duration::from_millis(3));
     let only_open = zeron_proto::BotThreadLimits {
-        per_turn: None,
         open_per_bot: Some(9),
         max_per_task: None,
     };
