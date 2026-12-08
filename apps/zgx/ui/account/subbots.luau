@@ -46,8 +46,10 @@
 -- words (a name already taken, a subbot this bot may not run) are the engine's,
 -- never this store's.
 --
--- A row: `{ id, name, scope, owner?, device, home?, model, memory, readOnly,
--- done, worker }`. `scope` is "own" (one bot's) or "shared" (every bot's);
+-- A row: `{ id, name, description, scope, owner?, device, home?, model, memory,
+-- readOnly, done, worker }`. `description` is when to use it, in the person's
+-- words (issue #452): the one line a bot reads beside the name when it decides
+-- where work belongs, so the pickers show it beside the name. `scope` is "own" (one bot's) or "shared" (every bot's);
 -- `model` is `{ inherit, harness?, model?, reasoning? }` — `inherit` meaning the
 -- parent bot's model, which is what a subbot follows unless told otherwise;
 -- `memory` is "inherit" (the bot's memory), "own" (a memory of its own) or
@@ -68,6 +70,7 @@ export type Model = {
 export type Subbot = {
 	id: string,
 	name: string,
+	description: string,
 	scope: string,
 	owner: string?,
 	device: string,
@@ -159,6 +162,7 @@ local function subbot(row: any): Subbot
 	return {
 		id = id,
 		name = if type(row.name) == "string" then row.name else "",
+		description = if type(row.description) == "string" then row.description else "",
 		scope = if row.scope == "own" then "own" else "shared",
 		owner = if type(row.ownerBotId) == "string" and row.ownerBotId ~= "" then row.ownerBotId else nil,
 		device = if type(row.deviceId) == "string" then row.deviceId else "",
@@ -524,13 +528,22 @@ function M.resolved_model(row: RoleRow): string
 	return `{r.harness}/{r.model}`
 end
 
--- Make a subbot: `{ name, scope ("own" | "shared"), bot? (its owner), model?,
--- memory?, readOnly? }`. The id is the host's to mint; the engine refuses a
--- name already taken by name.
-function M.create(write: { name: string, scope: string, bot: string?, model: Model?, memory: string?, readOnly: boolean? }): any
+-- Make a subbot: `{ name, description?, scope ("own" | "shared"), bot? (its
+-- owner), model?, memory?, readOnly? }`. The id is the host's to mint; the
+-- engine refuses a name already taken by name.
+function M.create(write: {
+	name: string,
+	description: string?,
+	scope: string,
+	bot: string?,
+	model: Model?,
+	memory: string?,
+	readOnly: boolean?,
+}): any
 	local model = write.model
 	return ui.call("subbots.create", {
 		name = write.name,
+		description = write.description,
 		scope = write.scope,
 		bot = write.bot,
 		modelInherit = if model then (if model.inherit then "true" else "false") else nil,
@@ -546,14 +559,25 @@ end
 -- named, so a page that edits one row does not undo another's.
 function M.configure(id: string, write: {
 	name: string?,
+	description: string?,
+	clear_description: boolean?,
 	model: Model?,
 	memory: string?,
 	readOnly: boolean?,
 }): any
 	local model = write.model
+	-- The page writes what the person left in the field: an emptied one is "no
+	-- description", which the engine spells `clearDescription` (issue #452). A
+	-- description left out of the write is the one the row keeps.
+	local description = if write.description == nil
+		then nil
+		else (string.gsub(write.description, "^%s*(.-)%s*$", "%1"))
+	local clear = write.clear_description or description == ""
 	return ui.call("subbots.configure", {
 		subbot = id,
 		name = write.name,
+		description = if description == "" then nil else description,
+		clearDescription = if clear then "true" else nil,
 		modelInherit = if model then (if model.inherit then "true" else "false") else nil,
 		harness = if model then model.harness else nil,
 		model = if model then model.model else nil,
@@ -567,6 +591,19 @@ end
 -- its row, home and memory stay readable — and starts no run.
 function M.done(id: string, done: boolean): any
 	return ui.call("subbots.done", { subbot = id, done = if done then "true" else "false" })
+end
+
+-- What a picker says beside a subbot's name: what it is for, when the person
+-- wrote it down (issue #452). The name alone is what it was before.
+--
+-- One line, whatever the row holds: a description is a sentence in a menu row,
+-- and a newline in it would break the row's layout rather than inform. The
+-- engine already stores one line, so this only covers a row written by a peer or
+-- an older build.
+function M.hint(s: Subbot): string?
+	local description = string.gsub(s.description or "", "%s+", " ")
+	description = string.gsub(description, "^%s*(.-)%s*$", "%1")
+	return if description == "" then nil else description
 end
 
 -- A subbot's model as a person reads it: the parent bot's, or its own in the

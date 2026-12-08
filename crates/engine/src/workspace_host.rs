@@ -1019,6 +1019,16 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.rename_subbot(subbot_id, name))?)
     }
 
+    /// What a subbot is for, in the person's words (issue #452). `None` takes it
+    /// away, which is what an undescribed subbot reads as — never an empty line.
+    pub fn set_subbot_description(
+        &self,
+        subbot_id: &str,
+        description: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_subbot_description(subbot_id, description))?)
+    }
+
     /// The subbot's model configuration, written whole (`ConfigureSubbot`): the
     /// explicit inherit-parent choice plus the binding it runs when it does not.
     pub fn set_subbot_model(

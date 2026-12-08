@@ -100,6 +100,9 @@ pub(super) struct DeleteBotArgs {
 #[serde(rename_all = "camelCase")]
 pub(super) struct CreateSubbotArgs {
     name: String,
+    /// When to use it, in the person's words (issue #452): the line a parent
+    /// bot reads beside its name when it decides where work belongs.
+    description: Option<String>,
     /// `own` (the default) for one bot's subbot, `shared` for one every bot may
     /// bind. The engine reads the same two words.
     scope: Option<String>,
@@ -125,6 +128,11 @@ pub(super) struct ConfigureSubbotArgs {
     /// Qualifies a bare `worker`: the bot whose worker it is, by id or exact name.
     bot: Option<String>,
     name: Option<String>,
+    /// When to use it, in the person's words. Omitted keeps the one it has;
+    /// `clearDescription` takes it away.
+    description: Option<String>,
+    #[serde(default)]
+    clear_description: bool,
     harness: Option<zeron_proto::HarnessId>,
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
@@ -468,6 +476,14 @@ impl Tools {
             "name": name,
             "scope": scope,
         });
+        if let Some(description) = args
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            params["description"] = json!(description);
+        }
         if scope == "own" {
             let owner = args.owner.as_deref().map(str::trim).unwrap_or_default();
             anyhow::ensure!(
@@ -515,6 +531,22 @@ impl Tools {
             self.refuse_taken_name(name, Some(&id)).await?;
             params["name"] = json!(name);
         }
+        if args.clear_description && args.description.is_some() {
+            anyhow::bail!(
+                "description and clearDescription say two things: write a description, or take \
+                 it away, not both"
+            );
+        }
+        if args.clear_description {
+            params["clearDescription"] = json!(true);
+        } else if let Some(description) = args
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            params["description"] = json!(description);
+        }
         if args.inherit_model.unwrap_or(false) {
             anyhow::ensure!(
                 args.harness.is_none() && args.model.is_none() && args.reasoning.is_none(),
@@ -539,8 +571,8 @@ impl Tools {
         }
         anyhow::ensure!(
             params.as_object().is_some_and(|fields| fields.len() > 1),
-            "nothing to change: name at least one field (name, harness/model/reasoning, \
-             inheritModel, memory, skills, mcpServers or readOnly)"
+            "nothing to change: name at least one field (name, description, \
+             harness/model/reasoning, inheritModel, memory, skills, mcpServers or readOnly)"
         );
         let saved = self.subbot_call(methods::CONFIGURE_SUBBOT, params).await?;
         Ok(json!({

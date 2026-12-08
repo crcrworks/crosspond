@@ -4630,6 +4630,7 @@ mod tests {
         zeron_proto::Subbot {
             id: id.into(),
             name: "reviewer".into(),
+            description: Some("Reviews the diff and the run's evidence.".into()),
             scope: zeron_proto::SubbotScope::Own,
             owner_bot_id: Some("ada".into()),
             device_id: "dev".into(),

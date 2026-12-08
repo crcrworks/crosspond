@@ -365,6 +365,7 @@ subbots.seed(({
 	{
 		id = "s10",
 		name = "shared implementer",
+		description = "Builds the change and runs the tests.",
 		scope = "shared",
 		device = "mac",
 		model = { inherit = true },
@@ -376,6 +377,7 @@ subbots.seed(({
 	{
 		id = "s11",
 		name = "Ada's reviewer",
+		description = "Reviews a diff, never the author.",
 		scope = "own",
 		owner = "Ada",
 		device = "mac",

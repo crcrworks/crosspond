@@ -2292,6 +2292,7 @@ require("@account/subbots").seed(({
 	{
 		id = "s11",
 		name = "Ada's reviewer",
+		description = "Reviews a diff, never the author.",
 		scope = "own",
 		owner = "Ada",
 		device = "mac",

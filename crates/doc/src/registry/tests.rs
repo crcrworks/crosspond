@@ -855,6 +855,7 @@ fn subbot(id: &str, name: &str, scope: zeron_proto::SubbotScope) -> zeron_proto:
     zeron_proto::Subbot {
         id: id.into(),
         name: name.into(),
+        description: None,
         scope,
         owner_bot_id: None,
         device_id: "dev-a".into(),
@@ -884,6 +885,7 @@ fn subbots_round_trip_through_every_mutator() {
 
     let read = ws.subbot("ada-reviewer").unwrap().expect("the row");
     assert_eq!(read.name, "reviewer");
+    assert!(read.description.is_none(), "nobody described it yet");
     assert_eq!(read.scope, zeron_proto::SubbotScope::Own);
     assert_eq!(read.owner_bot_id.as_deref(), Some("ada"));
     assert_eq!(read.device_id, device);
@@ -893,6 +895,21 @@ fn subbots_round_trip_through_every_mutator() {
     assert_eq!(ws.read_subbots().unwrap().len(), 1);
 
     assert!(ws.rename_subbot("ada-reviewer", "auditor").unwrap());
+    // What it is for (issue #452): the line a parent bot reads beside the name,
+    // written alone and taken away again without touching the rest.
+    assert!(
+        ws.set_subbot_description("ada-reviewer", Some("Reviews a diff, never the author."))
+            .unwrap()
+    );
+    assert_eq!(
+        ws.subbot("ada-reviewer").unwrap().expect("the row").description.as_deref(),
+        Some("Reviews a diff, never the author.")
+    );
+    assert!(
+        ws.set_subbot_description("ada-reviewer", None).unwrap(),
+        "a described row can be undescribed"
+    );
+    assert!(ws.subbot("ada-reviewer").unwrap().expect("the row").description.is_none());
     assert!(
         ws.set_subbot_model(
             "ada-reviewer",
