@@ -154,3 +154,99 @@ test("an ordinary chat's last tab still shuts the panel, and it has no pinned ta
 	expect(last_closed(app)).to_be("s2")
 	expect(app:error()).to_be(nil)
 end)
+
+-- The strip's "+" in a bot's pane opens the panel's new-tab page — the list
+-- of what can open here, centred (issue #476) — and never the bot's own
+-- surface, which is what "no tab in front" otherwise means there (ADR 0016)
+-- and what the pinned tab already shows.
+test("the + in a bot's pane opens the panel's new-tab page, not the bot's detail", function()
+	local app = open()
+	-- (The bot's surface first, as a bot's pane shows it with no tab open.)
+	expect(app:has("#panel-bot-info")).to_be(true)
+	expect(app:has("#panel-empty")).to_be(false)
+	-- ("+" stands at the strip's end: after the tab opened here, as it does
+	-- with none — a bot's pane is never a bare strip.)
+	app:command("test.bot_pane_open_tab")
+	app:frames(30)
+	expect(app:has('#panel-strip >> role:button "New Tab"')).to_be(true)
+	app:click('#panel-strip >> role:button "New Tab"')
+	app:frames(40)
+	-- The page an ordinary chat's "+" opens: the list of what can open here.
+	expect(app:has("#panel-empty")).to_be(true)
+	expect(app:has("#panel-home-open")).to_be(true)
+	expect(app:has("#panel-open-browser")).to_be(true)
+	expect(app:has("#panel-open-terminal")).to_be(true)
+	-- And not the bot's detail standing in its place.
+	expect(app:has("#panel-bot-info")).to_be(false)
+	-- The tab it stepped aside from is still open, not closed.
+	expect(#panel_tabs(app, "z1")).to_be(1)
+	expect(app:error()).to_be(nil)
+end)
+
+-- The page is live in a bot's pane, not a picture of one: a letter it has
+-- no row for is passed on to plugins' rows, as an ordinary chat's page does
+-- (`panel_home_key`). (A letter it does have would open a tab, and this
+-- fixture has no terminal host to open one with.)
+test("the new-tab page's letters are heard in a bot's pane, as an ordinary chat's", function()
+	local app = open()
+	app:command("test.bot_pane_open_tab")
+	app:frames(30)
+	app:click('#panel-strip >> role:button "New Tab"')
+	app:frames(40)
+	expect(app:has("#panel-empty")).to_be(true)
+	local before = (app:state("panel_home_key") :: any) or { n = 0 }
+	app:key("c")
+	app:frames(5)
+	local passed = app:state("panel_home_key") :: any
+	expect(passed.key).to_be("C")
+	expect(passed.n).to_be(before.n + 1)
+	expect(app:error()).to_be(nil)
+end)
+
+-- The pinned tab is still the way back to the bot: its click comes off the
+-- new-tab page to the bot's own surface (ADR 0076, issue #439), and the page
+-- does not come back on its own.
+test("the pinned tab comes back from the new-tab page to the bot's surface", function()
+	local app = open()
+	app:command("test.bot_pane_open_tab")
+	app:frames(30)
+	app:click('#panel-strip >> role:button "New Tab"')
+	app:frames(40)
+	expect(app:has("#panel-empty")).to_be(true)
+	app:click("#panel-bot-tab")
+	app:frames(40)
+	expect(app:has("#panel-bot-info")).to_be(true)
+	expect(app:has("#panel-empty")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+-- An ordinary chat's "+" still opens the same page, and its strip has no
+-- pinned tab: the change above is a bot's pane alone.
+test("an ordinary chat's + opens the same new-tab page, with no pinned tab", function()
+	local app = open()
+	app:command("test.bot_pane_s2")
+	app:frames(30)
+	expect(app:has("#panel-bot-tab")).to_be(false)
+	app:command("test.bot_pane_open_tab")
+	app:frames(30)
+	app:click('#panel-strip >> role:button "New Tab"')
+	app:frames(40)
+	expect(app:has("#panel-empty")).to_be(true)
+	expect(app:has("#panel-home-open")).to_be(true)
+	expect(app:has("#panel-bot-info")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+-- A bot's pane is never a bare strip: with no ordinary tab open, "+" stands
+-- after the pinned tab, so the panel's new-tab page is one press away (not
+-- only by opening a tab first).
+test("a bot's pane keeps the + with no ordinary tab open", function()
+	local app = open()
+	expect(#panel_tabs(app, "z1")).to_be(0)
+	expect(app:has('#panel-strip >> role:button "New Tab"')).to_be(true)
+	app:click('#panel-strip >> role:button "New Tab"')
+	app:frames(40)
+	expect(app:has("#panel-empty")).to_be(true)
+	expect(app:has("#panel-bot-info")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)

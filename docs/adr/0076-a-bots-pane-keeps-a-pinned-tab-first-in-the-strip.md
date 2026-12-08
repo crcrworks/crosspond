@@ -9,6 +9,10 @@
 - Amends: [0016](0016-a-bot-conversation-owns-the-right-sidebar.md) (its
   "no tab bar until a tab is open", and the pane as what the panel shows when
   no tab is)
+- Amended by:
+  [0078](0078-a-bot-panes-plus-opens-the-new-tab-page.md) — "+" opens the
+  panel's new-tab page rather than coming back to the bot; the pinned tab
+  stays the way back (issue #476).
 
 ## Context
 
@@ -70,11 +74,17 @@ un-closable as the chat itself.
 6. **An ordinary chat keeps today's panel**, exactly: no pinned tab, and
    "Close the panel with its last tab" still shuts it.
 
+(Amended by ADR 0078: "+" no longer means "no tab in front" here, so it opens
+the new-tab page instead of the bot's surface. The pinned tab's click, ⌘W and
+the last tab's closing are what still come back to the bot.)
+
 ## Consequences
 
 - A bot's conversation has no state in which its panel is a bare home or a
   shut pane: the pinned tab is always there, so the panel always has
-  something to show and something to come back to.
+  something to show and something to come back to. (ADR 0078: the panel's
+  new-tab page it now can show is asked for, not fallen into — "+" pressed
+  over the bot — so what the pane falls back to is still the bot.)
 - The pinned tab is not in `panel/state`: it is the bot's context drawn in
   the strip, not a tab a person opened, so switching sessions, a reload or a
   template swapped in can never leave a stale one behind, and no code that
