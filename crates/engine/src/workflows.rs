@@ -246,6 +246,12 @@ pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
 /// It never creates a home (ADR 0072 §2: the seed is not what makes one) and
 /// never fails: a home that cannot be written is logged and skipped, so one bad
 /// folder does not stop the rest. Returns the homes it wrote.
+///
+/// The rows a caller passes are its own list, so a walk may be narrower than this
+/// device: a caller that knows one bot (a turn) passes that bot and no subbots,
+/// and one that knows the whole profile (boot) passes everything. The worker is a
+/// row on a configured bot and its home is its parent's, so it is skipped —
+/// `store.home("<bot>:worker")` is not a folder this store makes.
 pub fn seed_development_for_bots(
     store: &crate::bots::BotStore,
     bots: &[zeron_proto::Bot],
