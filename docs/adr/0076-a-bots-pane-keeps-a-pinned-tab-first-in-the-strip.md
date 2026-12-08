@@ -1,4 +1,4 @@
-# 0071 — A bot's pane keeps its own tab, pinned first in the strip
+# 0076 — A bot's pane keeps its own tab, pinned first in the strip
 
 - Status: Accepted (implemented: the pinned chip in
   `apps/zgx/ui/screens/panel/init.luau`, its fallback in the panel's

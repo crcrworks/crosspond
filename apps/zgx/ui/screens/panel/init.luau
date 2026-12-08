@@ -29,7 +29,7 @@
 -- the Left and Right; tabs drag to reorder; "+" opens the empty page.
 -- ⌘W closes the active tab; ⌃Tab and ⌃⇧Tab step through them.
 --
--- A bot's conversation keeps its own tab first in the strip (ADR 0071): the
+-- A bot's conversation keeps its own tab first in the strip (ADR 0076): the
 -- bot's avatar alone, never closed, which the pane falls back to when its
 -- last ordinary tab closes instead of shutting.
 --
@@ -771,7 +771,7 @@ M.Panel = ui.component(function(props: Props): Node
 		local tab = state.find(k, id)
 		state.close(k, id)
 		-- Its last tab gone: in a bot's context the pane stays open, on the bot's
-		-- own pinned tab (the bot at work, ADR 0016/0071) — never shut by the
+		-- own pinned tab (the bot at work, ADR 0016/0076) — never shut by the
 		-- last ordinary tab's closing. Elsewhere the panel closes for this
 		-- session (as the shipping app's `collapse_surfaces_if_empty`), leaving
 		-- expanded with it, easing shut as the title bar's toggle closes it;
@@ -1302,7 +1302,7 @@ M.Panel = ui.component(function(props: Props): Node
 		return pinned_now
 	end)
 	-- The bot whose pane this is, if it is one's (ADR 0016): its pinned tab
-	-- stands first in the strip (ADR 0071), and the pane falls back to it.
+	-- stands first in the strip (ADR 0076), and the pane falls back to it.
 	local bot = ui.computed(function(): BotInfo.Context?
 		return bot_context(key:get())
 	end)
@@ -1858,7 +1858,7 @@ M.Panel = ui.component(function(props: Props): Node
 			shrink = 0,
 			hidden = function(): boolean
 				-- (A bot's pane keeps a tab bar — its own pinned tab — from the
-				-- first (ADR 0071), so its strip stands even with no ordinary tab
+				-- first (ADR 0076), so its strip stands even with no ordinary tab
 				-- open: that pinned tab is how a person comes back to the bot at
 				-- work. Shut, its tabs stay built but nothing shows: `closed` keeps
 				-- them out of Tab, as it does for every other conversation.)
