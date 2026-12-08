@@ -34,6 +34,7 @@ mod acp_registry;
 mod agents;
 mod appshots;
 mod auth;
+mod browser;
 mod carried_settings;
 mod chat;
 mod cloud;
@@ -900,6 +901,9 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         appshots::install(cx, &host);
         // The panel's terminal tabs (src/terminal.rs).
         terminal::install(cx, &host);
+        // A bot's browser tabs (src/browser.rs): the pages, their refs and
+        // the door the engine reaches them through (issue #472).
+        browser::install(cx, &host);
         // The panel's home: run actions, the branch's totals (src/session_home.rs).
         session_home::install(&host);
         engine_update::install(cx, &host);

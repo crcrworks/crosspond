@@ -714,6 +714,67 @@ impl Registry {
     }
 }
 
+impl Registry {
+    /// The window's own thread, running one call to its end (its scripts are
+    /// `zgx::timer::sleep`s on the same executor, as the panel's are).
+    pub fn call_blocking(
+        &self,
+        owner: &str,
+        call: BrowserCall,
+    ) -> Result<BrowserReply, BrowserError> {
+        // (The window's thread runs the calls, so the future is a local one:
+        // a runtime is made for it, dropped with the answer.)
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .map_err(|err| BrowserError::Refused {
+                why: format!("the window could not run the tab's call: {err}"),
+            })?;
+        runtime.block_on(self.call(owner, call))
+    }
+
+    /// A tab whose *page* moved on (`bot-<owner>-<n>` is its page id): its
+    /// refs retire.
+    pub fn changed_page(&self, web_id: &str) {
+        let id = self.id_of_page(web_id);
+        if let Some(id) = id {
+            self.changed(&id);
+        }
+    }
+
+    /// A tab's page is showing in the panel (a person can watch it), or has
+    /// been switched away from.
+    pub fn page_shown(&self, web_id: &str, shown: bool) {
+        if let Some(id) = self.id_of_page(web_id) {
+            self.set_visible(&id, shown);
+        }
+    }
+
+    /// The person put their hands on a page's tab.
+    pub fn take_over_page(&self, web_id: &str) {
+        if let Some(id) = self.id_of_page(web_id) {
+            self.take_over(&id);
+        }
+    }
+
+    /// The person let a page's tab go.
+    pub fn release_page(&self, web_id: &str) {
+        if let Some(id) = self.id_of_page(web_id) {
+            self.release(&id);
+        }
+    }
+
+    /// The tab whose page is `web_id` (`seen` keeps the id in the title).
+    fn id_of_page(&self, web_id: &str) -> Option<String> {
+        self.state
+            .borrow()
+            .tabs
+            .iter()
+            .find(|(_, tab)| tab.page.id() == web_id)
+            .map(|(id, _)| id.clone())
+    }
+}
+
 fn found_in(answer: &str) -> Option<bool> {
     serde_json::from_str::<serde_json::Value>(answer)
         .ok()?

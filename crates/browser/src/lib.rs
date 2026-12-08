@@ -201,6 +201,11 @@ pub trait Page {
     fn screenshot(&self, _max_side: u32) -> Result<(String, u32, u32), String> {
         Err("this host cannot take a picture of a page".into())
     }
+    /// The page's own id in the host (it names a tab's page when the app
+    /// reports what happened to it).
+    fn id(&self) -> String {
+        String::new()
+    }
     /// Let the page go.
     fn close(&self);
 }

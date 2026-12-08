@@ -4,57 +4,61 @@
 //! The panel's browser tab (`ui/screens/panel/browser.luau`) owns `ui.web`
 //! pages under the ids `panel-browser-<tab>`, and a bot's tab is one of those
 //! ids too (`bot-<owner>-<n>`), made by the scripts' page factory
-//! (`browser_api.web`). So this file keeps no second registry of controllers:
-//! `zeron_browser::Registry` keeps the bot's tabs and their refs, and
-//! [`NativePage`] is what it runs them on, reaching the controller by id.
+//! (`screens/panel/browser_bot.luau`). So this file keeps no second registry of
+//! controllers: `zeron_browser::Registry` keeps the bot's tabs and their refs,
+//! and [`NativePage`] is what it runs them on.
+//!
+//! **How a Rust call reaches a page.** The scripts own the controllers, so a
+//! page's work is the scripts' — through two shared values the app already
+//! uses everywhere:
+//!
+//! - `browser.requests`: what this host asks of the pages (`{ id, web, op,
+//!   arg }`), drained by `browser_bot.luau` as an effect;
+//! - `browser.answers`: what the pages answered (`{ [id] = { ok, value,
+//!   error } }`), written by that script as each op ends;
+//! - `browser.pages`: each page's `{ url, title, loading }`, written by the
+//!   page's own view (the panel's browser tab writes the ones it shows).
+//!
+//! Nothing a call says becomes JavaScript: `run` and `eval` carry
+//! `zeron_browser::script`'s own constants.
 //!
 //! **Nothing here listens on a port.** The engine reaches these tabs over the
-//! local door the engine already trusts ([`crate::browser_door`]), which
-//! answers only this host's own calls; a call's work runs on this window's
-//! thread, where the pages live, and the answer goes back the same way.
+//! local door this app opens (`zeron_browser::door`, `crate::browser_host`),
+//! whose port and bearer are written into the engine's own data dir; a call's
+//! work runs on this window's thread, where the pages live, and the answer
+//! goes back the same way.
 //!
 //! **Bounded and typed.** A snapshot is `zeron_proto::browser::Snapshot`: at
 //! most `MAX_NODES` nodes with short refs; a ref that went stale is refused
 //! with words that say to take a new one; a sensitive node takes no typing;
 //! and pages are acted on only through `zeron_browser::script`'s `click`,
-//! `fill`, `press` and `scroll`, so no caller ever says what JavaScript runs.
+//! `fill`, `press` and `scroll`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value as Json, json};
 use zgx_script::{ScriptHost, Value};
 
-use zeron_browser::{BrowserCallJson, Limits, Page, Pages, Registry};
+use zeron_browser::{Limits, Page, Pages, Registry};
+use zeron_proto::browser::{BrowserCall, BrowserReply};
 
-/// How long a page's controller gets to answer one script before this host
-/// says it did not (a wedged web process must not hold a bot's turn).
-const EVAL_WAIT: Duration = Duration::from_secs(15);
+/// How long a page's scripts get to answer one request before this host says
+/// they did not (a wedged web process must not hold a bot's turn).
+const ANSWER_WAIT: Duration = Duration::from_secs(20);
 
-/// The page nodes the panel's tabs mounted, by page id: where a screenshot
-/// is cropped.
 thread_local! {
-    static VIEWS: RefCell<HashMap<String, zgx::scene::NodeId>> = const { RefCell::new(HashMap::new()) };
-    static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+    /// The page nodes the panel's tabs mounted, by page id: where a picture
+    /// is cropped.
+    static VIEWS: RefCell<HashMap<String, zgx::scene::NodeId>> = RefCell::new(HashMap::new());
+    static HOST: RefCell<Option<Host>> = RefCell::new(None);
+    static NEXT_REQUEST: RefCell<u64> = const { RefCell::new(1) };
 }
 
-/// What a page tells `zeron_browser::Page`: the controller by id, the window's
-/// scripted reads of it, and the picture.
-struct NativePage {
-    /// The conversation this tab belongs to (the engine's owner: a chat id).
-    _owner: String,
-    /// The page's id in the host (`ui.web`'s and the view's).
-    web_id: String,
-    /// The scripts' host, for a read of the controller (a state's value).
-    host: ScriptHost,
-    /// What the page's `eval` replied, until the call waiting on it reads it.
-    answered: Rc<Mutex<Option<Result<String, String>>>>,
-}
-
-/// The state a page's controller reports, read through the scripts.
+/// A page's state, as `browser.pages` holds it (`{ [web] = { url, title,
+/// loading } }`).
 #[derive(Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Where {
@@ -66,34 +70,84 @@ struct Where {
     loading: bool,
 }
 
+/// What a page tells `zeron_browser::Page`: the shared keys that carry its
+/// work to the scripts, and the id it has there.
+struct NativePage {
+    /// The conversation this tab belongs to (the engine's owner: a chat id).
+    #[allow(dead_code)]
+    owner: String,
+    /// The page's id in the host (`ui.web`'s and the view's).
+    web_id: String,
+    /// The app's shared values, by the host's key.
+    pages: zgx::reactive::Signal<Value>,
+    requests: zgx::reactive::Signal<Value>,
+    answers: zgx::reactive::Signal<Value>,
+}
+
 impl NativePage {
-    /// The controller this tab is on, as the scripts made it.
     fn where_(&self) -> Where {
-        let script = format!(
-            r#"(function() local w = ui.web({}); return {{ url = w.url, title = w.title, loading = w.loading }} end)()"#,
-            quote(&self.web_id)
-        );
-        self.state(&script)
+        let pages = self.pages.get();
+        let Some(entry) = pages.field(&self.web_id) else {
+            return Where::default();
+        };
+        serde_json::from_str(&entry.to_json()).unwrap_or_default()
     }
 
-    /// One of the host's own reads of the page (`zgx.web.state`).
-    fn state(&self, script: &str) -> Where {
-        let value = self
-            .host
-            .call("zgx.web.state", Value::from(script));
-        match value {
-            Value::Str(text) => serde_json::from_str(&text).unwrap_or_default(),
-            _ => Where::default(),
+    /// Ask the scripts for one op on this page and wait for its answer.
+    async fn request(&self, op: &str, arg: Option<&str>) -> Result<String, String> {
+        let id = NEXT_REQUEST.with(|next| {
+            let id = *next.borrow();
+            *next.borrow_mut() = id + 1;
+            id
+        });
+        let id = format!("b{id}");
+        let request = json!({
+            "id": id,
+            "web": self.web_id,
+            "op": op,
+            "arg": arg,
+        });
+        append(&self.requests, Value::from_json(&request.to_string()).unwrap_or(Value::Nil));
+        let until = std::time::Instant::now() + ANSWER_WAIT;
+        loop {
+            let answers = self.answers.get();
+            if let Some(answer) = answers.field(&id) {
+                let ok = answer.field("ok").map(Value::truthy).unwrap_or(false);
+                if ok {
+                    return Ok(answer
+                        .field("value")
+                        .map(|value| {
+                            if matches!(value, Value::Nil) {
+                                "null".into()
+                            } else {
+                                value.to_json()
+                            }
+                        })
+                        .unwrap_or_else(|| "null".into()));
+                }
+                return Err(answer
+                    .field("error")
+                    .map(crate::auth::text)
+                    .unwrap_or_else(|| "the page did not do it".into()));
+            }
+            if std::time::Instant::now() >= until {
+                return Err("the page did not answer (its web process may be wedged)".into());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
+}
 
-    /// Run one of `zeron_browser::script`'s scripts in the page.
-    fn run(&self, script: &str) -> Result<(), String> {
-        match self.host.call("zgx.web.run", Value::from(script)) {
-            Value::Str(why) if !why.is_empty() => Err(why),
-            _ => Ok(()),
-        }
-    }
+/// One entry added to a list the scripts read (`browser.requests`).
+fn append(signal: &zgx::reactive::Signal<Value>, value: Value) {
+    let mut list: Vec<Value> = match signal.get() {
+        Value::List(items) => items.iter().cloned().collect(),
+        _ => Vec::new(),
+    };
+    list.push(value);
+    // (The scripts take what they need and write the list back empty: this
+    // append is the only writer, so nothing is lost between the two.)
+    signal.set(Value::List(Rc::from(list)));
 }
 
 #[async_trait::async_trait(?Send)]
@@ -109,59 +163,43 @@ impl Page for NativePage {
         self.where_().loading
     }
     fn navigate(&self, url: &str) -> Result<(), String> {
-        self.run(&format!(
-            "(function() ui.web({}):load({}) end)()",
-            quote(&self.web_id),
-            quote(url)
-        ))
+        // (A navigation is a command: the scripts take it at once, and the
+        // next snapshot waits for the page it lands on.)
+        append(
+            &self.requests,
+            Value::from_json(
+                &json!({ "id": null, "web": self.web_id, "op": "load", "arg": url }).to_string(),
+            )
+            .unwrap_or(Value::Nil),
+        );
+        Ok(())
     }
     fn reload(&self) -> Result<(), String> {
-        self.run(&format!(
-            "(function() ui.web({}):reload() end)()",
-            quote(&self.web_id)
-        ))
+        append(
+            &self.requests,
+            Value::from_json(&json!({ "id": null, "web": self.web_id, "op": "reload" }).to_string()).unwrap_or(Value::Nil),
+        );
+        Ok(())
     }
     fn back(&self) -> Result<(), String> {
-        self.run(&format!(
-            "(function() ui.web({}):back() end)()",
-            quote(&self.web_id)
-        ))
+        append(
+            &self.requests,
+            Value::from_json(&json!({ "id": null, "web": self.web_id, "op": "back" }).to_string()).unwrap_or(Value::Nil),
+        );
+        Ok(())
     }
     fn forward(&self) -> Result<(), String> {
-        self.run(&format!(
-            "(function() ui.web({}):forward() end)()",
-            quote(&self.web_id)
-        ))
+        append(
+            &self.requests,
+            Value::from_json(&json!({ "id": null, "web": self.web_id, "op": "forward" }).to_string()).unwrap_or(Value::Nil),
+        );
+        Ok(())
     }
     async fn evaluate(&self, script: &str) -> Result<String, String> {
-        // (The page's answer comes back through `zgx.web.answer`, the host
-        // function the scripts hand `eval`'s reply to: a slot this call
-        // waits on, on the window's own turn.)
-        *self.answered.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        let call = format!(
-            "(function() local ok, err = pcall(function() ui.web({}):eval({}, \"zgx.web.answer\") end); if not ok then ui.invoke(\"zgx.web.failed\", tostring(err)) end end)()",
-            quote(&self.web_id),
-            quote(script)
-        );
-        self.run(&call)?;
-        let until = std::time::Instant::now() + EVAL_WAIT;
-        loop {
-            if let Some(answer) = self
-                .answered
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .take()
-            {
-                return answer;
-            }
-            if std::time::Instant::now() >= until {
-                return Err("the page did not answer (its web process may be wedged)".into());
-            }
-            self.pause(Duration::from_millis(20)).await;
-        }
+        self.request("eval", Some(script)).await
     }
     async fn pause(&self, d: Duration) {
-        zgx::timer::sleep(d).await;
+        tokio::time::sleep(d).await;
     }
     fn screenshot(&self, max_side: u32) -> Result<(String, u32, u32), String> {
         let node = VIEWS.with(|views| views.borrow().get(&self.web_id).copied());
@@ -169,24 +207,28 @@ impl Page for NativePage {
             return Err("the page isn't showing in a window: it has no picture to take".into());
         };
         // (The page is a native view: the window's own frame has it where it
-        // is, and zgx hands back that region.)
-        let picture = self.host.call("zgx.web.picture", Value::from(format!("{node}:{max_side}")));
-        let Value::Str(encoded) = picture else {
+        // is, and the host's `picture` action hands that region back.)
+        let picture = with(|host| host.picture(node, max_side)).flatten();
+        let Some(encoded) = picture else {
             return Err("the window could not take a picture of the page".into());
         };
-        let Some((png, width, height)) = decode_picture(&encoded) else {
-            return Err("the window's picture could not be read".into());
-        };
-        Ok((png, width, height))
+        decode_picture(&encoded).ok_or_else(|| "the window's picture could not be read".to_owned())
+    }
+    fn id(&self) -> String {
+        self.web_id.clone()
     }
     fn close(&self) {
         VIEWS.with(|views| views.borrow_mut().remove(&self.web_id));
+        append(
+            &self.requests,
+            Value::from_json(&json!({ "id": null, "web": self.web_id, "op": "close" }).to_string()).unwrap_or(Value::Nil),
+        );
     }
 }
 
-/// `{ png, width, height }`, as `zgx.web.picture` writes it.
+/// `{ png, width, height }`, as the picture is written.
 fn decode_picture(encoded: &str) -> Option<(String, u32, u32)> {
-    let value: serde_json::Value = serde_json::from_str(encoded).ok()?;
+    let value: Json = serde_json::from_str(encoded).ok()?;
     Some((
         value.get("png")?.as_str()?.to_owned(),
         value.get("width")?.as_u64()? as u32,
@@ -194,27 +236,21 @@ fn decode_picture(encoded: &str) -> Option<(String, u32, u32)> {
     ))
 }
 
-fn quote(text: &str) -> String {
-    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into())
-}
-
 struct Host {
     registry: Registry,
-    host: ScriptHost,
+    /// The window's UI, for a picture of a page (`WeakUi`: dropped with it).
+    ui: Option<zgx::widgets::WeakUi>,
 }
 
-/// The window's pages, if they are up (a window's scripts are dropped with it).
 fn with<T>(work: impl FnOnce(&mut Host) -> T) -> Option<T> {
     HOST.with(|host| host.borrow_mut().as_mut().map(work))
 }
 
-/// One call for `owner`, on this window's thread, from wherever it came (the
-/// engine's door, or the app's own panel).
-pub fn call(owner: &str, call: zeron_proto::browser::BrowserCall) -> Result<zeron_proto::browser::BrowserReply, String> {
-    let registry = with(|host| host.registry.call_blocking(owner, call));
-    match registry {
+/// One call for `owner`, on this window's thread, from the engine's door.
+pub fn call(owner: &str, call: BrowserCall) -> Result<BrowserReply, String> {
+    match with(move |host| host.registry.call_blocking(owner, call)) {
         Some(result) => result.map_err(|err| err.to_string()),
-        None => Err("this window has no browser".into()),
+        None => Err("this window has no browser: its page is not open".into()),
     }
 }
 
@@ -224,8 +260,7 @@ pub fn page_changed(web_id: &str) {
     with(|host| host.registry.changed_page(web_id));
 }
 
-/// A bot's tab is showing in the panel, or has been switched away from: a
-/// person can watch it, or cannot.
+/// A bot's tab is showing in the panel, or has been switched away from.
 pub fn page_shown(web_id: &str, shown: bool) {
     with(|host| host.registry.page_shown(web_id, shown));
 }
@@ -242,200 +277,187 @@ pub fn taken_over(web_id: &str, on: bool) {
 }
 
 /// The page node a tab's view mounted (for a picture's crop), and when it
-/// unmounts.
+/// unmounts. The scripts call `browser.view` with each view's node as it
+/// mounts; a view that went away is dropped from here with its tab.
+#[allow(dead_code)]
 pub fn view_mounted(web_id: &str, node: zgx::scene::NodeId) {
     VIEWS.with(|views| {
         views.borrow_mut().insert(web_id.to_owned(), node);
     });
 }
 
+#[allow(dead_code)]
 pub fn view_unmounted(web_id: &str) {
-    VIEWS.with(|views| views.borrow_mut().remove(web_id));
+    VIEWS.with(|views| views.borrow_mut().remove(&web_id.to_owned()));
 }
 
-/// Install the actions the scripts call for a bot's tab, and the registry
-/// that runs them.
+/// The shared keys the host and `screens/panel/browser_bot.luau` speak on.
+pub const PAGES: &str = "browser.pages";
+pub const REQUESTS: &str = "browser.requests";
+pub const ANSWERS: &str = "browser.answers";
+
+/// Install the browser: the registry, and the one host function a picture
+/// needs (the rest of the work is the scripts', through the shared keys).
 pub fn install(cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
-    let ui = cx.ui.clone();
-    let scripted = host.clone();
-    let pages: Pages = Rc::new(move |owner: &str, call: &zeron_proto::browser::BrowserCall| {
-        let url = call.url.clone().unwrap_or_default();
-        if !allowed(&url) {
-            return Err(format!("`{url}` is not an http(s) address a bot may open"));
-        }
-        let id = format!("bot-{}-{}", short(owner), next_page());
-        VIEWS.with(|views| {
-            views.borrow_mut();
+    let ui = cx.ui.downgrade();
+    let pages = host.shared(PAGES, Value::Nil).signal();
+    let requests = host.shared(REQUESTS, Value::List(Rc::from([]))).signal();
+    let answers = host.shared(ANSWERS, Value::Nil).signal();
+    // (The scripts' answers are read by id and removed as they are taken:
+    // the signal is theirs to write, this side reads it.)
+    let pages_for_pages = host.shared(PAGES, Value::Nil);
+    let requests_for_pages = host.shared(REQUESTS, Value::List(Rc::from([])));
+    let answers_for_pages = host.shared(ANSWERS, Value::Nil);
+    host.expose_shared(PAGES, None);
+    host.expose_shared(REQUESTS, None);
+    host.expose_shared(ANSWERS, None);
+    let make_pages: Pages = {
+        let ui = ui.clone();
+        Rc::new(move |owner: &str, call: &BrowserCall| {
+            let url = call.url.clone().unwrap_or_default();
+            if !allowed(&url) {
+                return Err(format!("`{url}` is not an http(s) address a bot may open"));
+            }
+            let _ = &ui;
+            let web_id = format!("bot-{}-{}", short(owner), next_page());
+            // (The page's state starts empty: the scripts write it as the
+            // page loads.)
+            let _ = &pages_for_pages;
+            Ok(Rc::new(NativePage {
+                owner: owner.to_owned(),
+                web_id,
+                pages: pages.clone(),
+                requests: requests.clone(),
+                answers: answers.clone(),
+            }) as Rc<dyn Page>)
+        })
+    };
+    let _ = (requests_for_pages, answers_for_pages);
+    HOST.with(|host| {
+        *host.borrow_mut() = Some(Host {
+            registry: Registry::new(make_pages, Limits::default()),
+            ui: Some(ui.clone()),
         });
-        Ok(Rc::new(NativePage {
-            _owner: owner.to_owned(),
-            web_id: id,
-            host: scripted.clone(),
-            answered: Rc::new(Mutex::new(None)),
-        }) as Rc<dyn Page>)
     });
-    *HOST.with(|host| host.borrow_mut()) = Some(Host {
-        registry: Registry::new(pages, Limits::default()),
-        host: scripted,
+    // `browser.picture { node, max }`: the window's picture of a page's node,
+    // as `{ png, width, height }`. (A function: it reads the last frame.)
+    let picture_ui = ui.clone();
+    host.function("browser.picture", move |arg| {
+        let node = arg.field("node").and_then(number);
+        let max = arg.field("max").and_then(number).unwrap_or(1280.);
+        let Some(node) = node else {
+            return Value::Nil;
+        };
+        let Some(ui) = picture_ui.upgrade() else {
+            return Value::Nil;
+        };
+        let Some(node) = by_number(node.max(0.) as u32) else {
+            return Value::Nil;
+        };
+        let Some(picture) = ui.snapshot(node, (max.max(1.) as u32).min(4096)) else {
+            return Value::Nil;
+        };
+        let mut png = Vec::new();
+        let encoded = {
+            let mut encoder = png::Encoder::new(&mut png, picture.width(), picture.height());
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .and_then(|mut writer| writer.write_image_data(picture.pixels()))
+                .is_ok()
+        };
+        if !encoded {
+            return Value::Nil;
+        }
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD.encode(&png);
+        Value::from_json(
+            &json!({ "png": png, "width": picture.width(), "height": picture.height() }).to_string(),
+        )
+        .unwrap_or(Value::Nil)
     });
-    // `zgx.web.open { owner, url, title? }` → the tab, its page made and
-    // loading: what the panel's strip shows.
-    host.async_action("zgx.web.open", |arg| {
+    // `browser.call { owner, action, … }` → a reply: the app's own hand on
+    // the registry the engine reaches (the bot pane's browser, a test).
+    host.async_action("browser.call", |arg| {
         let owner = arg.field("owner").map(crate::auth::text).unwrap_or_default();
-        let url = arg.field("url").map(crate::auth::text).unwrap_or_default();
-        let title = arg.field("title").map(crate::auth::text);
+        let asked = call_from(&arg);
         async move {
-            let call = zeron_proto::browser::BrowserCall {
-                action: "open".into(),
-                url: Some(url),
-                title,
-                ..Default::default()
-            };
-            let reply = call_for(&owner, call)?;
+            let reply = call(&owner, asked)?;
             Ok(value(&serde_json::to_value(reply).unwrap_or_default()))
         }
     });
-    // `zgx.web.call { owner, action, … }` → a reply: the panel's own hand on
-    // the same registry the engine reaches.
-    host.async_action("zgx.web.call", |arg| {
-        let owner = arg.field("owner").map(crate::auth::text).unwrap_or_default();
-        let call = crate::browser_json::call_from(&arg);
-        async move {
-            let reply = call_for(&owner, call)?;
-            Ok(value(&serde_json::to_value(reply).unwrap_or_default()))
-        }
+    // `browser.changed { web }`: the page navigated, or its DOM moved on.
+    host.action("browser.changed", |arg| {
+        let web = arg.field("web").map(crate::auth::text).unwrap_or_default();
+        page_changed(&web);
     });
-    // `zgx.web.takeover { web, on }`: the person has the page, or lets it go.
-    host.action("zgx.web.takeover", |arg| {
+    // `browser.shown { web, shown }`: the tab is showing (or was switched
+    // away from).
+    host.action("browser.shown", |arg| {
+        let web = arg.field("web").map(crate::auth::text).unwrap_or_default();
+        let shown = arg.field("shown").map(Value::truthy).unwrap_or(true);
+        page_shown(&web, shown);
+    });
+    // `browser.takeover { web, on }`: the person has the page, or lets it go.
+    host.action("browser.takeover", |arg| {
         let web = arg.field("web").map(crate::auth::text).unwrap_or_default();
         let on = arg.field("on").map(Value::truthy).unwrap_or(true);
         taken_over(&web, on);
     });
-    // `zgx.web.state { script }`: the controller as the scripts read it, a
-    // state's value as JSON (the host's own Page reads this).
-    {
-        let ui = ui.clone();
-        host.function("zgx.web.state", move |arg| {
-            let Value::Str(script) = arg else {
-                return Value::Nil;
-            };
-            match eval(&ui, &script).and_then(|value| value.as_json()) {
-                Some(json) => Value::from(json),
-                None => Value::Nil,
-            }
-        });
-    }
-    // `zgx.web.run { script }`: one of `zeron_browser::script`'s scripts, run
-    // as it is (the caller's text never is one).
-    {
-        let ui = ui.clone();
-        host.function("zgx.web.run", move |arg| {
-            let Value::Str(script) = arg else {
-                return Value::from("the script was not text");
-            };
-            match eval(&ui, &script) {
-                Ok(_) => Value::Nil,
-                Err(why) => Value::from(why.as_str()),
-            }
-        });
-    }
-    // `zgx.web.picture { node:max }`: the window's picture of a page's node,
-    // as `{ png, width, height }`.
-    {
-        let ui = ui.clone();
-        host.function("zgx.web.picture", move |arg| {
-            let Value::Str(spec) = arg else {
-                return Value::Nil;
-            };
-            let Some((node, max)) = spec.split_once(':') else {
-                return Value::Nil;
-            };
-            let (Ok(node), Ok(max)) = (node.parse::<u64>(), max.parse::<u32>()) else {
-                return Value::Nil;
-            };
-            let node = zgx::scene::NodeId::from_raw(node);
-            let Some(picture) = ui.snapshot(node, max) else {
-                return Value::Nil;
-            };
-            let mut png = Vec::new();
-            let encoded = {
-                let mut encoder = png::Encoder::new(&mut png, picture.width(), picture.height());
-                encoder.set_color(png::ColorType::Rgba);
-                encoder.set_depth(png::BitDepth::Eight);
-                encoder
-                    .write_header()
-                    .and_then(|mut writer| writer.write_image_data(picture.pixels()))
-                    .is_ok()
-            };
-            if !encoded {
-                return Value::Nil;
-            }
-            use base64::Engine as _;
-            let png = base64::engine::general_purpose::STANDARD.encode(&png);
-            Value::from(
-                json!({ "png": png, "width": picture.width(), "height": picture.height() })
-                    .to_string(),
-            )
-        });
-    }
-    // `zgx.web.answer { value, err }`: the page's `eval` replied (the scripts
-    // call this with the reply's value, or why there is none).
-    host.action("zgx.web.answer", |arg| {
-        let answer = match (
-            arg.field("value").map(crate::auth::text),
-            arg.field("err").map(crate::auth::text),
-        ) {
-            (_, Some(err)) if !err.is_empty() => Err(err),
-            (Some(value), _) => Ok(value),
-            _ => Ok("null".into()),
+}
+
+impl Host {
+    /// The window's picture of `node`, as `{ png, width, height }`.
+    fn picture(&mut self, node: zgx::scene::NodeId, max: u32) -> Option<String> {
+        let ui = self.ui.as_ref()?.upgrade()?;
+        let picture = ui.snapshot(node, max.max(1).min(4096))?;
+        let mut png = Vec::new();
+        let encoded = {
+            let mut encoder = png::Encoder::new(&mut png, picture.width(), picture.height());
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .and_then(|mut writer| writer.write_image_data(picture.pixels()))
+                .is_ok()
         };
-        // (The page with a call in flight is the one whose slot is empty: the
-        // window's thread runs one page's scripts at a time.)
-        with(|host| {
-            for page in host.registry.pages_in_flight() {
-                if let Some(slot) = page.answer_slot() {
-                    *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(answer.clone());
-                    return;
-                }
-            }
-        });
-    });
-    // `zgx.web.failed { why }`: the page's `eval` could not even be called.
-    host.action("zgx.web.failed", |arg| {
-        let why = arg.field("why").map(crate::auth::text).unwrap_or_default();
-        with(|host| {
-            for page in host.registry.pages_in_flight() {
-                if let Some(slot) = page.answer_slot() {
-                    *slot.lock().unwrap_or_else(|p| p.into_inner()) =
-                        Some(Err(if why.is_empty() {
-                            "the page could not run it".to_owned()
-                        } else {
-                            why.clone()
-                        }));
-                    return;
-                }
-            }
-        });
-    });
-}
-
-fn call_for(
-    owner: &str,
-    call: zeron_proto::browser::BrowserCall,
-) -> Result<zeron_proto::browser::BrowserReply, String> {
-    match with(move |host| host.registry.call_blocking(owner, call)) {
-        Some(result) => result.map_err(|err| err.to_string()),
-        None => Err("this window has no browser".into()),
+        if !encoded {
+            return None;
+        }
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD.encode(&png);
+        Some(
+            json!({ "png": png, "width": picture.width(), "height": picture.height() })
+                .to_string(),
+        )
     }
 }
 
-/// One script on the window's UI (`ui.call_sync`), as the app's own scripts
-/// would run it.
-fn eval(ui: &zgx::widgets::Ui, script: &str) -> Result<Value, String> {
-    Err::<Value, String>(String::new()).or_else(|_| {
-        let _ = ui;
-        Err(format!("not wired: {script}"))
-    })
+/// A call as the scripts write it (`browser.call`'s argument).
+pub fn call_from(arg: &Value) -> BrowserCall {
+    let text = |key: &str| {
+        arg.field(key)
+            .map(crate::auth::text)
+            .filter(|value| !value.is_empty())
+    };
+    let number = |key: &str| arg.field(key).and_then(number);
+    BrowserCall {
+        action: arg.field("action").map(crate::auth::text).unwrap_or_default(),
+        tab: text("tab"),
+        url: text("url"),
+        title: text("title"),
+        ref_id: text("ref"),
+        text: text("text"),
+        clear: arg.field("clear").map(Value::truthy),
+        key: text("key"),
+        direction: text("direction"),
+        times: number("times").map(|n| n.max(0.) as u32),
+        amount: number("amount").map(|n| n.max(0.) as u32),
+        timeout_ms: number("timeoutMs").map(|n| n.max(0.) as u64),
+        text_as: text("textAs"),
+        max_side: number("maxSide").map(|n| n.max(0.) as u32),
+    }
 }
 
 /// Whether a bot may open `url`: an `http(s)` address with a host and no
@@ -448,9 +470,7 @@ pub fn allowed(url: &str) -> bool {
         return false;
     }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    !authority.is_empty()
-        && !authority.contains('@')
-        && !authority.contains(char::is_whitespace)
+    !authority.is_empty() && !authority.contains('@') && !authority.contains(char::is_whitespace)
 }
 
 fn short(id: &str) -> String {
@@ -463,6 +483,63 @@ fn next_page() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn value(json: &serde_json::Value) -> Value {
+/// A number a script wrote.
+/// The node a view registered (`view_mounted`), by the number it was handed.
+fn by_number(number: u32) -> Option<zgx::scene::NodeId> {
+    VIEWS.with(|views| views.borrow().values().copied().find(|node| node.number() == number))
+}
+
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Num(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn value(json: &Json) -> Value {
     Value::from_json(&json.to_string()).unwrap_or(Value::Nil)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bot_opens_only_addresses_the_panel_would() {
+        for url in ["https://example.com/", "http://localhost:3000/x", "https://a.test/?q=1"] {
+            assert!(allowed(url), "{url}");
+        }
+        for url in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "https://user:pass@a.test/",
+            "https://",
+            "https:// a.test/",
+            "a.test",
+        ] {
+            assert!(!allowed(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_call_reads_the_scripts_words() {
+        let call = call_from(&Value::record([
+            ("action", Value::from("fill")),
+            ("ref", Value::from("e3")),
+            ("text", Value::from("cats")),
+            ("clear", Value::from(false)),
+            ("timeoutMs", Value::from(2500.0)),
+        ]));
+        assert_eq!(call.verb(), "fill");
+        assert_eq!(call.reference(), Some("e3"));
+        assert_eq!(call.text.as_deref(), Some("cats"));
+        assert_eq!(call.clear, Some(false));
+        assert_eq!(call.wait_ms(), 2500);
+    }
+
+    #[test]
+    fn a_page_belongs_to_the_conversation_that_opened_it() {
+        assert_eq!(short("3b0919d9-5edb-4ee9-a5e6-724e6ca70784"), "3b0919d9");
+        assert_ne!(next_page(), next_page());
+    }
 }
