@@ -159,10 +159,12 @@ and what a seeded file does when a later release changes the engine's copy.
 - A change to the default method is a file edit in the shipped assets, not a
   Rust literal — the engine still has to ship the file for other bots, but it
   no longer *knows* the stages.
-- Every existing home gets the pair on its next `ensure_home` (a bot turn, a
-  settings write, a subbot home) — and, for a home that gets none of those, on
-  its next boot or its next bot turn (amendment: #444). It keeps whatever it
-  had. Nothing migrates; there is nothing to migrate.
+- Every existing home gets the pair on its next `ensure_home` — a bot create, a
+  subbot create, the settings-bot seed, or any home-file write
+  (`SetBotInstructions`, `SetBotMemory`) — and, for a home that gets none of
+  those, on its next boot (the walk over the profile) or its next bot turn
+  (`Sessions::seed_development`; neither calls `ensure_home`, per §2). It keeps
+  whatever it had. Nothing migrates; there is nothing to migrate.
 - Two copies of "the default" now exist on a seeded device: the engine's asset
   and the home file. They are reported apart (`bundled`, `staleSeeded`) rather
   than kept identical by overwriting. A person who wants the engine's copy back
