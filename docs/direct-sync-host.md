@@ -19,7 +19,7 @@ export ZERON_DIRECT_SYNC_PORT=47821
 | --- | --- |
 | `ZERON_DIRECT_SYNC=1` | Serve the sync rooms from this engine. `0` / `false` turns it off. |
 | `ZERON_DIRECT_SYNC_PORT=<port>` | The listener's port (also enables direct sync on its own). Fixed across restarts so a pairing string stays valid. |
-| `ZERON_DIRECT_SYNC_HOST=<name>` | The address a pairing string advertises: a tailnet name, LAN IP or DNS name the paired devices can reach. Unset, the host advertises its Tailscale MagicDNS name when Tailscale is running, else this machine's name. It does **not** decide what the listener binds. |
+| `ZERON_DIRECT_SYNC_HOST=<name>` | The address a pairing string advertises: a tailnet name, LAN IP or DNS name the paired devices can reach. Unset, the host advertises its Tailscale MagicDNS name when Tailscale is running and discovery is on, else `127.0.0.1` — the machine's *name* is a display name, and rides in the string's `name=` and in `/healthz`, never as the address. It does **not** decide what the listener binds. |
 | `ZERON_DIRECT_SYNC_BIND=<where>` | Where it listens: `loopback` (default), `tailnet` (the tailnet address plus `127.0.0.1`), `all`/`any` (`0.0.0.0`), or an explicit IP. |
 | `ZERON_DIRECT_SYNC_TAILSCALE=0` | Do not read `tailscale status` (no MagicDNS advertisement, no tailnet default bind). |
 

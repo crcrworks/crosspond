@@ -129,14 +129,21 @@ on and the daemon reports `Running`, loopback otherwise.
     label, the secret is the identity of the ask.
   - The approved bearer is adopted into `devices.json` only when the asking
     connection takes it. An ask whose connection hung up before the person
-    decided leaves no working device behind: its row stays for a person to
-    see (`PAIR_ASK_TTL`), but approving it mints nothing, and only a device
-    that comes back with its `requestSecret` makes it approvable again.
+    decided leaves no working device behind: each ask records the *live*
+    waiter (a named `wait_for`), the listener stops waiting when the peer
+    closes its socket, and a dropped wait clears that name. Approving a row
+    with no live waiter mints nothing; a device that comes back with its
+    `requestSecret` registers a new waiter and is approvable again. This is
+    the hang-up case, not only the host's own deadline expiring.
   - The list is bounded: a row is retired after `PAIR_ASK_TTL` (ten minutes)
     without being heard from, and at most `MAX_PENDING_ASKS` (32) are kept.
     `POST /direct/pair-requests` is unauthenticated by necessity, so an
     unbounded list would be one anonymous caller's to fill — 300 asks from
-    one peer must not become the list a person reads.
+    one peer must not become the list a person reads. **The cap never evicts
+    an ask a device is still waiting on**: only rows whose waiter is gone are
+    candidates, and a host whose list is full of live waits refuses a new ask
+    instead. Otherwise a flood would take a real pairing away from the person
+    about to approve it.
 - `GET /direct/pair-requests` (who is asking) is served to **this host's own
   bearer** alone, not to a peer: the list of askers is the person's at this
   machine, and handing it to a paired phone would be the first step of the
