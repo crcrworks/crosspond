@@ -175,6 +175,9 @@ M.Desktop = ui.component(function(props: Props): Node
 	-- the host (`desktop.map`, tested there): scale = min(box/guest) both ways,
 	-- minus the centring offset, and `nil` for a point on a band.
 	local box = ui.use_state(nil :: any)
+	-- The last point of the picture a press or move landed on, in the guest's
+	-- pixels: where a release that leaves the picture lets the button go.
+	local last_inside = ui.use_state(nil :: any)
 	local function to_guest(local_x: number, local_y: number): (number?, number?)
 		local m = current()
 		local b = box:peek()
@@ -251,6 +254,7 @@ M.Desktop = ui.component(function(props: Props): Node
 				local x, y = to_guest(e.local_x or 0, e.local_y or 0)
 				local c = chat:peek()
 				if x and y and c then
+					last_inside:set({ x = x, y = y })
 					api.input(id, c, { kind = "pointer", x = x, y = y, buttons = 1 }):after(function() end, function() end)
 				end
 			end,
@@ -258,10 +262,22 @@ M.Desktop = ui.component(function(props: Props): Node
 				if not operating:get() then
 					return
 				end
-				local x, y = to_guest(e.local_x or 0, e.local_y or 0)
 				local c = chat:peek()
-				if x and y and c then
+				if not c then
+					return
+				end
+				local x, y = to_guest(e.local_x or 0, e.local_y or 0)
+				if x and y then
 					api.input(id, c, { kind = "pointer", x = x, y = y, buttons = 0 }):after(function() end, function() end)
+					return
+				end
+				-- A release that lands on a letterbox band still has to let the
+				-- button go: the guest would otherwise keep it held. The last
+				-- point inside the picture is where the press was, so the
+				-- button comes up there.
+				local last = last_inside:peek()
+				if last then
+					api.input(id, c, { kind = "pointer", x = last.x, y = last.y, buttons = 0 }):after(function() end, function() end)
 				end
 			end,
 			on_pointer_move = function(e: any): boolean?
@@ -271,6 +287,7 @@ M.Desktop = ui.component(function(props: Props): Node
 				local x, y = to_guest(e.local_x or 0, e.local_y or 0)
 				local c = chat:peek()
 				if x and y and c then
+					last_inside:set({ x = x, y = y })
 					api.input(id, c, { kind = "pointer", x = x, y = y, buttons = 0 }):after(function() end, function() end)
 				end
 				return true
@@ -292,7 +309,13 @@ M.Desktop = ui.component(function(props: Props): Node
 				-- it. A press measures too; the wheel may arrive first.)
 				measure()
 				local x, y = to_guest(e.local_x or 0, e.local_y or 0)
-				api.input(id, c, { kind = "wheel", wheel = dy, x = x or 0, y = y or 0 }):after(function() end, function() end)
+				-- A wheel over a letterbox band is not the guest either: with
+				-- no point there is nothing to scroll, so the event is dropped
+				-- rather than sent to (0,0) — the same rule as press and move.
+				if not x or not y then
+					return true
+				end
+				api.input(id, c, { kind = "wheel", wheel = dy, x = x, y = y }):after(function() end, function() end)
 				return true
 			end,
 			on_key = function(e: any): boolean?

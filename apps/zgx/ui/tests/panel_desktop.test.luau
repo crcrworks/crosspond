@@ -159,3 +159,31 @@ test("an expired screen offers to be taken again, and a closed tab drops the str
 	expect(calls(app)).to_contain("close:tab1")
 	expect(calls(app)).never.to_contain("stop:tab1")
 end)
+
+test("a point on a letterbox band reaches the guest not at all", function()
+	-- The picture is `contain` in its box, so a box of another aspect than
+	-- the machine's letterboxes it: the bands are not the guest. A wheel or a
+	-- press there is dropped, never sent to the guest's (0,0) — the fixture is
+	-- told every point maps to nothing, and nothing must reach the guest.
+	local app = open_panel()
+	open_desktop(app)
+	app:set_state("test_desktop_stage_tab1", "connected")
+	app:frames(10)
+	app:click('role:switch "Operate"')
+	expect(eventually(app, function(): boolean
+		return calls(app):find("takeover:true", 1, true) ~= nil
+	end)).to_be(true)
+	app:set_state("test_desktop_map_on_band", true)
+	app:frames(3)
+	local before = calls(app)
+	app:wheel("#panel-desktop-frame-tab1", { dy = 40 })
+	app:frames(5)
+	expect(calls(app)).to_be(before)
+	expect(calls(app)).never.to_contain("input:wheel:")
+	-- (A press there sends nothing either, and so a release has no press to
+	-- pair with: the button cannot be left held by an accidental drag off
+	-- the picture, which is what `last_inside` covers.)
+	app:click("#panel-desktop-frame-tab1")
+	app:frames(5)
+	expect(calls(app)).never.to_contain("input:pointer:")
+end)

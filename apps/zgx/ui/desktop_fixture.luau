@@ -17,6 +17,9 @@
 local M = {}
 
 local said = ui.state("test_desktop_calls", "")
+-- A test puts the whole picture on a letterbox band: every point maps to
+-- nothing (a wheel or press there must reach the guest not at all).
+local map_on_band = ui.state("test_desktop_map_on_band", false)
 local mapped = ui.state("test_desktop_map", "")
 -- A stage set before the tab exists (`M.first_stage`), applied as it is made.
 local pending_stage: string? = nil
@@ -163,6 +166,10 @@ end
 -- (the same rule the host's `desktop.map` has, in Luau for the test): one
 -- scale both ways, the picture centred, and `nil` for a point on a band.
 function M.map(x: number, y: number, box_w: number, box_h: number, guest_w: number, guest_h: number): { x: number, y: number }?
+	-- (A test puts the whole picture on a band: every point maps to nothing.)
+	if map_on_band:peek() == true then
+		return nil
+	end
 	if box_w <= 0 or box_h <= 0 or guest_w <= 0 or guest_h <= 0 then
 		return nil
 	end
