@@ -1530,6 +1530,46 @@ mod tests {
         let text = own.to_string();
         assert!(text.contains("bob-helper"), "{text}");
         assert!(!text.contains("ada"), "{text}");
+
+        // A thread a bot started is still that bot's work: it reads the bot's
+        // own identities, not an error (review round 3 caught the stricter
+        // `bot_conversation` question breaking this).
+        with_caller(Caller::Local, async {
+            rpc.handle(
+                methods::MUTATE,
+                json!({"op": "createChat", "chatId": "bob-thread", "deviceId": core.device_id,
+                    "parentChatId": "bob-chat", "childKind": "subagent", "botId": "bob",
+                    "config": {"harness": "mock", "sandbox": "workspace-write", "access": "full-access"}}),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+        // A thread row carries the bot's id (that is what makes it its work).
+        core.workspace.set_chat_bot("bob-thread", "bob").unwrap();
+        let from_thread = with_caller(agent("bob-thread"), async {
+            rpc.handle(methods::LIST_SUBBOTS, json!({})).await
+        })
+        .await
+        .unwrap();
+        let zeron_rpc::RpcReply::Value(from_thread) = from_thread else {
+            panic!("a stream")
+        };
+        let text = from_thread.to_string();
+        assert!(text.contains("bob-helper"), "a thread reads its bot's: {text}");
+        assert!(!text.contains("ada"), "{text}");
+        // A chat that belongs to no bot reads none, by name.
+        chat(&core, "plain", "Plain", "workspace-write", "full-access").await;
+        let none = with_caller(agent("plain"), async {
+            rpc.handle(methods::LIST_SUBBOTS, json!({})).await
+        })
+        .await
+        .err()
+        .map(|error| error.to_string());
+        assert!(
+            none.as_deref().is_some_and(|m| m.contains("is no bot's")),
+            "{none:?}"
+        );
         core.sessions.shutdown().await;
     }
 
