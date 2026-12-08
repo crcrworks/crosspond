@@ -45,9 +45,9 @@ them.
    window is chosen.** `StartTask {title, brief, workflow?, criteria?, project?,
    parentChatId?, botId?}` starts **one ordinary thread** through exactly the
    machinery `SpawnBotThread` uses — the same `thread_owner`/`start_thread`
-   helpers in `crates/engine/src/rpc/bot_threads.rs` (same brief discipline, same
-   fan-out and open-thread limits, the same durable write of the row before the
-   send, the same `[result for …]` return) — and records the task that holds it,
+   helpers in `crates/engine/src/rpc/bot_threads.rs` (same brief discipline, the
+   same open-thread limit, the same durable write of the row before the send,
+   the same `[result for …]` return) — and records the task that holds it,
    in one call. The write order is: thread row, then the workflow run when one is
    attached, then the task row that links them. A crash in that window leaves a
    thread that works and is simply not grouped yet; the reverse order would leave

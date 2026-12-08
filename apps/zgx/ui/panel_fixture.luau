@@ -338,6 +338,14 @@ ui.command {
 	end,
 }
 
+-- The desktop tab's host, stood in for (ui/desktop_fixture.luau): a machine
+-- whose stage and size the test sets, and whose input calls it reads.
+local dapi = require("@app/screens/panel/desktop_api") :: any
+local dex = require("@app/desktop_fixture") :: any
+dapi.open, dapi.close, dapi.status = dex.open, dex.close, dex.status
+dapi.takeover, dapi.input, dapi.stop = dex.takeover, dex.input, dex.stop
+dapi.map, dapi.chord, dapi.state = dex.map, dex.chord, dex.state
+
 local Panel = require("@app/screens/panel")
 local Workspace = require("@app/screens/files/workspace")
 

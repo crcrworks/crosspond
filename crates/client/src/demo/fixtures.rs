@@ -835,6 +835,7 @@ pub(crate) fn seed(
             bot_id: demo.bot.map(|(id, _)| id.into()),
             title_auto: None,
             bot_chat_number: None,
+            created_by_chat_id: None,
         };
         doc.upsert_chat(&chat)?;
         if let Some(status) = demo.status {

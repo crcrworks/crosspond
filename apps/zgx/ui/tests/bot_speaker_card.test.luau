@@ -90,23 +90,26 @@ test("a machine notice is a backstage row of its own, never a bot's speech", fun
 	-- Outside every speaker card: a machine event is not a bot saying it.
 	expect(app:has('.message-bot-speech >> .message-backstage')).to_be(false)
 	expect(app:has('.message-user >> .message-backstage')).to_be(false)
-	-- Its body — what the bot was given to read — waits folded.
+	-- What the bot was given to read is Crosspond's prompt around the child's
+	-- result (issue #434): not a person's prose, so the row has nothing to
+	-- unfold and never paints it — the thread is read in its own chat.
+	expect(app:has('.message-backstage >> role:button "Show details"')).to_be(false)
+	expect(app:has('.message-backstage >> role:button "Hide details"')).to_be(false)
 	expect(app:has('~"All green: the parser reads brackets"')).to_be(false)
-	app:click(".backstage-toggle[1]")
-	app:frames(30)
-	expect(app:has('.message-backstage >> ~"All green: the parser reads brackets"')).to_be(true)
+	expect(app:has('~"A thread you started finished"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
-test("what needs the person is open as it arrives: a failed thread says so in the warning ink", function()
+test("what needs the person says so as it arrives, without unfolding the prompt", function()
 	local app = open()
-	-- The failed result is the fifth backstage row: open by itself, its body
-	-- on the page, its row saying what it wants.
+	-- The failed result is the fifth backstage row: it says what it wants in the
+	-- warning ink, and it does not expand itself to the prompt the bot read
+	-- (issue #434) — its thread is opened instead.
 	expect(app:has('.message-backstage >> ~"the migration finished"')).to_be(true)
 	expect(app:has('.message-backstage >> ~"Needs you"')).to_be(true)
-	expect(app:has('~"The schema dump timed out."')).to_be(true)
-	-- The routine ones say nothing of the kind.
 	expect(app:count('"Needs you"')).to_be(1)
+	expect(app:has('~"The schema dump timed out."')).to_be(false)
+	expect(app:has('~"A thread you started failed"')).to_be(false)
 	-- A wake of a settled child names the task that came back.
 	expect(app:has('.message-backstage >> ~"the notes sweep finished"')).to_be(true)
 	expect(app:error()).to_be(nil)

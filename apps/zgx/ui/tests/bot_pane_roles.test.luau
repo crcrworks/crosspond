@@ -81,6 +81,9 @@ test("a bot's role subbot is the same item, and overriding it writes only that b
 	expect(app:tree("#panel-bot-info-role-subbot-implementer")).to_contain("The overall setting (shared implementer)")
 	app:click("#panel-bot-info-role-subbot-implementer >> role:button")
 	app:frames(20)
+	-- What each one is for comes before what it runs (issue #452): a role picker
+	-- chooses a specialist, and a name alone says little.
+	expect(app:tree()).to_contain("Reviews a diff, never the author.")
 	-- (The menu lists this profile's subbots; `Ada's reviewer` is one of them.)
 	app:click("#panel-bot-info-role-subbot-implementer >> role:menuitem ~\"Ada's reviewer\"")
 	app:frames(20)

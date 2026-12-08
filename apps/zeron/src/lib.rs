@@ -57,8 +57,15 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
 
 /// Direct sync (ADR 0038), opt-in: `ZERON_DIRECT_SYNC=1` (or an explicit
 /// `ZERON_DIRECT_SYNC_PORT`) makes this engine serve the sync rooms itself.
-/// `ZERON_DIRECT_SYNC_HOST` is the address a pairing string advertises — a
-/// tailnet name reaches every device that can see this machine.
+///
+/// - `ZERON_DIRECT_SYNC_HOST` is the address a pairing string advertises. Unset
+///   with Tailscale up, the host advertises its MagicDNS name; unset with no
+///   tailnet, this machine's name (issue #436 §4 — never `gethostname`, never
+///   `"Local"`).
+/// - `ZERON_DIRECT_SYNC_BIND` is where it listens, which is independent of the
+///   advertised name (issue #436 §3): `tailnet` (the tailnet address plus
+///   loopback), `loopback`, or an explicit IP — including `0.0.0.0`, which is
+///   an operator's deliberate choice and not a default.
 fn direct_serve_from_env() -> Option<zeron_engine::DirectServeConfig> {
     let enabled = match std::env::var("ZERON_DIRECT_SYNC") {
         Ok(value) => !(value == "0" || value.eq_ignore_ascii_case("false")),
@@ -71,11 +78,62 @@ fn direct_serve_from_env() -> Option<zeron_engine::DirectServeConfig> {
         .ok()
         .and_then(|value| value.trim().parse().ok())
         .unwrap_or(zeron_engine::DirectServeConfig::DEFAULT_PORT);
-    let host = std::env::var("ZERON_DIRECT_SYNC_HOST")
+    let configured_host = std::env::var("ZERON_DIRECT_SYNC_HOST")
         .ok()
-        .filter(|host| !host.trim().is_empty())
-        .unwrap_or_else(|| gethostname::gethostname().to_string_lossy().into_owned());
-    Some(zeron_engine::DirectServeConfig::new(port).with_host(host))
+        .map(|host| host.trim().to_owned())
+        .filter(|host| !host.is_empty());
+    // Discovery is on unless an operator set the advertised name themselves:
+    // that setting means "advertise exactly this", not "also ask Tailscale".
+    let discover_tailscale = configured_host.is_none()
+        && std::env::var("ZERON_DIRECT_SYNC_TAILSCALE")
+            .map(|value| !(value == "0" || value.eq_ignore_ascii_case("false")))
+            .unwrap_or(true);
+    let mut config = zeron_engine::DirectServeConfig::new(port)
+        .with_discover_tailscale(discover_tailscale)
+        .with_bind(direct_bind_from_env(discover_tailscale));
+    if let Some(host) = configured_host {
+        config = config.with_host(host);
+    }
+    Some(config)
+}
+
+/// `ZERON_DIRECT_SYNC_BIND`: the escape hatch (issue #436 §3). Defaults to the
+/// tailnet address when discovery says a tailnet is up, loopback otherwise —
+/// never `0.0.0.0`, which a listener that advertises a host name used to take
+/// without anyone asking for it.
+fn direct_bind_from_env(discover_tailscale: bool) -> zeron_engine::DirectBind {
+    match std::env::var("ZERON_DIRECT_SYNC_BIND")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .as_deref()
+    {
+        Some("loopback") => zeron_engine::DirectBind::Loopback,
+        Some("tailnet") => zeron_engine::DirectBind::Tailnet,
+        Some("all") | Some("any") => {
+            zeron_engine::DirectBind::Address(std::net::IpAddr::V4(
+                std::net::Ipv4Addr::UNSPECIFIED,
+            ))
+        }
+        Some(address) => match address.parse() {
+            Ok(address) => zeron_engine::DirectBind::Address(address),
+            Err(_) => {
+                tracing::warn!(
+                    %address,
+                    "ZERON_DIRECT_SYNC_BIND is not an IP; listening on loopback"
+                );
+                zeron_engine::DirectBind::Loopback
+            }
+        },
+        None if discover_tailscale && tailnet_is_up() => zeron_engine::DirectBind::Tailnet,
+        None => zeron_engine::DirectBind::Loopback,
+    }
+}
+
+fn tailnet_is_up() -> bool {
+    zeron_sync::tailscale::read_status()
+        .map(|status| status.is_running())
+        .unwrap_or(false)
 }
 
 /// `ZERON_HARNESS` (kebab-case id) picks the default harness for chats without a

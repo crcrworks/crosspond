@@ -61,7 +61,9 @@ impl Origin {
         match caller {
             zeron_rpc::Caller::Local => Some(Origin::Local),
             zeron_rpc::Caller::Peer { device: Some(device) } if !device.is_empty() => Some(Origin::Peer(device.clone())),
-            zeron_rpc::Caller::Peer { device: _ } | zeron_rpc::Caller::Agent { .. } => None,
+            zeron_rpc::Caller::Peer { device: _ }
+            | zeron_rpc::Caller::Agent { .. }
+            | zeron_rpc::Caller::Unknown => None,
         }
     }
 }

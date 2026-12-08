@@ -249,6 +249,9 @@ pub struct PairedHost {
     pub token: String,
     /// Lowercase hex SHA-256 of the host's certificate.
     pub fingerprint: String,
+    /// The host's machine name, when the pairing string carried one (issue
+    /// #436 §4) — what the device list shows.
+    pub name: Option<String>,
 }
 
 impl From<zc::PairedHost> for PairedHost {
@@ -259,6 +262,7 @@ impl From<zc::PairedHost> for PairedHost {
             url: p.url,
             token: p.token,
             fingerprint: p.fingerprint,
+            name: p.name,
         }
     }
 }
@@ -271,6 +275,7 @@ impl From<PairedHost> for zc::PairedHost {
             url: p.url,
             token: p.token,
             fingerprint: p.fingerprint,
+            name: p.name,
         }
     }
 }
