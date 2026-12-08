@@ -16,6 +16,54 @@ use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_proto::HarnessId;
 use zeron_rpc::{RpcError, methods};
 
+/// Dial `url` presenting `token`, with a **forged** `x-zeron-chat` claim — the
+/// header a client controls, which must never decide who the caller is.
+async fn dial_with_claim(url: &str, token: &str, claimed: &str) -> zeron_rpc::RpcClient {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+    let mut request = url.into_client_request().unwrap();
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().unwrap());
+    request.headers_mut().insert(
+        zeron_rpc::ipc_auth::CHAT_HEADER,
+        claimed.parse().unwrap(),
+    );
+    let (ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+    let (out_tx, out_rx) = tokio::sync::mpsc::channel::<String>(256);
+    let (in_tx, in_rx) = tokio::sync::mpsc::channel::<String>(256);
+    let client = zeron_rpc::RpcClient::new(out_tx, in_rx);
+    tokio::spawn(async move {
+        // The client's own pump is private; speak the framing directly.
+        use futures::{SinkExt, StreamExt};
+        let (mut sink, mut stream) = ws.split();
+        let mut out_rx = out_rx;
+        let in_tx = in_tx;
+        loop {
+            tokio::select! {
+                frame = out_rx.recv() => {
+                    let Some(text) = frame else { break };
+                    if sink
+                        .send(tokio_tungstenite::tungstenite::Message::Text(text))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                incoming = stream.next() => {
+                    let Some(Ok(message)) = incoming else { break };
+                    if let tokio_tungstenite::tungstenite::Message::Text(text) = message
+                        && in_tx.send(text).await.is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    client
+}
+
 fn core(dir: &std::path::Path) -> EngineCore {
     EngineCore::assemble(
         dir,
@@ -66,9 +114,14 @@ async fn a_forged_header_on_the_shared_agent_token_reaches_no_other_chat() {
         tokens.clone(),
     ));
 
-    let client = zeron_rpc::connect_ws(&format!("ws://127.0.0.1:{port}"), Some(&tokens.agent))
-        .await
-        .unwrap();
+    // The header is set on the handshake itself: this is the forgery the issue
+    // is about, not a plain shared-token connection.
+    let client = dial_with_claim(
+        &format!("ws://127.0.0.1:{port}"),
+        &tokens.agent,
+        "victim",
+    )
+    .await;
     // The shared token reaches the engine as an agent that names no chat.
     let refused = client
         .call(methods::WATCH_DOC_MESSAGES, serde_json::json!({ "chatId": "victim" }))
@@ -126,7 +179,8 @@ async fn a_run_token_reaches_only_the_chat_it_was_minted_for() {
     let url = format!("ws://127.0.0.1:{port}");
 
     // Its own chat is reached; another chat's is not.
-    let client = zeron_rpc::connect_ws(&url, Some(run.token())).await.unwrap();
+    // Also forged: a run token for `mine` that also claims `victim`.
+    let client = dial_with_claim(&url, run.token(), "victim").await;
     let mut own = client
         .subscribe(methods::WATCH_DOC_MESSAGES, serde_json::json!({ "chatId": "mine" }))
         .await

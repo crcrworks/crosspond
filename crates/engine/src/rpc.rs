@@ -7218,12 +7218,17 @@ mod tests {
             ("worker", orchestrator.as_str(), None),
             ("side", "ordinary", Some("ordinary")),
         ] {
-            rpc.handle(
-                methods::MUTATE,
-                serde_json::json!({"op":"createChat", "chatId":chat,
-                    "parentChatId":parent, "deviceId":core.device_id,
-                    "config":{"harness":"codex","sandbox":"workspace-write"}}),
-            )
+            // The app's own call (`Local`): a bare `handle` has no caller,
+            // which the agent gate refuses on purpose (issue #433).
+            zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+                rpc.handle(
+                    methods::MUTATE,
+                    serde_json::json!({"op":"createChat", "chatId":chat,
+                        "parentChatId":parent, "deviceId":core.device_id,
+                        "config":{"harness":"codex","sandbox":"workspace-write"}}),
+                )
+                .await
+            })
             .await
             .unwrap();
             let row = core.workspace.chat(chat).unwrap().unwrap();
@@ -7267,7 +7272,11 @@ mod tests {
             if let Some(kind) = kind {
                 params["childKind"] = kind.into();
             }
-            rpc.handle(methods::MUTATE, params).await.unwrap();
+            zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+                rpc.handle(methods::MUTATE, params).await
+            })
+            .await
+            .unwrap();
             let row = core.workspace.chat(chat).unwrap().unwrap();
             assert_eq!(row.child_kind, expected, "{chat}");
         }
@@ -7288,7 +7297,15 @@ mod tests {
         let lease = rpc.voice.reserve("voice-origin").unwrap();
         let owner = rpc.voice.own(lease).unwrap();
         for method in [methods::QUEUE_COMMAND, methods::QUEUE_MESSAGE] {
-            let error = match rpc.handle(method, serde_json::json!({"originChatId":"voice-origin","targetDeviceId":"remote","chatId":"other"})).await {
+            let sent = zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+                rpc.handle(
+                    method,
+                    serde_json::json!({"originChatId":"voice-origin","targetDeviceId":"remote","chatId":"other"}),
+                )
+                .await
+            })
+            .await;
+            let error = match sent {
                 Err(error) => error,
                 Ok(_) => panic!("offline remote routing unexpectedly succeeded"),
             };
@@ -7298,12 +7315,15 @@ mod tests {
         }
         // Voice origin follows the same forwarding boundary as ordinary MCP
         // calls; this fixture has no relay configured.
-        rpc.handle(
-            methods::MUTATE,
-            serde_json::json!({"op":"createChat", "chatId":"remote-grok",
-                "originChatId":"voice-origin", "deviceId":"remote",
-                "config":{"harness":"grok","sandbox":"workspace-write"}}),
-        )
+        zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+            rpc.handle(
+                methods::MUTATE,
+                serde_json::json!({"op":"createChat", "chatId":"remote-grok",
+                    "originChatId":"voice-origin", "deviceId":"remote",
+                    "config":{"harness":"grok","sandbox":"workspace-write"}}),
+            )
+            .await
+        })
         .await
         .unwrap();
         let chat = core.workspace.chat("remote-grok").unwrap().unwrap();
@@ -7381,13 +7401,18 @@ mod tests {
         assert_eq!(registry.descriptors()[0].enabled, Some(false));
         let result = if mode == "cancel" {
             let rpc = rpc.clone();
-            let task = tokio::spawn(async move {
-                rpc.handle(
-                    methods::INSTALL_HARNESS,
-                    serde_json::json!({"harness": "codex"}),
-                )
-                .await
-            });
+            // The app's own call (`Local`): the spawned task starts with no
+            // caller, which the agent gate refuses on purpose (issue #433).
+            let task = tokio::spawn(zeron_rpc::with_caller(
+                zeron_rpc::Caller::Local,
+                async move {
+                    rpc.handle(
+                        methods::INSTALL_HARNESS,
+                        serde_json::json!({"harness": "codex"}),
+                    )
+                    .await
+                },
+            ));
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while !root.join("ready").exists() {
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -7397,16 +7422,30 @@ mod tests {
             .unwrap();
             // A second service for the same device must share the in-flight guard.
             let other = core.rpc_service();
+            let clash = zeron_rpc::with_caller(
+                zeron_rpc::Caller::Local,
+                other.handle(methods::INSTALL_HARNESS, params.clone()),
+            )
+            .await;
             assert!(
-                matches!(other.handle(methods::INSTALL_HARNESS, params.clone()).await, Err(RpcError::Failed(e)) if e == "already installing")
+                matches!(clash, Err(RpcError::Failed(e)) if e == "already installing")
             );
-            other.handle(methods::CANCEL_INSTALL, params).await.unwrap();
+            zeron_rpc::with_caller(
+                zeron_rpc::Caller::Local,
+                other.handle(methods::CANCEL_INSTALL, params),
+            )
+            .await
+            .unwrap();
             tokio::time::timeout(std::time::Duration::from_secs(5), task)
                 .await
                 .unwrap()
                 .unwrap()
         } else {
-            rpc.handle(methods::INSTALL_HARNESS, params).await
+            zeron_rpc::with_caller(
+                zeron_rpc::Caller::Local,
+                rpc.handle(methods::INSTALL_HARNESS, params),
+            )
+            .await
         };
         match mode {
             "success" | "npm" => {
