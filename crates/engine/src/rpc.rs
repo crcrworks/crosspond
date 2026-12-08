@@ -72,6 +72,7 @@ mod reply_expectations;
 mod settings_bot;
 mod subbots;
 mod tasks;
+pub(crate) mod browser;
 pub(crate) mod desktop;
 mod voice_chat;
 mod voice_remote;
@@ -6638,6 +6639,7 @@ impl RpcService for EngineRpc {
             | methods::DESKTOP_STOP
             | methods::DESKTOP_TICKET
             | methods::DESKTOP_SETTINGS => self.desktop_rpc(method, params).await,
+            methods::BROWSER => self.browser_rpc(method, params).await,
             methods::RUN_COMMAND => {
                 let p: RunCommandParams = parse_params(params)?;
                 // Its chat's folder by default, when the chat runs here.

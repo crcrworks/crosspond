@@ -48,6 +48,8 @@ pub struct BrowserCall {
     /// `open`: shown to the person as the tab's purpose (a short phrase).
     pub title: Option<String>,
     /// A snapshot's ref (`click`, `fill`, `press`'s focus, `scroll`'s box).
+    /// On the wire it is `ref`, the name a snapshot gives it.
+    #[serde(rename = "ref")]
     pub ref_id: Option<String>,
     /// `fill`: the text typed into the field. A sensitive field refuses it
     /// (its value is the person's, never the model's).

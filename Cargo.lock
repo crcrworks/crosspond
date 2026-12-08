@@ -8580,6 +8580,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "windows-sys 0.61.2",
+ "zeron-browser",
  "zeron-client",
  "zeron-desktop",
  "zeron-doc",
