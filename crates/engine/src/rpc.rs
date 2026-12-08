@@ -1033,6 +1033,9 @@ pub struct EngineRpc {
     /// Direct sync as this runtime serves it (ADR 0038), for `GetDirectSync`:
     /// off in a bare test assembly, which serves no listener.
     direct_sync: crate::direct_sync::DirectSyncStatus,
+    /// This runtime's direct listener, when it serves one: the devices it
+    /// lets in and the pairing asks waiting for a person (issue #436 §4).
+    direct: Option<std::sync::Arc<zeron_sync::direct::DirectServer>>,
     engine_info: EngineInfo,
 }
 
@@ -1101,6 +1104,7 @@ impl EngineRpc {
             mcp_servers: None,
             desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
+            direct: None,
             engine_info,
         }
     }
@@ -1117,6 +1121,16 @@ impl EngineRpc {
     /// The GUI machines, when this engine has a supervisor.
     pub(crate) fn desktops(&self) -> Option<&std::sync::Arc<zeron_desktop::Supervisor>> {
         self.desktops.as_ref()
+    }
+
+    /// Attach this runtime's direct listener (the direct-device methods).
+    #[must_use]
+    pub fn with_direct_server(
+        mut self,
+        direct: Option<std::sync::Arc<zeron_sync::direct::DirectServer>>,
+    ) -> Self {
+        self.direct = direct;
+        self
     }
 
     /// Attach the plugins service (the Plugin* methods).
@@ -2966,6 +2980,8 @@ fn forwardable(method: &str) -> bool {
     matches!(
         method,
         methods::FORK_SIDE_CHAT
+            | methods::LIST_DIRECT_DEVICES
+            | methods::RESOLVE_DIRECT_DEVICE
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -3793,6 +3809,8 @@ impl EngineRpc {
     /// a debug build's threads run near their end in it.
     fn delegation(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         match method {
+            methods::LIST_DIRECT_DEVICES => return self.list_direct_devices(),
+            methods::RESOLVE_DIRECT_DEVICE => return self.resolve_direct_device(params),
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
                 let child = self
@@ -3884,6 +3902,117 @@ impl EngineRpc {
                 RpcReply::value(&setting.status())
             }
             _ => Err(RpcError::UnknownMethod(method.to_owned())),
+        }
+    }
+
+    /// `ListDirectDevices {targetDeviceId?}`: this machine's direct listener,
+    /// as its person sees it — the devices it lets in (own entry first) and
+    /// the pairing asks waiting for them to answer (issue #436 §4).
+    fn list_direct_devices(&self) -> Result<RpcReply, RpcError> {
+        let Some(direct) = &self.direct else {
+            return RpcReply::value(&serde_json::json!({
+                "listening": false,
+                "name": crate::local_device_name(self.doc_host.device_id()),
+                "port": serde_json::Value::Null,
+                "devices": [],
+                "requests": [],
+            }));
+        };
+        let devices: Vec<serde_json::Value> = direct
+            .devices()
+            .into_iter()
+            .map(|device| {
+                serde_json::json!({
+                    "id": device.id,
+                    "name": device.name,
+                    "platform": device.platform,
+                    "pairedAt": device.paired_at,
+                    // The bearer is never listed: the list says who is in,
+                    // not what they hold. `isHost` cannot be revoked (its
+                    // self-client needs it); `legacy` is the pre-#436 shared
+                    // token, revocable like any other device.
+                    "isHost": device.id == zeron_sync::direct::pairing::DEFAULT_DEVICE_ID,
+                    "legacy": device.legacy,
+                })
+            })
+            .collect();
+        let requests: Vec<serde_json::Value> = direct
+            .pending_pair_requests()
+            .into_iter()
+            .map(|request| {
+                serde_json::json!({
+                    "id": request.id,
+                    "name": request.name,
+                    "platform": request.platform,
+                    "requestedAt": request.requested_at,
+                    // A device that stopped polling is still listed (a person
+                    // may look), but approving it mints nothing.
+                    "live": request.live,
+                })
+            })
+            .collect();
+        RpcReply::value(&serde_json::json!({
+            "listening": true,
+            "name": direct.device_name(),
+            "port": direct.port(),
+            "fingerprint": direct.fingerprint(),
+            "devices": devices,
+            "requests": requests,
+        }))
+    }
+
+    /// `ResolveDirectDevice {requestId, approve}` or `{deviceId}`: a person's
+    /// click on this host — approve/refuse an ask, or revoke a device.
+    fn resolve_direct_device(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let Some(direct) = &self.direct else {
+            return Err(RpcError::Failed(
+                "this device does not serve a direct listener".into(),
+            ));
+        };
+        if let Some(device_id) = params
+            .get("deviceId")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let revoked = direct.revoke_device(device_id);
+            if !revoked {
+                return Err(RpcError::BadParams(format!(
+                    "{device_id} isn't a device this host lets in"
+                )));
+            }
+            return RpcReply::value(&serde_json::json!({ "ok": true, "revoked": device_id }));
+        }
+        let Some(request_id) = params
+            .get("requestId")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            return Err(RpcError::BadParams(
+                "ResolveDirectDevice needs a requestId or a deviceId".into(),
+            ));
+        };
+        let approve = params
+            .get("approve")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if approve {
+            match direct.approve_pairing(request_id) {
+                Some(device) => RpcReply::value(&serde_json::json!({
+                    "ok": true,
+                    "approved": { "id": device.id, "name": device.name },
+                })),
+                None => Err(RpcError::BadParams(format!(
+                    "no pairing request {request_id} is waiting"
+                ))),
+            }
+        } else if direct.refuse_pairing(request_id) {
+            RpcReply::value(&serde_json::json!({ "ok": true, "refused": request_id }))
+        } else {
+            Err(RpcError::BadParams(format!(
+                "no pairing request {request_id} is waiting"
+            )))
         }
     }
 }
@@ -4784,6 +4913,8 @@ impl RpcService for EngineRpc {
             | methods::UPDATE_DELEGATED_TASK
             | methods::NOTE_HANDED
             | methods::LIST_DELEGATED_TASKS
+            | methods::LIST_DIRECT_DEVICES
+            | methods::RESOLVE_DIRECT_DEVICE
             | methods::GET_ASYNC_DELEGATION
             | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),
             methods::STOP_WAITING => {
