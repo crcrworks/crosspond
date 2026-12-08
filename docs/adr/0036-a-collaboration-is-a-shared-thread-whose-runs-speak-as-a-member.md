@@ -330,3 +330,11 @@ backstage notice row, not speech (ADR 0032).
   own. The bot's identity prompt (`## Other bots`), the collaboration section
   every collaboration run gets, and both tools' descriptions say it in those
   words; the answering path (`reply: true`, ADR 0027's waits) is unchanged.
+
+  **Superseded for one-to-one work by ADR 0076 (issue #470).** The default it
+  names is narrowed: one bot handing work to one bot is a chat of the target
+  bot's, reached with `message_bot` (`chat`, `createChat` on the first message)
+  and continued there, and a collaboration thread is the shared surface for what
+  genuinely involves several bots or the person following along — not a single
+  question. The thread's own rules, identity and tools are unchanged; only what
+  it is the default *for* changed.

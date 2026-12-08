@@ -272,13 +272,14 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              `automation`, a `create_thread`, a task, a decision — use that instead."
         }
         super::MESSAGE_BOT => {
-            "Write one loose note to another bot (`bot` / `botId` / `name`), in `text`. It lands \
-             in that bot's own conversation and returns at once: the answer comes later as a \
-             `[reply from …]` turn. Pass `reply` when answering one, `expects_reply` to ask for \
-             a durable answer, and `expectation_id` to close the exact wait named in a \
-             `[reply requested: …]` block. A question the person is involved in — even one that \
-             closes in its answer — belongs in a collaboration thread, as does work that takes more \
-             than one exchange: use `start_collaboration` instead."
+            "Write to one other bot in one of its chats (`bot` / `botId` / `name`, `chat` with \
+             `create_chat` the first time), in `text`. A one-to-one delegation defaults to this — \
+             that chat of the target's, not a collaboration thread — and you pass the same `chat` on \
+             every follow-up. It returns at once: the answer comes later as a `[reply from …]` turn. \
+             Pass `reply` when answering one, `expects_reply` to ask for a durable answer, and \
+             `expectation_id` to close the exact wait named in a `[reply requested: …]` block. A \
+             collaboration thread (`start_collaboration`) is for what genuinely involves several \
+             bots or the person following along."
         }
         super::CREATE_THREAD => {
             "Start a thread of your own for work rather than conversation: the default place for \
@@ -363,7 +364,9 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         super::START_COLLABORATION => {
             "Open a collaboration thread — one shared chat you host, the bots you invite working \
              there as themselves — with `title`, `brief` (the whole ask) and `members` (ids or exact \
-             names). Their answers come back as `[collaboration from …]` turns. `outcomeMode` says \
+             names). For several bots, or the person following along: one bot's job is a chat of \
+             its own (`message_bot`), not this. Their answers come back as `[collaboration from …]` \
+             turns. `outcomeMode` says \
              what the outcome is for: `input` (default) wakes you on close to integrate and report; \
              `passthrough` for a pure delegation — the close posts your last words to the person \
              and no turn of yours follows, so say the answer in the thread before you close."

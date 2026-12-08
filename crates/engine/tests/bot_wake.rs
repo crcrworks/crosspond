@@ -712,14 +712,14 @@ async fn the_prompt_teaches_mail_only_where_it_can_be_sent() {
     let prompt = rig.ran().last().cloned().unwrap();
     assert!(prompt.contains("## Other bots"), "{prompt}");
     assert!(prompt.contains("message_bot"), "{prompt}");
-    // Issue #273: a question the person is involved in is a collaboration
-    // thread even when it closes in its answer; mail is the loose note.
+    // Issue #470: handing work to one bot is a chat of that bot's, and a
+    // collaboration thread is kept for several bots or the person.
     assert!(
-        prompt.contains("A collaboration thread is the default"),
+        prompt.contains("work to one bot is a chat of that bot's"),
         "{prompt}"
     );
     assert!(
-        prompt.contains("`message_bot` is left for a loose note"),
+        prompt.contains("several bots or the person following along"),
         "{prompt}"
     );
     assert!(prompt.contains("Do not wait for an answer") || prompt.contains("Do not wait"), "{prompt}");
@@ -734,5 +734,185 @@ async fn the_prompt_teaches_mail_only_where_it_can_be_sent() {
             "the prompt teaches {unreachable}, which a bot cannot call: {prompt}"
         );
     }
+    rig.core.shutdown().await;
+}
+
+// ---- chat-first one-to-one delegation (issue #470) ------------------------
+
+/// A helper that sends from `from` as an agent.
+async fn send_as(
+    rig: &Rig,
+    from: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    match as_agent(&rig.core, from).handle(methods::MESSAGE_BOT, params).await {
+        Ok(zeron_rpc::RpcReply::Value(value)) => Ok(value),
+        Ok(_) => Err("a stream".into()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Issue #470: one bot handing work to one bot does it in a chat of the target
+/// bot's, not a collaboration thread. The first message makes that chat; the
+/// target's turn runs there; the reply comes back; the follow-up reuses the same
+/// chat rather than opening a second one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_to_one_delegation_works_in_a_chat_of_the_target_bot() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let (ada_chat, bo_chat) = two_bots(&rig).await;
+
+    // Ada delegates, naming a chat of Bo's that does not exist yet: the engine
+    // makes it as Bo's own chat and the request lands there.
+    let delegated = send_as(
+        &rig,
+        &ada_chat,
+        json!({
+            "bot": "bo",
+            "text": "audit the parser and report",
+            "chat": "bo-audit-chat",
+            "createChat": true,
+        }),
+    )
+    .await
+    .expect("the first message makes the chat");
+    assert_eq!(delegated["chatId"], "bo-audit-chat");
+    // It is Bo's, on Bo's device, a user-facing chat and no child of Ada's.
+    let made = rig
+        .core
+        .workspace
+        .chat("bo-audit-chat")
+        .unwrap()
+        .expect("the chat exists");
+    assert_eq!(made.bot_id.as_deref(), Some("bo"));
+    assert_eq!(made.device_id, rig.core.device_id, "it runs where Bo does");
+    assert!(made.parent_chat_id.is_none(), "it is not a collaboration thread");
+    assert!(made.is_bot_user_chat_of(&rig.core.workspace.bot("bo").unwrap().unwrap()));
+
+    // Bo is woken with it in that chat, labelled as a message from Ada.
+    rig.wait_for("Bo reads the request", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains("audit the parser and report"))
+    })
+    .await;
+    let prompt = rig.ran().last().cloned().unwrap();
+    assert!(prompt.contains("[message from Ada]"), "{prompt}");
+
+    // Bo answers in the chat it was asked in: the reply goes back to Ada.
+    let answered = send_as(
+        &rig,
+        "bo-audit-chat",
+        json!({ "bot": "ada", "text": "parser is clean", "reply": true }),
+    )
+    .await
+    .expect("the answer");
+    assert_eq!(answered["chatId"], ada_chat, "the answer returns to Ada's chat");
+    rig.wait_for("Ada hears back", |rig| {
+        rig.ran().iter().any(|prompt| prompt.contains("[reply from Bo]"))
+    })
+    .await;
+
+    // A follow-up names the same chat: the work continues there, and no
+    // second chat is cut.
+    let follow_up = send_as(
+        &rig,
+        &ada_chat,
+        json!({ "bot": "bo", "text": "and the fuzz target?", "chat": "bo-audit-chat" }),
+    )
+    .await
+    .expect("the follow-up is routed");
+    assert_eq!(
+        follow_up["chatId"], "bo-audit-chat",
+        "the follow-up reuses the intended chat"
+    );
+    let chats = rig.core.workspace.read_chats().unwrap();
+    let bo_chats = chats
+        .iter()
+        .filter(|chat| chat.bot_id.as_deref() == Some("bo"))
+        .count();
+    assert_eq!(bo_chats, 2, "Bo has one more chat and its main conversation: {chats:?}");
+
+    // Bo's main conversation never saw any of it.
+    assert!(
+        rig.entries(&bo_chat).is_empty(),
+        "the delegation did not spill into Bo's main conversation"
+    );
+    rig.core.shutdown().await;
+}
+
+/// Issue #470: a question that opened a wait records the chat it was asked in,
+/// so a follow-up that names no chat continues that same exchange rather than
+/// guessing at a new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_follow_up_without_a_chat_continues_the_pairs_exchange() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let (ada_chat, _bo_chat) = two_bots(&rig).await;
+    let asked = send_as(
+        &rig,
+        &ada_chat,
+        json!({
+            "bot": "bo",
+            "text": "audit the parser",
+            "chat": "bo-audit-chat",
+            "createChat": true,
+            "expectsReply": true,
+        }),
+    )
+    .await
+    .expect("the question is asked in Bo's chat");
+    assert_eq!(asked["chatId"], "bo-audit-chat");
+    // A second, unrelated chat of Bo's exists, so an inferred chat would be a
+    // guess — the ledger row is what decides.
+    rig.rpc(methods::MUTATE, json!({
+        "op": "createChat",
+        "chatId": "bo-other",
+        "deviceId": rig.core.device_id,
+        "config": { "harness": "mock", "sandbox": "workspace-write" },
+    }))
+    .await
+    .expect("another chat");
+    rig.core
+        .workspace
+        .set_chat_bot_as("bo-other", "bo", zeron_proto::BotChatKind::Chat)
+        .expect("it is Bo's");
+
+    let follow_up = send_as(
+        &rig,
+        &ada_chat,
+        json!({ "bot": "bo", "text": "how far did you get?" }),
+    )
+    .await
+    .expect("the follow-up is routed");
+    assert_eq!(
+        follow_up["chatId"], "bo-audit-chat",
+        "it continues the exchange the wait recorded"
+    );
+    rig.core.shutdown().await;
+}
+
+/// Issue #470: a chat that already exists and is somebody's is never taken over
+/// by `createChat`, so a stale id cannot hand a delegation a different bot's
+/// chat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn creating_a_chat_that_exists_is_refused_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let (ada_chat, _bo_chat) = two_bots(&rig).await;
+    rig.create_chat("someone-elses").await;
+    let refused = send_as(
+        &rig,
+        &ada_chat,
+        json!({ "bot": "bo", "text": "hi", "chat": "someone-elses", "createChat": true }),
+    )
+    .await
+    .expect_err("an existing chat is not remade");
+    assert!(refused.contains("already exists"), "{refused}");
+    let row = rig
+        .core
+        .workspace
+        .chat("someone-elses")
+        .unwrap()
+        .expect("the chat is still there");
+    assert_eq!(row.bot_id, None, "it did not become Bo's");
     rig.core.shutdown().await;
 }
