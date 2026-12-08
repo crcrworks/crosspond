@@ -85,9 +85,10 @@ nodes are what its next call names.
   working while the panel is on another tab. Showing it in the panel's strip,
   so a person can watch it, is the next step: today a person opens a page of
   their own, and the bot's tab is the app's page when they go to it.
-- A screenshot is the window's own frame of the page's node: native pages
-  (`ui.webview`) are the platform's to draw, so a picture of one is what the
-  host already had under it, which the tool's words say.
+- A screenshot is refused, in `zeron_browser`'s own words: a native page
+  (`ui.webview`) is the platform's to draw, and zgx's picture of the window is
+  what it drew under the page. The verb is in the wire for a host that can
+  take one, so a caller is told why not rather than that it is unknown.
 - No JavaScript, no coordinates, no cookies a bot may read: what a page offers
   as accessible, semantic nodes is the whole surface.
 - Not in this slice: a bot driving a tab on another of the person's devices

@@ -69,9 +69,11 @@ over). A bot's tab is one of the app's pages (the panel's page factory makes it)
 made when the bot first acts and reached by its id: a page its snapshot reads
 while the panel is on another tab.
 
-`screenshot` is the window's own frame of the page's node — a native page is the
-platform's to draw, so a picture is of the box it occupies — and it is for when
-the look itself is the question.
+`screenshot` is refused, in words: a page is the platform's own view, and zgx's
+picture of the window is what it drew under the page, not the page. It is named
+in the wire and the tool for a host that can take one (a future page drawn into
+the window), so a caller's `screenshot` fails as a statement rather than an
+unknown verb.
 
 ## Not in this slice
 
