@@ -559,7 +559,7 @@ async fn an_own_subbot_runs_in_its_own_home_with_its_own_identity() {
         .spawn(json!({
             "botId": "ada",
             "brief": "review the parser fix",
-            "subbot": "reviewer",
+            "subbot": "ada-reviewer",
         }))
         .await
         .expect("spawn as the reviewer");
