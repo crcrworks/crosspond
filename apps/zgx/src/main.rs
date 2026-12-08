@@ -42,6 +42,7 @@ mod dictation;
 mod completion;
 mod cut;
 mod desktop_blur;
+mod desktop_viewer;
 mod engine;
 mod engine_update;
 mod editor_menu;
@@ -900,6 +901,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         appshots::install(cx, &host);
         // The panel's terminal tabs (src/terminal.rs).
         terminal::install(cx, &host);
+        // The panel's desktop tab: a task's GUI machine, live (src/desktop_viewer.rs).
+        desktop_viewer::install(cx, &host);
         // The panel's home: run actions, the branch's totals (src/session_home.rs).
         session_home::install(&host);
         engine_update::install(cx, &host);

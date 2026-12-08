@@ -34,7 +34,7 @@
 //! a machine running a helper from another build is stopped rather than used,
 //! because the two halves of the protocol are deployed as one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -164,6 +164,11 @@ pub struct Supervisor {
     /// Short-lived display tickets (issue #412: the display is unauthenticated,
     /// so a ticket stands in for Crosspond's authentication).
     tickets: Mutex<HashMap<String, Ticket>>,
+    /// Who has the machine's pointer and keyboard right now (issue #442): the
+    /// person, when they took it over from the live viewer, so the agent's own
+    /// input is refused with a reason instead of fighting them. Kept in memory
+    /// and cleared with the machine: an engine that restarts holds no takeover.
+    takeovers: Mutex<HashSet<String>>,
     /// How long ago a machine was last used; a test may move it forward.
     clock: Clock,
     /// Whether a start waits for the display port to answer. A caller with a
@@ -174,6 +179,12 @@ pub struct Supervisor {
 struct Ticket {
     owner: String,
     expires: Instant,
+}
+
+impl Ticket {
+    fn live(&self, now: Instant) -> bool {
+        self.expires > now
+    }
 }
 
 /// Where `now` comes from: a real clock, or a test's own.
@@ -205,6 +216,7 @@ impl Supervisor {
             pending_worktrees: Mutex::new(HashMap::new()),
             starting: Mutex::new(()),
             tickets: Mutex::new(HashMap::new()),
+            takeovers: Mutex::new(HashSet::new()),
             clock: Clock::default(),
             display_probe: std::sync::atomic::AtomicBool::new(true),
         })
@@ -615,6 +627,7 @@ impl Supervisor {
             .lock()
             .await
             .retain(|_, ticket| ticket.owner != owner);
+        self.takeovers.lock().await.remove(owner);
         let Some(mut machine) = machine else {
             return Ok(());
         };
@@ -756,6 +769,11 @@ impl Supervisor {
 
     /// Hand out a display ticket: a viewer or the screenshot uses this, and the
     /// ticket is what stands in for the missing RFB authentication.
+    ///
+    /// A ticket is **spent once**: [`Self::redeem`] takes it out of the table,
+    /// so the string that opened one viewer cannot open a second. The live
+    /// viewer therefore asks for one per connection (and again when a ticket
+    /// expires), which is what its 2-minute lifetime is for.
     pub async fn ticket(&self, owner: &str) -> Result<(String, u16)> {
         let machine = self
             .get(owner)
@@ -772,13 +790,27 @@ impl Supervisor {
         Ok((id, machine.vnc_port))
     }
 
-    /// Whether a ticket is good, and for which machine's port. Every viewer
-    /// connection and every screenshot passes through this.
-    pub async fn redeem(&self, ticket: &str) -> Option<u16> {
+    /// Who a ticket was minted for, without spending it: what the engine
+    /// reads to know whose display a viewer is asking for (the ticket is the
+    /// authority; the caller never names the owner). `None` once it is spent
+    /// or expired, which is why it is read *before* [`Self::live`] redeems it.
+    pub async fn owner_of_ticket(&self, ticket: &str) -> Option<String> {
         let now = self.clock.now();
         let tickets = self.tickets.lock().await;
         let ticket = tickets.get(ticket)?;
-        if ticket.expires <= now {
+        ticket.live(now).then(|| ticket.owner.clone())
+    }
+
+    /// Whether a ticket is good, and for which machine's port. Every viewer
+    /// connection and every screenshot passes through this, and **spends the
+    /// ticket**: the same string is refused the second time.
+    ///
+    /// An expired ticket is refused the same way a spent one is (`None`), which
+    /// is what the viewer says as "ask for the screen again".
+    pub async fn redeem(&self, ticket: &str) -> Option<u16> {
+        let now = self.clock.now();
+        let ticket = self.tickets.lock().await.remove(ticket)?;
+        if !ticket.live(now) {
             return None;
         }
         self.machines
@@ -787,6 +819,56 @@ impl Supervisor {
             .get(&ticket.owner)
             .filter(|m| m.state == State::Ready)
             .map(|m| m.vnc_port)
+    }
+
+    /// The port a ticket names, **without** spending it: for the one call the
+    /// viewer makes with a ticket it already holds (an input event on the
+    /// connection the ticket opened). A ticket that was spent or expired is
+    /// still refused, because it is no longer in the table.
+    pub async fn look(&self, ticket: &str) -> Option<u16> {
+        let now = self.clock.now();
+        let tickets = self.tickets.lock().await;
+        let ticket = tickets.get(ticket)?;
+        if !ticket.live(now) {
+            return None;
+        }
+        self.machines
+            .lock()
+            .await
+            .get(&ticket.owner)
+            .filter(|m| m.state == State::Ready)
+            .map(|m| m.vnc_port)
+    }
+
+    /// Who holds the machine right now: `false` until the person takes it
+    /// over from the live viewer.
+    pub async fn taken_over(&self, owner: &str) -> bool {
+        self.takeovers.lock().await.contains(owner)
+    }
+
+    /// The person takes the machine's pointer and keyboard (`on`) or gives
+    /// them back. Answers whether that changed anything.
+    ///
+    /// This is not a lock: the agent is not blocked, its input calls are
+    /// refused by name while the takeover holds, so a person dragging a slider
+    /// is not fought by an agent's click at the same moment.
+    pub async fn take_over(&self, owner: &str, on: bool) -> bool {
+        let mut taken = self.takeovers.lock().await;
+        if on {
+            taken.insert(owner.to_owned())
+        } else {
+            taken.remove(owner)
+        }
+    }
+
+    /// The agent's input, refused while the person has the machine.
+    async fn refuse_if_taken_over(&self, owner: &str) -> Result<()> {
+        if self.taken_over(owner).await {
+            return Err(DesktopError::refused(
+                "the person is operating this GUI machine from the app's viewer right now, so its input belongs to them; wait for them to let go (or ask them to) and try again",
+            ));
+        }
+        Ok(())
     }
 
     /// One screenshot, straight from the host's framebuffer.
@@ -806,13 +888,59 @@ impl Supervisor {
         max_side: Option<u32>,
     ) -> Result<Framebuffer> {
         let (ticket, _port) = self.ticket(owner).await?;
-        self.screenshot_with_ticket(owner, &ticket, crop, max_side)
+        let shot = self
+            .screenshot_with_ticket(owner, &ticket, crop, max_side)
             .await
-            .map(|(_, frame)| frame)
+            .map(|(_, frame)| frame);
+        // (The ticket was minted for this one shot: whatever came of it, it is
+        // not left lying around unspent.)
+        let _ = self.redeem(&ticket).await;
+        shot
+    }
+
+    /// Follow a display ticket as a **live** session: the gate is passed once
+    /// (which spends the ticket, as every connection does), then the frames
+    /// come on that one connection until `stop` says otherwise.
+    ///
+    /// Each item is what changed: `(x, y, w, h, rgba)` — one rectangle,
+    /// because RFB delivers rectangles and a viewer blits them into the
+    /// picture it already has. A whole frame is asked for first, so a viewer
+    /// that joins late is not left with holes; after that the requests are
+    /// incremental and a quiet guest sends nothing (an empty update is not
+    /// forwarded: there is nothing to draw).
+    ///
+    /// This is the same gate as the screenshot's — the loopback RFB port has
+    /// no authentication, so the engine is the only way in — and the
+    /// connection closes when the returned receiver is dropped, so a viewer
+    /// that goes away costs nothing.
+    pub async fn live(&self, owner: &str, ticket: &str) -> Result<LiveSession> {
+        let port = self.redeem(ticket).await.ok_or_else(|| {
+            DesktopError::refused("that display ticket has expired: ask for the screen again")
+        })?;
+        self.get(owner)
+            .await
+            .filter(|machine| machine.vnc_port == port)
+            .ok_or_else(|| DesktopError::refused(format!("there is no GUI machine for {owner}")))?;
+        self.touch(owner).await;
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        // The viewer's end of this session: dropped by whoever holds it (the
+        // engine's stream, when its consumer goes), which is what stops the
+        // blocking thread — and with it the RFB connection — even for a guest
+        // that never draws again.
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let watching = alive.clone();
+        tokio::task::spawn_blocking(move || {
+            live_loop(port, watching, tx);
+        });
+        Ok(LiveSession { frames: rx, alive })
     }
 
     /// One screenshot for a ticket a caller was given: the display's own gate,
-    /// exactly as the live viewer will pass through it.
+    /// exactly as the live viewer passes through it.
+    ///
+    /// The ticket is **looked at**, not spent: a screenshot is taken on a
+    /// connection this call opens and closes, and the caller's ticket is the
+    /// viewer's own (spending it here would close a viewer already open).
     pub async fn screenshot_with_ticket(
         &self,
         owner: &str,
@@ -820,7 +948,7 @@ impl Supervisor {
         crop: Option<(u16, u16, u16, u16)>,
         max_side: Option<u32>,
     ) -> Result<(u16, Framebuffer)> {
-        let port = self.redeem(ticket).await.ok_or_else(|| {
+        let port = self.look(ticket).await.ok_or_else(|| {
             DesktopError::refused("that display ticket has expired: ask for the screen again")
         })?;
         self.get(owner)
@@ -900,6 +1028,7 @@ impl Supervisor {
     /// commands, for what neither reaches (a canvas, a custom-drawn UI). It
     /// holds the display port no longer than the events themselves.
     pub async fn input(&self, owner: &str, request: &serde_json::Value) -> Result<()> {
+        self.refuse_if_taken_over(owner).await?;
         let machine = self
             .get(owner)
             .await
@@ -908,18 +1037,93 @@ impl Supervisor {
         let action = request["action"].as_str().unwrap_or_default().to_owned();
         let spec = request.clone();
         self.touch(owner).await;
+        self.act(port, action, spec).await
+    }
+
+    /// The person's own input, from the app's live viewer: the same display,
+    /// the same events, but **not** refused by a takeover — this is the
+    /// takeover. It takes a display ticket like everything else does, and the
+    /// ticket is a viewer's (minted when its connection opened), so an input
+    /// event cannot outlive the connection that owns it.
+    ///
+    /// `pointer` carries `{x, y, buttons?, wheel?}` and `key` carries
+    /// `{keysym, down}` or a chord in `key`; both are the display's own
+    /// devices, which is the point: a person is not typing into a tree.
+    pub async fn person_input(&self, owner: &str, request: &serde_json::Value) -> Result<()> {
+        let machine = self
+            .get(owner)
+            .await
+            .ok_or_else(|| DesktopError::refused(format!("there is no GUI machine for {owner}")))?;
+        let port = machine.vnc_port;
+        let action = request["action"].as_str().unwrap_or_default().to_owned();
+        let spec = request.clone();
+        self.touch(owner).await;
+        self.act(port, action, spec).await
+    }
+
+    /// Send one input request down the machine's RFB connection.
+    async fn act(&self, port: u16, action: String, spec: serde_json::Value) -> Result<()> {
         tokio::task::spawn_blocking(move || {
+            let number = |key: &str| spec[key].as_u64().unwrap_or(0);
+            let coordinates = || {
+                (
+                    number("x").min(u64::from(u16::MAX)) as u16,
+                    number("y").min(u64::from(u16::MAX)) as u16,
+                )
+            };
             let mut client = RfbClient::connect(("127.0.0.1", port))
                 .map_err(|err| DesktopError::Io(format!("the display refused input: {err}")))?;
             let outcome = match action.as_str() {
                 "key" => crate::input::press(&mut client, spec["key"].as_str().unwrap_or_default()),
+                "key_event" => {
+                    let keysym = spec["keysym"].as_u64().unwrap_or(0) as u32;
+                    if keysym == 0 {
+                        return Err(DesktopError::refused(
+                            "`key_event` needs a `keysym` (an X11 keysym)",
+                        ));
+                    }
+                    let down = spec["down"].as_bool().unwrap_or(false);
+                    crate::input::key_event(&mut client, keysym, down)
+                }
                 "type" => {
                     crate::input::type_text(&mut client, spec["text"].as_str().unwrap_or_default())
                 }
                 "click" => {
-                    let x = spec["x"].as_u64().unwrap_or(0) as u16;
-                    let y = spec["y"].as_u64().unwrap_or(0) as u16;
+                    let (x, y) = coordinates();
                     crate::input::click(&mut client, x, y)
+                }
+                "pointer" => {
+                    let (x, y) = coordinates();
+                    crate::input::pointer(
+                        &mut client,
+                        crate::input::Pointer {
+                            x,
+                            y,
+                            buttons: spec["buttons"].as_u64().unwrap_or(0) as u8,
+                            wheel: spec["wheel"].as_i64().unwrap_or(0) as i32,
+                        },
+                    )
+                }
+                "wheel" => {
+                    // A wheel step where the pointer already is: a caller that
+                    // knows the position sends `pointer` instead. Both names
+                    // are taken (`wheel` is what the viewer sends, `dy` what a
+                    // hand-written call may say), so neither spelling is
+                    // silently a no-op.
+                    let steps = spec["wheel"]
+                        .as_i64()
+                        .or_else(|| spec["dy"].as_i64())
+                        .unwrap_or(0);
+                    let (x, y) = coordinates();
+                    crate::input::pointer(
+                        &mut client,
+                        crate::input::Pointer {
+                            x,
+                            y,
+                            buttons: spec["buttons"].as_u64().unwrap_or(0) as u8,
+                            wheel: steps as i32,
+                        },
+                    )
                 }
                 other => {
                     return Err(DesktopError::refused(format!(
@@ -1087,6 +1291,123 @@ impl Supervisor {
     #[doc(hidden)]
     pub fn advance_clock(&self, by: Duration) {
         self.clock.offset.fetch_add(by.as_secs(), Ordering::Relaxed);
+    }
+}
+
+/// What one live update carries: a rectangle of RGBA pixels the viewer blits
+/// into its picture at `(x, y)`.
+#[derive(Debug, Clone)]
+pub struct LiveFrame {
+    pub width: u16,
+    pub height: u16,
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    /// `w * h * 4` bytes, row-major.
+    pub rgba: Vec<u8>,
+}
+
+/// One live display session: the frames as they arrive, and the flag that
+/// says the viewer is still there.
+///
+/// Dropping this ends the session — the blocking reader sees it between
+/// reads and closes the connection — so a tab that is closed (or hidden)
+/// costs nothing even when the guest never draws again.
+pub struct LiveSession {
+    frames: tokio::sync::mpsc::Receiver<LiveFrame>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl LiveSession {
+    /// The next rectangle that changed, or `None` when the session ended.
+    pub async fn recv(&mut self) -> Option<LiveFrame> {
+        self.frames.recv().await
+    }
+}
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        self.alive
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// How long a live read blocks before looking at whether the viewer is still
+/// there. Short enough that a closed tab releases its connection promptly,
+/// long enough that a quiet desktop costs one wake a second.
+const LIVE_TICK: Duration = Duration::from_millis(250);
+
+/// Read frames off one RFB connection until `alive` goes false or the display
+/// goes.
+///
+/// Blocking (the socket has a short read timeout, so the flag is looked at
+/// between reads): run on a blocking thread, and the sender it fills is
+/// bounded, so a viewer that stops reading makes the loop wait rather than
+/// pile frames up in memory.
+fn live_loop(
+    port: u16,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+    tx: tokio::sync::mpsc::Sender<LiveFrame>,
+) {
+    use std::sync::atomic::Ordering as AtomicOrdering;
+    let Ok(mut client) = RfbClient::connect(("127.0.0.1", port)) else {
+        return;
+    };
+    // One tick of silence is How the viewer's flag is looked at between
+    // messages; a message already under way waits through a slow frame
+    // (`read_exact_mid`), and stops early if the viewer goes.
+    let _ = client.set_read_timeout(LIVE_TICK);
+    client.set_alive(alive.clone());
+    let size = (client.width, client.height);
+    let mut frame = Framebuffer::blank(size.0, size.1);
+    if client.request(false).is_err() {
+        return;
+    }
+    while alive.load(AtomicOrdering::Relaxed) {
+        frame.mark_clean();
+        match client.read_update(&mut frame) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                // Either nothing has arrived this tick (ask again on the next
+                // one, when the viewer's flag has been looked at) or the
+                // viewer went away mid-frame (`read_exact_mid`'s signal).
+                if !alive.load(AtomicOrdering::Relaxed) {
+                    return;
+                }
+                continue;
+            }
+            Err(_) => return,
+        }
+        let Some((x, y, w, h)) = frame.changed() else {
+            // An update that changed nothing (a shared session whose damage
+            // another client already saw): nothing to draw, ask again.
+            if client.request(true).is_err() {
+                return;
+            }
+            continue;
+        };
+        let mut rgba = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+        for row in 0..u32::from(h) {
+            let start = ((u32::from(y) + row) * u32::from(size.0) + u32::from(x)) as usize * 4;
+            rgba.extend_from_slice(&frame.rgba[start..start + usize::from(w) * 4]);
+        }
+        let live = LiveFrame {
+            width: size.0,
+            height: size.1,
+            x,
+            y,
+            w,
+            h,
+            rgba,
+        };
+        if tx.blocking_send(live).is_err() {
+            // The viewer went away.
+            return;
+        }
+        if client.request(true).is_err() {
+            return;
+        }
     }
 }
 

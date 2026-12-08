@@ -581,8 +581,15 @@ local function centred(app: any, lift: number): boolean
 end
 
 test("the home stands a little over the panel's middle as its parts open, close and grow", function()
-	local app = home()
-	-- (The lift: the composer's, here with no strip over the page.)
+	-- (A room tall enough that the block does not clamp the lift: the rule
+	-- is the composer's offset, twice as room under the block, and never more
+	-- than the room left — a short room shows the room left, not the lift.)
+	local app = mount("panel_home_fixture.luau")
+	app:resize(1000, 1200)
+	app:frames(20)
+	expect(app:error()).to_be_nil()
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:frames(10)
 	local py, ph = span_of(app, "#panel-empty")
 	local by, bh = span_of(app, "#panel-home-block")
 	local lift = (py + ph - by - bh) - (by - py)
