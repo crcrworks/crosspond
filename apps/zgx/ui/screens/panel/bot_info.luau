@@ -2453,6 +2453,15 @@ function M.Pane(props: Props): Node
 						props.open_kind("files")
 					end,
 				},
+				IconButton {
+					icon = "monitor",
+					label = locale.s("panel.bot_info.desktop"),
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						props.open_kind("desktop")
+					end,
+				},
 			},
 		}
 	end

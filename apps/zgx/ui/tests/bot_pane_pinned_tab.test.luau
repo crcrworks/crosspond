@@ -36,6 +36,19 @@ local function bounds(app: any, target: string): (number, number, number, number
 	return tonumber(x) or 0, tonumber(y) or 0, tonumber(w) or 0, tonumber(h) or 0
 end
 
+test("a bot's quick actions open Browser, Terminal, Files, and Desktop tabs", function()
+	local app = open()
+	local actions = app:tree("#panel-bot-info-actions")
+	for _, label in { "Browser", "Terminal", "Files", "Desktop" } do
+		expect(actions).to_contain(label)
+	end
+	expect(app:has('#panel-bot-info-actions >> role:button "Desktop"')).to_be(true)
+	app:click('#panel-bot-info-actions >> role:button "Desktop"')
+	app:frames(30)
+	expect(app:has('#panel-strip >> role:tab "Desktop"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a bot's pane carries its own tab, first in the strip, the avatar alone", function()
 	local app = open()
 	-- The strip is there with no ordinary tab open: the bot's tab is what it
