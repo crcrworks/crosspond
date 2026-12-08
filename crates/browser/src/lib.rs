@@ -38,10 +38,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-/// What a call that cannot be answered hands back: its own words, in the
-/// owner's.
-pub type LetGo = Box<dyn FnOnce(&str) + Send + 'static>;
-
 /// What a host's page controller does for a tab. Every call but
 /// [`Page::evaluate`] is a command (it returns once the page has been told);
 /// [`Page::settle`] is how long a caller waits for the page to stop loading.
