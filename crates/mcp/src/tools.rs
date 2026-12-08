@@ -40,7 +40,10 @@ mod themes;
 mod workflows;
 pub use plugins::ListedTool;
 use automations::{AUTOMATION, AUTOMATION_RUNS, AUTOMATIONS};
-use bot_threads::{BOT_THREAD_STATUS, CREATE_THREAD, MODEL_ENTRIES, REGISTER_MODEL};
+use bot_threads::{
+    BOT_THREAD_STATUS, CREATE_THREAD, MODEL_ENTRIES, NEW_BOT_CONVERSATION, REGISTER_MODEL,
+    NewBotConversationArgs,
+};
 use commitments::{
     COMMITMENT, COMMITMENTS, CommitmentArgs, CommitmentListArgs,
 };
@@ -192,6 +195,10 @@ const CREATE_THREAD_DESCRIPTION: &str = "Start a thread of your own for work rat
 
 
 const MODEL_ENTRIES_DESCRIPTION: &str = "The device's model catalog: entries (`implementation`, `review`, `japanese`) your person or you set up, each naming an agent, a model and an effort. They are what a subbot's model configuration picks from — a subbot runs on its own entry, or on yours when it inherits — so this is not a list of what a thread may be started on: a thread runs the subbot it was started as. Shared presets and your own are listed together.";
+
+/// A bot opening a top-level conversation of its own (issue #455), and the
+/// bound that keeps it from filling the sidebar (issue #425).
+const NEW_BOT_CONVERSATION_DESCRIPTION: &str = "Open a top-level conversation of your own: a new chat the person talks to you in, running as you (not a thread — `create_thread`). Bounded: a few held, a few a day";
 const REGISTER_MODEL_DESCRIPTION: &str = "Register an entry in the device's model catalog — or retune one by registering its label again. This is what a subbot's model configuration picks from (set a subbot's model with the subbot tools); it does not choose what a thread runs. Name only a harness and model the device actually offers (`list_harnesses`, `list_models`): the engine refuses anything else by name rather than swapping in a model, because a subbot silently running on something else is a lie about where the work went. A label is a nickname between you and your person; the engine never interprets it. Registering a label without `botId` makes a shared preset every bot may use — say so, since it changes what the others can pick from. `remove` deletes one entry, and a subbot already configured on it keeps what it holds.";
 
 /// A bot's unit of work: the container the sidepane lists (issue #47, ADR 0022).
@@ -265,6 +272,10 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // A thread reports back to a bot: only a bot's own
             // conversation can start one (ADR 0006).
             CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => own.is_some(),
+            // A bot opens a top-level conversation of its own (issue #455):
+            // the same authority as a thread — a bot's own conversation with
+            // its person, not a thread it started and not a collaboration.
+            NEW_BOT_CONVERSATION => own.is_some(),
             // A task is a container the bot's own conversation holds: the
             // thread it starts does the work, but the container is not the
             // thread's (issue #47, ADR 0022). Offered only where the engine
@@ -358,6 +369,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
     Some(match name {
         LIST_BOTS | MESSAGE_BOT | START_COLLABORATION | CREATE_THREAD | BOT_THREAD_STATUS
         | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | MODEL_ENTRIES | REGISTER_MODEL
+        | NEW_BOT_CONVERSATION
         | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS | COMMITMENT | COMMITMENTS => {
             IN_BOT_CONVERSATION
         }
@@ -1063,6 +1075,17 @@ fn catalog() -> Vec<ToolDef> {
                     "status": { "type": "string", "enum": ["open", "inProgress", "waitingUser", "done", "cancelled"], "description": "Where it stands now. `done` and `cancelled` close it and keep its threads." }
                 },
                 "required": ["task", "status"]
+            }),
+        },
+        ToolDef {
+            name: NEW_BOT_CONVERSATION,
+            description: NEW_BOT_CONVERSATION_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Its name; omitted, the engine names it (`Ada 2`)." },
+                    "chatId": { "type": "string", "description": "Its id, so a retry returns this chat, not a second one." }
+                }
             }),
         },
         ToolDef {
@@ -2207,6 +2230,9 @@ impl Tools {
             "whoami" => self.whoami().await,
             DESCRIBE_TOOL => self.describe_tool(parse(args)?).await,
             CREATE_THREAD => Box::pin(self.create_thread(parse(args)?)).await,
+            NEW_BOT_CONVERSATION => {
+                Box::pin(self.new_bot_conversation(parse::<NewBotConversationArgs>(args)?)).await
+            }
             BOT_THREAD_STATUS => Box::pin(self.bot_thread_status(parse(args)?)).await,
             START_TASK => Box::pin(self.start_task(parse::<StartTaskArgs>(args)?)).await,
             TASKS => Box::pin(self.list_tasks(parse::<TasksArgs>(args)?)).await,
@@ -3015,6 +3041,7 @@ impl Tools {
             bot_id: None,
             title_auto: None,
             bot_chat_number: None,
+            created_by_chat_id: None,
             };
             let wait = args.wait || args.mode == Some(delegation::Mode::Wait);
             let message_id = uuid::Uuid::new_v4().to_string();
@@ -4543,6 +4570,16 @@ mod tests {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({ "deleted": true }))
                 }
+                methods::NEW_BOT_CONVERSATION => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        // The engine pins the bot to the calling conversation;
+                        // the tool never sends one.
+                        "chatId": params["chatId"].as_str().map(str::to_owned)
+                            .unwrap_or_else(|| "chat-ada-2".to_string()),
+                        "created": params.get("chatId").is_none_or(|id| id.is_null()),
+                    }))
+                }
                 methods::SPAWN_BOT_THREAD => {
                     self.writes.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({
@@ -5108,6 +5145,7 @@ mod tests {
             MESSAGE_BOT,
             LIST_BOTS,
             CREATE_THREAD,
+            NEW_BOT_CONVERSATION,
             START_TASK,
             TASKS,
             AUTOMATION,
@@ -7694,6 +7732,89 @@ mod tests {
         assert!(other.has("create_thread"), "the flag is the engine's, honoured here");
         let empty = other.call("create_thread", json!({ "brief": "  " })).await;
         assert!(empty.unwrap_err().contains("needs a brief"));
+    }
+
+    /// A bot opens a top-level conversation of its own (issue #455): the tool is
+    /// offered only where a bot's own authority lives, it names no bot and no
+    /// chat — the engine pins both — and its reply says the chat's id and where
+    /// it lands.
+    #[tokio::test]
+    async fn a_bot_opens_a_conversation_of_its_own_from_its_conversation_only() {
+        let world = Arc::new(World::default());
+        // A person's chat, a thread, and a collaboration: none is where a bot's
+        // own authority lives, so none is offered the tool.
+        for (shape, origin) in [
+            ("plain chat", origin("chat-beta-2")),
+            (
+                "bot thread",
+                Origin {
+                    chat_id: Some("chat-thread".into()),
+                    device_id: Some("dev-local".into()),
+                    bot_workspace: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "collaboration",
+                Origin {
+                    bot_id: Some("ada".into()),
+                    chat_id: Some("collab-chat".into()),
+                    device_id: Some("dev-local".into()),
+                    collaboration: Some("collaboration-1".into()),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let tools = tools(world.clone(), origin);
+            assert!(
+                !tools.has(NEW_BOT_CONVERSATION),
+                "{shape} is not a bot's own conversation: {}",
+                tools.list().iter().map(|d| d.name).collect::<Vec<_>>().join(",")
+            );
+        }
+
+        let ada = agent_tools(
+            world.clone(),
+            Origin {
+                bot_id: Some("ada".into()),
+                chat_id: Some("chat-alpha-1".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        assert!(ada.has(NEW_BOT_CONVERSATION), "a bot's own conversation opens one");
+        let opened = ada
+            .call(NEW_BOT_CONVERSATION, json!({ "title": "Invoice triage" }))
+            .await
+            .expect("the engine opens the conversation");
+        assert_eq!(opened["chatId"], "chat-ada-2");
+        assert_eq!(opened["created"], true);
+        assert!(
+            opened["note"].as_str().unwrap().contains("new place for the person to read"),
+            "{opened}"
+        );
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes
+                .iter()
+                .find(|(m, _)| m == methods::NEW_BOT_CONVERSATION)
+                .expect("NewBotConversation reached the engine");
+            // The engine pins the bot from the calling conversation (as it does
+            // for `create_thread`): the tool sends no bot id.
+            assert!(params.get("botId").is_none(), "{params}");
+            assert_eq!(params["title"], "Invoice triage");
+        }
+
+        // A retry names the chat it made: the engine returns that chat instead.
+        let again = ada
+            .call(
+                NEW_BOT_CONVERSATION,
+                json!({ "chatId": "chat-ada-2" }),
+            )
+            .await
+            .expect("a retry is not a second chat");
+        assert_eq!(again["chatId"], "chat-ada-2");
+        assert_eq!(again["created"], false, "the retry names the chat it made");
     }
 
     /// Tasks are the bot conversation's container: offered there, refused

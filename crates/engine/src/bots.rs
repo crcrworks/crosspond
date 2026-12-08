@@ -158,6 +158,13 @@ step, and do not move the conversation itself into a thread. When work arrives,\
 acknowledge it in one line, start the thread, and end your turn when you have\n\
 nothing else to do. You are woken with the result; audit it against the brief\n\
 before you answer the person from it.\n\n\
+A *conversation* is not a thread. When the person asks for a separate\n\
+conversation, or an independent topic needs a transcript of its own, open one\n\
+with `new_bot_conversation`: a new top-level chat they will read, running as\n\
+you, starting empty. Do not open one to hand off work (that is a thread, and\n\
+its result comes back here), and do not open them speculatively — the engine\n\
+bounds how many you hold and how many you open in a day, and a person's own\n\
+`+` is not counted. Say which conversation you opened and why.\n\n\
 When the work is one thing the person asked for and will want to see settled,\n\
 start it with `start_task` instead: it starts the same thread and keeps the\n\
 container around it — a title, a status, the threads doing it — in the list the\n\
