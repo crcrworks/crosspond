@@ -398,8 +398,10 @@ pub fn effective_bot(subbot: &Subbot, bot: &Bot) -> Result<Bot, EngineError> {
         projects: bot.projects.clone(),
         skills: subbot.skills_for(bot),
         mcp_servers: subbot.mcp_servers_for(bot),
-        // The bot’s own thread limits ride its row (issue #406).
+        // The bot’s own thread limits ride its row (issue #406), and so does
+        // how a mid-turn send reaches it (issue #428).
         thread_limits: bot.thread_limits,
+        send_mode: bot.send_mode,
         // A subbot binds no roles of its own: roles are the parent bot's
         // (ADR 0046 §5), and a run of a subbot is already the actor.
         created_at: subbot.created_at,
@@ -459,6 +461,7 @@ mod tests {
             skills: vec!["rust".into()],
             mcp_servers: vec!["github".into()],
             thread_limits: Default::default(),
+            send_mode: None,
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,

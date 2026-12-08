@@ -334,6 +334,18 @@ pub mod methods {
     /// capability set: a bot raising its own fan-out is not a thing this engine
     /// offers.
     pub const SET_BOT_THREAD_LIMITS: &str = "SetBotThreadLimits";
+    /// `SetBotSendMode {botId, mode: "queue" | "steer" | nil}` → the bot row:
+    /// what a message sent while one of this bot's turns runs does (issue
+    /// #428), written whole. `nil` (or absent) hands the choice back to this
+    /// device's [`Self::SET_SEND_MODE`], which is the built-in default (queue)
+    /// when nobody chose there either — so every bot behaves as it always
+    /// has until somebody chooses otherwise. Refused by name: an unknown or
+    /// archived bot, and a word that is not a mode.
+    ///
+    /// The person's, like the bot's limits: a bot choosing how its own
+    /// mid-turn messages arrive is a decision about how it is driven, which
+    /// stays outside the run being driven.
+    pub const SET_BOT_SEND_MODE: &str = "SetBotSendMode";
     /// `SetBotMcpServers {botId, mcpServers: [serverId]}` → the bot row: the
     /// MCP servers this bot may use, written whole. The ids are the ones
     /// `ListMcpServers` reports (`id`), plus `plugin-<pluginId>` for a plugin's
@@ -944,6 +956,17 @@ pub mod methods {
     /// The person's, not an agent's: raising a bot's fan-out is a decision about
     /// what it may do unattended, which is Settings → Bots'.
     pub const SET_THREAD_LIMITS: &str = "SetThreadLimits";
+    /// `GetSendMode {}` → `{settings, resolved}`: this device's send mode
+    /// (issue #428) — what a message typed while a turn runs does here, the
+    /// tier under a bot's own choice — and the mode a chat with no bot above
+    /// it actually sends with. `settings` is absent when nobody chose here.
+    pub const GET_SEND_MODE: &str = "GetSendMode";
+    /// `SetSendMode {mode: "queue" | "steer" | nil}` → the status
+    /// `GetSendMode` answers: this device's default for plain chats, and what
+    /// a bot that chose nothing follows. `nil` clears it back to the built-in
+    /// default (queue). The person's, not an agent's — the choice is how a
+    /// person drives the turn that is running.
+    pub const SET_SEND_MODE: &str = "SetSendMode";
     /// The device's browse roots: home plus mounted drives/volumes.
     pub const LIST_DRIVES: &str = "ListDrives";
     /// Folders under the host's home by name (new-project picker).
@@ -2091,6 +2114,19 @@ mod tests {
         }
         assert!(!local_only(methods::SET_THREAD_LIMITS));
         assert!(!local_only(methods::SET_BOT_THREAD_LIMITS));
+    }
+
+    #[test]
+    fn how_a_mid_turn_message_arrives_is_the_persons_to_choose() {
+        // Issue #428: whether a message sent while a turn runs is steered into
+        // it or queued behind it is how a person drives the turn, so neither
+        // the bot's own mode nor this device's default is an agent's to write.
+        // Both are the device's file/row, written where the engine's sender
+        // reads them.
+        for method in [methods::SET_BOT_SEND_MODE, methods::SET_SEND_MODE] {
+            assert!(!agent_allowed(method), "{method}");
+            assert!(!local_only(method), "{method}");
+        }
     }
 
     #[test]

@@ -3030,6 +3030,10 @@ fn forwardable(method: &str) -> bool {
             // and written where the engine that enforces them runs.
             | methods::GET_THREAD_LIMITS
             | methods::SET_THREAD_LIMITS
+            // And this device's send mode (issue #428): the file the composer
+            // reads its mid-turn choice from, on the device that sends it.
+            | methods::GET_SEND_MODE
+            | methods::SET_SEND_MODE
             | methods::LIST_DRIVES
             | methods::SEARCH_HOME_FOLDERS
             | methods::RELEASE_HOME_FOLDER_SEARCH
@@ -5059,6 +5063,12 @@ impl RpcService for EngineRpc {
                 self.settings_writer()?;
                 self.set_bot_thread_limits(params)
             }
+            // How a mid-turn message reaches a bot (issue #428): the same
+            // gate — the person's settings surface, and the settings bot.
+            methods::SET_BOT_SEND_MODE => {
+                self.settings_writer()?;
+                self.set_bot_send_mode(params)
+            }
             // Subbots (ADR 0046, issue #239): the same surface and gate as
             // making and configuring a bot. Listing is for everyone — a bot
             // reads which identities its threads may run as.
@@ -6138,6 +6148,22 @@ impl RpcService for EngineRpc {
                     .await
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "branch": branch }))
+            }
+            methods::GET_SEND_MODE => RpcReply::value(&self.repos.send_mode()),
+            methods::SET_SEND_MODE => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    #[serde(default)]
+                    mode: Option<zeron_proto::SendMode>,
+                }
+                let p: Params = parse_params(params)?;
+                let status = self
+                    .repos
+                    .set_send_mode(p.mode)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&status)
             }
             methods::GET_THREAD_LIMITS => RpcReply::value(&self.repos.thread_limits()),
             methods::SET_THREAD_LIMITS => {

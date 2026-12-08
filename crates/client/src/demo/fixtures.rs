@@ -573,6 +573,7 @@ pub(crate) fn bots() -> Vec<Bot> {
         skills: Vec::new(),
         mcp_servers: Vec::new(),
         thread_limits: Default::default(),
+        send_mode: None,
         created_at: Utc::now() - chrono::Duration::days(ago),
         updated_at: None,
         archived_at: None,

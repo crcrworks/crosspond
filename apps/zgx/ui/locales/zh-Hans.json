@@ -1266,6 +1266,16 @@
         "enter": "按 Shift Enter 换行。",
         "mod_enter": "按 Enter 换行。"
       },
+      "send_mode": {
+        "label": "执行中发送时",
+        "description": "智能体还在执行的时候，你发出的消息去哪里。",
+        "terms": "引导 队列 执行中 发送 忙碌 steer queue send mid-turn busy running delivery",
+        "queue": "排队",
+        "steer": "直接引导",
+        "queue_description": "它排在队列里，这一轮结束后再发。",
+        "steer_description": "它在智能体的下一个步骤进入这一轮。只在一轮之间读输入的智能体会等到这一轮结束；带文件或换了模型的消息仍然排队。",
+        "note": "每个机器人可以在自己的设置里另选；这里是自己的对话的默认。"
+      },
       "compact_mode": {
         "label": "紧凑模式",
         "description": "折叠思考过程和工具。",
@@ -3907,6 +3917,7 @@
         "projects": "项目",
         "model": "模型",
         "limits": "线程上限",
+        "send_mode": "执行中发送",
         "mcp": "MCP 服务器",
         "skills": "技能",
         "memory": "记忆",
@@ -3922,6 +3933,16 @@
         "reset": "{label} 改回设备默认",
         "summary": "{per_turn} / {open} / {task}",
         "failed": "线程上限没有改成"
+      },
+      "send_mode": {
+        "note": "执行中发送的消息在这里怎么走。这里设的值属于这个机器人自己；没设的项按设备默认，设备默认在「设置 → 通用」里改。",
+        "label": "执行中发送时",
+        "from_device": "设备默认（{mode}）",
+        "its_own": "这个机器人自己的值",
+        "reset": "{label} 改回设备默认",
+        "queue": "排队",
+        "steer": "直接引导",
+        "failed": "发送方式没有改成"
       },
       "field": {
         "device": "设备",

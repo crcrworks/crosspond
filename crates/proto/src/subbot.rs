@@ -431,6 +431,7 @@ mod tests {
             skills: vec!["rust".into()],
             mcp_servers: vec!["github".into()],
             thread_limits: Default::default(),
+            send_mode: None,
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,

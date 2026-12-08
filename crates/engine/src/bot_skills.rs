@@ -343,6 +343,7 @@ mod tests {
             skills: skills.iter().map(|id| (*id).to_owned()).collect(),
             mcp_servers: Vec::new(),
             thread_limits: Default::default(),
+            send_mode: None,
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,

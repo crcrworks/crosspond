@@ -1501,6 +1501,9 @@ impl RegistryDoc {
             // The thread limits are a whole setting too (issue #406): an upsert
             // re-asserts them, so a bot with nothing overridden keeps nothing.
             ("threadLimits", serde_json::to_value(bot.thread_limits)?),
+            // And so is what a mid-turn send does (issue #428): whole, so a
+            // bot with no choice of its own keeps following the device.
+            ("sendMode", serde_json::to_value(bot.send_mode)?),
             ("createdAt", json!(bot.created_at.timestamp_millis())),
             ("updatedAt", opt_ms(bot.updated_at)),
             ("archivedAt", opt_ms(bot.archived_at)),
@@ -1642,6 +1645,29 @@ impl RegistryDoc {
             OpKind::Update,
             fields([
                 ("threadLimits", serde_json::to_value(limits)?),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
+    /// What a message sent while this bot's turn runs does (issue #428),
+    /// written whole: one field, and `None` hands the choice back to this
+    /// device's setting. `false` when no such row.
+    pub fn set_bot_send_mode(
+        &mut self,
+        id: &str,
+        mode: Option<zeron_proto::SendMode>,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_BOTS, id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_BOTS,
+            id,
+            OpKind::Update,
+            fields([
+                ("sendMode", serde_json::to_value(mode)?),
                 ("updatedAt", json!(Self::now_ms())),
             ]),
         );
