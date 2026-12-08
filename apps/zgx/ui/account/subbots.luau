@@ -595,8 +595,14 @@ end
 
 -- What a picker says beside a subbot's name: what it is for, when the person
 -- wrote it down (issue #452). The name alone is what it was before.
+--
+-- One line, whatever the row holds: a description is a sentence in a menu row,
+-- and a newline in it would break the row's layout rather than inform. The
+-- engine already stores one line, so this only covers a row written by a peer or
+-- an older build.
 function M.hint(s: Subbot): string?
-	local description = string.gsub(s.description or "", "^%s*(.-)%s*$", "%1")
+	local description = string.gsub(s.description or "", "%s+", " ")
+	description = string.gsub(description, "^%s*(.-)%s*$", "%1")
 	return if description == "" then nil else description
 end
 

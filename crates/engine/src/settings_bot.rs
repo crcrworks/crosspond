@@ -641,8 +641,9 @@ job. Make the bot first (`create-bot`), then:
    `configure_subbot` with `inheritModel`), attach the skills it needs, and set
    `readOnly: true` — a reviewer that can write is not a reviewer. Say in its
    `description` when to use it, in the person's words (`Reviews a diff, never
-   the author`): the bot reads that line beside the name when it decides where
-   a piece of work belongs, so a name alone leaves it guessing. A model the
+   the author`) — one sentence on one line, since the bot reads exactly that
+   line beside the name when it decides where a piece of work belongs; a name
+   alone leaves it guessing. A model the
    role alone needs is `set_role_binding`'s `harness`/`model`, not the subbot's:
    the role's model inherits bot override → account default → threads model.
 3. **`scope: own` with `owner`** for a subbot that answers for this bot; `shared`

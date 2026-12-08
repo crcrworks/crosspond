@@ -425,7 +425,7 @@ fn subbot_tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "name": { "type": "string", "description": "What the person will call it: one or two words (`Reviewer`, `Test Runner`)." },
-                    "description": { "type": "string", "description": "When to use it, in the person's words — one sentence (`Reviews a diff, never the author`). A parent bot reads it beside the name to decide where work belongs, so say what it is for, not that it exists." },
+                    "description": { "type": "string", "description": "When to use it, in the person's words — one sentence, one line (`Reviews a diff, never the author`). A parent bot reads it beside the name to decide where work belongs, so say what it is for, not that it exists; line breaks are collapsed to spaces." },
                     "scope": { "type": "string", "description": "`own` (default) for one bot's subbot — it answers only for that bot; `shared` for one every bot may bind, with one identity and one memory." },
                     "owner": { "type": "string", "description": "The bot an `own` subbot answers for: its id or exact name. Required for `own`." },
                     "harness": { "type": "string", "description": "The agent it runs on, when it should not run the bot's own (see list_models). Names no harness means it inherits the bot's binding." },
@@ -448,7 +448,7 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "subbot": { "type": "string", "description": "The subbot to change: its id, its unique name, `<botId>:worker`, or `worker` with `bot` naming whose." },
                     "bot": { "type": "string", "description": "For a bare `worker`: the bot whose worker it is, by id or exact name." },
                     "name": { "type": "string", "description": "A new display name." },
-                    "description": { "type": "string", "description": "When to use it, one sentence. Omit to keep the one it has." },
+                    "description": { "type": "string", "description": "When to use it, one sentence and one line (line breaks are collapsed to spaces). Omit to keep the one it has." },
                     "clearDescription": { "type": "boolean", "description": "Take the description away, without touching anything else." },
                     "harness": { "type": "string", "description": "Give it a model of its own: the agent it runs on (see list_models). Omit harness, model and reasoning together to keep the one it has." },
                     "model": { "type": "string", "description": "A model id the harness declares; requires `harness`." },

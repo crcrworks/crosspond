@@ -213,7 +213,12 @@ ownerBotId?, deviceId, home?, model, memory, skills, mcpServers, readOnly,
 doneAt?, createdAt, updatedAt}`.
 
 `description` (issue #452) says **when to use it**, in the person's words — one
-sentence, at most `MAX_DESCRIPTION_BYTES` (500), trimmed and `None` when empty.
+sentence on one line, at most `MAX_DESCRIPTION_BYTES` (500), trimmed and `None`
+when empty. Whitespace is collapsed to single spaces (`Subbot::one_line`), both
+when the row is written and again where the prompt renders it: a description is
+interpolated beside the subbot's name in the bot's own prompt, so an interior
+newline must never be able to fabricate a section there, whichever surface (or
+older peer) wrote the row.
 It is the line a parent bot reads beside the name: `BotStore::assemble` lists the
 subbots a bot may run (its own and the shared ones, retired ones left out, the
 `worker` never among them) in its own conversation's prompt, with each one's
