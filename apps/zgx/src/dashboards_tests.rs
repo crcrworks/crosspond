@@ -203,3 +203,43 @@ end
     assert!(app.find("~\"Extra chat 1\"").is_some(), "{}", app.tree());
     assert_eq!(app.error(), None, "{}", app.tree());
 }
+
+#[test]
+fn a_page_that_throws_after_drawing_keeps_its_tree_and_says_so() {
+    // (ADR 0074 §9: "one that throws after drawing keeps its last good tree
+    // and shows the message beside it". The page is not taken away for a
+    // failed click — only one that never drew falls back.)
+    crate::dashboards::preload(
+        "umi",
+        r##"
+return function()
+  return ui.column { gap = 4,
+    ui.text { "the page's own words" },
+    ui.button { label = "Boom", on_click = function() error("handler blew up") end },
+  }
+end
+"##,
+        DATA(),
+    );
+    let mut app = mount();
+    assert!(app.find("~\"the page's own words\"").is_some(), "{}", app.tree());
+    app.click("role:button \"Boom\"");
+    app.frames(30);
+    // (Its tree is still there, and the failure is named beside it.)
+    assert!(app.find("~\"the page's own words\"").is_some(), "{}", app.tree());
+    assert_eq!(
+        app.text("#bot-dashboard-page-error-why").contains("handler blew up"),
+        true,
+        "{}",
+        app.tree()
+    );
+    assert!(app.find("#bot-dashboard-default").is_none(), "{}", app.tree());
+    // (The notice says what happened: the view it last drew, not "the default
+    // one is shown" — which is the broken *file*'s notice.)
+    assert!(
+        app.find("~\"threw, so the view it last drew\"").is_some(),
+        "{}",
+        app.tree()
+    );
+    assert_eq!(app.error(), None, "{}", app.tree());
+}

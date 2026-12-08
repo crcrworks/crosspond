@@ -121,13 +121,19 @@ then removes the main conversation's role in a later phase.
    issue applied to the customization itself.
 
 9. **A script that fails never takes the page away.** A missing file draws the
-   default Dashboard with no notice. A broken one draws the default Dashboard
-   with a notice above it that names the reason (`#bot-dashboard-page-error`,
-   with the script's own message in `-why`). A script that compiles but throws
-   while rendering the first tree is the same fallback with its own message; one
-   that throws after drawing keeps its last good tree and shows the message
-   beside it. Reading the script never blanks the page: the default stands
-   until the bot's own is ready, then gives way to it.
+   default Dashboard with no notice. A broken one — one that does not compile,
+   or a first render that throws before any tree exists — draws the default
+   Dashboard with a notice above it that names the reason
+   (`#bot-dashboard-page-error`/`:why`, with the script's own message).
+
+   One that throws **after** drawing (a control's handler, a later render) is
+   not the default Dashboard's case: the view it last drew **stays**, with a
+   notice above it saying the script threw and the message in the same row
+   (`bot_dashboard.page_failed`, distinct from the broken file's wording). Its
+   controls keep working, so the failure costs one view rather than the page.
+
+   Reading the script never blanks the page: the default stands until the bot's
+   own is ready, then gives way to it.
 
 10. **Reading is not consent, and the script is not a plugin.** A bot may edit
     its own `dashboard.luau` with its ordinary file tools and the change is

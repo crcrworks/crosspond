@@ -43,8 +43,10 @@ export type Props = {
 
 -- A notice above the default Dashboard: the script is there and could not be
 -- drawn. One quiet row in the Dashboard's own surface, with the reason in
--- plain words and the script's own message behind it.
-local function notice(id: string, error: () -> string): Node
+-- plain words and the script's own message behind it. (`what` says which:
+-- the whole script failed to load, or one of its controls threw while the
+-- tree it last drew stays above.)
+local function notice(id: string, error: () -> string, what: string?): Node
 	return ui.column {
 		id = id,
 		class = "bot-dashboard-page-notice",
@@ -68,7 +70,7 @@ local function notice(id: string, error: () -> string): Node
 				wrap = true,
 				text_size = "$font.size.sm",
 				color = "$text.secondary",
-				locale.t("bot_dashboard.page_broken"),
+				locale.t(what or "bot_dashboard.page_broken"),
 			},
 		},
 		ui.text {
@@ -176,8 +178,10 @@ return ui.component(function(props: Props): Node
 				props.fallback(),
 			}
 		end
-		-- (Ready: the page, and the default under it when the script itself
-		-- threw while rendering — the tree carries the error then.)
+		-- (Ready: the page. A script that threw *after* drawing keeps the tree
+		-- it last drew, with the message beside it — the ADR's rule, and why
+		-- the notice is here and the page is not taken away. One that never
+		-- drew a tree at all is `broken` above, with the fallback.)
 		local page_error = ui.computed(function(): string
 			local now2 = snapshot:get()
 			if now2 and now2.error and now2.tree then
@@ -191,13 +195,8 @@ return ui.component(function(props: Props): Node
 			gap = "$space.2",
 			ui.show(function(): boolean
 				return page_error:get() ~= ""
-			end, notice("bot-dashboard-page-error", page_error)),
-			ui.show(function(): boolean
-				return page_error:get() ~= ""
-			end, props.fallback()),
-			ui.show(function(): boolean
-				return page_error:get() == ""
-			end, page()),
+			end, notice("bot-dashboard-page-error", page_error, "bot_dashboard.page_failed")),
+			page(),
 		}
 	end, { w_full = true })
 end)

@@ -72,10 +72,10 @@ impl Entry {
     fn snapshot(&self, bot: &str) -> Value {
         // (The tree, handlers and canvas drawings are the sandbox's: a page is
         // `visuals`' visual, so its own snapshot gives them and a page can have
-        // canvases without a second renderer. A page whose script threw while
-        // rendering has a tree and an error — the last good view, with what
-        // went wrong beside it — so it stays `ready`; one that never rendered,
-        // or did not load, is `broken`.)
+        // canvases without a second renderer. A page whose script threw after
+        // drawing has a tree and an error — the last good view, with what went
+        // wrong beside it — so it stays `ready` and carries the error; one that
+        // never rendered, or did not load, is `broken` and falls back.)
         match &self.load {
             Load::Ready => {
                 let page = crate::visuals::snapshot(&crate::visuals::page_id(bot));
@@ -97,8 +97,9 @@ impl Entry {
                     return merge(page, bot, "ready", &self.stamp, None);
                 }
                 // (A tree and an error: the script threw in a handler, so the
-                // view it last drew stays and the message goes beside it.)
-                merge(page, bot, "ready", &self.stamp, None)
+                // view it last drew stays and the message goes beside it —
+                // the error is carried, not swallowed.)
+                merge(page, bot, "ready", &self.stamp, Some(page_error.as_str()))
             }
             Load::Missing => self.simple(bot, "missing", None),
             Load::Broken(why) => self.simple(bot, "broken", Some(why.as_str())),
