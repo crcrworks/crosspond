@@ -65,14 +65,38 @@ test("the bot's tab stands at the strip's start, before the conversation's other
 	local strip_x = bounds(app, "#panel-strip")
 	local bx, _, bw = bounds(app, "#panel-bot-tab")
 	local tx = bounds(app, '#panel-strip >> role:tab "Bot threads"')
-	-- First: the chip begins where the strip's own tabs do, and the ordinary
-	-- tab comes after it. (Inside the strip's scroll, a chip drawn among the
-	-- tabs would sit at the left only while nothing was chosen; this reads the
-	-- chip against the strip's edge, so it holds whatever is in front.)
-	expect(bx - strip_x <= 8).to_be(true)
+	-- First: the chip stands just inside the strip's own left edge — not
+	-- scrolled off it — and the ordinary tab comes after it. (A chip drawn
+	-- among the tabs sits at that edge only while nothing is chosen, and once
+	-- it scrolls it goes negative; reading it against the strip's edge catches
+	-- both.)
+	expect(bx >= strip_x).to_be(true)
+	expect(bx - strip_x <= 12).to_be(true)
 	expect(bx < tx).to_be(true)
 	-- Small: an icon's square, not a tab as wide as its title.
 	expect(bw <= 32).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the bot's tab never scrolls away, however many tabs the strip holds", function()
+	local app = mount("bot_pane_fixture.luau")
+	-- (Narrow enough that a few tabs overflow the strip, so it really scrolls.)
+	app:resize(600, 700)
+	app:frames(30)
+	for _ = 1, 8 do
+		app:command("test.bot_pane_open_tab")
+		app:frames(12)
+	end
+	app:frames(30)
+	local offset = (app:state("panel_strip_offset") :: any) or 0
+	-- (The strip scrolled: the tabs run past it, which is what would carry a
+	-- chip drawn among them out of view.)
+	expect(offset > 0).to_be(true)
+	local strip_x = bounds(app, "#panel-strip")
+	local bx = bounds(app, "#panel-bot-tab")
+	-- (Still just inside the strip's edge: not carried off it by the scroll.)
+	expect(bx >= strip_x).to_be(true)
+	expect(bx - strip_x <= 12).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
