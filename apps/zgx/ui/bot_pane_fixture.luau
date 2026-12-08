@@ -965,6 +965,25 @@ ui.command {
 		pane_w:set(nil)
 	end,
 }
+-- A tab of the conversation's panel that needs no host (an archive of its
+-- threads): the last one closed, the pane's own pinned tab is what it falls
+-- back to (issue #439).
+ui.command {
+	id = "test.bot_pane_open_tab",
+	title = "Open a tab in the conversation's panel",
+	run = function()
+		require("@app/screens/panel/state").open(`chat:{which:peek()}`, "bot_threads")
+	end,
+}
+-- What closing a panel's last tab asked of the shell (`on_last_closed`), as
+-- the shell would hear it: the chat whose tab it was, a comma each time. A
+-- bot's pane must leave it empty — that is the line that keeps the pane open
+-- (issue #439) — while an ordinary chat's still shuts.
+local last_closed = ui.state("test_bot_pane_last_closed", "")
+local function note_last_closed(chat: string)
+	local said = last_closed:peek()
+	last_closed:set(if said == "" then chat else `{said},{chat}`)
+end
 
 return ui.column {
 	w_full = true,
@@ -981,6 +1000,11 @@ return ui.column {
 			project = { id = "p1", path = "/proj", name = "proj" },
 			w = function(): number?
 				return pane_w:get()
+			end,
+			-- (As the shell closes the panel: noted, so a test can see that a
+			-- bot's last tab never asks for it.)
+			on_last_closed = function()
+				note_last_closed(which:peek())
 			end,
 			h_full = true,
 		}
