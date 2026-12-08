@@ -41,6 +41,7 @@ jobs:
         with:
           save-rust-cache: 'true'
       - name: Build tests
+        timeout-minutes: 40
         run: >-
           cargo nextest run --config-file scripts/ci/nextest.toml --no-run --release --locked
           -p zeron-harness -p zeron -p zeron-update -p zeron-proto -p zeron-engine -p zeron-voice-media
@@ -55,6 +56,7 @@ jobs:
       #   the `zeron` binary and updater, worktree paths, engine unit/catalog/login/auth
       #   voice-media (runtime resolution; used to be its own build in voice-tests.yml)
       - name: Harness, command line, updater and engine tests
+        timeout-minutes: 30
         env:
           RUST_BACKTRACE: '1'
         run: >-
@@ -82,14 +84,17 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: ./.github/actions/windows-ci-setup
       - name: Build the zeron binary
+        timeout-minutes: 30
         # (Luau without its asserts, as scripts/package-windows.ps1 builds it
         # next: the same flags, so it doesn't build it again.)
         env:
           LUAU_CXXFLAGS: -DNDEBUG
         run: cargo build --release --locked -p zeron
       - name: Verify portable and installer packaging
+        timeout-minutes: 15
         run: ./scripts/package-windows.ps1 -ReleasesUrl "https://github.com/$env:GITHUB_REPOSITORY/releases/latest/download"
       - name: Installer install/uninstall
+        timeout-minutes: 10
         run: ./scripts/test-windows-installer.ps1
       - name: CLI startup without HOME
         run: |

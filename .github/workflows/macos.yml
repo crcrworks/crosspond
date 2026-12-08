@@ -68,11 +68,13 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
       # The `zeron` binaries (`-p zeron --bins`) are compiled with the tests.
       - name: Build tests and the binaries
+        timeout-minutes: 35
         run: |
           cargo nextest run --config-file scripts/ci/nextest.toml --no-run --locked \
             -p zeron-update -p zeron-preview -p zeron-text -p zeron \
             --lib --bins --tests
       - name: Updater, preview, CoreText and command-line tests
+        timeout-minutes: 15
         run: |
           # zeron-text's coretext tests are macOS-only (#![cfg(target_os = "macos")]); its other
           # tests run on Linux in ios-core.
@@ -103,6 +105,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: Rust mobile core tests
+        timeout-minutes: 20
         run: cargo test --locked -p zeron-text -p zeron-markdown -p zeron-client -p zeron-mobile
       # Only for the simulator tests, which link these bindings (they run when the app,
       # the FFI crate or the client changes, see scripts/ci/plan.py).
@@ -174,6 +177,7 @@ jobs:
           cp apps/ios/CoreFFI/zeron_coreFFI.h target/ios-core/iphonesimulator/include/zeron_coreFFI.h
           cp apps/ios/CoreFFI/module.modulemap target/ios-core/iphonesimulator/include/module.modulemap
       - name: Run iOS unit tests
+        timeout-minutes: 20
         working-directory: apps/ios
         env:
           # Reuse the core built above instead of rebuilding it in the Xcode build phase.
