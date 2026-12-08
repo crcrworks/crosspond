@@ -173,11 +173,17 @@ approval:
 2. The host's person approves it in **Settings → Devices**, which mints that
    device's own bearer.
 3. The asking connection receives the bearer once and reconnects with it from
-   then on. If it hung up before the decision, no device is created.
+   then on. If it hung up before the decision, no device is created — the row
+   stays visible for a while so you can see who asked and left, but approving
+   it mints nothing. A device that comes back with its own secret can still
+   be approved.
 
 The list of waiting asks is served to the host's own bearer alone
 (`GET /direct/pair-requests`), never to a peer — the pin is public, so an
-unauthenticated list would hand any listener the names to copy.
+unauthenticated list would hand any listener the names to copy. It is also
+bounded: a row nobody has heard from in ten minutes is retired, and at most
+32 are kept, so the asks an anonymous peer can create cannot fill the list
+you read.
 
 The same screen lists the devices a host has let in (`ListDirectDevices`) and
 revokes one (`ResolveDirectDevice`). A revocation is per device and takes
