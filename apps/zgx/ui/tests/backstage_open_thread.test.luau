@@ -17,10 +17,17 @@ local function open(): any
 	return app
 end
 
-test("a finished thread's row says Open thread, not Show details", function()
+test("a finished thread's row says Open thread, not Show details or Reply", function()
 	local app = open()
 	expect(app:has('.message-backstage >> role:button "Open thread"')).to_be(true)
 	expect(app:has('.message-backstage >> role:button "Show details"')).to_be(false)
+	-- The thread's result is already finished: its row opens that thread and
+	-- must not also render the generic message Reply action beside it.
+	app:hover('~"The parser audit finished"')
+	app:frames(10)
+	-- Counted over the whole page: mechanical() places its overlay beside (not
+	-- inside) the backstage row, so a descendant search would miss it.
+	expect(app:count(".message-reply-action")).to_be(0)
 	expect(app:error()).to_be(nil)
 end)
 

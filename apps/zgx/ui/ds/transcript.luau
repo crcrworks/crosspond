@@ -490,9 +490,11 @@ end
 -- thing), so theirs stands at the row's end instead, over the space the line
 -- leaves — the time and the toggle stand inside the row's own width, and the
 -- row runs the message's whole measure. Under the pointer only, and it never
--- moves the line it answers. Issue #293.
-local function mechanical(row: Node, hovered: () -> boolean, on_reply: (() -> ())?, room: boolean?): Node
-	if on_reply == nil then
+-- moves the line it answers. Where the row has its own action instead —
+-- `Open thread` on a finished thread — that action is the row's answer, so
+-- there is no competing Reply affordance. Issue #293.
+local function mechanical(row: Node, hovered: () -> boolean, on_reply: (() -> ())?, has_action: boolean?): Node
+	if on_reply == nil or has_action then
 		return row
 	end
 	return ui.column {
@@ -501,9 +503,7 @@ local function mechanical(row: Node, hovered: () -> boolean, on_reply: (() -> ()
 		row,
 		ui.div {
 			absolute = true,
-			-- (Clear of the row's own action where it has one — a finished
-			-- thread's Open thread — so the two stand side by side.)
-			right = if room then ui.raw(96, "its Open thread, at the row's end") else 0,
+			right = 0,
 			top = 0,
 			h = 20,
 			items = "center",
@@ -3132,8 +3132,8 @@ local function Transcript(props: Props): Node
 		local open_thread = props.on_open_thread
 		local spawned = if m.role == "assistant" and m.answers ~= nil and m.answers ~= "" then m.answers else nil
 		local chips: Node? = nil
-		-- (The machinery's Reply stands clear of its own action where it has
-		-- one: a finished thread's Open thread, as a chip's does.)
+		-- (The machinery's Reply stands aside where its row has an action of
+		-- its own: a finished thread's Open thread, as a chip's does.)
 		local opens_thread = false
 		if (m.role == "notice" or m.role == "wake") and open_thread ~= nil then
 			local at = Backstage.thread_of(m)
