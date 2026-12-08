@@ -724,6 +724,119 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot's own Dashboard script (issue #425, Phase 2): the three shapes the
+-- page can be in, and the page's own tree for the ready one. A fixture has no
+-- host behind it, so the calls a page makes are answered here, as
+-- `GetBotDashboard` and the sandbox would answer them: `fixture.dashboard_page`
+-- a script that draws, `fixture.dashboard_broken` one that does not compile,
+-- `fixture.dashboard_missing` (the default) no file at all.
+local dashboards = require("@account/dashboards")
+local page_state = ui.state("fixture_dashboard_page", "missing" :: string)
+local function dashboard_ready_tree(): any
+	-- (The sandbox's tree, as `dashboards.get` hands it over: kinds, texts,
+	-- one button that opens a chat, one that makes a chat, one that asks to
+	-- run a turn — which the seam refuses.)
+	return {
+		k = "column",
+		p = "0",
+		gap = 10,
+		rig = "start",
+		src = "start",
+		wrap = false,
+		children = {
+			{ k = "text", p = "0.0", spans = { { t = "Umi, at a glance" } }, size = "lg", weight = "semibold", mono = false, italic = false, align = "start", truncate = false },
+			{ k = "text", p = "0.1", spans = { { t = "2 chats" } }, size = "body", weight = "regular", mono = false, italic = false, align = "start", truncate = false },
+			{ k = "text", p = "0.2", spans = { { t = "Read the wiki" } }, size = "body", weight = "regular", mono = false, italic = false, align = "start", truncate = false },
+			{ k = "text", p = "0.3", spans = { { t = "open" } }, size = "body", weight = "regular", mono = false, italic = false, align = "start", truncate = false },
+			{ k = "button", p = "0.4", label = "Open a chat", click = 0, primary = false },
+			{ k = "button", p = "0.5", label = "New chat", click = 1, primary = false },
+			{ k = "button", p = "0.6", label = "Run a turn", click = 2, primary = false },
+		},
+	}
+end
+local page_asks: { any } = {}
+-- (Every ask bumps a revision, as the host's shared record does: the
+-- Dashboard reads them where it draws.)
+local page_rev = 0
+local page_shown = ui.shared("dashboards", {} :: { [string]: any })
+local function page_published(state: string, rev: number)
+	page_shown:set_key({ "umi" }, { stamp = state, rev = rev })
+end
+dashboards.follow = function() end
+dashboards.data = function() end
+dashboards.of = function(bot: string?): any
+	local state = page_state:get()
+	if bot ~= "umi" or state == "missing" then
+		return { state = "missing", stamp = "" }
+	end
+	if state == "broken" then
+		return { state = "broken", stamp = "broken-1", error = "dashboard.luau does not compile: line 3" }
+	end
+	return { state = "ready", stamp = "ready-1", tree = dashboard_ready_tree() }
+end
+dashboards.revision = function(bot: string?): number
+	if bot ~= "umi" then
+		return -1
+	end
+	local now = page_shown:get()[bot]
+	return if now then now.rev or -1 else -1
+end
+dashboards.generation = function(): number
+	return 0
+end
+dashboards.event = function(_bot: string?, handler: number?, _arg: any?): ()
+	if handler == 0 then
+		page_asks = { { what = "chat", id = "bot-umi-2" } }
+	elseif handler == 1 then
+		page_asks = { { what = "new-chat" } }
+	else
+		page_asks = { { what = "send" } }
+	end
+	page_rev += 1
+	page_published(page_state:get(), 3 + page_rev)
+end
+dashboards.asks = function(): { any }
+	local asks = page_asks
+	page_asks = {}
+	return asks
+end
+dashboards.release = function() end
+ui.command {
+	id = "fixture.dashboard_missing",
+	title = "Fixture: a bot home with no dashboard.luau",
+	run = function()
+		page_state:set("missing")
+		page_published("missing", 1)
+	end,
+}
+ui.command {
+	id = "fixture.dashboard_broken",
+	title = "Fixture: a bot home whose dashboard.luau does not compile",
+	run = function()
+		page_state:set("broken")
+		page_published("broken", 2)
+	end,
+}
+-- (A page that asks for a chat while it draws: the sandbox refuses the ask
+-- (`crates/visual`: `ui.open` is heard only in a handler), so the Dashboard
+-- hears nothing — the reviewer's probe, end to end. Mounting it makes no
+-- call and opens nothing.)
+ui.command {
+	id = "fixture.dashboard_ask_at_mount",
+	title = "Fixture: a bot whose dashboard.luau asks while rendering",
+	run = function()
+		page_state:set("ready")
+		page_published("ready", 3 + page_rev)
+	end,
+}
+ui.command {
+	id = "fixture.dashboard_page",
+	title = "Fixture: a bot home whose dashboard.luau draws its own Dashboard",
+	run = function()
+		page_state:set("ready")
+		page_published("ready", 3 + page_rev)
+	end,
+}
 -- The engine's title for a bot's additional chat lands on its row (issue
 -- #225): a chat's row reads the title the engine gave it, whenever it got it,
 -- and the UI makes up no "bot name N" of its own.

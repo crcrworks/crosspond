@@ -7,9 +7,10 @@
 //! semantics (Loro updates, version vectors, idempotent imports, durable
 //! outbox) or the client's reconnect/resync behavior:
 //!
-//! - [`pairing`]: cert/key/token material under `<data dir>/direct/`, the
-//!   pairing string (`crosspond-sync://host:port?token=…&pin=…`), and the
-//!   pinned rustls/reqwest configs the client half uses.
+//! - [`pairing`]: cert/key material and the per-device bearer store under
+//!   `<data dir>/direct/`, the pairing string
+//!   (`crosspond-sync://host:port?token=…&pin=…&name=…`), and the pinned
+//!   rustls/reqwest configs the client half uses.
 //! - [`server`]: the TLS listener, bearer auth, and path routing.
 //! - [`rooms`]: the registry room (JSON text, same as `registry-room.ts`) and
 //!   the per-chat rooms (binary chat2 frames, same as `chat-room.ts`).
@@ -20,6 +21,9 @@ pub mod pairing;
 pub mod rooms;
 pub mod server;
 
-pub use pairing::{DirectIdentity, Pairing, fingerprint_hex, pinned_client_config, pinned_http_client};
+pub use pairing::{
+    DeviceTokens, DirectIdentity, PairedDevice, Pairing, fingerprint_hex, pinned_client_config,
+    pinned_http_client,
+};
 pub use rooms::{ChatRoom, DirectRooms, RegistryRoom};
-pub use server::DirectServer;
+pub use server::{DirectServer, PairRequest};

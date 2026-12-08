@@ -48,7 +48,7 @@ TLS itself and serves, per connected device:
 | `GET /chat2/{chat}/checkpoint` | checkpoint download (with `Range` resume) |
 | `POST /chat2/{chat}/checkpoint`, `-part` | checkpoint upload, whole or sliced |
 | `GET`/`POST /chat2/{chat}/rows` | row replay / row push |
-| `GET /healthz` (and `/health`) | unauthenticated liveness |
+| `GET /healthz` (and `/health`) | unauthenticated identity (`{product, name, port, pairing}` — ADR 0077; it answered bare `ok` before) |
 
 Every frame is the room framing that already exists (`crates/sync/src/
 chat_frames.rs`, `chat_relay.rs`, `registry.rs`) and every HTTP call is the same

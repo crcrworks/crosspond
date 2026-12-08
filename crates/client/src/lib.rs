@@ -32,6 +32,7 @@ pub mod cloud;
 mod cloud_stage;
 pub mod config;
 pub mod connectivity;
+pub mod discovery;
 mod demo;
 pub mod error;
 pub mod events;
@@ -61,6 +62,7 @@ pub use host_ledger::{
     WorkflowRunSummary,
 };
 pub use events::{ClientEvent, ClientListener};
+pub use discovery::DiscoveredHost;
 pub use pairing::PairedHost;
 pub use provider_login::{LoginProvider, ProviderLoginStart};
 pub use session::{

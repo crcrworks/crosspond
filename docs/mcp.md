@@ -167,7 +167,8 @@ log and is named in the tests — that is declarations to trim, not silence to
 ship. Every other harness, and a server started by hand, keeps the full text.
 See [ADR 0029](adr/0029-a-declaration-the-harness-will-keep.md).
 
-A bot's own tools (`create_thread`, `start_task`, `message_bot`) are gated on
+A bot's own tools (`create_thread`, `start_task`, `message_bot`,
+`new_bot_conversation`) are gated on
 the run's bot identity, so that identity is read from the chat row rather than
 the bot row: a chat row names its bot, and a bot row the doc has not caught up on
 must not shrink a run's surface mid-session. When the two disagree the run keeps

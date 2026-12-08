@@ -149,13 +149,17 @@ impl DeferredEngine {
     }
 
     /// Assemble in the background. `served_ipc_port` is the port this process
-    /// actually serves (agents' injected MCP server dials it); `on_ready` runs
-    /// once the runtime is open, before data calls are released. Call once.
+    /// actually serves (agents' injected MCP server dials it); `run_tokens`
+    /// is the registry the IPC server checks, so a run's own token names its
+    /// chat (a server minted against another registry makes every stdio
+    /// `zeron mcp` dial with a token it doesn't know); `on_ready` runs once
+    /// the runtime is open, before data calls are released. Call once.
     pub fn spawn_boot(
         &mut self,
         config: EngineConfig,
         lock: InstanceLock,
         served_ipc_port: Option<u16>,
+        run_tokens: Arc<zeron_rpc::ipc_auth::RunTokens>,
         on_ready: impl FnOnce(&EngineRuntime) + Send + 'static,
     ) -> JoinHandle<()> {
         let state_tx = self.state_tx.take().expect("spawn_boot called twice");
@@ -171,11 +175,15 @@ impl DeferredEngine {
         tokio::spawn(async move {
             match Engine::assemble_runtime_with_lock(&config, auth, profile, lock).await {
                 Ok(runtime) => {
-                    let service: Arc<dyn RpcService> = runtime.core().rpc_service();
+                    let service: Arc<dyn RpcService> = runtime.rpc_service_with_direct();
                     if let Some(port) = served_ipc_port {
                         // (Its bearer first: a run revived on boot waits
                         // on the port, then reads both.)
                         runtime.core().sessions.set_ipc_token_file(ipc_token_file);
+                        runtime
+                            .core()
+                            .sessions
+                            .set_run_tokens(run_tokens, config.data_dir.clone());
                         // Agents' Crosspond tools come from this engine itself.
                         if let Err(err) = runtime.core().sessions.serve_mcp_endpoint(service.clone()).await {
                             tracing::warn!(error = %err, "agent MCP endpoint not served; agents get `zeron mcp`");

@@ -42,6 +42,7 @@ mod dictation;
 mod completion;
 mod cut;
 mod desktop_blur;
+mod desktop_viewer;
 mod engine;
 mod engine_update;
 mod editor_menu;
@@ -75,7 +76,10 @@ mod terminal;
 mod tool_details;
 mod themes;
 mod transparency;
+mod dashboards;
 mod visuals;
+#[cfg(test)]
+mod dashboards_tests;
 #[cfg(test)]
 mod audit_shots;
 #[cfg(test)]
@@ -900,6 +904,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         appshots::install(cx, &host);
         // The panel's terminal tabs (src/terminal.rs).
         terminal::install(cx, &host);
+        // The panel's desktop tab: a task's GUI machine, live (src/desktop_viewer.rs).
+        desktop_viewer::install(cx, &host);
         // The panel's home: run actions, the branch's totals (src/session_home.rs).
         session_home::install(&host);
         engine_update::install(cx, &host);
@@ -909,6 +915,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         dictation::install(cx, &host);
         // Agent visuals in a transcript (src/visuals.rs).
         visuals::install(cx, &host);
+        // A bot's own Dashboard script (src/dashboards.rs, issue #425).
+        dashboards::install(cx, &host);
         // Settings' account, organization and engine calls (src/settings.rs).
         settings::install(cx, &host);
         // The installed fonts, for Settings → Appearance's font pickers

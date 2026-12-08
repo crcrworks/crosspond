@@ -23,17 +23,13 @@ pub fn crop_and_shrink(
     let mut image = if (w, h) == (frame.width, frame.height) {
         frame.clone()
     } else {
-        let mut cut = Framebuffer {
-            width: w,
-            height: h,
-            rgba: Vec::with_capacity(usize::from(w) * usize::from(h) * 4),
-        };
+        let mut rgba = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
         for row in 0..h {
             let from = (usize::from(y + row) * usize::from(frame.width) + usize::from(x)) * 4;
             let to = from + usize::from(w) * 4;
-            cut.rgba.extend_from_slice(&frame.rgba[from..to]);
+            rgba.extend_from_slice(&frame.rgba[from..to]);
         }
-        cut
+        Framebuffer::new(w, h, rgba)
     };
     let limit = max_side.clamp(64, HARD_MAX_SIDE);
     let long = u32::from(image.width.max(image.height));
@@ -50,11 +46,7 @@ fn shrink(frame: &Framebuffer, limit: u32) -> Framebuffer {
     let scale = f64::from(limit) / f64::from(long);
     let width = ((f64::from(frame.width) * scale).round() as u32).max(1) as u16;
     let height = ((f64::from(frame.height) * scale).round() as u32).max(1) as u16;
-    let mut out = Framebuffer {
-        width,
-        height,
-        rgba: vec![0u8; usize::from(width) * usize::from(height) * 4],
-    };
+    let mut out = Framebuffer::blank(width, height);
     for row in 0..height {
         let sy = (u32::from(row) * u32::from(frame.height) / u32::from(height))
             .min(u32::from(frame.height) - 1);
@@ -107,11 +99,7 @@ mod tests {
                 rgba.extend_from_slice(&[(x % 256) as u8, (y % 256) as u8, 7, 255]);
             }
         }
-        Framebuffer {
-            width,
-            height,
-            rgba,
-        }
+        Framebuffer::new(width, height, rgba)
     }
 
     #[test]

@@ -29,12 +29,14 @@ jobs:
         with:
           node-version: '22'
       - name: Dependency updater validation
+        timeout-minutes: 5
         run: python3 scripts/test-update-cursor-sdk.py
       - name: Install the exact SDK selected by this engine
         run: |
           pin=$(python3 -c 'import re; print(re.search(r"const CURSOR_SDK_PIN: &str = \"([^\"]+)\"", open("crates/harness/src/cursor/mod.rs").read())[1])')
           npm install --prefix "$RUNNER_TEMP/cursor-sdk-contract" --ignore-scripts --no-audit --no-fund "$pin"
       - name: Actual SDK token expiry, stream invalidation, and transient auth recovery
+        timeout-minutes: 20
         run: node scripts/test-cursor-sdk-auth.mjs "$RUNNER_TEMP/cursor-sdk-contract/node_modules/@cursor/sdk"
       - name: Record the pass (CI skips this job while its inputs stay the same)
         if: inputs.pass-key != ''
@@ -62,4 +64,5 @@ jobs:
           apt-cache: core
           apt-packages: libasound2-dev pkg-config cmake
       - name: Harness, engine, sync, update, doc and preview tests
+        timeout-minutes: 25
         run: scripts/ci/test-core.sh

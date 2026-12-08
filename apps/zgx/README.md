@@ -275,8 +275,10 @@ audit; each line names the mistake it keeps out):
   that covers a whole file's tests costs what that file costs
   (`zgx test ui "Cloud machine:"` is `cloud_machine.test.luau`'s 112 tests in
   about three minutes). The whole suite is about 1,600 tests and takes tens of
-  minutes, and is what CI runs (`scripts/ci/test-zgx.sh ui`), so leave an
-  unfiltered run to CI or the PR.
+  minutes on one thread, and is what CI runs (`scripts/ci/test-zgx.sh ui`),
+  so leave an unfiltered run to CI or the PR; CI runs it in parallel, one test
+  file per worker (`scripts/ci/zgx-ui-parallel.py`: 220 files, a couple of
+  minutes), which is also how you run all of it locally when you need to.
 
 ## The intro's hand-off
 
