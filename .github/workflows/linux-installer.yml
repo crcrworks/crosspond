@@ -24,6 +24,7 @@ jobs:
         run: command -v desktop-file-validate || bash scripts/ci/apt-install.sh desktop-file-utils
       # Both installers, offline, under a throwaway HOME (no network, no systemd).
       - name: Installers write a valid launcher entry
+        timeout-minutes: 8
         run: scripts/test-linux-desktop-entry.sh
       - name: Record the pass (CI skips this job while its inputs stay the same)
         if: inputs.pass-key != ''

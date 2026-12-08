@@ -33,6 +33,7 @@ permissions:
 jobs:
   version:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -66,6 +67,7 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [version, cursor-compatibility, zgx]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: cloudflare
     env:
       # `secrets` is not a valid context in step `if:` expressions — surface

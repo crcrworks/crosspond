@@ -13,15 +13,24 @@
 //! value), then `{data_dir}/ipc-token`.
 //! In-process (in-memory) transports never see any of this.
 //!
-//! Two tokens, two authorities ([`crate::Caller`]): the full token
+//! Two kinds of bearer, three authorities ([`crate::Caller`]): the full token
 //! (`ipc-token`) is the app's and the CLI's; the agent-scoped token
 //! (`ipc-token-agent`) is what the engine hands the `zeron mcp` servers it
 //! injects into agents' runs, and the server answers it only the methods
 //! [`crate::agent_allowed`] lists. A client given `$ZERON_IPC_TOKEN_FILE`
 //! uses that file alone: it never falls back to the full token.
+//!
+//! The agent-scoped token alone names no chat: it is shared by every run, so
+//! `x-zeron-chat` is a claim and nothing more (see [`CHAT_HEADER`]). A run's
+//! identity comes from a **run token** ([`RunTokens`]), minted by the engine
+//! for one run and one chat; the server looks it up and pins the connection to
+//! that chat. Without a run token an agent has no chat at all, and every
+//! method that needs one refuses it rather than falling back to the request.
 
+use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 /// File name of the token inside the engine's data dir.
 pub const TOKEN_FILE_NAME: &str = "ipc-token";
@@ -31,9 +40,141 @@ pub const TOKEN_ENV: &str = "ZERON_IPC_TOKEN";
 pub const TOKEN_FILE_ENV: &str = "ZERON_IPC_TOKEN_FILE";
 /// File name of the agent-scoped token inside the engine's data dir.
 pub const AGENT_TOKEN_FILE_NAME: &str = "ipc-token-agent";
-/// Handshake header naming the chat an agent's MCP server serves: claimed,
-/// for the record only ([`crate::Caller::Agent`]).
+/// Handshake header naming the chat an agent's MCP server serves: **a claim,
+/// for the record only**. A shared agent token names no chat, and a run token
+/// names its own; the header is never what makes a chat the caller's
+/// ([`RunTokens`]).
 pub const CHAT_HEADER: &str = "x-zeron-chat";
+
+/// The run tokens one engine has minted: each names exactly one chat, and
+/// stops working when its [`RunToken`] drops.
+#[derive(Default)]
+pub struct RunTokens {
+    inner: Mutex<HashMap<String, String>>,
+}
+
+impl RunTokens {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    /// A fresh token naming `chat`, valid until the returned [`RunToken`]
+    /// drops.
+    pub fn mint(self: &Arc<Self>, chat: &str) -> io::Result<RunToken> {
+        let token = generate_token()?;
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(token.clone(), chat.to_owned());
+        Ok(RunToken {
+            token,
+            chat: chat.to_owned(),
+            runs: self.clone(),
+        })
+    }
+
+    /// The chat `presented` names, when it is one of the live run tokens.
+    /// Every token is compared, in constant time, so a match's position leaks
+    /// nothing either.
+    pub(crate) fn chat_of(&self, presented: Option<&[u8]>) -> Option<String> {
+        let presented = presented.and_then(strip_bearer)?;
+        let runs = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut found = None;
+        for (token, chat) in runs.iter() {
+            let matched = constant_time_eq(presented, token.as_bytes());
+            if matched && found.is_none() {
+                found = Some(chat.clone());
+            }
+        }
+        found
+    }
+
+    fn revoke(&self, token: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(token);
+    }
+
+    /// How many run tokens are live (tests, diagnostics).
+    pub fn live(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+    }
+}
+
+/// One run's authority: a token naming the chat that run serves. Dropping it
+/// revokes the token.
+pub struct RunToken {
+    token: String,
+    chat: String,
+    runs: Arc<RunTokens>,
+}
+
+impl RunToken {
+    /// The bearer (`Authorization: Bearer …`).
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    /// The chat this token speaks for — the engine's own answer, never the
+    /// caller's claim.
+    pub fn chat(&self) -> &str {
+        &self.chat
+    }
+}
+
+impl Drop for RunToken {
+    fn drop(&mut self) {
+        self.runs.revoke(&self.token);
+    }
+}
+
+/// A run token written where a `zeron mcp` process can read it as
+/// `$ZERON_IPC_TOKEN_FILE` (the engine's stdio fallback has no HTTP endpoint
+/// to hand a token to). Dropping it revokes the token and removes the file.
+pub struct RunTokenFile {
+    run: RunToken,
+    path: PathBuf,
+}
+
+impl RunTokenFile {
+    /// Write `run`'s token owner-only at `path`.
+    pub fn publish(run: RunToken, path: PathBuf) -> io::Result<Self> {
+        write_token(&path, run.token())?;
+        Ok(Self { run, path })
+    }
+
+    pub fn token(&self) -> &str {
+        self.run.token()
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for RunTokenFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// `{data_dir}/ipc-token-run-<id>`: one run's token file, beside the engine's
+/// own tokens.
+pub fn run_token_path(data_dir: &Path, id: &str) -> PathBuf {
+    let id: String = id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .collect();
+    data_dir.join(format!("ipc-token-run-{id}"))
+}
 
 /// `{data_dir}/ipc-token`.
 pub fn token_path(data_dir: &Path) -> PathBuf {
@@ -45,11 +186,16 @@ pub fn agent_token_path(data_dir: &Path) -> PathBuf {
     data_dir.join(AGENT_TOKEN_FILE_NAME)
 }
 
-/// The tokens one engine start serves: the full one and the agent-scoped one.
+/// The tokens one engine start serves: the full one, the agent-scoped one,
+/// and the run tokens an agent's own connection presents.
 #[derive(Clone)]
 pub struct IpcTokens {
     pub full: String,
     pub agent: String,
+    /// The per-run tokens, each naming one chat ([`RunTokens`]). Shared with
+    /// the engine that mints them (its stdio fallback), so a run token works
+    /// on both paths.
+    pub runs: Arc<RunTokens>,
 }
 
 impl IpcTokens {
@@ -58,7 +204,13 @@ impl IpcTokens {
         Ok(Self {
             full: generate_token()?,
             agent: generate_token()?,
+            runs: RunTokens::new(),
         })
+    }
+
+    /// The same tokens, sharing `runs` (the engine's registry).
+    pub fn with_runs(self, runs: Arc<RunTokens>) -> Self {
+        Self { runs, ..self }
     }
 }
 
@@ -68,7 +220,11 @@ pub fn issue_tokens(data_dir: &Path) -> io::Result<IpcTokens> {
     let agent = generate_token()?;
     write_token(&agent_token_path(data_dir), &agent)?;
     let full = issue_token(data_dir)?;
-    Ok(IpcTokens { full, agent })
+    Ok(IpcTokens {
+        full,
+        agent,
+        runs: RunTokens::new(),
+    })
 }
 
 /// 32 bytes from the OS CSPRNG, lowercase hex (64 chars).
@@ -170,7 +326,9 @@ pub fn client_tokens(data_dir: Option<&Path>) -> Vec<String> {
 }
 
 /// The tokens an agent's MCP server tries: the `$ZERON_IPC_TOKEN_FILE` file
-/// when set, else `{data_dir}/ipc-token-agent`. Never the full token.
+/// when set — the engine's own run token, naming this chat — else
+/// `{data_dir}/ipc-token-agent` (a `zeron mcp` someone configured by hand,
+/// which names no chat at all). Never the full token.
 pub fn agent_client_tokens(data_dir: Option<&Path>) -> Vec<String> {
     let file = std::env::var_os(TOKEN_FILE_ENV)
         .filter(|f| !f.is_empty())
@@ -190,17 +348,27 @@ fn read_logged(path: &Path) -> Option<String> {
     })
 }
 
-/// Which of `tokens` an `Authorization` header carries: `Some(false)` the
-/// full one, `Some(true)` the agent-scoped one, `None` neither.
-pub(crate) fn bearer_scope(tokens: &IpcTokens, header: Option<&[u8]>) -> Option<bool> {
-    // Both compared, always, in constant time.
-    let full = bearer_matches(&tokens.full, header);
-    let agent = bearer_matches(&tokens.agent, header);
-    match (full, agent) {
-        (true, _) => Some(false),
-        (false, true) => Some(true),
-        _ => None,
+/// Which bearer `tokens` an `Authorization` header carries.
+pub(crate) enum Bearer {
+    /// The app's or the CLI's full token (and an in-process client's).
+    Full,
+    /// The shared agent-scoped token: allowed methods only, and no chat.
+    Agent,
+    /// One run's token: allowed methods only, pinned to the chat it names.
+    Run(String),
+}
+
+/// Which of `tokens` an `Authorization` header carries, if any. The full one
+/// wins over the agent one, which wins over a run token; every comparison is
+/// constant time.
+pub(crate) fn bearer(tokens: &IpcTokens, header: Option<&[u8]>) -> Option<Bearer> {
+    if bearer_matches(&tokens.full, header) {
+        return Some(Bearer::Full);
     }
+    if bearer_matches(&tokens.agent, header) {
+        return Some(Bearer::Agent);
+    }
+    tokens.runs.chat_of(header).map(Bearer::Run)
 }
 
 /// Does an `Authorization` header value carry exactly `expected` as its bearer?
@@ -306,6 +474,58 @@ mod tests {
         assert_eq!(read_token(&token_path(dir.path())).unwrap(), None);
         std::fs::write(token_path(dir.path()), "\n").unwrap();
         assert_eq!(read_token(&token_path(dir.path())).unwrap(), None);
+    }
+
+    /// A run token names one chat and stops working when its holder drops; the
+    /// shared agent token names none, whatever header came with it.
+    #[test]
+    fn a_run_token_names_one_chat_and_is_revoked_with_its_holder() {
+        let tokens = IpcTokens::generate().unwrap();
+        let run = tokens.runs.mint("chat-a").unwrap();
+        let presented = format!("Bearer {}", run.token());
+        assert_eq!(
+            tokens.runs.chat_of(Some(presented.as_bytes())),
+            Some("chat-a".to_owned())
+        );
+        assert!(matches!(
+            bearer(&tokens, Some(presented.as_bytes())),
+            Some(Bearer::Run(chat)) if chat == "chat-a"
+        ));
+        // The shared agent token reaches the same server, and names no chat.
+        let agent = format!("Bearer {}", tokens.agent);
+        assert!(matches!(
+            bearer(&tokens, Some(agent.as_bytes())),
+            Some(Bearer::Agent)
+        ));
+        // The app's full token still wins for the app.
+        let full = format!("Bearer {}", tokens.full);
+        assert!(matches!(
+            bearer(&tokens, Some(full.as_bytes())),
+            Some(Bearer::Full)
+        ));
+        drop(run);
+        assert_eq!(tokens.runs.chat_of(Some(presented.as_bytes())), None);
+        assert_eq!(tokens.runs.live(), 0);
+    }
+
+    /// The run token's file is owner-only and gone when its holder drops.
+    #[test]
+    fn a_run_token_file_is_removed_when_its_run_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = RunTokens::new();
+        let path = run_token_path(dir.path(), "run-1!");
+        let file = RunTokenFile::publish(tokens.mint("chat-b").unwrap(), path.clone()).unwrap();
+        assert_eq!(read_token(&path).unwrap(), Some(file.token().to_owned()));
+        assert_eq!(tokens.live(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        drop(file);
+        assert!(!path.exists());
+        assert_eq!(tokens.live(), 0);
     }
 
     #[test]

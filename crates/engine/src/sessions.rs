@@ -321,6 +321,18 @@ struct Inner {
     /// Where this engine publishes its IPC bearer (`{data_dir}/ipc-token`),
     /// handed to the injected `zeron mcp` as a PATH, never the token itself.
     ipc_token_file: Mutex<Option<std::path::PathBuf>>,
+    /// The run tokens this engine mints ([`zeron_rpc::ipc_auth::RunTokens`]):
+    /// shared with the IPC server it serves, so a `zeron mcp` dial presenting
+    /// one is pinned to the chat it names. Unset in an engine serving no port.
+    run_tokens: Mutex<Option<Arc<zeron_rpc::ipc_auth::RunTokens>>>,
+    /// Where a run's token file goes (`{data_dir}`), for a `zeron mcp` that
+    /// reads its bearer from `$ZERON_IPC_TOKEN_FILE`.
+    run_token_dir: Mutex<Option<std::path::PathBuf>>,
+    /// Each chat's current stdio run token: its file is held here so the
+    /// bearer it names stays valid; a new run of the same chat replaces it
+    /// (revoking the old file and token). A leftover token names only its own
+    /// chat, so it is never wider than that chat's current run.
+    run_token_files: Mutex<Vec<(String, Arc<zeron_rpc::ipc_auth::RunTokenFile>)>>,
     /// The engine's own agent MCP endpoint ([`SessionsEngine::serve_mcp_endpoint`]):
     /// runs get a token for it instead of a `zeron mcp` process.
     mcp_endpoint: Mutex<Option<Arc<zeron_mcp::http::McpHttpServer>>>,
@@ -568,6 +580,9 @@ impl SessionsEngine {
                 ipc_ready: tokio::sync::Notify::new(),
                 ipc_none: std::sync::atomic::AtomicBool::new(false),
                 ipc_token_file: Mutex::new(None),
+                run_tokens: Mutex::new(None),
+                run_token_dir: Mutex::new(None),
+                run_token_files: Mutex::new(Vec::new()),
                 mcp_endpoint: Mutex::new(None),
                 viewers: Arc::default(),
                 journal,
@@ -705,6 +720,19 @@ impl SessionsEngine {
     /// at dial time, so it follows token rotation across engine restarts.
     pub fn set_ipc_token_file(&self, path: std::path::PathBuf) {
         *lock(&self.inner.ipc_token_file) = Some(path);
+    }
+
+    /// Record the run-token registry this engine's IPC server checks
+    /// (`serve_ipc`), and the folder a run's token file is written in. A run
+    /// started from now on gets a token of its own naming its chat — the only
+    /// way a WS agent names one.
+    pub fn set_run_tokens(
+        &self,
+        tokens: Arc<zeron_rpc::ipc_auth::RunTokens>,
+        dir: std::path::PathBuf,
+    ) {
+        *lock(&self.inner.run_tokens) = Some(tokens);
+        *lock(&self.inner.run_token_dir) = Some(dir);
     }
 
     /// Serve Crosspond's MCP tools to this engine's agents from the engine itself
@@ -930,12 +958,16 @@ impl SessionsEngine {
 
     /// The user message the chat's live run answers, when one is running.
     ///
-    /// A message that joins an active run (a steer, a warm dispatch, a reply
-    /// to a question) is a newer `User` entry in the doc without starting a
-    /// new turn: the run still answers the prompt it was dispatched with, and
-    /// that is the id its assistant entries carry in `answers`. The spawn path
-    /// keys a thread by this, so its chip lands on the same message the reply
-    /// does (issue #408).
+    /// A message that joins an active run before its turn is read (a warm
+    /// dispatch into a parked session, a reply to a question) is a newer `User`
+    /// entry in the doc without opening a new turn: the run still answers the
+    /// prompt it was dispatched with, and that is the id its assistant entries
+    /// carry in `answers`. A steer *is* read, and the boundary that confirms it
+    /// renames the turn to the steer's own message. The spawn path keys a
+    /// thread by this, so its chip lands on the same message the reply does,
+    /// and a turn's cohort is counted against the turn it belongs to — a new
+    /// user message starts a new cohort instead of spending the last one's
+    /// (issues #408, #454).
     pub fn answered_message(&self, chat_id: &str) -> Option<String> {
         lock(&self.inner.runs)
             .get(chat_id)
@@ -4142,11 +4174,46 @@ fn own_conversation_bot(
         if port == 0 {
             return None;
         }
+        // A stdio `zeron mcp` presents a bearer too, and it must name this
+        // chat: the shared agent token names none, so it would be a run with
+        // no identity (and every calling-chat method would refuse it). Mint a
+        // token for this run alone and hand it over as a file PATH — some
+        // harnesses put this env on a command line (Claude's inline
+        // `--mcp-config`), so where there is no folder to write in the run
+        // gets the shared token and no chat rather than a token in its argv.
+        let run_token = match (lock(&self.run_tokens).clone(), lock(&self.run_token_dir).clone()) {
+            (Some(tokens), Some(dir)) => match tokens.mint(chat_id) {
+                Ok(run) => match zeron_rpc::ipc_auth::RunTokenFile::publish(
+                    run,
+                    zeron_rpc::ipc_auth::run_token_path(&dir, &crate::new_id()),
+                ) {
+                    Ok(file) => {
+                        let mut held = lock(&self.run_token_files);
+                        // One live token a chat: a new run replaces the last,
+                        // so the old token is revoked with it (a chat runs
+                        // one turn at a time). Held until this engine stops.
+                        held.retain(|(chat, _file)| chat != chat_id);
+                        held.push((chat_id.to_owned(), Arc::new(file)));
+                        held.iter().rev().find(|(chat, _)| chat == chat_id).map(|(_, file)| file.clone())
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, chat = chat_id, "no run token file; the agent's MCP server gets the shared token and no chat");
+                        None
+                    }
+                },
+                Err(err) => {
+                    tracing::warn!(error = %err, chat = chat_id, "no run token; the agent's MCP server gets the shared token and no chat");
+                    None
+                }
+            },
+            _ => None,
+        };
         env.insert("ZERON_IPC_PORT".to_owned(), port.to_string());
-        if let Some(path) = lock(&self.ipc_token_file)
-            .as_ref()
-            .and_then(|path| path.to_str())
-        {
+        let token_file = match &run_token {
+            Some(file) => Some(file.path().to_path_buf()),
+            None => lock(&self.ipc_token_file).clone(),
+        };
+        if let Some(path) = token_file.as_ref().and_then(|path| path.to_str()) {
             env.insert(
                 zeron_rpc::ipc_auth::TOKEN_FILE_ENV.to_owned(),
                 path.to_owned(),
@@ -4251,9 +4318,17 @@ fn own_conversation_bot(
     /// what a run of `chat_id` would see. Run assembly calls this before every
     /// bot turn, so an attachment made a moment ago is in place with no
     /// restart; a chat with no bot is left alone.
+    ///
+    /// The same run reaches the engine's `development` pair into the home the
+    /// run stands in (issue #444). `bot_skills::sync` deliberately does not call
+    /// `ensure_home` (issue 80: it must not resurrect a deleted `BOTS.md`), so a
+    /// home made before #421 would never be seeded by its bot turning — this is
+    /// the path every turn already takes, and the seed's `.seeded` record makes
+    /// it a no-op on a home that has the pair or deleted it.
     pub(super) fn sync_bot_skills(&self, chat_id: &str) -> Option<crate::bot_skills::SyncOutcome> {
         let store = lock(&self.bots).clone()?;
         let bot = self.capability_bot(chat_id)?;
+        self.seed_development(&store, &bot);
         let library = crate::bot_skills::SkillLibrary::beside(&store);
         match crate::bot_skills::sync(&store, &library, &bot) {
             Ok(outcome) => {
@@ -4274,6 +4349,28 @@ fn own_conversation_bot(
         }
     }
 
+    /// Seed the engine's `development` pair into the home a run of `bot` stands
+    /// in, when it is there and unseeded (issue #444).
+    ///
+    /// `bot` is the effective identity of the run ([`Self::capability_bot`]), so
+    /// its id is the home the run reads its template from: the subbot's own for a
+    /// subbot, the bot's for the worker. The seed never makes a home and never
+    /// fails a turn.
+    fn seed_development(&self, store: &crate::bots::BotStore, bot: &zeron_proto::Bot) {
+        let home = store.home(&bot.id);
+        if !home.is_dir() {
+            return;
+        }
+        match crate::workflows::seed_development(&home) {
+            Ok(outcome) if !outcome.is_empty() => {
+                tracing::info!(bot = %bot.id, files = ?outcome.written, "workflows: seeded `development` into an existing home")
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(bot = %bot.id, %error, "workflows: could not seed `development`")
+            }
+        }
+    }
 
     fn workspace(&self) -> Option<crate::workspace_host::WorkspaceHost> {
         self.doc_host().and_then(|host| host.workspace().cloned())
@@ -4716,6 +4813,18 @@ fn own_conversation_bot(
         let mut runs = lock(&self.runs);
         if runs.get(chat_id).is_some_and(|h| h.run_id == run_id) {
             runs.remove(chat_id);
+        }
+    }
+
+    /// A steer boundary renamed the turn this run answers: the message that
+    /// joined it is the newest turn now, for [`SessionsEngine::answered_message`]
+    /// and everything keyed off it (a thread's cohort, issue #454).
+    fn set_answered_message(&self, chat_id: &str, run_id: &str, message_id: &str) {
+        if let Some(handle) = lock(&self.runs)
+            .get_mut(chat_id)
+            .filter(|h| h.run_id == run_id)
+        {
+            handle.user_message_id = message_id.to_owned();
         }
     }
 }
@@ -5577,12 +5686,36 @@ fn folded_text(parts: &[MessagePart]) -> String {
         .join("\n")
 }
 
+/// The user message whose turn a segment being written belongs to.
+///
+/// Every assistant entry a run writes carries this in `answers`, so a bot's
+/// answer names the reply it came from (issue #64) and a thread's chip finds the
+/// turn that handed it out (issue #408). A run can outlive one turn: a message
+/// that joins it (a steer, or the person's next message to a warm parked
+/// session) opens a turn of its own, and the entries written after its
+/// [`AgentEvent::Steered`] boundary answer *that* message instead of the prompt
+/// the run was dispatched with (issue #454).
+#[derive(Debug, Clone)]
+struct Answers {
+    message_id: String,
+}
+
+impl Answers {
+    fn new(message_id: String) -> Self {
+        Self { message_id }
+    }
+
+    fn message_id(&self) -> &str {
+        &self.message_id
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_segment<'a>(
     doc: &'a SessionDoc,
     writer: &mut Option<SegmentWriter<'a>>,
     entry_id: &str,
-    answers: &str,
+    answers: &mut Answers,
     speaker: Option<&str>,
     device_id: &str,
     started_at: i64,
@@ -5597,7 +5730,7 @@ fn sync_segment<'a>(
         // The prompt whose turn opened this entry (issue #64): a bot's answer
         // names the user message it came from, so the transcript can show which
         // reply it answers.
-        w.set_answers(answers)?;
+        w.set_answers(answers.message_id())?;
         // Whose words these are (issue #159): in a collaboration thread several
         // bots answer in one chat, so the entry itself says who spoke.
         if let Some(speaker) = speaker {
@@ -5616,7 +5749,7 @@ fn finish_segment<'a>(
     doc: &'a SessionDoc,
     writer: Option<SegmentWriter<'a>>,
     entry_id: &str,
-    answers: &str,
+    answers: &Answers,
     speaker: Option<&str>,
     device_id: &str,
     started_at: i64,
@@ -5628,7 +5761,7 @@ fn finish_segment<'a>(
         Some(w) => w.finish(&rendered, status),
         None if !folded.is_empty() => {
             let mut w = SegmentWriter::begin(doc, entry_id, device_id, started_at)?;
-            w.set_answers(answers)?;
+            w.set_answers(answers.message_id())?;
             if let Some(speaker) = speaker {
                 w.set_speaker_bot(speaker)?;
             }
@@ -6107,7 +6240,7 @@ async fn drive_run(
     // The user message whose turn these segments answer (issue #64): stamped on
     // every assistant entry the run writes, so a bot's answer can name the reply
     // it came from (a steer boundary starts a new entry, still this turn's).
-    let answers = resume_state.user_message_id.clone();
+    let mut answers = Answers::new(resume_state.user_message_id.clone());
     // Whose words the segments are, when this chat is a collaboration thread
     // (issue #159): the member it addressed, stamped on each entry it writes.
     let speaker = collaboration_speaker(&inner, &chat_id);
@@ -6137,7 +6270,7 @@ async fn drive_run(
                 doc_ref,
                 &mut writer,
                 &entry_id,
-                &answers,
+                &mut answers,
                 speaker.as_deref(),
                 &device_id,
                 segment_started,
@@ -6956,7 +7089,7 @@ async fn drive_run(
                     if dirty {
                         tracing::debug!(target: "first_word", chat = %chat_id, "segment commit");
                         if let Err(err) = sync_segment(
-                            doc_ref, &mut writer, &entry_id, &answers, speaker.as_deref(), &device_id,
+                            doc_ref, &mut writer, &entry_id, &mut answers, speaker.as_deref(), &device_id,
                             segment_started, &folded,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
@@ -7650,13 +7783,25 @@ async fn drive_run(
                 .and_then(|h| lock(&h.routed_steers).pop_front());
             // Consumed: a steer carrying the fork history delivered it to
             // this runtime's provider session.
-            if confirmed.is_some_and(|steer| steer.fork_history)
+            if confirmed.as_ref().is_some_and(|steer| steer.fork_history)
                 && let Some(session) = lock(&inner.harness_sessions)
                     .get(&chat_id)
                     .map(|known| known.session_id.clone())
                     .filter(|id| !id.is_empty())
             {
                 let _ = doc.set_fork_history_session(&session);
+            }
+            // The message this boundary confirmed opens a turn of its own: the
+            // entries written from here answer it, not the prompt the run was
+            // dispatched with, and the run's live turn moves with them — what
+            // `current_turn` reads for a thread started in this turn (#454).
+            if let Some(joined) = confirmed.as_ref().map(|steer| steer.message_id.clone())
+                && joined != answers.message_id()
+            {
+                // (The boundary closed the entry above, so no writer is left
+                // holding the previous message.)
+                answers = Answers::new(joined.clone());
+                inner.set_answered_message(&chat_id, &run_id, &joined);
             }
             continue;
         }

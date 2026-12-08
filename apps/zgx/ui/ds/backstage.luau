@@ -5,10 +5,11 @@
 -- own speech, drawn as their speaker card by default — issue #112.)
 --
 -- One compact row says who or what produced it and when, with the summary
--- that names it (the thread's title, the automation), and its details open on
--- a click: what the bot was given to read. A thread that finished is not read
--- here: its row's action opens the thread itself, in the sidepane, as a
--- thread chip does — the result body is the thread's to show.
+-- that names it (the thread's title, the automation). A thread that finished is
+-- read in its own chat, through the row's `Open thread` action: what Crosspond
+-- woke the bot with — its own prompt around the child's result — is never
+-- unfolded here (issue #434). The machinery whose body a person does read (a
+-- decline's reason, a bot's open question) keeps its details a click away.
 --
 -- What needs the person is never folded away unseen (issue #57): a row marked
 -- `attention` — a message that did not land, a thread that failed, a child
@@ -196,9 +197,25 @@ local function needs(m: Message): boolean
 	return m.attention == true
 end
 
--- Whether opening the row would show anything: a body to read, or more
--- events than the one the row already says.
+-- What this row reports on: a thread's result, or Crosspond's wake of a
+-- settled child (issue #57). What the bot was given to read under it is
+-- Crosspond's own prompt around the child's result — not a person's reading —
+-- so it is never drawn, and a run of them has nothing to unfold either. The
+-- thread is read in its own chat (`Open thread`, issue #434).
+local function thread_row(m: Message): boolean
+	local kind = (m.notice or {}).kind
+	return kind == "result" or kind == "delegation" or kind == "results" or kind == "question"
+end
+
+-- Whether opening the row would show anything a person reads: more events
+-- than the one the row already says, or the machinery's own body. A thread's
+-- row has neither (issue #434): what sits under it is Crosspond's prompt to
+-- the bot, and the thread itself is what is opened. A run of them says how
+-- many came back in its own line, and unfolds nothing.
 local function opens(m: Message): boolean
+	if thread_row(m) then
+		return false
+	end
 	if #events(m) > 1 then
 		return true
 	end
@@ -244,8 +261,13 @@ function M.thread_of(m: Message): { chat: string, title: string }?
 	return finished_thread(m)
 end
 
--- One event's details: what it was, under the row's line.
+-- One event's details, under the row's line: what it was, and the body a
+-- person reads (a decline's reason). A thread's body is never one of them: it
+-- is Crosspond's prompt to the bot (issue #434).
 local function detail(m: Message, named: boolean): Node?
+	if thread_row(m) then
+		return nil
+	end
 	local text = m.detail or ""
 	if text == "" then
 		return nil
@@ -297,7 +319,8 @@ local Row = ui.component(function(props: { m: Message, open_thread: ((chat: stri
 		-- `events`.)
 		return finished_thread(m)
 	end
-	-- One block per event the run keeps, in the order they happened.
+	-- One block per event the run keeps, in the order they happened. (A thread's
+	-- event keeps none: its body is the prompt's, issue #434.)
 	local rows = {}
 	for _, event in all() do
 		table.insert(rows, detail(event, #all() > 1))
@@ -404,10 +427,9 @@ local Row = ui.component(function(props: { m: Message, open_thread: ((chat: stri
 				end,
 			}),
 			ui.show(function(): boolean
-				-- (A routine finished thread has its action instead of a fold; one
-				-- that arrived open — the person's, like a failed thread's — keeps
-				-- its fold, to put the body away again.)
-				return opens(m) and (finished() == nil or opened(m))
+				-- (A thread's row has no fold at all: what the bot read is never
+				-- unfolded here, and the thread is opened instead — issue #434.)
+				return opens(m)
 			end, FoldButton.FoldButton {
 				label = function(): string
 					return if opened(m)
@@ -424,9 +446,9 @@ local Row = ui.component(function(props: { m: Message, open_thread: ((chat: stri
 			}),
 		},
 		ui.show(function(): boolean
-			-- (What the person has to act on is never hidden (issue #57): a row
-			-- that arrives open keeps its body, even where its action now opens
-			-- the thread. A routine finished thread is read in its own pane.)
+			-- (A thread's body is Crosspond's prompt to the bot, never a person's
+			-- reading, so no thread row unfolds (issue #434). What a person acts
+			-- on is still said in the row itself.)
 			return opened(m) and opens(m)
 		end, ui.column {
 			w_full = true,
@@ -439,7 +461,8 @@ end)
 -- The row and, beside it, the line it says for the excerpt a reply to it
 -- carries (issue #293): typed as what it is, a table called as a function.
 -- `open_thread` is what a finished thread's action opens (a lane of its child
--- chat, as a thread chip's click does); without it, the row keeps its fold.
+-- chat, as a thread chip's click does). Without it, the row says what happened
+-- and opens nothing: a thread's prompt body is never unfolded here (#434).
 type Backstage = typeof(M) & ((props: { m: Message, open_thread: ((chat: string, title: string) -> ())? }) -> Node)
 local Backstage: Backstage = setmetatable(M, {
 	__call = function(_, props: { m: Message, open_thread: ((chat: string, title: string) -> ())? }): Node

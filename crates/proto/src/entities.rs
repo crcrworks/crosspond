@@ -403,6 +403,14 @@ pub struct Chat {
     /// place among the bot's chats instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_chat_number: Option<u32>,
+    /// The chat whose bot opened this one, when a bot made it for itself
+    /// (issue #455): provenance the engine stamps from the calling
+    /// conversation, never the caller, so the person can read which chat
+    /// started a new top-level conversation. It grants nothing and is absent
+    /// on every other chat — a bot's main conversation, a thread it started,
+    /// and every chat a person made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by_chat_id: Option<String>,
 }
 
 /// A chat put to sleep ([`Chat::sleep`]).

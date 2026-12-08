@@ -19,7 +19,8 @@ struct Fixture {
 async fn call(plugins: &Plugins, method: &str, params: Value) -> Value {
     // Allowing and signing as Crosspond's consent window does: with a review.
     let params = super::authority_tests::as_consent_window(plugins, method, params).await;
-    match plugins.dispatch(method, params).await {
+    // The person's own app is the caller these tests act as.
+    match zeron_rpc::with_caller(zeron_rpc::Caller::Local, plugins.dispatch(method, params)).await {
         Ok(RpcReply::Value(value)) => value,
         Ok(RpcReply::Stream(_)) => panic!("{method} streamed"),
         Err(error) => json!({ "rpc_error": error.to_string() }),

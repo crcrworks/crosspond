@@ -287,6 +287,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
             bot_id: None,
         title_auto: None,
         bot_chat_number: None,
+        created_by_chat_id: None,
     }
 }
 
@@ -854,6 +855,7 @@ fn subbot(id: &str, name: &str, scope: zeron_proto::SubbotScope) -> zeron_proto:
     zeron_proto::Subbot {
         id: id.into(),
         name: name.into(),
+        description: None,
         scope,
         owner_bot_id: None,
         device_id: "dev-a".into(),
@@ -883,6 +885,7 @@ fn subbots_round_trip_through_every_mutator() {
 
     let read = ws.subbot("ada-reviewer").unwrap().expect("the row");
     assert_eq!(read.name, "reviewer");
+    assert!(read.description.is_none(), "nobody described it yet");
     assert_eq!(read.scope, zeron_proto::SubbotScope::Own);
     assert_eq!(read.owner_bot_id.as_deref(), Some("ada"));
     assert_eq!(read.device_id, device);
@@ -892,6 +895,21 @@ fn subbots_round_trip_through_every_mutator() {
     assert_eq!(ws.read_subbots().unwrap().len(), 1);
 
     assert!(ws.rename_subbot("ada-reviewer", "auditor").unwrap());
+    // What it is for (issue #452): the line a parent bot reads beside the name,
+    // written alone and taken away again without touching the rest.
+    assert!(
+        ws.set_subbot_description("ada-reviewer", Some("Reviews a diff, never the author."))
+            .unwrap()
+    );
+    assert_eq!(
+        ws.subbot("ada-reviewer").unwrap().expect("the row").description.as_deref(),
+        Some("Reviews a diff, never the author.")
+    );
+    assert!(
+        ws.set_subbot_description("ada-reviewer", None).unwrap(),
+        "a described row can be undescribed"
+    );
+    assert!(ws.subbot("ada-reviewer").unwrap().expect("the row").description.is_none());
     assert!(
         ws.set_subbot_model(
             "ada-reviewer",
@@ -3857,7 +3875,6 @@ fn a_bots_thread_limits_travel_with_its_row() {
 
     // Set on the other device: the limits are part of the row, so they arrive.
     let limits = zeron_proto::BotThreadLimits {
-        per_turn: Some(5),
         open_per_bot: None,
         max_per_task: Some(30),
     };
@@ -3865,11 +3882,10 @@ fn a_bots_thread_limits_travel_with_its_row() {
     server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
     assert_eq!(host.bot("ada").unwrap().unwrap().thread_limits, limits);
 
-    // Written whole: an update replaces all three, and an upsert with none
+    // Written whole: an update replaces both caps, and an upsert with none
     // clears them (the row is re-asserted).
     std::thread::sleep(std::time::Duration::from_millis(3));
     let only_open = zeron_proto::BotThreadLimits {
-        per_turn: None,
         open_per_bot: Some(9),
         max_per_task: None,
     };
