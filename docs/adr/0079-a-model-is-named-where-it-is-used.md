@@ -1,4 +1,4 @@
-# 0076 — A model is named where it is used, not in a catalog
+# 0079 — A model is named where it is used, not in a catalog
 
 - Status: Accepted (implemented: the Model catalog removed from
   `apps/zgx/ui/screens/settings/bots.luau`, `apps/zgx/ui/account/models.luau`

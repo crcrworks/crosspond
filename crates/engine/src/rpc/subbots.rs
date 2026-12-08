@@ -271,6 +271,10 @@ impl EngineRpc {
         struct Params {
             subbot_id: String,
             name: String,
+            /// When to use it, in the person's words (issue #452). Omitted is
+            /// "not described", which is what every row before the field did.
+            #[serde(default)]
+            description: Option<String>,
             scope: SubbotScope,
             #[serde(default)]
             owner_bot_id: Option<String>,
@@ -302,8 +306,9 @@ impl EngineRpc {
                  {WORKER_NAME} (`<botId>{WORKER_ID_SEPARATOR}`), so the two would be the same identity"
             )));
         }
-        let name = p.name.trim();
-        subs::check_name(name).map_err(failed)?;
+        let name = subs::clean_name(&p.name).map_err(failed)?;
+        let description =
+            Subbot::clean_description(p.description.as_deref()).map_err(RpcError::BadParams)?;
         // The owner is the bot the subbot answers for, and — for an own subbot
         // — the ceiling its capability is checked against. A shared subbot
         // answers for every bot, so there is no single ceiling to check at
@@ -361,7 +366,8 @@ impl EngineRpc {
         };
         let subbot = Subbot {
             id: id.to_string(),
-            name: name.to_string(),
+            name: name.clone(),
+            description,
             scope: p.scope,
             owner_bot_id: owner,
             device_id,
@@ -398,7 +404,48 @@ impl EngineRpc {
             #[serde(default)]
             bot_id: Option<String>,
         }
-        let p: Params = super::parse_params(params)?;
+        let mut p: Params = super::parse_params(params)?;
+        // An agent reads only its own bot's identities: a run of one bot
+        // naming another's id used to get that bot's rows (its home, its
+        // model, its memory policy) — review round 3. A chatless agent and a
+        // lost caller are already refused above; this is the "names a
+        // different bot" case, which is narrowed rather than refused so a
+        // bot's own call keeps working however it spells its own id.
+        //
+        // "Its own bot" is the chat row's `botId`, not the bot's *conversation*
+        // (`bot_conversation`): a thread a bot started carries the bot's id and
+        // is still that bot's work, and asking the stricter question here made
+        // a thread's listing error where it used to answer `[]`. A run whose
+        // chat belongs to no bot reads none.
+        if let Some(calling) = super::bot_threads::calling_chat() {
+            let own = self
+                .workspace
+                .chat(&calling)
+                .map_err(failed)?
+                .and_then(|chat| chat.bot_id)
+                .filter(|id| !id.is_empty());
+            let Some(own) = own else {
+                return Err(RpcError::Failed(format!(
+                    "A run reads the identities of the bot whose chat it runs in, and {calling} is no bot's"
+                )));
+            };
+            // The settings bot is the exception, and the same one the write
+            // side already makes: it administers every bot's subbots
+            // (`subbot_for_edit`: "the app's footing"), so it must be able to
+            // read what it may edit. Narrowing it to its own would let it
+            // create a bot's subbot and then never list or verify it — which
+            // is exactly the workflow its instructions describe.
+            if !crate::settings_bot::is_settings(&own) {
+                match p.bot_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
+                    Some(named) if named != own => {
+                        return Err(RpcError::Failed(format!(
+                            "That bot isn't yours: a run reads the identities of the bot whose chat it runs in ({own})"
+                        )));
+                    }
+                    _ => p.bot_id = Some(own),
+                }
+            }
+        }
         let rows = self.subbot_rows()?;
         let subbots = match p.bot_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
             Some(bot_id) => {
@@ -431,6 +478,12 @@ impl EngineRpc {
             subbot_id: String,
             #[serde(default)]
             name: Option<String>,
+            /// When to use it (issue #452). A field left out is left alone, so
+            /// `clearDescription` is how a description is taken away.
+            #[serde(default)]
+            description: Option<String>,
+            #[serde(default)]
+            clear_description: bool,
             #[serde(default)]
             model: Option<SubbotModel>,
             #[serde(default)]
@@ -467,11 +520,31 @@ impl EngineRpc {
                     subbot.id
                 )));
             }
-            Some(name) => {
-                subs::check_name(name).map_err(failed)?;
-                Some(name.trim().to_string())
-            }
+            Some(name) => Some(subs::clean_name(name).map_err(failed)?),
             None => None,
+        };
+        if p.clear_description && p.description.is_some() {
+            return Err(RpcError::BadParams(
+                "clearDescription and description say two things: take the description away, or \
+                 write one, not both"
+                    .into(),
+            ));
+        }
+        // The worker is the bot itself: its description would be the bot's own
+        // identity, and the prompt introduces the bot before it lists its
+        // specialists, so the worker is never one of them (issue #452).
+        if subbot.is_worker() && (p.description.is_some() || p.clear_description) {
+            return Err(RpcError::Failed(format!(
+                "the {WORKER_NAME} is the bot itself, so it needs no description: describe a \
+                 subbot of its own instead"
+            )));
+        }
+        let description = match (p.clear_description, p.description.as_deref()) {
+            (true, _) => Some(None),
+            (false, Some(text)) => {
+                Some(Subbot::clean_description(Some(text)).map_err(RpcError::BadParams)?)
+            }
+            (false, None) => None,
         };
         if let Some(model) = p.model.as_ref() {
             self.check_model(ceiling.as_ref(), model).await?;
@@ -518,6 +591,11 @@ impl EngineRpc {
         if let Some(name) = name.as_deref() {
             self.workspace
                 .rename_subbot(&subbot.id, name)
+                .map_err(failed)?;
+        }
+        if let Some(description) = description.as_ref() {
+            self.workspace
+                .set_subbot_description(&subbot.id, description.as_deref())
                 .map_err(failed)?;
         }
         if let Some(model) = p.model.as_ref() {

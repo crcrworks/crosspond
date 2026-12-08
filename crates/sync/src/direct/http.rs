@@ -152,6 +152,16 @@ impl HttpReply {
         }
     }
 
+    /// A JSON body with the matching content type — what `/healthz` and the
+    /// pairing routes answer.
+    pub fn json(status: u16, value: &serde_json::Value) -> Self {
+        Self {
+            status,
+            headers: vec![("content-type", "application/json".into())],
+            body: value.to_string().into_bytes(),
+        }
+    }
+
     pub fn not_found() -> Self {
         Self::text(404, r#"{"error":"not found"}"#)
     }

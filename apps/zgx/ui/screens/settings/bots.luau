@@ -461,7 +461,15 @@ local RoleRow = ui.component(function(props: { row: subbots.RoleRow }): Node
 	local function choices(): { any }
 		local out: { any } = { { value = "", label = ui.t("settings.bots.roles.unbound") } }
 		for _, s in subbots.pickable() do
-			table.insert(out, { value = s.id, label = s.name, description = subbots.describe(s) })
+			-- What it is for comes first (issue #452): a role picker's job is to
+			-- choose the specialist, and the model it runs is a detail.
+			local hint = subbots.hint(s)
+			local model = subbots.describe(s)
+			table.insert(out, {
+				value = s.id,
+				label = s.name,
+				description = if hint then `{hint} · {model}` else model,
+			})
 		end
 		return out
 	end
@@ -599,12 +607,6 @@ local LimitRows = ui.component(function(): Node
 		}
 	end
 	return ds.Settings.Group {
-		row(
-			"perTurn",
-			"settings-bots-limits-per-turn",
-			ui.t("settings.bots.limits.per_turn"):get(),
-			ui.t("settings.bots.limits.per_turn_description"):get()
-		),
 		row(
 			"openPerBot",
 			"settings-bots-limits-open",

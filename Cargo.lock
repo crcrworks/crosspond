@@ -8798,6 +8798,7 @@ dependencies = [
  "block2",
  "chrono",
  "futures",
+ "gethostname",
  "loro",
  "loro-protocol",
  "rcgen",
@@ -8940,6 +8941,7 @@ dependencies = [
  "image",
  "mlua",
  "naga",
+ "serde_json",
  "thiserror 2.0.20",
 ]
 

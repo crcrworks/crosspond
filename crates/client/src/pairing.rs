@@ -28,6 +28,9 @@ pub struct PairedHost {
     pub token: String,
     /// Lowercase hex SHA-256 of the host's certificate (`pin=`).
     pub fingerprint: String,
+    /// The host's machine name, when the string carried one (`name=`): the
+    /// same name the host's own screen and its device row use (issue #436 §4).
+    pub name: Option<String>,
 }
 
 /// Whole-request budget for one probe: a phone on the wrong network should
@@ -44,7 +47,14 @@ impl PairedHost {
             port: pairing.port,
             token: pairing.token,
             fingerprint: pairing.fingerprint,
+            name: pairing.name,
         })
+    }
+
+    /// The name a device list shows for this host: the pairing string's
+    /// `name=`, else the dialled host (MagicDNS or address).
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.host)
     }
 
     /// Dial the host once and prove what the string claims: the certificate

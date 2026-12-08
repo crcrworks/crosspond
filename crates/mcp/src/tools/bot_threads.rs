@@ -23,6 +23,20 @@ use super::Tools;
 
 pub(super) const CREATE_THREAD: &str = "create_thread";
 pub(super) const BOT_THREAD_STATUS: &str = "bot_thread_status";
+pub(super) const NEW_BOT_CONVERSATION: &str = "new_bot_conversation";
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NewBotConversationArgs {
+    /// What the new conversation is called in the person's sidebar. Omitted,
+    /// it takes the engine's placeholder (`Ada 2`) and the first turn's prompt
+    /// names it like any other chat's.
+    title: Option<String>,
+    /// A name to give the new chat, so a retried call returns that chat rather
+    /// than making a second one. Omitted, every call is a new conversation —
+    /// which is what the control means.
+    chat_id: Option<String>,
+}
 
 #[derive(Deserialize)]
 pub(super) struct CreateThreadArgs {
@@ -104,6 +118,44 @@ impl Tools {
         Ok(json!({
             "thread": thread,
             "note": "Started in the background. Its result comes back to this conversation as a `[result for …]` turn, so end your turn when you have nothing else to do — don't poll. A follow-up on this thread is `send_message` to it: it reopens the thread and its answer comes back here the same way.",
+        }))
+    }
+
+    /// Open one more conversation of your own: a top-level chat the person
+    /// talks to you in, as itself — the bot's own `NewBotChat` (issue #455).
+    ///
+    /// No `botId` travels: the engine takes the bot from the conversation that
+    /// is calling, so this can never open a chat as another bot, and a chat
+    /// that is not your own conversation is refused by name. The engine also
+    /// bounds it (issue #425): you may hold at most a small number of
+    /// conversations at once and open a few for yourself in a day, and past
+    /// either you are told the number and the reason rather than quietly
+    /// trimmed. A person's own `+` is neither counted nor bounded.
+    pub(super) async fn new_bot_conversation(
+        &self,
+        args: NewBotConversationArgs,
+    ) -> anyhow::Result<Value> {
+        let title = args
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty());
+        let chat_id = args
+            .chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let answer = self
+            .zeron
+            .call(
+                methods::NEW_BOT_CONVERSATION,
+                json!({ "title": title, "chatId": chat_id }),
+            )
+            .await?;
+        Ok(json!({
+            "chatId": answer["chatId"],
+            "created": answer["created"],
+            "note": "A top-level conversation of your own, listed beside your other chats — not a thread (work to hand off is `create_thread`, and its result comes back to the chat that started it), and not where your threads report back. The person talks to you there as they do anywhere. The engine bounds how many you hold and how many you open for yourself in a day. Say which chat you opened and why — this is a new place for the person to read.",
         }))
     }
 

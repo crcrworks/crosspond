@@ -1033,6 +1033,13 @@ pub struct EngineRpc {
     /// Direct sync as this runtime serves it (ADR 0038), for `GetDirectSync`:
     /// off in a bare test assembly, which serves no listener.
     direct_sync: crate::direct_sync::DirectSyncStatus,
+    /// The bots' own Dashboard scripts (issue #425, Phase 2): read from their
+    /// homes and watched, so a rewritten file reaches every Dashboard showing
+    /// it. One per engine: the watch and the readers share its signal.
+    bot_dashboards: crate::bot_dashboards::BotDashboards,
+    /// This runtime's direct listener, when it serves one: the devices it
+    /// lets in and the pairing asks waiting for a person (issue #436 §4).
+    direct: Option<std::sync::Arc<zeron_sync::direct::DirectServer>>,
     engine_info: EngineInfo,
 }
 
@@ -1068,6 +1075,7 @@ impl EngineRpc {
             },
             build: Some(crate::build_id().to_owned()),
         };
+        let bot_dashboards = crate::bot_dashboards::BotDashboards::new(repos.data_dir());
         let github = GitHubCli::new().with_store(repos.data_dir());
         let forge: std::sync::Arc<dyn crate::ForgePublisher> =
             std::sync::Arc::new(crate::source_control::GitHubForge::new());
@@ -1101,6 +1109,8 @@ impl EngineRpc {
             mcp_servers: None,
             desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
+            bot_dashboards,
+            direct: None,
             engine_info,
         }
     }
@@ -1117,6 +1127,16 @@ impl EngineRpc {
     /// The GUI machines, when this engine has a supervisor.
     pub(crate) fn desktops(&self) -> Option<&std::sync::Arc<zeron_desktop::Supervisor>> {
         self.desktops.as_ref()
+    }
+
+    /// Attach this runtime's direct listener (the direct-device methods).
+    #[must_use]
+    pub fn with_direct_server(
+        mut self,
+        direct: Option<std::sync::Arc<zeron_sync::direct::DirectServer>>,
+    ) -> Self {
+        self.direct = direct;
+        self
     }
 
     /// Attach the plugins service (the Plugin* methods).
@@ -2966,6 +2986,8 @@ fn forwardable(method: &str) -> bool {
     matches!(
         method,
         methods::FORK_SIDE_CHAT
+            | methods::LIST_DIRECT_DEVICES
+            | methods::RESOLVE_DIRECT_DEVICE
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -3145,6 +3167,12 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_MCP_SERVERS
             | methods::WATCH_MCP_SERVERS
             | methods::REFRESH_MCP_SERVERS
+            // A bot's Dashboard script lives in its home, on one device — the
+            // one that runs it. The app shows the Dashboard from wherever it
+            // is, so it asks that device for the file (issue #425, Phase 2).
+            | methods::GET_BOT_DASHBOARD
+            | methods::LIST_BOT_DASHBOARDS
+            | methods::WATCH_BOT_DASHBOARD
     )
 }
 
@@ -3163,11 +3191,13 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_WORKSPACE_GIT_STATUS
             | methods::WATCH_CHECKOUT_CHANGE_REQUEST
             | methods::WATCH_WORKSPACE_FILES
+            | methods::WATCH_DESKTOP
             | methods::UPDATE_STATUS
             | methods::WATCH_HARNESS_UPDATES
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
             | methods::WATCH_BOTS
+            | methods::WATCH_BOT_DASHBOARD
     )
 }
 
@@ -3792,6 +3822,8 @@ impl EngineRpc {
     /// a debug build's threads run near their end in it.
     fn delegation(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
         match method {
+            methods::LIST_DIRECT_DEVICES => return self.list_direct_devices(),
+            methods::RESOLVE_DIRECT_DEVICE => return self.resolve_direct_device(params),
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
                 let child = self
@@ -3883,6 +3915,117 @@ impl EngineRpc {
                 RpcReply::value(&setting.status())
             }
             _ => Err(RpcError::UnknownMethod(method.to_owned())),
+        }
+    }
+
+    /// `ListDirectDevices {targetDeviceId?}`: this machine's direct listener,
+    /// as its person sees it — the devices it lets in (own entry first) and
+    /// the pairing asks waiting for them to answer (issue #436 §4).
+    fn list_direct_devices(&self) -> Result<RpcReply, RpcError> {
+        let Some(direct) = &self.direct else {
+            return RpcReply::value(&serde_json::json!({
+                "listening": false,
+                "name": crate::local_device_name(self.doc_host.device_id()),
+                "port": serde_json::Value::Null,
+                "devices": [],
+                "requests": [],
+            }));
+        };
+        let devices: Vec<serde_json::Value> = direct
+            .devices()
+            .into_iter()
+            .map(|device| {
+                serde_json::json!({
+                    "id": device.id,
+                    "name": device.name,
+                    "platform": device.platform,
+                    "pairedAt": device.paired_at,
+                    // The bearer is never listed: the list says who is in,
+                    // not what they hold. `isHost` cannot be revoked (its
+                    // self-client needs it); `legacy` is the pre-#436 shared
+                    // token, revocable like any other device.
+                    "isHost": device.id == zeron_sync::direct::pairing::DEFAULT_DEVICE_ID,
+                    "legacy": device.legacy,
+                })
+            })
+            .collect();
+        let requests: Vec<serde_json::Value> = direct
+            .pending_pair_requests()
+            .into_iter()
+            .map(|request| {
+                serde_json::json!({
+                    "id": request.id,
+                    "name": request.name,
+                    "platform": request.platform,
+                    "requestedAt": request.requested_at,
+                    // A device that stopped polling is still listed (a person
+                    // may look), but approving it mints nothing.
+                    "live": request.live,
+                })
+            })
+            .collect();
+        RpcReply::value(&serde_json::json!({
+            "listening": true,
+            "name": direct.device_name(),
+            "port": direct.port(),
+            "fingerprint": direct.fingerprint(),
+            "devices": devices,
+            "requests": requests,
+        }))
+    }
+
+    /// `ResolveDirectDevice {requestId, approve}` or `{deviceId}`: a person's
+    /// click on this host — approve/refuse an ask, or revoke a device.
+    fn resolve_direct_device(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        let Some(direct) = &self.direct else {
+            return Err(RpcError::Failed(
+                "this device does not serve a direct listener".into(),
+            ));
+        };
+        if let Some(device_id) = params
+            .get("deviceId")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let revoked = direct.revoke_device(device_id);
+            if !revoked {
+                return Err(RpcError::BadParams(format!(
+                    "{device_id} isn't a device this host lets in"
+                )));
+            }
+            return RpcReply::value(&serde_json::json!({ "ok": true, "revoked": device_id }));
+        }
+        let Some(request_id) = params
+            .get("requestId")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            return Err(RpcError::BadParams(
+                "ResolveDirectDevice needs a requestId or a deviceId".into(),
+            ));
+        };
+        let approve = params
+            .get("approve")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if approve {
+            match direct.approve_pairing(request_id) {
+                Some(device) => RpcReply::value(&serde_json::json!({
+                    "ok": true,
+                    "approved": { "id": device.id, "name": device.name },
+                })),
+                None => Err(RpcError::BadParams(format!(
+                    "no pairing request {request_id} is waiting"
+                ))),
+            }
+        } else if direct.refuse_pairing(request_id) {
+            RpcReply::value(&serde_json::json!({ "ok": true, "refused": request_id }))
+        } else {
+            Err(RpcError::BadParams(format!(
+                "no pairing request {request_id} is waiting"
+            )))
         }
     }
 }
@@ -4783,6 +4926,8 @@ impl RpcService for EngineRpc {
             | methods::UPDATE_DELEGATED_TASK
             | methods::NOTE_HANDED
             | methods::LIST_DELEGATED_TASKS
+            | methods::LIST_DIRECT_DEVICES
+            | methods::RESOLVE_DIRECT_DEVICE
             | methods::GET_ASYNC_DELEGATION
             | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),
             methods::STOP_WAITING => {
@@ -5100,6 +5245,7 @@ impl RpcService for EngineRpc {
             methods::SET_BOT_MEMORY => self.set_bot_file(params, crate::bots::MEMORY_FILE),
             methods::OPEN_BOT_CONVERSATION => self.open_bot_conversation(params),
             methods::NEW_BOT_CHAT => self.new_bot_chat(params),
+            methods::NEW_BOT_CONVERSATION => self.new_bot_conversation(params),
             methods::LINK_BOT_PROJECT => self.link_bot_project(params),
             methods::UNLINK_BOT_PROJECT => self.unlink_bot_project(params),
             methods::MEMORY_SEARCH => self.memory_search(params),
@@ -5160,6 +5306,9 @@ impl RpcService for EngineRpc {
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
+            methods::GET_BOT_DASHBOARD => self.get_bot_dashboard(params),
+            methods::LIST_BOT_DASHBOARDS => self.list_bot_dashboards(params),
+            methods::WATCH_BOT_DASHBOARD => self.watch_bot_dashboard(params),
             // A write that can drive the run to a stage's gate publishes forge
             // steps first (issue #292): box the futures that may hold one, so
             // the dispatcher's own frame stays small.
@@ -6632,6 +6781,10 @@ impl RpcService for EngineRpc {
             | methods::DESKTOP_MACHINES
             | methods::DESKTOP_STOP
             | methods::DESKTOP_TICKET
+            | methods::WATCH_DESKTOP
+            | methods::DESKTOP_FRAMES
+            | methods::DESKTOP_TAKEOVER
+            | methods::DESKTOP_INPUT
             | methods::DESKTOP_SETTINGS => self.desktop_rpc(method, params).await,
             methods::RUN_COMMAND => {
                 let p: RunCommandParams = parse_params(params)?;
@@ -7213,12 +7366,17 @@ mod tests {
             ("worker", orchestrator.as_str(), None),
             ("side", "ordinary", Some("ordinary")),
         ] {
-            rpc.handle(
-                methods::MUTATE,
-                serde_json::json!({"op":"createChat", "chatId":chat,
-                    "parentChatId":parent, "deviceId":core.device_id,
-                    "config":{"harness":"codex","sandbox":"workspace-write"}}),
-            )
+            // The app's own call (`Local`): a bare `handle` has no caller,
+            // which the agent gate refuses on purpose (issue #433).
+            zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+                rpc.handle(
+                    methods::MUTATE,
+                    serde_json::json!({"op":"createChat", "chatId":chat,
+                        "parentChatId":parent, "deviceId":core.device_id,
+                        "config":{"harness":"codex","sandbox":"workspace-write"}}),
+                )
+                .await
+            })
             .await
             .unwrap();
             let row = core.workspace.chat(chat).unwrap().unwrap();
@@ -7262,7 +7420,11 @@ mod tests {
             if let Some(kind) = kind {
                 params["childKind"] = kind.into();
             }
-            rpc.handle(methods::MUTATE, params).await.unwrap();
+            zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+                rpc.handle(methods::MUTATE, params).await
+            })
+            .await
+            .unwrap();
             let row = core.workspace.chat(chat).unwrap().unwrap();
             assert_eq!(row.child_kind, expected, "{chat}");
         }
@@ -7283,7 +7445,15 @@ mod tests {
         let lease = rpc.voice.reserve("voice-origin").unwrap();
         let owner = rpc.voice.own(lease).unwrap();
         for method in [methods::QUEUE_COMMAND, methods::QUEUE_MESSAGE] {
-            let error = match rpc.handle(method, serde_json::json!({"originChatId":"voice-origin","targetDeviceId":"remote","chatId":"other"})).await {
+            let sent = zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+                rpc.handle(
+                    method,
+                    serde_json::json!({"originChatId":"voice-origin","targetDeviceId":"remote","chatId":"other"}),
+                )
+                .await
+            })
+            .await;
+            let error = match sent {
                 Err(error) => error,
                 Ok(_) => panic!("offline remote routing unexpectedly succeeded"),
             };
@@ -7293,12 +7463,15 @@ mod tests {
         }
         // Voice origin follows the same forwarding boundary as ordinary MCP
         // calls; this fixture has no relay configured.
-        rpc.handle(
-            methods::MUTATE,
-            serde_json::json!({"op":"createChat", "chatId":"remote-grok",
-                "originChatId":"voice-origin", "deviceId":"remote",
-                "config":{"harness":"grok","sandbox":"workspace-write"}}),
-        )
+        zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+            rpc.handle(
+                methods::MUTATE,
+                serde_json::json!({"op":"createChat", "chatId":"remote-grok",
+                    "originChatId":"voice-origin", "deviceId":"remote",
+                    "config":{"harness":"grok","sandbox":"workspace-write"}}),
+            )
+            .await
+        })
         .await
         .unwrap();
         let chat = core.workspace.chat("remote-grok").unwrap().unwrap();
@@ -7376,13 +7549,18 @@ mod tests {
         assert_eq!(registry.descriptors()[0].enabled, Some(false));
         let result = if mode == "cancel" {
             let rpc = rpc.clone();
-            let task = tokio::spawn(async move {
-                rpc.handle(
-                    methods::INSTALL_HARNESS,
-                    serde_json::json!({"harness": "codex"}),
-                )
-                .await
-            });
+            // The app's own call (`Local`): the spawned task starts with no
+            // caller, which the agent gate refuses on purpose (issue #433).
+            let task = tokio::spawn(zeron_rpc::with_caller(
+                zeron_rpc::Caller::Local,
+                async move {
+                    rpc.handle(
+                        methods::INSTALL_HARNESS,
+                        serde_json::json!({"harness": "codex"}),
+                    )
+                    .await
+                },
+            ));
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while !root.join("ready").exists() {
                     tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -7392,16 +7570,30 @@ mod tests {
             .unwrap();
             // A second service for the same device must share the in-flight guard.
             let other = core.rpc_service();
+            let clash = zeron_rpc::with_caller(
+                zeron_rpc::Caller::Local,
+                other.handle(methods::INSTALL_HARNESS, params.clone()),
+            )
+            .await;
             assert!(
-                matches!(other.handle(methods::INSTALL_HARNESS, params.clone()).await, Err(RpcError::Failed(e)) if e == "already installing")
+                matches!(clash, Err(RpcError::Failed(e)) if e == "already installing")
             );
-            other.handle(methods::CANCEL_INSTALL, params).await.unwrap();
+            zeron_rpc::with_caller(
+                zeron_rpc::Caller::Local,
+                other.handle(methods::CANCEL_INSTALL, params),
+            )
+            .await
+            .unwrap();
             tokio::time::timeout(std::time::Duration::from_secs(5), task)
                 .await
                 .unwrap()
                 .unwrap()
         } else {
-            rpc.handle(methods::INSTALL_HARNESS, params).await
+            zeron_rpc::with_caller(
+                zeron_rpc::Caller::Local,
+                rpc.handle(methods::INSTALL_HARNESS, params),
+            )
+            .await
         };
         match mode {
             "success" | "npm" => {

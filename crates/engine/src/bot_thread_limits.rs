@@ -1,9 +1,9 @@
 //! This device's thread limits for bots: the tier under a bot's own overrides
 //! (issue #406).
 //!
-//! The three caps on a bot's threads — per turn, open at once, per task — used
-//! to be `pub const`s and nothing else. They are still constants
-//! ([`PER_TURN_RANGE`], [`OPEN_PER_BOT_RANGE`], [`MAX_PER_TASK_RANGE`]): what
+//! The caps on a bot's threads — open at once, and per task — used to be
+//! `pub const`s and nothing else. They are still constants
+//! ([`OPEN_PER_BOT_RANGE`], [`MAX_PER_TASK_RANGE`]): what
 //! this store adds is a person's choice, on this device, over them, and what a
 //! bot's own row adds over that (see [`BotThreadLimits`] on [`zeron_proto::Bot`]).
 //!
@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use zeron_proto::{
-    BotThreadLimits, BotThreadLimitsStatus, MAX_PER_TASK_RANGE, OPEN_PER_BOT_RANGE, PER_TURN_RANGE,
+    BotThreadLimits, BotThreadLimitsStatus, MAX_PER_TASK_RANGE, OPEN_PER_BOT_RANGE,
 };
 
 use crate::EngineError;
@@ -69,7 +69,6 @@ impl ThreadLimitPreferences {
     /// so a save either lands whole or changes nothing.
     pub async fn set(&self, next: BotThreadLimits) -> Result<BotThreadLimitsStatus, EngineError> {
         for (value, range, name) in [
-            (next.per_turn, PER_TURN_RANGE, "threads per turn"),
             (
                 next.open_per_bot,
                 OPEN_PER_BOT_RANGE,
@@ -109,7 +108,6 @@ fn sanitized(limits: BotThreadLimits) -> BotThreadLimits {
         value.filter(|value| range.contains(*value))
     };
     BotThreadLimits {
-        per_turn: keep(limits.per_turn, PER_TURN_RANGE),
         open_per_bot: keep(limits.open_per_bot, OPEN_PER_BOT_RANGE),
         max_per_task: keep(limits.max_per_task, MAX_PER_TASK_RANGE),
     }
@@ -129,25 +127,23 @@ mod tests {
         );
         let saved = prefs
             .set(BotThreadLimits {
-                per_turn: Some(6),
-                open_per_bot: None,
+                open_per_bot: Some(9),
                 max_per_task: Some(30),
             })
             .await
             .unwrap();
-        assert_eq!(saved.resolved.per_turn, 6);
-        assert_eq!(saved.resolved.open_per_bot, OPEN_PER_BOT_RANGE.default);
+        assert_eq!(saved.resolved.open_per_bot, 9);
         assert_eq!(saved.resolved.max_per_task, 30);
         let reloaded = ThreadLimitPreferences::open(tmp.path());
         assert_eq!(reloaded.status(), saved);
         // A device value over the constant, and a bot's own over the device.
         let bot = BotThreadLimits {
-            per_turn: Some(2),
+            open_per_bot: Some(2),
             ..BotThreadLimits::default()
         };
         let resolved = zeron_proto::ResolvedThreadLimits::resolve(&bot, &saved.settings);
-        assert_eq!(resolved.per_turn, 2);
-        assert_eq!(resolved.open_per_bot, OPEN_PER_BOT_RANGE.default);
+        assert_eq!(resolved.open_per_bot, 2);
+        assert_eq!(resolved.max_per_task, 30);
     }
 
     #[tokio::test]
@@ -157,11 +153,7 @@ mod tests {
         let original = prefs.status();
         for limits in [
             BotThreadLimits {
-                per_turn: Some(0),
-                ..BotThreadLimits::default()
-            },
-            BotThreadLimits {
-                per_turn: Some(9),
+                open_per_bot: Some(0),
                 ..BotThreadLimits::default()
             },
             BotThreadLimits {
@@ -188,7 +180,7 @@ mod tests {
         assert!(
             prefs
                 .set(BotThreadLimits {
-                    per_turn: Some(5),
+                    open_per_bot: Some(5),
                     ..BotThreadLimits::default()
                 })
                 .await
@@ -203,16 +195,14 @@ mod tests {
         for data in [
             "broken",
             "{}",
-            r#"{"perTurn":0}"#,
-            r#"{"perTurn":99,"openPerBot":2}"#,
+            r#"{"openPerBot":0}"#,
+            // A per-turn cap a newer build no longer has: an unknown field,
+            // ignored rather than read as one of this build's.
+            r#"{"perTurn":3,"openPerBot":2}"#,
         ] {
             std::fs::write(tmp.path().join("thread-limits.json"), data).unwrap();
             let prefs = ThreadLimitPreferences::open(tmp.path());
             let limits = prefs.settings();
-            assert!(
-                limits.per_turn.is_none_or(|v| PER_TURN_RANGE.contains(v)),
-                "{data}"
-            );
             assert!(
                 limits
                     .open_per_bot
@@ -223,11 +213,11 @@ mod tests {
         // One field out of range costs that field, not the others.
         std::fs::write(
             tmp.path().join("thread-limits.json"),
-            r#"{"perTurn":99,"openPerBot":2}"#,
+            r#"{"openPerBot":99,"maxPerTask":30}"#,
         )
         .unwrap();
         let limits = ThreadLimitPreferences::open(tmp.path()).settings();
-        assert_eq!(limits.per_turn, None);
-        assert_eq!(limits.open_per_bot, Some(2));
+        assert_eq!(limits.open_per_bot, None);
+        assert_eq!(limits.max_per_task, Some(30));
     }
 }

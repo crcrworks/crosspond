@@ -47,7 +47,7 @@ test("a thread under a thread opens its chat from its row", function()
 	app:frames(30)
 	app:click('role:button "Open Review · review · Fix the invoice import"')
 	app:frames(30)
-	expect(app:state("calls")).to_contain("open_lane:z1:side_chat:k12r")
+	expect(app:state("calls")).to_contain("open_lane:z1:subagent:k12r")
 	expect(app:error()).to_be(nil)
 end)
 

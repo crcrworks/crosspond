@@ -529,7 +529,7 @@ impl EngineRpc {
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
     }
 
-    /// `SetBotThreadLimits {botId, perTurn?, openPerBot?, maxPerTask?}` → the
+    /// `SetBotThreadLimits {botId, openPerBot?, maxPerTask?}` → the
     /// bot row: this bot's own thread limits, over this device's (issue #406).
     ///
     /// Written whole, like the capability sets, so two devices editing at once
@@ -546,8 +546,6 @@ impl EngineRpc {
         struct Params {
             bot_id: String,
             #[serde(default)]
-            per_turn: Option<u32>,
-            #[serde(default)]
             open_per_bot: Option<u32>,
             #[serde(default)]
             max_per_task: Option<u32>,
@@ -555,16 +553,10 @@ impl EngineRpc {
         let p: Params = super::parse_params(params)?;
         let bot = self.bot_for_capabilities(&p.bot_id)?;
         let limits = zeron_proto::BotThreadLimits {
-            per_turn: p.per_turn,
             open_per_bot: p.open_per_bot,
             max_per_task: p.max_per_task,
         };
         for (value, range, name) in [
-            (
-                limits.per_turn,
-                zeron_proto::PER_TURN_RANGE,
-                "threads per turn",
-            ),
             (
                 limits.open_per_bot,
                 zeron_proto::OPEN_PER_BOT_RANGE,
@@ -864,12 +856,12 @@ impl EngineRpc {
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
         let existing = bot.conversation_chat_id.as_deref().filter(|chat_id| {
-                self.workspace
-                    .chat(chat_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|chat| !chat.archived)
-            });
+            self.workspace
+                .chat(chat_id)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| !chat.archived)
+        });
         let created = existing.is_none();
         // Idempotent: a chat that exists (created before the bot's row, or by
         // another device) still gets the marker and the bot's binding, so a
@@ -943,13 +935,114 @@ impl EngineRpc {
             .bot(&p.bot_id)
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
+        let chat_id = self.make_bot_chat(&bot, p.title, p.chat_id, None)?;
+        RpcReply::value(&serde_json::json!({ "chatId": chat_id }))
+    }
+
+    /// `NewBotConversation {title?, chatId?}` → `{chatId, created}`: one more
+    /// user-facing, top-level conversation the calling bot opens for itself
+    /// (issue #455).
+    ///
+    /// The bot is the one whose own conversation is calling — the engine
+    /// reads it the way `SpawnBotThread` does, never from the caller's word —
+    /// so an agent can only ever open a chat as itself, and a chat that is not
+    /// a bot's own conversation (a thread it started, a collaboration, a
+    /// plain chat, an archived bot's) is refused by name.
+    ///
+    /// It is `NewBotChat`'s control with the bot as the caller, so the chat is
+    /// the same shape: the bot's identity, binding, home and `BotChatKind::Chat`.
+    /// What differs is what issue #425 requires of anything that opens chats
+    /// unattended — the admission here:
+    ///
+    /// - a bot may hold at most [`zeron_proto::MAX_BOT_CHATS`] user-facing
+    ///   chats at once (its main conversation is one of them), and
+    /// - it may open at most [`zeron_proto::CHATS_PER_DAY`] for itself in a
+    ///   rolling day.
+    ///
+    /// Both are refused by name with the number actually enforced, never
+    /// trimmed. A person's own `+` (`NewBotChat`) is neither counted nor
+    /// bounded: it is deliberate and visible, which is what the two limits
+    /// exist to stand in for. A named `chatId` is a retry — it is neither
+    /// created again nor counted.
+    ///
+    /// The new chat records `createdByChatId`: engine-stamped provenance, so
+    /// the person can read which of the bot's chats opened it.
+    pub(super) fn new_bot_conversation(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            title: Option<String>,
+            #[serde(default)]
+            chat_id: Option<String>,
+            // A caller may name the bot only as the app does; an agent's is
+            // overwritten below with the conversation that is calling.
+            #[serde(default)]
+            bot_id: Option<String>,
+        }
+        let mut p: Params = super::parse_params(params)?;
+        // The bot is the one this call is running as, read from the calling
+        // chat exactly as `SpawnBotThread` reads it: not from an argument, so
+        // one bot can never open a conversation as another.
+        let creator_chat = super::bot_threads::calling_chat().ok_or_else(|| {
+            RpcError::Failed(
+                "only a bot's own conversation opens a conversation for itself: an agent \
+                 running in a chat the person talks to the bot in, and not a hand-made server"
+                    .into(),
+            )
+        })?;
+        let bot_id = self.bot_conversation(&creator_chat)?;
+        p.bot_id = Some(bot_id.clone());
+        let bot = self
+            .workspace
+            .bot(&bot_id)
+            .map_err(failed)?
+            .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
+        // A retry naming the chat it made: the admission it already passed is
+        // not asked again, and nothing new is counted.
+        let named = p
+            .chat_id
+            .as_deref()
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_string);
+        let created = match named.as_deref() {
+            Some(existing) => self.workspace.chat(existing).map_err(failed)?.is_none(),
+            None => true,
+        };
+        if created {
+            let held = self.bot_chats_in_order(&bot)?.len();
+            let opened = self.bot_chats_opened_by_bots(&bot)?;
+            zeron_proto::admit_bot_chat(held, opened)
+                .map_err(|refusal| RpcError::Failed(refusal.refuse(bot.name.trim())))?;
+        }
+        let chat_id = self.make_bot_chat(&bot, p.title, named, Some(&creator_chat))?;
+        RpcReply::value(&serde_json::json!({ "chatId": chat_id, "created": created }))
+    }
+
+    /// Create one more user-facing chat of `bot` (issues #180, #455), or hand
+    /// back the one `chat_id` names when it is already such a chat.
+    ///
+    /// `created_by` is the chat whose bot opened it for itself, when a bot did
+    /// (issue #455); a person's `NewBotChat` passes `None`. The id is never
+    /// read from a foreign chat as a retry: a named id that is not this bot's
+    /// own user-facing chat is refused by name.
+    fn make_bot_chat(
+        &self,
+        bot: &Bot,
+        title: Option<String>,
+        chat_id: Option<String>,
+        created_by: Option<&str>,
+    ) -> Result<String, RpcError> {
         if bot.is_archived() {
             return Err(RpcError::Failed(format!(
                 "bot {} is archived: it takes no more chats",
                 bot.id
             )));
         }
-        let chat_id = p.chat_id.unwrap_or_else(crate::new_id);
+        let chat_id = chat_id.unwrap_or_else(crate::new_id);
         if let Some(existing) = self.workspace.chat(&chat_id).map_err(failed)? {
             // A retry names the chat it made. One that is not this bot's own
             // user-facing chat is not a retry — it is a different chat, and
@@ -962,9 +1055,9 @@ impl EngineRpc {
                     bot.id
                 )));
             }
-            return RpcReply::value(&serde_json::json!({ "chatId": chat_id }));
+            return Ok(chat_id);
         }
-        let config = Self::conversation_config(&self.conversation_binding_for(&bot));
+        let config = Self::conversation_config(&self.conversation_binding_for(bot));
         self.workspace
             .create_chat_hosted(
                 &chat_id,
@@ -980,7 +1073,12 @@ impl EngineRpc {
         self.workspace
             .set_chat_bot_as(&chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
             .map_err(failed)?;
-        match p.title.map(|title| title.trim().to_string()) {
+        if let Some(creator) = created_by {
+            self.workspace
+                .set_chat_created_by(&chat_id, Some(creator))
+                .map_err(failed)?;
+        }
+        match title.map(|title| title.trim().to_string()) {
             Some(title) if !title.is_empty() => {
                 self.workspace
                     .rename_chat(&chat_id, &title)
@@ -993,11 +1091,30 @@ impl EngineRpc {
                 // names the chat like any other, and a person's rename still
                 // wins (issue #225). The number is recorded with the name, so a
                 // rename to empty puts this chat's own number back (issue #267).
-                let number = self.next_bot_chat_number(&bot, &chat_id)?;
-                self.name_bot_chat_placeholder(&bot, &chat_id, number)?;
+                let number = self.next_bot_chat_number(bot, &chat_id)?;
+                self.name_bot_chat_placeholder(bot, &chat_id, number)?;
             }
         }
-        RpcReply::value(&serde_json::json!({ "chatId": chat_id }))
+        Ok(chat_id)
+    }
+
+    /// How many top-level conversations this bot opened *for itself* inside
+    /// [`zeron_proto::CHATS_PER_DAY_WINDOW`] (issue #455): the chats whose
+    /// `createdByChatId` is set and whose creation is still inside the window.
+    /// A person's own `+` records no creator and so never counts.
+    fn bot_chats_opened_by_bots(&self, bot: &Bot) -> Result<usize, RpcError> {
+        let cutoff = chrono::Utc::now() - zeron_proto::CHATS_PER_DAY_WINDOW;
+        Ok(self
+            .workspace
+            .read_chats()
+            .map_err(failed)?
+            .into_iter()
+            .filter(|chat| {
+                chat.is_bot_user_chat_of(bot)
+                    && chat.created_by_chat_id.is_some()
+                    && chat.created_at > cutoff
+            })
+            .count())
     }
 
     /// `SetBotInstructions {botId, text}` / `SetBotMemory {botId, text}`: write
@@ -1540,6 +1657,111 @@ impl EngineRpc {
             })
             .collect();
         RpcReply::value(&serde_json::json!({ "bots": bots }))
+    }
+
+    /// The Dashboard-script store, watched (idempotently): the watch is what
+    /// makes a rewritten `dashboard.luau` reach the Dashboard showing it.
+    fn bot_dashboards(&self) -> crate::bot_dashboards::BotDashboards {
+        self.bot_dashboards.watch();
+        self.bot_dashboards.clone()
+    }
+
+    /// `GetBotDashboard {botId}` → `{dashboard}`: one bot's own Dashboard
+    /// script (issue #425, Phase 2), as [`crate::bot_dashboards`] reads it.
+    ///
+    /// The file lives in the bot's home on the device that holds it, so an
+    /// app showing the Dashboard from another device sends `targetDeviceId`
+    /// and gets the file from there — the same bytes whichever device draws
+    /// it. A bot this profile does not know is refused by name; a bot with no
+    /// file is `state: "missing"`, which is not an error.
+    pub(super) fn get_bot_dashboard(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+        }
+        let p: Params = super::parse_params(params)?;
+        RpcReply::value(&serde_json::json!({ "dashboard": self.dashboard_of(&p.bot_id)? }))
+    }
+
+    /// `ListBotDashboards {botIds?}` → `{dashboards}`: every bot's script, or
+    /// the named ones.
+    pub(super) fn list_bot_dashboards(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            bot_ids: Option<Vec<String>>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.bot_dashboards();
+        let mut bots = self.workspace.read_bots().map_err(failed)?;
+        if let Some(named) = p.bot_ids {
+            bots.retain(|bot| named.iter().any(|id| id == &bot.id));
+        }
+        bots.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        RpcReply::value(&serde_json::json!({ "dashboards": store.read_all(bots.iter()) }))
+    }
+
+    /// `WatchBotDashboard {botId}` → the bot's script, current value first,
+    /// then a frame whenever its file changed (the Dashboard's hot reload).
+    pub(super) fn watch_bot_dashboard(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+        }
+        let p: Params = super::parse_params(params)?;
+        // (Refused now rather than as an empty stream: a watcher of a bot that
+        // is not here would wait forever for a file nothing would write.)
+        let first = self.dashboard_of(&p.bot_id)?;
+        let store = self.bot_dashboards();
+        let changed = store.changed();
+        let bot_id = p.bot_id.clone();
+        let engine = self.clone();
+        Ok(RpcReply::Stream(Box::pin(futures::stream::unfold(
+            (first, changed, false),
+            move |(first, mut changed, emitted)| {
+                let (bot_id, store, engine) = (bot_id.clone(), store.clone(), engine.clone());
+                async move {
+                    if emitted {
+                        changed.changed().await.ok()?;
+                    }
+                    let frame = if emitted {
+                        engine
+                            .dashboard_of(&bot_id)
+                            .unwrap_or_else(|_| first.clone())
+                    } else {
+                        first.clone()
+                    };
+                    let _ = &store;
+                    Some((
+                        serde_json::json!({ "dashboard": frame }),
+                        (first, changed, true),
+                    ))
+                }
+            },
+        ))))
+    }
+
+    /// One bot's Dashboard script, refused by name for a bot this profile has
+    /// no row of.
+    fn dashboard_of(&self, bot_id: &str) -> Result<crate::bot_dashboards::BotDashboard, RpcError> {
+        let Some(bot) = self.workspace.bot(bot_id).map_err(failed)? else {
+            return Err(RpcError::Failed(format!(
+                "no bot `{bot_id}` in this profile"
+            )));
+        };
+        Ok(self.bot_dashboards.of(&bot))
     }
 
     /// `MessageBot {bot?, botId?, name?, text, fromChatId?}` → `{turnId,

@@ -413,6 +413,13 @@ impl Commands {
         Ok(self.get(id)?.status(true))
     }
 
+    /// The chat that started a background command (`None`: a person's app
+    /// started it, which belongs to no chat). Used to keep a command's output
+    /// and its stop to the chat it belongs to.
+    pub fn owner(&self, id: &str) -> Result<Option<String>, String> {
+        Ok(self.get(id)?.chat.clone())
+    }
+
     /// The newest output a background command printed, for a person
     /// looking: what its agent reads next stays as it was.
     pub fn tail(&self, id: &str) -> Result<zeron_proto::BackgroundTaskOutput, String> {

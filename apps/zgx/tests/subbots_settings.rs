@@ -13,7 +13,7 @@ use zgx_script::{ScriptHost, Value, testing::TestApp};
 /// own. A `worker` is not here: the account's list holds no worker (issue
 /// #316), and a bot's own listing is the bot pane's.
 const ROWS: &str = r#"{"subbots":[
-    {"id":"s1","name":"implementer","scope":"shared","deviceId":"mac","model":{"inheritParent":true},"memory":"own","readOnly":true},
+    {"id":"s1","name":"implementer","description":"Builds the change and runs the tests.","scope":"shared","deviceId":"mac","model":{"inheritParent":true},"memory":"own","readOnly":true},
     {"id":"s2","name":"Umi's reviewer","scope":"own","ownerBotId":"Umi","deviceId":"mac","model":{"inheritParent":false,"binding":{"harness":"pi","model":"plan"}},"memory":"inherit","readOnly":true},
     {"id":"s3","name":"draft","scope":"shared","deviceId":"mac","model":{"inheritParent":true},"memory":"off","readOnly":false,"doneAt":"2026-12-01T00:00:00Z"}
 ]}"#;
@@ -50,9 +50,9 @@ fn page() -> (TestApp, Calls) {
         // pane (ui/tests/bot_pane_roles.test.luau), not this page.)
         host
     });
-    // (Tall enough for three rows of five settings and the form under them: the
+    // (Tall enough for three rows of six settings and the form under them: the
     // page is one scroller, and a control under the fold cannot be clicked.)
-    app.ui.scene.borrow_mut().resize(1100., 2600.);
+    app.ui.scene.borrow_mut().resize(1100., 3000.);
     app.frames(30);
     assert!(app.error().is_none(), "the fixture errored: {:?}", app.error());
     (app, calls)
@@ -71,6 +71,17 @@ fn called(calls: &Calls, name: &str) -> Vec<serde_json::Value> {
 /// Wait for the `n`th `name` call to land (the host runs it off the frame).
 fn waited(app: &mut TestApp, calls: &Calls, name: &str, n: usize) -> bool {
     app.wait_until(|_| called(calls, name).len() >= n)
+}
+
+/// Wait for a `name` call about `subbot` to land: a control may answer one
+/// gesture with the same write twice (a field's commit and the button's click),
+/// so a test that means one row's write counts by the row, not by the call.
+fn waited_for(app: &mut TestApp, calls: &Calls, name: &str, subbot: &str) -> bool {
+    app.wait_until(|_| {
+        called(calls, name)
+            .iter()
+            .any(|args| args["subbot"] == serde_json::json!(subbot))
+    })
 }
 
 /// Open a row's model picker: the composer's own (ds.ModelSetting), so a picker
@@ -93,6 +104,11 @@ fn the_page_lists_every_subbot_and_says_what_it_is() {
     assert!(tree.contains("implementer"), "{tree}");
     assert!(tree.contains("Umi's reviewer"), "{tree}");
     assert!(tree.contains("draft"), "{tree}");
+    // What it is for (issue #452), then whose it is, and what each runs.
+    assert!(
+        tree.contains("Builds the change and runs the tests. \u{00b7} Every bot"),
+        "the described one: {tree}"
+    );
     // Whose each is, and what each runs.
     assert!(tree.contains("Every bot \u{00b7} Follows the bot's model"), "the shared one: {tree}");
     assert!(tree.contains("Umi \u{00b7} pi/plan"), "Umi's own, and the model it runs: {tree}");
@@ -182,6 +198,63 @@ fn a_row_s_model_is_picked_or_left_to_follow_the_bot() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
+/// What a subbot is for is edited in place (issue #452): the row's description
+/// field writes what the person left in it, and an emptied field takes the
+/// description away rather than keeping the old one.
+#[test]
+fn a_subbot_s_description_is_written_in_place_and_can_be_emptied() {
+    let (mut app, calls) = page();
+    assert!(app.find("#settings-subbots-description-s1").is_some(), "{:?}", app.tree());
+    // A described row: the field holds the row's description, and changing it
+    // writes the sentence.
+    assert!(
+        app.tree().contains("Builds the change and runs the tests."),
+        "{:?}",
+        app.tree()
+    );
+    app.fill("#settings-subbots-description-s1 >> role:textbox", "Reviews the tests, not the code.");
+    app.frames(10);
+    app.click("#settings-subbots-description-save-s1");
+    app.frames(20);
+    assert!(
+        waited_for(&mut app, &calls, "subbots.configure", "s1"),
+        "the description was not written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "subbots.configure");
+    assert_eq!(wrote[0]["subbot"], "s1");
+    assert_eq!(wrote[0]["description"], "Reviews the tests, not the code.");
+    assert!(wrote[0].get("clearDescription").is_none(), "{:?}", wrote[0]);
+
+    // Emptied, it is taken away: the field writes `clearDescription` rather
+    // than an empty description the engine would refuse to read as anything.
+    app.fill("#settings-subbots-description-s1 >> role:textbox", "");
+    app.frames(10);
+    app.click("#settings-subbots-description-save-s1");
+    app.frames(20);
+    let cleared = app.wait_until(|_| {
+        called(&calls, "subbots.configure").iter().any(|args| {
+            args["subbot"] == serde_json::json!("s1")
+                && args["clearDescription"] == serde_json::json!("true")
+        })
+    });
+    assert!(cleared, "the description was not cleared: {:?}", calls.borrow());
+
+    // An undescribed row's field starts empty, and putting something in it
+    // writes a description.
+    app.fill("#settings-subbots-description-s3 >> role:textbox", "a draft nobody uses");
+    app.frames(10);
+    app.click("#settings-subbots-description-save-s3");
+    app.frames(20);
+    assert!(waited_for(&mut app, &calls, "subbots.configure", "s3"), "{:?}", calls.borrow());
+    let wrote: Vec<_> = called(&calls, "subbots.configure")
+        .into_iter()
+        .filter(|args| args["subbot"] == serde_json::json!("s3"))
+        .collect();
+    assert_eq!(wrote[0]["description"], "a draft nobody uses");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
 #[test]
 fn a_retired_subbot_is_restored_and_a_live_one_retired() {
     let (mut app, calls) = page();
@@ -216,6 +289,10 @@ fn a_name_is_changed_in_place_and_a_new_subbot_is_made_from_the_form() {
     assert_eq!(wrote[0]["name"], "draft two");
     // The form makes one of the account's: a name, whose it is (every bot's,
     // while nobody is picked), and the capability it starts with.
+    // (The description first: a field's commit is the form's own submit, so
+    // the name — which finishes the row — goes last.)
+    app.fill("#settings-subbots-add-description >> role:textbox", "Watches the build.");
+    app.frames(10);
     app.fill("#settings-subbots-add-name >> role:textbox", "watcher");
     app.frames(10);
     app.click("#settings-subbots-add");
@@ -223,6 +300,7 @@ fn a_name_is_changed_in_place_and_a_new_subbot_is_made_from_the_form() {
     assert!(waited(&mut app, &calls, "subbots.create", 1), "not made: {:?}", calls.borrow());
     let wrote = called(&calls, "subbots.create");
     assert_eq!(wrote[0]["name"], "watcher");
+    assert_eq!(wrote[0]["description"], "Watches the build.", "{wrote:?}");
     assert_eq!(wrote[0]["scope"], "shared");
     assert!(wrote[0].get("bot").is_none(), "a shared subbot has no owner: {:?}", wrote[0]);
     assert_eq!(wrote[0]["readOnly"], "true");

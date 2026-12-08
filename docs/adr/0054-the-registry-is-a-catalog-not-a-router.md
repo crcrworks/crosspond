@@ -6,7 +6,7 @@ Status: accepted
 Supersedes: [0025](0025-a-default-thread-model-is-the-fallback-for-unnamed-spawns.md)
   — the `default` entry, its per-bot overrides and the resolution that picked it
   are gone; a spawn does not name a model at all.
-Superseded in part by: [0076](0076-a-model-is-named-where-it-is-used.md) — the
+Superseded in part by: [0079](0079-a-model-is-named-where-it-is-used.md) — the
   catalog this ADR keeps as a choice set is removed; a model is named where it
   is used (issue #475).
 Supersedes in part: [0021](0021-a-thread-runs-a-registered-model-entry.md) — the

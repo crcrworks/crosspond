@@ -3,7 +3,7 @@
 Date: 2026-11-30
 Status: accepted
 
-Amended by: [0076](0076-a-model-is-named-where-it-is-used.md) — the Model
+Amended by: [0079](0079-a-model-is-named-where-it-is-used.md) — the Model
   catalog the page and the settings bot's tools shared is removed; both edit a
   bot's binding, a subbot's model and a role's model directly (issue #475).
 

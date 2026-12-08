@@ -33,7 +33,9 @@ pub use device_room::{
     TokenError, TokenSource, caller_proof_message, decode_device_frame, device_room_ws_url,
     encode_device_frame, is_liveness_probe,
 };
-pub use server::{agent_service, serve_connection, serve_ws_listener, serve_ws_listener_scoped};
+pub use server::{
+    agent_service, serve_connection, serve_connection_as, serve_ws_listener, serve_ws_listener_scoped,
+};
 
 /// RPC method names — single source of truth for both ends.
 /// Full surface: docs/research/feature-inventory.md §2.
@@ -208,10 +210,13 @@ pub mod methods {
     /// with. Refuses a model or effort the backend does not declare (native
     /// parity: never guessed, never swapped).
     pub const SET_BOT_BINDING: &str = "SetBotBinding";
-    /// `CreateSubbot {subbotId, name, scope, ownerBotId?, deviceId?, model?,
-    /// memory?, skills?, mcpServers?, readOnly?}` → the subbot row (ADR 0046): an
-    /// identity that acts in threads and never talks to the person, with its
-    /// own home directory, model configuration, memory and capability.
+    /// `CreateSubbot {subbotId, name, description?, scope, ownerBotId?,
+    /// deviceId?, model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot
+    /// row (ADR 0046): an identity that acts in threads and never talks to the
+    /// person, with its own home directory, model configuration, memory and
+    /// capability. `description` says when to use it, in the person's words: the
+    /// one line a parent bot reads beside its name in its own prompt (issue
+    /// #452), so it can tell which specialist a piece of work belongs to.
     ///
     /// `scope` is `own` (the subbot answers only for `ownerBotId`, which is then
     /// required) or `shared` (account-level: it answers for every bot that binds
@@ -225,6 +230,11 @@ pub mod methods {
     /// the subbot is shared), or `off` (a reviewer-type subbot: nothing read,
     /// nothing written, and a search says so by name). `readOnly` narrows every
     /// run of it to a read-only sandbox.
+    ///
+    /// `name` and `description` are each one line: whitespace in either — a
+    /// newline, a blank line before a heading — is collapsed to a single space
+    /// when the row is written (issue #452), because both are interpolated into
+    /// the bot's own prompt beside each other.
     ///
     /// Refused by name: an id already used by a bot or a subbot, the reserved
     /// name `worker` (every bot has that subbot already), an `own` subbot with no
@@ -241,9 +251,13 @@ pub mod methods {
     /// Retired subbots are included: they are kept as reference, and their
     /// `doneAt` says so.
     pub const LIST_SUBBOTS: &str = "ListSubbots";
-    /// `ConfigureSubbot {subbotId, name?, model?, memory?, skills?,
-    /// mcpServers?, readOnly?}` → the subbot row, each field applied only when
-    /// named (one call may change several).
+    /// `ConfigureSubbot {subbotId, name?, description?, clearDescription?,
+    /// model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot row, each
+    /// field applied only when named (one call may change several).
+    /// `description` (issue #452) says when to use it, and `clearDescription`
+    /// takes one away — a description left out is the one it keeps. `name` and
+    /// `description` are written as one line, whitespace collapsed, for the same
+    /// reason [`CREATE_SUBBOT`] says.
     ///
     /// `model` is the whole configuration: `{inheritParent: true}` runs the
     /// parent bot's model, `{inheritParent: false, binding}` runs its own — the
@@ -324,8 +338,8 @@ pub mod methods {
     /// The bot's *private* skills (`<home>/.agents/skills/<name>`) are the
     /// person's files and are untouched by this call.
     pub const SET_BOT_SKILLS: &str = "SetBotSkills";
-    /// `SetBotThreadLimits {botId, perTurn?, openPerBot?, maxPerTask?}` → the
-    /// bot row: this bot's own thread limits, over this device's (issue #406),
+    /// `SetBotThreadLimits {botId, openPerBot?, maxPerTask?}` → the bot row:
+    /// this bot's own thread limits, over this device's (issue #406, #453),
     /// written whole so two devices editing at once end on one of their
     /// choices. A field absent is the device's — and the built-in default when
     /// the device has none — and the ranges are
@@ -450,12 +464,32 @@ pub mod methods {
     /// subbot is refused by name, never substituted for the `worker`.
     /// Written down before it is sent, so an engine that stops in between sends
     /// the brief once on its next start, and its result comes back as a
-    /// `[result for …]` turn. Bounded: a few per turn, a few open.
+    /// `[result for …]` turn. Bounded by what the bot has open (issue #453):
+    /// a few at once, and a settling thread gives its slot back.
     pub const SPAWN_BOT_THREAD: &str = "SpawnBotThread";
     /// `ListBotThreads {botId? | chatId?}` → `{threads}`: the threads a bot
     /// started, with their state — what its conversation's strip shows running
     /// and what its archive keeps.
     pub const LIST_BOT_THREADS: &str = "ListBotThreads";
+    /// `NewBotConversation {title?, chatId?}` → `{chatId, created}`: one more
+    /// **top-level, user-facing** conversation the calling bot opens for itself
+    /// (issue #455) — the bot's own version of `NewBotChat` (issue #180), which
+    /// stays the person's control.
+    ///
+    /// The engine pins the bot to the conversation that is calling (the same
+    /// reading `SpawnBotThread` uses): a chat that is not a bot's own
+    /// conversation — a thread it started, a collaboration, a plain chat, an
+    /// archived bot's — is refused by name, so an agent can never open a chat
+    /// as another bot. The new chat is the bot's, `BotChatKind::Chat`, carries
+    /// the bot's binding and home, and records which chat opened it
+    /// (`createdByChatId`, engine-stamped, never the caller's word).
+    ///
+    /// Bounded as issue #425 requires: a bot may hold at most
+    /// [`zeron_proto::MAX_BOT_CHATS`] user-facing chats at once and open at
+    /// most [`zeron_proto::CHATS_PER_DAY`] for itself in a rolling day, each
+    /// refused by name with the number actually enforced. A named `chatId` is a
+    /// retry, not a new chat: it is neither created again nor counted.
+    pub const NEW_BOT_CONVERSATION: &str = "NewBotConversation";
     /// `GetBotModelDefault {}` → `{backend}`: the device's **shared bot
     /// default** (issue #85) — the binding a bot whose own binding pins no
     /// model runs in its conversation, above the harness's own default.
@@ -725,6 +759,27 @@ pub mod methods {
     /// same way a person's sidepane does, and a file that does not load is
     /// named rather than silently missing.
     pub const LIST_WORKFLOW_TEMPLATES: &str = "ListWorkflowTemplates";
+    /// `GetBotDashboard {botId}` → `{dashboard}`: the bot's own Dashboard
+    /// script (issue #425, Phase 2), read from `dashboard.luau` in its home
+    /// on the device that holds it — `{botId, state, stamp, source?, error?,
+    /// file}`. `state` is `missing` (the app draws the default Dashboard),
+    /// `ready` (the script, with the `stamp` it was read at) or `broken`
+    /// (`error` saying why, in words a person can act on). The read is
+    /// device-addressed (`targetDeviceId`): a script lives in one home, and
+    /// the app asks that device for it, so the same file arrives whichever
+    /// device shows the Dashboard.
+    pub const GET_BOT_DASHBOARD: &str = "GetBotDashboard";
+    /// `ListBotDashboards {botIds?}` → `{dashboards}`: every bot's script, or
+    /// the named ones, each as [`Self::GET_BOT_DASHBOARD`] answers. A
+    /// Dashboard reading many bots in one go (a template's "needs you"
+    /// surface) reads this rather than one call a bot.
+    pub const LIST_BOT_DASHBOARDS: &str = "ListBotDashboards";
+    /// `WatchBotDashboard {botId}` → the bot's script, current value first,
+    /// then a frame whenever the file changed: the hot reload a Dashboard
+    /// follows. A frame is the same `{botId, state, stamp, …}` as
+    /// [`Self::GET_BOT_DASHBOARD`], so a rewritten script replaces the one on
+    /// screen at its next stamp, and a deleted one falls back to the default.
+    pub const WATCH_BOT_DASHBOARD: &str = "WatchBotDashboard";
     /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
     /// name, whether it is archived, and the device its turns run on.
     ///
@@ -858,6 +913,15 @@ pub mod methods {
     /// `DeviceStats`. Another of the account's devices answers through its
     /// relay within a few seconds, or the call says it's offline or too old.
     pub const DEVICE_STATS: &str = "DeviceStats";
+    /// The devices this machine lets into its direct listener, and the
+    /// pairing asks waiting for a person (`{targetDeviceId?}` → `{devices,
+    /// requests, listening}`). A host answers for itself; another device
+    /// answers through its relay.
+    pub const LIST_DIRECT_DEVICES: &str = "ListDirectDevices";
+    /// Approve (`{requestId, approve: true}`) or refuse one pairing ask, and
+    /// revoke a paired device (`{deviceId}` → `{ok}`). A person's click on
+    /// the host machine ([`LIST_DIRECT_DEVICES`]'s peer).
+    pub const RESOLVE_DIRECT_DEVICE: &str = "ResolveDirectDevice";
     /// Readiness barrier for the engine runtime. The call completes once stores
     /// and journals are assembled, or fails with the assembly error.
     pub const ENGINE_READY: &str = "EngineReady";
@@ -929,12 +993,13 @@ pub mod methods {
     /// limits for bots (issue #406) — the tier under a bot's own overrides —
     /// and the numbers a bot with no override is actually held to.
     pub const GET_THREAD_LIMITS: &str = "GetThreadLimits";
-    /// `SetThreadLimits {settings: {perTurn?, openPerBot?,
-    /// maxPerTask?}}` → the status `GetThreadLimits` answers: this device's defaults. Every
-    /// field absent is the built-in default (3, 6, 12); a value out of its
-    /// range (1..=8, 1..=24, 1..=48) is refused by name, never clamped, and
-    /// there is no zero and no "unlimited" — the caps exist so a bot that
-    /// delegates has a bound.
+    /// `SetThreadLimits {settings: {openPerBot?, maxPerTask?}}` → the status
+    /// `GetThreadLimits` answers: this device's defaults. Every field absent is
+    /// the built-in default (6, 12); a value out of its range (1..=24,
+    /// 1..=48) is refused by name, never clamped, and there is no zero and no
+    /// "unlimited" — the caps exist so a bot that delegates has a bound. There
+    /// is no per-turn cap any more (issue #453): what one turn started refused
+    /// ordinary work, and the open cap already bounds a runaway loop.
     ///
     /// The person's, not an agent's: raising a bot's fan-out is a decision about
     /// what it may do unattended, which is Settings → Bots'.
@@ -1062,10 +1127,36 @@ pub mod methods {
     /// `{owner?|chatId?, why?}` → `{ok}`: stop one machine and give its
     /// resources back.
     pub const DESKTOP_STOP: &str = "DesktopStop";
-    /// `{owner?|chatId?}` → `{ticket, url, expiresInSeconds}`: a short-lived way
-    /// into the unauthenticated loopback display, which is what keeps it inside
-    /// Crosspond's own authentication.
+    /// `{owner?|chatId?}` → `{ticket, owner, width, height, expiresInSeconds}`:
+    /// a short-lived way into the unauthenticated loopback display, which is
+    /// what keeps it inside Crosspond's own authentication.
+    ///
+    /// A ticket is **spent by its first use** (`WatchDesktop`,
+    /// `DesktopFrames`, `Desktop`'s `screenshot`): the string that opened one
+    /// connection cannot open a second. There is no `url`, because the RFB port
+    /// speaks no HTTP and the engine — not the machine — is what a viewer talks
+    /// to.
     pub const DESKTOP_TICKET: &str = "DesktopTicket";
+    /// `{ticket}` → stream of `{width, height, x, y, w, h, rgba}`: the live
+    /// display, a whole frame first and then only the rectangles that changed
+    /// (base64 RGBA). The stream ends when the connection drops or the ticket's
+    /// machine stops; the ticket is spent when the stream opens.
+    pub const WATCH_DESKTOP: &str = "WatchDesktop";
+    /// `{owner?|chatId?}` → `{png, width, height, ticket, expiresInSeconds}`:
+    /// one frame as PNG, for a caller that wants a still rather than a stream
+    /// (and the fallback a viewer can use when a stream cannot open). The
+    /// ticket it answers with is fresh and unspent, so a caller may follow it.
+    pub const DESKTOP_FRAMES: &str = "DesktopFrames";
+    /// `{owner?|chatId?, on}` → `{taken}`: the person takes the machine's
+    /// pointer and keyboard (or gives them back). While `on`, every agent input
+    /// call is refused with a reason, so a person dragging a slider is not
+    /// fought by an agent's click.
+    pub const DESKTOP_TAKEOVER: &str = "DesktopTakeover";
+    /// `{owner?|chatId?, kind, ...}` → `{ok}`: the person's own input from the
+    /// viewer. `pointer` (`x`, `y`, `buttons?`, `wheel?`), `key` (a chord in
+    /// `key`), or `key_event` (`keysym`, `down`). Not refused by a takeover:
+    /// this is the takeover.
+    pub const DESKTOP_INPUT: &str = "DesktopInput";
     /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
     pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
     /// Checkout-diff stream for the target device's chats (DataRpc,
@@ -1614,6 +1705,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LOCAL_DEVICE
             | methods::WATCH_DEVICES
             | methods::DEVICE_STATS
+            | methods::LIST_DIRECT_DEVICES
             | methods::WATCH_SPACES
             | methods::WATCH_CHATS
             | methods::WATCH_SESSIONS
@@ -1644,6 +1736,12 @@ pub fn agent_allowed(method: &str) -> bool {
             // bot's binding and never a wider access.
             | methods::SPAWN_BOT_THREAD
             | methods::LIST_BOT_THREADS
+            // A bot opens a new top-level conversation of its own (issue
+            // #455): the engine pins it to the bot whose conversation is
+            // calling, refuses anything that is not one, and bounds it by the
+            // chat count and rate `bot_chat` declares — so an agent can neither
+            // open a chat as another bot nor use this to fill the sidebar.
+            | methods::NEW_BOT_CONVERSATION
             // A bot's own tasks: the containers around the work it hands to
             // those threads (issue #47, ADR 0022). Same gate as the threads
             // themselves — the engine pins every call to the bot whose
@@ -1684,6 +1782,14 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
             | methods::LIST_WORKFLOW_TEMPLATES
+            // A bot's own Dashboard script (issue #425, Phase 2): the bot
+            // writes `dashboard.luau` in its home with its ordinary file
+            // tools, and reads it back here the same way a person's Dashboard
+            // does. The engine scopes the read to a bot the caller names, and
+            // serves the file as data — never as a turn or a call.
+            | methods::GET_BOT_DASHBOARD
+            | methods::LIST_BOT_DASHBOARDS
+            | methods::WATCH_BOT_DASHBOARD
             // The two primitives of issue #87, carried by subbot identity in
             // issue #240: a stage's declared deliverable, and the verdict the
             // reviewer subbot's thread records. The review thread may send only
@@ -2062,6 +2168,27 @@ mod tests {
         ] {
             assert!(!agent_allowed(method), "{method}");
         }
+    }
+
+    #[test]
+    fn a_bot_opens_its_own_conversation_and_the_engine_pins_it() {
+        // Issue #455: a bot opens a new top-level conversation of its own. It is
+        // an agent's reach (the tool speaks through the run's token), and the
+        // engine's gate — not this list — is what pins the bot to the calling
+        // conversation and refuses a thread, a plain chat or an archived bot.
+        assert!(
+            agent_allowed(methods::NEW_BOT_CONVERSATION),
+            "a bot's own conversation opens one"
+        );
+        // The app's own `NewBotChat` (issue #180) stays the person's: a bot
+        // opens its own conversation through its own method, never the app's.
+        assert!(
+            !agent_allowed(methods::NEW_BOT_CHAT),
+            "the person's `+` is theirs"
+        );
+        // The new chat is hosted where the bot lives; a peer's app may reach it
+        // (a bot's row syncs), so it is not local-only.
+        assert!(!local_only(methods::NEW_BOT_CONVERSATION));
     }
 
     #[test]
@@ -2656,6 +2783,141 @@ mod tests {
             let asked = app.call(method, serde_json::json!({})).await.unwrap();
             assert_eq!(asked, serde_json::json!("Local"), "{method}");
         }
+    }
+
+    /// A connection presenting the **shared** agent token cannot name a chat
+    /// by setting `x-zeron-chat`: the header is a claim, and the run token is
+    /// the authority. A run's own token pins the connection to the chat the
+    /// engine minted it for.
+    ///
+    /// This is half of the hole issue #433 found: the shared token plus a
+    /// forged `x-zeron-chat` reached another chat's tasks, threads, memory and
+    /// transcript, and `PublishVisual` into another live turn. Here the
+    /// engine's own pinned-method rule (`CALLING_CHAT_METHODS`) is what a
+    /// forged header meets: the connection names no chat at all, so the call
+    /// is refused, and the run token's chat is the only one a call acts on.
+    ///
+    /// The other half is the engine's own: the argument-addressed methods
+    /// (`WatchDocMessages` and the queue, which are not calling-chat methods)
+    /// used to trust the `chatId` they were handed. That is tested against a
+    /// real `EngineRpc` in `crates/engine/tests/agent_scope_ws.rs`, because a
+    /// stub like this one cannot see it.
+    #[tokio::test]
+    async fn a_forged_chat_header_on_the_shared_agent_token_names_no_chat() {
+        let tokens = ipc_auth::IpcTokens::generate().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve_ws_listener_scoped(
+            listener,
+            Arc::new(WhatChat),
+            tokens.clone(),
+        ));
+        let url = format!("ws://127.0.0.1:{port}");
+
+        // The shared token + `x-zeron-chat: victim` still arrives as an agent
+        // with no chat: the header is never the caller's identity.
+        let spoofed = dial_with(
+            &url,
+            &tokens.agent,
+            Some((ipc_auth::CHAT_HEADER, "victim")),
+        )
+        .await;
+        let seen = spoofed.call(methods::PUBLISH_VISUAL, serde_json::json!({})).await;
+        match seen {
+            Err(RpcError::Failed(message)) => assert!(
+                message.contains("names none") || message.contains("acts on the calling chat only"),
+                "{message}"
+            ),
+            other => panic!("a forged header reached PublishVisual: {other:?}"),
+        }
+        // A read that needs a bot's conversation resolves nothing either: the
+        // caller names no chat, so the engine's own gate has nothing to use.
+        let asked = spoofed
+            .call(methods::LIST_TASKS, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(asked, serde_json::json!("agent:none"), "{asked}");
+
+        // A run token names its chat, and only it.
+        let run = tokens.runs.mint("mine").unwrap();
+        let pinned = dial_with(&url, run.token(), Some((ipc_auth::CHAT_HEADER, "victim"))).await;
+        let asked = pinned
+            .call(methods::LIST_TASKS, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(asked, serde_json::json!("agent:mine"), "{asked}");
+        // Its own chat's visual is accepted; another chat's is not.
+        let own = pinned
+            .call(
+                methods::PUBLISH_VISUAL,
+                serde_json::json!({ "chatId": "mine" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(own, serde_json::json!("agent:mine"), "{own}");
+        let refused = pinned
+            .call(
+                methods::PUBLISH_VISUAL,
+                serde_json::json!({ "chatId": "victim" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("acts on the calling chat only"),
+            "{refused}"
+        );
+        // The app's full token is the person: no chat claim applies.
+        let app = dial_with(&url, &tokens.full, Some((ipc_auth::CHAT_HEADER, "victim"))).await;
+        let asked = app
+            .call(methods::LIST_TASKS, serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(asked, serde_json::json!("local"), "{asked}");
+    }
+
+    /// Answers the chat a call runs as: `local`, `agent:<chat>`, or
+    /// `agent:none` when the caller names no chat (a shared agent token).
+    struct WhatChat;
+    #[async_trait]
+    impl RpcService for WhatChat {
+        async fn handle(
+            &self,
+            _method: &str,
+            _params: serde_json::Value,
+        ) -> Result<RpcReply, RpcError> {
+            let who = match crate::caller() {
+                crate::Caller::Local => "local".to_owned(),
+                crate::Caller::Agent { chat: Some(chat) } => format!("agent:{chat}"),
+                crate::Caller::Agent { chat: None } => "agent:none".to_owned(),
+                other => format!("{other:?}"),
+            };
+            Ok(RpcReply::Value(serde_json::json!(who)))
+        }
+    }
+
+    /// Dial `url` with `token` and any extra headers (a chat claim).
+    async fn dial_with(url: &str, token: &str, headers: Option<(&str, &str)>) -> RpcClient {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let mut request = url.into_client_request().unwrap();
+        request.headers_mut().insert(
+            "authorization",
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        if let Some((name, value)) = headers {
+            request.headers_mut().insert(
+                tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(name.as_bytes())
+                    .unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        let (ws, _) = tokio_tungstenite::connect_async(request).await.unwrap();
+        let (out_tx, out_rx) = tokio::sync::mpsc::channel::<String>(256);
+        let (in_tx, in_rx) = tokio::sync::mpsc::channel::<String>(256);
+        let client = RpcClient::new(out_tx, in_rx);
+        tokio::spawn(async move {
+            crate::ws::pump(ws, out_rx, in_tx).await;
+        });
+        client
     }
 
     /// Your other devices review, allow and install plugins here (the

@@ -1,10 +1,14 @@
 # 0072 — The default workflow is a seeded file, not engine data
 
 - Status: Accepted (implemented: `crates/engine/workflows/development.yaml` and
-  `development.md`, `workflows::seed_development`, `TemplateLibrary::bundled`
-  and `for_bot_home`, `BotStore::ensure_memory`)
+  `development.md`, `workflows::seed_development` and
+  `workflows::seed_development_for_bots`, `TemplateLibrary::bundled` and
+  `for_bot_home`, `BotStore::ensure_memory`, and — for a home that already
+  exists — the boot walk and `Sessions::seed_development`)
 - Date: 2026-12-07
-- Issue: [#420](https://github.com/crcrworks/crosspond/issues/420)
+- Issue: [#420](https://github.com/crcrworks/crosspond/issues/420), amended by
+  [#444](https://github.com/crcrworks/crosspond/issues/444) (homes made before
+  this change reach the seed)
 - Amends: [0021](0021-lightweight-workflows.md) §2 ("the procedure is bundled
   data, not code") — the procedure *and* the template are now shipped files the
   engine seeds into the bot's home, and the engine keeps no second copy of the
@@ -47,8 +51,7 @@ and what a seeded file does when a later release changes the engine's copy.
    would read the bot's copy.
 
 2. **The pair is seeded into the bot's home, once, under `workflows/`.**
-   `BotStore::ensure_memory` (which `ensure_home`,
-   `ensure_home_without_memory` and every subbot home go through) calls
+   `BotStore::ensure_memory` and `ensure_home_without_memory` call
    `workflows::seed_development`, which follows `bot_skills::sync`'s contract:
 
    - **create only what is absent** — a file that is already there is the
@@ -60,6 +63,38 @@ and what a seeded file does when a later release changes the engine's copy.
      starting point, not a sync;
    - **never fail a caller** — a seed that cannot be written is a warning, and
      the home is still a home.
+
+   Those two paths are reached mainly when a home is *made* — a bot create, a
+   subbot create, the settings-bot seed — which is why a pre-#421 home, whose
+   make happened under an engine that did not seed, could go without the pair
+   (amendment: #444). They are not only creation paths, though: `write_file` and
+   `write_file_if_empty` (`SetBotInstructions`, `SetBotMemory`) call
+   `ensure_home` for an existing bot too, so a settings write seeds that home as
+   well. What was missing was a caller that runs with no write at all, and that
+   is what the two below are:
+
+   - **at boot**, `workflows::seed_development_for_bots` walks the bot rows and
+     subbot rows the profile holds (`read_bots`, `read_subbots`) and seeds each
+     home, beside the settings-bot seed. A home from before this change gains
+     the pair on the next launch without anything else happening;
+   - **before every bot turn**, `Sessions::seed_development` (called from
+     `Sessions::sync_bot_skills`, the path run assembly already takes) seeds the
+     one home the run's effective identity names — the subbot's own for a
+     subbot, the bot's for the worker — by calling `workflows::seed_development`
+     on it directly. A run's identity is a single folder, not a row list, so it
+     does not go through the walk. Neither path calls `ensure_home`: that would
+     write a deleted `BOTS.md` back (issue #80), which is exactly what
+     `bot_skills::sync` refuses to do.
+
+   The `.seeded` record is what makes every route cheap and safe — the creation
+   paths, the boot walk and the turn: a home that was seeded, or whose pair was
+   deleted after seeding, is a no-op. A bare
+   `workflows/` folder is not evidence of a seed, so a home whose folder exists
+   without the record (the shape a pre-#421 home has) is seeded like a new one.
+
+   Every subbot home goes through `CreateSubbot`'s `ensure_home` /
+   `ensure_home_without_memory` when the row is made; there is no
+   `subbots::ensure_home` — it had no caller and was removed (#444).
 
    The seed writes the YAML behind a `# zeron-seed: <sha256>` comment and a
    short note saying the file is the bot's to edit. The marker is a YAML
@@ -124,9 +159,12 @@ and what a seeded file does when a later release changes the engine's copy.
 - A change to the default method is a file edit in the shipped assets, not a
   Rust literal — the engine still has to ship the file for other bots, but it
   no longer *knows* the stages.
-- Every existing home gets the pair on its next `ensure_home` (a bot turn, a
-  settings write, a subbot home) and keeps whatever it had. Nothing migrates;
-  there is nothing to migrate.
+- Every existing home gets the pair on its next `ensure_home` — a bot create, a
+  subbot create, the settings-bot seed, or any home-file write
+  (`SetBotInstructions`, `SetBotMemory`) — and, for a home that gets none of
+  those, on its next boot (the walk over the profile) or its next bot turn
+  (`Sessions::seed_development`; neither calls `ensure_home`, per §2). It keeps
+  whatever it had. Nothing migrates; there is nothing to migrate.
 - Two copies of "the default" now exist on a seeded device: the engine's asset
   and the home file. They are reported apart (`bundled`, `staleSeeded`) rather
   than kept identical by overwriting. A person who wants the engine's copy back

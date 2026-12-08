@@ -189,7 +189,7 @@ pin, sections, archive or delete (ADR 0048).
 ### A bot's child threads
 A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat on the bot's device carrying the bot's `botId` (identity and `MEMORY.md`, never `BOTS.md`), parented by the chat that started it (any of the bot's chats, ADR 0037), configured from the bot's binding (or from the subbot it names, below) — so run journal, recovery, worktrees and diffs apply unchanged, and a project thread gets a fresh `WorktreeSpec` at drain time. `SpawnBotThread {botId, brief, title?, project?, device?, subbot?}` writes the row
 (this is the spawn the `model` refusal below is about: the parameter is gone —
-ADR 0054) (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the chat that started it through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. A thread runs where it was placed at birth (ADR 0030, issue #90): `device` names another of the account's computers, and the child chat's row then carries that host, so *that* engine drains the brief and makes the worktree, while the row, the supervision and the result turn stay in the bot's engine. Omitted, the thread is hosted by the bot's own device, as before. A placement is checked when the row is written — the device must be known, not Cloud (deferred), not a phone (no engine runs there) and online within the 70 s window `list_devices` reports — and refused by name otherwise, so a bot learns an unreachable machine now instead of queueing a thread that may start someday. The send is the same durable local write either way (`queue_command`), carried to the host by chat2's rows or the peer escort and deduped there by the client-minted command id, and the supervisor reads the reply only once the child's transcript has caught up: a remote child's turn-ended signal (the registry) and its words (chat2) are different channels, and reading on the first alone reports an empty result. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose chat is calling, refusing any chat that is not a user-facing chat of that bot (a child thread carries the bot's `botId` but is not one, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 3 threads per turn, 6 open per bot. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
+ADR 0054) (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the chat that started it through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. A thread runs where it was placed at birth (ADR 0030, issue #90): `device` names another of the account's computers, and the child chat's row then carries that host, so *that* engine drains the brief and makes the worktree, while the row, the supervision and the result turn stay in the bot's engine. Omitted, the thread is hosted by the bot's own device, as before. A placement is checked when the row is written — the device must be known, not Cloud (deferred), not a phone (no engine runs there) and online within the 70 s window `list_devices` reports — and refused by name otherwise, so a bot learns an unreachable machine now instead of queueing a thread that may start someday. The send is the same durable local write either way (`queue_command`), carried to the host by chat2's rows or the peer escort and deduped there by the client-minted command id, and the supervisor reads the reply only once the child's transcript has caught up: a remote child's turn-ended signal (the registry) and its words (chat2) are different channels, and reading on the first alone reports an empty result. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose chat is calling, refusing any chat that is not a user-facing chat of that bot (a child thread carries the bot's `botId` but is not one, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 6 threads open per bot, configurable per device and per bot (issue #406), and a settling thread gives its slot back. There is no per-turn cap (issue #453): it refused ordinary work — a thread restarted as another subbot, a `start_task` after a `create_thread` — and the open cap already bounds a runaway loop. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
 
 ### A bot's subbots: an identity per role, and the `worker` it always has (ADR 0046)
 A bot can act in a thread under a narrower identity than its own: a **subbot**
@@ -208,9 +208,28 @@ made — in both directions (`CreateSubbot` refuses a bot's id, `CreateBot` a
 subbot's) and for the `<botId>:worker` shape, which is a bot's reserved worker.
 
 The row is a registry row (`subbots`, `crates/doc/src/registry.rs`), so it syncs
-and survives a restart with the chats: `{id, name, scope, ownerBotId?, deviceId,
-home?, model, memory, skills, mcpServers, readOnly, doneAt?, createdAt,
-updatedAt}`.
+and survives a restart with the chats: `{id, name, description?, scope,
+ownerBotId?, deviceId, home?, model, memory, skills, mcpServers, readOnly,
+doneAt?, createdAt, updatedAt}`.
+
+`description` (issue #452) says **when to use it**, in the person's words — one
+sentence on one line, at most `MAX_DESCRIPTION_BYTES` (500), trimmed and `None`
+when empty. Whitespace is collapsed to single spaces (`Subbot::one_line`), both
+when the row is written and again where the prompt renders it: a description is
+interpolated beside the subbot's name in the bot's own prompt, so an interior
+newline must never be able to fabricate a section there, whichever surface (or
+older peer) wrote the row. **The name gets the same rule** (`subbots::clean_name`,
+and `subbots_listing` again at render): it sits on that same prompt line, so a
+name is one line too — collapsed rather than refused, since "Umi's reviewer" with
+a stray newline is still the name.
+It is the line a parent bot reads beside the name: `BotStore::assemble` lists the
+subbots a bot may run (its own and the shared ones, retired ones left out, the
+`worker` never among them) in its own conversation's prompt, with each one's
+`name`, `description` and `readOnly`, the same way skills introduce themselves —
+so a bot can name a specialist on `create_thread` instead of guessing from a
+name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
+away; the `worker` keeps none, being the bot itself.
+
 `SubbotScope` is ownership: `own` means the bot `ownerBotId` names may use it,
 `shared` means any bot may. Its model configuration is the explicit choice ADR
 0046 asks for — `SubbotModel {inheritParent, binding?}`, the parent's binding by
@@ -432,9 +451,10 @@ automations — and the gear or the back control returns. The profile's name is
 a field (`RenameBot`); the model group's binding picker and effort write
 `SetBotBinding`, and its worker's picker writes `ConfigureSubbot` on that
 `worker` row. A thread's model is the subbot it was started as, so the group has
-no thread rows to read beside its two models — the thread default and the
-purpose labels are gone (issue #243, ADR 0054) and the catalog is edited on the
-Bots page below. Narrow first: every value wraps
+no thread rows to read beside its two models — the thread default, the purpose
+labels (issue #243, ADR 0054) and the named catalog (issue #475, ADR 0079) are
+gone, and a role's model is picked on the Bots page below. Narrow first: every
+value wraps
 under its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
 chat's panel is unchanged, and a tab in front still covers the pane: the bot's
 tools open real tabs there, and that is the only strip a bot's panel shows.
@@ -498,10 +518,9 @@ reachable only over RPC/MCP (`ListSubbots {botId}` still names it first), not
 on a screen.
 
 Settings pages are built once, so the rows that come and go are live rather
-than a snapshot: `Settings.Each` over `sessions.bots` and the catalog computed,
-descriptions as functions, and the entry rows in a component over
-`models.now` — a bot made while the app runs, or an entry registered by a tool
-call, shows without reopening the page.
+than a snapshot: `Settings.Each` over `sessions.bots` and over the account's
+role rows, descriptions as functions — a bot made while the app runs shows
+without reopening the page.
 
 **A workflow role is filled and tuned per scope** (issues #241, #365, #387, ADR
 0046 §5). A role row carries two facts — the subbot that acts (`subbotId`) and the
@@ -560,8 +579,8 @@ a value:
 The picker names the agent, so there is no Agent line and no harness row beside
 it, and the rows say values and the layer, never a resolution essay (issue #158).
 A thread's model is still the subbot it was started as when a role names one, so
-the pane writes no registry entry (issue #243, ADR 0054); the catalog is the Bots
-page's. The pane's writes are `SetBotBinding`, `SetRoleBinding` (with a `bot`) and
+the pane writes no catalog entry (issue #243, ADR 0054, ADR 0079); a role's own
+model is the Bots page's. The pane's writes are `SetBotBinding`, `SetRoleBinding` (with a `bot`) and
 `RenameBot` — the bot's own facts — and every one of them is the same call the
 account's page or the settings bot makes, so a surfaced value cannot disagree
 with what a run resolves.
@@ -686,7 +705,7 @@ that a thread runs its subbot and that `ConfigureSubbot` is where the model is
 set ([ADR 0054](docs/adr/0054-the-registry-is-a-catalog-not-a-router.md)).
 
 The **Model catalog** that ADR 0021 introduced and ADR 0054 kept as a choice set
-is gone (issue #475, [ADR 0076](docs/adr/0076-a-model-is-named-where-it-is-used.md)).
+is gone (issue #475, [ADR 0079](docs/adr/0079-a-model-is-named-where-it-is-used.md)).
 Nothing needs it: a subbot's model configuration, a workflow role's binding and
 a bot's own binding each name a harness, an optional model and an optional
 effort directly, checked against what this device offers at the moment they are
@@ -808,9 +827,10 @@ changes; repository, source or multi-file investigation and diagnosis even when
 brief; command execution and verification (tests, logs, builds); creating or
 changing an artifact; research beyond a quick factual lookup; and anything
 long-running or potentially long-running. One thread per independent task: not
-one per step, and not the conversation itself. The bot acknowledges work in one
-line, starts the thread, and ends its turn; the result comes back as a
-`[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
+one per step, and not the conversation itself. The bot starts the thread first
+and acknowledges it in one line afterwards — a turn that only says it is looking
+into it has started nothing (issue #437) — then ends its turn; the result comes
+back as a `[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
 (`crates/mcp/src/tools.rs`) states the same boundary and keeps the brief
 discipline (one paragraph, usually under 100 words, links over copied state, the
 approach belongs to the thread). Worker threads are unchanged: `VOICE` and
@@ -983,7 +1003,10 @@ person.
   `confirm` refuses the move into the terminal stage until the person's own
   verdict is on the run. The default `development` is a
   shipped file (`crates/engine/workflows/development.yaml`, seeded into a bot's
-  home — ADR 0072) and carries the five methods as named paths — `feature`
+  home once by `workflows::seed_development` and, for a home that already
+  existed, by `seed_development_for_bots` over the profile at boot and by
+  `Sessions::seed_development` on a run's own home before its turn — ADR 0072)
+  and carries the five methods as named paths — `feature`
   (the default route: `implement, review, fix, merge-proposal, done`), `bug-fix`,
   `perf`, `why`, `refactoring`, `swarm-race` — over one stage set and one edge
   set (ADR 0073). A bot's own templates are
@@ -1345,7 +1368,7 @@ container of one unit of work, which a sidepane lists per bot (#38).
   supervises anything: Crosspond keeps two executors, a bot and a chat.
 - **`StartTask` starts the thread and writes the task in one call.** It goes
   through the same `thread_owner`/`start_thread` helpers as `SpawnBotThread`
-  (same brief discipline, same fan-out and open-thread limits, the same durable
+  (same brief discipline, the same open-thread limit, the same durable
   row written before the send, the same `[result for …]` return), then records
   the container. The order is thread, run, task: a crash in the window leaves a
   thread that works and is not grouped yet, rather than a task whose work never
@@ -1439,7 +1462,8 @@ including a folder path that is no project yet, which is registered first
 makes and greets its conversation — the row is in the sidebar before the answer.
 `BotSettings` is the read side (binding, linked projects, skills and MCP
 servers, whether it is archived), `SetBotBinding` the write side (scoped to a
-bot's binding; a per-purpose model registry is ADR 0021), `RenameBot` the name
+bot's binding; a per-purpose model catalog is ADR 0021, removed by ADR 0079),
+`RenameBot` the name
 (its id and home stay), and `DeleteBot` removes a row while refusing `settings`
 itself — whoever asks, the app included. The engine accepts all of those from
 an agent only in the settings bot's own conversation (the calling chat from its

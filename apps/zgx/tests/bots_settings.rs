@@ -55,8 +55,8 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
         // echoed back as the status `GetThreadLimits` answers.
         let seen_limits = seen.clone();
         let limits = std::sync::Arc::new(std::sync::Mutex::new(serde_json::json!({
-            "settings": {"perTurn": 3},
-            "resolved": {"perTurn": 3, "openPerBot": 6, "maxPerTask": 12}
+            "settings": {"openPerBot": 6},
+            "resolved": {"openPerBot": 6, "maxPerTask": 12}
         })));
         let stored = limits.clone();
         host.async_action("settings.engine", move |arg: Value| {
@@ -73,14 +73,10 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
                     "SetThreadLimits" => {
                         seen.borrow_mut()
                             .push(("settings.engine".to_owned(), arg.to_json()));
-                        let mut settings = json["params"]["settings"].clone();
-                        if settings["perTurn"].is_null() {
-                            settings["perTurn"] = serde_json::json!(3);
-                        }
+                        let settings = json["params"]["settings"].clone();
                         let mut now = stored.lock().unwrap();
                         now["settings"] = settings.clone();
                         now["resolved"] = serde_json::json!({
-                            "perTurn": settings["perTurn"].as_u64().unwrap_or(3),
                             "openPerBot": settings["openPerBot"].as_u64().unwrap_or(6),
                             "maxPerTask": settings["maxPerTask"].as_u64().unwrap_or(12),
                         });
@@ -712,12 +708,12 @@ fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
 #[test]
 fn the_page_holds_this_device_s_thread_limits_and_a_step_writes_them() {
     let (mut app, calls) = page();
-    // The device's defaults (issue #406), each cap its own stepper: this
-    // fixture's device names 3 per turn and nothing else, so the other two read
-    // their built-in defaults.
+    // The device's defaults (issue #406, #453), each cap its own stepper: this
+    // fixture's device names 6 open and nothing else, so the task cap reads its
+    // built-in default.
+    // There is no per-turn cap (issue #453): the row is gone, not disabled.
     assert!(
-        app.find("#settings-bots-limits-per-turn >> role:spinbutton")
-            .is_some(),
+        app.find("#settings-bots-limits-per-turn").is_none(),
         "{}",
         app.tree()
     );
@@ -746,6 +742,5 @@ fn the_page_holds_this_device_s_thread_limits_and_a_step_writes_them() {
         .find(|a| a["method"] == "SetThreadLimits")
         .unwrap_or_else(|| panic!("no write: {asks:?}"));
     assert_eq!(set["params"]["settings"]["openPerBot"], 7, "{set}");
-    assert_eq!(set["params"]["settings"]["perTurn"], 3, "{set}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }

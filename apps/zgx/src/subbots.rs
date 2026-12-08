@@ -7,9 +7,10 @@
 //!                                      `worker` first); a `worker` is a bot's
 //!                                      own, so only that bot's listing holds it
 //!                                      (#316)
-//!   subbots.create { name, scope, bot?, model?, memory?, readOnly? }
-//!                                      the row made
-//!   subbots.configure { subbot, name?, model?, memory?, readOnly? }
+//!   subbots.create { name, description?, scope, bot?, model?, memory?,
+//!                    readOnly? }       the row made
+//!   subbots.configure { subbot, name?, description?, clearDescription?,
+//!                       model?, memory?, readOnly? }
 //!                                      the row as it now reads
 //!   subbots.done { subbot, done }       the row, retired or back
 //!   roles.list {}                     `{ roles }`: every role a template
@@ -67,6 +68,13 @@ pub fn install(host: &ScriptHost) {
             }
             params["ownerBotId"] = Json::from(owner);
         }
+        if let Some(description) = arg
+            .field("description")
+            .map(text)
+            .filter(|description| !description.trim().is_empty())
+        {
+            params["description"] = Json::from(description);
+        }
         if let Some(model) = model(&arg) {
             params["model"] = model;
         }
@@ -87,6 +95,19 @@ pub fn install(host: &ScriptHost) {
         let mut params = json!({ "subbotId": subbot });
         if let Some(name) = arg.field("name").map(text).filter(|name| !name.trim().is_empty()) {
             params["name"] = Json::from(name);
+        }
+        // The description travels as the page spells it: a text to write, or
+        // `clearDescription` to take one away (issue #452).
+        if arg.field("clearDescription").map(text).as_deref() == Some("true") {
+            params["clearDescription"] = Json::from(true);
+        } else if let Some(description) = arg.field("description").map(text) {
+            // An emptied field means "no description", not "keep the old one":
+            // the page writes what the person left in it.
+            if description.trim().is_empty() {
+                params["clearDescription"] = Json::from(true);
+            } else {
+                params["description"] = Json::from(description);
+            }
         }
         if let Some(model) = model(&arg) {
             params["model"] = model;

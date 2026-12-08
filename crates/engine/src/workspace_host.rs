@@ -1018,6 +1018,16 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.rename_subbot(subbot_id, name))?)
     }
 
+    /// What a subbot is for, in the person's words (issue #452). `None` takes it
+    /// away, which is what an undescribed subbot reads as — never an empty line.
+    pub fn set_subbot_description(
+        &self,
+        subbot_id: &str,
+        description: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_subbot_description(subbot_id, description))?)
+    }
+
     /// The subbot's model configuration, written whole (`ConfigureSubbot`): the
     /// explicit inherit-parent choice plus the binding it runs when it does not.
     pub fn set_subbot_model(
@@ -1563,6 +1573,7 @@ impl WorkspaceHost {
                 subbot_id: None,
                 title_auto: None,
                 bot_chat_number: None,
+                created_by_chat_id: None,
             })
         })?;
         Ok(())
@@ -1873,6 +1884,16 @@ impl WorkspaceHost {
     /// replace once the chat has content (issue #225). `false` when no such row.
     pub fn rename_chat_auto(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_chat_auto(chat_id, title))?)
+    }
+
+    /// Record which chat's bot opened a chat for itself (issue #455):
+    /// engine-stamped provenance. `false` when no such row.
+    pub fn set_chat_created_by(
+        &self,
+        chat_id: &str,
+        created_by: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_created_by(chat_id, created_by))?)
     }
 
     /// Record the number a bot's chat was made with, so a rename to empty puts

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use super::keys::Lookup;
 use super::keys::tests::FakeDirectory;
 use super::*;
+use zeron_rpc::Caller;
 
 // ── What differs from the engine before these fixes (kept in one place) ────
 
@@ -60,7 +61,12 @@ fn fixture() -> Fixture {
 }
 
 async fn call(plugins: &Plugins, method: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
-    match plugins.dispatch(method, params).await {
+    // The person's own app is the caller unless the test named one (a peer's).
+    let caller = match zeron_rpc::caller() {
+        Caller::Unknown => Caller::Local,
+        named => named,
+    };
+    match zeron_rpc::with_caller(caller, plugins.dispatch(method, params)).await {
         Ok(RpcReply::Value(value)) => Ok(value),
         Ok(RpcReply::Stream(_)) => panic!("{method} streamed"),
         Err(RpcError::Failed(message)) => Err(message),
