@@ -30,6 +30,11 @@ export type Tab = {
 	-- A browser tab's address, as it was last navigated (its page lives in
 	-- the host by the tab's id, screens/panel/browser).
 	url: string?,
+	-- A bot's tab (issue #472): the page the host made (`bot-<owner>-<n>`),
+	-- and the chat it works for. The panel shows it, and the person uses it,
+	-- so a bot's page is a tab a person can watch and take over.
+	web: string?,
+	owner: string?,
 	-- A terminal's number, for its title ("Terminal 2"); the engine's
 	-- terminal it shows, on which device, and the command zgx runs for it.
 	n: number?,
@@ -180,6 +185,7 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	end
 	if kind == "browser" and extra then
 		tab.url = extra.url
+		tab.web, tab.owner, tab.title = extra.web, extra.owner, extra.title
 	end
 	if (kind == "side_chat" or kind == "subagent") and extra then
 		tab.chat, tab.title, tab.data = extra.chat, extra.title, extra.data

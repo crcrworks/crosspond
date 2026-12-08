@@ -1,0 +1,523 @@
+//! The registry's rules, on a page that is a table (issue #472): who may name
+//! which tab, what a snapshot's refs are worth, one queue per tab, and nothing
+//! a person's field carries into a reply.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use zeron_browser::{Limits, Page, Pages, Registry};
+use zeron_proto::browser::{BrowserCall, BrowserError};
+
+/// A page that is what a test says it is: its address, its loading state, the
+/// answers its scripts get, and how many times it was told what to do.
+#[derive(Default)]
+struct FakePage {
+    url: RefCell<String>,
+    loading: RefCell<bool>,
+    /// The answer to a snapshot's script.
+    snapshot: RefCell<String>,
+    /// The answer to an act's script (`ok`/`changed`/`said`, by action).
+    acts: RefCell<HashMap<String, String>>,
+    /// What it was asked, in order (`navigate:…`, `evaluate:…`, `close`).
+    told: RefCell<Vec<String>>,
+    /// The page's own generation (`window.__zeronBrowser.generation`), which
+    /// a DOM swap there bumps: a snapshot answers with it, and an act whose
+    /// armed generation is not it is refused as stale.
+    page_generation: std::sync::Mutex<u64>,
+    closed: RefCell<bool>,
+    /// How long an evaluation takes, to show two tabs going at once.
+    slow: RefCell<Duration>,
+    /// How many evaluations are running now, and the most at any time.
+    running: AtomicU64,
+    most: AtomicU64,
+}
+
+impl FakePage {
+    fn answering(snapshot: &str) -> Rc<Self> {
+        let page = Rc::new(Self::default());
+        *page.snapshot.borrow_mut() = snapshot.to_owned();
+        // (A page's script starts at its first generation, as `BASE`'s does;
+        // a DOM swap moves it on.)
+        *page.page_generation.lock().unwrap() = 1;
+        page
+    }
+
+    /// The page's own DOM moved (`script::BASE`'s observer): what it answers
+    /// from now is a later generation, and an act armed at the old one is
+    /// refused as stale before the host hears anything.
+    fn dom_moved(&self) {
+        *self.page_generation.lock().unwrap() += 1;
+    }
+
+    fn told_by(&self, prefix: &str) -> usize {
+        self.told
+            .borrow()
+            .iter()
+            .filter(|told| told.starts_with(prefix))
+            .count()
+    }
+}
+
+#[async_trait::async_trait(?Send)]
+impl Page for FakePage {
+    fn url(&self) -> String {
+        self.url.borrow().clone()
+    }
+    fn title(&self) -> Option<String> {
+        Some("Example".into())
+    }
+    fn loading(&self) -> bool {
+        *self.loading.borrow()
+    }
+    fn navigate(&self, url: &str) -> Result<(), String> {
+        self.told.borrow_mut().push(format!("navigate:{url}"));
+        *self.url.borrow_mut() = url.to_owned();
+        Ok(())
+    }
+    fn reload(&self) -> Result<(), String> {
+        self.told.borrow_mut().push("reload".into());
+        Ok(())
+    }
+    fn back(&self) -> Result<(), String> {
+        self.told.borrow_mut().push("back".into());
+        Ok(())
+    }
+    fn forward(&self) -> Result<(), String> {
+        self.told.borrow_mut().push("forward".into());
+        Ok(())
+    }
+    async fn evaluate(&self, script: &str) -> Result<String, String> {
+        let running = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(running, Ordering::SeqCst);
+            // (The refs' home is idempotent and quick: a test's page counts it
+        // as `base`, not as work.)
+        let action = if script.contains("MutationObserver") {
+            "base".to_owned()
+        } else if script.contains("LIMIT = 400") {
+            "snapshot".to_owned()
+        } else {
+            script
+                .split("const action = ")
+                .nth(1)
+                .and_then(|rest| rest.split(',').next())
+                .map(|action| action.trim_matches('"').to_owned())
+                .unwrap_or_default()
+        };
+        self.told.borrow_mut().push(format!("evaluate:{action}"));
+        let slow = *self.slow.borrow();
+        if !slow.is_zero() && action != "base" {
+            tokio::time::sleep(slow).await;
+        }
+        // (The page's own generation: an act's armed generation is checked
+        // here exactly as `script::ACT` checks it — `null` is unarmed, and a
+        // number that is not the page's is stale. Nothing is exempt: a test
+        // whose fake skips the check would pass on a script that always
+        // answered "stale".)
+        if action != "base" && action != "snapshot" {
+            let armed = script
+                .split("const armed = ")
+                .nth(1)
+                .and_then(|rest| rest.split(';').next())
+                .map(|armed| armed.trim().to_owned())
+                .unwrap_or_else(|| "null".to_owned());
+            if armed != "null" {
+                let armed = armed.parse::<u64>().unwrap_or(u64::MAX);
+                if armed != *self.page_generation.lock().unwrap() {
+                    return Ok(r#"{"ok":false,"error":"refs went stale"}"#.to_owned());
+                }
+            }
+        }
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        match action.as_str() {
+            "base" => Ok("null".into()),
+            "snapshot" => {
+                // (Its answer carries the page's own generation, as
+                // `script::SNAPSHOT` does.)
+                let answer = self
+                    .snapshot
+                    .borrow()
+                    .replace("\"generation\":1", &format!("\"generation\":{}", *self.page_generation.lock().unwrap()));
+                Ok(answer)
+            }
+            other => Ok(self
+                .acts
+                .borrow()
+                .get(other)
+                .cloned()
+                .unwrap_or_else(|| format!(r#"{{"ok":true,"changed":false,"said":"{other}"}}"#))),
+        }
+    }
+    async fn pause(&self, d: Duration) {
+        tokio::time::sleep(d).await;
+    }
+    fn screenshot(&self, _max_side: u32) -> Result<(String, u32, u32), String> {
+        Ok(("cG5n".into(), 800, 600))
+    }
+    fn close(&self) {
+        self.told.borrow_mut().push("close".into());
+        *self.closed.borrow_mut() = true;
+    }
+}
+
+/// What the page's script answers for a page of two nodes.
+fn two_nodes(generation: u64) -> String {
+    format!(
+        r#"{{"nodes":[
+            {{"ref":"e1","role":"textbox","name":"Search","kind":"search","depth":1}},
+            {{"ref":"e2","role":"button","name":"Go","depth":1}},
+            {{"ref":"e3","role":"textbox","name":"Password","kind":"password","depth":1}}
+        ],"truncated":false,"url":"https://example.com/","title":"Example","generation":{generation}}}"#
+    )
+}
+
+/// The fakes a registry makes, by the address they were opened at.
+type Made = Rc<RefCell<HashMap<String, Rc<FakePage>>>>;
+
+/// A registry whose pages are all this test's fakes, by the address they were
+/// opened at.
+fn registry(pages: Vec<(String, Rc<FakePage>)>) -> (Registry, Made) {
+    let made: Made = Rc::new(RefCell::new(pages.into_iter().collect()));
+    let by_url = made.clone();
+    let make: Pages = Rc::new(move |_owner, call: &BrowserCall| {
+        let url = call.url.clone().unwrap_or_default();
+        by_url
+            .borrow()
+            .get(&url)
+            .cloned()
+            .map(|page| page as Rc<dyn Page>)
+            .ok_or_else(|| format!("no page for `{url}` in this test"))
+    });
+    (Registry::new(make, Limits::default()), made)
+}
+
+fn open(url: &str) -> BrowserCall {
+    BrowserCall {
+        action: "open".into(),
+        url: Some(url.into()),
+        ..Default::default()
+    }
+}
+
+fn on(tab: &str, action: &str) -> BrowserCall {
+    BrowserCall {
+        action: action.into(),
+        tab: Some(tab.into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_tab_is_only_its_owners_and_a_name_grants_nothing() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    let opened = registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let tab = opened.tab.unwrap();
+    assert_eq!(tab.id, "tab-1");
+    assert_eq!(tab.owner, "chat-a");
+    assert_eq!(page.told_by("navigate:https://a.test/"), 1);
+
+    // A list is the caller's tabs: the other chat sees none of them.
+    assert_eq!(registry.tabs("chat-a").len(), 1);
+    assert!(registry.tabs("chat-b").is_empty());
+    // Naming another chat's tab is no tab: the words say so, and the page is
+    // never touched.
+    let refused = registry.call("chat-b", on("tab-1", "snapshot")).await.unwrap_err();
+    assert!(matches!(refused, BrowserError::NoSuchTab { ref tab } if tab == "tab-1"));
+    assert_eq!(page.told_by("evaluate:"), 0);
+    // A call naming no tab, from the chat that has none, is refused too.
+    let refused = registry
+        .call("chat-b", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::NoSuchTab { .. }));
+    // And it cannot close another's.
+    assert!(registry.call("chat-b", on("tab-1", "close")).await.is_err());
+    assert!(!*page.closed.borrow());
+}
+
+#[tokio::test]
+async fn a_ref_acts_on_the_page_it_came_from_and_a_dom_swap_retires_it() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let opened = registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
+    let snapshot = opened.snapshot.unwrap();
+    assert_eq!(snapshot.nodes.len(), 3);
+    assert_eq!(page.told_by("evaluate:base"), 1, "the refs' home is run before a snapshot");
+    assert_eq!(page.told_by("evaluate:snapshot"), 1);
+
+    let clicked = registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
+        .await
+        .unwrap();
+    assert_eq!(clicked.said.as_deref(), Some("click"));
+    // The script got the ref as JSON, not as page text.
+    assert_eq!(page.told_by("evaluate:click"), 1);
+
+    // The page moved on (a navigation or a DOM swap): the old refs are gone.
+    registry.changed("tab-1");
+    let refused = registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::StaleRef { ref reference } if reference == "e2"));
+    assert_eq!(page.told_by("evaluate:click"), 1);
+
+    // A ref no snapshot made is not a selector to try.
+    let refused = registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("document.querySelector('a')".into()), ..Default::default() })
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::UnknownRef { .. }));
+}
+
+#[tokio::test]
+async fn a_page_that_says_it_changed_retires_its_own_refs() {
+    let page = FakePage::answering(&two_nodes(1));
+    page.acts.borrow_mut().insert(
+        "click".into(),
+        r#"{"ok":true,"changed":true,"said":"clicked e2"}"#.into(),
+    );
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
+    registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
+        .await
+        .unwrap();
+    let refused = registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::StaleRef { .. }));
+}
+
+#[tokio::test]
+async fn the_pages_own_swap_retires_a_ref_before_the_host_hears_of_it() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
+    // (No `changed` from the host: the page's own observer saw the swap, and
+    // an act at a ref of the generation before it is refused as stale.)
+    page.dom_moved();
+    let refused = registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::StaleRef { ref reference } if reference == "e2"));
+}
+
+#[tokio::test]
+async fn a_persons_field_takes_no_typing_and_carries_no_value() {
+    let page = FakePage::answering(&two_nodes(1));
+    page.acts.borrow_mut().insert(
+        "text".into(),
+        r#"{"ok":true,"changed":false,"found":true}"#.into(),
+    );
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let snapshot = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    // What the snapshot holds is the field's name, never its value.
+    let password = snapshot.nodes.iter().find(|node| node.name == "Password").unwrap();
+    assert!(password.sensitive);
+    assert!(password.states.iter().any(|state| state == "password"));
+    assert!(!snapshot.nodes.iter().any(|node| node.name.contains("hunter2")));
+
+    let refused = registry
+        .call(
+            "chat-a",
+            BrowserCall {
+                action: "fill".into(),
+                r#ref_id: Some("e3".into()),
+                text: Some("hunter2".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::Sensitive { ref reference, .. } if reference == "e3"));
+    assert!(refused.to_string().contains("person's to do"));
+    // Nothing was typed: the page never saw the field.
+    assert_eq!(page.told_by("evaluate:fill"), 0);
+
+    // A plain field takes it.
+    registry
+        .call(
+            "chat-a",
+            BrowserCall {
+                action: "fill".into(),
+                r#ref_id: Some("e1".into()),
+                text: Some("cats".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.told_by("evaluate:fill"), 1);
+}
+
+#[tokio::test]
+async fn one_tab_at_a_time_and_two_tabs_at_once() {
+    let first = FakePage::answering(&two_nodes(1));
+    *first.slow.borrow_mut() = Duration::from_millis(200);
+    let second = FakePage::answering(&two_nodes(1));
+    *second.slow.borrow_mut() = Duration::from_millis(200);
+    let (registry, _) = registry(vec![
+        ("https://a.test/".into(), first.clone()),
+        ("https://b.test/".into(), second.clone()),
+    ]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    registry.call("chat-a", open("https://b.test/")).await.unwrap();
+
+    // Two calls on the same tab are one after the other: one page's script
+    // at a time.
+    let (one, two) = tokio::join!(
+        registry.call("chat-a", on("tab-1", "snapshot")),
+        registry.call("chat-a", on("tab-1", "snapshot")),
+    );
+    one.unwrap();
+    two.unwrap();
+    assert_eq!(first.most.load(Ordering::SeqCst), 1);
+
+    // Two tabs are two queues: their scripts run at the same time.
+    *first.slow.borrow_mut() = Duration::from_millis(200);
+    *second.slow.borrow_mut() = Duration::from_millis(200);
+    first.most.store(0, Ordering::SeqCst);
+    second.most.store(0, Ordering::SeqCst);
+    let started = std::time::Instant::now();
+    let (one, two) = tokio::join!(
+        registry.call("chat-a", on("tab-1", "snapshot")),
+        registry.call("chat-a", on("tab-2", "snapshot")),
+    );
+    one.unwrap();
+    two.unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(350),
+        "two tabs waited on each other: {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_taken_over_tab_is_the_persons_until_they_let_go() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
+    registry.take_over("tab-1");
+    let refused = registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::TakenOver { .. }));
+    // Naming a tab still works (a caller may ask where it is), and so does
+    // listing.
+    assert!(registry.call("chat-a", on("tab-1", "status")).await.unwrap().tab.unwrap().taken_over);
+    registry.release("tab-1");
+    // Let go: the refs are gone with the takeover, and the next snapshot's
+    // are the ones that act.
+    let refused = registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, BrowserError::StaleRef { .. }));
+    registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
+    registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e1".into()), ..Default::default() })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_chat_holds_what_its_limit_allows_and_the_host_evicts_the_idle() {
+    let mut pages = Vec::new();
+    for i in 0..4 {
+        pages.push((format!("https://{i}.test/"), FakePage::answering(&two_nodes(1))));
+    }
+    let made: Made = Rc::new(RefCell::new(pages.into_iter().collect()));
+    let by_url = made.clone();
+    let make: Pages = Rc::new(move |_owner, call: &BrowserCall| {
+        let url = call.url.clone().unwrap_or_default();
+        by_url
+            .borrow()
+            .get(&url)
+            .cloned()
+            .map(|page| page as Rc<dyn Page>)
+            .ok_or_else(|| format!("no page for `{url}`"))
+    });
+    let registry = Registry::new(make, Limits { per_owner: 2, total: 3 });
+    registry.call("chat-a", open("https://0.test/")).await.unwrap();
+    registry.call("chat-a", open("https://1.test/")).await.unwrap();
+    let refused = registry.call("chat-a", open("https://2.test/")).await.unwrap_err();
+    assert!(refused.to_string().contains("holds 2 tabs already"));
+    // Another chat opens the host's last place, and the idle one gives it up:
+    // chat-a's least recently used tab.
+    registry.call("chat-b", open("https://2.test/")).await.unwrap();
+    registry.call("chat-b", open("https://3.test/")).await.unwrap();
+    let remaining: Vec<String> = registry.tabs("chat-a").into_iter().map(|tab| tab.id).collect();
+    assert_eq!(remaining.len(), 1, "chat-a's idle tab was not evicted: {remaining:?}");
+    let closed = *made.borrow()["https://0.test/"].closed.borrow();
+    assert!(closed, "the evicted tab's page was not let go");
+}
+
+#[tokio::test]
+async fn closing_a_tab_closes_its_page_and_its_name() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    registry.call("chat-a", on("tab-1", "close")).await.unwrap();
+    assert!(*page.closed.borrow());
+    let refused = registry.call("chat-a", on("tab-1", "snapshot")).await.unwrap_err();
+    assert!(matches!(refused, BrowserError::NoSuchTab { .. }));
+}
+
+#[tokio::test]
+async fn a_verb_the_browser_does_not_know_is_refused_by_name() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let refused = registry
+        .call("chat-a", BrowserCall { action: "evaluate".into(), tab: Some("tab-1".into()), ..Default::default() })
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("is not a browser action"));
+    assert_eq!(page.told_by("evaluate:"), 0);
+}
+
+#[tokio::test]
+async fn wait_polls_unarmed_so_the_pages_generation_never_makes_it_stale() {
+    let page = FakePage::answering(&two_nodes(1));
+    // (The page's generation is 1 after `BASE`; a poll armed at 0 would be
+    // refused as stale and the wait would say it did not come. The fake now
+    // checks the armed generation for every action, as `script::ACT` does,
+    // so this fails if a poll is armed at a generation of its own.)
+    *page.page_generation.lock().unwrap() = 1;
+    page.acts.borrow_mut().insert(
+        "text".into(),
+        r#"{"ok":true,"changed":false,"found":true}"#.into(),
+    );
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let waited = registry
+        .call(
+            "chat-a",
+            BrowserCall {
+                action: "wait".into(),
+                text_as: Some("Done".into()),
+                timeout_ms: Some(500),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(waited.said.as_deref().unwrap_or_default().contains("`Done` appeared"));
+}

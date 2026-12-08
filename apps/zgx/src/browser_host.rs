@@ -1,0 +1,236 @@
+//! The app's end of the browser's door (issue #472): where the engine's calls
+//! land, and the thread that waits for them.
+//!
+//! The engine asks this app for a bot's browser tab over the door in
+//! `zeron_browser::door` — one loopback port, bound to 0, written with a bearer
+//! minted for this run into the engine's own data dir. The door's thread reads
+//! each call and cannot run it itself: the pages belong to this window's
+//! thread. So the call waits here (`Mutex` + `Condvar`) and the window's own
+//! task takes it, runs it (`crate::browser::call`), and hands the answer back.
+//!
+//! **Why a pump and not a callback.** zgx's pages are reached only from the
+//! thread that made them, and the door is a socket thread by construction. A
+//! pump is what keeps that boundary one function wide (`drain`), instead of
+//! every browser call knowing which thread it may run on. The pump sleeps only
+//! while nothing is asked (it waits on the queue's condvar, not on a timer).
+
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use zeron_browser::door::{self, Door};
+use zeron_proto::browser::{BrowserCall, BrowserReply};
+
+/// What waits to run: a call, where its answer goes, and whether the window
+/// has taken it already.
+struct Pending {
+    id: u64,
+    owner: String,
+    call: BrowserCall,
+    started: bool,
+    answer: Option<Result<BrowserReply, String>>,
+}
+
+#[derive(Default)]
+struct Queue {
+    waiting: Vec<Pending>,
+    next: u64,
+}
+
+/// The door and its queue, kept while the window lives.
+pub struct Host {
+    #[allow(dead_code)]
+    door: Door,
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+}
+
+impl Host {
+    /// Open the door and start serving it. `data_dir` is where the engine looks
+    /// (`browser-host.json`); `None` serves without writing (a test).
+    pub fn open(data_dir: Option<std::path::PathBuf>, version: impl Into<String>) -> std::io::Result<Arc<Self>> {
+        let queue: Arc<(Mutex<Queue>, Condvar)> = Arc::default();
+        let answering = queue.clone();
+        let until = Duration::from_secs(120);
+        let door = door::serve(data_dir, version, move |owner: &str, call: BrowserCall| {
+            let (lock, wake) = &*answering;
+            let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            queue.next += 1;
+            let id = queue.next;
+            queue.waiting.push(Pending {
+                id,
+                owner: owner.to_owned(),
+                call,
+                started: false,
+                answer: None,
+            });
+            wake.notify_all();
+            // (The window's task runs the call and answers it; this thread
+            // waits on the queue's own wake, never on a timer.)
+            loop {
+                if let Some(index) = queue.waiting.iter().position(|pending| pending.id == id) {
+                    if let Some(answer) = queue.waiting[index].answer.take() {
+                        queue.waiting.remove(index);
+                        return answer;
+                    }
+                } else {
+                    return Err("the window dropped this call".into());
+                }
+                let (next, timeout) = wake
+                    .wait_timeout(queue, until)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                queue = next;
+                if timeout.timed_out() {
+                    // (A window that stopped running it: say so rather than
+                    // hold the bot forever.)
+                    if let Some(index) = queue.waiting.iter().position(|pending| pending.id == id) {
+                        queue.waiting.remove(index);
+                    }
+                    return Err("Crosspond's window did not answer in time".into());
+                }
+            }
+        })?;
+        Ok(Arc::new(Self { door, queue }))
+    }
+
+    /// The door as the engine finds it (written at `open`), and the queue the
+    /// window's task reads.
+    #[cfg(test)]
+    pub fn door(&self) -> &Door {
+        &self.door
+    }
+
+    /// Start every call waiting, as its own task on the window's own
+    /// executor (`spawn` is `TaskSpawner::spawn`), so the window's loop keeps
+    /// ticking while a page's script answers. `run` is the future's body:
+    /// `crate::browser::call_future`.
+    pub fn drain(
+        &self,
+        spawn: &impl Fn(std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>),
+        registry: std::rc::Rc<zeron_browser::Registry>,
+    ) {
+        let (lock, _) = &*self.queue;
+        let started: Vec<(u64, String, BrowserCall)> = {
+            let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut started = Vec::new();
+            for pending in queue.waiting.iter_mut() {
+                if pending.started {
+                    continue;
+                }
+                pending.started = true;
+                started.push((pending.id, pending.owner.clone(), pending.call.clone()));
+            }
+            started
+        };
+        for (id, owner, call) in started {
+            let queue = self.queue.clone();
+            let registry = registry.clone();
+            spawn(Box::pin(async move {
+                let answer = registry
+                    .call(&owner, call)
+                    .await
+                    .map_err(|err| err.to_string());
+                let (lock, wake) = &*queue;
+                let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(pending) = queue.waiting.iter_mut().find(|pending| pending.id == id) {
+                    pending.answer = Some(answer);
+                }
+                drop(queue);
+                wake.notify_all();
+            }));
+        }
+    }
+
+    /// Whether anything waits for the window's turn.
+    pub fn waiting(&self) -> bool {
+        let (lock, _) = &*self.queue;
+        !lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .waiting
+            .is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_crosses_from_the_door_to_the_windows_thread_and_back() {
+        let host = Host::open(None, "test").unwrap();
+        let door = host.door().clone();
+        let asking = {
+            let door = door.clone();
+            std::thread::spawn(move || {
+                door::ask(
+                    &door,
+                    "chat-a",
+                    BrowserCall {
+                        action: "list".into(),
+                        ..Default::default()
+                    },
+                )
+            })
+        };
+        // (The door's thread answers only when the window's turn takes it.)
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !host.waiting() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(host.waiting(), "the call never reached the window");
+        // (A registry with no pages answers "list" as itself: the tab list is
+        // the registry's, not a page's.)
+        let pages: zeron_browser::Pages = std::rc::Rc::new(|_owner, _call| {
+            Err("no pages in this test".into())
+        });
+        let registry = std::rc::Rc::new(zeron_browser::Registry::new(pages, zeron_browser::Limits::default()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        host.drain(
+            &|future| {
+                // (On this thread, to its end: a test's whole window.)
+                runtime.block_on(future);
+            },
+            registry,
+        );
+        let reply = asking.join().unwrap().unwrap();
+        assert_eq!(reply.action, "list");
+        assert!(reply.tabs.is_empty());
+    }
+
+    #[test]
+    fn a_tab_another_chat_holds_is_no_tab_of_this_one() {
+        let host = Host::open(None, "test").unwrap();
+        let door = host.door().clone();
+        let pages: zeron_browser::Pages = std::rc::Rc::new(|_owner, _call| {
+            Err("no pages in this test".into())
+        });
+        let registry = std::rc::Rc::new(zeron_browser::Registry::new(pages, zeron_browser::Limits::default()));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let asking = {
+            let door = door.clone();
+            std::thread::spawn(move || {
+                door::ask(
+                    &door,
+                    "chat-a",
+                    BrowserCall {
+                        action: "snapshot".into(),
+                        tab: Some("tab-from-another-chat".into()),
+                        ..Default::default()
+                    },
+                )
+            })
+        };
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !host.waiting() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        host.drain(&|future| runtime.block_on(future), registry);
+        let why = asking.join().unwrap().unwrap_err();
+        assert!(why.contains("no tab"), "{why}");
+    }
+}

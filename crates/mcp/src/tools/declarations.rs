@@ -337,6 +337,14 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              read its output with command_output and stop it with stop_command, and it stops when \
              this chat is archived or deleted. Only a chat with full access may use this."
         }
+        super::browser::BROWSER => {
+            "Crosspond's own browser tabs, for work a shell cannot do: a page that needs a click, a form, \
+             or reading. `list` shows this chat's tabs; `open` makes one at a `url`; `snapshot` reads a tab \
+             as a bounded tree of nodes with refs (`e12`); `click`, `fill`, `press`, `scroll` act on a ref; \
+             `navigate`, `back`, `forward`, `reload` move it; `wait` waits for text, a ref, or the page to \
+             settle. Take a new snapshot after the page moves: an old ref is refused as stale. A password, \
+             a payment or a confirmation is the person's. No JavaScript."
+        }
         super::desktop::DESKTOP => {
             "A Linux GUI machine for this task (or thread), for what a shell cannot do: a browser \
              login or OAuth flow, an installer, checking a layout. `start` boots one; it stays for \
@@ -484,6 +492,10 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         // Every field's meaning is in the description and the enum is the
         // actions themselves: no schema prose to spend the budget on.
         (super::desktop::DESKTOP, _) => None,
+        // The browser's fields likewise: its description names them (a `ref`,
+        // a `key`, a `direction`, what `wait` waits for), so a schema line
+        // would spend the budget twice.
+        (super::browser::BROWSER, _) => None,
         (super::WORKFLOW_FANOUT, "readOnly") => Some("Default true: cannot edit what it checks."),
         (super::WORKFLOW_FANOUT, _) => None,
         (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => Some("`oauth` (default) or `none`."),
@@ -1106,6 +1118,7 @@ mod tests {
             for tool in floor.iter_mut() {
                 strip_descriptions(&mut tool.input_schema);
             }
+
             assert_eq!(
                 total,
                 surface_bytes(&floor),

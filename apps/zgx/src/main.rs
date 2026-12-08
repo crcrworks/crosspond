@@ -34,6 +34,8 @@ mod acp_registry;
 mod agents;
 mod appshots;
 mod auth;
+mod browser;
+mod browser_host;
 mod carried_settings;
 mod chat;
 mod cloud;
@@ -593,6 +595,35 @@ fn open(cx: &mut WindowContext, entry: &str, inspect: bool) {
     }
 }
 
+/// The browser's calls, taken on the window's thread as the door receives
+/// them (issue #472): zgx's pages are reached only from the thread that made
+/// them, so the door's socket thread waits and this task runs the call.
+fn browser_pump(
+    browser: std::sync::Arc<browser_host::Host>,
+    tasks: zgx_desktop::TaskSpawner,
+) -> impl std::future::Future<Output = ()> + 'static {
+    async move {
+        loop {
+            // (Each call becomes a task of its own on this window's executor,
+            // so a page's answer — a later turn, on this same thread — gets
+            // one while the call waits.)
+            if browser.waiting()
+                && let Some(registry) = crate::browser::registry()
+            {
+                let spawn = tasks.clone();
+                browser.drain(
+                    &move |future| spawn.spawn(future),
+                    registry,
+                );
+            }
+            // (Off the door's condvar: a short sleep is what a loop that is
+            // woken by a socket thread costs. zgx has no channel from one to
+            // its executor.)
+            zgx::timer::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+}
+
 /// The main window: app.luau as the shell (`window` = "main"), where setup
 /// is app.luau as onboarding.
 fn open_main(cx: &mut WindowContext, inspect: bool) {
@@ -906,6 +937,19 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         terminal::install(cx, &host);
         // The panel's desktop tab: a task's GUI machine, live (src/desktop_viewer.rs).
         desktop_viewer::install(cx, &host);
+        // A bot's browser tabs (src/browser.rs): the pages and their refs.
+        browser::install(cx, &host);
+        // The door the engine reaches them through (src/browser_host.rs,
+        // issue #472): one loopback port, its bearer in the engine's data dir,
+        // and calls run on this window's thread.
+        let data_dir = engine::data_dir();
+        match browser_host::Host::open(data_dir, about::APP_VERSION) {
+            Ok(browser) => {
+                let tasks = cx.tasks.clone();
+                cx.tasks.spawn(browser_pump(browser, tasks));
+            }
+            Err(error) => eprintln!("zeron-zgx: browser: the door didn't open: {error}"),
+        }
         // The panel's home: run actions, the branch's totals (src/session_home.rs).
         session_home::install(&host);
         engine_update::install(cx, &host);

@@ -385,6 +385,15 @@ impl EngineRpc {
             params["fromChatId"] = json!(chat);
             return Ok(params);
         }
+        // A browser tab is the calling chat's, whatever `chatId` the call
+        // carries: the engine takes the owner from the transport (issue #472),
+        // so a claim in the arguments cannot reach another chat's page.
+        if method == methods::BROWSER {
+            if let Some(chat) = chat {
+                params["chatId"] = json!(chat);
+            }
+            return Ok(params);
+        }
         // What an agent waits on is its own chat's to say, whatever it sends.
         // So is what it delegated.
         if matches!(
