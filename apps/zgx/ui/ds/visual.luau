@@ -974,7 +974,7 @@ end
 
 -- ---- the visual ---------------------------------------------------------------
 
-return ui.component(function(props: Props): Node
+local Visual = ui.component(function(props: Props): Node
 	local id = props.id
 	-- Read and started once (the host keeps it: a reload, the chat opened
 	-- again, another window, none starts it twice).
@@ -1115,3 +1115,142 @@ return ui.component(function(props: Props): Node
 		),
 	}
 end)
+
+-- A bot's own Dashboard script (`dashboard.luau`, issue #425 Phase 2): a page
+-- comes as the *same* tree a visual's does, and is built with the same
+-- builders (`build`), so a page and a visual cannot draw differently. What
+-- differs is where the tree comes from: the page's snapshot
+-- (`@account/dashboards`), and its calls are the page's (`dashboards.*`), not
+-- a reply visual's.
+--
+--   Visual.Page {
+--       bot = "umi",
+--       snapshot = <computed `{ state, stamp, tree, error? }`>,
+--       revision = <computed number, changes when the tree's shape changed>,
+--   }
+export type PageProps = {
+	bot: string,
+	snapshot: any,
+	revision: any,
+	-- A page's calls, when the caller has its own (`account/dashboards`);
+	-- absent, the host's `dashboards.*` calls are used, which is what the app
+	-- does and what a fixture stands in for.
+	event: ((handler: number?, arg: any?) -> ())?,
+	draw: ((arg: any) -> any)?,
+}
+
+function Page(props: PageProps): Node
+	local id = `page:{props.bot}`
+	local function snapshot(): any
+		local now = props.snapshot:get()
+		return if type(now) == "table" then now else { state = "loading" }
+	end
+	local nodes = ui.computed(function(): { [string]: any }
+		local into = {}
+		local tree = snapshot().tree
+		if tree then
+			index(tree, into)
+		end
+		return into
+	end)
+	-- (What a build of the page fixes: its kinds, its structure, its layout.
+	-- The script's values follow in place, so the tree is rebuilt only when
+	-- its shape changed — as a reply's visual is — and the page keeps the
+	-- reader's focus while a control changes what it shows.)
+	local shape = ui.computed(function(): string
+		props.revision:get()
+		local s = snapshot()
+		if s.state ~= "ready" or not s.tree then
+			return s.state or "loading"
+		end
+		local out = { "ready" }
+		signature(s.tree, out)
+		return table.concat(out, " ")
+	end)
+	local drew = ui.use_state("")
+	local ctx: Ctx = {
+		id = id,
+		title = function(): string
+			return props.bot
+		end,
+		at = function(path: string): () -> any
+			return function(): any
+				return nodes:get()[path]
+			end
+		end,
+		peek = function(path: string): any
+			return nodes:peek()[path]
+		end,
+		gen = function(): number
+			return props.revision:get()
+		end,
+		event = function(handler: number?, arg: any?)
+			if type(handler) ~= "number" then
+				return
+			end
+			if props.event then
+				props.event(handler, arg)
+				return
+			end
+			pcall(ui.invoke, "dashboards.event", { bot = props.bot, h = handler, arg = arg })
+		end,
+		drew = function(error: string?)
+			local message = error or ""
+			if drew:peek() ~= message then
+				ui.after(0, function()
+					drew:set(message)
+				end)
+			end
+		end,
+	}
+	local function error(): string
+		local s = snapshot()
+		if s.state == "ready" and s.error then
+			return s.error
+		end
+		return drew:get()
+	end
+	-- (The page is built as its shape draws: a rebuild costs a tree of nodes —
+	-- never a script run, which is the host's. `ui.presence` on the shape, as
+	-- a reply's visual does, is what makes a tree with one more row a new
+	-- build: keying a `ui.show` on "ready" alone would keep the first tree
+	-- mounted, and a chat added to the bot would never appear.)
+	local function built(key: string): Node
+		-- (The key carries the shape after "ready": every other value is a
+		-- state with no tree to draw.)
+		if not string.find(key, "^ready") then
+			return ui.div {}
+		end
+		local tree = snapshot().tree
+		if tree == nil then
+			return ui.div {}
+		end
+		local ok, node = pcall(build, tree, ctx, "root")
+		if ok then
+			return node
+		end
+		return problem(function(): string
+			return tostring(node)
+		end)
+	end
+	return ui.column {
+		class = "visual-page",
+		role = "group",
+		label = props.bot,
+		w_full = true,
+		gap = "$space.3",
+		ui.presence(shape, built, { w_full = true }),
+		ui.show(function(): boolean
+			return error() ~= ""
+		end, problem(error, true)),
+	}
+end
+
+-- (The module is both: `Visual { … }` draws a reply's visual, and
+-- `Visual.Page { … }` draws a bot's Dashboard page — one implementation of the
+-- tree and its nodes, never two.)
+return setmetatable({ Page = Page }, {
+	__call = function(_, props: Props): Node
+		return (Visual :: any)(props)
+	end,
+})

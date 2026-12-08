@@ -15,7 +15,8 @@
 //! does. A bot that never configures a subbot therefore reads as it did before
 //! the entity existed.
 //!
-//! Ownership is scope, like the model registry's shared/own entries: a bot's
+//! Ownership is scope, the same shared/own split a model choice used to have in
+//! the removed catalog (ADR 0079): a bot's
 //! own subbot answers only for that bot, a shared one answers for every bot
 //! that binds it (one identity and one memory across those bots). The parent
 //! bot stays the ceiling — the runner intersects a subbot's skills and MCP
@@ -154,8 +155,8 @@ impl SubbotScope {
 ///
 /// `inherit_parent` is an explicit choice, not the absence of one: a subbot
 /// runs the parent bot's binding until somebody says otherwise, and saying so
-/// switches it to `binding`, which is checked against the device's catalog when
-/// it is written and again when a thread starts.
+/// switches it to `binding`, which is checked against the device's harness
+/// catalog when it is written and again when a thread starts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SubbotModel {

@@ -1839,26 +1839,7 @@
         "for_selected": "所选机器人的模型",
         "failed": "模型没有改变"
       },
-      "everyone": "所有机器人",
       "none": "这里还没有内容。",
-      "add": {
-        "title": "添加目录条目",
-        "description": "用你的话起的名字，以及它对应的模型——子机器人的模型配置从这里挑选。",
-        "name": "名称",
-        "placeholder": "implementation",
-        "model": "模型",
-        "choose": "选择模型",
-        "scope": "归属",
-        "action": "添加",
-        "failed": "条目未添加"
-      },
-      "catalog": {
-        "title": "模型目录",
-        "description": "这台设备上的模型，按用途命名。子机器人（subbot）的模型配置从这里挑选；条目本身不决定线程运行什么。",
-        "terms": "registry catalog 模型 目录 条目 implementation review japanese",
-        "failed": "条目未更改",
-        "remove": "删除 {label}"
-      },
       "limits": {
         "title": "线程上限",
         "terms": "线程 上限 并发 并行 扇出 回合 任务 thread limits fan out parallel turn task",
@@ -4112,7 +4093,10 @@
       "cancelled": "已取消"
     },
     "missing": "这个机器人已不存在",
-    "missing_body": "它的行已从侧栏离开，所以仪表盘没有可显示的内容。"
+    "missing_body": "它的行已从侧栏离开，所以仪表盘没有可显示的内容。",
+    "page_broken": "这个机器人自己的仪表盘脚本无法绘制，因此显示默认的仪表盘。",
+    "page_failed": "这个机器人自己的仪表盘脚本出错了，因此显示它上次绘制的视图，并在下方给出消息。",
+    "page_error": "脚本本身的消息"
   },
   "files": {
     "name_fallback": "文件",

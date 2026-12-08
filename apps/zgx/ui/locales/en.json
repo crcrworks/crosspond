@@ -1809,26 +1809,7 @@
         "for_selected": "Model for the selected",
         "failed": "The model wasn't changed"
       },
-      "everyone": "Every bot",
       "none": "Nothing here yet.",
-      "add": {
-        "title": "Add a model to the catalog",
-        "description": "A name in your words, and the model it means — what a subbot's model configuration picks from.",
-        "name": "Name",
-        "placeholder": "implementation",
-        "model": "Model",
-        "choose": "Pick a model",
-        "scope": "For",
-        "action": "Add",
-        "failed": "The entry wasn't added"
-      },
-      "catalog": {
-        "title": "Model catalog",
-        "description": "This device's models, named for what they are for. A subbot's model configuration picks from here; an entry does not decide what a thread runs.",
-        "terms": "registry catalog models entries implementation review japanese",
-        "failed": "The entry wasn't changed",
-        "remove": "Delete {label}"
-      },
       "limits": {
         "title": "Thread limits",
         "terms": "threads limits fan out fanout parallel turn task open",
@@ -4082,7 +4063,10 @@
       "cancelled": "Cancelled"
     },
     "missing": "This bot is gone",
-    "missing_body": "Its row left the sidebar, so its Dashboard has nothing to show."
+    "missing_body": "Its row left the sidebar, so its Dashboard has nothing to show.",
+    "page_broken": "This bot's own Dashboard script couldn't be drawn, so the default one is shown.",
+    "page_failed": "This bot's own Dashboard script threw, so the view it last drew is shown with the message below.",
+    "page_error": "The script's own message"
   },
   "files": {
     "name_fallback": "Files",

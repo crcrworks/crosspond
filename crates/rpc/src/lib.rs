@@ -490,23 +490,6 @@ pub mod methods {
     /// refused by name with the number actually enforced. A named `chatId` is a
     /// retry, not a new chat: it is neither created again nor counted.
     pub const NEW_BOT_CONVERSATION: &str = "NewBotConversation";
-    /// `ListModelRegistry {}` → `{entries}`: the device's model catalog
-    /// (design 3.7.5, issue #33; a catalog rather than a router since issue
-    /// #243), shared and per-bot. The harness catalog is the universe; an entry
-    /// is one selection from it, and what a subbot's model configuration picks.
-    pub const LIST_MODEL_REGISTRY: &str = "ListModelRegistry";
-    /// `SetModelRegistryEntry {entry}` → the stored entry: register (or retune)
-    /// a catalog entry — `{id?, label, botId?, harness, model?, reasoning?}` —
-    /// naming a harness, model and effort this device actually offers. Open to
-    /// the person's app and to bots (a bot's own conversation arranges shared
-    /// entries or its own; never another bot's). Refused by name, never
-    /// guessed: a model the harness does not declare is not registered, and an
-    /// entry decides no thread's model (issue #243).
-    pub const SET_MODEL_REGISTRY_ENTRY: &str = "SetModelRegistryEntry";
-    /// `DeleteModelRegistryEntry {entry, botId?}` → the entry that went.
-    /// `entry` names one by id, a unique id prefix, or its label; threads
-    /// already running keep what they were started on.
-    pub const DELETE_MODEL_REGISTRY_ENTRY: &str = "DeleteModelRegistryEntry";
     /// `GetBotModelDefault {}` → `{backend}`: the device's **shared bot
     /// default** (issue #85) — the binding a bot whose own binding pins no
     /// model runs in its conversation, above the harness's own default.
@@ -776,6 +759,27 @@ pub mod methods {
     /// same way a person's sidepane does, and a file that does not load is
     /// named rather than silently missing.
     pub const LIST_WORKFLOW_TEMPLATES: &str = "ListWorkflowTemplates";
+    /// `GetBotDashboard {botId}` → `{dashboard}`: the bot's own Dashboard
+    /// script (issue #425, Phase 2), read from `dashboard.luau` in its home
+    /// on the device that holds it — `{botId, state, stamp, source?, error?,
+    /// file}`. `state` is `missing` (the app draws the default Dashboard),
+    /// `ready` (the script, with the `stamp` it was read at) or `broken`
+    /// (`error` saying why, in words a person can act on). The read is
+    /// device-addressed (`targetDeviceId`): a script lives in one home, and
+    /// the app asks that device for it, so the same file arrives whichever
+    /// device shows the Dashboard.
+    pub const GET_BOT_DASHBOARD: &str = "GetBotDashboard";
+    /// `ListBotDashboards {botIds?}` → `{dashboards}`: every bot's script, or
+    /// the named ones, each as [`Self::GET_BOT_DASHBOARD`] answers. A
+    /// Dashboard reading many bots in one go (a template's "needs you"
+    /// surface) reads this rather than one call a bot.
+    pub const LIST_BOT_DASHBOARDS: &str = "ListBotDashboards";
+    /// `WatchBotDashboard {botId}` → the bot's script, current value first,
+    /// then a frame whenever the file changed: the hot reload a Dashboard
+    /// follows. A frame is the same `{botId, state, stamp, …}` as
+    /// [`Self::GET_BOT_DASHBOARD`], so a rewritten script replaces the one on
+    /// screen at its next stamp, and a deleted one falls back to the default.
+    pub const WATCH_BOT_DASHBOARD: &str = "WatchBotDashboard";
     /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
     /// name, whether it is archived, and the device its turns run on.
     ///
@@ -1756,14 +1760,6 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::START_TASK
             | methods::LIST_TASKS
             | methods::SET_TASK_STATUS
-            // The model registry a thread can be started from (issue #33).
-            // Registration is deliberately machine-operable: settings work is
-            // delegated to a bot, so a settings bot registers and retunes
-            // entries over IPC rather than through a UI only. The engine
-            // scopes an agent's write to shared entries or its own bot's.
-            | methods::LIST_MODEL_REGISTRY
-            | methods::SET_MODEL_REGISTRY_ENTRY
-            | methods::DELETE_MODEL_REGISTRY_ENTRY
             // A bot's own automations: its standing wirings, made and read from
             // its own conversation (ADR 0017). The engine's gate pins every one
             // of these to the bot whose conversation is calling, so an agent
@@ -1795,6 +1791,14 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
             | methods::LIST_WORKFLOW_TEMPLATES
+            // A bot's own Dashboard script (issue #425, Phase 2): the bot
+            // writes `dashboard.luau` in its home with its ordinary file
+            // tools, and reads it back here the same way a person's Dashboard
+            // does. The engine scopes the read to a bot the caller names, and
+            // serves the file as data — never as a turn or a call.
+            | methods::GET_BOT_DASHBOARD
+            | methods::LIST_BOT_DASHBOARDS
+            | methods::WATCH_BOT_DASHBOARD
             // The two primitives of issue #87, carried by subbot identity in
             // issue #240: a stage's declared deliverable, and the verdict the
             // reviewer subbot's thread records. The review thread may send only

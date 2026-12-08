@@ -383,12 +383,13 @@ async fn a_host_bot_invites_another_bot_into_a_shared_thread_and_they_work_there
         invitation.contains("## Collaboration thread") && invitation.contains("Fix the pond parser"),
         "the run knows the thread it was invited into: {invitation}"
     );
-    // Issue #273: the thread's rules say the thread is the default even for a
-    // single question, not only for a back-and-forth.
+    // Issue #470: the thread's rules say what a thread is for — several bots,
+    // or the person following along — not a one-bot job, which is a chat of
+    // that bot's (`message_bot`).
     assert!(
-        invitation.contains("collaboration thread is the default")
-            && invitation.contains("even one that closes"),
-        "the run is told the thread is the default for a question too: {invitation}"
+        invitation.contains("shared surface for what genuinely involves more than")
+            && invitation.contains("Handing a job to one bot is not this"),
+        "the run is told what the thread is for: {invitation}"
     );
     assert!(invitation.contains("Host: Ada"), "{invitation}");
     assert!(
@@ -1459,5 +1460,91 @@ async fn a_report_is_one_utterance_and_the_hand_off_carries_no_words() {
     })
     .await;
 
+    rig.core.shutdown().await;
+}
+
+/// Issue #470: a collaboration thread keeps its multi-party role. A host invites
+/// two bots, each speaks as itself in the shared transcript, and the thread — not
+/// any one bot's chat — is where the discussion lives. A one-to-one delegation is
+/// a different surface (`bot_wake.rs`), and opening this one is not how it goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_multi_party_thread_keeps_its_shared_surface() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    let bo_chat = rig.bot("bo", "Bo").await;
+    let cy_chat = rig.bot("cy", "Cy").await;
+
+    let started = rig
+        .as_agent(
+            &ada_chat,
+            methods::START_COLLABORATION,
+            json!({
+                "title": "Ship the parser fix together",
+                "brief": "Bo owns the parser, Cy owns the fuzzer; agree on the fix",
+                "members": [{ "bot": "bo" }, { "bot": "cy" }],
+            }),
+        )
+        .await
+        .expect("a thread with two members");
+    let collaboration_id = started["id"].as_str().unwrap().to_string();
+    let collab_chat = started["chatId"].as_str().unwrap().to_string();
+    let members = started["collaboration"]["members"].as_array().unwrap();
+    assert_eq!(members.len(), 3, "the host and two invited: {members:?}");
+
+    // Both invited bots are woken in the thread, as themselves.
+    rig.wait_for("both members are invited", |rig| {
+        rig.ran().iter().filter(|p| p.contains("[invitation from Ada]")).count() >= 2
+    })
+    .await;
+
+    // Whichever invited bot the turn is for speaks, addressing the host: an
+    // addressed turn wakes exactly the one member it names.
+    let speaker = rig
+        .core
+        .doc_host
+        .collaborations()
+        .expect("the ledger")
+        .get(&collaboration_id)
+        .unwrap()
+        .speaker_bot_id
+        .expect("a turn is open");
+    let speaker_name = if speaker == "bo" { "Bo" } else { "Cy" };
+    rig.as_agent(
+        &collab_chat,
+        methods::COLLABORATION_SAY,
+        json!({ "to": "ada", "text": "the fix is in parser.rs:88" }),
+    )
+    .await
+    .expect("a member addresses the host");
+    let spoken = format!("[collaboration from {speaker_name}]");
+    rig.wait_for("the addressed member reads the turn", |rig| {
+        rig.ran().iter().any(|p| p.contains(&spoken))
+    })
+    .await;
+
+    // One shared transcript carries the member's words stamped as that member's,
+    // and neither bot's own chat holds the discussion: it is the thread's.
+    rig.wait_for("the member's words are stamped in the shared transcript", |rig| {
+        rig.entries(&collab_chat).into_iter().any(|entry| {
+            entry.role == zeron_doc::MessageRole::Assistant
+                && entry.speaker_bot_id.as_deref() == Some(speaker.as_str())
+        })
+    })
+    .await;
+    assert!(
+        rig.entries(&bo_chat).is_empty(),
+        "the discussion is not in Bo's chat"
+    );
+    assert!(rig.entries(&cy_chat).is_empty(), "nor in Cy's");
+    // The ledger still knows the three of them, which is what a group surface is.
+    let row = rig
+        .core
+        .doc_host
+        .collaborations()
+        .expect("the ledger")
+        .get(&collaboration_id)
+        .unwrap();
+    assert_eq!(row.members.len(), 3);
     rig.core.shutdown().await;
 }

@@ -119,7 +119,7 @@ Send/steer/interrupt/respondInput are durable command entries in the session doc
 A bot is woken by machinery, not by the person (ADR 0004, ADR 0005). Such a turn is a row in a profile-scoped `bot-turns.json` (`crates/engine/src/bot_turns.rs`), written durably **before** anything acts on it, and drained by one engine task: the oldest turn of each chat, retried with a bounded backoff while that chat is busy (deferred, never dropped), and settled only after `DocHost::deliver_wake` accepted it. Exactly-once comes from the row's id being the doc message id: the row is marked claimed before the hand-over, and at boot a claimed row whose message is in the transcript is settled (its run, if it died, is boot recovery's) while one whose message is not waits again. Turns carry a label — `[message from …]`, `[reply from …]`, `[declined by …]`, `[result for …]`, `[mention]`, `[owed]`, `[undelivered to …]` (`crates/proto/src/bot_turn.rs`) — on the first line of the message, in the transcript and the prompt alike; bodies are quoted against forged labels, and the bot's prompt (assembled by `BotStore`) tells it the label is machinery to be neither quoted nor answered. `WakeBot` writes a turn; `ListBotTurns` shows what is still owed.
 
 ### Bot-to-bot mail
-**Collaboration threads (ADR 0036):** work two bots do together has one shared transcript rather than mail interleaved into each side's conversation. A host bot calls `StartCollaboration {title, brief?, members}` from its own conversation: the engine makes a chat of that conversation (same device and project, `parentChatId` = the host's conversation, `ChildKind::Collaboration`) and a collaboration row beside the turn queue — host, members (`invited` / `member` / `declined`), whose turn it is (`speakerBotId`), bot turns spent, and a `turnBudget` of 12. Each invited bot is woken there by one `[invitation from <host>]` turn; it joins when it first speaks, or answers with `collaboration_decline` and the host reads `[invite declined by <bot>]`. What a member says is its run's final assistant text — an ordinary chat's utterance, drawn as that member's speaker card — and `collaboration_say {to, text?}` is the addressing and hand-off: a turn is addressed to exactly one member — `[collaboration from <sender>]` — and wakes only that bot, which is why two bots cannot talk past each other. `text` is optional and normally absent (a short note the member must read as addressed words); a turn whose label carries no words is a hand-off, and the addressee reads the sender's own message above it (issue #254). Identity follows the bot, not the chat: a run in a collaboration takes `ZERON_BOT_ID` from the ledger's speaker (never the chat's host), gets that bot's prompt plus the collaboration section, runs on that bot's own binding (harness, model, effort, sandbox, access), in that bot's own home folder, with the skills attached to it and its MCP servers — not the host's — is marked `ZERON_COLLABORATION`, and is not offered the tools that need a bot's own conversation (mail, threads, tasks, automations); the thread grants a voice, not that authority. A question between members uses ADR 0027's wait in the thread itself: `collaboration_say {expectsReply}` asks, the recipient's turn says to answer in its final text and hand the turn back with `collaboration_say {reply, expectationId}` (or decline with `decline_reply`), and `reply_expectations` lists the thread's waits — no `message_bot` into either conversation. Each assistant entry the run writes carries `speakerBotId` (the member whose turn it was), so the app attributes two bots' speech in one chat by name on desktop and mobile; the chat's own `botId` stays the host. A person's message in the thread gives the turn to the member they named (`@Bo`), else the host, and restarts the breaker. At the budget the next turn is refused, the thread pauses once, and one `[collaboration over budget: <title>]` turn tells the host in its own conversation. `CloseCollaboration` (host only) closes the row and archives the chat; membership stays on record. The row's `outcomeMode` — declared by the host at open time (`StartCollaboration {outcomeMode}`, `input` by default, and only the opener can know) — says what the outcome is *for*: `input` wakes the host in its own conversation with `[collaboration closed: <title>]`, the reason and the thread's last words, and the host integrates and reports; `passthrough` is the pure delegation (the other bot owns the question, its answer is the person's answer), so the close itself is the answer — the engine writes the closer's last words into the host's own transcript as the host's close, quoting them and naming the thread and its chat, and no model turn runs after it (issue #303, ADR 0058). The surface is a mechanical, attributed quote in the host's voice, never collab content leaking into a DM (issue #159). An ending without an outcome — a declined invitation, a stopped or failed last turn, a chat the person archived, a thread nobody spoke in — wakes the host either way: silence is not an acceptable end, and the person's next message wakes the host as usual. The app draws a collaboration turn as that member's speaker card and a decline or pause as a backstage notice row (ADR 0032). A person naming a bot in a chat is not a collaboration: their `@Bo` keeps issue #7's `[mention]` turn, answered in that same chat, and never opens a thread. `message_bot` remains the loose, one-shot channel for a note the person does not need to follow (a heads-up, a pointer) — but anything with another bot that the person is involved in, a single question included, defaults to a collaboration thread, and both tools' words and the identity prompt say so. The app shows a collaboration thread where the threads of a conversation stand: the bot pane's Running card while it is open and its All threads archive with the closed ones, marked with its members' glyph and count, and its row opens the shared chat (ADR 0052) — never a row of the sidebar's tree (ADR 0043).
+**Collaboration threads (ADR 0036):** work two bots do together has one shared transcript rather than mail interleaved into each side's conversation. A host bot calls `StartCollaboration {title, brief?, members}` from its own conversation: the engine makes a chat of that conversation (same device and project, `parentChatId` = the host's conversation, `ChildKind::Collaboration`) and a collaboration row beside the turn queue — host, members (`invited` / `member` / `declined`), whose turn it is (`speakerBotId`), bot turns spent, and a `turnBudget` of 12. Each invited bot is woken there by one `[invitation from <host>]` turn; it joins when it first speaks, or answers with `collaboration_decline` and the host reads `[invite declined by <bot>]`. What a member says is its run's final assistant text — an ordinary chat's utterance, drawn as that member's speaker card — and `collaboration_say {to, text?}` is the addressing and hand-off: a turn is addressed to exactly one member — `[collaboration from <sender>]` — and wakes only that bot, which is why two bots cannot talk past each other. `text` is optional and normally absent (a short note the member must read as addressed words); a turn whose label carries no words is a hand-off, and the addressee reads the sender's own message above it (issue #254). Identity follows the bot, not the chat: a run in a collaboration takes `ZERON_BOT_ID` from the ledger's speaker (never the chat's host), gets that bot's prompt plus the collaboration section, runs on that bot's own binding (harness, model, effort, sandbox, access), in that bot's own home folder, with the skills attached to it and its MCP servers — not the host's — is marked `ZERON_COLLABORATION`, and is not offered the tools that need a bot's own conversation (mail, threads, tasks, automations); the thread grants a voice, not that authority. A question between members uses ADR 0027's wait in the thread itself: `collaboration_say {expectsReply}` asks, the recipient's turn says to answer in its final text and hand the turn back with `collaboration_say {reply, expectationId}` (or decline with `decline_reply`), and `reply_expectations` lists the thread's waits — no `message_bot` into either conversation. Each assistant entry the run writes carries `speakerBotId` (the member whose turn it was), so the app attributes two bots' speech in one chat by name on desktop and mobile; the chat's own `botId` stays the host. A person's message in the thread gives the turn to the member they named (`@Bo`), else the host, and restarts the breaker. At the budget the next turn is refused, the thread pauses once, and one `[collaboration over budget: <title>]` turn tells the host in its own conversation. `CloseCollaboration` (host only) closes the row and archives the chat; membership stays on record. The row's `outcomeMode` — declared by the host at open time (`StartCollaboration {outcomeMode}`, `input` by default, and only the opener can know) — says what the outcome is *for*: `input` wakes the host in its own conversation with `[collaboration closed: <title>]`, the reason and the thread's last words, and the host integrates and reports; `passthrough` is the pure delegation (the other bot owns the question, its answer is the person's answer), so the close itself is the answer — the engine writes the closer's last words into the host's own transcript as the host's close, quoting them and naming the thread and its chat, and no model turn runs after it (issue #303, ADR 0058). The surface is a mechanical, attributed quote in the host's voice, never collab content leaking into a DM (issue #159). An ending without an outcome — a declined invitation, a stopped or failed last turn, a chat the person archived, a thread nobody spoke in — wakes the host either way: silence is not an acceptable end, and the person's next message wakes the host as usual. The app draws a collaboration turn as that member's speaker card and a decline or pause as a backstage notice row (ADR 0032). A person naming a bot in a chat is not a collaboration: their `@Bo` keeps issue #7's `[mention]` turn, answered in that same chat, and never opens a thread. One-to-one delegation is not a collaboration either (issue #470): a bot hands work to one bot with `message_bot` into one of *that* bot's own chats (`chat`/`chatId`, `createChat` on the first message), and continues it in the same chat — a chat of the target's, not a shared thread and not a guessed main conversation. A collaboration thread is the shared surface for what genuinely involves several bots or the person following along, and its tooling, prompt section and identity rules are unchanged. The app shows a collaboration thread where the threads of a conversation stand: the bot pane's Running card while it is open and its All threads archive with the closed ones, marked with its members' glyph and count, and its row opens the shared chat (ADR 0052) — never a row of the sidebar's tree (ADR 0043).
 
 **A turn nothing is running is settled, never left loading (ADR 0054, issue #269).** A chat reads as loading only from its session row, and nothing else in the app asks whether a turn is really running: the liveness heartbeat answers "is the engine alive" and the quiesce watchdog is retired for the drivers that end a turn themselves, so a harness that hangs with its process alive — or a status row that outlived its run — left the row `working` with nothing behind it, and Stop then tore down a runtime that was not there and returned without touching the row. One slow task reconciles what the engine thinks is in flight against what is actually running it (`crates/engine/src/turn_reconcile.rs`, once as soon as the engine is up — boot recovery has run by then — and once a minute after that): a turn whose known agent process is gone from the process table, or that has shown no sign of life for 45 minutes (3 hours while it holds work of its own — an open tool call, a pending question, background subagents), or a row still reading as in flight with no run behind it, is settled with a `Done{Errored, error}` injected into the run plus its cancellation token: the entry is stamped, the journal closes, the row settles `errored`, and the reason stands in the transcript — never an auto-resume, since reviving what hung would repeat it. A Stop whose chat has no live run but a row still reading as in flight settles that row `Interrupted` then and there instead of returning `false`. The collaboration ledger carries the ending too (`lastTurnFailure {kind: stopped|failed, botId, reason, at}`, written when the person's Stop is issued over a turn actually in flight and cleared when the thread moves again — a turn addressed, a bot speaking, the person writing; the teardowns no person asked for — a config restart, a deleted space, a shutdown — settle the row without naming it a stop), and the app draws that thread `cancelled` or `failed` rather than open and running; boot recovery writes it for a journal it cannot resume, except where the turn had already finished and only a parked session's subagents journaled on past its `Done`. A stop of a host conversation's own turn still delivers the reports its closed threads owed it (queued for its next turn, deferred by the paused queue, never dropped).
 
@@ -451,9 +451,10 @@ automations — and the gear or the back control returns. The profile's name is
 a field (`RenameBot`); the model group's binding picker and effort write
 `SetBotBinding`, and its worker's picker writes `ConfigureSubbot` on that
 `worker` row. A thread's model is the subbot it was started as, so the group has
-no thread rows to read beside its two models — the thread default and the
-purpose labels are gone (issue #243, ADR 0054) and the catalog is edited on the
-Bots page below. Narrow first: every value wraps
+no thread rows to read beside its two models — the thread default, the purpose
+labels (issue #243, ADR 0054) and the named catalog (issue #475, ADR 0079) are
+gone, and a role's model is picked on the Bots page below. Narrow first: every
+value wraps
 under its name, so nothing scrolls sideways at the panel's 300 px least. An ordinary
 chat's panel is unchanged, and a tab in front still covers the pane: the bot's
 tools open real tabs there, and that is the only strip a bot's panel shows.
@@ -465,30 +466,25 @@ as **Bots**). It lists every bot this profile knows — its face, `@handle`, the
 device it runs on and the model its own turns run (a picker per row) — with a
 box per row. A box selection plus the section's trail picker sets one model on
 every selected bot at once, the bulk edit a settings bot makes by calling
-`configure_bot_model` per bot. The **Model catalog** is edited here (issue #243,
-ADR 0054): an entry is added with the model it means and its scope (shared, or
-one bot's own, which wins over a shared entry of the same name), retuned or
-deleted from the row that lists it. It is a catalog — the names a subbot's
-model configuration picks from — and no entry of it decides what a thread runs:
-a thread runs the subbot it was started as, so the page has no thread-default
-section and no per-bot thread row (the `default` entry and the resolution that
-picked it are gone). Above every bot the page opens with a **Defaults** card
-(issue #85, ADR 0026) holding the device-wide fallback. **Bot default model** is
+`configure_bot_model` per bot. There is no **Model catalog** (issue #475): a
+workflow role picks a model directly, account-wide and per bot (issue #387), and
+a subbot carries its own model configuration, so a named set of catalog entries
+was a second name for what those rows already hold. Above every bot the page
+opens with a **Defaults** card (issue #85, ADR 0026) holding the device-wide
+fallback. **Bot default model** is
 what a bot whose own binding pins no
 model runs in its own conversation: a bot's own turns run, in order, its pinned
 binding → the shared bot default → the harness's own default. It is resolved
-from the bot row and the registry on each turn, so a change lands on every
+from the bot row and that one setting on each turn, so a change lands on every
 unpinned bot's next turn with no restart and nothing rewritten, and a bot that
 pinned a model keeps it whatever the default says (`GetBotModelDefault` /
-`SetBotModelDefault` in `model-registry.json`, checked against the catalog like
-a bot's own binding). Both
+`SetBotModelDefault` in `bot-model-default.json`, checked against the catalog
+like a bot's own binding). Both
 surfaces are views of the same
-rows (`WatchBots`, `ListModelRegistry`, `chat.catalog`) and write through the
-same engine calls (`SetBotBinding`, `RenameBot`, `SetModelRegistryEntry`,
-`DeleteModelRegistryEntry`), so nothing they do is UI-only: the settings bot's
-`rename_bot`, `configure_bot_model`, `register_model` and `model_entries`
-cover the same ground over IPC/MCP, an entry in any bot's scope included —
-`register_model` names `botId` there as the page does (ADR 0022).
+rows (`WatchBots`, `chat.catalog`) and write through the
+same engine calls (`SetBotBinding`, `SetBotModelDefault`, `RenameBot`), so
+nothing they do is UI-only: the settings bot's `rename_bot` and
+`configure_bot_model` cover the same ground over IPC/MCP (ADR 0022).
 
 **Settings → Subbots** (`ui/screens/settings/subbots.luau`, registered beside
 **Bots** under Devices) lists the account's subbots as entities of their own
@@ -522,10 +518,9 @@ reachable only over RPC/MCP (`ListSubbots {botId}` still names it first), not
 on a screen.
 
 Settings pages are built once, so the rows that come and go are live rather
-than a snapshot: `Settings.Each` over `sessions.bots` and the catalog computed,
-descriptions as functions, and the entry rows in a component over
-`models.now` — a bot made while the app runs, or an entry registered by a tool
-call, shows without reopening the page.
+than a snapshot: `Settings.Each` over `sessions.bots` and over the account's
+role rows, descriptions as functions — a bot made while the app runs shows
+without reopening the page.
 
 **A workflow role is filled and tuned per scope** (issues #241, #365, #387, ADR
 0046 §5). A role row carries two facts — the subbot that acts (`subbotId`) and the
@@ -584,8 +579,8 @@ a value:
 The picker names the agent, so there is no Agent line and no harness row beside
 it, and the rows say values and the layer, never a resolution essay (issue #158).
 A thread's model is still the subbot it was started as when a role names one, so
-the pane writes no registry entry (issue #243, ADR 0054); the catalog is the Bots
-page's. The pane's writes are `SetBotBinding`, `SetRoleBinding` (with a `bot`) and
+the pane writes no catalog entry (issue #243, ADR 0054, ADR 0079); a role's own
+model is the Bots page's. The pane's writes are `SetBotBinding`, `SetRoleBinding` (with a `bot`) and
 `RenameBot` — the bot's own facts — and every one of them is the same call the
 account's page or the settings bot makes, so a surfaced value cannot disagree
 with what a run resolves.
@@ -709,31 +704,16 @@ task or fan-out child that names a `model` is refused by name: the call is told
 that a thread runs its subbot and that `ConfigureSubbot` is where the model is
 set ([ADR 0054](docs/adr/0054-the-registry-is-a-catalog-not-a-router.md)).
 
-The registry is still here, as the **catalog** a subbot's configuration picks
-from. An entry is a free-form name (`implementation`, `review`, `japanese`) the
-engine never interprets — it is the person's word for a model, not a routing
-key — plus a harness, an optional model and an optional effort. Entries live in
-a device-local registry (`model-registry.json`,
-`crates/engine/src/model_registry.rs`), written by `SetModelRegistryEntry`
-(deleting by `DeleteModelRegistryEntry`, listed by `ListModelRegistry`; an app
-can drive the same calls a bot's `register_model` tool uses) and either
-**shared** (no `botId`: every bot may pick it) or one bot's own (it wins over a
-shared entry of the same name). The catalog is a choice set over the harness
-catalog, never a second catalog: registration checks the harness, model and
-effort against what this device offers, and an entry whose model has left the
-catalog is refused by name when it is written or picked, rather than
-substituted, because a subbot silently running on another model is a lie about
-where the work went. An agent may only register or delete within its own bot's
-scope or the shared one
-([ADR 0021](docs/adr/0021-a-thread-runs-a-registered-model-entry.md)).
-
-There is no reserved label. The `default` entry was the thread fallback ADR 0025
-added, never a model called "default", so an entry left under that label is
-**dropped when the store opens** (case- and whitespace-insensitive, logged) and
-nothing else in the store is touched — the bot default below is a different
-setting. A thread row therefore no longer records a label: `BotThread` carries
-`harness`, `model` and `reasoning` and no `label`, `model_entry_id` or
-`model_requested`, which are gone with the resolution that wrote them
+The **Model catalog** that ADR 0021 introduced and ADR 0054 kept as a choice set
+is gone (issue #475, [ADR 0079](docs/adr/0079-a-model-is-named-where-it-is-used.md)).
+Nothing needs it: a subbot's model configuration, a workflow role's binding and
+a bot's own binding each name a harness, an optional model and an optional
+effort directly, checked against what this device offers at the moment they are
+written and again when a run is made. Persisted catalog rows are simply dropped
+when the store opens, with a log line; no persisted subbot, role or bot row ever
+referred to an entry by id (each holds its own binding), so an upgrade changes
+no thread's model. A thread row still carries `harness`, `model` and
+`reasoning` and no `label`, `model_entry_id` or `model_requested`
 ([ADR 0025](docs/adr/0025-a-default-thread-model-is-the-fallback-for-unnamed-spawns.md)).
 
 ### A bot's own turns fall back to the shared bot default (ADR 0026)
@@ -741,10 +721,13 @@ setting. A thread row therefore no longer records a label: `BotThread` carries
 What a bot's own conversation runs — the chat row that is the bot's
 `conversationChatId`, not a thread it spawned — is its binding; where the
 binding pins no model, the device's **shared bot default** answers, and only
-then the harness's own default. It is one binding in the same store
-(`botDefault` in `model-registry.json`), written by `SetBotModelDefault` (read
-by `GetBotModelDefault`, checked against the catalog exactly as `SetBotBinding`
-is, and gated like the rest of Settings → Bots), and it is resolved per turn in
+then the harness's own default. It is one binding in a store of its own
+(`botDefault` in `bot-model-default.json`,
+`crates/engine/src/bot_model_default.rs`; the same field, carried over once from
+the file the removed catalog shared with it), written by `SetBotModelDefault`
+(read by `GetBotModelDefault`, checked against the catalog exactly as
+`SetBotBinding` is, and gated like the rest of Settings → Bots), and it is
+resolved per turn in
 the host (`harness_for_turn`) rather than written into any bot's binding: a
 change reaches every unpinned bot's next turn with no restart, and a bot that
 pinned a model is untouched. Threads are not this — a thread runs its subbot's
@@ -1479,7 +1462,8 @@ including a folder path that is no project yet, which is registered first
 makes and greets its conversation — the row is in the sidebar before the answer.
 `BotSettings` is the read side (binding, linked projects, skills and MCP
 servers, whether it is archived), `SetBotBinding` the write side (scoped to a
-bot's binding; a per-purpose model registry is ADR 0021), `RenameBot` the name
+bot's binding; a per-purpose model catalog is ADR 0021, removed by ADR 0079),
+`RenameBot` the name
 (its id and home stay), and `DeleteBot` removes a row while refusing `settings`
 itself — whoever asks, the app included. The engine accepts all of those from
 an agent only in the settings bot's own conversation (the calling chat from its

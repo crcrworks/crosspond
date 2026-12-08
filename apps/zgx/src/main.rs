@@ -78,7 +78,10 @@ mod terminal;
 mod tool_details;
 mod themes;
 mod transparency;
+mod dashboards;
 mod visuals;
+#[cfg(test)]
+mod dashboards_tests;
 #[cfg(test)]
 mod audit_shots;
 #[cfg(test)]
@@ -912,8 +915,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         cloud::install(cx, &host);
         // The sessions behind the main window (src/sessions.rs).
         sessions::install(cx, &host);
-        // The model registry a bot's threads are started from
-        // (src/models.rs): Settings → Bots and the bot's own pane.
+        // The device's shared bot default (src/models.rs): Settings → Bots'
+        // Defaults card.
         models::install(&host);
         // Subbots, and which one fills which workflow role (src/subbots.rs,
         // ADR 0046): Settings → Subbots and the bot's own pane.
@@ -956,6 +959,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         dictation::install(cx, &host);
         // Agent visuals in a transcript (src/visuals.rs).
         visuals::install(cx, &host);
+        // A bot's own Dashboard script (src/dashboards.rs, issue #425).
+        dashboards::install(cx, &host);
         // Settings' account, organization and engine calls (src/settings.rs).
         settings::install(cx, &host);
         // The installed fonts, for Settings → Appearance's font pickers
