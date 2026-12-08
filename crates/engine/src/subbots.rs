@@ -74,7 +74,7 @@ pub fn for_bot(rows: &[Subbot], bot: &Bot) -> Vec<Subbot> {
 }
 
 /// Resolve the subbot a caller named (`None` = the bot's `worker`): by id, by a
-/// unique id prefix, by name, or by the reserved name `worker`.
+/// unique id prefix, by name, or by the reserved name `worker` in any case.
 ///
 /// Refused by name, never guessed: a subbot this bot may not use, one that fits
 /// several names, one that is retired, and one whose model configuration names
@@ -85,7 +85,29 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
         return Ok(worker(rows, bot));
     };
     let worker_row = worker(rows, bot);
-    if named == WORKER_NAME || named == worker_row.id {
+    // The worker's id names one identity and no name can, so it is unambiguous
+    // as it stands.
+    if named == worker_row.id {
+        return Ok(worker_row);
+    }
+    if named.eq_ignore_ascii_case(WORKER_NAME) {
+        // `check_name` reserves the name in any case, so a row answering to
+        // `Worker` should not exist; one that does — written before that rule,
+        // or by an older device — must not become what `WORKER` silently
+        // resolves to. Two identities answer to the name, so it is refused by
+        // name rather than guessed, as every other ambiguity here is.
+        if let Some(impostor) = rows
+            .iter()
+            .filter(|row| !row.is_worker())
+            .find(|row| row.name.trim().eq_ignore_ascii_case(WORKER_NAME))
+        {
+            return Err(EngineError::Other(format!(
+                "{named} names {}'s worker and subbot {} ({}) — use the id",
+                bot.name.trim(),
+                impostor.name.trim(),
+                impostor.id
+            )));
+        }
         return Ok(worker_row);
     }
     let visible: Vec<&Subbot> = rows.iter().filter(|row| !row.is_worker()).collect();
@@ -451,13 +473,13 @@ pub fn of_chat(
 }
 
 /// Whether `name` is usable as a subbot name: not empty, and not the reserved
-/// `worker` (each bot's is implicit and cannot be replaced).
+/// `worker` — in any case, the way `resolve` reads that name (issue #443).
 pub fn check_name(name: &str) -> Result<(), EngineError> {
     let name = name.trim();
     if name.is_empty() {
         return Err(EngineError::Other("a subbot needs a name".into()));
     }
-    if name == WORKER_NAME {
+    if name.eq_ignore_ascii_case(WORKER_NAME) {
         return Err(EngineError::Other(format!(
             "{WORKER_NAME} is reserved: every bot has that subbot already, and it cannot be replaced"
         )));
@@ -794,8 +816,42 @@ mod tests {
     #[test]
     fn the_reserved_worker_name_cannot_be_taken() {
         assert!(check_name("worker").is_err());
+        // The name `resolve` reads without case is reserved the same way, or a
+        // `Worker` row would shadow the worker (issue #443).
+        assert!(check_name("Worker").is_err());
+        assert!(check_name(" WORKER ").is_err());
         assert!(check_name("  ").is_err());
         assert!(check_name("reviewer").is_ok());
+    }
+
+    #[test]
+    fn the_worker_answers_to_its_name_in_any_case() {
+        let bot = bot();
+        let rows = vec![subbot("mine", "implementer", SubbotScope::Own, Some("ada"))];
+        for named in ["worker", "Worker", "WORKER", " worker "] {
+            assert_eq!(
+                resolve(&rows, &bot, Some(named)).unwrap().id,
+                "ada:worker",
+                "{named}"
+            );
+        }
+        // Its id still names it, and is not the name: no case folding there.
+        assert_eq!(
+            resolve(&rows, &bot, Some("ada:worker")).unwrap().id,
+            "ada:worker"
+        );
+
+        // A row that answers to `Worker` anyway (one written before the name
+        // was reserved in every case) is an ambiguity, not the actor `WORKER`
+        // silently becomes.
+        let shadow = subbot("shadow", "Worker", SubbotScope::Own, Some("ada"));
+        let error = resolve(&[shadow], &bot, Some("WORKER"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("names Ada's worker and subbot Worker (shadow)") && error.contains("use the id"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -836,11 +892,18 @@ mod tests {
         );
         assert!(!error.contains("reviewer"), "{error}");
 
-        // Shared subbots (and own subbots) serving Ada are listed cleanly.
+        // Shared subbots (and own subbots) serving Ada are listed cleanly, and
+        // a retired one is not — naming it would meet a second refusal.
+        let mut retired_own = subbot("archivist", "archivist", SubbotScope::Own, Some("ada"));
+        retired_own.done_at = Some(Utc::now());
+        let mut retired_shared = subbot("old", "Archivist2", SubbotScope::Shared, None);
+        retired_shared.done_at = Some(Utc::now());
         let with_shared = vec![
             subbot("theirs", "reviewer", SubbotScope::Own, Some("bob")),
             subbot("shared", "Researcher", SubbotScope::Shared, None),
             subbot("mine", "implementer", SubbotScope::Own, Some("ada")),
+            retired_own,
+            retired_shared,
         ];
         let error = resolve(&with_shared, &bot, Some("ghost"))
             .unwrap_err()
@@ -848,6 +911,10 @@ mod tests {
         assert!(
             error.contains("Ada can run: implementer, Researcher") && !error.contains("reviewer"),
             "{error}"
+        );
+        assert!(
+            !error.contains("archivist") && !error.contains("Archivist2"),
+            "a retired subbot is not offered: {error}"
         );
     }
 }

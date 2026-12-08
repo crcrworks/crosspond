@@ -6083,21 +6083,24 @@ mod tests {
             .await
             .expect("set_role_binding");
         assert_eq!(bound["roles"][0]["subbotId"], json!("sub-reviewer"));
-        tools
-            .call(
-                SET_ROLE_BINDING,
-                json!({ "role": "implementer", "subbot": "Ada:worker" }),
-            )
-            .await
-            .expect("clear a role");
-        {
+        // The reserved name is read without case here too (issue #443): a
+        // `WORKER` binding is the unbound role, not a subbot lookup that could
+        // find a row named `Worker`.
+        for worker in ["Ada:worker", "worker", "Worker", "WORKER"] {
+            tools
+                .call(
+                    SET_ROLE_BINDING,
+                    json!({ "role": "implementer", "subbot": worker }),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("clear a role with {worker}: {error}"));
             let writes = world.writes.lock().unwrap();
             let (_, params) = writes
                 .iter()
                 .rev()
                 .find(|(method, _)| method == methods::SET_ROLE_BINDING)
                 .expect("SetRoleBinding");
-            assert!(params.get("subbot").is_none(), "{params}");
+            assert!(params.get("subbot").is_none(), "{worker}: {params}");
         }
         let error = tools
             .call(

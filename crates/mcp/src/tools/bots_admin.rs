@@ -565,7 +565,7 @@ impl Tools {
         // be refused.
         let subbot = match args.subbot.as_deref().map(str::trim) {
             Some(named) if !named.is_empty() => {
-                if named == zeron_proto::WORKER_NAME
+                if named.eq_ignore_ascii_case(zeron_proto::WORKER_NAME)
                     || named.ends_with(zeron_proto::WORKER_ID_SEPARATOR)
                 {
                     None
@@ -740,7 +740,7 @@ impl Tools {
         if named.contains(zeron_proto::WORKER_ID_SEPARATOR) {
             return Ok(named.to_string());
         }
-        if named == zeron_proto::WORKER_NAME {
+        if named.eq_ignore_ascii_case(zeron_proto::WORKER_NAME) {
             let bot = bot.map(str::trim).filter(|bot| !bot.is_empty());
             let Some(bot) = bot else {
                 // The settings bot's own worker, which is what a bare `worker`

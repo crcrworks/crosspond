@@ -1196,6 +1196,39 @@ async fn a_worker_cannot_be_renamed() {
     rig.core.shutdown().await;
 }
 
+/// Issue #443: the reserved `worker` name is read without case wherever it is
+/// spoken, and a row may not claim it in another case — that row would become
+/// what `WORKER` silently resolves to, which is the worker's opposite.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_worker_name_is_reserved_in_any_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _chat = rig.bot("ada", "Ada").await;
+
+    let reserved = rig
+        .create_subbot(json!({
+            "subbotId": "ada-workerish",
+            "name": "Worker",
+            "scope": "own",
+            "ownerBotId": "ada",
+        }))
+        .await
+        .expect_err("`Worker` is the reserved name");
+    assert!(reserved.contains("worker"), "{reserved}");
+    assert!(rig.core.workspace.subbot("ada-workerish").unwrap().is_none());
+
+    // Every case of the name is the worker itself, and the worker is the run a
+    // thread that names no subbot is — so it writes no identity of its own.
+    for named in ["worker", "Worker", "WORKER"] {
+        let spawned = rig
+            .spawn(json!({ "botId": "ada", "brief": "tidy the shed notes", "subbot": named }))
+            .await
+            .expect("the worker runs");
+        assert!(spawned.get("subbotId").is_none(), "{named}: {spawned}");
+    }
+    rig.core.shutdown().await;
+}
+
 /// A bot may not be made on a subbot's id either: both are bot-shaped folders
 /// under one root, keyed by the same id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
