@@ -119,6 +119,20 @@ pub struct CanvasDrawing {
     pub reads_pointer: bool,
 }
 
+/// Something a page's script asked the app to do (`ui.open`).
+///
+/// A script never reaches the app: it records a request, and the host decides
+/// which requests it honours (a Bot Dashboard's script may open a chat, a task
+/// or its settings — never start a turn, and never make chat after chat). The
+/// request is `{ what, id? }`, all of it plain text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    /// What the script wants opened: `chat`, `task`, `settings`, `new-chat`,
+    /// `home`, or whatever else it typed (the host refuses the rest by name).
+    pub what: String,
+    pub id: Option<String>,
+}
+
 /// One visual's live program.
 pub struct Visual {
     lua: Lua,
@@ -128,6 +142,9 @@ pub struct Visual {
     seed: i64,
     deadline: Rc<Cell<Option<Instant>>>,
     logs: Rc<RefCell<Vec<String>>>,
+    /// What the script asked for with `ui.open`, newest last, until the host
+    /// takes them.
+    asks: Rc<RefCell<Vec<Ask>>>,
     assets: Assets,
 }
 
@@ -137,6 +154,31 @@ impl Visual {
     /// Compile and run a script's setup. `seed` keeps its random numbers
     /// stable (derive it from the visual's id).
     pub fn load(source: &str, seed: u64) -> Result<Self, VisualError> {
+        Self::load_with(source, seed, None)
+    }
+
+    /// Compile and run a **page**'s script: a Dashboard's own (`dashboard.luau`,
+    /// issue #425), which is shown for one bot and reads that bot's data.
+    ///
+    /// The data arrives as the global `data` — plain tables and strings, made
+    /// from JSON the engine stamped, never a function and never a file. What the
+    /// script may *do* with it is a request: `ui.open { what = "chat", id = … }`
+    /// records an [`Ask`] the host reads and allows or refuses. The sandbox is
+    /// the visual one (no I/O, memory cap, time budget), so a page cannot reach
+    /// the engine, the network or the window on its own.
+    pub fn load_page(
+        source: &str,
+        seed: u64,
+        data: &serde_json::Value,
+    ) -> Result<Self, VisualError> {
+        Self::load_with(source, seed, Some(data))
+    }
+
+    fn load_with(
+        source: &str,
+        seed: u64,
+        data: Option<&serde_json::Value>,
+    ) -> Result<Self, VisualError> {
         if source.len() > MAX_SCRIPT_BYTES {
             return Err(VisualError::script(format!(
                 "the script is over {} KB",
@@ -209,7 +251,42 @@ impl Visual {
                 Ok(nice_ticks(lo, hi, count.unwrap_or(5)))
             })?,
         )?;
+        // `ui.open { what, id? }`: an ask, recorded for the host — the one
+        // thing a page's script may reach for (issue #425, Phase 2). It returns
+        // nothing: what happens is the host's to decide, never the script's.
+        let asks: Rc<RefCell<Vec<Ask>>> = Rc::default();
+        let recorded = asks.clone();
+        ui.set(
+            "open",
+            lua.create_function(move |_, request: Table| {
+                let field = |name: &str| -> mlua::Result<Option<String>> {
+                    let value = request.get::<Option<Value>>(name)?;
+                    Ok(value
+                        .map(|value| node::value_text(&value))
+                        .filter(|text| !text.is_empty()))
+                };
+                let Some(what) = field("what")? else {
+                    return Err(mlua::Error::RuntimeError(
+                        "ui.open needs `what` (\"chat\", \"task\", \"settings\" or \"new-chat\")"
+                            .into(),
+                    ));
+                };
+                recorded.borrow_mut().push(Ask {
+                    what,
+                    id: field("id")?,
+                });
+                Ok(())
+            })?,
+        )?;
         globals.set("ui", ui)?;
+        // A page's bot data, as the global `data`: plain tables and strings.
+        if let Some(data) = data {
+            let table = lua.create_table()?;
+            json_into(&lua, &table, data)?;
+            globals.set("data", table)?;
+        } else {
+            globals.set("data", lua.create_table()?)?;
+        }
         let math: Table = globals.get("math")?;
         let randomseed: Function = math.get("randomseed")?;
         lua.sandbox(true)?;
@@ -223,7 +300,12 @@ impl Visual {
             result
         };
         randomseed.call::<()>(seed)?;
-        let returned = call(&|| lua.load(source).set_name("=visual").set_mode(mlua::chunk::ChunkMode::Text).eval::<Value>())?;
+        let returned = call(&|| {
+            lua.load(source)
+                .set_name("=visual")
+                .set_mode(mlua::chunk::ChunkMode::Text)
+                .eval::<Value>()
+        })?;
         let view = match returned {
             Value::Function(view) => view,
             Value::Table(tree) => lua.create_function(move |_, ()| Ok(tree.clone()))?,
@@ -248,8 +330,19 @@ impl Visual {
             seed,
             deadline,
             logs,
+            asks,
             assets: Assets::default(),
         })
+    }
+
+    /// What the script has asked for since the last [`Self::take_asks`].
+    pub fn asks(&self) -> Vec<Ask> {
+        self.asks.borrow().clone()
+    }
+
+    /// Take the asks the script has recorded, oldest first.
+    pub fn take_asks(&mut self) -> Vec<Ask> {
+        std::mem::take(&mut self.asks.borrow_mut())
     }
 
     /// Give the script its asset files (textures, models).
@@ -610,11 +703,78 @@ fn handler_at(node: &Node, path: &[usize]) -> Option<HandlerId> {
     }
 }
 
+/// Compile a script without running it: whether it would load at all.
+///
+/// The engine checks a bot's `dashboard.luau` with this before the app is
+/// given it (issue #425, Phase 2), so a file with a syntax error is reported
+/// with its line instead of failing later inside a window. Running is
+/// [`Visual::load`]'s job, and its sandbox's.
+pub fn compile(source: &str) -> Result<(), VisualError> {
+    if source.len() > MAX_SCRIPT_BYTES {
+        return Err(VisualError::script(format!(
+            "the script is over {} KB",
+            MAX_SCRIPT_BYTES / 1024
+        )));
+    }
+    let lua = Lua::new();
+    lua.load(source)
+        .set_name("=dashboard")
+        .set_mode(mlua::chunk::ChunkMode::Text)
+        .into_function()?;
+    Ok(())
+}
+
 /// A stable seed from a visual's id.
 pub fn seed_for(id: &str) -> u64 {
     id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+/// Fill `table` from `json`: objects as string keys, arrays as 1..n, and only
+/// strings, numbers, booleans and nil-valued holes — a page's data is plain
+/// tables all the way down (a script cannot meet a function through it).
+fn json_into(lua: &Lua, table: &Table, json: &serde_json::Value) -> mlua::Result<()> {
+    match json {
+        serde_json::Value::Object(fields) => {
+            for (key, value) in fields {
+                match value {
+                    serde_json::Value::Null => {}
+                    serde_json::Value::String(text) => table.set(key.as_str(), text.as_str())?,
+                    serde_json::Value::Bool(flag) => table.set(key.as_str(), *flag)?,
+                    serde_json::Value::Number(number) => {
+                        table.set(key.as_str(), number.as_f64().unwrap_or(0.))?
+                    }
+                    other => {
+                        let child = lua.create_table()?;
+                        json_into(lua, &child, other)?;
+                        table.set(key.as_str(), child)?;
+                    }
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for (index, value) in items.iter().enumerate() {
+                match value {
+                    serde_json::Value::Null => {}
+                    serde_json::Value::String(text) => table.set(index + 1, text.as_str())?,
+                    serde_json::Value::Bool(flag) => table.set(index + 1, *flag)?,
+                    serde_json::Value::Number(number) => {
+                        table.set(index + 1, number.as_f64().unwrap_or(0.))?
+                    }
+                    other => {
+                        let child = lua.create_table()?;
+                        json_into(lua, &child, other)?;
+                        table.set(index + 1, child)?;
+                    }
+                }
+            }
+        }
+        other => {
+            let _ = other;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -37,6 +37,7 @@ pub fn build_id() -> &'static str {
 }
 pub mod auth;
 pub mod automations;
+pub mod bot_dashboards;
 pub mod bot_memory;
 pub mod bot_mentions;
 pub mod bot_skills;
@@ -119,6 +120,7 @@ mod worktree_settings;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
 pub use auth::{Auth, AuthConfig, AuthState, AuthUser, OrgMembership, ScreenHint, SignInOptions};
+pub use bot_dashboards::{BotDashboard, BotDashboards};
 pub use change_requests::{ChangeRequestCacheKey, CheckoutChangeRequests};
 pub use diff_sync::{
     CheckoutDiffSync, DiffFileTextPair, DiffSidecar, DiffSnapshot, TreeSnapshot, TurnSnapshot,

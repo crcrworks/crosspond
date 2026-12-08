@@ -231,7 +231,7 @@ end
 -- card each (the pane's own surface, at the page's width). Every card reads
 -- the bot's row itself (`bot`), so a chat made from another surface, or a
 -- rename, lands without the page being rebuilt.
-local function home(id: string): Node
+local function default_home(id: string): Node
 	local function bot(): sessions.Bot?
 		return sections.live_bot(id)
 	end
@@ -346,6 +346,123 @@ local function home(id: string): Node
 			end,
 		},
 		sections.Automations { bot = bot },
+	}
+end
+
+-- The bot's own data, as a page reads it (issue #425, Phase 2): plain tables
+-- of what the Dashboard already lists — its profile, its chats, the threads it
+-- started, its tasks and its automations. Read from the stores on every render
+-- (a function the page's component calls as they move), and handed over as
+-- data: a page cannot write any of it back.
+local function page_data(id: string): any
+	local b = sections.live_bot(id)
+	if b == nil then
+		return { bot = { id = id }, chats = {}, threads = {}, tasks = {}, automations = {} }
+	end
+	local chats: { any } = {}
+	for _, c in sections.chats_of(b) do
+		table.insert(chats, {
+			id = c.id,
+			title = c.title or "",
+			main = c.id == b.conversation,
+			unread = c.unread or 0,
+			updated = c.updated or 0,
+		})
+	end
+	local threads: { any } = {}
+	for _, t in sections.threads_of_bot(b) do
+		table.insert(threads, {
+			id = t.chat or t.id,
+			title = t.title or "",
+			status = t.status or "",
+			bot = b.id,
+			updated = t.updated or 0,
+		})
+	end
+	local tasks: { any } = {}
+	for _, t in sections.tasks_of_bot(b) do
+		local row: any = {
+			id = t.id,
+			title = t.title or "",
+			status = t.status or "",
+			open = t.open == true,
+			updated = t.updated or 0,
+		}
+		if t.stage and t.stage ~= "" then
+			row.stage = t.stage
+		end
+		local criteria: { string } = {}
+		for _, line in t.criteria or {} do
+			table.insert(criteria, line)
+		end
+		row.criteria = criteria
+		table.insert(tasks, row)
+	end
+	local automations: { any } = {}
+	for _, a in require("@account/automations").of(b.id) do
+		table.insert(automations, {
+			id = a.id,
+			name = a.name or "",
+			trigger = a.trigger or "",
+			status = a.status or "",
+			paused = a.paused == true,
+			next = a.next or 0,
+			lastStatus = a.lastStatus,
+			lastAt = a.lastAt or 0,
+		})
+	end
+	local projects: { any } = {}
+	for _, p in b.projects or {} do
+		table.insert(projects, { id = p.spaceId, role = p.role or "" })
+	end
+	return {
+		bot = {
+			id = b.id,
+			name = b.name,
+			handle = b.handle,
+			device = b.device,
+			here = b.here,
+			conversation = b.conversation,
+			projects = projects,
+		},
+		chats = chats,
+		threads = threads,
+		tasks = tasks,
+		automations = automations,
+	}
+end
+
+-- The home: the bot's own Dashboard script when it has one (`dashboard.luau`,
+-- issue #425 Phase 2), and the default one above otherwise. A missing or
+-- broken script falls back to the default, and a broken one is explained by
+-- the page's own notice.
+local function home(id: string): Node
+	local device = function(): string?
+		local b = sections.live_bot(id)
+		return if b then b.device else nil
+	end
+	return require("@app/screens/bot/page") {
+		bot = id,
+		data = function(): any
+			return page_data(id)
+		end,
+		device = device,
+		acting = function(what: string, target: string?)
+			if what == "chat" and target then
+				open_chat(target)
+			elseif what == "new-chat" then
+				new_chat(id)
+			elseif what == "task" and target then
+				dashboard.show(id, dashboard.task(target))
+			elseif what == "settings" then
+				dashboard.show(id, dashboard.SETTINGS)
+			elseif what == "home" then
+				dashboard.show(id, dashboard.HOME)
+			end
+		end,
+		fallback = function(): Node
+			return default_home(id)
+		end,
 	}
 end
 

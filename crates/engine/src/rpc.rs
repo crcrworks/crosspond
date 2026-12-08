@@ -65,6 +65,7 @@ mod bot_threads;
 mod bots;
 mod collaborations;
 mod commitments;
+pub(crate) mod desktop;
 mod device_stats;
 mod model_registry;
 mod remote_plugins;
@@ -72,7 +73,6 @@ mod reply_expectations;
 mod settings_bot;
 mod subbots;
 mod tasks;
-pub(crate) mod desktop;
 mod voice_chat;
 mod voice_remote;
 mod workflows;
@@ -1033,6 +1033,10 @@ pub struct EngineRpc {
     /// Direct sync as this runtime serves it (ADR 0038), for `GetDirectSync`:
     /// off in a bare test assembly, which serves no listener.
     direct_sync: crate::direct_sync::DirectSyncStatus,
+    /// The bots' own Dashboard scripts (issue #425, Phase 2): read from their
+    /// homes and watched, so a rewritten file reaches every Dashboard showing
+    /// it. One per engine: the watch and the readers share its signal.
+    bot_dashboards: crate::bot_dashboards::BotDashboards,
     engine_info: EngineInfo,
 }
 
@@ -1068,6 +1072,7 @@ impl EngineRpc {
             },
             build: Some(crate::build_id().to_owned()),
         };
+        let bot_dashboards = crate::bot_dashboards::BotDashboards::new(repos.data_dir());
         let github = GitHubCli::new().with_store(repos.data_dir());
         let forge: std::sync::Arc<dyn crate::ForgePublisher> =
             std::sync::Arc::new(crate::source_control::GitHubForge::new());
@@ -1101,15 +1106,13 @@ impl EngineRpc {
             mcp_servers: None,
             desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
+            bot_dashboards,
             engine_info,
         }
     }
 
     /// Attach the GUI-machine supervisor (the Desktop* methods, issue #412).
-    pub fn with_desktops(
-        mut self,
-        desktops: std::sync::Arc<zeron_desktop::Supervisor>,
-    ) -> Self {
+    pub fn with_desktops(mut self, desktops: std::sync::Arc<zeron_desktop::Supervisor>) -> Self {
         self.desktops = Some(desktops);
         self
     }
@@ -2000,7 +2003,7 @@ impl EngineRpc {
                         {
                             self.cancel_remote_login(target, &login_id).await;
                             return RpcReply::value(&AgentLoginPoll {
-            code: None,
+                                code: None,
                                 status: AgentLoginStatus::Error,
                                 message: Some(error.to_string()),
                                 url: None,
@@ -3145,6 +3148,12 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_MCP_SERVERS
             | methods::WATCH_MCP_SERVERS
             | methods::REFRESH_MCP_SERVERS
+            // A bot's Dashboard script lives in its home, on one device — the
+            // one that runs it. The app shows the Dashboard from wherever it
+            // is, so it asks that device for the file (issue #425, Phase 2).
+            | methods::GET_BOT_DASHBOARD
+            | methods::LIST_BOT_DASHBOARDS
+            | methods::WATCH_BOT_DASHBOARD
     )
 }
 
@@ -3168,6 +3177,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
             | methods::WATCH_BOTS
+            | methods::WATCH_BOT_DASHBOARD
     )
 }
 
@@ -3225,23 +3235,23 @@ where
     futures::stream::unfold(
         (rx, None::<SentRows>),
         move |(mut rx, mut last)| async move {
-        loop {
-            if last.is_some() {
-                rx.changed().await.ok()?;
-            }
-            let rows: Vec<serde_json::Value> = {
-                let borrowed = rx.borrow_and_update();
+            loop {
+                if last.is_some() {
+                    rx.changed().await.ok()?;
+                }
+                let rows: Vec<serde_json::Value> = {
+                    let borrowed = rx.borrow_and_update();
                     borrowed
                         .iter()
                         .filter_map(|row| serde_json::to_value(row).ok())
                         .collect()
-            };
-            let (frame, sent) = keyed_frame(rows, key, last.take());
-            last = Some(sent);
-            if let Some(frame) = frame {
-                return Some((frame, (rx, last)));
+                };
+                let (frame, sent) = keyed_frame(rows, key, last.take());
+                last = Some(sent);
+                if let Some(frame) = frame {
+                    return Some((frame, (rx, last)));
+                }
             }
-        }
         },
     )
     .boxed()
@@ -3815,7 +3825,11 @@ impl EngineRpc {
                     .sessions
                     .delegations()
                     .register(crate::delegation::NewTask {
-                        parent_turn_id: crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &p.chat_id),
+                        parent_turn_id: crate::delegation::current_turn(
+                            &self.doc_host,
+                            Some(&self.sessions),
+                            &p.chat_id,
+                        ),
                         parent_chat_id: p.chat_id,
                         target_device_id: child.device_id.clone(),
                         message_id: p.message_id,
@@ -5165,6 +5179,9 @@ impl RpcService for EngineRpc {
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
+            methods::GET_BOT_DASHBOARD => self.get_bot_dashboard(params),
+            methods::LIST_BOT_DASHBOARDS => self.list_bot_dashboards(params),
+            methods::WATCH_BOT_DASHBOARD => self.watch_bot_dashboard(params),
             // A write that can drive the run to a stage's gate publishes forge
             // steps first (issue #292): box the futures that may hold one, so
             // the dispatcher's own frame stays small.
@@ -7626,8 +7643,8 @@ mod tests {
             .unwrap();
         let mut stream =
             since_doc_messages_stream(host.clone(), "kept".into(), Default::default(), known)
-            .await
-            .unwrap();
+                .await
+                .unwrap();
         let first = stream.next().await.unwrap();
         assert_eq!(first["since"], true);
         assert!(first.get("reset").is_none(), "a delta, not the whole copy");
@@ -9069,8 +9086,8 @@ mod cold_open_tests {
                             options,
                             known.clone(),
                         )
-                                .await
-                                .unwrap();
+                        .await
+                        .unwrap();
                         while let Some(frame) = viewed.next().await {
                             if frame.get("historyPending").is_none() {
                                 break;

@@ -742,6 +742,27 @@ pub mod methods {
     /// same way a person's sidepane does, and a file that does not load is
     /// named rather than silently missing.
     pub const LIST_WORKFLOW_TEMPLATES: &str = "ListWorkflowTemplates";
+    /// `GetBotDashboard {botId}` → `{dashboard}`: the bot's own Dashboard
+    /// script (issue #425, Phase 2), read from `dashboard.luau` in its home
+    /// on the device that holds it — `{botId, state, stamp, source?, error?,
+    /// file}`. `state` is `missing` (the app draws the default Dashboard),
+    /// `ready` (the script, with the `stamp` it was read at) or `broken`
+    /// (`error` saying why, in words a person can act on). The read is
+    /// device-addressed (`targetDeviceId`): a script lives in one home, and
+    /// the app asks that device for it, so the same file arrives whichever
+    /// device shows the Dashboard.
+    pub const GET_BOT_DASHBOARD: &str = "GetBotDashboard";
+    /// `ListBotDashboards {botIds?}` → `{dashboards}`: every bot's script, or
+    /// the named ones, each as [`Self::GET_BOT_DASHBOARD`] answers. A
+    /// Dashboard reading many bots in one go (a template's "needs you"
+    /// surface) reads this rather than one call a bot.
+    pub const LIST_BOT_DASHBOARDS: &str = "ListBotDashboards";
+    /// `WatchBotDashboard {botId}` → the bot's script, current value first,
+    /// then a frame whenever the file changed: the hot reload a Dashboard
+    /// follows. A frame is the same `{botId, state, stamp, …}` as
+    /// [`Self::GET_BOT_DASHBOARD`], so a rewritten script replaces the one on
+    /// screen at its next stamp, and a deleted one falls back to the default.
+    pub const WATCH_BOT_DASHBOARD: &str = "WatchBotDashboard";
     /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
     /// name, whether it is archived, and the device its turns run on.
     ///
@@ -1709,6 +1730,14 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
             | methods::LIST_WORKFLOW_TEMPLATES
+            // A bot's own Dashboard script (issue #425, Phase 2): the bot
+            // writes `dashboard.luau` in its home with its ordinary file
+            // tools, and reads it back here the same way a person's Dashboard
+            // does. The engine scopes the read to a bot the caller names, and
+            // serves the file as data — never as a turn or a call.
+            | methods::GET_BOT_DASHBOARD
+            | methods::LIST_BOT_DASHBOARDS
+            | methods::WATCH_BOT_DASHBOARD
             // The two primitives of issue #87, carried by subbot identity in
             // issue #240: a stage's declared deliverable, and the verdict the
             // reviewer subbot's thread records. The review thread may send only

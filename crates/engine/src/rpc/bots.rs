@@ -864,12 +864,12 @@ impl EngineRpc {
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {}", p.bot_id)))?;
         let existing = bot.conversation_chat_id.as_deref().filter(|chat_id| {
-                self.workspace
-                    .chat(chat_id)
-                    .ok()
-                    .flatten()
-                    .is_some_and(|chat| !chat.archived)
-            });
+            self.workspace
+                .chat(chat_id)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| !chat.archived)
+        });
         let created = existing.is_none();
         // Idempotent: a chat that exists (created before the bot's row, or by
         // another device) still gets the marker and the bot's binding, so a
@@ -1540,6 +1540,111 @@ impl EngineRpc {
             })
             .collect();
         RpcReply::value(&serde_json::json!({ "bots": bots }))
+    }
+
+    /// The Dashboard-script store, watched (idempotently): the watch is what
+    /// makes a rewritten `dashboard.luau` reach the Dashboard showing it.
+    fn bot_dashboards(&self) -> crate::bot_dashboards::BotDashboards {
+        self.bot_dashboards.watch();
+        self.bot_dashboards.clone()
+    }
+
+    /// `GetBotDashboard {botId}` → `{dashboard}`: one bot's own Dashboard
+    /// script (issue #425, Phase 2), as [`crate::bot_dashboards`] reads it.
+    ///
+    /// The file lives in the bot's home on the device that holds it, so an
+    /// app showing the Dashboard from another device sends `targetDeviceId`
+    /// and gets the file from there — the same bytes whichever device draws
+    /// it. A bot this profile does not know is refused by name; a bot with no
+    /// file is `state: "missing"`, which is not an error.
+    pub(super) fn get_bot_dashboard(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+        }
+        let p: Params = super::parse_params(params)?;
+        RpcReply::value(&serde_json::json!({ "dashboard": self.dashboard_of(&p.bot_id)? }))
+    }
+
+    /// `ListBotDashboards {botIds?}` → `{dashboards}`: every bot's script, or
+    /// the named ones.
+    pub(super) fn list_bot_dashboards(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            bot_ids: Option<Vec<String>>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.bot_dashboards();
+        let mut bots = self.workspace.read_bots().map_err(failed)?;
+        if let Some(named) = p.bot_ids {
+            bots.retain(|bot| named.iter().any(|id| id == &bot.id));
+        }
+        bots.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+        RpcReply::value(&serde_json::json!({ "dashboards": store.read_all(bots.iter()) }))
+    }
+
+    /// `WatchBotDashboard {botId}` → the bot's script, current value first,
+    /// then a frame whenever its file changed (the Dashboard's hot reload).
+    pub(super) fn watch_bot_dashboard(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+        }
+        let p: Params = super::parse_params(params)?;
+        // (Refused now rather than as an empty stream: a watcher of a bot that
+        // is not here would wait forever for a file nothing would write.)
+        let first = self.dashboard_of(&p.bot_id)?;
+        let store = self.bot_dashboards();
+        let changed = store.changed();
+        let bot_id = p.bot_id.clone();
+        let engine = self.clone();
+        Ok(RpcReply::Stream(Box::pin(futures::stream::unfold(
+            (first, changed, false),
+            move |(first, mut changed, emitted)| {
+                let (bot_id, store, engine) = (bot_id.clone(), store.clone(), engine.clone());
+                async move {
+                    if emitted {
+                        changed.changed().await.ok()?;
+                    }
+                    let frame = if emitted {
+                        engine
+                            .dashboard_of(&bot_id)
+                            .unwrap_or_else(|_| first.clone())
+                    } else {
+                        first.clone()
+                    };
+                    let _ = &store;
+                    Some((
+                        serde_json::json!({ "dashboard": frame }),
+                        (first, changed, true),
+                    ))
+                }
+            },
+        ))))
+    }
+
+    /// One bot's Dashboard script, refused by name for a bot this profile has
+    /// no row of.
+    fn dashboard_of(&self, bot_id: &str) -> Result<crate::bot_dashboards::BotDashboard, RpcError> {
+        let Some(bot) = self.workspace.bot(bot_id).map_err(failed)? else {
+            return Err(RpcError::Failed(format!(
+                "no bot `{bot_id}` in this profile"
+            )));
+        };
+        Ok(self.bot_dashboards.of(&bot))
     }
 
     /// `MessageBot {bot?, botId?, name?, text, fromChatId?}` → `{turnId,
