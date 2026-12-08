@@ -155,14 +155,14 @@ class PlanTests(unittest.TestCase):
         suites = plan.plan(files("Cargo.lock"), "full", nightly=True)
         counts = plan.reservation(plan.jobs_to_run(suites), "pull_request", "refs/pull/1/merge")
         # result + core + cursor + voice + ios-core + apk + zgx-linux; voice runtime + windows x2;
-        # native + ios-tests + zgx-macos
-        self.assertEqual(counts, {"linux": 7, "windows": 3, "macos": 3})
+        # native + ios-tests (zgx has no macOS job since issue #460)
+        self.assertEqual(counts, {"linux": 7, "windows": 3, "macos": 2})
         main = plan.reservation(plan.jobs_to_run(suites), "push", "refs/heads/main")
         self.assertEqual(main["linux"], 8)  # + android publish
-        self.assertEqual(plan.format_reservation(counts), "linux=7 windows=3 macos=3")
+        self.assertEqual(plan.format_reservation(counts), "linux=7 windows=3 macos=2")
         daytime = plan.reservation(plan.jobs_to_run(plan.plan(files("Cargo.lock"), "full")), "push",
                                    "refs/heads/main")
-        self.assertEqual(daytime, {"linux": 7, "windows": 2, "macos": 3})  # no voice
+        self.assertEqual(daytime, {"linux": 7, "windows": 2, "macos": 2})  # no voice
         self.assertEqual(plan.reservation(plan.jobs_to_run({s: False for s in plan.SUITE_JOBS}), "push",
                                           "refs/heads/main"),
                          {"linux": 1, "windows": 0, "macos": 0})
@@ -182,7 +182,7 @@ class WorkflowConsistencyTests(unittest.TestCase):
         "macos": ("macos.yml", ["macos-native"]),
         "ios": ("macos.yml", ["ios-core", "ios-tests"]),
         "android": ("android.yml", ["apk"]),
-        "zgx": ("zgx-tests.yml", ["zgx-macos", "zgx-linux"]),
+        "zgx": ("zgx-tests.yml", ["zgx-linux"]),  # macOS went with issue #460
     }
 
     def test_job_runners_match(self):

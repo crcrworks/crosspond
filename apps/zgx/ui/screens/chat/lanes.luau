@@ -325,7 +325,7 @@ function M.open_task(session: string, ref: string)
 		local id = string.sub(ref, #CHILD + 1)
 		for _, c in sessions.descendants(session) do
 			if c.id == id then
-				M.open(session, { kind = "side_chat", id = c.id, title = c.title })
+				M.open(session, { kind = "subagent", id = c.id, title = c.title, data = { parent = session } })
 				return
 			end
 		end

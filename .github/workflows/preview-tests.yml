@@ -29,6 +29,7 @@ jobs:
             edge/package-lock.json
             edge/vault/package-lock.json
       - name: Coordinator
+        timeout-minutes: 8
         working-directory: edge
         run: |
           npm ci
@@ -36,6 +37,7 @@ jobs:
           npm test
       - name: Credential vault
         if: ${{ !cancelled() }}
+        timeout-minutes: 8
         working-directory: edge/vault
         run: |
           npm ci

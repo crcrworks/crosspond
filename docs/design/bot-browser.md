@@ -1,7 +1,7 @@
 # A bot's browser
 
 Issue [#472](https://github.com/crcrworks/crosspond/issues/472). The decision
-and its reasoning are [ADR 0076](../adr/0076-a-bots-browser-is-the-apps-pages-reached-by-ref.md);
+and its reasoning are [ADR 0078](../adr/0078-a-bots-browser-is-the-apps-pages-reached-by-ref.md);
 this page is what a person running it needs.
 
 ## What it is

@@ -1,4 +1,4 @@
-# 0076 — A bot's browser is the app's pages, reached by ref, one tab at a time
+# 0078 — A bot's browser is the app's pages, reached by ref, one tab at a time
 
 - Status: Proposed (implemented: `crates/proto/src/browser.rs` (the wire),
   `crates/browser` (the registry, the scripts, the door), `apps/zgx/src/browser.rs`

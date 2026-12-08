@@ -47,6 +47,9 @@ jobs:
           apt-cache: core
           apt-packages: libasound2-dev pkg-config cmake
       - name: Harness, engine, sync, update, doc, preview, MCP and voice tests
+        # Bounded shorter than the job: a wedged test is billed until GitHub's
+        # 6-hour limit otherwise, and its log is lost with it (issue #460).
+        timeout-minutes: 25
         run: scripts/ci/test-core.sh
       - name: Record the pass (CI skips this job while its inputs stay the same)
         if: inputs.pass-key != ''

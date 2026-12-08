@@ -280,6 +280,12 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              closes in its answer — belongs in a collaboration thread, as does work that takes more \
              than one exchange: use `start_collaboration` instead."
         }
+        super::NEW_BOT_CONVERSATION => {
+            "Open one more top-level conversation of your own: a new chat the person talks to \
+             you in, running as you. Not a thread (work to hand off is `create_thread`). \
+             Bounded: a few held, a few opened for yourself a day. Each call makes one chat; \
+             name `chatId` only for a retry. Say which chat you opened and why."
+        }
         super::CREATE_THREAD => {
             "Start a thread of your own for work rather than conversation: the default place for \
              work — code or file changes, investigation and diagnosis even when brief, running \
@@ -287,8 +293,8 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              long-running. Keep quick answers, decisions, coordination and auditing here. One \
              thread per independent task, never one per step. Put the whole task in `brief` (what \
              to achieve and how you will know it is done; link state instead of copying it). \
-             Acknowledge it in one line, start it, then end your turn: it runs in the background \
-             and its result comes back as a `[result for …]` turn. Name a `project` when the work \
+             Start it first: a line with no call behind it starts nothing. Then end your turn; \
+             its result comes back as a `[result for …]` turn. Name a `project` when the work \
              belongs to a repository. What it runs is the `subbot` it runs as (leave it out for \
              your `worker`, which is you): a subbot's model configuration picks from the device's \
              model catalog, so name the subbot rather than a model."
@@ -848,7 +854,6 @@ mod tests {
             bots_admin::CREATE_SUBBOT,
             bots_admin::CONFIGURE_SUBBOT,
             bots_admin::SET_ROLE_BINDING,
-            bots_admin::LIST_SUBBOTS,
         ] {
             assert!(
                 only_the_settings_bot.contains(name),

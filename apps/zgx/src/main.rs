@@ -44,6 +44,7 @@ mod dictation;
 mod completion;
 mod cut;
 mod desktop_blur;
+mod desktop_viewer;
 mod engine;
 mod engine_update;
 mod editor_menu;
@@ -922,6 +923,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         appshots::install(cx, &host);
         // The panel's terminal tabs (src/terminal.rs).
         terminal::install(cx, &host);
+        // The panel's desktop tab: a task's GUI machine, live (src/desktop_viewer.rs).
+        desktop_viewer::install(cx, &host);
         // A bot's browser tabs (src/browser.rs): the pages and their refs.
         browser::install(cx, &host);
         // The door the engine reaches them through (src/browser_host.rs,
@@ -930,8 +933,6 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         let data_dir = engine::data_dir();
         match browser_host::Host::open(data_dir, about::APP_VERSION) {
             Ok(browser) => {
-                let tasks = cx.tasks.clone();
-                let _ = &tasks;
                 cx.tasks.spawn(browser_pump(browser));
             }
             Err(error) => eprintln!("zeron-zgx: browser: the door didn't open: {error}"),

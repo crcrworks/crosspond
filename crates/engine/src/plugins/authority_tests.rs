@@ -30,10 +30,15 @@ pub(super) async fn as_consent_window(plugins: &Plugins, method: &str, mut param
     let Some(hash) = plugins.entry(&id).map(|e| e.item.hash) else {
         return params;
     };
-    if let Ok(RpcReply::Value(minted)) = plugins
-        .dispatch(methods::REVIEW_PLUGIN, json!({ "id": id, "hash": hash }))
-        .await
-    {
+    // This device's own app asks for the review, as its consent window does
+    // — whoever the test then runs the decision as.
+    let reviewed = with_caller(Caller::Local, async {
+        plugins
+            .dispatch(methods::REVIEW_PLUGIN, json!({ "id": id, "hash": hash }))
+            .await
+    })
+    .await;
+    if let Ok(RpcReply::Value(minted)) = reviewed {
         params["review"] = minted["review"].clone();
     }
     params
@@ -69,7 +74,13 @@ async fn waiting(plugins: &Plugins, id: &str) -> String {
 }
 
 async fn call(plugins: &Plugins, method: &str, params: Value) -> Result<Value, String> {
-    match plugins.dispatch(method, params).await {
+    // The person's own app is the caller unless the test named one (an
+    // agent's, a peer's).
+    let caller = match zeron_rpc::caller() {
+        Caller::Unknown => Caller::Local,
+        named => named,
+    };
+    match with_caller(caller, plugins.dispatch(method, params)).await {
         Ok(RpcReply::Value(value)) => Ok(value),
         Ok(RpcReply::Stream(_)) => panic!("{method} streamed"),
         Err(RpcError::Failed(message)) => Err(message),

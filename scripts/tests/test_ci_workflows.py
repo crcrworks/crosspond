@@ -1,0 +1,186 @@
+"""The CI workflows' own safeguards: bounded jobs, bounded test steps, and the
+runners the `zgx` suite no longer buys.
+
+Issue #460: a job that wedged on a hosted runner was billed to GitHub's 6-hour
+limit and left no log, and one macOS job (`zgx-macos`) was 93% of the macOS
+bill with nothing to show for it. So every job that runs steps declares a
+`timeout-minutes`, and the steps that do the long work declare a shorter one,
+so a wedge is a failed step with its log rather than a silent 6 hours.
+
+The structural checks need PyYAML (as test_ci_plan.py's do); the ones that read
+a workflow as text do not.
+"""
+
+import pathlib
+import re
+import sys
+import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+WORKFLOWS = ROOT / ".github" / "workflows"
+sys.path.insert(0, str(ROOT / "scripts" / "ci"))
+
+import plan  # noqa: E402
+
+# No job may sit on GitHub's 6-hour limit (360 minutes): the longest is the
+# Windows release build at 150. A job that needs longer is a job to split.
+MAX_JOB_MINUTES = 180
+# ...but for these, which wait on the queue rather than work: `admit` holds a
+# runner until its run's runners are free (admit.py gives up after 2 hours, and
+# its 330 minutes leaves room for the 6-hour limit to be the last resort).
+LONG_JOBS = {("ci.yml", "admit")}
+
+# Steps that run a test suite or a build and must carry their own, shorter
+# limit than their job: (workflow, step name). The workflow's own default is
+# the job's timeout, which is what a wedge is billed to.
+BOUNDED_STEPS = [
+    ("zgx-tests.yml", "apps/zgx unit tests"),
+    ("zgx-tests.yml", "apps/zgx integration tests"),
+    ("zgx-tests.yml", "apps/zgx Luau UI tests"),
+    ("ui-tests.yml", "Harness, engine, sync, update, doc, preview, MCP and voice tests"),
+    ("release-profile-tests.yml", "Harness, engine, sync, update, doc and preview tests (release)"),
+    ("cursor-compatibility.yml", "Harness, engine, sync, update, doc and preview tests"),
+    ("windows.yml", "Harness, command line, updater and engine tests"),
+    ("windows.yml", "Build tests"),
+    ("macos.yml", "Updater, preview, CoreText and command-line tests"),
+    ("macos.yml", "Build tests and the binaries"),
+    ("macos.yml", "Run iOS unit tests"),
+    ("weekly-tests.yml", "Every zeron-engine test binary"),
+    ("weekly-tests.yml", "Crates without a runner"),
+    ("voice-tests.yml", "Native audio and WebRTC AEC3"),
+    ("android.yml", "assemble release APK and Play App Bundle"),
+]
+
+
+def yaml_module():
+    try:
+        import yaml
+    except ImportError:
+        raise unittest.SkipTest("PyYAML not installed")
+    return yaml
+
+
+def spec(name):
+    return yaml_module().safe_load((WORKFLOWS / name).read_text())
+
+
+def jobs(name):
+    return spec(name)["jobs"]
+
+
+class TimeoutTests(unittest.TestCase):
+    def test_every_job_that_runs_steps_is_bounded(self):
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            for job, body in (spec(path.name)["jobs"] or {}).items():
+                if "steps" not in body:  # a reusable workflow: its jobs carry the limits
+                    continue
+                with self.subTest(workflow=path.name, job=job):
+                    self.assertIn("timeout-minutes", body,
+                                  f"{path.name}:{job} would be billed to GitHub's 6-hour limit")
+                    if (path.name, job) in LONG_JOBS:
+                        continue
+                    self.assertLessEqual(body["timeout-minutes"], MAX_JOB_MINUTES, f"{path.name}:{job}")
+
+    def test_a_step_never_outlives_its_job(self):
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            for job, body in (spec(path.name)["jobs"] or {}).items():
+                limit = body.get("timeout-minutes")
+                for step in body.get("steps") or []:
+                    if "timeout-minutes" not in step:
+                        continue
+                    with self.subTest(workflow=path.name, job=job, step=step.get("name")):
+                        self.assertIsNotNone(limit, f"{path.name}:{job}")
+                        self.assertLess(step["timeout-minutes"], limit,
+                                        "a step limit at the job's own limit buys nothing")
+
+    def test_the_long_test_steps_are_bounded(self):
+        for workflow, step_name in BOUNDED_STEPS:
+            found = [(job, step) for job, body in (jobs(workflow) or {}).items()
+                     for step in body.get("steps") or [] if step.get("name") == step_name]
+            with self.subTest(workflow=workflow, step=step_name):
+                self.assertEqual(len(found), 1, f"{workflow}: no step named {step_name!r}")
+                job, step = found[0]
+                self.assertIn("timeout-minutes", step, f"{workflow}:{job}: {step_name}")
+
+    def test_the_zgx_test_steps_are_short(self):
+        """20-25 minutes against a step that takes 6-14: a wedge is a failure, not a bill."""
+        for job, body in jobs("zgx-tests.yml").items():
+            for step in body.get("steps") or []:
+                if not step.get("name", "").startswith("apps/zgx"):
+                    continue
+                with self.subTest(job=job, step=step["name"]):
+                    self.assertLessEqual(step["timeout-minutes"], 25)
+
+
+class ZgxSuiteTests(unittest.TestCase):
+    """Issue #460: the macOS job is gone; everything it ran stays."""
+
+    def test_no_zgx_test_job_asks_for_a_mac_runner(self):
+        for job, body in jobs("zgx-tests.yml").items():
+            self.assertNotIn("macos", body["runs-on"].lower(), job)
+        # ...and the macOS zgx jobs (builds, betas) still exist elsewhere.
+        self.assertIn("macos", (WORKFLOWS / "zgx-build.yml").read_text().lower())
+
+    def test_the_plan_reserves_no_mac_runner_for_zgx(self):
+        runners = [runner for _, runner in plan.SUITE_JOBS["zgx"]]
+        self.assertEqual(runners, ["linux"])
+
+    def test_the_suites_it_ran_are_still_there(self):
+        # The work, not the runner: linux keeps all three test steps, and the
+        # plugin tests zgx-macos alone ran on macOS are in core-tests
+        # (scripts/ci/test-core.sh lists `plugin_services`).
+        text = (WORKFLOWS / "zgx-tests.yml").read_text()
+        for step in ("scripts/ci/test-zgx.sh rust", "scripts/ci/test-zgx.sh tests",
+                     "scripts/ci/test-zgx.sh ui"):
+            self.assertIn(step, text)
+        self.assertIn("plugin_services", (ROOT / "scripts/ci/test-core.sh").read_text())
+
+    def test_the_other_macos_suites_are_untouched(self):
+        macos = [job for job, body in jobs("macos.yml").items()
+                 if "macos" in body["runs-on"].lower()]
+        self.assertEqual(sorted(macos), ["ios-tests", "macos-native"])
+        # ...and plan.py still turns both on.
+        self.assertEqual(sorted(plan.SUITE_JOBS["macos"] + plan.SUITE_JOBS["ios"]),
+                         [("ios-core", "linux"), ("ios-tests", "macos"), ("macos-native", "macos")])
+
+
+class UiParallelTests(unittest.TestCase):
+    """Issue #460, lever 4: `test-zgx.sh ui` runs the files in parallel."""
+
+    def setUp(self):
+        self.script = (ROOT / "scripts/ci/test-zgx.sh").read_text()
+
+    def test_the_ui_run_goes_through_the_parallel_runner(self):
+        ui = self.script[self.script.index("  ui)"):]
+        self.assertIn("zgx-ui-parallel.py", ui)
+        self.assertIn("ZGX_UI_PARALLEL", ui, "no way to run it sequentially, to compare")
+
+    def test_a_filter_is_still_one_process(self):
+        # zgx-ui-parallel.py's own rule: a name filter cannot be split over workers.
+        parallel = (ROOT / "scripts/ci/zgx-ui-parallel.py").read_text()
+        self.assertIn('"--filter"', parallel)
+        self.assertIn("args.filter is not None", parallel)
+
+    def test_the_parallel_runner_prints_the_lines_the_summary_reads(self):
+        parallel = (ROOT / "scripts/ci/zgx-ui-parallel.py").read_text()
+        self.assertIn('startswith(("ok ", "FAIL "))', parallel)
+        # A file that crashed the runner has no test to blame: it is named.
+        self.assertIn("FAIL (file)", parallel)
+
+    def test_the_runner_is_part_of_what_a_zgx_pass_covers(self):
+        # The parallel runner decides what the UI step runs: a change to it
+        # must rerun the suite, and must select it.
+        import reuse
+        self.assertTrue(any("zgx-ui-parallel.py" in p for p in reuse.SUITE_INPUTS["zgx"]))
+        self.assertTrue(any("zgx-ui-parallel.py" in p for p in plan.ZGX_PATHS))
+
+    def test_the_ui_arguments_are_the_ones_the_script_takes(self):
+        parallel = (ROOT / "scripts/ci/zgx-ui-parallel.py").read_text()
+        # The app directory is what --zgx, -j and --filter are arguments of.
+        self.assertRegex(parallel, r'"app",\n?\s*(?:help=|\n)?')
+        self.assertIn('"--zgx"', parallel)
+        self.assertRegex(parallel, r'"-j", "--jobs"')
+
+
+if __name__ == "__main__":
+    unittest.main()
