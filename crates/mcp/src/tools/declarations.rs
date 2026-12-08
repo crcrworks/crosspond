@@ -272,13 +272,12 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              `automation`, a `create_thread`, a task, a decision — use that instead."
         }
         super::MESSAGE_BOT => {
-            "Write one loose note to another bot (`bot` / `botId` / `name`), in `text`. It lands \
-             in that bot's own conversation and returns at once: the answer comes later as a \
-             `[reply from …]` turn. Pass `reply` when answering one, `expects_reply` to ask for \
-             a durable answer, and `expectation_id` to close the exact wait named in a \
-             `[reply requested: …]` block. A question the person is involved in — even one that \
-             closes in its answer — belongs in a collaboration thread, as does work that takes more \
-             than one exchange: use `start_collaboration` instead."
+            "Write to one other bot in one of its chats (`bot` / `name`, `chat`), in `text`. A \
+             one-to-one delegation defaults to this, not a collaboration thread; a new `chat` id \
+             makes that chat. Returns at once: the answer comes later as a `[reply from …]` turn. \
+             Pass `reply` when answering, `expects_reply` to ask for a durable answer, and \
+             `expectation_id` to close the wait a `[reply requested: …]` block names. A thread \
+             (`start_collaboration`) is for several bots or the person following along."
         }
         super::NEW_BOT_CONVERSATION => {
             "Open one more top-level conversation of your own: a new chat the person talks to \
@@ -1100,7 +1099,6 @@ mod tests {
         for (shape, origin) in origins() {
             let tools = offered(&origin);
             let total = surface_bytes(&tools);
-            { let mut fl = tools.clone(); for t in fl.iter_mut() { strip_descriptions(&mut t.input_schema); } eprintln!("MEASURE {shape}: total={total} floor={}", surface_bytes(&fl)); }
             if total <= DROPPED_SURFACE_BUDGET {
                 continue;
             }
@@ -1206,6 +1204,31 @@ mod tests {
         );
         // The text that actually ships there passes: it names `mode` and `wake`.
         assert!(borrowed_property_names(&create.description, &own, &known).is_empty());
+    }
+
+    /// Issue #470: the compact `message_bot` an Antigravity bot is handed must
+    /// say what the full one does — a one-to-one delegation is a chat of the
+    /// target bot, not a collaboration thread — and must not name `botId`, which
+    /// the trimmed schema no longer offers.
+    #[test]
+    fn the_compact_mail_description_matches_the_change() {
+        let text = compact_description(super::super::MESSAGE_BOT, Delegation::Off).unwrap();
+        assert!(
+            text.contains("one-to-one delegation defaults to this"),
+            "the compact text keeps the chat-first default: {text}"
+        );
+        assert!(
+            !text.contains("belongs in a collaboration thread"),
+            "the old default is gone: {text}"
+        );
+        assert!(!text.contains("botId"), "it does not name a property the schema dropped: {text}");
+        // And it names what the trimmed schema does offer.
+        let props = property_names(&offered(&bot_origin(Some(HarnessId::Antigravity)))
+            .into_iter()
+            .find(|tool| tool.name == super::super::MESSAGE_BOT)
+            .unwrap()
+            .input_schema);
+        assert!(props.contains(&"chat".to_owned()), "chat is offered: {props:?}");
     }
 
     /// Stripping descriptions is a last resort that removes prose only: a
