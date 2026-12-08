@@ -2129,6 +2129,10 @@ impl RegistryDoc {
             // (Its own field, so a rename and a placeholder write are each
             // their own last write — issue #225.)
             ("titleAuto", json!(chat.title_auto)),
+            (
+                "createdByChatId",
+                opt_str(chat.created_by_chat_id.as_deref()),
+            ),
         ]);
         self.write(KIND_CHATS, &chat.id.clone(), OpKind::Upsert, set);
         Ok(())
@@ -2297,6 +2301,26 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("botChatKind", json!(kind.as_str()))]),
+        );
+        Ok(true)
+    }
+
+    /// Record which chat's bot opened a chat for itself (issue #455):
+    /// engine-stamped provenance, so the person can read who made a new
+    /// top-level conversation. `false` when no such row.
+    pub fn set_chat_created_by(
+        &mut self,
+        chat_id: &str,
+        created_by: Option<&str>,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("createdByChatId", opt_str(created_by))]),
         );
         Ok(true)
     }
@@ -2845,6 +2869,10 @@ impl RegistryDoc {
                         opt_str(chat.bot_chat_kind.map(zeron_proto::BotChatKind::as_str)),
                     ),
                     ("titleAuto", json!(chat.title_auto)),
+                    (
+                        "createdByChatId",
+                        opt_str(chat.created_by_chat_id.as_deref()),
+                    ),
                 ]),
             );
         }

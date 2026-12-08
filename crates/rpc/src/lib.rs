@@ -471,6 +471,25 @@ pub mod methods {
     /// started, with their state — what its conversation's strip shows running
     /// and what its archive keeps.
     pub const LIST_BOT_THREADS: &str = "ListBotThreads";
+    /// `NewBotConversation {title?, chatId?}` → `{chatId, created}`: one more
+    /// **top-level, user-facing** conversation the calling bot opens for itself
+    /// (issue #455) — the bot's own version of `NewBotChat` (issue #180), which
+    /// stays the person's control.
+    ///
+    /// The engine pins the bot to the conversation that is calling (the same
+    /// reading `SpawnBotThread` uses): a chat that is not a bot's own
+    /// conversation — a thread it started, a collaboration, a plain chat, an
+    /// archived bot's — is refused by name, so an agent can never open a chat
+    /// as another bot. The new chat is the bot's, `BotChatKind::Chat`, carries
+    /// the bot's binding and home, and records which chat opened it
+    /// (`createdByChatId`, engine-stamped, never the caller's word).
+    ///
+    /// Bounded as issue #425 requires: a bot may hold at most
+    /// [`zeron_proto::MAX_BOT_CHATS`] user-facing chats at once and open at
+    /// most [`zeron_proto::CHATS_PER_DAY`] for itself in a rolling day, each
+    /// refused by name with the number actually enforced. A named `chatId` is a
+    /// retry, not a new chat: it is neither created again nor counted.
+    pub const NEW_BOT_CONVERSATION: &str = "NewBotConversation";
     /// `ListModelRegistry {}` → `{entries}`: the device's model catalog
     /// (design 3.7.5, issue #33; a catalog rather than a router since issue
     /// #243), shared and per-bot. The harness catalog is the universe; an entry
@@ -1703,6 +1722,12 @@ pub fn agent_allowed(method: &str) -> bool {
             // bot's binding and never a wider access.
             | methods::SPAWN_BOT_THREAD
             | methods::LIST_BOT_THREADS
+            // A bot opens a new top-level conversation of its own (issue
+            // #455): the engine pins it to the bot whose conversation is
+            // calling, refuses anything that is not one, and bounds it by the
+            // chat count and rate `bot_chat` declares — so an agent can neither
+            // open a chat as another bot nor use this to fill the sidebar.
+            | methods::NEW_BOT_CONVERSATION
             // A bot's own tasks: the containers around the work it hands to
             // those threads (issue #47, ADR 0022). Same gate as the threads
             // themselves — the engine pins every call to the bot whose
@@ -2129,6 +2154,27 @@ mod tests {
         ] {
             assert!(!agent_allowed(method), "{method}");
         }
+    }
+
+    #[test]
+    fn a_bot_opens_its_own_conversation_and_the_engine_pins_it() {
+        // Issue #455: a bot opens a new top-level conversation of its own. It is
+        // an agent's reach (the tool speaks through the run's token), and the
+        // engine's gate — not this list — is what pins the bot to the calling
+        // conversation and refuses a thread, a plain chat or an archived bot.
+        assert!(
+            agent_allowed(methods::NEW_BOT_CONVERSATION),
+            "a bot's own conversation opens one"
+        );
+        // The app's own `NewBotChat` (issue #180) stays the person's: a bot
+        // opens its own conversation through its own method, never the app's.
+        assert!(
+            !agent_allowed(methods::NEW_BOT_CHAT),
+            "the person's `+` is theirs"
+        );
+        // The new chat is hosted where the bot lives; a peer's app may reach it
+        // (a bot's row syncs), so it is not local-only.
+        assert!(!local_only(methods::NEW_BOT_CONVERSATION));
     }
 
     #[test]

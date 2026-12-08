@@ -860,6 +860,10 @@ pub(crate) struct RawChat {
     /// were recorded, and on every chat the engine never numbered.
     #[serde(default)]
     bot_chat_number: Option<u32>,
+    /// The chat whose bot opened this one (issue #455): engine-stamped
+    /// provenance, absent on every chat no bot made for itself.
+    #[serde(default)]
+    created_by_chat_id: Option<String>,
 }
 
 /// A bot row as the registry stores it: the home directory is a path (the
@@ -1083,6 +1087,7 @@ impl From<RawChat> for Chat {
             bot_id: raw.bot_id,
             title_auto: raw.title_auto,
             bot_chat_number: raw.bot_chat_number,
+            created_by_chat_id: raw.created_by_chat_id,
         }
     }
 }
@@ -1231,6 +1236,7 @@ mod tests {
             bot_id: None,
             title_auto: None,
             bot_chat_number: None,
+            created_by_chat_id: None,
         }
     }
 

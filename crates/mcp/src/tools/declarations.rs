@@ -280,6 +280,12 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              closes in its answer — belongs in a collaboration thread, as does work that takes more \
              than one exchange: use `start_collaboration` instead."
         }
+        super::NEW_BOT_CONVERSATION => {
+            "Open one more top-level conversation of your own: a new chat the person talks to \
+             you in, running as you. Not a thread (work to hand off is `create_thread`). \
+             Bounded: a few held, a few opened for yourself a day. Each call makes one chat; \
+             name `chatId` only for a retry. Say which chat you opened and why."
+        }
         super::CREATE_THREAD => {
             "Start a thread of your own for work rather than conversation: the default place for \
              work — code or file changes, investigation and diagnosis even when brief, running \
