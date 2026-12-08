@@ -149,7 +149,7 @@ projects_stub.create = function(device: string, path: string, git: boolean, repo
 	end)
 	return answer(id)
 end
--- What a message sent while one of the bot's turns runs does (issue #428):
+-- How a message sent while one of the bot's turns runs reaches it (issue #428):
 -- the row the pane reads (`sessions.Bot.sendMode`), written as `WatchBots`
 -- would bring it back — so a pick is the row's own word, and clearing it is
 -- the device's again.
@@ -166,6 +166,46 @@ sessions.set_bot_send_mode = function(bot: string, mode: string?): any
 	sessions.now:set_key({ "bots" }, rows)
 	return answer(bot)
 end
+-- A bot's own thread limits (issue #406): written on its flat row
+-- (`threadLimits`), as `WatchBots` brings it back — a field nil is a cap handed
+-- back to this device's default. The row is merged field by field, as the
+-- engine keeps it, so a cap the write does not name stays what it was.
+-- (Registered as the app's own action: `@account/limits` calls the host's
+-- `sessions.set_bot_thread_limits` itself, not through the `sessions` module,
+-- so a test's host — or this fixture — has to answer the name.)
+local function write_thread_limits(arg: any): any
+	if type(arg) ~= "table" then
+		return answer(nil)
+	end
+	local bot = if type(arg.bot) == "string" then arg.bot else ""
+	local said = {}
+	for _, field in { "perTurn", "openPerBot", "maxPerTask" } do
+		table.insert(said, `{field}={arg[field] == nil and "default" or tostring(arg[field])}`)
+	end
+	note(`limits:{bot}:{table.concat(said, ":")}`)
+	local rows = {}
+	for _, b in sessions.now:get().bots do
+		local row = table.clone(b)
+		if b.id == bot then
+			-- (The write is the whole three caps, as `SetBotThreadLimits` takes
+			-- them: a field the pane sent nil is a cap handed back to the
+			-- device's default, so the row keeps only the numbers it named.)
+			local next_limits = {}
+			for _, field in { "perTurn", "openPerBot", "maxPerTask" } do
+				if type(arg[field]) == "number" then
+					next_limits[field] = arg[field]
+				end
+			end
+			row.threadLimits = next_limits
+		end
+		table.insert(rows, row)
+	end
+	sessions.now:set_key({ "bots" }, rows)
+	return answer(bot)
+end
+ui.actions {
+	["sessions.set_bot_thread_limits"] = write_thread_limits,
+}
 
 sessions.link_bot_project = function(bot: string, space: string): any
 	note(`link:{bot}:{space}`)
@@ -451,6 +491,27 @@ ui.command {
 			table.insert(rows, row)
 		end
 		sessions.now:set_key({ "projects" }, rows)
+	end,
+}
+
+-- Ada with thread limits of her own (issue #438): two caps overridden over
+-- this device's defaults — `perTurn` 5 and `maxPerTask` 20, `openPerBot` left
+-- to the device. The row is the engine's flat `threadLimits`
+-- (`{perTurn?, openPerBot?, maxPerTask?}`), so the pane has to read it as it is
+-- and keep the fields it read when it writes one of the others.
+ui.command {
+	id = "test.bot_pane_overridden_limits",
+	title = "Ada with thread limits of her own",
+	run = function()
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.threadLimits = { perTurn = 5, maxPerTask = 20 }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
 	end,
 }
 
