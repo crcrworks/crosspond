@@ -75,6 +75,20 @@ budget in issue #107): `list`, `open`, `snapshot`, `click`, `fill`, `press`,
 indented `tree` of lines — because the lines are what a model reads and the
 nodes are what its next call names.
 
+## An open piece
+
+The door, the registry, the tool and the engine's ownership are built and
+tested. What is not finished is the last hop inside the app: a `BrowserCall`
+runs on the window's thread, and a page's `eval` is answered by the scripts on a
+later turn of that same thread, so the call must not block it while it waits.
+The pump that takes a call off the door (`apps/zgx/src/browser_host.rs`) does
+exactly that today — it runs the call to its end — and a page that has to answer
+asynchronously (every `snapshot`, every `read`) therefore never gets its turn.
+The fix is to drive a call as a task on the app's own executor and make each
+page wait a future woken by the shared `browser.answers` signal, so the loop
+keeps ticking while a call waits; the registry, the wire and the tool do not
+change for it.
+
 ## Consequences
 
 - The app must be running for a bot to reach a page. That is deliberate: the

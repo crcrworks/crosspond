@@ -73,6 +73,16 @@ while the panel is on another tab.
 platform's to draw, so a picture is of the box it occupies — and it is for when
 the look itself is the question.
 
+## An open piece
+
+A call currently runs on the window's thread to its end, and a page answers on a
+later turn of that same thread: a `snapshot` or a `read` therefore waits for a
+turn it is blocking. The fix (a call driven as an app task, each page waiting a
+future woken by `browser.answers`) is `apps/zgx/src/browser_host.rs`'s next
+change; the registry, the wire and the tool stand as they are. Everything up to
+that hop — the door, ownership, the bounded snapshot and its refs, the tab
+queues, the refusal of a person's field — is built and tested.
+
 ## Not in this slice
 
 - Showing a bot's tab in the panel's strip (it is one of the app's pages, but
