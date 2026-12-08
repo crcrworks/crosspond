@@ -424,7 +424,7 @@ pub fn effective_bot(subbot: &Subbot, bot: &Bot) -> Result<Bot, EngineError> {
     let backend = binding(subbot, bot)?;
     Ok(Bot {
         id: subbot.id.clone(),
-        name: subbot.name.clone(),
+        name: Subbot::one_line(&subbot.name),
         // The home, and every run it acts in, is on the device that holds it:
         // the subbot's row is where this device reads that from.
         device_id: subbot.device_id.clone(),
