@@ -62,7 +62,7 @@ SUITE_JOBS: dict[str, list[tuple[str, str]]] = {
     "macos": [("macos-native", "macos")],  # macos.yml
     "ios": [("ios-core", "linux"), ("ios-tests", "macos")],  # macos.yml (+ android publish below)
     "android": [("apk", "linux")],  # android.yml (+ publish on main, added below)
-    "zgx": [("zgx-macos", "macos"), ("zgx-linux", "linux")],  # zgx-tests.yml
+    "zgx": [("zgx-linux", "linux")],  # zgx-tests.yml (macOS went with #460)
 }
 # Run only nightly, manually or with `ci:full` (see the module docstring): voice
 # (the AEC3 audio stack and the packaged Windows media runtime; no failures of
@@ -100,8 +100,8 @@ VOICE_PATHS = ["crates/audio/**", "crates/voice-media/**", "dist/voice/**", "scr
 
 # The zgx suite's own files, and the crates it builds: main() replaces ZGX_CORE
 # with the closure of reuse.SUITE_PACKAGES["zgx"]; this list is the fallback.
-ZGX_PATHS = ["apps/zgx/**", "scripts/ci/nextest.toml", "scripts/ci/test-zgx.sh", "scripts/ci/zgx-known-failures.txt",
-             ".github/workflows/zgx-tests.yml"]
+ZGX_PATHS = ["apps/zgx/**", "scripts/ci/nextest.toml", "scripts/ci/test-zgx.sh", "scripts/ci/zgx-ui-parallel.py",
+             "scripts/ci/zgx-known-failures.txt", ".github/workflows/zgx-tests.yml"]
 ZGX_CORE = [
     "crates/engine/**", "crates/plugin-guard/**", "crates/zatex/**", "crates/theme/**",
     "crates/preview-label/**", "crates/cli/**", "crates/launch/**", "crates/notify/**",

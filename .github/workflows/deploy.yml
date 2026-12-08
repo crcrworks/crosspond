@@ -35,6 +35,7 @@ jobs:
   # detection into the gated job would ask for approval on every push.
   vault-changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       changed: ${{ steps.changed.outputs.changed }}
     steps:
@@ -60,6 +61,7 @@ jobs:
     needs: vault-changes
     if: needs.vault-changes.outputs.changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment: vault-production
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -96,6 +98,9 @@ jobs:
       && needs.vault-changes.result == 'success'
       && (needs.vault.result == 'success' || needs.vault.result == 'skipped')
     runs-on: ubuntu-latest
+    # npm install, typecheck, tests and a wrangler deploy: bounded so a wedged
+    # step cannot be billed to GitHub's 6-hour job limit (issue #460).
+    timeout-minutes: 30
     environment: cloudflare
     env:
       # `secrets` is not a valid context in step `if:` expressions — surface
@@ -152,6 +157,7 @@ jobs:
   # Static landing page (zeron.sh) — assets-only worker, no build step.
   landing:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: cloudflare
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -189,6 +195,7 @@ jobs:
   # www.zeron.sh → zeron.sh 301 (see apps/www-redirect/wrangler.jsonc).
   www-redirect:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     environment: cloudflare
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -25,6 +25,7 @@ jobs:
         with:
           rust-cache: core # saved by core-tests (ci.yml); same dependency graph
       - name: Every zeron-engine test binary
+        timeout-minutes: 80
         run: cargo nextest run --config-file scripts/ci/nextest.toml --locked --no-fail-fast -p zeron-engine --tests
 
   crates:
@@ -41,6 +42,7 @@ jobs:
             libx11-xcb-dev libfontconfig1-dev libfreetype-dev libasound2-dev libvulkan-dev
             pkg-config cmake
       - name: Crates without a runner
+        timeout-minutes: 50
         run: >-
           cargo nextest run --config-file scripts/ci/nextest.toml --locked --no-fail-fast
           -p zeron-term -p zeron-syntax -p zeron-theme -p zeron-veil -p zeron-visual
