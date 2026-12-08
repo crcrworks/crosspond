@@ -4079,7 +4079,10 @@
       "cancelled": "Cancelled"
     },
     "missing": "This bot is gone",
-    "missing_body": "Its row left the sidebar, so its Dashboard has nothing to show."
+    "missing_body": "Its row left the sidebar, so its Dashboard has nothing to show.",
+    "page_broken": "This bot's own Dashboard script couldn't be drawn, so the default one is shown.",
+    "page_failed": "This bot's own Dashboard script threw, so the view it last drew is shown with the message below.",
+    "page_error": "The script's own message"
   },
   "files": {
     "name_fallback": "Files",

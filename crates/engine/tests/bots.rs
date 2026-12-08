@@ -95,6 +95,7 @@ struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<RunRequest>>>,
+    data_dir: std::path::PathBuf,
 }
 
 impl Rig {
@@ -123,6 +124,7 @@ impl Rig {
             core,
             prompts,
             requests,
+            data_dir: dir.to_path_buf(),
         }
     }
 
@@ -2203,6 +2205,198 @@ async fn an_answer_returns_to_the_chat_it_was_asked_in() {
     assert_eq!(answered["expectationClosed"].as_str(), Some(expectation.as_str()));
     assert_ne!(answered["chatId"].as_str(), Some(ada_main.as_str()));
 
+    rig.core.shutdown().await;
+}
+
+// ---- a bot's own Dashboard script (issue #425, Phase 2) ----------------------
+
+/// Write `body` as `bot_id`'s `dashboard.luau`, in the home the engine made.
+fn write_dashboard(rig: &Rig, bot_id: &str, body: &str) -> std::path::PathBuf {
+    // (The bots' root the engine reads: `{data_dir}/bots/<bot>/dashboard.luau`.)
+    let home = zeron_engine::BotDashboards::new(&rig.data_dir).file_of(bot_id);
+    let home = home.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("dashboard.luau");
+    std::fs::write(&file, body).unwrap();
+    file
+}
+
+#[tokio::test]
+async fn a_bot_with_no_dashboard_script_is_missing_not_broken() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("umi", "You are Umi.").await;
+
+    let answer = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("getBotDashboard");
+    let dashboard = &answer["dashboard"];
+    assert_eq!(dashboard["state"], json!("missing"));
+    assert_eq!(dashboard["stamp"], json!(""));
+    assert!(dashboard["source"].is_null());
+    assert!(dashboard["error"].is_null());
+    assert!(
+        dashboard["file"].as_str().is_some_and(|file| file.ends_with("dashboard.luau")),
+        "{dashboard}"
+    );
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_bot_with_a_dashboard_script_is_served_it_with_a_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("umi", "You are Umi.").await;
+    write_dashboard(&rig, "umi", "return function() return ui.text 'hi' end");
+
+    let first = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("getBotDashboard");
+    let dashboard = &first["dashboard"];
+    assert_eq!(dashboard["state"], json!("ready"), "{dashboard}");
+    assert_eq!(dashboard["source"], json!("return function() return ui.text 'hi' end"));
+    let stamp = dashboard["stamp"].as_str().expect("a stamp").to_string();
+    assert!(!stamp.is_empty());
+
+    // (The same file is the same script again: a stamp is compared, not
+    // ordered, so an unchanged file never reloads a page.)
+    let again = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("getBotDashboard");
+    assert_eq!(again["dashboard"]["stamp"], json!(stamp));
+
+    // (Rewritten: another stamp, which is what the Dashboard follows.)
+    write_dashboard(&rig, "umi", "return function() return ui.text 'hello' end");
+    let changed = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("getBotDashboard");
+    assert_eq!(changed["dashboard"]["state"], json!("ready"));
+    assert_ne!(changed["dashboard"]["stamp"], json!(stamp));
+    assert_eq!(changed["dashboard"]["source"], json!("return function() return ui.text 'hello' end"));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_dashboard_script_that_does_not_compile_is_named_with_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("umi", "You are Umi.").await;
+    write_dashboard(&rig, "umi", "return function( end");
+
+    let answer = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("getBotDashboard");
+    let dashboard = &answer["dashboard"];
+    assert_eq!(dashboard["state"], json!("broken"), "{dashboard}");
+    assert!(dashboard["source"].is_null(), "a broken file serves no script");
+    let error = dashboard["error"].as_str().expect("a reason");
+    assert!(error.contains("does not compile"), "{error}");
+    assert!(error.contains("dashboard.luau"), "{error}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn dashboards_are_listed_per_bot_and_an_unknown_bot_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("umi", "You are Umi.").await;
+    rig.bot_with_instructions("sora", "You are Sora.").await;
+    write_dashboard(&rig, "umi", "return function() return ui.text 'umi' end");
+
+    let listed = rig
+        .rpc(methods::LIST_BOT_DASHBOARDS, json!({}))
+        .await
+        .expect("listBotDashboards");
+    let rows = listed["dashboards"].as_array().expect("rows");
+    // (The settings bot every profile ships with is a row too: its own home
+    // has no script, so it is `missing` like Sora.)
+    assert!(rows.len() >= 2, "{listed}");
+    let states: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| (row["botId"].as_str().unwrap_or_default(), row["state"].as_str().unwrap_or_default()))
+        .collect();
+    assert!(states.contains(&("umi", "ready")), "{states:?}");
+    assert!(states.contains(&("sora", "missing")), "{states:?}");
+
+    let named = rig
+        .rpc(methods::LIST_BOT_DASHBOARDS, json!({ "botIds": ["sora"] }))
+        .await
+        .expect("listBotDashboards");
+    assert_eq!(named["dashboards"].as_array().map(Vec::len), Some(1), "{named}");
+
+    let refused = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "nobody" }))
+        .await
+        .expect_err("an unknown bot");
+    assert!(refused.contains("nobody"), "{refused}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_dashboard_watch_sends_the_script_and_then_its_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("umi", "You are Umi.").await;
+    write_dashboard(&rig, "umi", "return function() return ui.text 'one' end");
+
+    // (`WatchBotDashboard` is a stream; ask the service directly so the test
+    // can read its frames without waiting for the stream to end.)
+    let zeron_rpc::RpcReply::Stream(mut stream) = rig
+        .core
+        .rpc_service()
+        .handle(methods::WATCH_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("watchBotDashboard")
+    else {
+        panic!("WatchBotDashboard is a stream");
+    };
+    let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("a first frame")
+        .expect("a frame");
+    assert_eq!(first["dashboard"]["state"], json!("ready"), "{first}");
+    assert_eq!(first["dashboard"]["source"], json!("return function() return ui.text 'one' end"));
+    let stamp = first["dashboard"]["stamp"].as_str().expect("a stamp").to_string();
+
+    // (The hub installs its OS watch on a worker of its own; a write before
+    // that is caught by the rescan the hub sends as it goes live.)
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    // (The file changes: the watch sends the new script at its new stamp.)
+    write_dashboard(&rig, "umi", "return function() return ui.text 'two' end");
+    let next = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = stream.next().await?;
+            if frame["dashboard"]["stamp"] != json!(stamp) {
+                return Some(frame);
+            }
+        }
+    })
+    .await
+    .expect("a changed frame")
+    .expect("a frame");
+    assert_eq!(next["dashboard"]["source"], json!("return function() return ui.text 'two' end"));
+
+    // (Deleted: the Dashboard falls back to its default.)
+    let file = write_dashboard(&rig, "umi", "return function() return ui.text 'two' end");
+    std::fs::remove_file(&file).unwrap();
+    let gone = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = stream.next().await?;
+            if frame["dashboard"]["state"] == json!("missing") {
+                return Some(frame);
+            }
+        }
+    })
+    .await
+    .expect("a missing frame")
+    .expect("a frame");
+    assert_eq!(gone["dashboard"]["state"], json!("missing"));
     rig.core.shutdown().await;
 }
 
