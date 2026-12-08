@@ -49,13 +49,29 @@ Observed on the shipping app:
    the sender's speaker card, whole. So the machinery is still a row of its own
    (never the person's bubble, never the bot's speech) and its words are still
    available, one click down instead of always on the page.
+   A *finished thread's* result is the one row that opens elsewhere: its action
+   reads `Open thread` and opens the thread's child chat in the sidepane, as a
+   thread chip's click does, so the outcome is read where the work is rather
+   than in the result body the bot was given. The engine says which chat, off
+   its own `<result … chat="…">` block (`bot_thread::result_chat`, never parsed
+   out of the words); a result Crosspond didn't write names no chat, so the row
+   says what it knows and opens nothing (an automation keeps its fold).
+   A thread's row never unfolds, and a run of a thread's results (a wake, a
+   coalesced history) never unfolds either (issue #434): what sits under one is
+   Crosspond's own prompt to the bot around the child's result, which no person
+   reads, and the thread is where it is read. So a row that needs the person is
+   marked and says so in its own words (`Needs you`), and does not expand
+   itself; the machinery whose body a person does read (a decline's reason, a
+   bot's open question) keeps its fold.
 2. **What needs a person never folds away unseen.** The engine marks it:
    `chat.rs`'s `notice_row`/`wake_row` set `attention = true` for a message that
    did not land, a thread whose `<result … status="failed">` (read by
    `bot_thread::result_status`, never parsed out of the words) says it failed,
    and a wake that carries a failed task or a child's question. An `attention`
-   row draws in the warning ink with `Needs you` beside it, and starts **open**
-   (until the reader closes it). A routine row starts folded.
+   row draws in the warning ink with `Needs you` beside it and starts **open**
+   (until the reader closes it) — open for the machinery's own body, and for no
+   row at all where the body is a thread's prompt (issue #434). A routine row
+   starts folded.
 3. **A run of one producer's events is one row.** `chat.rs`'s
    `coalesce_backstage` folds consecutive backstage rows of the same `group`
    (`result:<about>`, `automation:<name>`, `mail:<from>`, `delegation`, …) into

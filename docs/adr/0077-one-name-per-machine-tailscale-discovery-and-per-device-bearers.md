@@ -47,9 +47,13 @@ That name now feeds:
   query parameter — the pin is still the whole trust decision),
 - the host's own entry in its device-token store.
 
-The *address* in a pairing string may differ (MagicDNS is `<ascii
-ComputerName>.<tailnet>.ts.net`): the display name is the machine name, the
-address is what resolves. That difference is the one thing #436 allows.
+The *address* in a pairing string is a separate thing and may differ: the
+display name is the machine name, the address is what a device dials. It is
+the tailnet's MagicDNS name (`<ascii ComputerName>.<tailnet>.ts.net`) when
+discovery is on and the daemon is running, and `127.0.0.1` otherwise — never
+the machine name, which no name resolver knows. (A review of this change
+caught the first cut doing exactly that: it advertised `CRCRのMac Studio` as
+a host, which no device can dial.)
 
 ### 2. Tailscale is a discovery provider, not a transport
 

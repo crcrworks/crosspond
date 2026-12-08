@@ -44,7 +44,24 @@ fn pane_with(refuse: bool) -> (TestApp, Calls) {
         host.action("chat.open_lane", |_| {});
         // (The pane's own writes: its model picker's binding and its name
         // field. The model registry is no longer the pane's — issue #243.)
-        for name in ["sessions.set_bot_binding", "sessions.rename_bot"] {
+        // This device's thread limits (issue #406): the pane's rows say which
+        // of them a bot follows, so the read is answered here.
+        // (One stand-in answers both, chosen by the method asked, as the
+        // engine's own `settings.engine` does.)
+        host.async_action("settings.engine", |arg: Value| async move {
+            let asked: serde_json::Value = serde_json::from_str(&arg.to_json()).unwrap_or_default();
+            let answer = match asked["method"].as_str().unwrap_or_default() {
+                "GetSendMode" => r#"{"settings":null,"resolved":"queue"}"#,
+                _ => r#"{"settings":{},"resolved":{"perTurn":3,"openPerBot":6,"maxPerTask":12}}"#,
+            };
+            Ok(Value::from_json(answer).unwrap_or(Value::Nil))
+        });
+        for name in [
+            "sessions.set_bot_binding",
+            "sessions.rename_bot",
+            "sessions.set_bot_thread_limits",
+            "sessions.set_bot_send_mode",
+        ] {
             let seen = seen.clone();
             let refuses = refuse && name == "sessions.set_bot_binding";
             host.async_action(name, move |arg: Value| {
@@ -61,7 +78,11 @@ fn pane_with(refuse: bool) -> (TestApp, Calls) {
     });
     app.ui.scene.borrow_mut().resize(900., 800.);
     app.frames(30);
-    assert!(app.error().is_none(), "the fixture errored: {:?}", app.error());
+    assert!(
+        app.error().is_none(),
+        "the fixture errored: {:?}",
+        app.error()
+    );
     (app, calls)
 }
 
@@ -113,7 +134,11 @@ fn a_bot_conversation_shows_the_bot_s_pane() {
     // Its threads, newest first, and only the open ones.
     assert!(shows(&mut app, "Audit the parser's fuzz targets"), "{tree}");
     assert!(shows(&mut app, "Check the release notes"), "{}", app.tree());
-    assert!(!shows(&mut app, "Measure the transcript's layout"), "{}", app.tree());
+    assert!(
+        !shows(&mut app, "Measure the transcript's layout"),
+        "{}",
+        app.tree()
+    );
     // (Created second, shown first: the list is newest first, not the
     // store's creation order. `bt1` was made after `bt2`.)
     let audit = app.bounds("#bot-info-thread-bt1");
@@ -133,7 +158,11 @@ fn a_bot_conversation_shows_the_bot_s_pane() {
 #[test]
 fn the_gear_swaps_the_pane_to_the_bot_s_settings_and_back() {
     let mut app = pane();
-    assert!(!shows(&mut app, "Profile"), "the settings stood in front at start: {}", app.tree());
+    assert!(
+        !shows(&mut app, "Profile"),
+        "the settings stood in front at start: {}",
+        app.tree()
+    );
     app.click("#panel-bot-info-gear");
     app.frames(30);
     // A group per part of the bot's own settings, folded to its summary.
@@ -141,10 +170,18 @@ fn the_gear_swaps_the_pane_to_the_bot_s_settings_and_back() {
     assert!(shows(&mut app, "MCP servers"), "{}", app.tree());
     assert!(shows(&mut app, "Skills"), "{}", app.tree());
     // Its running threads gave the view up to them.
-    assert!(!shows(&mut app, "Audit the parser's fuzz targets"), "{}", app.tree());
+    assert!(
+        !shows(&mut app, "Audit the parser's fuzz targets"),
+        "{}",
+        app.tree()
+    );
     app.click("#panel-bot-info-back");
     app.frames(30);
-    assert!(shows(&mut app, "Audit the parser's fuzz targets"), "{}", app.tree());
+    assert!(
+        shows(&mut app, "Audit the parser's fuzz targets"),
+        "{}",
+        app.tree()
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -163,11 +200,17 @@ fn a_thread_row_opens_the_child_chat() {
 #[test]
 fn an_ordinary_chat_keeps_the_panel_s_home() {
     let mut app = pane();
-    assert!(app.host.run_command("test.bot_pane_s2"), "no command test.bot_pane_s2");
+    assert!(
+        app.host.run_command("test.bot_pane_s2"),
+        "no command test.bot_pane_s2"
+    );
     app.frames(30);
     let tree = app.tree();
     // The panel's own page, not the bot's: what can open here.
-    assert!(tree.contains("Open a tab") || tree.contains("File viewer"), "{tree}");
+    assert!(
+        tree.contains("Open a tab") || tree.contains("File viewer"),
+        "{tree}"
+    );
     assert!(!tree.contains("No automations yet."), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
@@ -175,7 +218,11 @@ fn an_ordinary_chat_keeps_the_panel_s_home() {
 #[test]
 fn the_all_threads_row_opens_the_archive_of_every_thread() {
     let mut app = pane();
-    assert!(!shows(&mut app, "Measure the transcript's layout"), "the archive is not in front at start: {}", app.tree());
+    assert!(
+        !shows(&mut app, "Measure the transcript's layout"),
+        "the archive is not in front at start: {}",
+        app.tree()
+    );
     app.click("#panel-bot-info-archive");
     app.frames(30);
     // Every thread it started, the settled one with them, newest first.
@@ -209,8 +256,15 @@ fn a_shut_bot_pane_keeps_its_strip_out_of_tab() {
     // what is in it must not be reachable by Tab either.
     app.click("role:button \"Browser\"");
     app.frames(30);
-    assert!(!strip_hidden(&mut app, "#panel-strip"), "the strip is hidden with a panel that shows: {}", app.tree());
-    assert!(app.host.run_command("test.bot_pane_shut"), "no command test.bot_pane_shut");
+    assert!(
+        !strip_hidden(&mut app, "#panel-strip"),
+        "the strip is hidden with a panel that shows: {}",
+        app.tree()
+    );
+    assert!(
+        app.host.run_command("test.bot_pane_shut"),
+        "no command test.bot_pane_shut"
+    );
     app.frames(60);
     let tree = app.tree();
     assert!(
@@ -234,13 +288,34 @@ fn the_pane_s_settings_edit_the_bot_s_name_and_model() {
     // sets — its own conversation's, and its worker's, which a thread that names
     // no subbot runs. Which subbot fills a workflow role is the account's list,
     // in Settings → Bots, so no role rows stand here any more.
-    assert!(app.find("#panel-bot-info-model-part-bot").is_some(), "{}", app.tree());
-    assert!(app.find("#panel-bot-info-model-part-worker").is_some(), "{}", app.tree());
-    assert!(app.find("#panel-bot-info-model-part-thread").is_none(), "{}", app.tree());
-    assert!(app.find("#panel-bot-info-thread-default").is_none(), "{}", app.tree());
-    assert!(app.find("#panel-bot-info-preset-m1").is_none(), "{}", app.tree());
     assert!(
-        app.find("#panel-bot-info-role-development-implementer").is_none(),
+        app.find("#panel-bot-info-model-part-bot").is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-model-part-worker").is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-model-part-thread").is_none(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-thread-default").is_none(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-preset-m1").is_none(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-role-development-implementer")
+            .is_none(),
         "a role row is back in the pane: {}",
         app.tree()
     );
@@ -329,12 +404,14 @@ fn the_pane_groups_its_parts_into_cards() {
     );
     let quiet = app.bounds("#panel-bot-info-automations-empty");
     assert!(
-        quiet.y >= automations.y && quiet.y + quiet.height <= automations.y + automations.height + 1.,
+        quiet.y >= automations.y
+            && quiet.y + quiet.height <= automations.y + automations.height + 1.,
         "the empty line stands outside its card: {quiet:?} in {automations:?}"
     );
     // The card's title sits over a hairline, its first row under it.
     assert!(
-        app.find("#panel-bot-info-automations-card >> .panel-bot-info-rule").is_some(),
+        app.find("#panel-bot-info-automations-card >> .panel-bot-info-rule")
+            .is_some(),
         "a card has no rule under its title: {}",
         app.tree()
     );
@@ -352,7 +429,10 @@ fn an_automations_card_holds_its_rows_under_one_rule() {
     );
     app.frames(30);
     let tree = app.tree();
-    assert!(app.find("#automation-au1").is_some(), "no automation row in {tree}");
+    assert!(
+        app.find("#automation-au1").is_some(),
+        "no automation row in {tree}"
+    );
     assert!(
         app.find("#panel-bot-info-automations-empty").is_none(),
         "the quiet line stayed beside the row: {tree}"
@@ -371,7 +451,8 @@ fn an_automations_card_holds_its_rows_under_one_rule() {
         "the heading does not count the automation: {tree}"
     );
     assert!(
-        app.find("#panel-bot-info-automations-card >> .panel-bot-info-rule").is_some(),
+        app.find("#panel-bot-info-automations-card >> .panel-bot-info-rule")
+            .is_some(),
         "the card's hairline is not exactly one under its title: {tree}"
     );
     assert!(app.error().is_none(), "{:?}", app.error());
@@ -388,7 +469,8 @@ fn the_action_row_puts_the_bot_s_tools_at_its_end() {
         app.tree()
     );
     assert!(
-        app.find("#panel-bot-info-actions >> \"claude-code\"").is_none(),
+        app.find("#panel-bot-info-actions >> \"claude-code\"")
+            .is_none(),
         "the bot's harness is spelled in the action row: {}",
         app.tree()
     );
@@ -402,7 +484,10 @@ fn the_action_row_puts_the_bot_s_tools_at_its_end() {
         browser.x > row.x + row.width / 2.,
         "the bot's tools are not at the row's end: browser {browser:?} in {row:?}"
     );
-    assert!(browser.x < terminal.x && terminal.x < files.x, "the tools changed order: {browser:?} / {terminal:?} / {files:?}");
+    assert!(
+        browser.x < terminal.x && terminal.x < files.x,
+        "the tools changed order: {browser:?} / {terminal:?} / {files:?}"
+    );
     assert!(
         (files.x + files.width) - (row.x + row.width) <= 1.,
         "the last tool stops short of the row's end: files {files:?} in {row:?}"
@@ -422,7 +507,8 @@ fn a_settings_group_is_a_card_that_holds_its_open_content() {
     let name = app.bounds("#panel-bot-info-name");
     eprintln!("card {card:?} body {body:?} name {name:?}");
     assert!(
-        app.find("#panel-bot-info-group-profile-card >> .panel-bot-info-rule").is_some(),
+        app.find("#panel-bot-info-group-profile-card >> .panel-bot-info-rule")
+            .is_some(),
         "the open group has no rule under its title: {}",
         app.tree()
     );
@@ -451,7 +537,10 @@ fn a_settings_group_is_a_card_that_holds_its_open_content() {
     app.click("#panel-bot-info-group-profile");
     app.frames(30);
     let again = app.bounds("#panel-bot-info-group-profile-card");
-    assert!(again.height > folded.height, "the group never opened again: {again:?}");
+    assert!(
+        again.height > folded.height,
+        "the group never opened again: {again:?}"
+    );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -481,7 +570,11 @@ fn the_pane_fits_its_least_width() {
     // A thread's row keeps its badge, and the section heading its count, in
     // the pane's width.
     // Each running thread's row says how it stands, badge and all.
-    assert!(app.tree().contains("Working"), "no state badge at the least width: {}", app.tree());
+    assert!(
+        app.tree().contains("Working"),
+        "no state badge at the least width: {}",
+        app.tree()
+    );
     for part in ["#bot-info-thread-bt1", "#panel-bot-info-running"] {
         let at = app.bounds(part);
         eprintln!("{part} {at:?}");
@@ -493,7 +586,11 @@ fn the_pane_fits_its_least_width() {
     // The header's controls stay inside it: the gear at its top right, and
     // the bot's tools at the action row's end (no provider text there: see
     // the action row's own test).
-    assert!(app.find("#panel-bot-info-provider").is_none(), "{}", app.tree());
+    assert!(
+        app.find("#panel-bot-info-provider").is_none(),
+        "{}",
+        app.tree()
+    );
     for part in ["#panel-bot-info-gear", "#panel-bot-info-actions"] {
         let at = app.bounds(part);
         eprintln!("{part} {at:?}");
@@ -534,8 +631,14 @@ fn the_pane_fits_its_least_width() {
     app.frames(30);
     let panel = app.bounds("#panel-bot-info-model >> role:dialog");
     eprintln!("model panel {panel:?}");
-    assert!(panel.width > 0. && panel.height > 0., "the picker did not open: {panel:?}");
-    assert!(panel.x >= -1., "the picker runs past the window's left edge: {panel:?}");
+    assert!(
+        panel.width > 0. && panel.height > 0.,
+        "the picker did not open: {panel:?}"
+    );
+    assert!(
+        panel.x >= -1.,
+        "the picker runs past the window's left edge: {panel:?}"
+    );
     assert!(
         panel.x + panel.width <= 301.,
         "the picker runs past the window's right edge: {panel:?}"
@@ -549,7 +652,10 @@ fn the_pane_fits_its_least_width() {
     // are the second half of the Model card, and the pane is narrow first.
     app.scroll("#panel-bot-info-body", 420.);
     app.frames(20);
-    for part in ["#panel-bot-info-worker-model", "#panel-bot-info-worker-read-only"] {
+    for part in [
+        "#panel-bot-info-worker-model",
+        "#panel-bot-info-worker-read-only",
+    ] {
         let at = app.bounds(part);
         eprintln!("{part} {at:?}");
         assert!(at.height > 0., "{part} has no height: {at:?}");
@@ -583,7 +689,8 @@ fn the_pane_does_not_offer_a_model_s_own_options() {
     app.frames(20);
     for option in ["Lead", "Sidekick", "Fable 5.1", "SWE-2 High"] {
         assert!(
-            app.find(&format!("#panel-bot-info-model >> {option:?}")).is_none(),
+            app.find(&format!("#panel-bot-info-model >> {option:?}"))
+                .is_none(),
             "the model's option {option:?} is offered where a pick cannot be stored: {}",
             app.tree()
         );
@@ -631,7 +738,8 @@ fn the_model_section_holds_the_bot_s_model_and_its_worker_together() {
     // No standalone Agent label, and the harness name is not a row of its own.
     for words in ["Agent", "claude-code"] {
         assert!(
-            app.find(&format!("#panel-bot-info-settings >> {words:?}")).is_none(),
+            app.find(&format!("#panel-bot-info-settings >> {words:?}"))
+                .is_none(),
             "the pane still says {words:?} on a line of its own: {tree}"
         );
     }
@@ -666,5 +774,104 @@ fn a_refused_bot_binding_is_said_and_the_picker_reverts() {
         "the picker kept a model nothing stored: {}",
         app.tree()
     );
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+#[test]
+fn the_settings_hold_the_thread_limits_and_each_one_says_whose_number_it_is() {
+    let (mut app, calls) = pane_with_calls();
+    app.ui.scene.borrow_mut().resize(460., 1500.);
+    app.frames(30);
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    // The group is the bot's own limits (issue #406), each cap a stepper: none
+    // overridden here, so each row says it follows the device's default.
+    assert!(
+        app.find("#panel-bot-info-group-limits").is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-limits-per-turn >> role:spinbutton")
+            .is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-limits-open >> role:spinbutton")
+            .is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-limits-task >> role:spinbutton")
+            .is_some(),
+        "{}",
+        app.tree()
+    );
+    let tree = app.tree();
+    assert!(tree.contains("Thread limits"), "{tree}");
+    assert!(tree.contains("The device's default (3)"), "{tree}");
+    // A step writes the bot's own value, the other caps left on the device's.
+    app.click("#panel-bot-info-limits-per-turn >> role:button ~\"Increase\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_thread_limits", 1),
+        "{}",
+        app.tree()
+    );
+    let asks = called(&calls, "sessions.set_bot_thread_limits");
+    assert_eq!(asks[0]["bot"], "Ada");
+    assert_eq!(asks[0]["perTurn"], 4);
+    assert!(asks[0]["openPerBot"].is_null(), "{:?}", asks[0]);
+    assert!(asks[0]["maxPerTask"].is_null(), "{:?}", asks[0]);
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #428: the pane's send-mode row shows the mode that will actually
+/// bite — the device's default where the bot sets none — and a pick writes the
+/// bot's own. Clearing it hands the bot back to the device's answer.
+#[test]
+fn the_settings_hold_the_send_mode_and_say_whose_choice_it_is() {
+    let (mut app, calls) = pane_with_calls();
+    app.ui.scene.borrow_mut().resize(460., 1500.);
+    app.frames(30);
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-group-send-mode").is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-send-mode >> role:radiogroup")
+            .is_some(),
+        "{}",
+        app.tree()
+    );
+    let tree = app.tree();
+    assert!(tree.contains("When it's working"), "{tree}");
+    assert!(tree.contains("The device's default (Queue it)"), "{tree}");
+
+    // A pick writes the bot's own mode.
+    app.click("#panel-bot-info-send-mode >> role:radio \"Steer it in\"");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_send_mode", 1),
+        "{}",
+        app.tree()
+    );
+    let asks = called(&calls, "sessions.set_bot_send_mode");
+    assert_eq!(asks[0]["bot"], "Ada");
+    assert_eq!(asks[0]["mode"], "steer");
+
+    // A second pick writes the other mode: the row never writes the default
+    // on its own — "the device's default" is what a bot that chose nothing
+    // keeps saying, which the reset hands it back to.
+    app.click("#panel-bot-info-send-mode >> role:radio \"Queue it\"");
+    app.frames(20);
+    let asks = called(&calls, "sessions.set_bot_send_mode");
+    assert_eq!(asks.len(), 2, "{asks:?}");
+    assert_eq!(asks[1]["mode"], "queue");
     assert!(app.error().is_none(), "{:?}", app.error());
 }

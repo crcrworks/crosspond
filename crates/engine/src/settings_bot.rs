@@ -494,6 +494,8 @@ pub fn ensure(
         projects: Vec::new(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
+        thread_limits: Default::default(),
+        send_mode: None,
         created_at: chrono::Utc::now(),
         updated_at: None,
         archived_at: None,
@@ -549,10 +551,7 @@ fn repair_seeded_binding(
     let Some(bot) = bots.iter().find(|bot| bot.id == ID) else {
         return Ok(());
     };
-    if bot.updated_at.is_some()
-        || bot.backend.model.is_some()
-        || bot.backend.reasoning.is_some()
-    {
+    if bot.updated_at.is_some() || bot.backend.model.is_some() || bot.backend.reasoning.is_some() {
         return Ok(());
     }
     let conversation = bot.conversation_chat_id.as_deref().map(|chat_id| {
@@ -624,9 +623,10 @@ description: Make the subbots a bot works through — its implementer, reviewer 
 # Make the subbots a bot works through
 
 A bot that develops is not one identity doing everything: its workflow fills
-roles (`implementer`, `reviewer`, …), and each role runs the subbot bound to it.
-An unbound role runs the bot's own `worker`, which is fine for a first version
-and wrong for a reviewer: the worker can write.
+roles (`implementer`, `reviewer`, …), and each role runs the subbot bound to it
+and the model its own layer says. A role with no subbot runs the bot itself (its
+`worker`), which is fine for a first version and wrong for a reviewer: the worker
+can write. A role with no model runs the bot's **threads** model.
 
 So when the person asks for a bot that develops, the bot and its subbots are one
 job. Make the bot first (`create-bot`), then:
@@ -635,18 +635,22 @@ job. Make the bot first (`create-bot`), then:
    serves several bots is `shared` and belongs to none of them, and two rows
    with one name are a mistake the person has to clean up.
 2. **One subbot per role that needs its own hands.** `implementer` is the
-   bot's own `worker` unless the person wants a model or extra skills only for
-   implementation. A `reviewer` is worth making: name it plainly, run it on the
-   bot's own model unless there is a reason not to (leave the model out; to hand
-   one back later, `configure_subbot` with `inheritModel`), attach the skills it
-   needs, and set `readOnly: true` — a reviewer that can write is not a reviewer.
+   bot itself unless the person wants extra skills only for implementation. A
+   `reviewer` is worth making: name it plainly, run it on the bot's own model
+   unless there is a reason not to (leave the model out; to hand one back later,
+   `configure_subbot` with `inheritModel`), attach the skills it needs, and set
+   `readOnly: true` — a reviewer that can write is not a reviewer. A model the
+   role alone needs is `set_role_binding`'s `harness`/`model`, not the subbot's:
+   the role's model inherits bot override → account default → threads model.
 3. **`scope: own` with `owner`** for a subbot that answers for this bot; `shared`
    only when the person wants one identity across bots, since it then carries one
    memory everywhere.
 4. **Bind the roles** (`set_role_binding`) — this is the step people forget: a
-   subbot nobody bound is a row that never runs. The binding is the account's,
-   so it answers for every bot's workflows; bind `implementer` and `reviewer`
-   when the template names them, and say which subbot fills each.
+   subbot nobody bound is a row that never runs. The binding is the account's, so
+   it answers for every bot's workflows; bind `implementer` and `reviewer` when
+   the template names them, and say which subbot fills each. One bot that needs a
+   different model for a role is that bot's override: `set_role_binding {role,
+   bot, harness, model}`, and only that bot moves.
 5. **Say what runs where** in one or two lines: the bot's model, each subbot's
    (or \"the bot's own\"), which is read-only, and any assumption you made.
 
@@ -687,7 +691,11 @@ mod tests {
             // The convention wants one paragraph per description line; the
             // second `---` closes the frontmatter before any body text.
             let closed = skill.body[4..].find("\n---\n").map(|at| at + 4);
-            assert!(closed.is_some(), "{}'s frontmatter never closes", skill.name);
+            assert!(
+                closed.is_some(),
+                "{}'s frontmatter never closes",
+                skill.name
+            );
         }
     }
 
@@ -702,7 +710,10 @@ mod tests {
             assert!(INSTRUCTIONS.contains(tool), "instructions miss {tool}");
         }
         for concept in ["BOTS.md", "MEMORY.md", "memory/", "Projects"] {
-            assert!(INSTRUCTIONS.contains(concept), "instructions miss {concept}");
+            assert!(
+                INSTRUCTIONS.contains(concept),
+                "instructions miss {concept}"
+            );
         }
         // Not a form: the instructions say the tools are the way.
         assert!(INSTRUCTIONS.contains("no form"), "{INSTRUCTIONS}");
@@ -795,21 +806,31 @@ mod tests {
     fn settings_describes_itself_as_the_settings_surface_first() {
         // What it is, before what it does: configuration, not bot creation.
         assert!(
-            INSTRUCTIONS.starts_with("# Settings\n\nYou are Settings, the settings surface for Crosspond."),
+            INSTRUCTIONS
+                .starts_with("# Settings\n\nYou are Settings, the settings surface for Crosspond."),
             "{INSTRUCTIONS}"
         );
         // The tools are settings jobs, and creation is one of them.
         assert!(INSTRUCTIONS.contains("## Settings jobs"), "{INSTRUCTIONS}");
-        assert!(INSTRUCTIONS.contains("one of those settings jobs"), "{INSTRUCTIONS}");
+        assert!(
+            INSTRUCTIONS.contains("one of those settings jobs"),
+            "{INSTRUCTIONS}"
+        );
         assert!(INSTRUCTIONS.contains("not your identity"), "{INSTRUCTIONS}");
         // "What are you for?" is answered with the surface, not with bots.
         assert!(INSTRUCTIONS.contains("answer as the settings surface"));
         assert!(INSTRUCTIONS.contains("configure Crosspond"));
         // The self-description this replaced — bots *are* the job — cannot
         // come back.
-        assert!(!INSTRUCTIONS.contains("the way bots get made"), "{INSTRUCTIONS}");
+        assert!(
+            !INSTRUCTIONS.contains("the way bots get made"),
+            "{INSTRUCTIONS}"
+        );
         assert!(!INSTRUCTIONS.contains("## What you do"), "{INSTRUCTIONS}");
-        assert!(!INSTRUCTIONS.contains("main job is making bots"), "{INSTRUCTIONS}");
+        assert!(
+            !INSTRUCTIONS.contains("main job is making bots"),
+            "{INSTRUCTIONS}"
+        );
     }
 
     #[test]
@@ -837,7 +858,10 @@ mod tests {
         assert_eq!(seed_harness(Mock, &[Pi]), Mock);
         assert_eq!(seed_harness(Mock, &[]), Mock);
         // Deterministic: the same device list always answers the same way.
-        assert_eq!(seed_harness(ClaudeCode, &[Devin, Pi]), seed_harness(ClaudeCode, &[Devin, Pi]));
+        assert_eq!(
+            seed_harness(ClaudeCode, &[Devin, Pi]),
+            seed_harness(ClaudeCode, &[Devin, Pi])
+        );
     }
 
     /// Issue #363: dev-type bots created by Settings should track work and

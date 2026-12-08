@@ -20,6 +20,18 @@
 - Amended by: [0060](0060-the-engine-takes-the-declared-transition.md) — the
   template declares its transitions and the engine takes them, so the bot does
   its stage and not the walk (issue #301).
+- Amended by: [0073](0073-a-template-declares-paths-and-outcomes.md) — a
+  template declares named `paths` (a run freezes the route it started on and
+  never enters a stage the route excludes) and named `outcomes` (a judged
+  stage's verdict may name one, routed by its own transition). Both are still
+  names over the ledger's own facts — the compiler §1 refused stays refused
+  (issue #419).
+- Amended by: [0072](0072-the-default-workflow-is-a-seeded-file.md) — §2's
+  "bundled data" is now **shipped files seeded into the bot's home**: the
+  default `development` is `workflows/development.yaml` with `development.md`
+  beside it, the engine keeps no Rust copy of its stages, and the engine's own
+  copy is only the fallback a home with no usable file is answered from (issue
+  #420).
 
 ## Context
 
@@ -54,15 +66,21 @@ task is and how many times a loop has run. Nothing in the engine decides a move.
    where its workflow lives, and v1 has no cross-chat review stage (that is
    issue #43's later work).
 
-2. **The procedure is bundled data, not code.** `crates/engine/skills/development.md`
-   is `include_str!`ed and served by `GetWorkflowSkill`, and the one bundled
-   template names the stages the markdown names (`development`: entry
-   `implement`, `implement → review → fix → merge-proposal → done`, terminal
-   `done`) and every edge the machine counts — `implement-review`, `review-fix`
-   (capped at 3), `fix-review`, `review-merge`, `merge-done`. A unit test walks
-   the markdown and fails if a template stage is not mentioned, so the two
-   cannot drift silently. The skill teaches the bot to use `workflow_state`,
-   `advance` and `workflow_criteria`; the engine never parses it.
+2. **The procedure is shipped data, seeded into the bot's home, not code.**
+   `crates/engine/workflows/development.yaml` is the one copy of the default
+   method — entry `implement`, `implement → review → fix → merge-proposal →
+   done`, terminal `done`, the edges the machine counts (`implement-review`,
+   `review-fix` capped at 3, `fix-review`, `review-merge`, `merge-done`) and
+   the transitions the engine takes — and `development.md` beside it is the
+   procedure served by `GetWorkflowSkill`. Both are `include_str!` assets the
+   engine *parses* as a template, and both are seeded under `<home>/workflows/`
+   so a bot (and the person) can read and edit them (issue #420, ADR 0072).
+   The engine's own copy is the fallback for a home with no usable file, and
+   `workflow_templates` says which copy answered. A unit test parses the
+   shipped pair and fails if a template stage or deliverable is not named in
+   the markdown, so the two cannot drift silently. The skill teaches the bot to
+   use `workflow_state`, `advance` and `workflow_criteria`; the engine never
+   parses it.
 
 3. **Acceptance criteria are frozen with the run.** `criteria` is written once,
    at start (or by `workflow_criteria` action `set` if the run started without

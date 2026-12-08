@@ -72,9 +72,10 @@ mod reply_expectations;
 mod settings_bot;
 mod subbots;
 mod tasks;
-mod workflows;
+pub(crate) mod desktop;
 mod voice_chat;
 mod voice_remote;
+mod workflows;
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -1026,6 +1027,12 @@ pub struct EngineRpc {
     plugins: Option<crate::plugins::Plugins>,
     /// Managed external MCP servers (absent in bare test assemblies).
     mcp_servers: Option<std::sync::Arc<crate::mcp_servers::McpServers>>,
+    /// The GUI machines this engine holds (issue #412); absent in bare test
+    /// assemblies.
+    desktops: Option<std::sync::Arc<zeron_desktop::Supervisor>>,
+    /// Direct sync as this runtime serves it (ADR 0038), for `GetDirectSync`:
+    /// off in a bare test assembly, which serves no listener.
+    direct_sync: crate::direct_sync::DirectSyncStatus,
     /// This runtime's direct listener, when it serves one: the devices it
     /// lets in and the pairing asks waiting for a person (issue #436 §4).
     direct: Option<std::sync::Arc<zeron_sync::direct::DirectServer>>,
@@ -1095,9 +1102,25 @@ impl EngineRpc {
             viewport_focus: Default::default(),
             plugins: None,
             mcp_servers: None,
+            desktops: None,
+            direct_sync: crate::direct_sync::DirectSyncStatus::off(),
             direct: None,
             engine_info,
         }
+    }
+
+    /// Attach the GUI-machine supervisor (the Desktop* methods, issue #412).
+    pub fn with_desktops(
+        mut self,
+        desktops: std::sync::Arc<zeron_desktop::Supervisor>,
+    ) -> Self {
+        self.desktops = Some(desktops);
+        self
+    }
+
+    /// The GUI machines, when this engine has a supervisor.
+    pub(crate) fn desktops(&self) -> Option<&std::sync::Arc<zeron_desktop::Supervisor>> {
+        self.desktops.as_ref()
     }
 
     /// Attach this runtime's direct listener (the direct-device methods).
@@ -1122,6 +1145,12 @@ impl EngineRpc {
         mcp_servers: std::sync::Arc<crate::mcp_servers::McpServers>,
     ) -> Self {
         self.mcp_servers = Some(mcp_servers);
+        self
+    }
+
+    /// What `GetDirectSync` answers: the runtime's live listener (or off).
+    pub fn with_direct_sync(mut self, direct: crate::direct_sync::DirectSyncStatus) -> Self {
+        self.direct_sync = direct;
         self
     }
 
@@ -1364,8 +1393,10 @@ impl EngineRpc {
                     .map(|harness| harness.fallback_models())
                     .unwrap_or_default();
                 if !fallback.is_empty() {
-                    tracing::info!(harness = p.harness.as_str(),
-                        "Cloud models: fallback list until Cloud discovers one");
+                    tracing::info!(
+                        harness = p.harness.as_str(),
+                        "Cloud models: fallback list until Cloud discovers one"
+                    );
                     return Some(RpcReply::value(&fallback));
                 }
                 Some(self.handle(method, local(&[])).await)
@@ -1398,18 +1429,33 @@ impl EngineRpc {
     /// Settings → Providers' agent settings for Cloud, read and made on the
     /// account's registry rows (`cloudAgents`): the same answers this
     /// device's own give, over the agents Cloud runs.
-    fn cloud_agent_settings(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        use crate::registry::{CLOUD_HARNESS_IDS, CodeModeSettings, NativeSubagentSettings, ZeronMcpOnlySettings};
+    fn cloud_agent_settings(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        use crate::registry::{
+            CLOUD_HARNESS_IDS, CodeModeSettings, NativeSubagentSettings, ZeronMcpOnlySettings,
+        };
         use zeron_doc::CloudAgentChoice;
         let ws = &self.workspace;
         let can = |supports: fn(HarnessId) -> bool| -> Vec<HarnessId> {
-            CLOUD_HARNESS_IDS.iter().copied().filter(|id| supports(*id)).collect()
+            CLOUD_HARNESS_IDS
+                .iter()
+                .copied()
+                .filter(|id| supports(*id))
+                .collect()
         };
         let chosen = |of: &[HarnessId], choice: CloudAgentChoice, on: bool| -> Vec<HarnessId> {
-            of.iter().copied().filter(|id| ws.cloud_agent_choices(*id).get(choice) == Some(on)).collect()
+            of.iter()
+                .copied()
+                .filter(|id| ws.cloud_agent_choices(*id).get(choice) == Some(on))
+                .collect()
         };
         let choice = match method {
-            methods::GET_NATIVE_SUBAGENTS | methods::SET_NATIVE_SUBAGENTS => CloudAgentChoice::NativeSubagents,
+            methods::GET_NATIVE_SUBAGENTS | methods::SET_NATIVE_SUBAGENTS => {
+                CloudAgentChoice::NativeSubagents
+            }
             methods::GET_CODE_MODE | methods::SET_CODE_MODE => CloudAgentChoice::CodeMode,
             _ => CloudAgentChoice::ZeronMcpOnly,
         };
@@ -1419,7 +1465,10 @@ impl EngineRpc {
             CloudAgentChoice::ZeronMcpOnly => zeron_harness::supports_zeron_mcp_only,
         };
         let agents = can(supports);
-        if matches!(method, methods::SET_NATIVE_SUBAGENTS | methods::SET_CODE_MODE | methods::SET_ZERON_MCP_ONLY) {
+        if matches!(
+            method,
+            methods::SET_NATIVE_SUBAGENTS | methods::SET_CODE_MODE | methods::SET_ZERON_MCP_ONLY
+        ) {
             // This device's own app or CLI alone: the room takes these rows
             // from no Cloud machine, so one mustn't have them written by
             // asking a computer it can reach.
@@ -1481,7 +1530,8 @@ impl EngineRpc {
                 serde_json::from_slice::<crate::cloud_client::CloudModelLists>(&bytes).ok()?
             }
         };
-        let models = crate::cloud_client::cloud_models(listed.for_harness(&key, accounts.as_deref())?);
+        let models =
+            crate::cloud_client::cloud_models(listed.for_harness(&key, accounts.as_deref())?);
         (!models.is_empty()).then_some(models)
     }
 
@@ -2015,7 +2065,10 @@ impl EngineRpc {
     ) -> Result<RpcReply, RpcError> {
         const RETRY: std::time::Duration = std::time::Duration::from_millis(500);
         const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
-        let first = match self.forward(&target, methods::UPDATE_STATUS, params.clone()).await? {
+        let first = match self
+            .forward(&target, methods::UPDATE_STATUS, params.clone())
+            .await?
+        {
             RpcReply::Stream(stream) => stream,
             value @ RpcReply::Value(_) => return Ok(value),
         };
@@ -2043,8 +2096,9 @@ impl EngineRpc {
                     } else {
                         tokio::time::sleep(RETRY).await;
                     }
-                    if let Ok(RpcReply::Stream(stream)) =
-                        rpc.forward(&target, methods::UPDATE_STATUS, params.clone()).await
+                    if let Ok(RpcReply::Stream(stream)) = rpc
+                        .forward(&target, methods::UPDATE_STATUS, params.clone())
+                        .await
                     {
                         current = Some(stream);
                     }
@@ -2550,10 +2604,7 @@ impl EngineRpc {
                 // A collaboration thread's chat put away is the thread ending:
                 // its host is owed the outcome (issue #185).
                 if archived {
-                    self.close_collaboration_chat_ended(
-                        &chat_id,
-                        "the person archived the thread",
-                    );
+                    self.close_collaboration_chat_ended(&chat_id, "the person archived the thread");
                 }
                 self.workspace
                     .set_chat_archived(&chat_id, archived)
@@ -2635,7 +2686,9 @@ impl EngineRpc {
                     self.doc_host.purge_chat(child);
                 }
                 if on_cloud {
-                    self.delete_cloud_machines(std::iter::once(chat_id).chain(cloud_children).collect());
+                    self.delete_cloud_machines(
+                        std::iter::once(chat_id).chain(cloud_children).collect(),
+                    );
                 }
                 Ok(())
             }
@@ -2659,7 +2712,8 @@ impl EngineRpc {
                     || row.as_ref().is_some_and(|d| {
                         zeron_proto::is_cloud_device(&d.id, &d.platform)
                             || d.capabilities.iter().any(|c| {
-                                c == zeron_proto::CLOUD_SESSION_CAPABILITY || c == zeron_proto::CLOUD_ACCOUNT_CAPABILITY
+                                c == zeron_proto::CLOUD_SESSION_CAPABILITY
+                                    || c == zeron_proto::CLOUD_ACCOUNT_CAPABILITY
                             })
                     });
                 if cloud {
@@ -2988,6 +3042,14 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_FOLDERS
             | methods::GET_WORKTREE_SETTINGS
             | methods::SET_WORKTREE_SETTINGS
+            // A bot's thread limits are this device's file (issue #406), read
+            // and written where the engine that enforces them runs.
+            | methods::GET_THREAD_LIMITS
+            | methods::SET_THREAD_LIMITS
+            // And this device's send mode (issue #428): the file the composer
+            // reads its mid-turn choice from, on the device that sends it.
+            | methods::GET_SEND_MODE
+            | methods::SET_SEND_MODE
             | methods::LIST_DRIVES
             | methods::SEARCH_HOME_FOLDERS
             | methods::RELEASE_HOME_FOLDER_SEARCH
@@ -3146,11 +3208,17 @@ where
 /// Whether a watch asked for changes only (`{"changes": true}`): opt-in,
 /// so older viewports keep the whole list on every change.
 fn wants_changes(params: &serde_json::Value) -> bool {
-    params.get("changes").and_then(|v| v.as_bool()).unwrap_or(false)
+    params
+        .get("changes")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 /// What a keyed list stream last sent: its keys in order, and each row.
-type SentRows = (Vec<String>, std::collections::HashMap<String, serde_json::Value>);
+type SentRows = (
+    Vec<String>,
+    std::collections::HashMap<String, serde_json::Value>,
+);
 
 /// A list of rows keyed by `key` (`id`, or a session's `chatId`) as change
 /// frames: the whole list first, as [`watch_stream`] sends it; then, per
@@ -3163,18 +3231,26 @@ type SentRows = (Vec<String>, std::collections::HashMap<String, serde_json::Valu
 /// The whole chat list is ~0.4 MB with a few hundred chats, and one field
 /// of one row (a seen mark, a heartbeat) changing sent and parsed it all,
 /// in every window on every device.
-fn keyed_changes_stream<T>(rx: watch::Receiver<Vec<T>>, key: &'static str) -> BoxStream<'static, serde_json::Value>
+fn keyed_changes_stream<T>(
+    rx: watch::Receiver<Vec<T>>,
+    key: &'static str,
+) -> BoxStream<'static, serde_json::Value>
 where
     T: serde::Serialize + Send + Sync + 'static,
 {
-    futures::stream::unfold((rx, None::<SentRows>), move |(mut rx, mut last)| async move {
+    futures::stream::unfold(
+        (rx, None::<SentRows>),
+        move |(mut rx, mut last)| async move {
         loop {
             if last.is_some() {
                 rx.changed().await.ok()?;
             }
             let rows: Vec<serde_json::Value> = {
                 let borrowed = rx.borrow_and_update();
-                borrowed.iter().filter_map(|row| serde_json::to_value(row).ok()).collect()
+                    borrowed
+                        .iter()
+                        .filter_map(|row| serde_json::to_value(row).ok())
+                        .collect()
             };
             let (frame, sent) = keyed_frame(rows, key, last.take());
             last = Some(sent);
@@ -3182,16 +3258,26 @@ where
                 return Some((frame, (rx, last)));
             }
         }
-    })
+        },
+    )
     .boxed()
 }
 
 /// `rows` as the frame that follows `last` (`None`: nothing changed), and
 /// what's been sent once it is. No `last`: the whole list.
-fn keyed_frame(rows: Vec<serde_json::Value>, key: &str, last: Option<SentRows>) -> (Option<serde_json::Value>, SentRows) {
+fn keyed_frame(
+    rows: Vec<serde_json::Value>,
+    key: &str,
+    last: Option<SentRows>,
+) -> (Option<serde_json::Value>, SentRows) {
     let keys: Vec<String> = rows
         .iter()
-        .map(|row| row.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_owned())
+        .map(|row| {
+            row.get(key)
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_owned()
+        })
         .collect();
     let Some((last_keys, mut last_rows)) = last else {
         let by_key = keys.iter().cloned().zip(rows.iter().cloned()).collect();
@@ -3205,7 +3291,10 @@ fn keyed_frame(rows: Vec<serde_json::Value>, key: &str, last: Option<SentRows>) 
         }
         now_rows.insert(k.clone(), row);
     }
-    let removed: Vec<&String> = last_keys.iter().filter(|k| !now_rows.contains_key(*k)).collect();
+    let removed: Vec<&String> = last_keys
+        .iter()
+        .filter(|k| !now_rows.contains_key(*k))
+        .collect();
     // (The order applying the rest gives: the rows kept where they were,
     // new ones after. Sent only when the list's isn't that.)
     let kept = last_keys.iter().filter(|k| now_rows.contains_key(*k));
@@ -3241,7 +3330,10 @@ fn doc_messages_stream_from(
     rx: watch::Receiver<crate::doc_host::TranscriptSnapshot>,
     doc: std::sync::Arc<zeron_doc::SessionDoc>,
     options: zeron_doc::DiffOptions,
-    start: Option<(crate::doc_host::TranscriptSnapshot, zeron_doc::TranscriptBaseline)>,
+    start: Option<(
+        crate::doc_host::TranscriptSnapshot,
+        zeron_doc::TranscriptBaseline,
+    )>,
 ) -> BoxStream<'static, serde_json::Value> {
     use zeron_doc::transcript_delta::{TranscriptFrame, diff_transcript_with};
     let (prev, baseline) = match start {
@@ -3395,7 +3487,9 @@ async fn since_doc_messages_stream(
     let (preview, handle, known) = match tokio::task::spawn_blocking(move || {
         let handle = host.open(&chat_id)?;
         let tail = match handle.transcript_is_long() {
-            true => handle.doc().read_newest_entries(SINCE_TAIL_ENTRIES, SINCE_TAIL_PARTS)?,
+            true => handle
+                .doc()
+                .read_newest_entries(SINCE_TAIL_ENTRIES, SINCE_TAIL_PARTS)?,
             false => Vec::new(),
         };
         let (changed, holds) = zeron_doc::tail_since_known(&known, &tail);
@@ -3435,7 +3529,9 @@ async fn since_doc_messages_stream(
         }
     })
     .flatten();
-    Ok(futures::stream::once(async move { preview }).chain(rest).boxed())
+    Ok(futures::stream::once(async move { preview })
+        .chain(rest)
+        .boxed())
 }
 
 /// [`since_doc_messages_stream`]'s `since` frame, from the whole transcript,
@@ -3611,7 +3707,11 @@ impl RpcService for AuthRpc {
                             "error": error.code(),
                             "message": error.to_string(),
                         });
-                        if let crate::auth::DeleteAccountError::Refused { organization: Some(org), .. } = &error {
+                        if let crate::auth::DeleteAccountError::Refused {
+                            organization: Some(org),
+                            ..
+                        } = &error
+                        {
                             reply["organization"] = serde_json::json!(org);
                         }
                         RpcReply::value(&reply)
@@ -3717,8 +3817,12 @@ impl EngineRpc {
                     .chat(&p.child_chat_id)
                     .map_err(|e| RpcError::Failed(e.to_string()))?
                     .filter(|child| child.parent_chat_id.as_deref() == Some(p.chat_id.as_str()))
-                    .ok_or_else(|| RpcError::Failed("That chat isn't a child of this one".into()))?;
-                let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
+                    .ok_or_else(|| {
+                        RpcError::Failed("That chat isn't a child of this one".into())
+                    })?;
+                let sessions = self
+                    .workspace
+                    .merged_sessions(&self.sessions.watch_sessions());
                 let title = [p.title.as_deref(), child.title.as_deref()]
                     .into_iter()
                     .flatten()
@@ -3729,7 +3833,7 @@ impl EngineRpc {
                     .sessions
                     .delegations()
                     .register(crate::delegation::NewTask {
-                        parent_turn_id: crate::delegation::current_turn(&self.doc_host, &p.chat_id),
+                        parent_turn_id: crate::delegation::current_turn(&self.doc_host, Some(&self.sessions), &p.chat_id),
                         parent_chat_id: p.chat_id,
                         target_device_id: child.device_id.clone(),
                         message_id: p.message_id,
@@ -3782,10 +3886,14 @@ impl EngineRpc {
             }
             methods::LIST_DELEGATED_TASKS => {
                 let p: StopWaitingParams = parse_params(params)?;
-                let sessions = self.workspace.merged_sessions(&self.sessions.watch_sessions());
+                let sessions = self
+                    .workspace
+                    .merged_sessions(&self.sessions.watch_sessions());
                 RpcReply::value(&self.sessions.delegations().views(&p.chat_id, &sessions))
             }
-            methods::GET_ASYNC_DELEGATION => RpcReply::value(&self.sessions.async_delegation().status()),
+            methods::GET_ASYNC_DELEGATION => {
+                RpcReply::value(&self.sessions.async_delegation().status())
+            }
             methods::SET_ASYNC_DELEGATION => {
                 let p: AsyncDelegationParams = parse_params(params)?;
                 let setting = self.sessions.async_delegation();
@@ -3925,9 +4033,11 @@ impl RpcService for EngineRpc {
             let target = target.to_string();
             // A file on this device can't be read there: another device
             // installs from a link.
-            if method == methods::INSTALL_PLUGIN && params.get("path").is_some_and(|p| !p.is_null()) {
+            if method == methods::INSTALL_PLUGIN && params.get("path").is_some_and(|p| !p.is_null())
+            {
                 return Err(RpcError::BadParams(
-                    "Another device installs a plugin from a link (url), not a file on this one".into(),
+                    "Another device installs a plugin from a link (url), not a file on this one"
+                        .into(),
                 ));
             }
             // What only that device may answer for itself (credentials,
@@ -3942,7 +4052,9 @@ impl RpcService for EngineRpc {
             // agent's token (which can't call them here either).
             if zeron_rpc::app_forward_only(method, &params) {
                 if !zeron_rpc::caller().is_local() {
-                    return Err(crate::plugins::reviews::needed("Allowing a plugin on another device"));
+                    return Err(crate::plugins::reviews::needed(
+                        "Allowing a plugin on another device",
+                    ));
                 }
                 let reply = self.forward(&target, method, params).await;
                 return reply.map_err(|error| remote_plugins::older_engine(&target, method, error));
@@ -4123,6 +4235,7 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&status)
             }
+            methods::GET_DIRECT_SYNC => RpcReply::value(&self.direct_sync),
             methods::SET_TITLE_SETTINGS => {
                 let p: crate::registry::TitleSettings = parse_params(params)?;
                 self.registry
@@ -4141,7 +4254,9 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&self.registry.native_subagent_settings())
             }
             methods::GET_CODE_MODE => RpcReply::value(&self.registry.code_mode_settings()),
-            methods::GET_ZERON_MCP_ONLY => RpcReply::value(&self.registry.zeron_mcp_only_settings()),
+            methods::GET_ZERON_MCP_ONLY => {
+                RpcReply::value(&self.registry.zeron_mcp_only_settings())
+            }
             methods::SET_ZERON_MCP_ONLY => {
                 let p: SetHarnessEnabledParams = parse_params(params)?;
                 self.registry
@@ -4285,7 +4400,9 @@ impl RpcService for EngineRpc {
                     .and_then(|v| v.as_str())
                     .is_some_and(|target| target != self.doc_host.device_id())
                 {
-                    return RpcReply::value(&serde_json::json!({ "outcome": crate::sessions::WarmOutcome::Unsupported }));
+                    return RpcReply::value(
+                        &serde_json::json!({ "outcome": crate::sessions::WarmOutcome::Unsupported }),
+                    );
                 }
                 let outcome = self
                     .sessions
@@ -4484,9 +4601,19 @@ impl RpcService for EngineRpc {
                     session: Option<String>,
                 }
                 let p: Params = parse_params(params)?;
-                let title: String = p.title.lines().next().unwrap_or_default().trim().chars().take(120).collect();
+                let title: String = p
+                    .title
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .chars()
+                    .take(120)
+                    .collect();
                 if title.is_empty() || p.source.is_empty() {
-                    return Err(RpcError::BadParams("A notification needs a title and who asked".into()));
+                    return Err(RpcError::BadParams(
+                        "A notification needs a title and who asked".into(),
+                    ));
                 }
                 let outcome = crate::desktop_notify::post_for(
                     self.repos.data_dir(),
@@ -4570,7 +4697,8 @@ impl RpcService for EngineRpc {
                 // exactly as long as the stream.
                 let interest = self.diff_sync.retain_chat(&p.chat_id);
                 let stream = if let Some(known) = known {
-                    since_doc_messages_stream(self.doc_host.clone(), p.chat_id, options, known).await?
+                    since_doc_messages_stream(self.doc_host.clone(), p.chat_id, options, known)
+                        .await?
                 } else if opening_tail {
                     opening_doc_messages_stream(self.doc_host.clone(), p.chat_id, options).await?
                 } else {
@@ -4619,7 +4747,8 @@ impl RpcService for EngineRpc {
                         .is_some_and(|current| current.harness != cfg.harness);
                     if switching && !self.host_switches_providers(&p.chat_id) {
                         return Err(RpcError::Failed(
-                            "This chat's computer needs a newer Crosspond to switch provider".into(),
+                            "This chat's computer needs a newer Crosspond to switch provider"
+                                .into(),
                         ));
                     }
                 }
@@ -4756,10 +4885,11 @@ impl RpcService for EngineRpc {
                 if p.task_ids.is_empty() || p.task_ids.len() > 20 {
                     return Err(RpcError::BadParams("name 1 to 20 task ids".into()));
                 }
-                match self
-                    .sessions
-                    .await_background(&p.chat_id, &p.task_ids, p.waiting.unwrap_or(true))
-                {
+                match self.sessions.await_background(
+                    &p.chat_id,
+                    &p.task_ids,
+                    p.waiting.unwrap_or(true),
+                ) {
                     Ok(outcome) => RpcReply::value(&serde_json::json!({
                         "matched": outcome.matched,
                         "unmatched": outcome.unmatched,
@@ -5055,6 +5185,18 @@ impl RpcService for EngineRpc {
                 self.settings_writer()?;
                 self.set_bot_mcp_servers(params)
             }
+            // A bot's thread limits (issue #406): the same gate — the person's
+            // settings surface, and the settings bot's own conversation.
+            methods::SET_BOT_THREAD_LIMITS => {
+                self.settings_writer()?;
+                self.set_bot_thread_limits(params)
+            }
+            // How a mid-turn message reaches a bot (issue #428): the same
+            // gate — the person's settings surface, and the settings bot.
+            methods::SET_BOT_SEND_MODE => {
+                self.settings_writer()?;
+                self.set_bot_send_mode(params)
+            }
             // Subbots (ADR 0046, issue #239): the same surface and gate as
             // making and configuring a bot. Listing is for everyone — a bot
             // reads which identities its threads may run as.
@@ -5076,11 +5218,13 @@ impl RpcService for EngineRpc {
             // surface and gate as naming one in a run. Reading them is free.
             methods::SET_ROLE_BINDING => {
                 self.settings_writer()?;
-                self.set_role_binding(params)
+                Box::pin(self.set_role_binding(params)).await
             }
-            methods::LIST_ROLE_BINDINGS => self.list_role_bindings(),
+            methods::LIST_ROLE_BINDINGS => self.list_role_bindings(params),
             methods::LIST_SHARED_SKILLS => self.list_shared_skills(params),
-            methods::SET_BOT_INSTRUCTIONS => self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE),
+            methods::SET_BOT_INSTRUCTIONS => {
+                self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE)
+            }
             methods::SET_BOT_MEMORY => self.set_bot_file(params, crate::bots::MEMORY_FILE),
             methods::OPEN_BOT_CONVERSATION => self.open_bot_conversation(params),
             methods::NEW_BOT_CHAT => self.new_bot_chat(params),
@@ -5163,9 +5307,7 @@ impl RpcService for EngineRpc {
             }
             methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params).await,
             methods::RECORD_WORKFLOW_CHILD_OUTCOME => self.record_workflow_child_outcome(params),
-            methods::JOIN_WORKFLOW_FAN_OUT => {
-                Box::pin(self.join_workflow_fanout(params)).await
-            }
+            methods::JOIN_WORKFLOW_FAN_OUT => Box::pin(self.join_workflow_fanout(params)).await,
             methods::ABANDON_WORKFLOW_FAN_OUT => self.abandon_workflow_fanout(params),
             methods::MENTION_BOTS => self.mention_bots(params),
             methods::WATCH_SIDEBAR_PREFERENCES => Ok(RpcReply::Stream(watch_stream(
@@ -5515,7 +5657,9 @@ impl RpcService for EngineRpc {
                     ));
                 }
                 if !crate::source_control::valid_comment_body(&p.body) {
-                    return Err(RpcError::BadParams("Comment must contain 1–60000 bytes".into()));
+                    return Err(RpcError::BadParams(
+                        "Comment must contain 1–60000 bytes".into(),
+                    ));
                 }
                 let comment = self
                     .github
@@ -5540,7 +5684,9 @@ impl RpcService for EngineRpc {
                 }
                 if method == methods::REPLY_CHANGE_REQUEST_THREAD {
                     if !crate::source_control::valid_comment_body(&p.body) {
-                        return Err(RpcError::BadParams("Comment must contain 1–60000 bytes".into()));
+                        return Err(RpcError::BadParams(
+                            "Comment must contain 1–60000 bytes".into(),
+                        ));
                     }
                     let comment = self
                         .github
@@ -5549,7 +5695,9 @@ impl RpcService for EngineRpc {
                         .map_err(change_request_rpc_error)?;
                     return RpcReply::value(&comment);
                 }
-                let resolved = p.resolved.ok_or_else(|| RpcError::BadParams("resolved: true or false".into()))?;
+                let resolved = p
+                    .resolved
+                    .ok_or_else(|| RpcError::BadParams("resolved: true or false".into()))?;
                 let now = self
                     .github
                     .set_thread_resolved(&p.url, &p.thread, resolved)
@@ -6129,6 +6277,38 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "branch": branch }))
             }
+            methods::GET_SEND_MODE => RpcReply::value(&self.repos.send_mode()),
+            methods::SET_SEND_MODE => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    #[serde(default)]
+                    mode: Option<zeron_proto::SendMode>,
+                }
+                let p: Params = parse_params(params)?;
+                let status = self
+                    .repos
+                    .set_send_mode(p.mode)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&status)
+            }
+            methods::GET_THREAD_LIMITS => RpcReply::value(&self.repos.thread_limits()),
+            methods::SET_THREAD_LIMITS => {
+                #[derive(serde::Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Params {
+                    #[serde(default)]
+                    settings: zeron_proto::BotThreadLimits,
+                }
+                let p: Params = parse_params(params)?;
+                let status = self
+                    .repos
+                    .set_thread_limits(p.settings)
+                    .await
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                RpcReply::value(&status)
+            }
             methods::GET_WORKTREE_SETTINGS => RpcReply::value(&self.repos.worktree_settings()),
             methods::SET_WORKTREE_SETTINGS => {
                 let settings: zeron_proto::WorktreeSettings = parse_params(params)?;
@@ -6580,6 +6760,12 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "ok": true }))
             }
+            methods::DESKTOP
+            | methods::DESKTOP_STATUS
+            | methods::DESKTOP_MACHINES
+            | methods::DESKTOP_STOP
+            | methods::DESKTOP_TICKET
+            | methods::DESKTOP_SETTINGS => self.desktop_rpc(method, params).await,
             methods::RUN_COMMAND => {
                 let p: RunCommandParams = parse_params(params)?;
                 // Its chat's folder by default, when the chat runs here.
@@ -6676,8 +6862,7 @@ impl RpcService for EngineRpc {
                 // (Never `parse_params`'s error: it can quote the input.)
                 let p: AddAgentApiKeyParams = serde_json::from_value(params)
                     .map_err(|_| RpcError::BadParams("expected {harness, provider, key}".into()))?;
-                if p
-                    .target_device_id
+                if p.target_device_id
                     .as_deref()
                     .is_some_and(|target| !target.is_empty() && target != self.doc_host.device_id())
                 {
@@ -6838,12 +7023,12 @@ impl RpcService for EngineRpc {
                     .map_err(|e| match e {
                         E::NotACommand | E::BadOffset => RpcError::BadParams(e.to_string()),
                         // Stable codes: a client words these for its reader.
-                        E::NotAvailable => RpcError::Capability(
-                            capability_errors::TOOL_OUTPUT_UNAVAILABLE.into(),
-                        ),
-                        E::NotFinished => RpcError::Capability(
-                            capability_errors::TOOL_OUTPUT_NOT_FINISHED.into(),
-                        ),
+                        E::NotAvailable => {
+                            RpcError::Capability(capability_errors::TOOL_OUTPUT_UNAVAILABLE.into())
+                        }
+                        E::NotFinished => {
+                            RpcError::Capability(capability_errors::TOOL_OUTPUT_NOT_FINISHED.into())
+                        }
                         E::Journal(err) => RpcError::Failed(err.to_string()),
                     })?;
                 RpcReply::value(&chunk)
@@ -6994,29 +7179,62 @@ mod tests {
         let claude_saved =
             snapshot(serde_json::json!([{ "id": "a", "harness": "claude-code", "active": false }]));
         // No login listed, none in the environment: signed out.
-        assert!(warm_signed_out(Some(&signed_out), HarnessId::ClaudeCode, none));
+        assert!(warm_signed_out(
+            Some(&signed_out),
+            HarnessId::ClaudeCode,
+            none
+        ));
         assert!(warm_signed_out(Some(&signed_out), HarnessId::Codex, none));
         // A saved login that isn't the live one doesn't sign the CLI in.
-        assert!(warm_signed_out(Some(&claude_saved), HarnessId::ClaudeCode, none));
+        assert!(warm_signed_out(
+            Some(&claude_saved),
+            HarnessId::ClaudeCode,
+            none
+        ));
         // A live login, or a key the CLI reads from the environment.
-        assert!(!warm_signed_out(Some(&claude_in), HarnessId::ClaudeCode, none));
-        assert!(!warm_signed_out(Some(&signed_out), HarnessId::ClaudeCode, |n| n
-            == "ANTHROPIC_API_KEY"));
-        assert!(!warm_signed_out(Some(&signed_out), HarnessId::Codex, |n| n == "OPENAI_API_KEY"));
+        assert!(!warm_signed_out(
+            Some(&claude_in),
+            HarnessId::ClaudeCode,
+            none
+        ));
+        assert!(!warm_signed_out(
+            Some(&signed_out),
+            HarnessId::ClaudeCode,
+            |n| n == "ANTHROPIC_API_KEY"
+        ));
+        assert!(!warm_signed_out(Some(&signed_out), HarnessId::Codex, |n| n
+            == "OPENAI_API_KEY"));
         // Never listed yet: unknown, not signed out.
         assert!(!warm_signed_out(None, HarnessId::ClaudeCode, none));
         // An agent whose logins aren't tracked here.
-        assert!(!warm_signed_out(Some(&signed_out), HarnessId::Opencode, none));
+        assert!(!warm_signed_out(
+            Some(&signed_out),
+            HarnessId::Opencode,
+            none
+        ));
     }
 
     /// What a viewport does with a keyed list frame: the list it shows after.
-    fn apply_frame(list: &[serde_json::Value], frame: &serde_json::Value, key: &str) -> Vec<serde_json::Value> {
+    fn apply_frame(
+        list: &[serde_json::Value],
+        frame: &serde_json::Value,
+        key: &str,
+    ) -> Vec<serde_json::Value> {
         if let Some(whole) = frame.as_array() {
             return whole.clone();
         }
         let id = |row: &serde_json::Value| row[key].as_str().unwrap_or_default().to_owned();
-        let removed: Vec<&str> = frame["removed"].as_array().unwrap().iter().filter_map(|k| k.as_str()).collect();
-        let mut rows: Vec<serde_json::Value> = list.iter().filter(|row| !removed.contains(&id(row).as_str())).cloned().collect();
+        let removed: Vec<&str> = frame["removed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|k| k.as_str())
+            .collect();
+        let mut rows: Vec<serde_json::Value> = list
+            .iter()
+            .filter(|row| !removed.contains(&id(row).as_str()))
+            .cloned()
+            .collect();
         for row in frame["changed"].as_array().unwrap() {
             match rows.iter_mut().find(|r| id(r) == id(row)) {
                 Some(slot) => *slot = row.clone(),
@@ -7024,7 +7242,10 @@ mod tests {
             }
         }
         if let Some(order) = frame["order"].as_array() {
-            rows = order.iter().filter_map(|k| rows.iter().find(|r| id(r) == k.as_str().unwrap()).cloned()).collect();
+            rows = order
+                .iter()
+                .filter_map(|k| rows.iter().find(|r| id(r) == k.as_str().unwrap()).cloned())
+                .collect();
         }
         rows
     }
@@ -7056,14 +7277,25 @@ mod tests {
             assert_eq!(&serde_json::Value::Array(shown.clone()), list);
             frames.push(frame);
         }
-        assert!(frames[0].as_ref().unwrap().is_array(), "the whole list first");
-        assert_eq!(frames[1], Some(json!({ "changed": [{ "id": "b", "seen": 2 }], "removed": [] })));
+        assert!(
+            frames[0].as_ref().unwrap().is_array(),
+            "the whole list first"
+        );
+        assert_eq!(
+            frames[1],
+            Some(json!({ "changed": [{ "id": "b", "seen": 2 }], "removed": [] }))
+        );
         assert_eq!(frames[2], None, "nothing changed: nothing sent");
         assert_eq!(
             frames[3],
-            Some(json!({ "changed": [{ "id": "d", "seen": 0 }], "removed": ["b"], "order": ["c", "a", "d"] }))
+            Some(
+                json!({ "changed": [{ "id": "d", "seen": 0 }], "removed": ["b"], "order": ["c", "a", "d"] })
+            )
         );
-        assert_eq!(frames[4], Some(json!({ "changed": [], "removed": ["c", "a", "d"] })));
+        assert_eq!(
+            frames[4],
+            Some(json!({ "changed": [], "removed": ["c", "a", "d"] }))
+        );
     }
 
     /// Without asking, a watch is the whole list, as older viewports read it.
@@ -7141,7 +7373,12 @@ mod tests {
         let rpc = core.rpc_service();
         use zeron_proto::ChildKind;
         for (chat, parent, kind, expected) in [
-            ("sub", Some("main"), Some("subagent"), Some(ChildKind::Subagent)),
+            (
+                "sub",
+                Some("main"),
+                Some("subagent"),
+                Some(ChildKind::Subagent),
+            ),
             ("side", Some("main"), Some("side"), Some(ChildKind::Side)),
             // A person's side chat names none; a newer peer's kind reads as none.
             ("plain-side", Some("main"), None, None),
@@ -7481,24 +7718,42 @@ mod tests {
         let store = Arc::new(zeron_sync::DocsStore::open(dir.path()).unwrap());
         let host = DocHost::new(
             store,
-            DocHostConfig { device_id: "viewer".into(), default_harness: zeron_proto::HarnessId::Mock, edge: None },
+            DocHostConfig {
+                device_id: "viewer".into(),
+                default_harness: zeron_proto::HarnessId::Mock,
+                edge: None,
+            },
         );
         let handle = host.open("kept").unwrap();
         for i in 0..300 {
-            handle.write_user_message(&format!("m{i}"), &format!("words {i}"), i).unwrap();
+            handle
+                .write_user_message(&format!("m{i}"), &format!("words {i}"), i)
+                .unwrap();
         }
         // What the reader holds: the whole copy as sent, summed as it holds it.
-        let mut whole = doc_messages_stream(handle.watch_messages(), handle.doc_arc(), Default::default());
+        let mut whole = doc_messages_stream(
+            handle.watch_messages(),
+            handle.doc_arc(),
+            Default::default(),
+        );
         let sent = whole.next().await.unwrap();
         drop(whole);
         let held: Vec<serde_json::Value> = sent["reset"].as_array().unwrap().clone();
         let known: Vec<(String, u64)> = held
             .iter()
-            .map(|e| (e["id"].as_str().unwrap().to_owned(), zeron_doc::entry_sum(e)))
+            .map(|e| {
+                (
+                    e["id"].as_str().unwrap().to_owned(),
+                    zeron_doc::entry_sum(e),
+                )
+            })
             .collect();
         // While it was away: one more message.
-        handle.write_user_message("away", "while away", 400).unwrap();
-        let mut stream = since_doc_messages_stream(host.clone(), "kept".into(), Default::default(), known)
+        handle
+            .write_user_message("away", "while away", 400)
+            .unwrap();
+        let mut stream =
+            since_doc_messages_stream(host.clone(), "kept".into(), Default::default(), known)
             .await
             .unwrap();
         let first = stream.next().await.unwrap();
@@ -7508,7 +7763,13 @@ mod tests {
         assert_eq!(upserts.len(), 1);
         assert_eq!(upserts[0]["entry"]["id"], "away");
         assert_eq!(first["count"], 301);
-        let ids: Vec<String> = handle.doc().read_entries().unwrap().into_iter().map(|e| e.id).collect();
+        let ids: Vec<String> = handle
+            .doc()
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
         assert_eq!(
             first["orderSum"].as_u64(),
             Some(zeron_doc::order_sum(ids.iter().map(String::as_str))),
@@ -7517,7 +7778,10 @@ mod tests {
         assert!(serde_json::to_string(&first).unwrap().len() < 4_000);
         // Then live changes, as deltas.
         handle.write_user_message("next", "after", 500).unwrap();
-        let next = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.unwrap().unwrap();
+        let next = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(next["upsert"][0]["entry"]["id"], "next");
         assert_eq!(next["count"], 302);
     }
@@ -7677,7 +7941,10 @@ mod tests {
         // not served to a peer through the relay, not an agent's to call.
         assert!(!forwardable(methods::ADD_AGENT_API_KEY));
         assert!(zeron_rpc::local_only(methods::ADD_AGENT_API_KEY));
-        assert!(zeron_rpc::peer_refused(methods::ADD_AGENT_API_KEY, &serde_json::json!({})));
+        assert!(zeron_rpc::peer_refused(
+            methods::ADD_AGENT_API_KEY,
+            &serde_json::json!({})
+        ));
         assert!(!zeron_rpc::agent_allowed(methods::ADD_AGENT_API_KEY));
         // Per-provider account actions do travel, provider and all.
         assert!(forwardable(methods::START_AGENT_LOGIN));
@@ -7897,7 +8164,10 @@ mod tests {
             // so a home spelled with `..` cannot become the whole data dir.
             (Some(text(&bots).as_str()), "around Crosspond's data"),
             (Some("~/.zeron/bots/ada/.."), "around Crosspond's data"),
-            (Some("~/.zeron/bots/ada/notes/../.."), "around Crosspond's data"),
+            (
+                Some("~/.zeron/bots/ada/notes/../.."),
+                "around Crosspond's data",
+            ),
             (Some("~/.zeron/bots/ada/../.."), "around Crosspond's data"),
             (Some("~/.zeron/bots/.."), "around Crosspond's data"),
             (Some("~/.zeron/bots/ada/../gone"), "doesn't exist"),
@@ -8026,7 +8296,11 @@ mod context_usage_tests {
         let handle = host.open("replay-chat").unwrap();
         let sink = crate::chat2_host::EngineChatSink::new(&handle.doc_arc(), store, "replay-chat")
             .with_handle(Arc::downgrade(&handle));
-        let mut stream = doc_messages_stream(handle.watch_messages(), handle.doc_arc(), Default::default());
+        let mut stream = doc_messages_stream(
+            handle.watch_messages(),
+            handle.doc_arc(),
+            Default::default(),
+        );
         let first: zeron_doc::TranscriptUpdate =
             serde_json::from_value(stream.next().await.unwrap()).unwrap();
         assert!(first.replay_baseline.unwrap().entries.is_empty());
@@ -8125,7 +8399,11 @@ mod context_usage_tests {
             update.replay_baseline.is_none(),
             "live updates must not resend the history watermark"
         );
-        let mut reopened = doc_messages_stream(handle.watch_messages(), handle.doc_arc(), Default::default());
+        let mut reopened = doc_messages_stream(
+            handle.watch_messages(),
+            handle.doc_arc(),
+            Default::default(),
+        );
         let opening: zeron_doc::TranscriptUpdate =
             serde_json::from_value(reopened.next().await.unwrap()).unwrap();
         assert_eq!(
@@ -8153,7 +8431,11 @@ mod context_usage_tests {
         let handle = host.open("interleaved").unwrap();
         let sink = crate::chat2_host::EngineChatSink::new(&handle.doc_arc(), store, "interleaved")
             .with_handle(Arc::downgrade(&handle));
-        let mut stream = doc_messages_stream(handle.watch_messages(), handle.doc_arc(), Default::default());
+        let mut stream = doc_messages_stream(
+            handle.watch_messages(),
+            handle.doc_arc(),
+            Default::default(),
+        );
         stream.next().await.unwrap();
         let source = zeron_doc::SessionDoc::init("interleaved").unwrap();
         sink.apply_checkpoint(&source.export_snapshot().unwrap(), 0)
@@ -8247,7 +8529,11 @@ mod context_usage_tests {
             .unwrap();
         // Cached content exists before the first watcher and never enters
         // the changed-parts tracker. It may not have been painted yet.
-        let mut first = doc_messages_stream(handle.watch_messages(), handle.doc_arc(), Default::default());
+        let mut first = doc_messages_stream(
+            handle.watch_messages(),
+            handle.doc_arc(),
+            Default::default(),
+        );
         let opening: zeron_doc::TranscriptUpdate =
             serde_json::from_value(first.next().await.unwrap()).unwrap();
         assert_eq!(
@@ -8268,7 +8554,11 @@ mod context_usage_tests {
         assert!(update.replay_baseline.is_none());
         // A later subscriber sees a longer historical prefix, but must not
         // change the first subscriber's ongoing live animation.
-        let mut second = doc_messages_stream(handle.watch_messages(), handle.doc_arc(), Default::default());
+        let mut second = doc_messages_stream(
+            handle.watch_messages(),
+            handle.doc_arc(),
+            Default::default(),
+        );
         let opening: zeron_doc::TranscriptUpdate =
             serde_json::from_value(second.next().await.unwrap()).unwrap();
         assert_eq!(
@@ -8332,7 +8622,11 @@ mod context_usage_tests {
             id: "body".into(),
             text: text.into(),
         };
-        let mut stream = doc_messages_stream(handle.watch_messages(), handle.doc_arc(), Default::default());
+        let mut stream = doc_messages_stream(
+            handle.watch_messages(),
+            handle.doc_arc(),
+            Default::default(),
+        );
         stream.next().await.unwrap();
         writer.sync(&[part("live")]).unwrap();
         sink.apply_row(&source.export_snapshot().unwrap(), 1);
@@ -8343,7 +8637,11 @@ mod context_usage_tests {
                 .unwrap();
         drop(stream);
         // No unwatched commit clears provenance before the new attach.
-        let mut stream = doc_messages_stream(handle.watch_messages(), handle.doc_arc(), Default::default());
+        let mut stream = doc_messages_stream(
+            handle.watch_messages(),
+            handle.doc_arc(),
+            Default::default(),
+        );
         stream.next().await.unwrap();
         writer.sync(&[part("live plus recovered")]).unwrap();
         sink.apply_replay_row(&source.export_snapshot().unwrap(), 2);
@@ -8397,14 +8695,20 @@ mod context_usage_tests {
         sink.apply_row(&source.export_snapshot().unwrap(), 1);
         let options = zeron_doc::DiffOptions { part_patches: true };
         let mut patched = doc_messages_stream(handle.watch_messages(), handle.doc_arc(), options);
-        let mut whole = doc_messages_stream(handle.watch_messages(), handle.doc_arc(), Default::default());
+        let mut whole = doc_messages_stream(
+            handle.watch_messages(),
+            handle.doc_arc(),
+            Default::default(),
+        );
         async fn next(stream: &mut BoxStream<'static, serde_json::Value>) -> serde_json::Value {
             tokio::time::timeout(std::time::Duration::from_secs(2), stream.next())
                 .await
                 .unwrap()
                 .unwrap()
         }
-        let read = |value: serde_json::Value| serde_json::from_value::<zeron_doc::TranscriptUpdate>(value).unwrap();
+        let read = |value: serde_json::Value| {
+            serde_json::from_value::<zeron_doc::TranscriptUpdate>(value).unwrap()
+        };
         let (mut a, mut b) = (vec![], vec![]);
         zeron_doc::apply_transcript_frame(&mut a, read(next(&mut patched).await).frame).unwrap();
         zeron_doc::apply_transcript_frame(&mut b, read(next(&mut whole).await).frame).unwrap();
@@ -8414,8 +8718,18 @@ mod context_usage_tests {
         writer.sync(&calls).unwrap();
         sink.apply_row(&source.export_snapshot().unwrap(), 2);
         let value = next(&mut patched).await;
-        assert!(value.get("upsert").is_none_or(|u| u.as_array().is_some_and(Vec::is_empty)), "{value}");
-        let ids: Vec<_> = value["parts"].as_array().unwrap().iter().map(|p| p["part"]["id"].as_str().unwrap().to_owned()).collect();
+        assert!(
+            value
+                .get("upsert")
+                .is_none_or(|u| u.as_array().is_some_and(Vec::is_empty)),
+            "{value}"
+        );
+        let ids: Vec<_> = value["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["part"]["id"].as_str().unwrap().to_owned())
+            .collect();
         assert_eq!(ids, ["t40", "t41"]);
         zeron_doc::apply_transcript_frame(&mut a, read(value).frame).unwrap();
         let value = next(&mut whole).await;
@@ -8488,12 +8802,58 @@ mod cold_open_tests {
     struct Words(u64);
     impl Words {
         const VOCAB: &'static [&'static str] = &[
-            "the", "engine", "reads", "a", "chat", "document", "snapshot", "loro", "entry", "part",
-            "tool", "output", "transcript", "frame", "tail", "known", "since", "cold", "warm",
-            "cache", "import", "list", "container", "deep", "value", "json", "serialize", "hash",
-            "order", "count", "delta", "upsert", "remove", "append", "reply", "assistant", "user",
-            "prompt", "reasoning", "command", "cargo", "test", "build", "release", "window",
-            "viewport", "skeleton", "latency", "milliseconds", "budget", "thread", "blocking",
+            "the",
+            "engine",
+            "reads",
+            "a",
+            "chat",
+            "document",
+            "snapshot",
+            "loro",
+            "entry",
+            "part",
+            "tool",
+            "output",
+            "transcript",
+            "frame",
+            "tail",
+            "known",
+            "since",
+            "cold",
+            "warm",
+            "cache",
+            "import",
+            "list",
+            "container",
+            "deep",
+            "value",
+            "json",
+            "serialize",
+            "hash",
+            "order",
+            "count",
+            "delta",
+            "upsert",
+            "remove",
+            "append",
+            "reply",
+            "assistant",
+            "user",
+            "prompt",
+            "reasoning",
+            "command",
+            "cargo",
+            "test",
+            "build",
+            "release",
+            "window",
+            "viewport",
+            "skeleton",
+            "latency",
+            "milliseconds",
+            "budget",
+            "thread",
+            "blocking",
         ];
         fn next(&mut self) -> u64 {
             self.0 ^= self.0 << 13;
@@ -8510,7 +8870,11 @@ mod cold_open_tests {
                 if self.next().is_multiple_of(5) {
                     out.push_str(&format!("{}", self.next() % 100_000));
                 }
-                out.push(if self.next().is_multiple_of(11) { '\n' } else { ' ' });
+                out.push(if self.next().is_multiple_of(11) {
+                    '\n'
+                } else {
+                    ' '
+                });
             }
             out
         }
@@ -8527,7 +8891,10 @@ mod cold_open_tests {
                 reply_to: None,
                 id: id.clone(),
                 role: MessageRole::User,
-                parts: vec![MessagePart::Text { id: format!("{id}-t"), text: words.text(300) }],
+                parts: vec![MessagePart::Text {
+                    id: format!("{id}-t"),
+                    text: words.text(300),
+                }],
                 created_at: i as i64,
                 device_id: "host".into(),
                 status: Some(MessageStatus::Complete),
@@ -8535,8 +8902,14 @@ mod cold_open_tests {
                 duration_ms: None,
             };
         }
-        let mut parts = vec![MessagePart::Reasoning { id: format!("{id}-r"), text: words.text(900) }];
-        parts.push(MessagePart::Text { id: format!("{id}-t0"), text: words.text(1200) });
+        let mut parts = vec![MessagePart::Reasoning {
+            id: format!("{id}-r"),
+            text: words.text(900),
+        }];
+        parts.push(MessagePart::Text {
+            id: format!("{id}-t0"),
+            text: words.text(1200),
+        });
         for call in 0..6 {
             parts.push(
                 serde_json::from_value(serde_json::json!({
@@ -8549,7 +8922,10 @@ mod cold_open_tests {
                 .unwrap(),
             );
         }
-        parts.push(MessagePart::Text { id: format!("{id}-t1"), text: words.text(800) });
+        parts.push(MessagePart::Text {
+            id: format!("{id}-t1"),
+            text: words.text(800),
+        });
         SessionMessageEntry {
             answers: None,
             speaker_bot_id: None,
@@ -8595,12 +8971,20 @@ mod cold_open_tests {
     fn known_of(entries: &[serde_json::Value]) -> Vec<(String, u64)> {
         entries
             .iter()
-            .map(|e| (e["id"].as_str().unwrap().to_owned(), zeron_doc::entry_sum(e)))
+            .map(|e| {
+                (
+                    e["id"].as_str().unwrap().to_owned(),
+                    zeron_doc::entry_sum(e),
+                )
+            })
             .collect()
     }
 
     /// The transcript as a reader of the whole of it gets it.
-    async fn whole_transcript(store: &Arc<zeron_sync::DocsStore>, chat: &str) -> Vec<serde_json::Value> {
+    async fn whole_transcript(
+        store: &Arc<zeron_sync::DocsStore>,
+        chat: &str,
+    ) -> Vec<serde_json::Value> {
         let host = new_host(store);
         let handle = host.open(chat).unwrap();
         let rx = handle.watch_messages();
@@ -8608,7 +8992,10 @@ mod cold_open_tests {
         drop(rx);
         drop(handle);
         host.shutdown_workers().await;
-        entries.iter().map(|e| serde_json::to_value(&**e).unwrap()).collect()
+        entries
+            .iter()
+            .map(|e| serde_json::to_value(&**e).unwrap())
+            .collect()
     }
 
     /// A reader holding a long chat's rows opens it cold: what changed among
@@ -8634,8 +9021,10 @@ mod cold_open_tests {
             assert!(held[at].parts.len() > 1, "a reply");
             held[at].parts.truncate(1);
         }
-        let known: Vec<(String, u64)> =
-            held.iter().map(|e| (e.id.clone(), zeron_doc::entry_sum_of(e))).collect();
+        let known: Vec<(String, u64)> = held
+            .iter()
+            .map(|e| (e.id.clone(), zeron_doc::entry_sum_of(e)))
+            .collect();
 
         let host = new_host(&store);
         let handle = host.open(chat).unwrap();
@@ -8666,9 +9055,16 @@ mod cold_open_tests {
         blocker.join().unwrap();
         assert_eq!(preview["historyPending"], true);
         assert!(preview.get("since").is_none());
-        let ids: Vec<&str> =
-            preview["reset"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
-        let newest: Vec<&str> = [n - 5, n - 3, n - 2, n - 1].iter().map(|&i| whole[i].id.as_str()).collect();
+        let ids: Vec<&str> = preview["reset"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["id"].as_str().unwrap())
+            .collect();
+        let newest: Vec<&str> = [n - 5, n - 3, n - 2, n - 1]
+            .iter()
+            .map(|&i| whole[i].id.as_str())
+            .collect();
         assert_eq!(ids, newest, "of the newest entries, only what changed");
         // As the app takes an opening tail into rows it holds.
         let mut rows = held.clone();
@@ -8682,17 +9078,31 @@ mod cold_open_tests {
         // Then what changed since, from those rows.
         let since = stream.next().await.unwrap();
         assert_eq!(since["since"], true);
-        let upserts: Vec<&str> =
-            since["upsert"].as_array().unwrap().iter().map(|u| u["entry"]["id"].as_str().unwrap()).collect();
-        assert_eq!(upserts, [whole[11].id.as_str()], "the older change, nothing of the tail again");
+        let upserts: Vec<&str> = since["upsert"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["entry"]["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            upserts,
+            [whole[11].id.as_str()],
+            "the older change, nothing of the tail again"
+        );
         let order = since["orderSum"].as_u64();
         let update: zeron_doc::TranscriptUpdate = serde_json::from_value(since).unwrap();
         zeron_doc::apply_transcript_frame(&mut rows, update.frame).unwrap();
         assert_eq!(rows, whole);
-        assert_eq!(order, Some(zeron_doc::order_sum(rows.iter().map(|e| e.id.as_str()))));
+        assert_eq!(
+            order,
+            Some(zeron_doc::order_sum(rows.iter().map(|e| e.id.as_str())))
+        );
         // Then live changes, as deltas.
         handle.write_user_message("live", "after", 1).unwrap();
-        let live = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.unwrap().unwrap();
+        let live = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .unwrap()
+            .unwrap();
         let update: zeron_doc::TranscriptUpdate = serde_json::from_value(live).unwrap();
         zeron_doc::apply_transcript_frame(&mut rows, update.frame).unwrap();
         assert_eq!(rows.len(), n + 1);
@@ -8700,10 +9110,14 @@ mod cold_open_tests {
         drop(stream);
 
         // Nothing among the newest entries changed: the `since` frame alone.
-        let mut known: Vec<(String, u64)> =
-            rows.iter().map(|e| (e.id.clone(), zeron_doc::entry_sum_of(e))).collect();
+        let mut known: Vec<(String, u64)> = rows
+            .iter()
+            .map(|e| (e.id.clone(), zeron_doc::entry_sum_of(e)))
+            .collect();
         known[11].1 = 0;
-        let mut again = since_doc_messages_stream(host.clone(), chat.into(), options, known).await.unwrap();
+        let mut again = since_doc_messages_stream(host.clone(), chat.into(), options, known)
+            .await
+            .unwrap();
         let first = again.next().await.unwrap();
         assert_eq!(first["since"], true);
         assert!(first.get("historyPending").is_none());
@@ -8765,7 +9179,11 @@ mod cold_open_tests {
             }
             eprintln!("  open alone (load + import)  {:>8.1?}", median(opens));
             let mut results = Vec::new();
-            for scenario in ["(a) opening tail, cold", "(b) known, cold", "(b) known, warm"] {
+            for scenario in [
+                "(a) opening tail, cold",
+                "(b) known, cold",
+                "(b) known, warm",
+            ] {
                 let (mut first, mut rest, mut bytes) = (Vec::new(), Vec::new(), (0, 0));
                 for _ in 0..RUNS {
                     let host = new_host(&store);
@@ -8773,8 +9191,12 @@ mod cold_open_tests {
                     if scenario.ends_with("warm") {
                         // Viewed a moment ago: open, its reader gone, its
                         // read cache kept.
-                        let mut viewed =
-                            since_doc_messages_stream(host.clone(), chat.into(), options, known.clone())
+                        let mut viewed = since_doc_messages_stream(
+                            host.clone(),
+                            chat.into(),
+                            options,
+                            known.clone(),
+                        )
                                 .await
                                 .unwrap();
                         while let Some(frame) = viewed.next().await {
@@ -8785,7 +9207,9 @@ mod cold_open_tests {
                     }
                     let start = Instant::now();
                     let mut stream = if scenario.starts_with("(a)") {
-                        opening_doc_messages_stream(host.clone(), chat.into(), options).await.unwrap()
+                        opening_doc_messages_stream(host.clone(), chat.into(), options)
+                            .await
+                            .unwrap()
                     } else {
                         since_doc_messages_stream(host.clone(), chat.into(), options, known.clone())
                             .await

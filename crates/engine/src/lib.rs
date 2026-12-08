@@ -37,68 +37,69 @@ pub fn build_id() -> &'static str {
 }
 pub mod auth;
 pub mod automations;
+pub mod bot_memory;
 pub mod bot_mentions;
 pub mod bot_skills;
-pub mod bot_memory;
+mod bot_thread_limits;
 pub mod bot_thread_spawn;
 pub mod bot_threads;
 pub mod bot_turns;
 pub mod bots;
-pub mod subbots;
 mod change_request_store;
 pub mod change_requests;
 mod chat2_checkpoint;
 pub mod chat2_host;
-pub mod collaborations;
 mod chat_persistence;
 mod cloud_accounts;
 pub mod cloud_client;
 pub mod cloud_disk;
+pub mod collaborations;
 pub mod commands;
 pub mod commit_credit;
 pub mod commitments;
-pub mod delegation;
-pub mod reply_expectations;
-pub mod orchestration;
 pub mod credentials;
 pub mod deferred;
+pub mod delegation;
 pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
+pub mod direct_sync;
 pub mod doc_host;
 mod fs_watch;
 mod git_tree;
 pub mod harness_updates;
+pub mod heap;
 pub(crate) mod home_index;
+mod hosted_models;
 mod http_error;
 pub mod instance_lock;
-pub mod local_import;
 pub mod keep_running;
-pub mod heap;
+pub mod local_import;
 pub mod managed;
 pub mod mcp_servers;
-mod hosted_models;
 mod model_catalogs;
 pub mod model_publish;
 pub mod model_registry;
+pub mod orchestration;
 mod plugin_agents;
 pub mod plugins;
 pub mod profile;
 pub mod project_actions;
 pub mod registry;
 pub mod remote_terminals;
+pub mod reply_expectations;
 pub mod repos;
 pub mod rpc;
 pub mod run_journal;
 pub mod runner;
-pub mod wake_trace;
-pub mod wake_update;
 pub mod self_schedule;
-pub mod sign_in_catalog;
+mod send_mode;
 pub mod sessions;
 pub mod settings_bot;
+pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
+pub mod subbots;
 pub mod tasks;
 pub mod terminals;
 pub mod titles;
@@ -107,6 +108,8 @@ mod transcript_history;
 mod update_trial;
 pub mod uploads;
 pub mod voice;
+pub mod wake_trace;
+pub mod wake_update;
 pub mod workflow_publish;
 pub mod workflows;
 pub mod workspace_files;
@@ -115,9 +118,7 @@ pub mod workspace_search;
 mod worktree_settings;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
-pub use auth::{
-    Auth, AuthConfig, AuthState, AuthUser, OrgMembership, ScreenHint, SignInOptions,
-};
+pub use auth::{Auth, AuthConfig, AuthState, AuthUser, OrgMembership, ScreenHint, SignInOptions};
 pub use change_requests::{ChangeRequestCacheKey, CheckoutChangeRequests};
 pub use diff_sync::{
     CheckoutDiffSync, DiffFileTextPair, DiffSidecar, DiffSnapshot, TreeSnapshot, TurnSnapshot,
@@ -134,7 +135,6 @@ pub use repos::{CheckoutIdentity, Repos, worktree_branch_from_title};
 pub use rpc::EngineRpc;
 pub use run_journal::{JournalError, RunJournal};
 pub use sessions::{JournaledEvent, SessionsEngine, SteerOutcome};
-pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest};
 pub use source_control::{
     BranchHeadContext, ChangeRequestError, ChangeRequestProvider, ChangeRequestResolution,
     ChangeRequestResolver, CheckoutChangeRequestLookup, CheckoutSourceContext, GitHubCli,
@@ -144,6 +144,7 @@ pub use spaces::SpacesSync;
 pub use terminals::Terminals;
 pub use titles::TitleGenerator;
 pub use uploads::{AttachmentChunk, Uploads};
+pub use workflow_publish::{ForgePublisher, PublishReceipt, PublishRequest};
 pub use workspace_files::WorkspaceFiles;
 pub use workspace_host::{
     DEFAULT_ORG_ID, DEFAULT_USER_ID, WORKSPACE_DOC_ID, WorkspaceHost, WorkspaceHostConfig,
@@ -336,6 +337,9 @@ pub struct EngineCore {
     pub terminals: Terminals,
     /// Agents' shell commands on this device ([`commands`]).
     pub commands: commands::Commands,
+    /// GUI machines for agents, one per task or thread ([`crate::desktop`],
+    /// issue #412).
+    pub desktops: Arc<zeron_desktop::Supervisor>,
     /// I/O routing for terminals on other devices (direct link or relay).
     pub remote_terminals: remote_terminals::RemoteTerminals,
     pub project_actions: ProjectActionsStore,
@@ -374,6 +378,10 @@ pub struct EngineCore {
     /// caller substitutes one (a test's scripted forge); the RPC service then
     /// keeps the engine's own `gh`.
     forge: std::sync::Mutex<Option<Arc<dyn ForgePublisher>>>,
+    /// Direct sync as this runtime serves it (`GetDirectSync`, ADR 0038):
+    /// off until the runtime's listener starts and records the host it
+    /// advertises.
+    direct_sync: std::sync::Mutex<direct_sync::DirectSyncStatus>,
     _agent_ledger: zeron_harness::process::registry::Attachment,
     _instance_lock: InstanceLock,
 }
@@ -543,6 +551,22 @@ impl EngineCore {
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "the settings bot could not be seeded"),
         }
+        // The `development` pair is seeded where a home is *made*, which an
+        // existing bot's home never is again: a home from before #421 would
+        // wait forever for the seed. This walks the rows this device holds and
+        // seeds each home once — the `.seeded` record keeps it a no-op after
+        // that, and a deleted pair stays deleted (issue #80).
+        {
+            let store = bots::BotStore::new(data_dir);
+            let seeded = workflows::seed_development_for_bots(
+                &store,
+                &workspace.read_bots().unwrap_or_default(),
+                &workspace.read_subbots().unwrap_or_default(),
+            );
+            if !seeded.is_empty() {
+                tracing::info!(homes = ?seeded, "seeded `development` into existing bot homes");
+            }
+        }
         let plugins = plugins::Plugins::new(data_dir, &device_id);
         plugins.set_workspace(workspace.clone());
         // A service's `zeron.folders()`: where this device's chats and
@@ -556,7 +580,12 @@ impl EngineCore {
                     .into_iter()
                     .filter(|c| c.device_id == device_id)
                     .filter_map(|c| c.cwd)
-                    .chain(spaces.into_iter().filter(|s| s.device_id == device_id).map(|s| s.path))
+                    .chain(
+                        spaces
+                            .into_iter()
+                            .filter(|s| s.device_id == device_id)
+                            .map(|s| s.path),
+                    )
                     .filter(|f| !f.is_empty())
                     .collect();
                 folders.sort();
@@ -569,8 +598,16 @@ impl EngineCore {
         {
             let (data_dir, focus) = (data_dir.to_path_buf(), viewport_focus.clone());
             plugins.set_notifier(move |source, title, body, session| {
-                let title: String = title.lines().next().unwrap_or_default().trim().chars().take(120).collect();
-                desktop_notify::post_for(&data_dir, &focus, source, &title, body, session).to_owned()
+                let title: String = title
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .chars()
+                    .take(120)
+                    .collect();
+                desktop_notify::post_for(&data_dir, &focus, source, &title, body, session)
+                    .to_owned()
             });
         }
         // A Cloud machine's token isn't admitted there (edge/src/runner-policy.ts):
@@ -582,7 +619,8 @@ impl EngineCore {
             )));
         }
         sessions.set_plugins(plugins.clone());
-        let mcp_servers = mcp_servers::McpServers::new(&profile, data_dir, &device_id, edge.as_ref());
+        let mcp_servers =
+            mcp_servers::McpServers::new(&profile, data_dir, &device_id, edge.as_ref());
         sessions.set_mcp_servers(mcp_servers.clone());
         sessions.set_doc_host(doc_host.clone());
         // The workflow ledger is wired before boot recovery: a turn revived
@@ -636,7 +674,8 @@ impl EngineCore {
         // bot asked another. The queue needs it too — a message that can never
         // be delivered closes the wait it opened — so it is wired before the
         // queue starts. The watchdog itself is spawned after the ledger below.
-        let reply_expectations = reply_expectations::ReplyExpectationStore::open(profile.store_root());
+        let reply_expectations =
+            reply_expectations::ReplyExpectationStore::open(profile.store_root());
         // Collaboration threads (issue #159): the membership of the shared
         // transcripts bots are invited into. The queue reads it to stamp a
         // run's identity, and the RPC writes it when a thread opens.
@@ -744,6 +783,10 @@ impl EngineCore {
         let commands = commands::Commands::default();
         // An agent's background commands end with its chat.
         commands.follow_chats(workspace.watch_chats());
+        // GUI machines for agents (issue #412): owned here, so a closed task,
+        // an idle machine and engine shutdown all stop one, and a boot reclaims
+        // what a crash left behind.
+        let desktops = zeron_desktop::Supervisor::open(data_dir, &device_id);
         let project_actions = ProjectActionsStore::open(profile.store_root())?;
         doc_host.set_project_action_runtime(project_actions.clone(), terminals.clone());
         let previews = zeron_preview::PreviewService::new(
@@ -809,7 +852,9 @@ impl EngineCore {
         }
         // Plugins' agent ops (usage, accounts, models: plugins/agents) reach
         // the engine as Settings and the composer do, and hear what changes.
-        plugins.agents().set_host(Arc::new(plugin_agents::EngineAgentHost {
+        plugins
+            .agents()
+            .set_host(Arc::new(plugin_agents::EngineAgentHost {
             accounts: agent_accounts.clone(),
             registry: registry.clone(),
             data_dir: repos.data_dir().to_path_buf(),
@@ -851,6 +896,7 @@ impl EngineCore {
             workspace_files,
             terminals,
             commands,
+            desktops,
             remote_terminals: Default::default(),
             project_actions,
             previews,
@@ -872,6 +918,7 @@ impl EngineCore {
             cloud: std::sync::Mutex::new(None),
             viewport_focus,
             forge: std::sync::Mutex::new(None),
+            direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
             _agent_ledger: agent_ledger,
             _instance_lock: lock,
         })
@@ -879,6 +926,24 @@ impl EngineCore {
 
     pub fn workspace_scope(&self) -> WorkspaceScope {
         self.workspace_scope
+    }
+
+    /// Direct sync as Settings → Devices shows it: off, or the listener's
+    /// port and pin with the pairing string built on the host it advertises.
+    /// A read-only snapshot; calling it changes nothing.
+    pub fn direct_sync(&self) -> direct_sync::DirectSyncStatus {
+        self.direct_sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Record the listener the runtime started (once, at assembly).
+    pub fn set_direct_sync(&self, status: direct_sync::DirectSyncStatus) {
+        *self
+            .direct_sync
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = status;
     }
 
     /// When an update may restart this engine: never under a live run, an open
@@ -1061,6 +1126,7 @@ impl EngineCore {
         .with_previews(self.previews.clone())
         .with_remote_terminals(self.remote_terminals.clone())
         .with_commands(self.commands.clone())
+        .with_desktops(self.desktops.clone())
         .with_harness_updates(self.harness_updates.clone())
         .with_viewport_focus(self.viewport_focus.clone())
         .with_plugins(self.plugins.clone())
@@ -1080,6 +1146,12 @@ impl EngineCore {
         if let Some(forge) = self.forge() {
             rpc = rpc.with_forge(forge);
         }
+        // Direct sync's read-only view (Settings → Devices, issue #394): the
+        // live listener, or off. The core holds both, so no new state moves.
+        rpc = rpc.with_direct_sync(self.direct_sync());
+        // The devices this host lets in (issue #436 §4). The runtime's own
+        // listener is handed over when there is one, so its approvals and
+        // revocations answer from the open list.
         if direct.is_some() {
             rpc = rpc.with_direct_server(direct);
         }
@@ -1128,6 +1200,62 @@ impl EngineCore {
             .map(|cloud| cloud.broker().clone())
     }
 
+    /// Install the operation helper, reap orphans from a previous engine, and
+    /// keep the reaper going (issue #412). Called once, at boot.
+    pub fn start_desktops(self: &Arc<Self>, _data_dir: PathBuf) {
+        let desktops = self.desktops.clone();
+        let tasks = self.doc_host.tasks();
+        let workspace = self.workspace.clone();
+        tokio::spawn(async move {
+            // The helper is part of this build's distribution: install it from
+            // beside the executable (or the checkout's `dist/`), so a clean
+            // install can start a machine without a manual copy. Reinstalling
+            // per boot is what keeps a machine's helper the engine's own
+            // version; `prepare_helper` copies only when the build differs.
+            let shipped = zeron_desktop::supervisor::Supervisor::shipped_helper();
+            if let Err(err) = desktops.install_shipped_helper(shipped.as_deref()) {
+                tracing::info!(error = %err, "desktop: the operation helper is not installed");
+            } else if shipped.is_none() {
+                tracing::info!(
+                    "desktop: no operation helper in this build; \"desktop\" says what to build"
+                );
+            }
+            // Then reclaim what a previous engine left behind, and keep the
+            // reaper going.
+            desktops.boot(None).await;
+            loop {
+                tokio::time::sleep(crate::rpc::desktop::REAP_EVERY).await;
+                let open = |owner: &str, is_task: bool| -> bool {
+                    if is_task {
+                        return tasks
+                            .as_ref()
+                            .and_then(|tasks| tasks.get(owner))
+                            .is_some_and(|task| {
+                                matches!(
+                                    task.status,
+                                    zeron_proto::task::TaskStatus::Open
+                                        | zeron_proto::task::TaskStatus::InProgress
+                                        | zeron_proto::task::TaskStatus::WaitingUser
+                                )
+                            });
+                    }
+                    workspace
+                        .chat(owner)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|chat| !chat.archived)
+                };
+                match desktops.reap(open).await {
+                    Ok(0) => {}
+                    Ok(machines) => {
+                        tracing::info!(machines, "desktop: reaped idle GUI machines")
+                    }
+                    Err(err) => tracing::info!(error = %err, "desktop: the reaper could not run"),
+                }
+            }
+        });
+    }
+
     pub async fn shutdown(&self) {
         // Stop the runner heartbeat + credential refresher first.
         self.cloud
@@ -1155,6 +1283,9 @@ impl EngineCore {
         self.sessions.shutdown().await;
         self.terminals.shutdown();
         self.commands.shutdown().await;
+        // A GUI machine is a micro VM: none may outlive the engine that ran it,
+        // and smolvm's own registry is cleaned so the next boot finds nothing.
+        self.desktops.stop_all("the engine is shutting down").await;
         self.sessions.stop_activity_projection().await;
         self.agent_accounts.shutdown();
         self.change_requests.shutdown();
@@ -1201,21 +1332,27 @@ pub struct Engine {
 /// keeps this device reachable. Used by both the headless server and the headed
 /// in-process engine so their production authentication paths cannot diverge.
 pub struct EngineRuntime {
-    core: EngineCore,
+    core: std::sync::Arc<EngineCore>,
     host_relay: std::sync::Mutex<Option<zeron_rpc::HostRelay>>,
-    /// The direct listener this runtime serves, when direct sync is on.
-    direct: Option<Arc<zeron_sync::direct::DirectServer>>,
+    /// The direct listener this runtime serves, when direct sync is on, and
+    /// the `host` it was started advertising (ADR 0038: fixed at startup, the
+    /// one the pairing string names).
+    direct: Option<(Arc<zeron_sync::direct::DirectServer>, String)>,
     /// Desktop banners for this engine's sessions (desktop engines only).
     notifier: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 /// Start the direct listener and publish its pairing string: to the log, and
 /// to `<data dir>/direct/pairing.txt` (mode 0600) for a person to copy later.
+///
+/// The advertised `host` comes back with the server: it is fixed here, at
+/// assembly, and [`direct_sync::DirectSyncStatus`] shows it rather than
+/// re-deriving it.
 async fn start_direct_listener(
     config: &DirectServeConfig,
     data_dir: &std::path::Path,
     device_id: &str,
-) -> anyhow::Result<zeron_sync::direct::DirectServer> {
+) -> anyhow::Result<(zeron_sync::direct::DirectServer, String)> {
     // One name for this machine (issue #436 §4): the identity's default
     // device entry, the pairing string's `name=`, `/healthz` and every device
     // row all read it from here.
@@ -1237,7 +1374,7 @@ async fn start_direct_listener(
     let server = zeron_sync::direct::DirectServer::start_many(&binds, identity).await?;
     let host = match config.host.clone() {
         Some(host) => host,
-        None => advertise_host(config, device_id),
+        None => advertise_host(config),
     };
     let pairing = server.pairing(&host);
     if let Err(error) = write_pairing_file(data_dir, &pairing) {
@@ -1254,14 +1391,18 @@ async fn start_direct_listener(
         pairing_file = %zeron_sync::direct::pairing::material_dir(data_dir).join("pairing.txt").display(),
         "direct sync listening (the pairing string is in the file named here)"
     );
-    Ok(server)
+    Ok((server, host))
 }
 
-/// The address a pairing string advertises when the operator named none: the
-/// MagicDNS name when Tailscale is up and discovery is on (issue #436 §2),
-/// else this machine's name (issue #436 §4 — never `"Local"`, never a bare
-/// `gethostname` that another device cannot resolve).
-fn advertise_host(config: &DirectServeConfig, device_id: &str) -> String {
+/// The **address** a pairing string advertises when the operator named none.
+///
+/// An address is something a device dials, so the answer is the tailnet's
+/// MagicDNS name when Tailscale is up and discovery is on (issue #436 §2), and
+/// otherwise loopback: `127.0.0.1` is what a local client reaches, and it is
+/// deliberately *not* this machine's name (issue #436 §4 keeps the two apart —
+/// `CRCRのMac Studio` is a display name, never a host in a URL). The display
+/// name rides in the string's `name=` and in `/healthz`.
+fn advertise_host(config: &DirectServeConfig) -> String {
     if config.discover_tailscale
         && let Ok(status) = zeron_sync::tailscale::read_status()
         && status.is_running()
@@ -1269,7 +1410,7 @@ fn advertise_host(config: &DirectServeConfig, device_id: &str) -> String {
     {
         return host;
     }
-    local_device_name(device_id)
+    "127.0.0.1".to_owned()
 }
 
 fn write_pairing_file(
@@ -1347,6 +1488,12 @@ impl EngineRuntime {
         &self.core
     }
 
+    /// The engine core as an `Arc`, for a task that has to keep it (the GUI
+    /// machine reaper, issue #412).
+    pub fn core_arc(&self) -> std::sync::Arc<EngineCore> {
+        self.core.clone()
+    }
+
     pub fn workspace_scope(&self) -> WorkspaceScope {
         self.core.workspace_scope()
     }
@@ -1354,13 +1501,20 @@ impl EngineRuntime {
     /// The direct listener this runtime serves, when direct sync is on
     /// (diagnostics and tests read its port/fingerprint from here).
     pub fn direct_server(&self) -> Option<&zeron_sync::direct::DirectServer> {
-        self.direct.as_deref()
+        self.direct.as_ref().map(|(server, _)| server.as_ref())
+    }
+
+    /// Direct sync as Settings → Devices shows it: off, or the listener's
+    /// port and pin with the pairing string built on the host it advertises.
+    /// A read-only snapshot; calling it changes nothing.
+    pub fn direct_sync(&self) -> direct_sync::DirectSyncStatus {
+        self.core.direct_sync()
     }
 
     /// This runtime's RPC surface with its direct listener attached, so the
     /// direct-device methods answer from here (the app's own IPC service).
     pub fn rpc_service_with_direct(&self) -> Arc<EngineRpc> {
-        let direct = self.direct.clone();
+        let direct = self.direct.as_ref().map(|(server, _)| server.clone());
         self.core.rpc_service_with_direct(direct)
     }
 
@@ -1377,7 +1531,7 @@ impl EngineRuntime {
 
     pub async fn shutdown(&self) {
         self.stop_notifier();
-        if let Some(server) = &self.direct {
+        if let Some((server, _)) = &self.direct {
             server.shutdown().await;
         }
         // While the edge is still reachable: a relaying chat's newest changes may
@@ -1524,11 +1678,7 @@ impl Engine {
                             .into(),
                     ));
                 };
-                Ok(EngineProfile::synced(
-                    &config.data_dir,
-                    org_id,
-                    &user.id,
-                ))
+                Ok(EngineProfile::synced(&config.data_dir, org_id, &user.id))
             }
         }
     }
@@ -1612,9 +1762,11 @@ impl Engine {
         // Direct sync (ADR 0038): this engine stands where the edge stood.
         // Independent of sign-in — a local profile serves the same rooms.
         let direct = match config.direct.as_ref() {
-            Some(direct) => Some(Arc::new(
-                start_direct_listener(direct, &config.data_dir, &device_id).await?,
-            )),
+            Some(direct) => {
+                let (server, host) =
+                    start_direct_listener(direct, &config.data_dir, &device_id).await?;
+                Some((Arc::new(server), host))
+            }
             None => None,
         };
         // Only an EDGE runtime gets the edge's remote-only machinery (device
@@ -1629,7 +1781,9 @@ impl Engine {
             zeron_sync::net_path::spawn_path_monitor();
         }
         let edge = match &direct {
-            Some(server) => Some(EdgeConfig::direct(server, device_id).map_err(anyhow::Error::msg)?),
+            Some((server, _)) => {
+                Some(EdgeConfig::direct(server, device_id).map_err(anyhow::Error::msg)?)
+            }
             None if edge_enabled => Some(
                 EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone()))
                     .with_device(device_id),
@@ -1661,6 +1815,11 @@ impl Engine {
             )?,
         };
         core.set_auth(auth.clone());
+        // What Settings → Devices reads (`GetDirectSync`): the listener started
+        // above, with the host it advertises — never re-derived from the file.
+        if let Some((server, host)) = &direct {
+            core.set_direct_sync(direct_sync::DirectSyncStatus::from_server(server, host));
+        }
         // Agents' commits credit Crosspond (always on Cloud, else per the
         // device's setting).
         core.registry
@@ -1760,7 +1919,9 @@ impl Engine {
                 .borrow()
                 .iter()
                 .filter(|chat| chat.device_id == preview_device)
-                .filter_map(|chat| Some((chat.id.clone(), std::path::PathBuf::from(chat.cwd.clone()?))))
+                .filter_map(|chat| {
+                    Some((chat.id.clone(), std::path::PathBuf::from(chat.cwd.clone()?)))
+                })
                 .collect(),
             terminals: preview_terminals.chats(),
             reserved_ports: zeron_harness::agent_ports::reserved(),
@@ -1837,9 +1998,10 @@ impl Engine {
         zeron_update::set_before_restart(move || {
             // Only this process's live engine restarts it: with its graph
             // gone there is nothing left to prepare.
-            let (Some(version_change_docs), Some(version_change_registry)) =
-                (version_change_docs.upgrade(), version_change_registry.upgrade())
-            else {
+            let (Some(version_change_docs), Some(version_change_registry)) = (
+                version_change_docs.upgrade(),
+                version_change_registry.upgrade(),
+            ) else {
                 return;
             };
             // No more deltas from here (a debounced registry save is whole
@@ -1875,6 +2037,15 @@ impl Engine {
         if !runner::is_cloud_platform() {
             zeron_harness::acp::prewarm_managed_adapters();
         }
+        // GUI machines (issue #412): install the operation helper from this
+        // build's distribution, reclaim what a previous engine left behind,
+        // then keep watching for idle machines and closed tasks. A device with
+        // no smolvm boots exactly as before; `desktop` says what is missing
+        // when it is first called.
+        let core = std::sync::Arc::new(core);
+        if !runner::is_cloud_platform() {
+            core.start_desktops(config.data_dir.clone());
+        }
 
         let host_relay = edge.as_ref().filter(|_| edge_remote).map(|edge| {
             let mut link_config =
@@ -1890,10 +2061,15 @@ impl Engine {
             // peer's edge stamps it and the peer knows who's asking
             // (`Caller::Peer{device}`); without a key, dials go unstamped.
             let (proof_dir, proof_device) = (config.data_dir.clone(), core.device_id.clone());
-            link_config.caller_proof = Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
+            link_config.caller_proof =
+                Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
                 let (key, signature) =
                     plugins::signing::device_link_proof(&proof_dir, target, conn_id, ts)?;
-                Some(zeron_rpc::CallerProof { device: proof_device.clone(), key, signature })
+                    Some(zeron_rpc::CallerProof {
+                        device: proof_device.clone(),
+                        key,
+                        signature,
+                    })
             }));
             let links = zeron_rpc::LinkCache::new(link_config);
             let links_for_presence = links.clone();
@@ -2364,6 +2540,19 @@ mod direct_bind_tests {
         for addr in addrs {
             assert_ne!(addr, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
         }
+    }
+
+    /// A display name is not an address: with no tailnet and no operator-set
+    /// host, the string advertises loopback, never the machine name (a review
+    /// caught the first cut putting `CRCRのMac Studio` into a URL).
+    #[test]
+    fn with_no_tailnet_the_advertised_address_is_loopback_not_the_machine_name() {
+        let config = DirectServeConfig::new(47821);
+        assert_eq!(
+            super::advertise_host(&config),
+            "127.0.0.1",
+            "a machine name resolves nowhere"
+        );
     }
 
     #[test]

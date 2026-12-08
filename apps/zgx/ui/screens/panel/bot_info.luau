@@ -40,6 +40,8 @@ local BotView = require("@app/screens/panel/bot_view")
 local ThreadsView = require("@app/screens/panel/bot_threads")
 local sessions = require("@account/sessions")
 local mcp = require("@account/mcp")
+local limits = require("@account/limits")
+local send_mode = require("@account/send_mode")
 local subbots = require("@account/subbots")
 local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
@@ -566,15 +568,273 @@ local function subbot_model_of_pick(value: string, effort: string?, fallback: st
 	return { inherit = false, harness = harness, model = declared_id(harness, value), reasoning = reasoning }
 end
 
--- The bot's `worker` (issues #307 and #316, ADR 0046 §2): the identity a thread
--- that names no subbot runs, which is the bot itself. It stands in the Model
--- group beside the Bot's own model (issue #365): those two are the only models
--- this bot sets, and a workflow role nobody bound runs the worker.
+-- A bot's thread limits (issue #406): how many threads one of its turns may
+-- start, how many of it may be open at once, and how many one of its tasks may
+-- hold. Each stepper shows the number that will actually bite — the bot's own
+-- where it sets one, this device's default otherwise — and the line under it
+-- says which of the two it is. A bot that has its own value can hand it back to
+-- the device's default, so the tier is never a number nobody can undo.
+local ThreadLimits = ui.component(function(props: { bot: string }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	-- (This device's defaults, for the rows that follow them.)
+	ui.effect(function()
+		if limits.now:get().state ~= "ready" then
+			pcall(limits.load)
+		end
+	end)
+	local function own(key: string): number?
+		local b = live:get()
+		if b == nil then
+			return nil
+		end
+		return (limits.of(b) :: any)[key]
+	end
+	local function effective(key: string): number
+		local b = live:get()
+		if b == nil then
+			return ((limits.range :: any)[key]).default
+		end
+		return (limits.resolved(b) :: any)[key]
+	end
+	local function write(key: string, value: number?)
+		local b = live:peek()
+		if b == nil then
+			return
+		end
+		local next_limits = limits.of(b)
+		;(next_limits :: any)[key] = value
+		limits.write(props.bot, next_limits):after(function() end, function(err: any)
+			toast.show {
+				title = locale.s("panel.bot_info.limits.failed"),
+				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+				tone = "danger",
+			}
+		end)
+	end
+	-- One row: its name, its stepper, and where its number comes from.
+	local function row(key: string, id: string, label: string): Node
+		local range = (limits.range :: any)[key]
+		local value = ui.use_state(effective(key))
+		-- (The row follows what the bot holds: a write lands on `WatchBots`, and
+		-- the pane reads the bot rather than keeping a copy of a pick.)
+		local seen = ui.use_state("")
+		ui.effect(function()
+			local want = `{effective(key)}/{tostring(own(key))}`
+			if want == seen:peek() then
+				return
+			end
+			seen:set(want)
+			value:set(effective(key))
+		end)
+		local is_own = function(): boolean
+			return own(key) ~= nil
+		end
+		return ui.column {
+			w_full = true,
+			gap = "$zeron.space.hair",
+			py = ui.raw(6, "a field stands a little taller than the rows around it, so two lines of a value read as one row"),
+			ui.text { label, w_full = true, text_size = SUB, color = "$text.tertiary" },
+			ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$space.2",
+				ui.div {
+					id = id,
+					w = 132,
+					shrink = 0,
+					ds.NumberStepper {
+						value = value,
+						min = range.min,
+						max = range.max,
+						step = 1,
+						size = "sm",
+						name = label,
+						on_change = function(n: number)
+							write(key, n)
+						end,
+					},
+				},
+				ui.text {
+					function(): string
+						if is_own() then
+							return locale.s("panel.bot_info.limits.its_own")
+						end
+						return locale.s("panel.bot_info.limits.from_device", { n = effective(key) })
+					end,
+					grow = 1,
+					min_w = 0,
+					wrap = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+				ui.show(is_own, ds.IconButton {
+					id = `{id}-reset`,
+					icon = "refresh",
+					label = locale.s("panel.bot_info.limits.reset", { label = label }),
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						write(key, nil)
+					end,
+				}),
+			},
+		}
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.limits.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		row("perTurn", "panel-bot-info-limits-per-turn", locale.s("panel.bot_info.limits.per_turn")),
+		row("openPerBot", "panel-bot-info-limits-open", locale.s("panel.bot_info.limits.open_per_bot")),
+		row("maxPerTask", "panel-bot-info-limits-task", locale.s("panel.bot_info.limits.max_per_task")),
+	}
+end)
+
+-- How a message sent while one of this bot's turns runs reaches it (issue
+-- #428): the bot's own choice, or this device's default where it sets none.
+-- One segmented track, and the line under it says whose word it is — with a
+-- reset where it is the bot's own, so a bot can be handed back to the device's
+-- answer without editing anything else.
+local SendMode = ui.component(function(props: { bot: string }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	-- (This device's default, for the line that follows it.)
+	ui.effect(function()
+		if send_mode.now:get().state ~= "ready" then
+			pcall(send_mode.load)
+		end
+	end)
+	local function word(mode: string?): string
+		return if mode == "steer"
+			then locale.s("panel.bot_info.send_mode.steer")
+			else locale.s("panel.bot_info.send_mode.queue")
+	end
+	local function own(): string?
+		local b = live:get()
+		return if b == nil then nil else send_mode.of(b)
+	end
+	local function effective(): string
+		local b = live:get()
+		return if b == nil then send_mode.DEFAULT else send_mode.resolved(b)
+	end
+	local function write(mode: string?)
+		local b = live:peek()
+		if b == nil then
+			return
+		end
+		send_mode.write(props.bot, mode):after(function() end, function(err: any)
+			toast.show {
+				title = locale.s("panel.bot_info.send_mode.failed"),
+				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+				tone = "danger",
+			}
+		end)
+	end
+	local value = ui.use_state(effective())
+	-- (The row follows what the bot holds: a write lands on `WatchBots`, and
+	-- the pane reads the bot rather than keeping a copy of a pick. The last
+	-- value the row wrote keeps a value the engine sent from turning into a
+	-- second write — `Segmented` sets its value and calls nothing.)
+	local seen = ui.use_state("")
+	local wrote = ui.use_state(effective())
+	ui.effect(function()
+		local want = `{effective()}/{tostring(own())}`
+		if want == seen:peek() then
+			return
+		end
+		seen:set(want)
+		wrote:set(effective())
+		value:set(effective())
+	end)
+	ui.effect(function()
+		local picked = value:get()
+		if picked == wrote:peek() then
+			return
+		end
+		wrote:set(picked)
+		write(picked)
+	end)
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		py = ui.raw(6, "a field stands a little taller than the rows around it, so two lines of a value read as one row"),
+		ui.text {
+			locale.t("panel.bot_info.send_mode.label"),
+			w_full = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			ui.div {
+				id = "panel-bot-info-send-mode",
+				shrink = 0,
+				ds.Segmented {
+					value = value,
+					label = locale.t("panel.bot_info.send_mode.label"),
+					options = {
+						{ value = "queue", label = locale.t("panel.bot_info.send_mode.queue") },
+						{ value = "steer", label = locale.t("panel.bot_info.send_mode.steer") },
+					},
+				},
+			},
+			ui.text {
+				function(): string
+					local mine = own()
+					if mine ~= nil then
+						return locale.s("panel.bot_info.send_mode.its_own")
+					end
+					return locale.s("panel.bot_info.send_mode.from_device", { mode = word(send_mode.now:get().settings) })
+				end,
+				grow = 1,
+				min_w = 0,
+				wrap = true,
+				text_size = SUB,
+				color = "$text.tertiary",
+			},
+			ui.show(function(): boolean
+				return own() ~= nil
+			end, ds.IconButton {
+				id = "panel-bot-info-send-mode-reset",
+				icon = "refresh",
+				label = locale.s("panel.bot_info.send_mode.reset", { label = locale.s("panel.bot_info.send_mode.label") }),
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					write(nil)
+				end,
+			}),
+		},
+		ui.text {
+			locale.t("panel.bot_info.send_mode.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+	}
+end)
+
+-- What **threads** run (issues #307, #316, #365 and #387). This is the setting
+-- the `worker` subbot holds underneath, and the pane says it the way a person
+-- looks for it: a thread's model, not an entity. It stands in the Model group
+-- beside the bot's own conversation model, and it is the layer a workflow role
+-- falls back to.
 --
 -- Its model and read-only capability are the person's to set. What the engine
--- refuses reads as one quiet line — it cannot be retired, its name is reserved,
--- and its memory is the bot's — rather than three rows saying nothing a person
--- can change.
+-- refuses (it holds the bot's memory and name) is not a row here: nothing a
+-- person can change, and no word for an entity the pane is not about.
 local WorkerCard = ui.component(function(props: { bot: string }): Node
 	local live = ui.computed(function(): subbots.Subbot?
 		return subbots.worker(props.bot)
@@ -738,6 +998,234 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 	}
 end)
 
+-- A model as a role's picker reads it: the composer's spelling, "" where the
+-- layer names none.
+local function role_model_value(model: subbots.RoleModel?): string
+	if model == nil or model.model == nil then
+		return ""
+	end
+	local model_id = declared_id(model.harness, model.model) or model.model
+	return if model.harness == "" then model_id else `{model.harness}/{model_id}`
+end
+
+-- The composer's spelling read back as a role's model: the agent comes with the
+-- model, and an effort the picked model does not declare is let go rather than
+-- refused (the engine checks it again).
+local function role_model_of_pick(value: string, effort: string?, fallback: string?): subbots.RoleModel?
+	if value == "" then
+		return nil
+	end
+	local m = catalog_model(value)
+	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
+	local reasoning: string? = nil
+	for _, level in (if m then m.efforts else nil) or {} do
+		if level.value == effort then
+			reasoning = effort
+		end
+	end
+	return { harness = harness, model = declared_id(harness, value), reasoning = reasoning }
+end
+
+-- What a bot's workflow roles run, in the same words the account's page uses
+-- (issue #387): one row per role the templates name, the value the role runs
+-- *for this bot* (this bot's override, else the account's answer, else the
+-- thread model — said with the model it resolves to), and only the rows a person
+-- overrode here are theirs to change. Clearing an override hands the role back to
+-- the account, which is the "use the overall setting" the row says.
+local BotRoles = ui.component(function(props: { bot: string }): Node
+	local rows = ui.computed(function(): { subbots.RoleRow }
+		return subbots.bot_roles(props.bot)
+	end)
+	local asked = ui.use_state("")
+	ui.effect(function()
+		local bot = props.bot
+		if bot == "" or asked:peek() == bot then
+			return
+		end
+		asked:set(bot)
+		-- (The rows a role names read by their own names: the account's subbot
+		-- listing, and — like the bot's own listing — the roles a run resolves.)
+		if subbots.now:get().state == "looking" then
+			pcall(subbots.load)
+		end
+		pcall(subbots.load_bot_roles, bot)
+	end)
+	-- The account's listings, so a role's subbot has words rather than an id.
+	local function subbot_name(id: string?): string
+		if id == nil or id == "" then
+			return locale.s("panel.bot_info.roles.default")
+		end
+		local row = subbots.get(id)
+		return if row then row.name else id
+	end
+	local function failed(title: Message): (any) -> ()
+		return function(err: any)
+			toast.show {
+				title = title:get(),
+				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+				tone = "danger",
+			}
+			subbots.load_bot_roles(props.bot)
+		end
+	end
+	local function write(role: string, write: { subbot: string?, model: subbots.RoleModel?, clear_model: boolean? })
+		write.bot = props.bot
+		subbots.set_role(role, write):after(function()
+			subbots.load_bot_roles(props.bot)
+		end, failed(locale.t("panel.bot_info.roles.failed")))
+	end
+	-- What the row shows as its model: this bot's override, when it has one; the
+	-- resolved model otherwise (the account's answer or the thread model), said
+	-- in the row's own description.
+	local function shown(row: subbots.RoleRow): string
+		return if row.override_model then role_model_value(row.override_model) else subbots.resolved_model(row)
+	end
+	local function layer_words(row: subbots.RoleRow): string
+		if row.override_model then
+			return locale.s("panel.bot_info.roles.override")
+		end
+		local r = row.resolved
+		if r == nil then
+			-- (No resolution to read — a role this device could not resolve yet.)
+			return locale.s("panel.bot_info.roles.unset")
+		end
+		local words = if r.layer == "account default"
+			then locale.s("panel.bot_info.roles.account")
+			else locale.s("panel.bot_info.roles.thread_model")
+		local model = subbots.resolved_model(row)
+		return if model == ""
+			then locale.s("panel.bot_info.roles.inherited_unset", { layer = words })
+			else locale.s("panel.bot_info.roles.inherited", { layer = words, model = model })
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.roles.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		ui.each(rows, function(row: subbots.RoleRow): Node
+			return ui.column {
+				w_full = true,
+				gap = "$zeron.space.hair",
+				id = `panel-bot-info-role-{row.role}`,
+				py = ui.raw(6, "a field stands a little taller than the rows around it, so two lines of a value read as one row"),
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ui.text {
+						row.role,
+						grow = 1,
+						min_w = 0,
+						truncate = true,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = "$text.primary",
+					},
+				},
+				-- Who fills the role for this bot: the overall setting's subbot
+				-- (the first choice, which clears an override) or one of this
+				-- profile's — the same item the account's page has.
+				ui.div {
+					id = `panel-bot-info-role-subbot-{row.role}`,
+					w_full = true,
+					ds.Select {
+						value = ui.computed(function(): string
+							return if row.override_subbot then row.override_subbot else ""
+						end),
+						name = row.role,
+						w_full = true,
+						options = function(): { any }
+							local out: { any } = {
+								{
+									value = "",
+									label = locale.s("panel.bot_info.roles.subbot_overall", { subbot = subbot_name(row.subbot) }),
+								},
+							}
+							for _, s in subbots.pickable() do
+								table.insert(out, { value = s.id, label = s.name, description = subbots.describe(s) })
+							end
+							return out
+						end,
+						on_change = function(value: string)
+							if value == "" then
+								write(row.role, { clear_subbot = true })
+								return
+							end
+							write(row.role, { subbot = value })
+						end,
+					},
+				},
+				ui.div {
+					w_full = true,
+					ds.ModelSetting {
+						id = `panel-bot-info-role-model-{row.role}`,
+						model = function(): string
+							return shown(row)
+						end,
+						effort = function(): string?
+							local m = if row.override_model then row.override_model else nil
+							return if m then m.reasoning else nil
+						end,
+						none = locale.s("panel.bot_info.roles.unset"),
+						label = locale.s("panel.bot_info.field.model"),
+						harnesses = function(): { ds.Harness }
+							return (chat_store.catalog:get() :: any).harnesses or {}
+						end,
+						models = function(): { ds.Model }
+							return (chat_store.catalog:get() :: any).models or {}
+						end,
+						loading = function(): boolean
+							return chat_store.catalog:get().state ~= "ready"
+						end,
+						panel_width = 280,
+						on_write = function(value: string, effort: string?, _revert: () -> ())
+							local fallback = if row.override_model then row.override_model.harness else nil
+							local model = role_model_of_pick(value, effort, fallback)
+							if model == nil then
+								write(row.role, { clear_model = true })
+								return
+							end
+							write(row.role, { model = model })
+						end,
+						on_clear = function(_revert: (() -> ())?)
+							write(row.role, { clear_model = true })
+						end,
+					},
+				},
+				ui.text {
+					function(): string
+						return layer_words(row)
+					end,
+					w_full = true,
+					wrap = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+			}
+		end, {
+			key = function(row: subbots.RoleRow): string
+				return row.role
+			end,
+			w_full = true,
+		}),
+		ui.show(function(): boolean
+			return #rows:get() == 0
+		end, ui.text {
+			locale.t("panel.bot_info.roles.empty"),
+			w_full = true,
+			wrap = true,
+			py = "$space.1",
+			text_size = SUB,
+			color = "$text.tertiary",
+		}),
+	}
+end)
+
 -- The projects one bot may work in (ADR 0013, issue #305), as its row keeps
 -- them: `{spaceId, role?, linkedAt}`, the app's own project by id. What a
 -- project is (its name, folder, device) is the project's — `sessions.projects`,
@@ -784,7 +1272,7 @@ local BotProjects = ui.component(function(props: { bot: string }): Node
 	-- The links the bot's row holds, followed as `WatchBots` moves it (the
 	-- settings view is built once, so the list is this component's own
 	-- `ui.each` — a write landing adds or drops a row without the pane being
-	-- rebuilt, as the roles' rows do).
+	-- rebuilt).
 	local links = ui.computed(function(): { sessions.BotProject }
 		return link_of(props.bot)
 	end)
@@ -1480,6 +1968,205 @@ local function read_skills(chat: string, harness: string?)
 	end)
 end
 
+-- The bot's settings groups (the pane's own, and the Dashboard's
+-- `M.Settings`): one stack of cards, read from the bot's row, the MCP
+-- servers and the skills its agent declares.
+local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { any }, connected: number, skills: { string }): { Node }
+	local id = anchor
+	return {
+		group(id, "profile", locale.s("panel.bot_info.group.profile"), function(): string
+				return if bot then bot.name else ""
+			end, function(): Node
+				return ui.column {
+					w_full = true,
+					ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$space.2",
+						py = ui.raw(6, "the profile's face row, as a field's height"),
+						ds.Avatar {
+							seed = if bot then bot.id else "",
+							size = 20,
+							label = if bot then bot.name else "",
+						},
+						ui.text {
+							function(): string
+								return if bot then `@{bot.handle}` else ""
+							end,
+							grow = 1,
+							min_w = 0,
+							truncate = true,
+							text_size = "$font.size.sm",
+						},
+					},
+					if bot then name_field(bot.id) else nil,
+					field(locale.s("panel.bot_info.field.device"), (if bot then (device_name(bot.device) or bot.device) else "")),
+					field(locale.s("panel.bot_info.field.instructions"), "BOTS.md", locale.t("panel.bot_info.field.instructions_note")),
+				}
+			end),
+			-- One Model section (issues #106, #365 and #387): the three things a
+			-- person sets here — the model its own conversation runs (Conversation),
+			-- the model its threads run when no role says otherwise (Threads), and
+			-- what each workflow role runs **for this bot** (a bot's override of
+			-- the account's answer, with the resolved value shown and only the
+			-- overridden rows editable). Nothing is said about how a model is
+			-- resolved beyond the one line each role row carries (issue #158: the
+			-- docs' to explain). The picker names the agent itself, so there is no
+			-- separate Agent/harness line to read twice.
+			--
+			-- The account's own answers stay in Settings → Bots: a role is the same
+			-- job whichever bot's workflow runs it, and this card is only what this
+			-- bot says differently.
+			group(id, "model", locale.s("panel.bot_info.group.model"), function(): string
+				local model = if bot and bot.backend then bot.backend.model else nil
+				return model or locale.s("panel.bot_info.model.none")
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return ui.column {
+					w_full = true,
+					gap = "$zeron.space.hair",
+					part("panel-bot-info-model-part-bot", locale.s("panel.bot_info.model_part.bot")),
+					ui.column {
+						w_full = true,
+						gap = "$zeron.space.hair",
+						ui.text {
+							locale.t("panel.bot_info.model.bot_row"),
+							w_full = true,
+							text_size = SUB,
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
+						},
+						model_fields(bot.id),
+					},
+					rule(),
+					part("panel-bot-info-model-part-worker", locale.s("panel.bot_info.model_part.worker")),
+					WorkerCard { bot = bot.id },
+					rule(),
+					part("panel-bot-info-model-part-roles", locale.s("panel.bot_info.model_part.roles")),
+					BotRoles { bot = bot.id },
+				}
+			end),
+			-- How much it may fan out (issue #406): each cap its own value or this
+			-- device's default. The summary says the three, so a folded group
+			-- already answers what a thread start will be told.
+			group(id, "limits", locale.s("panel.bot_info.group.limits"), function(): string
+				local b = live_bot(id)
+				if b == nil then
+					return ""
+				end
+				local r = limits.resolved(b)
+				return locale.s("panel.bot_info.limits.summary", {
+					per_turn = r.perTurn,
+					open = r.openPerBot,
+					task = r.maxPerTask,
+				})
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return ThreadLimits { bot = bot.id }
+			end),
+			-- How a mid-turn message reaches it (issue #428): its own choice,
+			-- or this device's default where it sets none.
+			group(id, "send-mode", locale.s("panel.bot_info.group.send_mode"), function(): string
+				local b = live_bot(id)
+				if b == nil then
+					return ""
+				end
+				local mode = send_mode.resolved(b)
+				return if mode == "steer"
+					then locale.s("panel.bot_info.send_mode.steer"):get()
+					else locale.s("panel.bot_info.send_mode.queue"):get()
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return SendMode { bot = bot.id }
+			end),
+			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
+				local n = if bot then #link_of(bot.id) else 0
+				return if n == 0 then locale.s("panel.bot_info.projects.none") else locale.s("panel.bot_info.projects.summary", { n = n })
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return BotProjects { bot = bot.id }
+			end),
+			group(id, "mcp", locale.s("panel.bot_info.group.mcp"), function(): string
+				return locale.s("panel.bot_info.mcp.summary", { connected = connected, total = #servers })
+			end, function(): Node
+				if #servers == 0 then
+					return nothing("panel-bot-info-mcp-empty", locale.s("panel.bot_info.mcp.empty"))
+				end
+				local rows: { Node } = {}
+				for _, s in servers do
+					table.insert(rows, ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$space.2",
+						py = "$space.1",
+						ui.div {
+							w = 6,
+							h = 6,
+							shrink = 0,
+							rounded = "$radius.full",
+							bg = if s.status == "connected"
+								then "$zeron.status.done"
+								elseif s.status == "needsAuth" or s.status == "reauthRequired" or s.status == "error" then "$zeron.status.failed"
+								else "$text.tertiary",
+						},
+						ui.text { s.agentName or s.name, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm" },
+						ui.text {
+							if s.status == "connected"
+								then locale.s("panel.bot_info.mcp.connected")
+								elseif s.enabled then locale.s("panel.bot_info.mcp.problem")
+								else locale.s("panel.bot_info.mcp.off"),
+							shrink = 1,
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+					})
+				end
+				return ui.column { w_full = true, table.unpack(rows) }
+			end),
+			group(id, "skills", locale.s("panel.bot_info.group.skills"), function(): string
+				return tostring(#skills)
+			end, function(): Node
+				if #skills == 0 then
+					return nothing("panel-bot-info-skills-empty", locale.s("panel.bot_info.skills.empty"))
+				end
+				local chips: { Node } = {}
+				for _, name in skills do
+					table.insert(chips, badge.Badge { name, tone = "neutral", size = "sm" })
+				end
+				return ui.row { w_full = true, gap = "$space.1", flex_wrap = true, py = "$space.1", table.unpack(chips) }
+			end),
+			group(id, "memory", locale.s("panel.bot_info.group.memory"), function(): string
+				return "MEMORY.md"
+			end, function(): Node
+				return ui.column {
+					w_full = true,
+					field("MEMORY.md", "memory/"),
+					ui.text {
+						locale.t("panel.bot_info.memory.note"),
+						w_full = true,
+						wrap = true,
+						py = "$space.1",
+						text_size = SUB,
+						color = "$text.tertiary",
+					},
+				}
+			end),
+			group(id, "automations", locale.s("panel.bot_info.group.automations"), function(): string
+				return "0"
+			end, function(): Node
+				return nothing("panel-bot-info-automations-settings", locale.s("panel.bot_info.automations_empty"))
+			end),
+	}
+end
+
 function M.Pane(props: Props): Node
 	local chat = ui.computed(function(): string?
 		return props.chat()
@@ -2030,15 +2717,14 @@ function M.Pane(props: Props): Node
 		}
 	end
 
+
 	-- The bot's settings: a vertical stack of groups, each folded to its
-	-- summary. Narrow first — every value wraps under its name rather than
-	-- crossing the pane's edge.
-	local function settings(): Node
-		local id = chat:peek() or ""
-		local c = ctx:peek()
-		local bot = if c then c.bot else nil
+	-- summary (one implementation, shared with the Dashboard: `M.Settings`).
+	local function groups_for(anchor: string, which: sessions.Bot?): { Node }
+		local id = anchor
+		local bot = which
 		local harness = if bot and bot.backend then bot.backend.harness else nil
-		if c then
+		if bot then
 			read_skills(id, harness)
 		end
 		local servers = mcp.now:get().servers or {}
@@ -2049,6 +2735,10 @@ function M.Pane(props: Props): Node
 			end
 		end
 		local skills = skills_of:get()[id] or {}
+		return settings_groups(id, bot, servers, connected, skills)
+	end
+
+	local function settings(): Node
 		return ui.column {
 			id = "panel-bot-info-settings",
 			w_full = true,
@@ -2063,153 +2753,7 @@ function M.Pane(props: Props): Node
 				locale.s("panel.bot_info.back"),
 				BotView.OPS
 			),
-			group(id, "profile", locale.s("panel.bot_info.group.profile"), function(): string
-				return if bot then bot.name else ""
-			end, function(): Node
-				return ui.column {
-					w_full = true,
-					ui.row {
-						w_full = true,
-						items = "center",
-						gap = "$space.2",
-						py = ui.raw(6, "the profile's face row, as a field's height"),
-						ds.Avatar {
-							seed = if bot then bot.id else "",
-							size = 20,
-							label = if bot then bot.name else "",
-						},
-						ui.text {
-							function(): string
-								return if bot then `@{bot.handle}` else ""
-							end,
-							grow = 1,
-							min_w = 0,
-							truncate = true,
-							text_size = "$font.size.sm",
-						},
-					},
-					if bot then name_field(bot.id) else nil,
-					field(locale.s("panel.bot_info.field.device"), (if bot then (device_name(bot.device) or bot.device) else "")),
-					field(locale.s("panel.bot_info.field.instructions"), "BOTS.md", locale.t("panel.bot_info.field.instructions_note")),
-				}
-			end),
-			-- One Model section (issues #106 and #365): the two models this bot
-			-- sets — the one its own conversation runs (Bot) and the one its
-			-- threads run when no role says otherwise (Worker) — each a label and
-			-- its value, with nothing said about how a model is resolved (issue
-			-- #158: the docs' to explain). The picker names the agent itself, so
-			-- there is no separate Agent/harness line to read twice.
-			--
-			-- Which subbot fills a workflow role is not here: a role is the same
-			-- job whichever bot's workflow runs it, so that list is the account's,
-			-- in Settings → Bots (issue #365).
-			group(id, "model", locale.s("panel.bot_info.group.model"), function(): string
-				local model = if bot and bot.backend then bot.backend.model else nil
-				return model or locale.s("panel.bot_info.model.none")
-			end, function(): Node
-				if bot == nil then
-					return nil
-				end
-				return ui.column {
-					w_full = true,
-					gap = "$zeron.space.hair",
-					part("panel-bot-info-model-part-bot", locale.s("panel.bot_info.model_part.bot")),
-					ui.column {
-						w_full = true,
-						gap = "$zeron.space.hair",
-						ui.text {
-							locale.t("panel.bot_info.model.bot_row"),
-							w_full = true,
-							text_size = SUB,
-							weight = "$font.weight.medium",
-							color = "$text.secondary",
-						},
-						model_fields(bot.id),
-					},
-					rule(),
-					part("panel-bot-info-model-part-worker", locale.s("panel.bot_info.model_part.worker")),
-					WorkerCard { bot = bot.id },
-				}
-			end),
-			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
-				local n = if bot then #link_of(bot.id) else 0
-				return if n == 0 then locale.s("panel.bot_info.projects.none") else locale.s("panel.bot_info.projects.summary", { n = n })
-			end, function(): Node
-				if bot == nil then
-					return nil
-				end
-				return BotProjects { bot = bot.id }
-			end),
-			group(id, "mcp", locale.s("panel.bot_info.group.mcp"), function(): string
-				return locale.s("panel.bot_info.mcp.summary", { connected = connected, total = #servers })
-			end, function(): Node
-				if #servers == 0 then
-					return nothing("panel-bot-info-mcp-empty", locale.s("panel.bot_info.mcp.empty"))
-				end
-				local rows: { Node } = {}
-				for _, s in servers do
-					table.insert(rows, ui.row {
-						w_full = true,
-						items = "center",
-						gap = "$space.2",
-						py = "$space.1",
-						ui.div {
-							w = 6,
-							h = 6,
-							shrink = 0,
-							rounded = "$radius.full",
-							bg = if s.status == "connected"
-								then "$zeron.status.done"
-								elseif s.status == "needsAuth" or s.status == "reauthRequired" or s.status == "error" then "$zeron.status.failed"
-								else "$text.tertiary",
-						},
-						ui.text { s.agentName or s.name, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm" },
-						ui.text {
-							if s.status == "connected"
-								then locale.s("panel.bot_info.mcp.connected")
-								elseif s.enabled then locale.s("panel.bot_info.mcp.problem")
-								else locale.s("panel.bot_info.mcp.off"),
-							shrink = 1,
-							text_size = SUB,
-							color = "$text.tertiary",
-						},
-					})
-				end
-				return ui.column { w_full = true, table.unpack(rows) }
-			end),
-			group(id, "skills", locale.s("panel.bot_info.group.skills"), function(): string
-				return tostring(#skills)
-			end, function(): Node
-				if #skills == 0 then
-					return nothing("panel-bot-info-skills-empty", locale.s("panel.bot_info.skills.empty"))
-				end
-				local chips: { Node } = {}
-				for _, name in skills do
-					table.insert(chips, badge.Badge { name, tone = "neutral", size = "sm" })
-				end
-				return ui.row { w_full = true, gap = "$space.1", flex_wrap = true, py = "$space.1", table.unpack(chips) }
-			end),
-			group(id, "memory", locale.s("panel.bot_info.group.memory"), function(): string
-				return "MEMORY.md"
-			end, function(): Node
-				return ui.column {
-					w_full = true,
-					field("MEMORY.md", "memory/"),
-					ui.text {
-						locale.t("panel.bot_info.memory.note"),
-						w_full = true,
-						wrap = true,
-						py = "$space.1",
-						text_size = SUB,
-						color = "$text.tertiary",
-					},
-				}
-			end),
-			group(id, "automations", locale.s("panel.bot_info.group.automations"), function(): string
-				return "0"
-			end, function(): Node
-				return nothing("panel-bot-info-automations-settings", locale.s("panel.bot_info.automations_empty"))
-			end),
+			table.unpack(groups_for(chat:peek() or "", if ctx:peek() then ctx:peek().bot else nil)),
 		}
 	end
 
@@ -2438,6 +2982,30 @@ function M.Pane(props: Props): Node
 				end, { w_full = true }),
 			},
 		},
+	}
+end
+
+-- The bot's settings groups, for a surface of its own (the Bot Dashboard,
+-- under its own back row: issue #425): the same cards the pane's gear
+-- draws, read from the bot's row — one implementation, so the two can never
+-- say different things.
+function M.Settings(props: { bot: sessions.Bot }): Node
+	local bot = props.bot
+	local harness = if bot.backend then bot.backend.harness else nil
+	read_skills(bot.conversation or "", harness)
+	local servers = mcp.now:get().servers or {}
+	local connected = 0
+	for _, s in servers do
+		if s.enabled and s.status == "connected" then
+			connected += 1
+		end
+	end
+	local skills = skills_of:get()[bot.conversation or ""] or {}
+	return ui.column {
+		id = "bot-dashboard-settings",
+		w_full = true,
+		gap = SECTION_GAP,
+		settings_groups(bot.conversation or "", bot, servers, connected, skills),
 	}
 end
 

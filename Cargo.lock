@@ -8485,6 +8485,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "zeron-desktop"
+version = "0.3.21"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "futures",
+ "png 0.18.1",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.20",
+ "tokio",
+ "tracing",
+ "uuid",
+ "zeron-harness",
+ "zeron-proto",
+]
+
+[[package]]
 name = "zeron-doc"
 version = "0.3.21"
 dependencies = [
@@ -8548,6 +8569,7 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zeron-client",
+ "zeron-desktop",
  "zeron-doc",
  "zeron-harness",
  "zeron-launch",

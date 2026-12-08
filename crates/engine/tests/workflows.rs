@@ -537,7 +537,8 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
         chat_id = rig.chat("ada").await;
         let tools = rig.tools(&chat_id);
 
-        // The bundled procedure is data the bot reads, not code it guesses at.
+        // The procedure is data the bot reads — a file in its home (issue #420),
+        // not code it guesses at.
         let skill = call(&tools, "workflow_skill", json!({})).await;
         let workflow = &skill["workflow"];
         assert_eq!(workflow["id"], "development");
@@ -1269,6 +1270,10 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
         "{prompt}"
     );
     assert!(prompt.contains("implementation-report"), "{prompt}");
+    assert!(
+        prompt.contains("A finding is a finding only when a run proves it"),
+        "the reviewer is told to break the change and to keep only proven findings: {prompt}"
+    );
 
     // What the review thread is offered: the run's read side, and the verdict.
     let review_tools = Tools::new(Arc::new(Crosspond::with_client(
@@ -2605,10 +2610,15 @@ async fn a_stage_fans_out_into_read_only_children_and_the_join_moves_it() {
         json!({ "stage": "review", "edge": "implement-review" }),
     )
     .await;
-    assert_eq!(
-        review["run"]["fanoutStages"],
-        json!(["implement", "review", "fix"])
-    );
+    // Issue #419: the fan-out stages are the template's, across every path, so
+    // the list is the whole vocabulary's rather than the default route's.
+    let fanout_stages = review["run"]["fanoutStages"].as_array().expect("a list");
+    for stage in ["implement", "review", "fix", "root-cause", "change"] {
+        assert!(
+            fanout_stages.iter().any(|known| known == stage),
+            "the fan-out stages do not name `{stage}`: {fanout_stages:?}"
+        );
+    }
 
     // Two independent children, each with its own brief.
     let fanned = call(
@@ -6649,5 +6659,882 @@ async fn a_loop_back_and_then_an_approval_merges_once() {
         rig.forge.merges(),
         [pull_request],
         "the approval is what merges, once"
+    );
+}
+
+/// Issue #420: the engine's default method is the same kind of thing as a
+/// method a bot writes — a file in its home, seeded once. A new bot's home
+/// carries `workflows/development.yaml` and `.md`; listing reports it exactly
+/// as it reports a hand-written template (`bundled: false`, `hasSkill: true`),
+/// `workflow_skill` returns the file's markdown, and an edit to the file is
+/// what the next run reads — with no restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    // Creating the bot made the home: the pair is there, seeded, and readable.
+    let workflows = rig.home("ada").join("workflows");
+    let yaml = workflows.join("development.yaml");
+    let md = workflows.join("development.md");
+    assert!(yaml.is_file(), "the template is seeded, not compiled in");
+    assert!(md.is_file(), "the procedure is seeded beside it");
+    let seeded_yaml = std::fs::read_to_string(&yaml).unwrap();
+    assert!(seeded_yaml.contains("# zeron-seed: "), "{seeded_yaml}");
+    assert_eq!(
+        std::fs::read_to_string(&md).unwrap(),
+        zeron_engine::workflows::DEVELOPMENT_SKILL
+    );
+    let tools = rig.tools(&chat);
+
+    // Listed like any other template: the bot's own file, not the engine's.
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    assert_eq!(listed["rejected"], json!([]), "{listed}");
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .unwrap_or_else(|| panic!("the seeded development is offered: {listed}"));
+    assert_eq!(development["bundled"], json!(false), "{development}");
+    assert_eq!(development["hasSkill"], json!(true), "{development}");
+    assert_eq!(development["skillFile"], json!("development.md"));
+    assert_eq!(development["staleSeeded"], json!(false));
+    // Issue #419: the one template carries every route's stages and names them
+    // as paths, so the default route is a path rather than the whole stage list.
+    assert_eq!(
+        development["paths"][0]["name"],
+        json!("feature"),
+        "{development}"
+    );
+    assert_eq!(
+        development["paths"][0]["stages"],
+        json!(["implement", "review", "fix", "merge-proposal", "done"])
+    );
+
+    // The procedure the tool hands back is the file's own text: editing the
+    // markdown at home changes what the bot reads, with no engine in between.
+    std::fs::write(&md, "# Development, as we do it here\n").unwrap();
+    let skill = call(
+        &tools,
+        "workflow_skill",
+        json!({ "workflow": "development" }),
+    )
+    .await;
+    assert_eq!(
+        skill["workflow"]["skill"],
+        "# Development, as we do it here\n"
+    );
+
+    // Editing the seeded YAML changes the next run's stages, and a run already
+    // in flight keeps the copy it was born with (ADR 0030). The edit is while
+    // the engine is running: no restart, no second store.
+    std::fs::write(&yaml, seeded_yaml.replace("    limit: 3", "    limit: 5")).unwrap();
+    let edited = call(&tools, "workflow_templates", json!({})).await;
+    let development = edited["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("still offered");
+    let fix_loop = development["loops"]
+        .as_array()
+        .expect("the edges it counts")
+        .iter()
+        .find(|looped| looped["edge"] == "review-fix")
+        .expect("the fix loop");
+    assert_eq!(fix_loop["limit"], json!(5), "{development}");
+    assert_eq!(development["bundled"], json!(false));
+
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the edit is what runs"] }),
+    )
+    .await;
+    assert_eq!(started["run"]["template"]["id"], "development");
+    let started_loop = started["run"]["template"]["loops"]
+        .as_array()
+        .expect("the frozen edges")
+        .iter()
+        .find(|looped| looped["edge"] == "review-fix")
+        .expect("the fix loop");
+    assert_eq!(
+        started_loop["limit"],
+        json!(5),
+        "the file's edit is the run"
+    );
+
+    // A second listing after a fresh assembly is still the bot's file: nothing
+    // reseeded over the edit.
+    let again = call(&rig.tools(&chat), "workflow_templates", json!({})).await;
+    let development = again["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("offered");
+    assert_eq!(development["bundled"], json!(false));
+}
+
+/// Issue #444: a home made before #421 has no `workflows/` pair, and it never
+/// gets one from being made again — so the boot walk seeds it, and a home made
+/// after the boot is seeded as it is made. The `.seeded` record still keeps a
+/// deleted pair deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_home_is_seeded_at_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    // The shape a pre-#421 profile has: a bot and its home, with no pair, made
+    // before the engine that seeds one.
+    {
+        let rig = Rig::at(&path);
+        rig.chat("ada").await;
+        rig.core.workspace.flush();
+    }
+    let home = path.join("bots").join("ada");
+    let workflows = home.join("workflows");
+    // Delete the seeded pair and the record, and put an empty `workflows/`
+    // folder there instead — a home this device shows for a bot that existed
+    // before the seed shipped.
+    std::fs::remove_dir_all(&workflows).unwrap();
+    std::fs::create_dir_all(&workflows).unwrap();
+    assert!(std::fs::read_dir(&workflows).unwrap().next().is_none());
+
+    // A shutdown saves the registry a second boot reads back; the boot then
+    // walks the rows and seeds the home that is already there.
+    let rig = Rig::at(&path);
+    assert!(workflows.join("development.yaml").is_file());
+    assert!(workflows.join("development.md").is_file());
+    assert!(workflows.join(".seeded").is_file());
+    // The home's own files are untouched: the seed is not an `ensure_home`.
+    assert!(home.join("BOTS.md").is_file());
+
+    // A new bot made after the boot is seeded by its create, and a subbot's own
+    // home as its row is made.
+    let chat = rig.chat("bob").await;
+    let bob = path.join("bots").join("bob").join("workflows");
+    assert!(bob.join("development.yaml").is_file());
+    rig.rpc(
+        methods::CREATE_SUBBOT,
+        json!({
+            "subbotId": "ada-reviewer",
+            "name": "reviewer",
+            "scope": "own",
+            "ownerBotId": "ada",
+        }),
+    )
+    .await
+    .expect("createSubbot");
+    let reviewer = path.join("bots").join("ada-reviewer").join("workflows");
+    assert!(
+        reviewer.join("development.yaml").is_file(),
+        "a subbot home is seeded as it is made"
+    );
+
+    // A pair deleted after the record is there stays deleted (issue #80): the
+    // seed never writes it back, and the engine's own copy answers.
+    std::fs::remove_file(bob.join("development.yaml")).unwrap();
+    std::fs::remove_file(bob.join("development.md")).unwrap();
+    let tools = rig.tools(&chat);
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("the engine's copy");
+    assert_eq!(development["bundled"], json!(true), "{development}");
+    assert!(!bob.join("development.yaml").exists());
+
+    // And the first bot's pair is still the file it was seeded with: an
+    // existing home is seeded once, not synced.
+    assert!(workflows.join("development.yaml").is_file());
+}
+
+/// Issue #444: the boot walk is not the only path an existing home has to take.
+/// A home that is unseeded when the engine is already running — a bot whose
+/// `workflows/` was made by something else, or a home that appeared later — is
+/// seeded before its turn, from the skill sync every turn already goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unseeded_home_reaches_the_pair_before_its_turn() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let workflows = rig.home("ada").join("workflows");
+    // The home a pre-#421 device shows: no pair, no record, nothing seeded.
+    std::fs::remove_dir_all(&workflows).unwrap();
+
+    // A thread of the bot runs: its turn's skill sync seeds the home it stands
+    // in, with no restart and no create.
+    rig.rpc(
+        methods::SPAWN_BOT_THREAD,
+        json!({ "botId": "ada", "brief": "walk the parser fix to a review" }),
+    )
+    .await
+    .expect("spawnBotThread");
+    // The record is written last, so waiting for it waits for the whole seed.
+    rig.wait_for("the thread's turn reached the skill sync", |_| {
+        workflows.join(".seeded").is_file()
+    })
+    .await;
+    assert!(workflows.join("development.yaml").is_file());
+    assert!(workflows.join("development.md").is_file());
+    // The home's files are the person's, untouched by the seed.
+    assert!(rig.home("ada").join("BOTS.md").is_file());
+
+    // Deleted after the record, it stays deleted even as turns keep running.
+    std::fs::remove_file(workflows.join("development.yaml")).unwrap();
+    rig.rpc(
+        methods::SPAWN_BOT_THREAD,
+        json!({ "botId": "ada", "brief": "and one more turn, to be sure" }),
+    )
+    .await
+    .expect("spawnBotThread");
+    rig.wait_for("the second thread ran", |rig| {
+        rig.runs()
+            .iter()
+            .filter(|(prompt, _)| prompt.contains("one more turn"))
+            .count()
+            == 1
+    })
+    .await;
+    assert!(
+        !workflows.join("development.yaml").exists(),
+        "a deleted pair stays deleted (issue #80)"
+    );
+    let listed = call(&rig.tools(&chat), "workflow_templates", json!({})).await;
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("the engine's copy");
+    assert_eq!(development["bundled"], json!(true), "{development}");
+}
+
+/// Issue #420: deleting the seeded file is answered by the engine's own copy,
+/// and the reply says which copy answered — the fallback is named rather than
+/// silent. A file that does not load is the same case, with its reason kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let workflows = rig.home("ada").join("workflows");
+    let yaml = workflows.join("development.yaml");
+    let md = workflows.join("development.md");
+    let tools = rig.tools(&chat);
+    let seeded_skill = std::fs::read_to_string(&md).unwrap();
+
+    // Deleted: the engine's copy answers, and the list says so. The engine
+    // never writes the file back (issue #80).
+    std::fs::remove_file(&yaml).unwrap();
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("the engine's copy");
+    assert_eq!(development["bundled"], json!(true), "{development}");
+    assert_eq!(development["hasSkill"], json!(true));
+    let skill = call(
+        &tools,
+        "workflow_skill",
+        json!({ "workflow": "development" }),
+    )
+    .await;
+    assert_eq!(skill["workflow"]["skill"], seeded_skill);
+    // A run with no workflow named still starts: the default is not something a
+    // deleted file can take away.
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the default still walks"] }),
+    )
+    .await;
+    assert_eq!(started["run"]["stage"], "implement", "{started}");
+
+    // Broken: refused by name with its reason, and the engine's copy still
+    // answers. Which copy answered is the `bundled` flag.
+    std::fs::write(&yaml, "title: Development\nstages: [implement, review\n").unwrap();
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let rejected = listed["rejected"]
+        .as_array()
+        .expect("rejected")
+        .iter()
+        .find(|row| row["id"] == "development")
+        .expect("the broken file is named");
+    assert!(
+        rejected["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("YAML"),
+        "{rejected}"
+    );
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("the engine's copy");
+    assert_eq!(development["bundled"], json!(true), "{development}");
+    // A second start is refused because one run is live, not because the file
+    // is broken: the default is still the default.
+    let refusal = refused(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["another"] }),
+    )
+    .await;
+    assert!(refusal.contains("already"), "{refusal}");
+}
+
+/// Issue #419: one template, named routes. A run started on a path begins where
+/// that path begins, and a stage the path excludes is never entered, never
+/// offered by `nextStages`, and never recorded in history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_on_a_path_never_enters_a_stage_the_path_excludes() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "feature",
+            "criteria": ["the parser rejects an unknown stage"],
+        }),
+    )
+    .await;
+    assert_eq!(started["run"]["stage"], "implement", "{started}");
+    assert_eq!(started["run"]["path"], "feature", "{started}");
+    assert_eq!(started["run"]["pathView"]["entry"], "implement", "{started}");
+    // The path is a name over stages the template already declares.
+    assert_eq!(started["run"]["paths"][0], "feature", "{started}");
+    assert_eq!(started["run"]["nextStages"], json!(["review"]));
+    for excluded in ["reproduce", "measure", "characterize", "attempt"] {
+        assert!(
+            !started["run"]["nextStages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|stage| stage == excluded),
+            "a `feature` run is offered `{excluded}`: {started}"
+        );
+    }
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    // A stage the path excludes is refused by name, and nothing moves.
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "measure", "edge": "implement-review" }),
+    )
+    .await;
+    assert!(refusal.contains("measure"), "{refusal}");
+    assert!(refusal.contains("feature"), "{refusal}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.stage, "implement");
+    assert!(
+        run.history.iter().all(|step| step.to != "measure"),
+        "an excluded stage is never recorded: {:?}",
+        run.history
+    );
+
+    // The default walk is unchanged: the same deliverables and edges as before
+    // paths existed, because `feature` is the route the template always walked.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the parser refuses it by name" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    assert_eq!(handed["run"]["loopsView"]["implement-review"]["count"], 1);
+}
+
+/// Issue #419's acceptance: a `bug-fix` run whose `root-cause` verdict is
+/// `no-change` reaches `done` with the report as its conclusion and never enters
+/// `fix`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bug_fix_run_reaches_done_on_no_change_without_entering_fix() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "bug-fix",
+            "criteria": ["the parser accepts the documented spelling"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "reproduce", "{started}");
+    assert_eq!(started["run"]["nextStages"], json!(["root-cause"]));
+
+    // `reproduce` hands over the reproduction, and the engine walks to
+    // `root-cause` by itself.
+    let reproduced = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "repro-report",
+            "content": "cargo test rejects_unknown_stage: it passes; no defect.",
+        }),
+    )
+    .await;
+    assert_eq!(reproduced["run"]["stage"], "root-cause", "{reproduced}");
+    assert_eq!(
+        reproduced["run"]["contract"]["outcomes"],
+        json!(["defect", "no-change", "escalate"])
+    );
+
+    let rooted = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "root-cause-report",
+            "content": "the documented spelling is accepted on main; the report says so.",
+        }),
+    )
+    .await;
+    assert_eq!(rooted["run"]["stage"], "root-cause", "{rooted}");
+    let review_chat = rooted["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+
+    // The named outcome ends the run: the report is the conclusion, and no pull
+    // request is proposed for a change nobody made.
+    let judged = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "no-change",
+            "reason": "the reproduction shows no defect; the report is the answer",
+        }),
+    )
+    .await;
+    assert_eq!(judged["run"]["stage"], "done", "{judged}");
+    assert_eq!(judged["run"]["finished"], true, "{judged}");
+    assert_eq!(
+        judged["run"]["loopsView"]["root-cause-done"]["count"], 1,
+        "{judged}"
+    );
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.history.iter().all(|step| step.to != "fix"),
+        "a no-change run never enters `fix`: {:?}",
+        run.history
+    );
+    assert!(
+        run.history.iter().all(|step| step.to != "merge-proposal"),
+        "a no-change run proposes no merge: {:?}",
+        run.history
+    );
+    assert_eq!(
+        run.artifacts
+            .iter()
+            .filter(|artifact| artifact.name == "root-cause-report")
+            .count(),
+        1,
+        "the report is the run's conclusion"
+    );
+}
+
+/// Issue #419's acceptance: a `perf` run whose measurement finds the budget
+/// already met reaches `done` with the measurement, without a merge proposal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_perf_run_reaches_done_when_the_budget_is_already_met() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "perf",
+            "criteria": ["the import runs in under 200 ms"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "baseline", "{started}");
+    let baselined = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "baseline-report", "content": "the import takes 180 ms" }),
+    )
+    .await;
+    assert_eq!(baselined["run"]["stage"], "change", "{baselined}");
+    let measured = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "change-report", "content": "the change, smallest possible" }),
+    )
+    .await;
+    assert_eq!(measured["run"]["stage"], "measure", "{measured}");
+    let evidence = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "measurement-report",
+            "content": "the same measurement on main: 180 ms, inside the 200 ms budget",
+        }),
+    )
+    .await;
+    assert_eq!(evidence["run"]["stage"], "measure", "{evidence}");
+    let review_chat = evidence["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let judged = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "budget-met",
+            "reason": "the baseline was already inside the budget; the measurement is the result",
+        }),
+    )
+    .await;
+    assert_eq!(judged["run"]["stage"], "done", "{judged}");
+    assert_eq!(judged["run"]["loopsView"]["measure-done"]["count"], 1);
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.history.iter().all(|step| step.to != "merge-proposal"),
+        "a budget-met run merges nothing: {:?}",
+        run.history
+    );
+    // Issue #419, review round 1: `measure` declares `publish-pr`, but the
+    // `budget-met` outcome is a *conclusion*, not a proposal — the run ends on
+    // the measurement it handed over. So the forge sees the issue the start
+    // filed and no pull request at all: an orphan PR here would claim a change
+    // nobody made, which is the opposite of what `budget-met` says.
+    assert!(
+        run.publications
+            .iter()
+            .all(|row| row.step != zeron_proto::workflow::PublishStep::PullRequest),
+        "a budget-met run opens no pull request: {:?}",
+        run.publications
+    );
+    assert!(
+        !rig.forge
+            .requests()
+            .iter()
+            .any(|request| request.step == zeron_proto::workflow::PublishStep::PullRequest),
+        "the forge was asked for no pull request: {:?}",
+        rig.forge
+            .requests()
+            .iter()
+            .map(|request| request.step.as_str())
+            .collect::<Vec<_>>()
+    );
+}
+
+/// Issue #419's acceptance (`why`, issue #248's no-change): a `why` run's
+/// `decide` verdict `conclusion` reaches `done` with the decision report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_why_run_reaches_done_with_a_conclusion() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "why",
+            "criteria": ["the cause of the slow sync is named"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "observe", "{started}");
+
+    let observed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "evidence-report", "content": "the sync takes 40 s; logs at 10:01" }),
+    )
+    .await;
+    assert_eq!(observed["run"]["stage"], "interrogate", "{observed}");
+    let chained = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "why-chain", "content": "why 40 s? -> a whole-file rewrite per row" }),
+    )
+    .await;
+    assert_eq!(chained["run"]["stage"], "cause", "{chained}");
+    let rooted = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "cause-report",
+            "content": "the rewrite is per row; the experiment that excluded the network",
+        }),
+    )
+    .await;
+    let review_chat = rooted["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let confirmed = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "confirmed",
+            "reason": "the cause and its mechanism are proven",
+        }),
+    )
+    .await;
+    assert_eq!(confirmed["run"]["stage"], "decide", "{confirmed}");
+    let decided = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "decision-report",
+            "content": "accept for now: the rewrite is safe; watch the next release",
+        }),
+    )
+    .await;
+    assert_eq!(decided["run"]["stage"], "decide", "{decided}");
+    let second_chat = decided["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("the review chat")
+        .to_string();
+    assert_eq!(second_chat, review_chat, "one reviewer thread across stages");
+    let judged = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "conclusion",
+            "reason": "the decision follows from the proven cause",
+        }),
+    )
+    .await;
+    assert_eq!(judged["run"]["stage"], "done", "{judged}");
+    assert_eq!(judged["run"]["finished"], true, "{judged}");
+}
+
+/// Issue #419: a verdict naming an outcome its stage does not declare is
+/// refused by name, with nothing counted or moved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undeclared_outcome_is_refused_by_name_and_nothing_moves() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "perf",
+            "criteria": ["the import runs in under 200 ms"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "baseline-report", "content": "180 ms" }),
+    )
+    .await;
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "change-report", "content": "the change" }),
+    )
+    .await;
+    let evidence = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "measurement-report", "content": "still 180 ms" }),
+    )
+    .await;
+    let review_chat = evidence["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let refusal = refused(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "good-enough",
+            "reason": "it will do",
+        }),
+    )
+    .await;
+    assert!(refusal.contains("good-enough"), "{refusal}");
+    assert!(refusal.contains("budget-met"), "{refusal}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.stage, "measure", "nothing moved");
+    assert!(run.verdicts.is_empty(), "nothing was counted: {:?}", run.verdicts);
+    assert_eq!(run.loops.get("measure-done"), None);
+
+    // A stage that declares no outcomes refuses an `outcome` outright: `review`
+    // on every path is judged with the words it always had.
+    let other_chat = rig.chat("ada-secondary").await;
+    let plain_tools = rig.tools(&other_chat);
+    let plain = call(
+        &plain_tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["review is judged with the words it always had"],
+        }),
+    )
+    .await;
+    let plain_id = plain["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &plain_tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    assert_eq!(handed["run"]["contract"]["outcomes"], json!([]), "{handed}");
+    let plain_review = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let plain_review = review_tools(&rig, &plain_review, &plain_id);
+    let refusal = refused(
+        &plain_review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "no-change",
+            "reason": "nothing is broken",
+        }),
+    )
+    .await;
+    assert!(refusal.contains("no-change"), "{refusal}");
+    assert!(refusal.contains("declares none"), "{refusal}");
+    let run = rig.store().get(&plain_id).unwrap();
+    assert_eq!(run.stage, "review");
+    assert!(run.verdicts.is_empty(), "nothing was recorded");
+}
+
+/// Issue #419: an unknown path is refused at start by name, and a template that
+/// names a path with an undeclared stage is not offered (`rejected`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_path_and_a_broken_one_are_refused_by_name() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let refusal = refused(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "hotfix",
+            "criteria": ["it stops doing that"],
+        }),
+    )
+    .await;
+    assert!(refusal.contains("hotfix"), "{refusal}");
+    assert!(refusal.contains("bug-fix"), "{refusal}");
+    assert!(
+        rig.store().of_chat(&chat).is_none(),
+        "a refused start opened no run"
+    );
+
+    // A template whose path names a stage it does not declare is a load error,
+    // reported under `rejected` with its reason rather than offered.
+    rig.write_template(
+        "ada",
+        "broken-paths",
+        concat!(
+            "title: Broken paths\n",
+            "entry: draft\n",
+            "terminal: shipped\n",
+            "stages: [draft, shipped]\n",
+            "paths:\n",
+            "  - name: quick\n",
+            "    entry: draft\n",
+            "    stages: [draft, shipping]\n",
+        ),
+        "# Broken paths\n",
+    );
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let rejected = listed["rejected"]
+        .as_array()
+        .expect("rejected")
+        .iter()
+        .find(|row| row["id"] == "broken-paths")
+        .unwrap_or_else(|| panic!("the broken template is reported: {listed}"));
+    assert!(
+        rejected["error"].as_str().unwrap_or_default().contains("shipping"),
+        "the reason names the undeclared stage: {rejected}"
+    );
+    assert!(
+        !listed["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|template| template["id"] == "broken-paths"),
+        "a template that does not load is never offered: {listed}"
+    );
+}
+
+/// Issue #419: `start_task` takes the path too, and the task's run begins where
+/// it begins. A task naming a path the workflow does not declare is refused by
+/// name before any thread exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_started_on_a_path_walks_that_path() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+
+    let refused_start = refused(
+        &tools,
+        "start_task",
+        json!({
+            "title": "fix the parser",
+            "brief": "reproduce and fix it",
+            "workflow": "development",
+            "path": "hotfix",
+            "criteria": ["the parser accepts the documented spelling"],
+        }),
+    )
+    .await;
+    assert!(refused_start.contains("hotfix"), "{refused_start}");
+    assert!(refused_start.contains("bug-fix"), "{refused_start}");
+
+    let started = call(
+        &tools,
+        "start_task",
+        json!({
+            "title": "fix the parser",
+            "brief": "reproduce and fix it",
+            "workflow": "development",
+            "path": "bug-fix",
+            "criteria": ["the parser accepts the documented spelling"],
+        }),
+    )
+    .await;
+    let run = &started["run"];
+    assert_eq!(run["stage"], "reproduce", "{started}");
+    assert_eq!(run["path"], "bug-fix", "{started}");
+    assert_eq!(run["nextStages"], json!(["root-cause"]), "{started}");
+    let run_id = run["id"].as_str().expect("a run").to_string();
+    assert_eq!(
+        rig.store().get(&run_id).unwrap().path.as_deref(),
+        Some("bug-fix"),
+        "the path is frozen on the run"
     );
 }

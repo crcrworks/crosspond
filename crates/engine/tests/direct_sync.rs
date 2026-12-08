@@ -635,3 +635,71 @@ async fn a_wrong_token_or_pin_never_syncs() {
     }
     runtime.shutdown().await;
 }
+
+/// Settings → Devices asks the engine for this host's pairing string
+/// (`GetDirectSync`) rather than reading `pairing.txt` or guessing the host:
+/// the answer is the same string the file holds, built on the host the
+/// listener was started advertising, and it is a peer's never — the string
+/// carries the bearer the relay itself authenticates with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pairing_string_is_answered_from_the_live_listener() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let runtime = assemble_host(host_dir.path()).await;
+    let server = runtime.direct_server().expect("direct listener runs");
+    let client = zeron_rpc::memory_client(runtime.core().rpc_service());
+
+    let answer = client
+        .call(zeron_rpc::methods::GET_DIRECT_SYNC, json!({}))
+        .await
+        .expect("GetDirectSync answers");
+    assert_eq!(answer["enabled"], json!(true), "{answer}");
+    assert_eq!(answer["host"], json!("127.0.0.1"), "{answer}");
+    assert_eq!(answer["port"], json!(server.port()), "{answer}");
+    assert_eq!(
+        answer["fingerprint"],
+        json!(server.fingerprint()),
+        "{answer}"
+    );
+    assert_eq!(answer["loopback"], json!(true), "{answer}");
+    let pairing = answer["pairing"].as_str().expect("a pairing string");
+    assert!(
+        pairing.starts_with("crosspond-sync://127.0.0.1:"),
+        "{pairing}"
+    );
+
+    // The same string the file holds: one source of truth, two ways to read it.
+    let published = std::fs::read_to_string(
+        zeron_sync::direct::pairing::material_dir(host_dir.path()).join("pairing.txt"),
+    )
+    .expect("the pairing file exists");
+    assert_eq!(published.trim(), pairing);
+
+    // A peer device never gets it back through the relay.
+    assert!(zeron_rpc::peer_refused(
+        zeron_rpc::methods::GET_DIRECT_SYNC,
+        &json!({})
+    ));
+    runtime.shutdown().await;
+}
+
+/// With no listener there is nothing to copy: `enabled: false` and no string
+/// (never a `crosspond-sync://` placeholder), so the row says how to turn it on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn without_a_listener_the_answer_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = host_config(dir.path(), None);
+    let auth = Engine::build_auth(&config).await;
+    let profile =
+        Engine::resolve_profile(&config, &auth, WorkspaceScope::Local).expect("a local profile");
+    let runtime = Engine::assemble_runtime(&config, auth, profile)
+        .await
+        .expect("engine assembles without a direct listener");
+    let answer = zeron_rpc::memory_client(runtime.core().rpc_service())
+        .call(zeron_rpc::methods::GET_DIRECT_SYNC, json!({}))
+        .await
+        .expect("GetDirectSync answers");
+    assert_eq!(answer["enabled"], json!(false), "{answer}");
+    assert!(answer.get("pairing").is_none(), "{answer}");
+    assert_eq!(answer["loopback"], json!(false), "{answer}");
+    runtime.shutdown().await;
+}

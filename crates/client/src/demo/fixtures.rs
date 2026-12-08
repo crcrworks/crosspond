@@ -55,7 +55,12 @@ fn waiting_on_children(parent: &str, all: &[DemoChat], now: i64) -> Option<Sessi
     let open: Vec<&DemoChat> = all
         .iter()
         .filter(|c| c.delegated && c.parent == Some(parent))
-        .filter(|c| matches!(c.status, Some(SessionStatus::Working | SessionStatus::AwaitingInput)))
+        .filter(|c| {
+            matches!(
+                c.status,
+                Some(SessionStatus::Working | SessionStatus::AwaitingInput)
+            )
+        })
         .collect();
     let since = open.iter().map(|c| now - c.created_ago_ms).min()?;
     Some(SessionWaiting {
@@ -399,7 +404,13 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             status: Some(SessionStatus::Working),
             last_ago_ms: 3 * MIN,
             created_ago_ms: 9 * DAY,
-            ..chat("chat-atlas", None, MAC, "Atlas", "Reading the diff for #221.")
+            ..chat(
+                "chat-atlas",
+                None,
+                MAC,
+                "Atlas",
+                "Reading the diff for #221.",
+            )
         },
         DemoChat {
             bot: Some(("bot-atlas", Some(BotChatKind::Chat))),
@@ -435,7 +446,13 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             bot: Some(("bot-veil", None)),
             last_ago_ms: 26 * MIN,
             created_ago_ms: 8 * DAY,
-            ..chat("chat-veil-bot", None, MAC, "Veil", "The veil is holding at 60fps.")
+            ..chat(
+                "chat-veil-bot",
+                None,
+                MAC,
+                "Veil",
+                "The veil is holding at 60fps.",
+            )
         },
         DemoChat {
             bot: Some(("bot-veil", Some(BotChatKind::Chat))),
@@ -493,7 +510,13 @@ pub(crate) fn chats() -> Vec<DemoChat> {
             bot: Some(("bot-kepler", None)),
             last_ago_ms: 3 * DAY,
             created_ago_ms: 20 * DAY,
-            ..chat("chat-kepler", None, STUDIO, "Kepler", "Parked until the studio is back.")
+            ..chat(
+                "chat-kepler",
+                None,
+                STUDIO,
+                "Kepler",
+                "Parked until the studio is back.",
+            )
         },
         DemoChat {
             bot: Some(("bot-kepler", Some(BotChatKind::Chat))),
@@ -529,7 +552,13 @@ pub(crate) fn chats() -> Vec<DemoChat> {
 pub(crate) fn bots() -> Vec<Bot> {
     use HarnessId::*;
     use ReasoningLevel::*;
-    let bot = |id: &str, name: &str, device: &str, conversation: &str, harness: HarnessId, model: &str, ago: i64| Bot {
+    let bot = |id: &str,
+               name: &str,
+               device: &str,
+               conversation: &str,
+               harness: HarnessId,
+               model: &str,
+               ago: i64| Bot {
         id: id.into(),
         name: name.into(),
         device_id: device.into(),
@@ -543,15 +572,49 @@ pub(crate) fn bots() -> Vec<Bot> {
         projects: Vec::new(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
+        thread_limits: Default::default(),
+        send_mode: None,
         created_at: Utc::now() - chrono::Duration::days(ago),
         updated_at: None,
         archived_at: None,
     };
     vec![
-        bot("bot-hermes", "Hermes", MAC, "chat-hermes", ClaudeCode, "claude-fable-5", 40),
-        bot("bot-atlas", "Atlas", MAC, "chat-atlas", ClaudeCode, "claude-opus-5", 30),
-        bot("bot-veil", "Veil", MAC, "chat-veil-bot", ClaudeCode, "claude-fable-5", 20),
-        bot("bot-kepler", "Kepler", STUDIO, "chat-kepler", Codex, "gpt-5.6-terra", 12),
+        bot(
+            "bot-hermes",
+            "Hermes",
+            MAC,
+            "chat-hermes",
+            ClaudeCode,
+            "claude-fable-5",
+            40,
+        ),
+        bot(
+            "bot-atlas",
+            "Atlas",
+            MAC,
+            "chat-atlas",
+            ClaudeCode,
+            "claude-opus-5",
+            30,
+        ),
+        bot(
+            "bot-veil",
+            "Veil",
+            MAC,
+            "chat-veil-bot",
+            ClaudeCode,
+            "claude-fable-5",
+            20,
+        ),
+        bot(
+            "bot-kepler",
+            "Kepler",
+            STUDIO,
+            "chat-kepler",
+            Codex,
+            "gpt-5.6-terra",
+            12,
+        ),
     ]
 }
 
@@ -790,7 +853,11 @@ pub(crate) fn seed(
                     .waiting_on
                     .map(|command| SessionWaiting {
                         since: ms(last),
-                        on: vec![WaitingOn::runtime(format!("bg-{}", demo.id), WaitingKind::Process, command)],
+                        on: vec![WaitingOn::runtime(
+                            format!("bg-{}", demo.id),
+                            WaitingKind::Process,
+                            command,
+                        )],
                     })
                     .or_else(|| waiting_on_children(demo.id, &all, now)),
                 blocked_on_wait: false,

@@ -30,6 +30,8 @@ zeron-term-link.workspace = true
 async-trait.workspace = true
 # Agents' Zeron MCP tools, served by the engine itself (`zeron_mcp::http`).
 zeron-mcp.workspace = true
+# GUI machines for agents (issue #412): the smolvm lifecycle and its helper.
+zeron-desktop.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # A bot's own workflow templates (`<home>/workflows/*.yaml`, issue #145).

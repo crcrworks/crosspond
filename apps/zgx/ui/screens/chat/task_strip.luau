@@ -114,21 +114,37 @@ export type Props = {
 	-- The chat shown (a lane's id, the session's): read as it draws, so a
 	-- composer that stays as the route moves follows the conversation.
 	chat: () -> string?,
+	-- A held thread's Stop or answer did not reach its chat (said as the
+	-- composer's own notice).
+	failed: ((key: string) -> ())?,
 }
 
 -- What a composer hands the deck: the tasks still owed (newest first, each
--- with its threads), and where a task's or a thread's click goes.
+-- with its threads), and where a task's or a thread's click goes. Stop and an
+-- answer are the strip's own (it is the surface that draws what needs them),
+-- so every composer that binds it gets them: the chat page's, a side chat's,
+-- a split pane's, a template's.
 export type Bound = {
 	work: State<{ dock.Work }>,
 	on_open_work: (id: string) -> (),
 	on_open_thread: (chat: string, title: string) -> (),
+	on_stop_thread: (chat: string) -> (),
+	on_answer_thread: (chat: string, answer: string) -> (),
 }
 
 -- The conversation's tasks as the deck's rows. Called from the composer's
 -- build, so a route moved keeps them on the chat shown.
 function M.bind(props: Props): Bound
-	-- The open threads of a task, newest first: the row that says what each is
-	-- doing (a thread the read has not brought yet is still the task's work).
+	-- The threads of a task, newest first: the row that says what each is
+	-- doing. Every thread the task holds is a row, settled or not (issue #232:
+	-- while a task is still owed its threads stay visible, and they leave with
+	-- the task) -- the tray no longer draws them (issue #424), so dropping a
+	-- settled one here would hide it from the deck altogether.
+	--
+	-- Each reads as the row the tray drew for it (`lanes.child_row`, the one
+	-- reading both surfaces share): a live thread keeps its elapsed time, its
+	-- Stop and the card that answers what it asks, which is why a task's
+	-- cancelled-but-running thread can still be stopped.
 	local function threads_of(t: TasksStore.Task): { dock.WorkThread }
 		local rows = BotThreadsStore.of(t.chat)
 		local out: { dock.WorkThread } = {}
@@ -141,17 +157,47 @@ function M.bind(props: Props): Bound
 					break
 				end
 			end
-			if row == nil or BotThreadsStore.is_open(row) then
-				local title = if row ~= nil and row.title ~= "" then row.title else locale.s("ds.task_chip.a_thread")
-				table.insert(out, {
-					chat = held.chat,
-					title = title,
-					kind = if row ~= nil then thread_kind(row) else "waiting",
-					-- (Working is what the dot already says; anything else is
-					-- worth the word.)
-					note = if row ~= nil and row.status ~= "running" then thread_word(row) else "",
-				})
+			-- (A thread the thread read has not brought yet is still the task's
+			-- work: the chat's own row says what it is doing.)
+			local read = lanes.child_row(t.chat, held.chat)
+			local live = read ~= nil and read.live == true
+			local kind: status.Kind = "waiting"
+			local title = locale.s("ds.task_chip.a_thread")
+			local note = ""
+			if read ~= nil then
+				if read.title ~= nil and read.title ~= "" then
+					title = read.title
+				end
+				if live then
+					kind = if read.state == "input" or read.state == "approval" then "input" elseif read.state == "waiting" then "waiting" else "working"
+					-- (Working is what the dot says; waiting or asking is what it
+					-- doesn't.)
+					if read.state == "input" or read.state == "approval" then
+						note = locale.s("ds.status.input_long")
+					elseif read.state == "waiting" then
+						note = locale.s("ds.status.waiting")
+					end
+				elseif read.ended == "failed" then
+					kind = "failed"
+					note = locale.s("ds.status.failed")
+				else
+					kind = "done"
+					note = locale.s("ds.status.done")
+				end
+			elseif row ~= nil then
+				kind = thread_kind(row)
+				title = if row.title ~= "" then row.title else title
+				note = if row.status ~= "running" then thread_word(row) else ""
 			end
+			table.insert(out, {
+				chat = held.chat,
+				title = title,
+				kind = kind,
+				note = note,
+				since = if live then read.since else nil,
+				stops = if live then true else nil,
+				ask = if live then read.ask else nil,
+			})
 		end
 		return out
 	end
@@ -192,6 +238,27 @@ function M.bind(props: Props): Bound
 			local c = TasksStore.conversation_of(props.chat())
 			if c then
 				open_thread(c, chat, title)
+			end
+		end,
+		-- (A live thread's Stop, and the card that answers what it asks: the
+		-- strip draws the thread, so the strip answers for it -- issue #424's
+		-- review, where only one of the four composers that bind this was
+		-- wired and the others drew a Stop that reached nothing.)
+		on_stop_thread = function(chat: string)
+			lanes.stop_child(chat, function()
+				if props.failed then
+					props.failed("chat.delegates.stop_failed")
+				end
+			end)
+		end,
+		on_answer_thread = function(chat: string, answer: string)
+			local c = TasksStore.conversation_of(props.chat()) or props.chat()
+			if c then
+				lanes.answer_task(c, lanes.child_ref(chat), answer, function()
+					if props.failed then
+						props.failed("chat.delegates.failed")
+					end
+				end)
 			end
 		end,
 	}

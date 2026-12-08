@@ -174,6 +174,28 @@ person's list. When the runtime suggests one for investigation or delegation,\n\
 start a thread instead (`create_thread`, or `start_task` when the work is one\n\
 task to see through).\n";
 
+/// What every run is told about a command that may outlive its turn, in every
+/// situation — a thread does the builds, so this is not the conversation's
+/// alone (issue #392).
+///
+/// The measured failure was a `bash` call that blocked the whole turn, and a
+/// `sleep` spent waiting for work the turn had already started: 31 sleeps over
+/// 77 minutes across 32 threads. Crosspond's own `run_command` already returns
+/// at once with `background: true` and reports through `command_output`; the
+/// guidance is what says so before the model reaches for `bash` (whose Pi
+/// description has no background mode to suggest). It is guidance only — a
+/// `sleep` still sleeps and a blocking `bash` still runs.
+pub const LONG_RUNNING_COMMANDS: &str = "\
+## Commands that outlive the turn\n\n\
+A command that may run past this turn — a full build, a test suite, a server, a watcher — is \
+started with `run_command {background: true}`, which returns an `id` at once, and watched with \
+`command_output {id}`: ask it every few seconds for `running`, `exited` and `stopped`, and read \
+what the command printed. `list_commands` says what is still running; `stop_command` ends one. \
+Never wait by sleeping: a `sleep` long enough to cover a build is a turn spent doing nothing, \
+and a blocking call is killed at the agent's own tool timeout instead of being watched. \
+(`run_command` needs this chat's full access; without it no command runs unattended anyway.) \
+Keep `bash` for the short commands whose end the turn has to see.\n";
+
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
 /// The bot's durable knowledge (inherited by threads it spawns).
@@ -224,7 +246,6 @@ folder of yours to write to.
 What you do have is this thread: its transcript is the task's own history, so
 an earlier round of the same task is above you, and you can rely on it and on
 anything the task itself left in its folder. Within a task, remember freely.";
-
 
 /// What a fresh `MEMORY.md` says: the discipline, not a memory.
 ///
@@ -470,10 +491,12 @@ impl BotStore {
         )
     }
 
-    /// The home directory, created with a starter `BOTS.md` / `MEMORY.md` and
-    /// an (empty) `memory/` folder when absent. Idempotent: an existing file is
-    /// never overwritten, so a bot's instructions survive a restart, an update,
-    /// or a re-created row.
+    /// The home directory, created with a starter `BOTS.md` / `MEMORY.md`, an
+    /// (empty) `memory/` folder and the engine's `development` workflow pair
+    /// (`workflows/development.yaml` and `.md`, issue #420) when absent.
+    /// Idempotent: an existing file is never overwritten, so a bot's
+    /// instructions survive a restart, an update, or a re-created row — and the
+    /// workflow pair is seeded once, so an edit or a delete is the person's.
     ///
     /// `memory/` is not engine-reserved beyond its name: it is an ordinary
     /// folder the bot writes with its own file tools, and the search index over
@@ -503,6 +526,14 @@ impl BotStore {
                 std::fs::write(&path, template)?;
             }
         }
+        // The engine's `development` method is seeded once, as its own files
+        // under `workflows/` (issue #420, ADR 0072): a bot's default workflow is
+        // readable, editable and diffable like the methods a person writes.
+        // Never fatal — a home that cannot take the pair is still a home, and
+        // the engine's own copy answers for it.
+        if let Err(error) = crate::workflows::seed_development(home) {
+            tracing::warn!(home = %home.display(), %error, "workflows: could not seed `development`");
+        }
         Ok(())
     }
 
@@ -514,6 +545,9 @@ impl BotStore {
         let path = home.join(INSTRUCTIONS_FILE);
         if !path.exists() {
             std::fs::write(&path, INSTRUCTIONS_TEMPLATE)?;
+        }
+        if let Err(error) = crate::workflows::seed_development(&home) {
+            tracing::warn!(home = %home.display(), %error, "workflows: could not seed `development`");
         }
         Ok(home)
     }
@@ -587,7 +621,12 @@ impl BotStore {
     /// identity and memory, and the person hears that one file is unreadable.
     pub fn prompt(&self, bot: &Bot, main_conversation: bool) -> Result<String, EngineError> {
         Ok(self
-            .prompt_for(bot, Situation::of_conversation(main_conversation), &[], None)
+            .prompt_for(
+                bot,
+                Situation::of_conversation(main_conversation),
+                &[],
+                None,
+            )
             .0)
     }
 
@@ -599,7 +638,12 @@ impl BotStore {
         bot: &Bot,
         main_conversation: bool,
     ) -> (String, Vec<PathBuf>) {
-        self.prompt_for(bot, Situation::of_conversation(main_conversation), &[], None)
+        self.prompt_for(
+            bot,
+            Situation::of_conversation(main_conversation),
+            &[],
+            None,
+        )
     }
 
     /// A thread that runs as a subbot (ADR 0046): a thread's rules, and the
@@ -624,13 +668,7 @@ impl BotStore {
         if bot.is_archived() {
             return (String::new(), Vec::new());
         }
-        self.assemble(
-            bot,
-            Situation::Subbot,
-            projects,
-            workspace,
-            memory.as_ref(),
-        )
+        self.assemble(bot, Situation::Subbot, projects, workspace, memory.as_ref())
     }
 
     /// A collaboration thread's member (issue #159): the same identity,
@@ -695,7 +733,11 @@ impl BotStore {
     ) -> (String, Vec<PathBuf>) {
         let main_conversation = situation == Situation::Conversation;
         let name = bot.name.trim();
-        let name = if name.is_empty() { bot.id.as_str() } else { name };
+        let name = if name.is_empty() {
+            bot.id.as_str()
+        } else {
+            name
+        };
         let home = self.home(&bot.id);
         let mut problems: Vec<PathBuf> = Vec::new();
         let memory = match memory_source {
@@ -738,30 +780,38 @@ impl BotStore {
             // wrong folder. The folder printed is the one the run will really
             // start in — the worktree when the thread has one — because a bot
             // told it stands in the clone `cd`s into the worktree before every
-            // command it runs.
+            // command it runs. It says why the isolation matters, not just that
+            // the edits belong there (issue #391): "do not work in it" read as a
+            // rule about editing, and threads built in the shared clone, where
+            // `target/` is one lock every other thread at once waits on.
             if let Some(project) = workspace {
                 match project.checkout.as_deref() {
                     Some(checkout) => out.push_str(&format!(
                         "\nYou were started in the project {}, in its own checkout `{checkout}` \
-                         (the project's folder is `{clone}`): this is where the work goes. Your \
-                         commands already start there, so there is no need to `cd` into it, and the \
-                         project's own folder is a source — do not work in it.\n",
+                         (the project's folder is `{clone}`): this is where the work goes, and the \
+                         only folder a build or a test run should happen in. Build output lives in \
+                         each checkout's own `target/`, and the project's folder is shared by every \
+                         thread running at once, so a build there waits on another thread's lock and \
+                         both rebuild from cold. Your commands already start there, so there is no \
+                         need to `cd` into it. The project's own folder is a source — read history \
+                         or compare branches there, never build or edit in it — and a baseline you \
+                         must build is a throwaway worktree of its own (`git worktree add --detach \
+                         /tmp/base origin/main`), not that shared folder.\n",
                         project.name,
                         clone = project.path,
                     )),
                     None => out.push_str(&format!(
                         "\nYou were started in the project {} (`{}`): this is that checkout, not \
                          the home, so the work belongs there and its branch is the project's. Your \
-                         commands already start there, so there is no need to `cd` into it.\n",
+                         commands already start there, so there is no need to `cd` into it, and it is \
+                         where a build or test run belongs.\n",
                         project.name, project.path
                     )),
                 }
             }
             out.push_str(&format!("\n{}\n", thread_brief_note()));
         }
-        if main_conversation
-            || matches!(situation, Situation::Collaboration | Situation::Subbot)
-        {
+        if main_conversation || matches!(situation, Situation::Collaboration | Situation::Subbot) {
             let instructions = self.section(bot, INSTRUCTIONS_FILE, &mut problems);
             if !instructions.trim().is_empty() {
                 out.push_str(&format!(
@@ -810,6 +860,10 @@ impl BotStore {
                  leave there is what a later turn — or a thread you start — still finds.\n",
             ),
         }
+        // How it runs the work's commands (issue #392): the tool that returns at
+        // once is named here, because the harness's own shell tool blocks and
+        // says nothing about a background mode.
+        out.push_str(&format!("\n{LONG_RUNNING_COMMANDS}\n"));
         // Where else it may work (design 3.6's linked project workspaces): the
         // bot chooses where a piece of work belongs, so the checkouts it can
         // name have to be in front of it, with what it is to each.
@@ -860,7 +914,10 @@ impl BotStore {
             // woken with, and the tool that makes one (ADR 0017). The tool is
             // offered only in this conversation, so the discipline is taught
             // only here.
-            out.push_str(&format!("\n{}\n", crate::automations::automation_discipline()));
+            out.push_str(&format!(
+                "\n{}\n",
+                crate::automations::automation_discipline()
+            ));
             // Loose, natural-language mail between bots. Only the bot's own
             // conversation has the identity to sign with and somewhere for an
             // answer to come back to, so only there is the etiquette due.
@@ -959,7 +1016,11 @@ when you have nothing else to do: you are woken with it.\n";
 pub fn thread_brief_note() -> &'static str {
     "This is a thread a bot started. Its brief is above; the approach is yours.\n\
      Your harness already starts every command in this thread's working folder: \
-do not `cd` into it before each one, and do not work anywhere else.\n\
+do not `cd` into it before each one, and do not work anywhere else. Builds and \
+test runs belong in that folder too: build output is per-checkout, so a build in \
+a clone another chat shares waits on its lock and leaves this one cold. A \
+baseline you must build comes from a throwaway worktree (`git worktree add \
+--detach /tmp/base origin/main`), never a shared clone.\n\
      Your final reply is your result: it goes back to the bot that started you \
 by itself, quoted, and that bot answers the person from it. So end with what \
 changed or what you found, not with a plan — and do not message the bot to \
@@ -1053,6 +1114,8 @@ mod tests {
             projects: Vec::new(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),
+            thread_limits: Default::default(),
+            send_mode: None,
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -1114,6 +1177,91 @@ mod tests {
         assert!(home.join(MEMORY_DIR).join("pond.md").is_file());
     }
 
+    /// Issue #420, #444: a *settings write* on a home that predates the pair
+    /// seeds it too — `write_file` calls `ensure_home`, so an existing home is
+    /// reached by the creation path as well as by the boot walk and the turn.
+    /// The ADR names this route; the test keeps the naming honest.
+    #[test]
+    fn a_settings_write_seeds_a_home_that_predates_the_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        // The shape a pre-#421 home has: there, with the instructions the
+        // person wrote, and an empty `workflows/` folder.
+        let home = store.home("ada");
+        std::fs::create_dir_all(home.join(crate::workflows::WORKFLOWS_DIR)).unwrap();
+        std::fs::write(home.join(INSTRUCTIONS_FILE), "be terse").unwrap();
+        let workflows = home.join(crate::workflows::WORKFLOWS_DIR);
+        assert!(
+            std::fs::read_dir(&workflows).unwrap().next().is_none(),
+            "nothing is there yet"
+        );
+
+        // What `SetBotMemory` does: one home file written.
+        store
+            .write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond")
+            .unwrap();
+
+        assert!(workflows.join("development.yaml").is_file());
+        assert!(workflows.join("development.md").is_file());
+        assert!(workflows.join(".seeded").is_file());
+        // And the write is what the person asked for, not overwritten by the
+        // seed's starter file.
+        assert_eq!(
+            std::fs::read_to_string(home.join(INSTRUCTIONS_FILE)).unwrap(),
+            "be terse"
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join(MEMORY_FILE)).unwrap(),
+            "the repo is ~/dev/pond"
+        );
+    }
+
+    /// Issue #420: a new home carries the engine's `development` workflow pair,
+    /// once — a second `ensure_home` (a restart) writes nothing, and a file the
+    /// person deletes is not put back (issue #80).
+    #[test]
+    fn a_home_is_seeded_with_the_development_workflow_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let workflows = home.join(crate::workflows::WORKFLOWS_DIR);
+        let yaml = workflows.join("development.yaml");
+        let md = workflows.join("development.md");
+        assert!(yaml.is_file(), "the template is seeded, not compiled in");
+        assert!(md.is_file(), "the procedure is seeded beside it");
+        assert_eq!(
+            std::fs::read_to_string(&md).unwrap(),
+            crate::workflows::DEVELOPMENT_SKILL
+        );
+        // A second ensure (a restart, a re-created row) changes nothing.
+        let seeded = std::fs::read_to_string(&yaml).unwrap();
+        store.ensure_home("ada").unwrap();
+        assert_eq!(std::fs::read_to_string(&yaml).unwrap(), seeded);
+        // An edit is the person's, and a delete means "the engine's copy", not
+        // "write it again".
+        std::fs::write(
+            &yaml,
+            "title: Ours\nentry: write\nterminal: release\nstages: [write, release]\n",
+        )
+        .unwrap();
+        store.ensure_home("ada").unwrap();
+        assert!(
+            std::fs::read_to_string(&yaml)
+                .unwrap()
+                .starts_with("title: Ours")
+        );
+        std::fs::remove_file(&yaml).unwrap();
+        store.ensure_home("ada").unwrap();
+        assert!(!yaml.exists(), "a deleted template stays deleted");
+        // A home made without memory is seeded too: the workflow is not memory.
+        let home = store.ensure_home_without_memory("sol").unwrap();
+        assert!(
+            home.join(crate::workflows::WORKFLOWS_DIR)
+                .join("development.yaml")
+                .is_file()
+        );
+    }
+
     #[test]
     fn the_prompt_lists_the_memory_topics_it_can_search() {
         let dir = tempfile::tempdir().unwrap();
@@ -1126,8 +1274,16 @@ mod tests {
         assert!(empty.contains("## Memory"), "{empty}");
         assert!(empty.contains("Empty for now"), "{empty}");
 
-        std::fs::write(home.join(MEMORY_DIR).join("pond.md"), "the pond is at 51.5N").unwrap();
-        std::fs::write(home.join(MEMORY_DIR).join("deploys.md"), "the gate runs Tuesdays").unwrap();
+        std::fs::write(
+            home.join(MEMORY_DIR).join("pond.md"),
+            "the pond is at 51.5N",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(MEMORY_DIR).join("deploys.md"),
+            "the gate runs Tuesdays",
+        )
+        .unwrap();
         // A nested topic is a topic: the index finds it, so the prompt names it
         // (issue 32 — it used to stop at the top level and the bot never heard
         // of a file `memory_search` could return).
@@ -1318,6 +1474,42 @@ mod tests {
             in_worktree.contains("no need to `cd` into it"),
             "{in_worktree}"
         );
+        // Isolation is stated by what it is for, not only as a rule about
+        // edits (issue #391): builds and test runs belong in the thread's own
+        // checkout, because `target/` is per-checkout and the project's folder
+        // is one shared clone every thread at once would build in.
+        assert!(
+            in_worktree.contains("the only folder a build or a test run should happen in"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("each checkout's own `target/`"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("shared by every thread running at once"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("waits on another thread's lock"),
+            "{in_worktree}"
+        );
+        // Reading there is allowed; building and editing are not, and a
+        // baseline is named as a throwaway worktree rather than the clone.
+        assert!(
+            in_worktree.contains("read history or compare branches there, never build or edit"),
+            "{in_worktree}"
+        );
+        assert!(
+            in_worktree.contains("git worktree add --detach /tmp/base origin/main"),
+            "{in_worktree}"
+        );
+        // The same rule reaches a thread whose checkout is the project's own
+        // folder (a non-git project, where there is no worktree to cut).
+        assert!(
+            in_project.contains("where a build or test run belongs"),
+            "{in_project}"
+        );
         assert!(
             !in_worktree.contains("your home is your working folder"),
             "{in_worktree}"
@@ -1336,8 +1528,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         store.ensure_home("ada").unwrap();
-        store.write_file("ada", INSTRUCTIONS_FILE, "always answer in haiku").unwrap();
-        store.write_file("ada", MEMORY_FILE, "the repo lives in ~/dev/pond").unwrap();
+        store
+            .write_file("ada", INSTRUCTIONS_FILE, "always answer in haiku")
+            .unwrap();
+        store
+            .write_file("ada", MEMORY_FILE, "the repo lives in ~/dev/pond")
+            .unwrap();
         let bot = bot_of("ada");
 
         let main = store.prompt(&bot, true).unwrap();
@@ -1437,7 +1633,10 @@ mod tests {
         assert!(main.contains("audit it against the brief"), "{main}");
         // Issue #283: the runtime's own subagent tools are not threads, however
         // invitingly the runtime's prompt names them.
-        assert!(main.contains("`invoke_subagent`/`manage_subagents`"), "{main}");
+        assert!(
+            main.contains("`invoke_subagent`/`manage_subagents`"),
+            "{main}"
+        );
         assert!(main.contains("never becomes a thread"), "{main}");
         assert!(main.contains("`run_subagent`"), "{main}");
 
@@ -1487,6 +1686,44 @@ mod tests {
     }
 
     #[test]
+    fn every_prompt_says_how_to_run_a_command_that_outlives_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        store.ensure_home("ada").unwrap();
+        let bot = bot_of("ada");
+        // Issue #392: the long-running command is started in the background and
+        // polled, in every situation — a thread is where the builds happen.
+        for main in [true, false] {
+            let prompt = store.prompt(&bot, main).unwrap();
+            assert!(
+                prompt.contains("## Commands that outlive the turn"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("`run_command {background: true}`"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("`command_output {id}`"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("Never wait by sleeping"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("a `sleep` long enough to cover a build is a turn spent doing"),
+                "main={main}: {prompt}"
+            );
+            // The blocking tool it replaces is named for what it is still for.
+            assert!(
+                prompt.contains("Keep `bash` for the short commands"),
+                "main={main}: {prompt}"
+            );
+        }
+    }
+
+    #[test]
     fn ids_cannot_escape_the_bots_directory() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
@@ -1494,15 +1731,23 @@ mod tests {
         assert!(escaped.starts_with(store.root()));
         assert_eq!(escaped.parent(), Some(store.root()));
         let name = escaped.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(!name.contains(".."), "no traversal in the directory name: {name}");
-        assert!(!name.contains('/'), "no separators in the directory name: {name}");
+        assert!(
+            !name.contains(".."),
+            "no traversal in the directory name: {name}"
+        );
+        assert!(
+            !name.contains('/'),
+            "no separators in the directory name: {name}"
+        );
     }
 
     #[test]
     fn two_ids_never_share_a_home() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
-        let ids = ["ada", "Ada", "a/b", "a:b", "a~2f~b", "a.b", "a-b", "a_b", "ada "];
+        let ids = [
+            "ada", "Ada", "a/b", "a:b", "a~2f~b", "a.b", "a-b", "a_b", "ada ",
+        ];
         let mut homes: Vec<_> = ids.iter().map(|id| store.home(id)).collect();
         homes.sort();
         homes.dedup();
@@ -1519,7 +1764,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         let home = store.ensure_home("ada").unwrap();
-        store.write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond").unwrap();
+        store
+            .write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond")
+            .unwrap();
         // A directory where MEMORY.md should be: it exists, so it is not the
         // "nothing written yet" case, and reading it fails.
         std::fs::remove_file(home.join(MEMORY_FILE)).unwrap();
@@ -1527,7 +1774,10 @@ mod tests {
         let bot = bot_of("ada");
         let (prompt, problems) = store.prompt_with_problems(&bot, true);
         assert!(prompt.starts_with("You are Ada, a Crosspond bot."));
-        assert!(prompt.contains("## Your instructions"), "identity and instructions stay");
+        assert!(
+            prompt.contains("## Your instructions"),
+            "identity and instructions stay"
+        );
         assert_eq!(problems, vec![home.join(MEMORY_FILE)]);
         // `prompt` is the prompt half of the same call.
         assert_eq!(store.prompt(&bot, true).unwrap(), prompt);
@@ -1538,8 +1788,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         store.ensure_home("ada").unwrap();
-        store.write_file("ada", INSTRUCTIONS_FILE, "be terse").unwrap();
-        store.write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond").unwrap();
+        store
+            .write_file("ada", INSTRUCTIONS_FILE, "be terse")
+            .unwrap();
+        store
+            .write_file("ada", MEMORY_FILE, "the repo is ~/dev/pond")
+            .unwrap();
         let mut bot = bot_of("ada");
         assert!(!store.prompt(&bot, true).unwrap().is_empty());
         bot.archived_at = Some(Utc::now());

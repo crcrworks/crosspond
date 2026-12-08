@@ -7,6 +7,10 @@
   workflow section of `ARCHITECTURE.md`, unit and engine integration tests).
 - Date: 2026-12-03
 - Issue: [#240](https://github.com/crcrworks/crosspond/issues/240)
+- Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md)'s
+  [2026-12-05 amendment](0046-subbots-are-bot-entities-that-act-in-threads.md#amendment-2026-12-05-a-role-binding-is-the-accounts-and-the-bots-pane-sets-two-models-issue-365)
+  — decision 6's binding is the **account's** (one per role), not a bot's row's
+  (issue #365); everything else here stands.
 - Implements:
   [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) §5, §7, §8 and
   its memory amendment.
@@ -105,13 +109,14 @@ will and will not accept.
 6. **The role resolves to a subbot, and the caller may name one.** `subbot` on
    `workflow_review` accepts an id, a unique id prefix or a name, resolved the
    way a spawn resolves one and refused by name when nothing answers. Omitted,
-   the role resolves through the bot's own row (ADR 0046 §5, issue #241): the
-   subbot that row binds to `reviewer`, else the bot's `worker` when it binds
-   none. The binding, not a name a subbot happens to have, decides — a binding
-   this bot cannot run is refused by name (the error says which role, which
-   subbot and what it lacks), never quietly replaced by the worker. A
-   review thread runs read-only whatever its subbot row says, since that is the
-   reviewer's least capability and never replaced by a wider one.
+   the role resolves through the **account's** binding for `reviewer` (ADR 0046
+   §5, issues #241 and #365 — one binding per role, whichever template names
+   it), else the bot's `worker` when the role is unbound. The binding, not a
+   name a subbot happens to have, decides — a binding this bot cannot run is
+   refused by name (the error says which role, which subbot and what it lacks),
+   never quietly replaced by the worker. A review thread runs read-only whatever
+   its subbot row says, since that is the reviewer's least capability and never
+   replaced by a wider one.
 
 7. **The memory policy follows the role.** An implementer's subbot keeps a
    subbot's memory (ADR 0046's amendment); a reviewer does not: it reads

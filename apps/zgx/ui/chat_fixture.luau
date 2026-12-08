@@ -102,6 +102,47 @@ local TRANSCRIPTS: { [string]: { any } } = {
 			blocks = { { id = "y2:t", kind = "text", text = "The release-note test is in." } },
 		},
 	},
+	-- Ada's own conversation (z1), with mail from another bot in it: Pond
+	-- wrote here, and Ada answered. The mail is a bot's speech, drawn as
+	-- Pond's own speaker card (`role = "user"`, `speaker.kind = "bot"`,
+	-- `mail`), never the person's bubble (issue #112) — and answerable as
+	-- any settled row is (issue #389).
+	z1 = {
+		{ id = "q1", role = "user", text = "Morning, Ada. Did the parser fix land?", at = "9:02 AM", copy = "Morning, Ada. Did the parser fix land?", ms = 1700000000000 },
+		{
+			id = "qa1",
+			role = "assistant",
+			text = "It did: the bracket reads in one pass.",
+			model = "Opus",
+			at = "9:03 AM",
+			copy = "It did: the bracket reads in one pass.",
+			ms = 1700000060000,
+			answers = "q1",
+			blocks = { { id = "qa1:t", kind = "text", text = "It did: the bracket reads in one pass." } },
+		},
+		{
+			id = "q2",
+			role = "user",
+			text = "Ada — the fixture needs the new name, and the notes are stale.",
+			at = "9:10 AM",
+			copy = "Ada — the fixture needs the new name, and the notes are stale.",
+			ms = 1700000400000,
+			speaker = { kind = "bot", name = "Pond" },
+			mail = "message",
+			turn = "q2",
+		},
+		{
+			id = "qa2",
+			role = "assistant",
+			text = "On it: the fixture renamed, the notes brought up to date.",
+			model = "Opus",
+			at = "9:11 AM",
+			copy = "On it: the fixture renamed, the notes brought up to date.",
+			ms = 1700000460000,
+			answers = "q2",
+			blocks = { { id = "qa2:t", kind = "text", text = "On it: the fixture renamed, the notes brought up to date." } },
+		},
+	},
 	-- A reviewer subbot's thread: its own words under its own name.
 	z3 = {
 		{ id = "r1", role = "user", text = "Judge the invoice import against the criteria", at = "10:02 AM", copy = "Judge the invoice import against the criteria", ms = 1700000400000 },
@@ -140,6 +181,10 @@ local META: { [string]: any } = {
 -- What the page asked of the host, in order (`calls`).
 local said: { string } = {}
 local calls = ui.state("calls", "")
+-- What a stamp probe saw ("moved" / "unchanged"): account/bot_threads.stamp
+-- is what decides a thread store re-reads, and a review thread is a
+-- grandchild of the conversation it belongs to (issue #408).
+local stamp_probe = ui.state("stamp_probe", "")
 local function note(what: string)
 	table.insert(said, what)
 	calls:set(table.concat(said, ","))
@@ -376,6 +421,125 @@ do
 		run = function()
 			local bot_threads = require("@account/bot_threads")
 			bot_threads.seed("s2", threads_of_x1("completed", os.time()))
+		end,
+	}
+	-- Threads whose status the engine has not named, or this build does not
+	-- know: the chip must not call them Queued (issue #408). The third one is
+	-- genuinely queued, and keeps its word.
+	ui.command {
+		id = "thread_chips_unknown",
+		title = "A thread status this build does not know",
+		run = function()
+			local at = os.time()
+			require("@account/bot_threads").seed("s2", {
+				{
+					id = "bu1",
+					bot = "ada",
+					chat = "k21",
+					parent = "s2",
+					turn = "x1",
+					title = "An empty status",
+					brief = "The engine has not said yet.",
+					device = "mac",
+					status = "",
+					created = at - 60,
+					updated = at - 30,
+					settled = 0,
+				},
+				{
+					id = "bu2",
+					bot = "ada",
+					chat = "k22",
+					parent = "s2",
+					turn = "x1",
+					title = "A status from a newer engine",
+					brief = "Paused is not a word this build knows.",
+					device = "mac",
+					status = "paused",
+					created = at - 60,
+					updated = at - 30,
+					settled = 0,
+				},
+				{
+					id = "bu3",
+					bot = "ada",
+					chat = "k23",
+					parent = "s2",
+					turn = "x1",
+					title = "Written down, not begun",
+					brief = "The supervisor has not sent the brief yet.",
+					device = "mac",
+					status = "queued",
+					created = at - 60,
+					updated = at - 30,
+					settled = 0,
+				},
+			})
+		end,
+	}
+	-- Whether moving a chat one level below the conversation (a review thread
+	-- under the implement thread, issue #340) changes the store's stamp: it
+	-- must, or the review chip never re-reads while it runs (issue #408).
+	-- (Three steps, because a state write is readable by the next frame.)
+	ui.command {
+		id = "thread_stamp_capture",
+		title = "Remember the thread store's stamp",
+		run = function()
+			stamp_probe:set(require("@account/bot_threads").stamp("s2"))
+		end,
+	}
+	ui.command {
+		id = "thread_stamp_move",
+		title = "A review thread's row moves, one level down",
+		run = function()
+			local sessions = require("@account/sessions")
+			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			local under_s2 = table.clone(children.s2 or {})
+			local found = false
+			for _, c in under_s2 do
+				if c.id == "k9" then
+					found = true
+				end
+			end
+			if not found then
+				table.insert(under_s2, {
+					id = "k9",
+					parent = "s2",
+					title = "Audit the parser's fuzz targets",
+					device = "mac",
+					bot = "ada",
+					child_kind = "subagent",
+					status = "working",
+					updated = at,
+					created = at - 900,
+				})
+			end
+			children.s2 = under_s2
+			local under = table.clone(children.k9 or {})
+			table.insert(under, {
+				id = "k9p",
+				parent = "k9",
+				title = "Review · review · Fix the invoice import",
+				device = "mac",
+				bot = "ada",
+				child_kind = "subagent",
+				status = "working",
+				updated = at,
+				created = at - 60,
+			})
+			children.k9 = under
+			now.children = children
+			sessions.now:set(now)
+		end,
+	}
+	ui.command {
+		id = "thread_stamp_compare",
+		title = "Did the thread store's stamp move?",
+		run = function()
+			local after = require("@account/bot_threads").stamp("s2")
+			stamp_probe:set(if stamp_probe:peek() == after then "unchanged" else "moved")
 		end,
 	}
 	-- The bot carried the turn on with a second reply (a run after an
@@ -822,6 +986,132 @@ do
 			sessions.now:set(now)
 		end,
 	}
+	-- s2 with one thread a task holds and one no task does (issue #424): the
+	-- task's thread is a row under its task in the Tasks tab, so the threads'
+	-- tray lists the loose one alone, and its count is that one.
+	ui.command {
+		id = "task_and_loose_threads",
+		title = "s2 has a task's thread and a thread no task holds",
+		run = function()
+			local tasks = require("@account/tasks")
+			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.s2 = {
+				{ id = "k20", parent = "s2", title = "the task's own thread", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 900 },
+				{ id = "k21", parent = "s2", title = "a thread of no task", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 600 },
+			}
+			now.children = children
+			sessions.now:set(now)
+			tasks.seed("s2", {
+				{
+					id = "tk20",
+					bot = "ada",
+					chat = "s2",
+					title = "Ship the invoice import",
+					status = "inProgress",
+					open = true,
+					criteria = {},
+					threads = { { id = "k20", chat = "k20", added = at - 900 } },
+					created = at - 900,
+					updated = at - 30,
+					closed = 0,
+				},
+			})
+		end,
+	}
+	-- The same conversation, its task closed (issue #424): what it no longer
+	-- holds is the conversation's own work again, so both threads are the
+	-- threads' tray's rows.
+	ui.command {
+		id = "task_and_loose_threads_closed",
+		title = "s2's task is done, its threads left to the threads' tray",
+		run = function()
+			local tasks = require("@account/tasks")
+			local at = os.time()
+			local list = {}
+			for _, t in tasks.of("s2") do
+				local row = table.clone(t)
+				row.status = "done"
+				row.open = false
+				row.updated = at
+				row.closed = at
+				table.insert(list, row)
+			end
+			tasks.seed("s2", list)
+		end,
+	}
+	-- `task_and_loose_threads`'s held thread settles while its task stays in
+	-- progress (issue #424's review): it is no longer a tray row, so the
+	-- Tasks tab has to keep it — a settled thread of a task still owed is
+	-- #232's rule.
+	ui.command {
+		id = "task_thread_settles",
+		title = "the task's thread settles, its task still in progress",
+		run = function()
+			local at = os.time()
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			children.s2 = {
+				{ id = "k20", parent = "s2", title = "the task's own thread", device = "mac", status = "done", bot = "ada", child_kind = "subagent", updated = at, created = at - 900 },
+				{ id = "k21", parent = "s2", title = "a thread of no task", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 600 },
+			}
+			now.children = children
+			sessions.now:set(now)
+			require("@account/bot_threads").seed("s2", {
+				{ id = "bt20", bot = "ada", chat = "k20", parent = "s2", turn = "t1", title = "the task's own thread", brief = "Do the import.", device = "mac", status = "completed", created = at - 900, updated = at, settled = at },
+			})
+		end,
+	}
+	-- The task cancelled while its thread still works (issue #424's review): a
+	-- cancelled task draws no Tasks row, so the thread's Stop has to be on its
+	-- own row again.
+	ui.command {
+		id = "task_cancelled_thread_runs",
+		title = "the task is cancelled and its thread still works",
+		run = function()
+			local tasks = require("@account/tasks")
+			local at = os.time()
+			local list = {}
+			for _, t in tasks.of("s2") do
+				local row = table.clone(t)
+				row.status = "cancelled"
+				row.open = false
+				row.updated = at
+				row.closed = at
+				table.insert(list, row)
+			end
+			tasks.seed("s2", list)
+		end,
+	}
+	-- The held thread asks for approval (issue #424's review): the tray row
+	-- that used to carry the card is gone, so the task's row must carry it.
+	ui.command {
+		id = "task_thread_asks",
+		title = "the task's thread asks to run a command",
+		run = function()
+			-- (The child's own row says it waits on the person, as the engine
+			-- leaves a child that asks: `input`.)
+			local now = table.clone(sessions.now:peek() :: any)
+			local children = table.clone(now.children or {})
+			local mine = {}
+			for _, c in children.s2 or {} do
+				local row = table.clone(c)
+				if row.id == "k20" then
+					row.status = "input"
+					row.updated = os.time()
+				end
+				table.insert(mine, row)
+			end
+			children.s2 = mine
+			now.children = children
+			sessions.now:set(now)
+			ui.shared("chat.ask_details", {} :: { [string]: any }):set({
+				k20 = { request = "r20", kind = "approval", command = "cargo fuzz run parse -- -max_total_time=60" },
+			})
+			ui.shared("chat.asks", {} :: { [string]: string }):set({ k20 = "approval" })
+		end,
+	}
 	-- A collaboration thread (issue #159, ADR 0036) under s2: a chat two bots
 	-- and the person speak in, so its tray row says what it is — apart from
 	-- the chats s2 started for one agent.
@@ -984,7 +1274,9 @@ do
 	}
 	-- A notice the engine writes between turns (issue #293: every row is
 	-- answerable, and a notice's quote comes from its own fields, never the
-	-- empty text it carries).
+	-- empty text it carries). A thread's result names the thread's own chat,
+	-- as `chat.rs` reads it from the result block: its row's action opens the
+	-- thread, in the sidepane.
 	ui.command {
 		id = "notice_ran",
 		title = "s2 has a notice in its transcript",
@@ -993,7 +1285,55 @@ do
 				id = "notice1",
 				role = "notice",
 				text = "",
-				notice = { kind = "result", about = "The parser audit" },
+				notice = { kind = "result", about = "The parser audit", chat = "k1" },
+				detail = "A thread you started finished.\n\n<result thread=\"t1\" chat=\"k1\" status=\"completed\" title=\"The parser audit\">\nNo unsafe paths left.\n</result>",
+				group = "result:The parser audit",
+				speaker = { kind = "system" },
+				turn = "notice1",
+			}
+		end,
+	}
+	-- A run of one thread's results, as `coalesce_backstage` builds it
+	-- (`chat.rs`): the first event's id, the newest event's words and time, and
+	-- every event kept in `events`. The row is the run, not one thread: it
+	-- keeps its own fold, and its words say how many came back.
+	ui.command {
+		id = "notice_ran_twice",
+		title = "s2 has a run of a thread's results in its transcript",
+		run = function()
+			local first = {
+				id = "notice-run-1",
+				role = "notice",
+				text = "",
+				notice = { kind = "result", about = "The parser audit", chat = "k1" },
+				detail = "A thread you started finished.\n\n<result thread=\"t1\" chat=\"k1\" status=\"completed\" title=\"The parser audit\">\nFirst pass clean.\n</result>",
+				group = "result:The parser audit",
+				speaker = { kind = "system" },
+				turn = "notice-run-2",
+				at = "9:10 AM",
+			}
+			local newest = {
+				id = "notice-run-2",
+				role = "notice",
+				text = "",
+				notice = { kind = "result", about = "The parser audit", chat = "k2" },
+				detail = "A thread you started finished.\n\n<result thread=\"t2\" chat=\"k2\" status=\"completed\" title=\"The parser audit\">\nNo unsafe paths left.\n</result>",
+				group = "result:The parser audit",
+				speaker = { kind = "system" },
+				turn = "notice-run-2",
+				at = "9:40 AM",
+			}
+			store.messages:push {
+				id = "notice-run-1",
+				role = "notice",
+				text = "",
+				notice = newest.notice,
+				detail = newest.detail,
+				group = "result:The parser audit",
+				speaker = { kind = "system" },
+				turn = "notice-run-2",
+				at = newest.at,
+				events = { first, newest },
 			}
 		end,
 	}

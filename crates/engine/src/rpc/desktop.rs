@@ -1,0 +1,431 @@
+//! GUI machines for agents (issue #412): the engine's half.
+//!
+//! The supervisor ([`zeron_desktop::Supervisor`]) owns the machines; this module
+//! is what a caller — the `desktop` MCP tool, the app's live viewer — reaches
+//! through RPC. Three things belong here rather than there, because they need
+//! the engine's own knowledge:
+//!
+//! - **Ownership.** A machine belongs to a task (the durable container, ADR
+//!   0022) or, when there is no task, to the thread using it. The owner is
+//!   resolved here, from the chat the call came from, so an agent cannot reach
+//!   another task's machine by naming it: a thread's owner is its own task.
+//! - **Lifetime.** A machine whose task is closed, that nobody has used, that
+//!   the engine is shutting down, or that was left behind by a previous engine
+//!   is stopped here — the reaper runs at boot and on a timer.
+//! - **The display.** The port is bound to loopback and has no authentication
+//!   (smolvm's own documentation says so), so a viewer and a screenshot go
+//!   through a short-lived ticket minted only for a caller Crosspond has already
+//!   authenticated. The live viewer in the app is a WebSocket proxy in front of
+//!   the port, and it redeems the ticket on the way in.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use zeron_desktop::supervisor::DesktopError;
+use zeron_desktop::{Desktop, DesktopSettings, Supervisor};
+use zeron_rpc::{RpcError, RpcReply, methods};
+
+use super::{EngineRpc, parse_params};
+
+/// How often the reaper looks at its machines.
+pub const REAP_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopOwnerParams {
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    why: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopSettingsParams {
+    #[serde(default)]
+    desktop: Option<DesktopSettings>,
+}
+
+fn failed(err: DesktopError) -> RpcError {
+    RpcError::Failed(err.to_string())
+}
+
+impl EngineRpc {
+    /// The machine a call is about: the named owner, else the task (or thread)
+    /// the calling chat belongs to. A thread that is part of a task uses the
+    /// task's machine — that is what makes a login survive review.
+    ///
+    /// **Naming an owner does not grant it.** An agent runs as the chat its MCP
+    /// server names (`Caller::Agent { chat }`), and that chat may only reach the
+    /// machine it would have reached on its own: its own task, or itself. So the
+    /// owner is resolved for the caller first and a name is checked against it,
+    /// which is what makes "one machine per task" also mean "and not someone
+    /// else's". The app and another of the person's devices are the person
+    /// acting — they may name any owner, as they may for every other tool.
+    ///
+    /// Where the chat comes from is the transport's business: an engine-launched
+    /// run is `agent_service`, which is **pinned** to the chat the engine minted
+    /// its token for; a WS agent presents a token and claims `x-zeron-chat`,
+    /// which the whole engine treats as a claim (bot identity, message
+    /// attribution and every calling-chat method rest on the same header). This
+    /// is therefore as strong as the engine's own notion of "the calling chat",
+    /// no stronger and no weaker — and an agent whose token names no chat is
+    /// refused outright rather than trusted with `chatId` from the arguments.
+    pub(crate) fn desktop_owner(
+        &self,
+        named: Option<&str>,
+        chat_id: Option<&str>,
+    ) -> Result<(String, bool), RpcError> {
+        let named = named.map(str::trim).filter(|owner| !owner.is_empty());
+        // An agent's chat is the transport's, never the request's: the engine
+        // mints the run's token for a chat, so `chatId` in a call is a claim and
+        // not an authority. An agent whose token names no chat (a hand-started
+        // `zeron mcp`, a WS token that only claimed one) has no own machine at
+        // all, and naming an owner cannot give it one.
+        let agent = matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. });
+        let chat = if agent {
+            super::bot_threads::calling_chat()
+        } else {
+            match (chat_id, super::bot_threads::calling_chat()) {
+                (_, Some(calling)) => Some(calling),
+                (carried, None) => carried.map(str::to_owned),
+            }
+        };
+        if agent && chat.is_none() {
+            return Err(RpcError::Failed(
+                "a GUI machine belongs to a task or a thread: this agent's run names no chat, so it has no machine of its own".to_owned(),
+            ));
+        }
+        let own = chat.as_deref().and_then(|chat| self.owner_of_chat(chat));
+        if let Some(owner) = named {
+            if let Some((mine, _)) = own.as_ref()
+                && agent
+                && mine != owner
+            {
+                return Err(RpcError::Failed(format!(
+                    "`{owner}` is not this chat's GUI machine: a chat reaches its own task's machine (or its own), never another's"
+                )));
+            }
+            let is_task = self
+                .doc_host
+                .tasks()
+                .and_then(|tasks| tasks.get(owner))
+                .is_some();
+            return Ok((owner.to_owned(), is_task));
+        }
+        match own {
+            Some((owner, is_task)) => Ok((owner, is_task)),
+            None => Err(RpcError::Failed(
+                "a GUI machine belongs to a task or a thread: name `owner`, or call from a chat"
+                    .to_owned(),
+            )),
+        }
+    }
+
+    /// Which machine a chat reaches on its own: its task's (a thread of one, or
+    /// the task's own conversation), else itself.
+    fn owner_of_chat(&self, chat: &str) -> Option<(String, bool)> {
+        if let Some(task) = self.doc_host.tasks().and_then(|tasks| tasks.of_chat(chat)) {
+            return Some((task.task_id, true));
+        }
+        // A task's conversation that holds no thread row yet still reaches its
+        // task — the bot's own conversation starts the work.
+        if let Some(task) = self
+            .doc_host
+            .tasks()
+            .and_then(|tasks| tasks.of_parent(chat, false).into_iter().next())
+        {
+            return Some((task.task_id, true));
+        }
+        Some((chat.to_owned(), false))
+    }
+
+    pub(crate) async fn desktop_rpc(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<RpcReply, RpcError> {
+        let Some(desktop) = self.desktops() else {
+            return Err(RpcError::Failed(
+                "this engine has no GUI machines (a bare test assembly)".to_owned(),
+            ));
+        };
+        match method {
+            methods::DESKTOP_STATUS => {
+                let p: DesktopOwnerParams = parse_params(params)?;
+                let (owner, _) = self.desktop_owner(p.owner.as_deref(), p.chat_id.as_deref())?;
+                RpcReply::value(&desktop.get(&owner).await.map(|m| m.summary()))
+            }
+            methods::DESKTOP_MACHINES => {
+                let machines: Vec<Value> =
+                    desktop.list().await.iter().map(Desktop::summary).collect();
+                RpcReply::value(&machines)
+            }
+            methods::DESKTOP_STOP => {
+                let p: DesktopOwnerParams = parse_params(params)?;
+                let (owner, _) = self.desktop_owner(p.owner.as_deref(), p.chat_id.as_deref())?;
+                let why = p.why.unwrap_or_else(|| "stopped on request".to_owned());
+                desktop.stop(&owner, &why).await.map_err(failed)?;
+                RpcReply::value(&json!({ "ok": true, "owner": owner }))
+            }
+            methods::DESKTOP_TICKET => {
+                let p: DesktopOwnerParams = parse_params(params)?;
+                let (owner, _) = self.desktop_owner(p.owner.as_deref(), p.chat_id.as_deref())?;
+                let (ticket, port) = desktop.ticket(&owner).await.map_err(failed)?;
+                RpcReply::value(&json!({
+                    "ticket": ticket,
+                    "owner": owner,
+                    // Loopback only: smolvm's RFB listener binds 127.0.0.1 with
+                    // no authentication, and the ticket is what stands in for it.
+                    "url": format!("ws://127.0.0.1:{port}/desktop?ticket={ticket}"),
+                    "expiresInSeconds": zeron_desktop::TICKET_TTL.as_secs(),
+                }))
+            }
+            methods::DESKTOP_SETTINGS => {
+                let p: DesktopSettingsParams = parse_params(params)?;
+                if let Some(settings) = p.desktop {
+                    desktop.set_settings(settings).await.map_err(failed)?;
+                }
+                RpcReply::value(&desktop.settings().await)
+            }
+            methods::DESKTOP => self.desktop_call(desktop, params).await,
+            other => Err(RpcError::UnknownMethod(other.to_owned())),
+        }
+    }
+
+    /// The operation half: everything an agent does to its machine.
+    async fn desktop_call(
+        &self,
+        desktop: &Supervisor,
+        params: Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Call {
+            action: String,
+            #[serde(default)]
+            owner: Option<String>,
+            #[serde(default)]
+            chat_id: Option<String>,
+            /// Start on request even when idle (the tool's `start`).
+            #[serde(default)]
+            is_task: Option<bool>,
+            #[serde(default)]
+            request: Option<Value>,
+            #[serde(default)]
+            crop: Option<(u16, u16, u16, u16)>,
+            /// Crop to this element's own bounds (read here, from the tree).
+            #[serde(default)]
+            element: Option<String>,
+            #[serde(default)]
+            max_side: Option<u32>,
+            /// An explicit folder to share with the machine, read-write.
+            #[serde(default)]
+            worktree: Option<String>,
+            /// `run`: a shell command inside the machine.
+            #[serde(default)]
+            command: Option<String>,
+            /// `run`: how long it may take, in seconds.
+            #[serde(default)]
+            timeout_secs: Option<u64>,
+        }
+        let call: Call = parse_params(params)?;
+        let (owner, is_task) =
+            self.desktop_owner(call.owner.as_deref(), call.chat_id.as_deref())?;
+        match call.action.as_str() {
+            "start" | "ensure" => {
+                if let Some(worktree) = call.worktree.as_deref() {
+                    if !std::path::Path::new(worktree).is_dir() {
+                        return Err(RpcError::Failed(format!(
+                            "`worktree` names no folder on this device: {worktree}"
+                        )));
+                    }
+                    desktop
+                        .share_worktree(&owner, worktree)
+                        .await
+                        .map_err(failed)?;
+                }
+                let machine = desktop
+                    .ensure(&owner, call.is_task.unwrap_or(is_task))
+                    .await
+                    .map_err(failed)?;
+                let helper = desktop.probe_helper(&owner).await.ok();
+                if let Some(version) = helper.as_deref()
+                    && version != desktop.helper_version()
+                {
+                    // The helper and the engine are deployed as one: a guest
+                    // running another build is stopped, not used.
+                    desktop
+                        .stop(
+                            &owner,
+                            "its operation helper is another build than this engine's",
+                        )
+                        .await
+                        .map_err(failed)?;
+                    return Err(RpcError::Failed(format!(
+                        "the machine runs operation helper {version}, and this engine is {}. It was stopped; start it again.",
+                        desktop.helper_version()
+                    )));
+                }
+                let mut summary = machine.summary();
+                summary["helperVersion"] = json!(helper);
+                RpcReply::value(&summary)
+            }
+            "status" => {
+                let machine = desktop.get(&owner).await;
+                RpcReply::value(&machine.map(|m| m.summary()))
+            }
+            "list" => {
+                let machines: Vec<Value> =
+                    desktop.list().await.iter().map(Desktop::summary).collect();
+                RpcReply::value(&machines)
+            }
+            "stop" => {
+                desktop
+                    .stop(&owner, "stopped by its agent")
+                    .await
+                    .map_err(failed)?;
+                RpcReply::value(&json!({ "ok": true, "owner": owner }))
+            }
+            "screenshot" => {
+                let mut crop = call.crop;
+                if let Some(element) = call.element.as_deref() {
+                    // An element's bounds, from the a11y tree: the crop is the
+                    // thing asked about, not a hand-guessed box.
+                    let found = desktop
+                        .helper(&owner, &json!({ "action": "find", "id": element }))
+                        .await
+                        .ok()
+                        .and_then(|node| node.get("match").cloned());
+                    if let Some(bounds) = found
+                        .as_ref()
+                        .and_then(|node| node.get("bounds"))
+                        .and_then(|bounds| bounds.as_array())
+                    {
+                        let number =
+                            |at: usize| bounds.get(at).and_then(Value::as_i64).unwrap_or(0);
+                        crop = Some((
+                            number(0).max(0) as u16,
+                            number(1).max(0) as u16,
+                            number(2).max(0) as u16,
+                            number(3).max(0) as u16,
+                        ));
+                    }
+                }
+                // A ticket like a viewer's: the RFB port underneath has no
+                // authentication, so the display is only ever read through
+                // this gate (and the returned ticket opens the same machine
+                // in the app's live pane).
+                let (ticket, _) = desktop.ticket(&owner).await.map_err(failed)?;
+                let (_, frame) = desktop
+                    .screenshot_with_ticket(&owner, &ticket, crop, call.max_side)
+                    .await
+                    .map_err(failed)?;
+                let png = zeron_desktop::to_png(&frame).map_err(RpcError::Failed)?;
+                RpcReply::value(&json!({
+                    "owner": owner,
+                    "ticket": ticket,
+                    "width": frame.width,
+                    "height": frame.height,
+                    "png": base64::Engine::encode(
+                        &base64::engine::general_purpose::STANDARD,
+                        &png
+                    ),
+                }))
+            }
+            "ticket" => {
+                let (ticket, port) = desktop.ticket(&owner).await.map_err(failed)?;
+                RpcReply::value(&json!({
+                    "ticket": ticket,
+                    "url": format!("ws://127.0.0.1:{port}/desktop?ticket={ticket}"),
+                    "expiresInSeconds": zeron_desktop::TICKET_TTL.as_secs(),
+                }))
+            }
+            // Keys, typed text and coordinate clicks are the display's own
+            // input devices: they reach what the a11y tree cannot, and they
+            // are the third choice, never the first.
+            "key" | "type" | "click" => {
+                let request = call
+                    .request
+                    .unwrap_or_else(|| json!({ "action": call.action }));
+                desktop.input(&owner, &request).await.map_err(failed)?;
+                // Read the tree afterwards when the helper can, so a caller
+                // sees what its keystroke did rather than assuming.
+                let after = desktop
+                    .helper(&owner, &json!({ "action": "tree", "depth": 2, "max": 40 }))
+                    .await
+                    .ok();
+                RpcReply::value(&json!({
+                    "owner": owner,
+                    "done": { "action": request["action"] },
+                    "tree": after.and_then(|tree| tree.get("nodes").cloned()),
+                }))
+            }
+            // A shell inside the machine: the second step of the operating
+            // order — start a browser, read a log, open a URL — for what no
+            // element exposes.
+            "run" => {
+                let command = call
+                    .command
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|command| !command.is_empty())
+                    .ok_or_else(|| RpcError::Failed("`run` needs `command`".to_owned()))?;
+                let timeout =
+                    std::time::Duration::from_secs(call.timeout_secs.unwrap_or(60).clamp(1, 600));
+                let output = desktop
+                    .run(&owner, command, timeout)
+                    .await
+                    .map_err(failed)?;
+                RpcReply::value(&json!({ "owner": owner, "output": output }))
+            }
+            // Everything else is the helper's: the a11y tree and one element.
+            _ => {
+                let machine = desktop.get(&owner).await;
+                if machine.is_none() {
+                    return Err(RpcError::Failed(format!(
+                        "there is no GUI machine for {owner}: start one first"
+                    )));
+                }
+                let request = call
+                    .request
+                    .unwrap_or_else(|| json!({ "action": call.action }));
+                let reply = desktop.helper(&owner, &request).await.map_err(failed)?;
+                if let Some(message) = reply.get("error").and_then(Value::as_str) {
+                    return Err(RpcError::Failed(message.to_owned()));
+                }
+                RpcReply::value(&json!({ "owner": owner, "result": reply }))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zeron_desktop::supervisor::State;
+
+    #[test]
+    fn a_desktop_is_summarized_with_its_loopback_viewer() {
+        let machine = Desktop {
+            owner: "task-a".into(),
+            is_task: true,
+            machine: "crosspond-task-a".into(),
+            state: State::Ready,
+            reason: None,
+            vnc_port: 5901,
+            width: 1280,
+            height: 800,
+            helper_version: Some("0.3.21".into()),
+            started_at: chrono::Utc::now(),
+            last_used: None,
+            worktree: None,
+        };
+        let summary = machine.summary();
+        assert_eq!(summary["state"], "ready");
+        assert_eq!(summary["viewer"], "127.0.0.1:5901");
+        assert_eq!(summary["size"], json!([1280, 800]));
+        assert_eq!(State::Provisioning.as_str(), "provisioning");
+    }
+}

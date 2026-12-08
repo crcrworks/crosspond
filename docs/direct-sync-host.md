@@ -64,6 +64,22 @@ INFO zeron_engine: direct sync listening (the pairing string is in the file name
 (`crosspond-sync://host:port?token=…&pin=…`). The bearer is a credential, so it
 is never written to the log.
 
+The string is published in two places, and the copy is where it is meant to be
+read first:
+
+1. **Settings → Devices** in the Crosspond app (zgx), under "Direct sync": the
+   state line (the address it advertises), the string masked until Revealed,
+   and Copy. The app asks the engine for it (`GetDirectSync`, a read-only
+   method answered over this device's own IPC only), so what it shows is built
+   from the live listener and the host it advertises — not a second reading of
+   the file, and not a host guessed later. A row that says the string names
+   `127.0.0.1` is warning that the advertised host is loopback: set
+   `ZERON_DIRECT_SYNC_HOST` and restart the engine before pairing a phone.
+2. **`<data dir>/direct/pairing.txt`** is the fallback: the same string, for a
+   host with no app window open, read in a terminal (`cat` it; it is mode 0600).
+   The file records the host the string was built with only inside the string
+   itself; the engine is the place that knows it.
+
 ## 2. Give the host a profile it can assemble
 
 `WorkspaceScope` is captured once, at startup, from authentication state
@@ -135,8 +151,8 @@ account's synced workspace instead.
    (TLS is mandatory and self-signed; `/healthz` is unauthenticated — it names
    the product and the machine, never a secret, which is what Tailscale
    discovery reads).
-4. A device pairs with the string from `pairing.txt`, which now carries the
-   machine name too:
+4. A device pairs with the string from Settings → Devices (or, with no app
+   open, from `pairing.txt`), which now carries the machine name too:
    `crosspond-sync://host:port?token=…&pin=…&name=CRCR%20Mac%20Studio`. The
    host's own copy of the rooms lives in its `DocsStore`; a restarted host
    re-seeds rooms from its checkpoints, so pairing keeps working across

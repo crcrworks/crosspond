@@ -2,9 +2,9 @@
 //! #46, ADR 0021).
 //!
 //! The procedure itself — implement, review, fix, propose the merge — is a
-//! bundled markdown skill the bot reads (`crates/engine/skills/development.md`,
-//! [`DEVELOPMENT_SKILL`]). What lives here is the only part an LLM cannot be
-//! trusted to remember across a restart:
+//! markdown document the bot reads, shipped beside the template
+//! (`crates/engine/workflows/development.md`, [`DEVELOPMENT_SKILL`]). What lives
+//! here is the only part an LLM cannot be trusted to remember across a restart:
 //!
 //! - **the stage** a task is in,
 //! - **how many times each loop edge was crossed** (a fix round never resets),
@@ -12,9 +12,12 @@
 //!
 //! Two pieces:
 //!
-//! - **the bundled templates** ([`WorkflowTemplate`], [`DEVELOPMENT`]): data,
-//!   not a compiler — a stage list, an entry, a terminal stage and the loop
-//!   edges with their documented limit. No transition graph, no YAML.
+//! - **the templates** ([`WorkflowTemplate`]): data, not a compiler — a stage
+//!   list, an entry, a terminal stage, the loop edges with their documented
+//!   limit, the contracts and the transitions the engine takes itself. The
+//!   default, `development`, is the shipped `development.yaml`, seeded into a
+//!   bot's home and read from there like any other template (issue #420, ADR
+//!   0071); the engine keeps no second copy of it.
 //! - **the ledger** ([`WorkflowStore`], `workflows.json` under the profile's
 //!   store root, beside `bot-turns.json` and `commitments.json`): one file, one
 //!   lock, one atomic write, so an engine that stops mid-run comes back with
@@ -27,17 +30,19 @@
 //! by name. Reading is free.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 pub use zeron_proto::workflow::WorkflowRun;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, IMPLEMENTER_ROLE, JoinRule, PublishAvailability, PublishDeclaration,
-    PublishStep, REVIEWER_ROLE, Verdict,
-    WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowPublication,
-    WorkflowScore, WorkflowStep, WorkflowThread, WorkflowVerdict,
+    ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishDeclaration, PublishStep,
+    REVIEWER_ROLE, Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
+    WorkflowFanOut, WorkflowPublication, WorkflowScore, WorkflowStep, WorkflowThread,
+    WorkflowVerdict,
 };
+
+use crate::EngineError;
 
 /// How many stage transitions one run's history keeps (the audit trail a
 /// sidepane shows; older ones fall off the front).
@@ -74,7 +79,12 @@ const KEEP_ARTIFACTS: usize = 50;
 /// stage fans out a handful of independent children, not a swarm of hundreds:
 /// each one is a chat the engine builds and pays for.
 const KEEP_FANOUTS: usize = 20;
-const FANOUT_CHILDREN: usize = 8;
+/// The most children one fan-out may name: the ledger's own bound, so a fan-out
+/// cannot outgrow what a join and a stage's evidence were designed for. It is
+/// separate from the per-bot thread limits (issue #406): those bound what a turn
+/// and a bot start, this bounds one stage's children — and a refusal names it
+/// rather than the literal it used to repeat.
+pub const FANOUT_CHILDREN: usize = 8;
 
 /// How much of one child's handover the ledger accepts: the evidence is the
 /// file, and the row is the reference to it.
@@ -89,13 +99,20 @@ const ARTIFACT_BYTES: usize = 64 * 1024;
 /// `zeron_proto` data (issue #145): a bot's own YAML and the bundled
 /// `development` are the same type, so the ledger validates one shape.
 pub use zeron_proto::workflow::{
-    MergeMode, StageContract, TransitionOn, WorkflowAttention, WorkflowLoop, WorkflowTemplate,
-    WorkflowTransition,
+    MergeMode, StageContract, TransitionOn, WorkflowAttention, WorkflowLoop, WorkflowPath,
+    WorkflowTemplate, WorkflowTransition,
 };
 
-/// The bundled `development` procedure, as data: the bot reads it with the
-/// `workflow_skill` tool (or straight from this crate).
-pub const DEVELOPMENT_SKILL: &str = include_str!("../skills/development.md");
+/// The shipped `development` procedure, as data: the bot reads it with the
+/// `workflow_skill` tool, and the engine seeds it beside the template in a bot's
+/// home (issue #420, ADR 0072). It is the asset the engine ships, not a copy.
+pub const DEVELOPMENT_SKILL: &str = include_str!("../workflows/development.md");
+
+/// The shipped `development` template: the one copy of the default method's
+/// stages, edges, contracts and transitions (issue #420, ADR 0072). It is
+/// parsed, never written out as Rust data, so the file a bot is seeded with and
+/// the file the engine falls back to are the same text.
+pub const DEVELOPMENT_YAML: &str = include_str!("../workflows/development.yaml");
 
 /// The folder under a bot's home where its own templates live (issue #145):
 /// `<bot home>/workflows/<id>.yaml`, with the procedure markdown beside it.
@@ -104,175 +121,200 @@ pub const WORKFLOWS_DIR: &str = "workflows";
 /// The workflow a caller gets when it names none.
 pub const DEFAULT_WORKFLOW: &str = "development";
 
-/// The bundled `development` workflow: the template a new run gets when it
-/// attaches none. It is data, not a compiler — a stage list, an entry, a
-/// terminal stage and the edges the machine counts with their documented limit.
+/// The marker a seeded template carries: the checksum of the engine copy it was
+/// written from (issue #420). It is what lets `workflow_templates` say a bot's
+/// `development.yaml` came from an older engine, rather than silently differing
+/// from the copy that would answer without it.
+pub const SEED_MARKER: &str = "# zeron-seed: ";
+
+/// The record that a home's `workflows/` was seeded once (issue #420). It is
+/// what makes a deleted file stay deleted (issue #80): the seed ran at birth,
+/// and what is there afterwards is the person's.
+const SEED_RECORD: &str = ".seeded";
+
+/// The checksum of the shipped `development.yaml`: what a seeded copy records,
+/// so a later release can report that the engine's own copy has moved.
+pub fn development_checksum() -> &'static str {
+    static CHECKSUM: OnceLock<String> = OnceLock::new();
+    CHECKSUM.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(DEVELOPMENT_YAML.as_bytes());
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    })
+}
+
+/// The bundled `development` workflow: the default offered to a caller with no
+/// bot home (the app, a bare assembly), and the copy a bot whose own file is
+/// missing or does not load is answered from (issue #420, ADR 0072).
+///
+/// It is the shipped `development.yaml`, parsed — the engine keeps no second
+/// copy of the stage list. A parse failure here is the engine's own broken
+/// build, so it panics rather than carrying something half-known; the shipped
+/// pair is covered by a test.
 pub fn development_template() -> WorkflowTemplate {
-    WorkflowTemplate {
-        id: DEFAULT_WORKFLOW.to_string(),
-        title: "Development".to_string(),
-        entry: "implement".to_string(),
-        terminal: "done".to_string(),
-        stages: ["implement", "review", "fix", "merge-proposal", "done"]
-            .iter()
-            .map(|stage| stage.to_string())
-            .collect(),
-        // Done follows the reviewer's verdict (issue #298, #379): `merge-proposal`
-        // is judged, and its `advance` is what ends the run. A method that wants
-        // the person's own word before the terminal stage declares
-        // `mergeMode: confirm`.
-        merge_mode: MergeMode::Auto,
-        loops: vec![
-            WorkflowLoop {
-                edge: "implement-review".to_string(),
-                limit: None,
-            },
-            WorkflowLoop {
-                edge: "review-fix".to_string(),
-                limit: Some(3),
-            },
-            WorkflowLoop {
-                edge: "fix-review".to_string(),
-                limit: None,
-            },
-            WorkflowLoop {
-                edge: "review-merge".to_string(),
-                limit: None,
-            },
-            WorkflowLoop {
-                edge: "merge-done".to_string(),
-                limit: None,
-            },
-        ],
-        // Where the engine walks the run itself (issue #301): the template
-        // declares each transition, and the engine takes it when its trigger
-        // happens, so the happy path costs the run's chat no turn. `deliverables`
-        // is the handover (`implement` and `fix` hand over, then move), `advance`
-        // and `loopBack` are the judgment's two answers. A move a declared
-        // transition cannot make — a capped loop, a `confirm` merge without the
-        // person's verdict — is the exception the run's chat is woken about.
-        transitions: vec![
-            WorkflowTransition {
-                from: "implement".to_string(),
-                on: TransitionOn::Deliverables,
-                to: "review".to_string(),
-                edge: Some("implement-review".to_string()),
-            },
-            WorkflowTransition {
-                from: "review".to_string(),
-                on: TransitionOn::Advance,
-                to: "merge-proposal".to_string(),
-                edge: Some("review-merge".to_string()),
-            },
-            WorkflowTransition {
-                from: "review".to_string(),
-                on: TransitionOn::LoopBack,
-                to: "fix".to_string(),
-                edge: Some("review-fix".to_string()),
-            },
-            WorkflowTransition {
-                from: "fix".to_string(),
-                on: TransitionOn::Deliverables,
-                to: "review".to_string(),
-                edge: Some("fix-review".to_string()),
-            },
-            WorkflowTransition {
-                from: "merge-proposal".to_string(),
-                on: TransitionOn::Advance,
-                to: "done".to_string(),
-                edge: Some("merge-done".to_string()),
-            },
-            WorkflowTransition {
-                from: "merge-proposal".to_string(),
-                on: TransitionOn::LoopBack,
-                to: "fix".to_string(),
-                edge: Some("review-fix".to_string()),
-            },
-        ],
-        // The deliverables are the handover between stages; the judgements are
-        // the two places where the work is certified rather than done — the
-        // review of what was built, and the review of the merge proposal. Both
-        // are performed in the run's reviewer thread, never by the thread that
-        // did the work (issue #87, ADR 0046 §7-8, issue #240). A contract names
-        // the **role** that runs its stage, never a subbot: the same template
-        // runs under whatever binding each bot has.
-        contracts: vec![
-            StageContract {
-                stage: "implement".to_string(),
-                role: Some(IMPLEMENTER_ROLE.to_string()),
-                produces: vec!["implementation-report".to_string()],
-                judged: false,
-                // Independent attempts at the same change, joined before it is
-                // handed over as one report.
-                fanout: true,
-                // What the person's forge holds before anything is reviewed
-                // (issues #292 and #362): the task is filed as an issue when
-                // the run starts — `publish-issue` on the **entry** stage is
-                // run by `StartWorkflow`, from the frozen criteria — and the
-                // work it produces is pushed as a pull request when this stage
-                // is left, so the move into review happens on a published
-                // branch with `Closes #<issue>` in its body.
-                publishes: vec![
-                    PublishDeclaration::skip(PublishStep::Issue),
-                    PublishDeclaration::skip(PublishStep::PullRequest),
-                ],
-            },
-            StageContract {
-                stage: "review".to_string(),
-                role: Some(REVIEWER_ROLE.to_string()),
-                produces: Vec::new(),
-                judged: true,
-                // Independent reviewers: the strongest use of the primitive,
-                // since none of them wrote what they read.
-                fanout: true,
-                // The reviewer's word lands on the pull request, not only in
-                // this ledger (issue #292): the judgment the stage's move
-                // consumes is posted as a review of that pull request.
-                publishes: vec![PublishDeclaration::skip(PublishStep::Review)],
-            },
-            StageContract {
-                stage: "fix".to_string(),
-                role: Some(IMPLEMENTER_ROLE.to_string()),
-                produces: vec!["fix-report".to_string()],
-                judged: false,
-                // One child per finding, when the findings are independent.
-                fanout: true,
-                // A fix round's commits go on the branch the pull request
-                // already has (ADR 0061 §2): leaving `fix` pushes them and
-                // adopts that pull request, so the next review and the merge
-                // proposal certify the code the forge actually holds.
-                publishes: vec![PublishDeclaration::skip(PublishStep::PullRequest)],
-            },
-            StageContract {
-                stage: "merge-proposal".to_string(),
-                role: Some(REVIEWER_ROLE.to_string()),
-                produces: vec!["merge-proposal".to_string()],
-                judged: true,
-                // The proposal is one person's decision document, not a fan-out.
-                fanout: false,
-                // The proposal's certification is posted too, so the person's
-                // forge shows why the work is ready to merge — and the merge
-                // the person approves is what merges the pull request (issue
-                // #377): leaving this stage into `done` is the person's
-                // `advance`, so the engine takes the merge there rather than
-                // leaving a bot to run `gh pr merge` outside the ledger.
-                // `on_unavailable: skip`, so a run that never published a pull
-                // request (a task that never became one) still finishes.
-                publishes: vec![
-                    PublishDeclaration::skip(PublishStep::Review),
-                    PublishDeclaration::skip(PublishStep::Merge),
-                ],
-            },
-            StageContract {
-                stage: "done".to_string(),
-                role: None,
-                produces: Vec::new(),
-                judged: false,
-                fanout: false,
-                publishes: Vec::new(),
-            },
-        ],
+    static TEMPLATE: OnceLock<WorkflowTemplate> = OnceLock::new();
+    TEMPLATE
+        .get_or_init(|| {
+            let (template, _) =
+                parse_template(DEVELOPMENT_YAML, DEFAULT_WORKFLOW).unwrap_or_else(|error| {
+                    panic!("the shipped development.yaml does not load: {error}")
+                });
+            template
+        })
+        .clone()
+}
+
+/// What [`seed_development`] did, so a caller can say it rather than guess: the
+/// files written this time, the ones already there, and whether an earlier seed
+/// had already recorded this home.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SeedOutcome {
+    /// The files written into `<home>/workflows/` this call.
+    pub written: Vec<String>,
+    /// The files that were already there and were left exactly as they were.
+    pub kept: Vec<String>,
+    /// Whether this home's `workflows/` had already been seeded (the `.seeded`
+    /// record was there), so nothing was written at all.
+    pub recorded: bool,
+}
+
+impl SeedOutcome {
+    /// Whether this call wrote anything.
+    pub fn is_empty(&self) -> bool {
+        self.written.is_empty()
     }
+}
+
+/// Seed the engine's `development` pair into `<home>/workflows/` (issue #420),
+/// following `bot_skills::sync`'s contract:
+///
+/// - **create only what is absent**: a file that is there — the person's edit,
+///   the bot's rewrite, a copy from another engine — is never overwritten;
+/// - **run once per home**: the `.seeded` record means a file the person deleted
+///   stays deleted (issue #80). The engine's own copy still answers for a home
+///   with no file, and `workflow_templates` says which copy did;
+/// - **a home that predates the file is seeded too** (issue #444): the record is
+///   absent on a home made before #421, so the pair is written there exactly as
+///   it is for a home made today. What marks a home as seeded is the record,
+///   never the `workflows/` folder: a bare folder (made by another path) is not
+///   evidence that the person ever saw the pair;
+/// - **never fail a caller**: a seed that cannot be written is a warning, and the
+///   engine's copy still makes `start_task` with no workflow work.
+///
+/// A second call on a seeded home changes nothing (`recorded: true`), which is
+/// what makes it safe to call from `BotStore::ensure_home` on every path, from
+/// [`seed_development_for_bots`] at boot, and from `Sessions::seed_development`
+/// on the one home a run stands in before its turn.
+pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
+    let dir = home.join(WORKFLOWS_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let record = dir.join(SEED_RECORD);
+    let mut outcome = SeedOutcome::default();
+    if record.exists() {
+        outcome.recorded = true;
+        return Ok(outcome);
+    }
+    for (name, body) in [
+        (format!("{DEFAULT_WORKFLOW}.yaml"), seeded_template_text()),
+        (
+            format!("{DEFAULT_WORKFLOW}.md"),
+            DEVELOPMENT_SKILL.to_string(),
+        ),
+    ] {
+        let path = dir.join(&name);
+        if path.exists() {
+            outcome.kept.push(name);
+            continue;
+        }
+        std::fs::write(&path, body)?;
+        outcome.written.push(name);
+    }
+    std::fs::write(&record, format!("{DEFAULT_WORKFLOW}\n"))?;
+    Ok(outcome)
+}
+
+/// The engine's `development` pair for the homes this device holds, including
+/// ones made before the pair existed (issue #444).
+///
+/// [`seed_development`] is called where a home is *made* (a bot create, a subbot
+/// create, the settings-bot seed) and by any home-file write, which goes through
+/// `BotStore::ensure_home`. A home that is only *read* — which is most of a bot's
+/// life — reaches none of those, so a home from before #421 could wait forever
+/// for a seed it never meets. This walks the bot rows and the subbot rows the
+/// caller reads and seeds each home — the whole profile, once, at boot (ADR
+/// 0072 §2). It is the route that needs no write at all; a bot turn has its own,
+/// `Sessions::seed_development`.
+///
+/// The per-turn path does not go through here: `Sessions::seed_development`
+/// knows the one home its run stands in and calls [`seed_development`] on it
+/// directly, because a run's identity is a single folder, not a row list. This
+/// walk is for a caller that knows many homes at once.
+///
+/// [`seed_development`]'s `.seeded` record keeps it a no-op for a home that
+/// already has the pair — or whose files were deleted — so one call per launch is
+/// all a caller needs.
+///
+/// It never creates a home (ADR 0072 §2: the seed is not what makes one) and
+/// never fails: a home that cannot be written is logged and skipped, so one bad
+/// folder does not stop the rest. Returns the homes it wrote.
+///
+/// The worker is a row on a configured bot and its home is its parent's, so it is
+/// skipped — `store.home("<bot>:worker")` is not a folder this store makes.
+pub fn seed_development_for_bots(
+    store: &crate::bots::BotStore,
+    bots: &[zeron_proto::Bot],
+    subbots: &[zeron_proto::Subbot],
+) -> Vec<PathBuf> {
+    let mut written = Vec::new();
+    let mut seed = |home: PathBuf| {
+        if !home.is_dir() {
+            return;
+        }
+        match seed_development(&home) {
+            Ok(outcome) if !outcome.is_empty() => {
+                tracing::info!(home = %home.display(), files = ?outcome.written, "workflows: seeded `development` into an existing home");
+                written.push(home);
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(home = %home.display(), %error, "workflows: could not seed `development`")
+            }
+        }
+    };
+    for bot in bots {
+        seed(store.home(&bot.id));
+    }
+    // A subbot has a bot-shaped home of its own; the worker's is its parent
+    // bot's, already walked above — and its id (`<bot>:worker`) is not a folder
+    // this store has.
+    for subbot in subbots.iter().filter(|subbot| !subbot.is_worker()) {
+        seed(store.home(&subbot.id));
+    }
+    written
+}
+
+/// The shipped YAML as a bot's home file: the seed marker (and a line saying
+/// what the file is), then the asset's own text. The marker is a YAML comment,
+/// so the file is still the template; it is what a later release reads to say
+/// the copy has moved.
+pub fn seeded_template_text() -> String {
+    format!(
+        "{SEED_MARKER}{}\n\
+         # Seeded by Crosspond from its own `development` workflow (issue #420).\n\
+         # Edit this file freely: the engine never overwrites it, and the next run\n\
+         # reads it as it is. Delete it to be answered by the engine's copy again.\n\
+         \n{}",
+        development_checksum(),
+        DEVELOPMENT_YAML
+    )
+}
+
+/// The checksum a template file records, when an engine seeded it.
+fn seed_marker(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(SEED_MARKER))
+        .map(|checksum| checksum.trim().to_string())
+        .filter(|checksum| !checksum.is_empty())
 }
 
 /// One template a bot can choose from, with the procedure that goes with it
@@ -287,10 +329,22 @@ pub struct TemplateEntry {
     /// The markdown's file name as it was named (`development.md`,
     /// `procedure.md`): what a refusal names when the file is missing.
     pub skill_file: Option<String>,
-    /// Whether this is the compiled-in template rather than a file: recorded
+    /// Whether this is the engine's own copy rather than a file: recorded
     /// where the entry is made, so a bot's own `development.yaml` is not called
-    /// bundled just because it took that id and the default procedure name.
+    /// bundled just because it took that id and the default procedure name. A
+    /// home with no `development.yaml`, or one whose file does not load, is
+    /// answered by the engine's copy — `bundled: true` is how a caller sees
+    /// that (issue #420, ADR 0072).
     pub bundled: bool,
+    /// The checksum of the engine copy a seeded template was written from, when
+    /// the file carries the seed marker (issue #420). `None` for the engine's
+    /// own entry and for a file the person or a bot wrote by hand.
+    ///
+    /// It says where the seed came from, not what the file says now: an edit is
+    /// the person's and leaves the marker alone (`staleSeeded` is about the
+    /// engine's own copy having moved, which is the only drift a reader cannot
+    /// see by opening the file).
+    pub seeded_from: Option<String>,
 }
 
 impl TemplateEntry {
@@ -329,10 +383,12 @@ pub struct RejectedTemplate {
     pub error: String,
 }
 
-/// The workflow templates one bot can choose from (issue #145): the bundled
-/// `development`, plus every `<bot home>/workflows/*.yaml` that parses and
-/// declares a shape the machine can enforce. Reading it is cheap (a directory
-/// read and a small parse), so it is built where it is used rather than cached:
+/// The workflow templates one bot can choose from (issue #145): the seeded
+/// `development` (or the engine's own copy of it, which answers when the home
+/// has no usable file — issue #420), plus every `<bot home>/workflows/*.yaml`
+/// that parses and declares a shape the machine can enforce. Reading it is
+/// cheap (a directory read and a small parse), so it is built where it is used
+/// rather than cached:
 /// a bot writing its own template takes effect on the next call, with no
 /// restart and no second store.
 #[derive(Debug, Clone, Default)]
@@ -357,6 +413,8 @@ struct RawTemplate {
     /// Anything else is a load error rather than a silently changed run.
     merge_mode: Option<MergeMode>,
     loops: Vec<RawLoop>,
+    /// The named routes a run may take (issue #419).
+    paths: Vec<RawPath>,
     contracts: Vec<RawContract>,
     transitions: Vec<RawTransition>,
     skill: Option<String>,
@@ -380,8 +438,22 @@ struct RawLoop {
 struct RawTransition {
     from: String,
     on: String,
+    /// The declared outcome this transition routes (issue #419), on `on:
+    /// outcome`.
+    outcome: Option<String>,
     to: String,
     edge: Option<String>,
+}
+
+/// One named path as the file spells it (issue #419): `name`, where it starts,
+/// and the stages it may occupy. Closed vocabulary: a name and a stage list,
+/// never a condition.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct RawPath {
+    name: String,
+    entry: String,
+    stages: Vec<String>,
 }
 
 /// One stage contract as the file spells it, for the same reason.
@@ -395,6 +467,9 @@ struct RawContract {
     produces: Vec<String>,
     judged: bool,
     fanout: bool,
+    /// The named outcomes this stage's judgment may name (issue #419).
+    #[serde(default)]
+    outcomes: Vec<String>,
     /// The forge steps the engine takes when this stage is left (issue #292),
     /// spelled as the ledger names them (`publish-pr`, `post-review`). A step
     /// this engine does not know is a load error rather than a stage that
@@ -433,32 +508,36 @@ impl RawPublish {
 }
 
 impl TemplateLibrary {
-    /// The bundled templates alone: what a caller with no bot home (the app, a
-    /// bare assembly) can choose from.
+    /// The engine's templates alone: what a caller with no bot home (the app, a
+    /// bare assembly) can choose from, and the fallback for a bot whose own
+    /// `development.yaml` is missing or does not load (issue #420, ADR 0072).
     pub fn bundled() -> Self {
         Self {
             entries: vec![TemplateEntry {
                 template: development_template(),
                 skill: Some(DEVELOPMENT_SKILL.to_string()),
-                skill_file: Some("development.md".to_string()),
+                skill_file: Some(format!("{DEFAULT_WORKFLOW}.md")),
                 bundled: true,
+                seeded_from: None,
             }],
             rejected: Vec::new(),
         }
     }
 
-    /// The bundled templates plus what `<home>/workflows/` declares. A bot's own
-    /// file wins over the bundled template with the same id — the bot's data,
-    /// like its own skills — but only when it is offered: a file that does not
-    /// parse leaves the bundled one in place, so a typo can never take the
-    /// default away.
+    /// The engine's fallback plus what `<home>/workflows/` declares. A bot's own
+    /// file wins over the engine's copy with the same id — the bot's data, like
+    /// its own skills — but only when it is offered: a file that does not parse
+    /// leaves the engine's copy in place, so a typo can never take the default
+    /// away. `view()` says which copy answered (`bundled`), and a seeded copy
+    /// whose checksum has moved says so (`staleSeeded`).
     pub fn for_bot_home(home: &Path) -> Self {
         let mut library = Self::bundled();
         library.load_dir(&home.join(WORKFLOWS_DIR));
         library
     }
 
-    /// Every template offered, bundled ones first.
+    /// Every template offered: the engine's copy first, then the home's files
+    /// (a home file that takes `development` replaces it in place).
     pub fn entries(&self) -> &[TemplateEntry] {
         &self.entries
     }
@@ -493,9 +572,8 @@ impl TemplateLibrary {
             .find(|rejected| rejected.id.eq_ignore_ascii_case(id))
     }
 
-    /// The refusal a caller naming `id` gets: the bundled default when nothing
-    /// was named, the file's own reason when it is there but unusable, and the
-    /// list of what else this bot offers otherwise.
+    /// The refusal a caller naming `id` gets: the file's own reason when it is
+    /// there but unusable, and the list of what else this bot offers otherwise.
     pub fn unknown(&self, id: &str) -> String {
         let id = id.trim();
         if let Some(rejected) = self.rejection(id) {
@@ -508,7 +586,7 @@ impl TemplateLibrary {
         let offered = self.ids();
         format!(
             "no such workflow `{id}`: this bot offers {} (`{WORKFLOWS_DIR}/*.yaml` in its home, \
-             plus the bundled ones)",
+             plus the engine's own copy of `development`)",
             if offered.is_empty() {
                 "none".to_string()
             } else {
@@ -527,6 +605,21 @@ impl TemplateLibrary {
                     object.insert("skillFile".into(), entry.skill_file.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
                     object.insert("hasSkill".into(), entry.skill.is_some().into());
                     object.insert("bundled".into(), entry.bundled.into());
+                    // A seeded copy records the engine checksum it came from: a
+                    // later release whose own copy has moved is reported rather
+                    // than silently differing (issue #420, ADR 0072). An edit by
+                    // the person or the bot is not drift — it is the file they
+                    // meant — so it leaves this false; what it reports is the
+                    // one difference a reader cannot see from the home.
+                    object.insert("seededFrom".into(), entry.seeded_from.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
+                    object.insert(
+                        "staleSeeded".into(),
+                        entry
+                            .seeded_from
+                            .as_deref()
+                            .is_some_and(|checksum| checksum != development_checksum())
+                            .into(),
+                    );
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),
@@ -585,12 +678,45 @@ impl TemplateLibrary {
 
 /// One file as a template, validated (issue #145): parseable, an id from its
 /// name, an entry and a terminal stage that exist, edges whose two halves are
-/// stages, and contracts on stages that exist.
+/// stages, and contracts on stages that exist. The procedure is a sibling
+/// document, and a seeded file records the engine checksum it came from (issue
+/// #420).
 fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
     let text =
         std::fs::read_to_string(file).map_err(|error| format!("it could not be read ({error})"))?;
-    let raw: RawTemplate = serde_yaml_ng::from_str(&text)
+    let (template, declared_skill) = parse_template(&text, id)?;
+    // The procedure is a sibling document: `skill:` names it, `<id>.md` is the
+    // default. A path would let a template read anything, so only a file name
+    // is accepted.
+    let skill_file = declared_skill.unwrap_or_else(|| format!("{id}.md"));
+    if skill_file.contains('/') || skill_file.contains('\\') || skill_file.starts_with('.') {
+        return Err(format!(
+            "`skill: {skill_file}` has to be a file name beside the template, not a path"
+        ));
+    }
+    let skill = std::fs::read_to_string(file.with_file_name(&skill_file)).ok();
+    Ok(TemplateEntry {
+        template,
+        skill,
+        skill_file: Some(skill_file),
+        bundled: false,
+        seeded_from: seed_marker(&text),
+    })
+}
+
+/// The template one YAML document declares (issue #145, #420), plus the
+/// procedure file it names. One parser serves a bot's file and the engine's
+/// shipped `development.yaml`, so the copy a bot is seeded with and the copy the
+/// engine falls back to are validated exactly the same way.
+fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<String>), String> {
+    let raw: RawTemplate = serde_yaml_ng::from_str(text)
         .map_err(|error| format!("it is not valid workflow YAML ({error})"))?;
+    let declared_skill = raw
+        .skill
+        .as_deref()
+        .map(str::trim)
+        .filter(|skill| !skill.is_empty())
+        .map(str::to_string);
     let title = raw
         .title
         .as_deref()
@@ -681,11 +807,29 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
                         .collect(),
                     judged: contract.judged,
                     fanout: contract.fanout,
+                    outcomes: contract
+                        .outcomes
+                        .iter()
+                        .map(|outcome| outcome.trim().to_string())
+                        .collect(),
                     publishes,
                 });
             }
             contracts
         },
+        paths: raw
+            .paths
+            .into_iter()
+            .map(|path| WorkflowPath {
+                name: path.name.trim().to_string(),
+                entry: path.entry.trim().to_string(),
+                stages: path
+                    .stages
+                    .iter()
+                    .map(|stage| stage.trim().to_string())
+                    .collect(),
+            })
+            .collect(),
         transitions: raw
             .transitions
             .into_iter()
@@ -694,7 +838,8 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
                 let on = TransitionOn::parse(&step.on).ok_or_else(|| {
                     format!(
                         "`{id}` declares transition {} with `on: {}`: use `deliverables` (the \
-                         stage's deliverables are in), `advance` or `loopBack` (the verdict)",
+                         stage's deliverables are in), `advance` or `loopBack` (the verdict), or \
+                         `outcome` with an `outcome:` name the stage declares",
                         index + 1,
                         step.on.trim()
                     )
@@ -702,6 +847,12 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
                 Ok(WorkflowTransition {
                     from: step.from.trim().to_string(),
                     on,
+                    outcome: step
+                        .outcome
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|outcome| !outcome.is_empty())
+                        .map(str::to_string),
                     to: step.to.trim().to_string(),
                     edge: step
                         .edge
@@ -714,28 +865,7 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
             .collect::<Result<Vec<WorkflowTransition>, String>>()?,
     };
     validate_template(&template)?;
-    // The procedure is a sibling document: `skill:` names it, `<id>.md` is the
-    // default. A path would let a template read anything, so only a file name
-    // is accepted.
-    let skill_file = raw
-        .skill
-        .as_deref()
-        .map(str::trim)
-        .filter(|skill| !skill.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{id}.md"));
-    if skill_file.contains('/') || skill_file.contains('\\') || skill_file.starts_with('.') {
-        return Err(format!(
-            "`skill: {skill_file}` has to be a file name beside the template, not a path"
-        ));
-    }
-    let skill = std::fs::read_to_string(file.with_file_name(&skill_file)).ok();
-    Ok(TemplateEntry {
-        template,
-        skill,
-        skill_file: Some(skill_file),
-        bundled: false,
-    })
+    Ok((template, declared_skill))
 }
 
 /// The structural checks a template has to pass to be offered (issue #145):
@@ -818,10 +948,70 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
             ));
         }
     }
+    // The named routes (issue #419): a path names a start and a stage set, and
+    // both have to be stages the template declares. A path that names a stage
+    // the template does not have is a load error, so a run started on it lands
+    // nowhere rather than on a stage no contract describes.
+    for (index, path) in template.paths.iter().enumerate() {
+        if path.name.is_empty() {
+            return Err(format!("`{id}` declares a path with no name"));
+        }
+        if template.paths[..index]
+            .iter()
+            .any(|other| other.name.eq_ignore_ascii_case(&path.name))
+        {
+            return Err(format!(
+                "`{id}` declares path `{}` twice: a run starting on one has one route",
+                path.name
+            ));
+        }
+        if path.entry.is_empty() {
+            return Err(format!(
+                "`{id}` declares path `{}` with no `entry`: where a run on it starts",
+                path.name
+            ));
+        }
+        if !template.knows(&path.entry) {
+            return Err(format!(
+                "`{id}` starts path `{}` at `{}` and does not declare that stage: its stages \
+                 are {}",
+                path.name,
+                path.entry,
+                template.stages.join(", ")
+            ));
+        }
+        if path.stages.is_empty() {
+            return Err(format!(
+                "`{id}` declares path `{}` with no stages: the set a run on it may occupy",
+                path.name
+            ));
+        }
+        if !template.path_includes(Some(&path.name), &path.entry) {
+            return Err(format!(
+                "`{id}` starts path `{}` at `{}` and leaves that stage out of the path: its \
+                 stages are {}",
+                path.name,
+                path.entry,
+                path.stages.join(", ")
+            ));
+        }
+        for stage in &path.stages {
+            if !template.knows(stage) {
+                return Err(format!(
+                    "`{id}` names `{stage}` in path `{}` and does not declare that stage: its \
+                     stages are {}",
+                    path.name,
+                    template.stages.join(", ")
+                ));
+            }
+        }
+    }
     // Transitions the engine takes itself (issue #301): every one has to name
     // stages the template declares and an edge it counts, and a stage may
     // declare one transition per trigger — two would be a machine with two next
     // steps and no rule to pick one, which is a graph this layer does not walk.
+    // The one trigger with more than one route is `outcome` (issue #419): it
+    // routes *names*, and each name is its own transition.
     for (index, step) in template.transitions.iter().enumerate() {
         if !template.knows(&step.from) {
             return Err(format!(
@@ -846,10 +1036,62 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 step.from
             ));
         }
-        if template.transitions[..index]
-            .iter()
-            .any(|other| other.on == step.on && other.from.eq_ignore_ascii_case(&step.from))
-        {
+        // An `outcome` transition routes a declared name (issue #419): a name
+        // the stage does not declare is a step nothing ever fires, and a name
+        // on any other trigger means nothing at all.
+        if step.on == TransitionOn::Outcome {
+            let Some(outcome) = step.outcome.as_deref() else {
+                return Err(format!(
+                    "`{id}` declares an `outcome` transition out of `{}` with no `outcome:` \
+                     name: the route names the declared outcome it takes",
+                    step.from
+                ));
+            };
+            if !template
+                .outcomes(&step.from)
+                .iter()
+                .any(|declared| declared.eq_ignore_ascii_case(outcome))
+            {
+                let declared = template.outcomes(&step.from);
+                return Err(if declared.is_empty() {
+                    format!(
+                        "`{id}` routes `outcome: {outcome}` out of `{}`, which declares no \
+                         `outcomes`: name the words its judgment may use in its contract, or \
+                         route `advance`/`loopBack`",
+                        step.from
+                    )
+                } else {
+                    format!(
+                        "`{id}` routes `outcome: {outcome}` out of `{}`, which does not declare \
+                         it: its outcomes are {}",
+                        step.from,
+                        declared.join(", ")
+                    )
+                });
+            }
+            if template.transitions[..index]
+                .iter()
+                .any(|other| other.routes(&step.from, outcome))
+            {
+                return Err(format!(
+                    "`{id}` declares `outcome: {outcome}` twice out of `{}`: a name has one \
+                     next stage",
+                    step.from
+                ));
+            }
+        } else if step.outcome.is_some() {
+            return Err(format!(
+                "`{id}` declares `outcome:` on a `{}` transition out of `{}`: only `on: \
+                 outcome` routes a named outcome",
+                step.on.as_str(),
+                step.from
+            ));
+        }
+        if template.transitions[..index].iter().any(|other| {
+            other.on == step.on
+                && other.from.eq_ignore_ascii_case(&step.from)
+                && step.on != TransitionOn::Outcome
+        }) {
             return Err(format!(
                 "`{id}` declares two `{}` transitions out of `{}`: a trigger has one next stage",
                 step.on.as_str(),
@@ -905,21 +1147,55 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 ));
             }
         }
+        // The named outcomes (issue #419): a name has to be a word, and each one
+        // once — the same rule a deliverable's name follows. An unjudged stage
+        // that declares outcomes is a contract nothing reads, so it is refused
+        // here rather than left as a declaration no judgment ever names.
+        for (position, outcome) in contract.outcomes.iter().enumerate() {
+            if outcome.is_empty() {
+                return Err(format!(
+                    "`{id}` declares an unnamed outcome on `{}`",
+                    contract.stage
+                ));
+            }
+            if contract.outcomes[..position]
+                .iter()
+                .any(|other| other.eq_ignore_ascii_case(outcome))
+            {
+                return Err(format!(
+                    "`{id}` declares outcome `{outcome}` twice on stage `{}`",
+                    contract.stage
+                ));
+            }
+        }
+        if !contract.outcomes.is_empty() && !contract.judged {
+            return Err(format!(
+                "`{id}` declares `outcomes` on `{}`, which declares no judgment: an outcome is \
+                 a named verdict, so the stage that lists them is judged",
+                contract.stage
+            ));
+        }
         // `publish-issue` files the task, which is a thing a run has once
         // (issue #362): declared on a stage after the entry stage it would run
         // when the work is already under way, and a second issue beside the
         // first is the duplicate the step exists to prevent. The entry stage is
-        // where `StartWorkflow` runs it.
+        // where `StartWorkflow` runs it — the template's own, or a path's, since
+        // a run started on a path begins wherever that path begins (issue #419).
+        let is_a_start = contract.stage.eq_ignore_ascii_case(template.entry.trim())
+            || template
+                .paths
+                .iter()
+                .any(|path| contract.stage.eq_ignore_ascii_case(path.entry.trim()));
         if contract
             .publishes
             .iter()
             .any(|declared| declared.step == PublishStep::Issue)
-            && !contract.stage.eq_ignore_ascii_case(template.entry.trim())
+            && !is_a_start
         {
             return Err(format!(
-                "`{id}` publishes `publish-issue` on `{}`, and that is not its entry stage \
+                "`{id}` publishes `publish-issue` on `{}`, and that is not an entry stage \
                  (`{}`): the issue is filed when the run starts, so the step belongs on the \
-                 stage the run is started in",
+                 stage a run is started in",
                 contract.stage,
                 template.entry.trim()
             ));
@@ -966,6 +1242,32 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
              nothing",
             contract.stage
         ));
+    }
+    // A declared outcome must have a route (issue #419): a word a judgment may
+    // name with no transition to take it is a verdict the run would sit on. The
+    // exception is `escalate` — the person's word — which is a durable wait
+    // rather than a move, and is what a stage names when an outcome is not its
+    // to decide.
+    for contract in &template.contracts {
+        if !contract.judged {
+            continue;
+        }
+        for outcome in &contract.outcomes {
+            let escalates = outcome.eq_ignore_ascii_case(Verdict::Escalate.as_str())
+                || outcome.eq_ignore_ascii_case("escalate");
+            let routed = template
+                .transitions
+                .iter()
+                .any(|step| step.routes(&contract.stage, outcome));
+            if !routed && !escalates {
+                return Err(format!(
+                    "`{id}` declares outcome `{outcome}` on `{}` and has no transition routing \
+                     it: give it `on: outcome` with `outcome: {outcome}` and its `to`, or name \
+                     `escalate` among the outcomes when that word is the person's to decide",
+                    contract.stage
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -1022,6 +1324,12 @@ pub struct NewRun {
     /// of the chat row.
     pub cwd: Option<String>,
     pub workflow: String,
+    /// The named route the run walks (issue #419): `feature`, `bug-fix`,
+    /// `perf`, `why`, `swarm-race`. The engine refuses a name the template does
+    /// not declare, and starts the run at the path's entry with the path frozen
+    /// beside the criteria. `None` is the template's own default route, which is
+    /// what every run did before paths existed.
+    pub path: Option<String>,
     /// The template the caller resolved for this bot (`TemplateLibrary`), when
     /// it resolved one: it is frozen into the run as it stood at birth (issue
     /// #145). `None` takes the bundled `<workflow>`.
@@ -1224,6 +1532,10 @@ impl WorkflowStore {
     /// is **copied into the run** (issue #145): editing the file afterwards does
     /// not change a run in flight, because every later write validates against
     /// the copy this run froze.
+    ///
+    /// A run started on a named **path** (issue #419) begins where that path
+    /// begins and freezes the name beside the criteria; a name the template does
+    /// not declare is refused by name, with nothing written.
     pub fn start(&self, new: NewRun, now: DateTime<Utc>) -> Result<WorkflowRun, String> {
         let workflow = new.workflow.trim();
         let template = match new.template {
@@ -1248,6 +1560,38 @@ impl WorkflowStore {
         if task_id.is_empty() {
             return Err("a workflow run needs a task: which task it is walking".into());
         }
+        let mut path = new
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .map(str::to_string);
+        if let Some(named) = path.as_deref() {
+            let declared = template.path_names();
+            let Some(canonical) = template.path_name(named) else {
+                return Err(if declared.is_empty() {
+                    format!(
+                        "`{named}` is not a path of the {} workflow: it declares none, so a run \
+                         walks its stages ({})",
+                        template.id,
+                        template.stages.join(", ")
+                    )
+                } else {
+                    format!(
+                        "`{named}` is not a path of the {} workflow: it declares {}",
+                        template.id,
+                        declared.join(", ")
+                    )
+                });
+            };
+            // Canonical spelling, so `Bug-Fix` and `bug-fix` are one frozen
+            // name rather than two rows a later read cannot tell apart.
+            path = Some(canonical.to_string());
+        }
+        let entry = template
+            .entry_of(path.as_deref())
+            .unwrap_or(&template.entry)
+            .to_string();
         let criteria = clean_criteria(&new.criteria);
         let note = clean_note(new.note);
         let cwd = new
@@ -1281,14 +1625,14 @@ impl WorkflowStore {
             // The thread the entry stage runs in, recorded by role (ADR 0046
             // §7, issue #240): a run's chat is its implementer's, and the
             // reviewer's thread is recorded when the review is asked for.
-            let threads: Vec<WorkflowThread> = match (&chat_id, template.role_of(&template.entry)) {
+            let threads: Vec<WorkflowThread> = match (&chat_id, template.role_of(&entry)) {
                 (Some(chat), Some(role)) => vec![WorkflowThread {
                     role: role.to_string(),
                     chat_id: chat.clone(),
                     subbot_id: None,
                     started_at: now,
                     sent_at: Some(now),
-                    briefed_stage: Some(template.entry.clone()),
+                    briefed_stage: Some(entry.clone()),
                     briefed_visit: Some(1),
                 }],
                 _ => Vec::new(),
@@ -1299,14 +1643,15 @@ impl WorkflowStore {
                 chat_id,
                 cwd,
                 workflow: template.id.clone(),
+                path: path.clone(),
                 template: Some(template.clone()),
-                stage: template.entry.clone(),
+                stage: entry.clone(),
                 criteria_frozen_at: (!criteria.is_empty()).then_some(now),
                 criteria,
                 loops: Default::default(),
                 history: vec![WorkflowStep {
                     from: None,
-                    to: template.entry.to_string(),
+                    to: entry,
                     edge: None,
                     note,
                     verdict: None,
@@ -1516,6 +1861,7 @@ impl WorkflowStore {
         &self,
         id: &str,
         verdict: Verdict,
+        outcome: Option<&str>,
         reason: &str,
         inputs: &[String],
         scores: &[WorkflowScore],
@@ -1612,6 +1958,57 @@ impl WorkflowStore {
                     }
                 ));
             }
+            // The word a stage's judgment may use (issue #419): a stage that
+            // declares `outcomes` is judged with one of them, and a word it does
+            // not declare is refused by name here — nothing is moved or counted,
+            // and the refusal lists the names it may use.
+            let outcome = outcome
+                .as_deref()
+                .map(str::trim)
+                .filter(|outcome| !outcome.is_empty())
+                .map(str::to_string);
+            let mut outcome = outcome;
+            let declared_outcomes = template.outcomes(&run.stage);
+            if declared_outcomes.is_empty() {
+                // A stage that declares no outcomes is judged with the three
+                // words it always had: a name is not among them, and is refused
+                // rather than stored as a word nothing routes (issue #419).
+                if let Some(word) = outcome.as_deref() {
+                    return Err(format!(
+                        "`{word}` is not an outcome of stage `{}`: it declares none, and is \
+                         judged with `advance`, `loopBack` or `escalate` — a named outcome is a \
+                         word the stage lists, and nothing was moved or counted",
+                        run.stage
+                    ));
+                }
+            }
+            if !declared_outcomes.is_empty() {
+                let Some(word) = outcome.as_deref() else {
+                    return Err(format!(
+                        "stage `{}` declares the outcomes {}: a verdict on it names one of them \
+                         (`outcome`), because the stage routes each name to its own next step",
+                        run.stage,
+                        declared_outcomes.join(", ")
+                    ));
+                };
+                if !declared_outcomes
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(word))
+                {
+                    return Err(format!(
+                        "`{word}` is not an outcome of stage `{}`: it declares {} — a word the \
+                         stage does not declare routes nowhere, and nothing was moved or counted",
+                        run.stage,
+                        declared_outcomes.join(", ")
+                    ));
+                }
+                // The word stands as the template spells it, so a caller's
+                // `No-Change` is the declared `no-change`.
+                outcome = declared_outcomes
+                    .iter()
+                    .find(|known| known.eq_ignore_ascii_case(word))
+                    .cloned();
+            }
             // Identity, not a claim (ADR 0046 §8): a verdict from an agent
             // counts only from the reviewer thread this run recorded. The work
             // chat is refused by name — it is the one context that cannot
@@ -1696,6 +2093,7 @@ impl WorkflowStore {
                 id: format!("verdict-{}", crate::new_id()),
                 stage,
                 verdict,
+                outcome,
                 reason,
                 inputs,
                 scores: cleaned_scores,
@@ -2419,6 +2817,20 @@ impl WorkflowStore {
                 run.stage
             ));
         }
+        // A stage the run's path excludes is not entered (issue #419): the
+        // name exists in the template, but a run on `feature` does not walk
+        // `measure`, and a hand `advance` is refused by name rather than
+        // allowed to record a stage the path says the run never occupies.
+        // (`path_includes` on a run that named none is true for every stage —
+        // what it walked before paths existed.)
+        if !template.path_includes(run.path.as_deref(), stage) {
+            return Err(format!(
+                "`{stage}` is not on the `{}` path this run walks: it may occupy {} — a stage \
+                 the path excludes is not entered, not offered and not recorded",
+                run.path.as_deref().unwrap_or_default(),
+                template.stages_of(run.path.as_deref()).join(", ")
+            ));
+        }
         // Output contracts (issue #87): a stage hands over what it declared,
         // and the store refuses the move while one is missing — naming it —
         // so the next stage and the judge read a deliverable, not a summary.
@@ -2490,11 +2902,26 @@ impl WorkflowStore {
                     run.stage
                 ));
             };
-            if !verdict.verdict.allows_a_move() {
+            if !verdict.allows_a_move() {
                 return Err(format!(
                     "the judgment of stage `{}` escalated ({}): {} — this waits for the \
                      person, and the run does not move on an escalated verdict",
                     run.stage, verdict.id, verdict.reason
+                ));
+            }
+            // A named outcome is routed by the template, not by the hand: the
+            // `to` a caller asks for has to be the one the name's transition
+            // lands on, so a stage cannot be walked somewhere its outcome does
+            // not say (issue #419).
+            if let Some(outcome) = verdict.outcome.as_deref()
+                && let Some(route) = template.outcome_transition(&verdict.stage, outcome)
+                && !route.to.eq_ignore_ascii_case(stage)
+            {
+                return Err(format!(
+                    "the judgment of stage `{}` was `{outcome}` ({}): the {} workflow routes \
+                     that name to `{}`, and this move names `{stage}` — take the step the \
+                     declared outcome takes",
+                    run.stage, verdict.id, template.id, route.to
                 ));
             }
             verdict_id = Some(verdict.id);
@@ -2569,17 +2996,22 @@ impl WorkflowStore {
                 template.id, stage, run.stage
             ));
         };
-        // Only `advance` is the person's word that the work is done
-        // (issue #312 review): `loopBack` asks for another round and
-        // `escalate` is a question, so neither may carry the run into
-        // its terminal stage.
-        if verdict.verdict != Verdict::Advance {
+        // Only `advance` — or a named outcome the template routes to this
+        // terminal stage — is the person's word that the work is done (issue
+        // #312 review, #419): `loopBack` asks for another round and `escalate`
+        // is a question, so neither may carry the run into its terminal stage.
+        let routes_here = verdict
+            .outcome
+            .as_deref()
+            .and_then(|outcome| template.outcome_transition(&verdict.stage, outcome))
+            .is_some_and(|route| route.to.eq_ignore_ascii_case(stage));
+        if verdict.verdict != Verdict::Advance && !routes_here {
             return Err(format!(
                 "the person's verdict on stage `{}` is `{}` ({}): {} — the run moves \
                  into `{}` only on their `advance`; a `loopBack` asks for another round \
                  (fix, then review again) and an `escalate` keeps the run where it is",
                 run.stage,
-                verdict.verdict.as_str(),
+                verdict.word(),
                 verdict.id,
                 verdict.reason,
                 stage
@@ -2658,10 +3090,7 @@ impl WorkflowStore {
         if Self::check_move(&given, &step.to, step.edge.clone()).is_err() {
             return Ok(None);
         }
-        let Some(url) = run
-            .published_pull_request()
-            .and_then(|row| row.url.clone())
-        else {
+        let Some(url) = run.published_pull_request().and_then(|row| row.url.clone()) else {
             return Ok(None);
         };
         Ok(Some(PersonMerge {
@@ -3008,6 +3437,7 @@ fn person_word(run: &WorkflowRun, stage: &str, now: DateTime<Utc>) -> WorkflowRu
         id: "person-word".into(),
         stage: stage.to_string(),
         verdict: Verdict::Advance,
+        outcome: None,
         reason: String::new(),
         inputs: Vec::new(),
         scores: Vec::new(),
@@ -3089,6 +3519,8 @@ fn prune(state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bots::BotStore;
+    use zeron_proto::workflow::IMPLEMENTER_ROLE;
 
     fn store(dir: &Path) -> WorkflowStore {
         WorkflowStore::open(dir)
@@ -3100,6 +3532,7 @@ mod tests {
             chat_id: Some(chat.into()),
             cwd: None,
             workflow: "development".into(),
+            path: None,
             template: None,
             criteria: vec!["tests pass".into(), "the issue's list is covered".into()],
             note: None,
@@ -3125,6 +3558,36 @@ mod tests {
         out
     }
 
+    /// Leave an unjudged stage the way the engine will: hand over its
+    /// deliverables, then take the `deliverables` transition it declares.
+    fn walked(store: &WorkflowStore, run: &WorkflowRun, now: DateTime<Utc>) -> WorkflowRun {
+        let run = hand_over(store, run, now);
+        let template = template_of(&run);
+        let step = template
+            .transition(&run.stage, TransitionOn::Deliverables)
+            .expect("the stage declares a deliverables step");
+        store
+            .advance(&run.id, &step.to, step.edge.as_deref(), None, now)
+            .unwrap()
+    }
+
+    /// The reviewer thread's pass on a judged stage, without moving the run:
+    /// what a test that hands the route a named outcome starts from.
+    fn reviewed_impl(store: &WorkflowStore, run: &WorkflowRun, now: DateTime<Utc>) -> WorkflowRun {
+        if !template_of(run).is_judged(&run.stage) {
+            return run.clone();
+        }
+        if store
+            .get(&run.id)
+            .is_some_and(|now| now.unspent_verdict(&run.stage).is_none())
+        {
+            store
+                .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
+                .expect("a review is allowed");
+        }
+        run.clone()
+    }
+
     /// Ask for, and get, a pass from a context that is not this run's chat.
     fn judged(store: &WorkflowStore, run: &WorkflowRun, now: DateTime<Utc>) -> WorkflowRun {
         if !template_of(run).is_judged(&run.stage) {
@@ -3142,6 +3605,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "checked every frozen criterion",
                 &[],
                 &[],
@@ -3209,7 +3673,7 @@ mod tests {
         assert!(frozen.criteria_frozen());
         assert!(
             store
-            .freeze_criteria(&run.id, &["other".into()], now)
+                .freeze_criteria(&run.id, &["other".into()], now)
                 .is_err()
         );
     }
@@ -3266,6 +3730,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::LoopBack,
+                None,
                 "the same finding is still open",
                 &[],
                 &[],
@@ -3325,6 +3790,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::LoopBack,
+                None,
                 "still open",
                 &[],
                 &[],
@@ -3384,6 +3850,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "checked every frozen criterion",
                 &[],
                 &[],
@@ -3451,6 +3918,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::Escalate,
+                None,
                 "I have not looked at the numbers",
                 &[],
                 &[],
@@ -3477,6 +3945,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::LoopBack,
+                None,
                 "not yet: rework the numbers",
                 &[],
                 &[],
@@ -3501,6 +3970,7 @@ mod tests {
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "I merged it",
                 &[],
                 &[],
@@ -3681,12 +4151,152 @@ mod tests {
     }
 
     #[test]
-    fn the_bundled_development_skill_names_every_stage_it_has() {
+    fn the_shipped_development_skill_names_every_stage_it_has() {
+        // The shipped pair (issue #420): `development.yaml` is the one copy of
+        // the stage list, and `development.md` is the text seeded beside it.
         let template = development_template();
         let skill = DEVELOPMENT_SKILL;
         assert_eq!(template.id, "development");
+        assert_eq!(template.title, "Development");
         assert_eq!(template.entry, "implement");
         assert_eq!(template.terminal, "done");
+        // Issue #419: one template carries the five methods as named paths, so
+        // the stage set is every route's stages and the default route is the
+        // `feature` one.
+        assert_eq!(
+            template.path_names(),
+            [
+                "feature",
+                "bug-fix",
+                "perf",
+                "why",
+                "refactoring",
+                "swarm-race"
+            ]
+        );
+        assert_eq!(
+            template.path("feature").map(|path| path.stages.clone()),
+            Some(
+                ["implement", "review", "fix", "merge-proposal", "done"]
+                    .iter()
+                    .map(|stage| stage.to_string())
+                    .collect::<Vec<String>>()
+            )
+        );
+        assert_eq!(template.entry_of(Some("bug-fix")), Some("reproduce"));
+        assert_eq!(template.entry_of(Some("why")), Some("observe"));
+        assert_eq!(template.merge_mode, MergeMode::Auto);
+        // The edges the markdown's procedure counts, with the one cap.
+        // Every path's loop is counted, and only `review-fix` and the two
+        // evidence loops are capped (ADR 0023).
+        for edge in [
+            "implement-review",
+            "review-fix",
+            "fix-review",
+            "review-merge",
+            "merge-done",
+            "reproduce-root-cause",
+            "root-cause-fix",
+            "root-cause-done",
+            "root-cause-reproduce",
+            "baseline-change",
+            "change-measure",
+            "measure-change",
+            "measure-merge",
+            "measure-done",
+            "observe-interrogate",
+            "interrogate-cause",
+            "cause-decide",
+            "cause-done",
+            "cause-interrogate",
+            "decide-done",
+            "decide-cause",
+            "characterize-restructure",
+            "restructure-review",
+            "attempt-synthesize",
+            "synthesize-review",
+        ] {
+            assert!(
+                template.knows_edge(edge),
+                "the workflow does not count `{edge}`"
+            );
+        }
+        assert_eq!(template.loop_limit("review-fix"), Some(3));
+        assert_eq!(template.loop_limit("measure-change"), Some(3));
+        assert_eq!(template.loop_limit("cause-interrogate"), Some(2));
+        assert_eq!(template.loop_limit("decide-cause"), Some(2));
+        assert_eq!(template.loop_limit("implement-review"), None);
+        // The engine takes every transition the shipped file declares, so the
+        // file is the whole orchestration and not a stage list with a walk in
+        // code.
+        assert_eq!(
+            template.transitions.len(),
+            28,
+            "every stage's step is declared, routes included"
+        );
+        assert_eq!(template.contracts.len(), 18);
+        // Issue #419: the named outcomes are the routes a judgment may take,
+        // and each one has a transition of its own.
+        assert_eq!(
+            template.outcomes("root-cause"),
+            [
+                "defect".to_string(),
+                "no-change".to_string(),
+                "escalate".to_string(),
+            ]
+        );
+        assert_eq!(
+            template.outcomes("cause"),
+            [
+                "confirmed".to_string(),
+                "no-change".to_string(),
+                "escalate".to_string(),
+            ]
+        );
+        assert_eq!(
+            template
+                .outcome_transition("root-cause", "no-change")
+                .map(|step| step.to.as_str()),
+            Some("done")
+        );
+        assert_eq!(
+            template
+                .outcome_transition("measure", "budget-met")
+                .map(|step| step.to.as_str()),
+            Some("done")
+        );
+        assert_eq!(
+            template
+                .outcome_transition("decide", "conclusion")
+                .map(|step| step.to.as_str()),
+            Some("done")
+        );
+        // The refused cases the loader answers with a name.
+        let mut broken = development_template();
+        broken.transitions.push(WorkflowTransition {
+            from: "measure".into(),
+            on: TransitionOn::Outcome,
+            outcome: Some("good-enough".into()),
+            to: "done".into(),
+            edge: None,
+        });
+        let refused = validate_template(&broken).expect_err("an undeclared outcome routes nothing");
+        assert!(refused.contains("good-enough"), "{refused}");
+        let mut broken = development_template();
+        broken
+            .transitions
+            .retain(|step| !step.routes("measure", "budget-met"));
+        let refused = validate_template(&broken)
+            .expect_err("a declared outcome with no route is a load error");
+        assert!(refused.contains("budget-met"), "{refused}");
+        let mut broken = development_template();
+        broken.paths.push(WorkflowPath {
+            name: "nowhere".into(),
+            entry: "implement".into(),
+            stages: vec!["implement".into(), "shipping".into()],
+        });
+        let refused = validate_template(&broken).expect_err("a path naming an undeclared stage");
+        assert!(refused.contains("shipping"), "{refused}");
         for stage in &template.stages {
             assert!(
                 skill.contains(stage.as_str()),
@@ -3701,6 +4311,16 @@ mod tests {
         // without a test saying so.
         assert!(skill.contains("workflow_artifact"));
         assert!(skill.contains("workflow_verdict"));
+        // Issue #414: the procedure carries pstack's norms, and a rewrite that
+        // drops one of them fails here rather than quietly narrowing the method.
+        for norm in [
+            "Ground before you build",
+            "smallest diff that meets the criteria",
+            "A finding is a finding only when a run proves it",
+            "A judgement names its principle",
+        ] {
+            assert!(skill.contains(norm), "the skill never states `{norm}`");
+        }
         // Issue #301: the procedure no longer asks the bot to open the review —
         // the engine does, when the stage's deliverables are in.
         assert!(
@@ -3729,6 +4349,389 @@ mod tests {
             ["implementation-report".to_string()]
         );
         assert_eq!(template.produces("fix"), ["fix-report".to_string()]);
+        // Issue #391: the procedure says the primary checkout is not a build
+        // host either, and names the safe shape of a baseline comparison.
+        assert!(
+            skill.contains("build or run tests there"),
+            "the skill never says the clone is not a build host"
+        );
+        assert!(
+            skill.contains("git worktree add --detach <scratch path> <base>"),
+            "the skill never names the baseline's throwaway worktree"
+        );
+    }
+
+    /// Issue #420: the shipped pair is on disk as build assets — the engine
+    /// contains no Rust literal for the default's stages, and the file it seeds
+    /// is the file it falls back to.
+    #[test]
+    fn the_shipped_development_is_a_build_asset_the_engine_reads() {
+        // The constants are the crate's own files, so a change to the method is
+        // a file edit rather than a Rust release.
+        assert!(DEVELOPMENT_YAML.contains("stages:"));
+        assert!(DEVELOPMENT_YAML.contains("  - implement\n"));
+        assert!(DEVELOPMENT_YAML.contains("paths:"));
+        assert!(
+            DEVELOPMENT_YAML.contains("stages: [implement, review, fix, merge-proposal, done]"),
+            "the default route is the one `development` always walked"
+        );
+        assert!(DEVELOPMENT_YAML.contains("mergeMode: auto"));
+        assert!(DEVELOPMENT_YAML.contains("edge: review-fix"));
+        // The shipped YAML and the shipped markdown are the engine's copy, and
+        // the seeded text is that same YAML behind a marker (issue #420).
+        let seeded = seeded_template_text();
+        assert!(seeded.starts_with(SEED_MARKER), "{seeded}");
+        assert!(seeded.contains(development_checksum()), "{seeded}");
+        assert!(seeded.ends_with(DEVELOPMENT_YAML), "the asset, unchanged");
+        let (template, skill) = parse_template(&seeded, DEFAULT_WORKFLOW).expect("the seed loads");
+        assert_eq!(template, development_template(), "the seed is the fallback");
+        // The shipped YAML names no `skill:`, so the procedure beside it is the
+        // `<id>.md` default — the same rule a bot's own file follows.
+        assert!(skill.is_none());
+        // A seed marker that names another engine is reported, not silently
+        // accepted: the file still loads (the person may have edited it), and
+        // the view says the engine's copy has moved.
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        std::fs::write(
+            workflows.join("development.yaml"),
+            seeded.replace(development_checksum(), "0ld"),
+        )
+        .unwrap();
+        std::fs::write(workflows.join("development.md"), DEVELOPMENT_SKILL).unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let entry = library.get("development").expect("the bot's copy");
+        assert!(!entry.bundled);
+        assert_eq!(entry.seeded_from.as_deref(), Some("0ld"));
+        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        let listed = library.view();
+        assert_eq!(listed["templates"][0]["bundled"], serde_json::json!(false));
+        assert_eq!(
+            listed["templates"][0]["staleSeeded"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            listed["templates"][0]["seededFrom"],
+            serde_json::json!("0ld")
+        );
+    }
+
+    /// Issue #420: the pair is seeded into a new home once, and a second seed —
+    /// or a restart, which calls the same path — changes nothing.
+    #[test]
+    fn a_home_is_seeded_the_development_pair_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = seed_development(dir.path()).unwrap();
+        assert_eq!(first.written, ["development.yaml", "development.md"]);
+        assert!(first.kept.is_empty());
+        assert!(!first.recorded);
+        let yaml = dir.path().join(WORKFLOWS_DIR).join("development.yaml");
+        let md = dir.path().join(WORKFLOWS_DIR).join("development.md");
+        assert_eq!(std::fs::read_to_string(&md).unwrap(), DEVELOPMENT_SKILL);
+        assert_eq!(
+            std::fs::read_to_string(&yaml).unwrap(),
+            seeded_template_text()
+        );
+        // What a reader of the home finds: the same template the engine falls
+        // back to, with the procedure beside it.
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        assert!(library.rejected().is_empty(), "{:?}", library.rejected());
+        let entry = library.get("development").expect("the seeded copy");
+        assert_eq!(entry.template, development_template());
+        assert!(!entry.bundled);
+        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        // A second call (a restart's `ensure_home`) writes nothing and says so.
+        let second = seed_development(dir.path()).unwrap();
+        assert!(second.is_empty());
+        assert!(second.recorded);
+        assert_eq!(
+            std::fs::read_to_string(&yaml).unwrap(),
+            seeded_template_text()
+        );
+    }
+
+    /// Issue #420, #80: an edited file is never overwritten, and a deleted one
+    /// is never put back — the seed is a starting point, not a sync.
+    #[test]
+    fn a_seed_never_overwrites_an_edit_or_resurrects_a_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(WORKFLOWS_DIR)).unwrap();
+        let yaml = dir.path().join(WORKFLOWS_DIR).join("development.yaml");
+        std::fs::write(
+            &yaml,
+            "title: Ours\nentry: write\nterminal: release\nstages: [write, release]\n",
+        )
+        .unwrap();
+        let outcome = seed_development(dir.path()).unwrap();
+        assert_eq!(outcome.written, ["development.md"]);
+        assert_eq!(outcome.kept, ["development.yaml"]);
+        assert_eq!(
+            std::fs::read_to_string(&yaml).unwrap(),
+            "title: Ours\nentry: write\nterminal: release\nstages: [write, release]\n"
+        );
+        // Editing the seeded file and then seeding again leaves the edit.
+        std::fs::write(&yaml, std::fs::read_to_string(&yaml).unwrap() + "# mine\n").unwrap();
+        std::fs::write(
+            dir.path().join(WORKFLOWS_DIR).join("development.md"),
+            "# ours\n",
+        )
+        .unwrap();
+        let again = seed_development(dir.path()).unwrap();
+        assert!(again.is_empty(), "{again:?}");
+        assert!(
+            std::fs::read_to_string(&yaml)
+                .unwrap()
+                .ends_with("# mine\n")
+        );
+        // Deleting the pair: the record is there, so nothing is written back —
+        // and the engine's own copy answers, which the library says.
+        std::fs::remove_file(&yaml).unwrap();
+        std::fs::remove_file(dir.path().join(WORKFLOWS_DIR).join("development.md")).unwrap();
+        let after = seed_development(dir.path()).unwrap();
+        assert!(after.is_empty(), "{after:?}");
+        assert!(!yaml.exists(), "a deleted file is not put back (issue #80)");
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let entry = library.get("development").expect("the engine's copy");
+        assert!(entry.bundled);
+        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        assert_eq!(
+            library.view()["templates"][0]["bundled"],
+            serde_json::json!(true)
+        );
+    }
+
+    /// Issue #444: a home that predates the pair — its `workflows/` folder is
+    /// there and empty, or absent entirely — is seeded by the walk, and the
+    /// `.seeded` record keeps a second walk, and a deleted pair, as they are.
+    #[test]
+    fn an_existing_home_is_seeded_and_a_deleted_pair_stays_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        // The shape a pre-#421 home has: a home with no `workflows/` at all.
+        let old = store.home("old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join(crate::bots::INSTRUCTIONS_FILE), "mine").unwrap();
+        // And one with an empty `workflows/`, which is the shape this device
+        // shows for a home made by a path that does not seed.
+        let bare = store.home("bare");
+        std::fs::create_dir_all(bare.join(WORKFLOWS_DIR)).unwrap();
+        // A subbot's own home is bot-shaped and seeded the same way.
+        let subbot_home = store.home("ada-reviewer");
+        std::fs::create_dir_all(&subbot_home).unwrap();
+
+        let bots = [test_bot("old"), test_bot("bare")];
+        // The worker is a row on a configured bot; its home is its parent's, so
+        // the walk must not treat `<bot>:worker` as a folder of its own.
+        let mut worker = test_subbot("ada:worker");
+        worker.name = zeron_proto::WORKER_NAME.into();
+        let subbots = [test_subbot("ada-reviewer"), worker];
+        let seeded = seed_development_for_bots(&store, &bots, &subbots);
+        assert_eq!(seeded.len(), 3, "{seeded:?}");
+        assert!(
+            !store.home("ada:worker").exists(),
+            "a worker has no home of its own"
+        );
+        for home in [&old, &bare, &subbot_home] {
+            assert!(home.join(WORKFLOWS_DIR).join("development.yaml").is_file());
+            assert!(home.join(WORKFLOWS_DIR).join("development.md").is_file());
+            assert!(home.join(WORKFLOWS_DIR).join(SEED_RECORD).is_file());
+        }
+        assert_eq!(
+            std::fs::read_to_string(old.join(crate::bots::INSTRUCTIONS_FILE)).unwrap(),
+            "mine",
+            "a seed leaves the home's instructions alone"
+        );
+        assert!(
+            !old.join(crate::bots::MEMORY_FILE).exists(),
+            "the seed makes no file it was not given"
+        );
+
+        // A second walk — the next boot, or the next turn — writes nothing.
+        assert!(seed_development_for_bots(&store, &bots, &subbots).is_empty());
+
+        // Deleting the pair after the seed is the person choosing the engine's
+        // own copy: the record is there, and nothing puts the files back.
+        std::fs::remove_file(bare.join(WORKFLOWS_DIR).join("development.yaml")).unwrap();
+        std::fs::remove_file(bare.join(WORKFLOWS_DIR).join("development.md")).unwrap();
+        assert!(seed_development_for_bots(&store, &bots, &subbots).is_empty());
+        assert!(!bare.join(WORKFLOWS_DIR).join("development.yaml").exists());
+        let library = TemplateLibrary::for_bot_home(&bare);
+        assert!(
+            library
+                .get("development")
+                .expect("the engine's copy")
+                .bundled
+        );
+
+        // A home the walk is told about but that does not exist is not made.
+        let missing = store.home("nowhere");
+        seed_development_for_bots(&store, &[test_bot("nowhere")], &[]);
+        assert!(!missing.exists(), "the seed never makes a home");
+    }
+
+    /// Issue #444: the walk seeds the home of the identity it is given — a
+    /// subbot's own, not its parent bot's.
+    #[test]
+    fn a_walk_seeds_the_home_of_the_identity_it_is_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        // An existing bot and an existing subbot, neither seeded: exactly what
+        // a pre-#421 profile holds.
+        let bot_home = store.home("ada");
+        let subbot_home = store.home("ada-reviewer");
+        std::fs::create_dir_all(&bot_home).unwrap();
+        std::fs::create_dir_all(&subbot_home).unwrap();
+        // A run standing in the subbot's home is told the subbot, so that is
+        // the home the seed reaches.
+        seed_development_for_bots(&store, &[test_bot("ada-reviewer")], &[]);
+        assert!(
+            subbot_home
+                .join(WORKFLOWS_DIR)
+                .join("development.yaml")
+                .is_file()
+        );
+        assert!(
+            !bot_home
+                .join(WORKFLOWS_DIR)
+                .join("development.yaml")
+                .exists()
+        );
+    }
+
+    /// One bot row for a walk, with nothing but the id the home is named after.
+    fn test_bot(id: &str) -> zeron_proto::Bot {
+        zeron_proto::Bot {
+            id: id.into(),
+            name: id.into(),
+            device_id: "dev".into(),
+            home: None,
+            backend: zeron_proto::BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: None,
+                reasoning: None,
+            },
+            conversation_chat_id: None,
+            projects: Vec::new(),
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            thread_limits: Default::default(),
+            send_mode: None,
+            created_at: chrono::Utc::now(),
+            updated_at: None,
+            archived_at: None,
+        }
+    }
+
+    /// One subbot row for a walk: its id is its home's folder.
+    fn test_subbot(id: &str) -> zeron_proto::Subbot {
+        zeron_proto::Subbot {
+            id: id.into(),
+            name: "reviewer".into(),
+            scope: zeron_proto::SubbotScope::Own,
+            owner_bot_id: Some("ada".into()),
+            device_id: "dev".into(),
+            home: None,
+            model: zeron_proto::SubbotModel::default(),
+            memory: zeron_proto::SubbotMemory::Inherit,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            read_only: false,
+            done_at: None,
+            created_at: chrono::Utc::now(),
+            updated_at: None,
+        }
+    }
+
+    /// Issue #420: a broken seeded file is refused by name with its reason, and
+    /// the engine's own copy still answers for `development` — so a typo never
+    /// takes the default away.
+    #[test]
+    fn a_broken_seeded_file_is_named_and_the_engine_copy_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_development(dir.path()).unwrap();
+        std::fs::write(
+            dir.path().join(WORKFLOWS_DIR).join("development.yaml"),
+            "title: Development\nstages: [implement, review\n",
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let rejected = library.rejection("development").expect("the broken file");
+        assert!(rejected.error.contains("YAML"), "{}", rejected.error);
+        let entry = library.get("development").expect("the fallback");
+        assert!(entry.bundled, "the engine's copy answered");
+        assert_eq!(entry.template, development_template());
+        assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        let listed = library.view();
+        assert_eq!(listed["templates"][0]["bundled"], serde_json::json!(true));
+        assert_eq!(
+            listed["rejected"][0]["id"],
+            serde_json::json!("development")
+        );
+        // A caller naming it is told the file and the reason, not "no such
+        // workflow".
+        let refusal = library.unknown("development");
+        assert!(refusal.contains("does not load"), "{refusal}");
+        assert!(refusal.contains("YAML"), "{refusal}");
+    }
+
+    /// Issue #420: an edit to the seeded file changes the next template the bot
+    /// is offered, with no restart — the same `for_bot_home` read the five
+    /// hand-written methods already get.
+    #[test]
+    fn an_edited_seeded_template_is_what_the_next_run_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_development(dir.path()).unwrap();
+        let before = TemplateLibrary::for_bot_home(dir.path());
+        assert_eq!(
+            before
+                .get("development")
+                .unwrap()
+                .template
+                .loop_limit("review-fix"),
+            Some(3)
+        );
+        let yaml = dir.path().join(WORKFLOWS_DIR).join("development.yaml");
+        let edited = std::fs::read_to_string(&yaml)
+            .unwrap()
+            .replace("    limit: 3", "    limit: 5");
+        std::fs::write(&yaml, edited).unwrap();
+        let after = TemplateLibrary::for_bot_home(dir.path());
+        let entry = after.get("development").expect("the bot's edited copy");
+        assert!(!entry.bundled);
+        assert_eq!(entry.template.loop_limit("review-fix"), Some(5));
+        // The seeded file still records the engine it came from, and the edit is
+        // not drift: `staleSeeded` reports the engine's own copy having moved,
+        // which is the one difference a reader cannot see from the home (ADR
+        // 0071 §4). An edit is exactly what a person would see by opening it.
+        assert_eq!(entry.seeded_from.as_deref(), Some(development_checksum()));
+        assert_eq!(
+            after.view()["templates"][0]["staleSeeded"],
+            serde_json::json!(false)
+        );
+        // An older seed that the person also edited is still stale: the engine's
+        // copy moved, and the edit does not hide that.
+        std::fs::write(
+            &yaml,
+            std::fs::read_to_string(&yaml)
+                .unwrap()
+                .replace(development_checksum(), "0ld"),
+        )
+        .unwrap();
+        let older = TemplateLibrary::for_bot_home(dir.path());
+        assert_eq!(
+            older
+                .get("development")
+                .unwrap()
+                .template
+                .loop_limit("review-fix"),
+            Some(5),
+            "the edited file is still what runs"
+        );
+        assert_eq!(
+            older.view()["templates"][0]["staleSeeded"],
+            serde_json::json!(true)
+        );
     }
 
     /// A bot's own workflow is a file in its home (issue #145): the stem is
@@ -4243,6 +5246,7 @@ skill: procedure.md
                 produces: vec!["report".into()],
                 judged: false,
                 fanout: false,
+                outcomes: Vec::new(),
                 publishes: Vec::new(),
             }))
             .contains("`shipping`")
@@ -4254,6 +5258,7 @@ skill: procedure.md
                 produces: vec!["duplicate".into()],
                 judged: false,
                 fanout: false,
+                outcomes: Vec::new(),
                 publishes: Vec::new(),
             }))
             .contains("two contracts")
@@ -4270,6 +5275,7 @@ skill: procedure.md
             refused(|t| t.transitions.push(WorkflowTransition {
                 from: "nowhere".into(),
                 on: TransitionOn::Advance,
+                outcome: None,
                 to: "done".into(),
                 edge: None,
             }))
@@ -4279,6 +5285,7 @@ skill: procedure.md
             refused(|t| t.transitions.push(WorkflowTransition {
                 from: "review".into(),
                 on: TransitionOn::Advance,
+                outcome: None,
                 to: "later".into(),
                 edge: None,
             }))
@@ -4288,6 +5295,7 @@ skill: procedure.md
             refused(|t| t.transitions.push(WorkflowTransition {
                 from: "merge-proposal".into(),
                 on: TransitionOn::Advance,
+                outcome: None,
                 to: "done".into(),
                 edge: None,
             }))
@@ -4297,6 +5305,7 @@ skill: procedure.md
             refused(|t| t.transitions.push(WorkflowTransition {
                 from: "done".into(),
                 on: TransitionOn::Deliverables,
+                outcome: None,
                 to: "fix".into(),
                 edge: Some("done-nowhere".into()),
             }))
@@ -4309,6 +5318,7 @@ skill: procedure.md
             refused(|t| t.transitions.push(WorkflowTransition {
                 from: "review".into(),
                 on: TransitionOn::Deliverables,
+                outcome: None,
                 to: "fix".into(),
                 edge: Some("review-fix".into()),
             }))
@@ -4356,7 +5366,10 @@ skill: procedure.md
             .expect("the attention is recorded");
         assert_eq!(attention.reason, reason);
         assert_eq!(attention.stage, "review");
-        assert!(attention.for_person, "an exhausted loop is the person's to answer");
+        assert!(
+            attention.for_person,
+            "an exhausted loop is the person's to answer"
+        );
         // It is a row in `workflows.json`, not a wake: reading the ledger again
         // in a new process finds it.
         let reopened = WorkflowStore::open(dir.path());
@@ -4472,6 +5485,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "looks good to me",
                 &[],
                 &[],
@@ -4490,6 +5504,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "every criterion checked",
                 &[],
                 &[],
@@ -4546,6 +5561,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Escalate,
+                None,
                 "the criterion about data loss cannot be checked here",
                 &[],
                 &[],
@@ -4573,6 +5589,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "I read the report and accept it",
                 &[],
                 &[],
@@ -4673,6 +5690,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "read the report",
                 &[],
                 &[],
@@ -4691,6 +5709,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "looks good to me",
                 &[],
                 &[],
@@ -4707,6 +5726,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "read the report",
                 &[],
                 &[],
@@ -4727,6 +5747,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "read the report",
                 &[],
                 &[],
@@ -5036,6 +6057,7 @@ skill: procedure.md
                 .record_verdict(
                     &run.id,
                     Verdict::LoopBack,
+                    None,
                     "one criterion fails and one is only partly met",
                     &[],
                     &[
@@ -5140,6 +6162,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "scored it",
                 &[],
                 &[WorkflowScore {
@@ -5163,6 +6186,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "scored it",
                 &[],
                 &[WorkflowScore {
@@ -5182,6 +6206,7 @@ skill: procedure.md
             .record_verdict(
                 &run.id,
                 Verdict::Advance,
+                None,
                 "scored it",
                 &[],
                 &[WorkflowScore {
@@ -5201,5 +6226,186 @@ skill: procedure.md
             store.get(&run.id).unwrap().verdicts.is_empty(),
             "nothing was recorded"
         );
+    }
+
+    /// The route a run takes (issue #419): a named path starts the run where it
+    /// starts, freezes the name, and a stage it excludes is refused by name with
+    /// nothing moved or counted.
+    #[test]
+    fn a_run_on_a_path_starts_where_it_starts_and_walks_only_its_stages() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let mut new = new_run("chat:t1", "t1");
+        new.path = Some("Bug-Fix".into());
+        let run = store.start(new, now).unwrap();
+        assert_eq!(
+            run.stage, "reproduce",
+            "the path's entry, not the template's"
+        );
+        assert_eq!(run.path.as_deref(), Some("bug-fix"), "canonical spelling");
+        let template = template_of(&run);
+        // `next_stages` on the path offers only what the path contains.
+        assert_eq!(
+            template.next_stages_on(run.path.as_deref(), &run.stage),
+            vec!["root-cause"]
+        );
+        assert!(
+            !template
+                .next_stages_on(run.path.as_deref(), &run.stage)
+                .iter()
+                .any(|stage| *stage == "measure" || *stage == "characterize"),
+            "a `bug-fix` run is never offered another route's stage"
+        );
+        // The stage the path excludes is refused by name, before anything moves.
+        let refused = store
+            .advance(&run.id, "measure", Some("reproduce-root-cause"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("measure"), "{refused}");
+        assert!(refused.contains("bug-fix"), "{refused}");
+        assert_eq!(store.get(&run.id).unwrap().stage, "reproduce");
+        assert_eq!(
+            store
+                .get(&run.id)
+                .unwrap()
+                .loops
+                .get("reproduce-root-cause"),
+            None
+        );
+        // A path the template does not declare is refused at start, by name.
+        let mut unknown = new_run("chat:t2", "t2");
+        unknown.path = Some("hotfix".into());
+        let refused = store.start(unknown, now).unwrap_err();
+        assert!(refused.contains("hotfix"), "{refused}");
+        assert!(
+            refused.contains("bug-fix"),
+            "the refusal lists the paths: {refused}"
+        );
+        assert!(store.of_task("chat:t2").is_none(), "no run was written");
+        // A run that names no path walks every stage, as it always did.
+        let feature = store.start(new_run("chat:t3", "t3"), now).unwrap();
+        assert_eq!(feature.path, None);
+        assert_eq!(feature.stage, "implement");
+    }
+
+    /// A named outcome routes a judged stage's verdict to its declared next
+    /// stage (issue #419), including a terminal one; a word the stage does not
+    /// declare is refused by name with nothing written.
+    #[test]
+    fn a_named_outcome_routes_the_judged_stage_and_an_undeclared_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let mut new = new_run("chat:t1", "t1");
+        new.path = Some("bug-fix".into());
+        let run = store.start(new, now).unwrap();
+        let run = walked(&store, &run, now);
+        assert_eq!(run.stage, "root-cause");
+        let run = hand_over(&store, &run, now);
+        let run = reviewed_impl(&store, &run, now);
+        assert_eq!(run.stage, "root-cause", "the review is what moves it");
+        // The word the stage does not declare is refused, and nothing changes.
+        let refused = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                Some("good-enough"),
+                "it will do",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("good-enough"), "{refused}");
+        assert!(refused.contains("no-change"), "{refused}");
+        assert!(
+            store.get(&run.id).unwrap().verdicts.is_empty(),
+            "nothing recorded"
+        );
+        // A declared `no-change` ends the run at `done`, through the route.
+        let recorded = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                Some("no-change"),
+                "nothing is broken; the report is the answer",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let verdict = recorded.verdicts.last().unwrap();
+        assert_eq!(verdict.outcome.as_deref(), Some("no-change"));
+        assert_eq!(verdict.word(), "no-change");
+        let template = template_of(&recorded);
+        let step = template
+            .outcome_transition(&recorded.stage, "no-change")
+            .expect("the route");
+        assert_eq!(step.to, "done");
+        let done = store
+            .advance(&recorded.id, &step.to, step.edge.as_deref(), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+        assert_eq!(done.loop_count("root-cause-done"), 1);
+        assert!(
+            done.history.iter().all(|step| step.to != "fix"),
+            "a no-change run never enters `fix`: {:?}",
+            done.history
+        );
+    }
+
+    /// A verdict naming a stage's outcome takes only the step that name routes
+    /// to (issue #419): a hand `advance` to some other stage is refused by name.
+    #[test]
+    fn a_named_outcome_only_moves_the_run_where_it_routes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let mut new = new_run("chat:t1", "t1");
+        new.path = Some("perf".into());
+        let run = store.start(new, now).unwrap();
+        let run = walked(&store, &run, now);
+        assert_eq!(run.stage, "change");
+        let run = walked(&store, &run, now);
+        assert_eq!(run.stage, "measure");
+        let run = hand_over(&store, &run, now);
+        let run = reviewed_impl(&store, &run, now);
+        let judged = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                Some("budget-met"),
+                "the baseline was already inside the budget",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let refused = store
+            .advance(
+                &judged.id,
+                "merge-proposal",
+                Some("measure-merge"),
+                None,
+                now,
+            )
+            .unwrap_err();
+        assert!(refused.contains("budget-met"), "{refused}");
+        assert!(refused.contains("done"), "{refused}");
+        assert_eq!(store.get(&judged.id).unwrap().stage, "measure");
+        let done = store
+            .advance(&judged.id, "done", Some("measure-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+        assert!(done.history.iter().all(|step| step.to != "merge-proposal"));
     }
 }

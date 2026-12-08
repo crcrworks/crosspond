@@ -22,6 +22,7 @@ local search = require("@app/screens/settings/search")
 local sessions = require("@account/sessions")
 local models = require("@account/models")
 local subbots = require("@account/subbots")
+local limits = require("@account/limits")
 local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
 
@@ -42,6 +43,7 @@ M.TITLE = "Bots"
 search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 	{ key = "defaults", title = ui.t("settings.bots.defaults.title"), terms = ui.t("settings.bots.defaults.terms") },
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
+	{ key = "limits", title = ui.t("settings.bots.limits.title"), terms = ui.t("settings.bots.limits.terms") },
 	{ key = "roles", title = ui.t("settings.bots.roles.title"), terms = ui.t("settings.bots.roles.terms") },
 	{ key = "catalog", title = ui.t("settings.bots.catalog.title"), terms = ui.t("settings.bots.catalog.terms") },
 })
@@ -126,6 +128,32 @@ local function catalog_model(value: string): any
 		end
 	end
 	return nil
+end
+
+-- A role's stored model in the picker's spelling ("" where the role inherits
+-- the bot's threads model), and that spelling read back as an engine
+-- `BotBinding` — issues #387.
+local function role_model_value(model: subbots.RoleModel?): string
+	if model == nil or model.model == nil then
+		return ""
+	end
+	local model_id = declared(model.harness, model.model) or model.model
+	return if model.harness == "" then model_id else `{model.harness}/{model_id}`
+end
+
+local function role_model_of_pick(value: string, effort: string?, fallback: string?): subbots.RoleModel?
+	if value == "" then
+		return nil
+	end
+	local m = catalog_model(value)
+	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
+	local reasoning: string? = nil
+	for _, level in (if m then m.efforts else nil) or {} do
+		if level.value == effort then
+			reasoning = effort
+		end
+	end
+	return { harness = harness, model = declared(harness, value), reasoning = reasoning }
 end
 
 local function bot_of(id: string): sessions.Bot?
@@ -424,11 +452,12 @@ local function bot_default_picker(): Node
 	}
 end
 
--- One workflow role the account's templates name, and the subbot that fills it
--- (ADR 0046 §5, issues #241 and #365): a choice among the subbots this profile
--- has. The binding is the account's, so it takes no bot — a role is the same job
--- whichever bot's workflow runs it. Unbound, the picker says each bot's own
--- worker answers, which is what an unassigned role always ran.
+-- One workflow role the account's templates name: who fills it and what it runs
+-- (ADR 0046 §5, issues #241, #365 and #387). The binding is the account's, so it
+-- takes no bot — a role is the same job whichever bot's workflow runs it — and
+-- these are the same rows a bot's pane shows, where a bot may override one. A
+-- role with no subbot runs each bot's own `worker`; a role with no model runs
+-- the bot's **threads** model, which the description says.
 local RoleRow = ui.component(function(props: { row: subbots.RoleRow }): Node
 	local function stored(): string
 		return if props.row.subbot then props.row.subbot else ""
@@ -455,34 +484,155 @@ local RoleRow = ui.component(function(props: { row: subbots.RoleRow }): Node
 	local note = if #props.row.templates == 0
 		then ui.t("settings.bots.roles.orphan")
 		else ui.t("settings.bots.roles.from", { templates = table.concat(props.row.templates, ", ") })
+	-- What the role runs, and where that comes from: the account's own model,
+	-- or the bot's threads model when the role sets none.
+	local function model_words(): string
+		if props.row.model == nil then
+			return ui.t("settings.bots.roles.model_threads"):get()
+		end
+		return ui.t("settings.bots.roles.model", { model = role_model_value(props.row.model) }):get()
+	end
+	local function failed(err: any)
+		chosen:set(stored())
+		toast.show {
+			title = ui.t("settings.bots.roles.failed"):get(),
+			body = said(err),
+			tone = "danger",
+		}
+	end
+	local function set_subbot(value: string)
+		local next = if value == "" then nil else value
+		subbots.set_role(props.row.role, { subbot = next }):after(function()
+			subbots.load_roles()
+		end, failed)
+	end
+	local function set_model(value: string, effort: string?)
+		local model = role_model_of_pick(value, effort, if props.row.model then props.row.model.harness else nil)
+		subbots.set_role(props.row.role, if model then { model = model } else { clear_model = true }):after(function()
+			subbots.load_roles()
+		end, failed)
+	end
 	return ds.Settings.Row {
 		label = props.row.role,
 		description = function(): string
-			return note:get()
+			return `{note:get()} · {model_words()}`
 		end,
-		control = ui.div {
-			id = `settings-bots-role-{props.row.role}`,
+		control = ui.column {
 			w_full = true,
-			ds.Select {
-				value = chosen,
-				name = props.row.role,
+			gap = "$space.1",
+			ui.div {
+				id = `settings-bots-role-{props.row.role}`,
 				w_full = true,
-				options = choices,
-				on_change = function(value: string)
-					local next = if value == "" then nil else value
-					subbots.set_role(props.row.role, next):after(function()
-						subbots.load_roles()
-					end, function(err: any)
-						chosen:set(stored())
-						toast.show {
-							title = ui.t("settings.bots.roles.failed"):get(),
-							body = said(err),
-							tone = "danger",
-						}
-					end)
-				end,
+				ds.Select {
+					value = chosen,
+					name = props.row.role,
+					w_full = true,
+					options = choices,
+					on_change = set_subbot,
+				},
+			},
+			ui.div {
+				w_full = true,
+				ds.ModelSetting {
+					id = `settings-bots-role-model-{props.row.role}`,
+					model = function(): string
+						return role_model_value(props.row.model)
+					end,
+					effort = function(): string?
+						local m = props.row.model
+						return if m then m.reasoning else nil
+					end,
+					none = ui.t("settings.bots.roles.model_none"),
+					label = ui.t("settings.bots.roles.model_label"),
+					harnesses = harnesses,
+					models = catalog_models,
+					loading = catalog_loading,
+					on_write = function(value: string, effort: string?, _revert: () -> ())
+						set_model(value, effort)
+					end,
+					on_clear = function(_revert: (() -> ())?)
+						set_model("", nil)
+					end,
+				},
 			},
 		},
+	}
+end)
+
+-- This device's thread limits for bots (issue #406): the tier under each bot's
+-- own overrides. A stepper left at a range's end still writes a number — there
+-- is no "unlimited", because the caps exist so a bot that delegates has a
+-- bound — and each row says what a bot with no override is held to.
+local LimitRows = ui.component(function(): Node
+	ui.effect(function()
+		if limits.now:get().state ~= "ready" then
+			pcall(limits.load)
+		end
+	end)
+	-- A row's own number: what the person chose here, or the built-in default
+	-- when they chose nothing (the stepper has no empty state, and a default
+	-- it cannot show is a default nobody can keep).
+	local function row(key: string, id: string, label: string, description: string): Node
+		local range = (limits.range :: any)[key]
+		local value = ui.use_state(range.default)
+		local seen = ui.use_state("")
+		ui.effect(function()
+			local chosen = (limits.now:get().settings :: any)[key]
+			local want = tostring(if chosen == nil then "default" else chosen)
+			if want == seen:peek() then
+				return
+			end
+			seen:set(want)
+			value:set(if chosen == nil then range.default else chosen)
+		end)
+		return ds.Settings.Row {
+			label = label,
+			description = description,
+			control = ui.div {
+				id = id,
+				w = 132,
+				ds.NumberStepper {
+					value = value,
+					min = range.min,
+					max = range.max,
+					step = 1,
+					size = "sm",
+					name = label,
+					on_change = function(n: number)
+						local next_limits = table.clone(limits.now:peek().settings)
+						;(next_limits :: any)[key] = n
+						limits.set(next_limits):after(function() end, function(err: any)
+							toast.show {
+								title = ui.t("settings.bots.limits.failed"):get(),
+								body = said(err),
+								tone = "danger",
+							}
+							limits.load()
+						end)
+					end,
+				},
+			},
+		}
+	end
+	return ds.Settings.Group {
+		row(
+			"perTurn",
+			"settings-bots-limits-per-turn",
+			ui.t("settings.bots.limits.per_turn"):get(),
+			ui.t("settings.bots.limits.per_turn_description"):get()
+		),
+		row(
+			"openPerBot",
+			"settings-bots-limits-open",
+			ui.t("settings.bots.limits.open_per_bot"):get(),
+			ui.t("settings.bots.limits.open_per_bot_description"):get()
+		),
+		row(
+			"maxPerTask",
+			"settings-bots-limits-max-task",
+			ui.t("settings.bots.limits.max_per_task"):get(),
+			ui.t("settings.bots.limits.max_per_task_description"):get()
+		),
 	}
 end)
 
@@ -731,6 +881,13 @@ function M.view(): Node
 					end, ds.Settings.Group { nothing() }),
 				}
 			),
+		},
+		-- The device's thread limits (issue #406), above the per-bot rows that
+		-- override them: one card, because it is not one bot's setting.
+		ds.Settings.Section {
+			title = ui.t("settings.bots.limits.title"),
+			description = ui.t("settings.bots.limits.description"),
+			search.anchor("limits", LimitRows {}),
 		},
 		ds.Settings.Section {
 			title = ui.t("settings.bots.roles.title"),

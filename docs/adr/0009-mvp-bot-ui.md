@@ -5,9 +5,10 @@
   [ADR 0015](0015-bot-threads-ride-the-native-subagents-tray.md))
 - Date: 2026-11-29
 - Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
-  subbots are never a row here; role assignment lives in Settings and the bot's
-  pane, and the archive's rows name the subbot that ran each thread (issue
-  #241).
+  subbots are never a row here; role assignment lives in Settings (→ Bots, from
+  its [2026-12-05 amendment](0046-subbots-are-bot-entities-that-act-in-threads.md#amendment-2026-12-05-a-role-binding-is-the-accounts-and-the-bots-pane-sets-two-models-issue-365),
+  issue #365), and the archive's rows name the subbot that ran each thread
+  (issue #241).
 
 ## Context
 

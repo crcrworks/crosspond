@@ -525,6 +525,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		chat = function(): string?
 			return chat
 		end,
+		failed = function(key: string)
+			notice:set({ tone = "danger", text = locale.s(key), dismissable = true })
+		end,
 	}
 	return ds.Composer {
 		dictation = dictation,
@@ -550,6 +553,8 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		work = worked.work,
 		on_open_work = worked.on_open_work,
 		on_open_work_thread = worked.on_open_thread,
+		on_stop_work_thread = worked.on_stop_thread,
+		on_answer_work_thread = worked.on_answer_thread,
 		cargo = carried,
 		-- (Its chips' × under the pointer, as the chat page's.)
 		on_remove_cargo = remove_carried,

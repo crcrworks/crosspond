@@ -176,6 +176,16 @@ export type Bot = {
 	-- its row keeps them. Empty (or absent, on a row written before links
 	-- existed) means its threads work in its home.
 	projects: { BotProject }?,
+	-- This bot's own thread limits, over this device's (issue #406):
+	-- `{perTurn?, openPerBot?, maxPerTask?}`, a field absent meaning the
+	-- device's choice holds. `@account/limits` is where they are read and
+	-- written; the row here is the engine's, unchanged.
+	threadLimits: { perTurn: number?, openPerBot: number?, maxPerTask: number? }?,
+	-- How a message sent while one of this bot's turns runs reaches it
+	-- (issue #428): "queue" or "steer", absent meaning this device's default
+	-- holds. `@account/send_mode` is where it is read and written; the row
+	-- here is the engine's, unchanged.
+	sendMode: string?,
 }
 
 export type Now = {

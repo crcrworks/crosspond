@@ -30,6 +30,7 @@ mod bot_threads;
 mod bots_admin;
 mod commitments;
 mod commands;
+mod desktop;
 mod memory;
 mod delegation;
 mod mcp_servers;
@@ -78,10 +79,20 @@ const CLOUD_HARNESSES: &[HarnessId] = &[
     HarnessId::Antigravity,
     HarnessId::Muse,
 ];
-const DEFAULT_WAIT: Duration = Duration::from_secs(600);
+/// Default length of a blocking wait, in seconds. A wait is a poll, not a
+/// session: the caller is a model turn that can end and be woken by the
+/// thread's own result, and most waits that run long end in "not yet".
+/// Measured over 32 bot threads (issue #390), the median `wait_for_turn` was
+/// 420 s and one call could be most of a turn — so the default is short enough
+/// to be a poll, and a caller that really wants one long wait passes
+/// `timeout_secs` up to [`MAX_WAIT_SECS`].
+const DEFAULT_WAIT_SECS: u64 = 90;
+const DEFAULT_WAIT: Duration = Duration::from_secs(DEFAULT_WAIT_SECS);
 /// A device seen this recently is online (the app's sidebar says the same).
 const ONLINE_SECS: i64 = 70;
-const MAX_WAIT: Duration = Duration::from_secs(3600);
+/// The longest a caller may ask a blocking wait to last, in seconds.
+const MAX_WAIT_SECS: u64 = 3600;
+const MAX_WAIT: Duration = Duration::from_secs(MAX_WAIT_SECS);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -160,14 +171,14 @@ const WORKFLOW_ADVANCE_DESCRIPTION: &str = "Record the stage you are moving to. 
 
 const WORKFLOW_CRITERIA_DESCRIPTION: &str = "The acceptance criteria, as frozen when this task's run started. They are the standard of done for every stage, so read them before judging. `action: set` freezes them, for a run that started without any: the engine accepts that write once and refuses it afterwards, because a changed goal is a new task, not a rewrite of this one.";
 
-const WORKFLOW_SKILL_DESCRIPTION: &str = "A workflow's procedure: the stages, what each requires, the fix-round limit and what to do at it. `development` ships with this engine (implement → review → fix loop → merge-proposal → done); a workflow this bot wrote lives in its home as `workflows/<id>.yaml` with its procedure beside it; `workflow_templates` lists them. Read it before the first move of a task, then hand over each stage's deliverable with `workflow_artifact` and stop — the engine takes the declared step.";
-const WORKFLOW_TEMPLATES_DESCRIPTION: &str = "The workflows this bot can attach to a task: the bundled `development`, plus every `workflows/<id>.yaml` in its home directory — workflows are data here, so a pstack-style method (arena, swarm, why) is a file rather than engine code. Each template answers with its stages, its counted loop edges (with their limit) and its per-stage contracts (`produces`, `judged`, `fanout`), so choosing one is informed. A file that is there but does not load appears under `rejected` with its reason, and is never offered as a workflow.";
+const WORKFLOW_SKILL_DESCRIPTION: &str = "A workflow's procedure: the stages, what each requires, the fix-round limit and what to do at it. `development` is seeded into your home as `workflows/development.yaml` (implement → review → fix loop → merge-proposal → done); every workflow lives there with its procedure beside it; `workflow_templates` lists them. Read it before the first move of a task, then hand over each stage's deliverable with `workflow_artifact` and stop — the engine takes the declared step.";
+const WORKFLOW_TEMPLATES_DESCRIPTION: &str = "The workflows this bot can attach to a task: `development` (seeded into your home as `workflows/development.yaml`; `bundled` when the engine's copy answered), plus every `workflows/<id>.yaml` in its home — workflows are data here, so a pstack-style method is a file rather than engine code. Each template answers with its stages, its counted loop edges (with their limit) and its per-stage contracts (`produces`, `judged`, `fanout`). A file that does not load appears under `rejected` with its reason, never offered.";
 
 const WORKFLOW_ARTIFACT_DESCRIPTION: &str = "Hand over what this stage declares it produces, as content rather than as a sentence about it: `implementation-report` while you implement, `fix-report` while you fix. The engine writes the content to the run's own directory and records it in the ledger, and the stage then refuses to move while a declared deliverable is missing — naming the one it is owed. Write the artifact you would want the next stage to read and the reviewer to check: what changed, where, how it was verified, what is still open, with links to the branch, the diff, the test run. `workflow_state` → `owed` lists what the stage still needs. One deliverable per stage and name: a second write of the same one is refused, and a name the stage does not declare is refused by name.";
 
 const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread now — the engine opens it itself when a judged stage's evidence is complete, so the happy path needs no call. The thread is the reviewer subbot's: a chat of this task, a child of this one, read-only and supervised by construction. It receives the frozen criteria and your deliverables as its evidence — never your transcript — and its one write is the verdict. It persists across this task's rounds, so the reviewer remembers its findings when it verifies a fix. `subbot` names the reviewer (id, id prefix or name); omitted resolves the role: a subbot named `reviewer`, and the bot's `worker` when it has none. Do not review your own stage: this chat cannot record a verdict on its own run, and it is not offered the verdict tool. A declared deliverable missing is refused by name; an open review for the stage is returned rather than started twice. The verdict lands in the run: the engine takes the step it allows, and `escalate` waits for the person.";
 
-const WORKFLOW_VERDICT_DESCRIPTION: &str = "Record the verdict of the stage this review thread was opened for. `verdict` is `advance` if it is complete against the frozen criteria, `loopBack` if it needs another round, `escalate` if it cannot be judged here or the person has to decide. Read the deliverables in full first — the run's artifacts are files, and their summaries are not a substitute. `reason` is what you checked and what you found, and `inputs` names the deliverables the verdict rests on. `scores` is the rubric itself: one row per acceptance criterion you can judge, each with the `criterion`, a `pass` (true/false) or a 0-100 `score`, and a `note` saying what you found — so the ledger shows what was scored instead of a sentence claiming it was. Leave `scores` out only when the criteria cannot be scored one by one, and say why in `reason`. This is a review thread's one write: it does not edit or advance the run, and a verdict counts only from the run's recorded review thread — one from the thread that did the work is refused by name.";
+const WORKFLOW_VERDICT_DESCRIPTION: &str = "The verdict on the stage this review thread was opened for. `verdict` is `advance` (complete against the frozen criteria), `loopBack` (another round) or `escalate` (not judgeable here, or the person decides); a stage that lists `outcomes` also takes `outcome`, one of its declared names, which routes the next step. Read the deliverables in full first: they are files, not their summaries. `reason` says what you checked and found; `inputs` names the deliverables it rests on; `scores` is one row per criterion (`criterion`, `pass` or a 0-100 `score`, `note`). Leave `scores` out only when the criteria cannot be scored one by one, and say why. A verdict counts only from the run's recorded review thread; one from the chat that did the work is refused by name.";
 
 const WORKFLOW_FANOUT_DESCRIPTION: &str = "Fan this stage out into independent children that run in chats of their own, then join them. `action: start` with two or more `children` (each a `label` and a self-contained `brief`) builds one chat per child — read-only by construction unless the child says `readOnly: false`, a child of this chat, no bot, marked as a fan-out child — and sends it that one brief. A child's `cwd` names the checkout it runs in (make the worktree yourself); omitted, it runs in this chat's cwd. That is for work that is genuinely parallel: several implementations to compare, or independent verification by contexts that wrote none of what they read. The children do not see each other, and `join` is `all` (default), `any`, or `quorum` with a number. `action: join` waits a bounded time for the children and then collects them: it refuses while a child is still running (naming it) and while the rule is unsatisfied (naming the ones that failed), so the stage cannot move on an unjoined fan-out. `action: record` with a `child` (label, id or chat), `outcome` (`failed` or `cancelled`) and a `reason` writes down a child that cannot report for itself — a dead session is an outcome, not a silence to wait on — and you cannot record `succeeded` for it: only the child says what it produced. `action: abandon` with a `reason` gives up on the remaining children on the record — the running ones are cancelled with it — and is a decision to state in your `advance` note, never a success. One fan-out per stage visit: asking again returns the same children, and only briefs a crash left unsent are sent again. Asking again for the same stage and visit returns the children already built.";
 
@@ -245,10 +256,16 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             }
             COLLABORATIONS => own.is_some() || origin.collaboration.is_some(),
             SHOW_VISUAL | SHOW_IMAGE => in_chat,
+            // A GUI machine belongs to the work, and work is a thread's (ADR
+            // 0006): offered in a thread of a bot's workspace — the chat that
+            // walks a task — and not in the bot's own conversation, which
+            // coordinates rather than does (issue #412).
+            desktop::DESKTOP => bot_workspace && own.is_none() && in_chat,
             WAIT_ON_BACKGROUND => waits,
             // A thread reports back to a bot: only a bot's own
-            // conversation can start one (ADR 0006).
-            CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH => own.is_some(),
+            // conversation can start one (ADR 0006), and any bot may list the
+            // subbots it can run there.
+            CREATE_THREAD | BOT_THREAD_STATUS | MEMORY_SEARCH | LIST_SUBBOTS => own.is_some(),
             // A task is a container the bot's own conversation holds: the
             // thread it starts does the work, but the container is not the
             // thread's (issue #47, ADR 0022). Offered only where the engine
@@ -295,7 +312,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // and the engine refuses any other caller as well.
             CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
             | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
-            | SET_ROLE_BINDING | LIST_SUBBOTS => own == Some(zeron_proto::SETTINGS_BOT_ID),
+            | SET_ROLE_BINDING => own == Some(zeron_proto::SETTINGS_BOT_ID),
             _ => true,
         })
         .collect();
@@ -341,10 +358,9 @@ fn appears_rule(name: &str) -> Option<&'static str> {
     }
     Some(match name {
         LIST_BOTS | MESSAGE_BOT | START_COLLABORATION | CREATE_THREAD | BOT_THREAD_STATUS
-        | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | MODEL_ENTRIES | REGISTER_MODEL
-        | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS | COMMITMENT | COMMITMENTS => {
-            IN_BOT_CONVERSATION
-        }
+        | LIST_SUBBOTS | MEMORY_SEARCH | START_TASK | TASKS | UPDATE_TASK | MODEL_ENTRIES
+        | REGISTER_MODEL | AUTOMATION | AUTOMATIONS | AUTOMATION_RUNS | COMMITMENT
+        | COMMITMENTS => IN_BOT_CONVERSATION,
         COLLABORATION_SAY | COLLABORATION_DECLINE | COLLABORATION_CLOSE => IN_COLLABORATION,
         COLLABORATIONS | REPLY_EXPECTATIONS | DECLINE_REPLY | CANCEL_REPLY => {
             IN_BOT_OR_COLLABORATION
@@ -355,11 +371,12 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         | WORKFLOW_FANOUT => IN_BOT_WORKSPACE,
         WORKFLOW_STATE => IN_ANY_CHAT,
         WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
+        desktop::DESKTOP => IN_A_THREAD,
         WORKFLOW_VERDICT => IN_REVIEW_THREAD,
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
         | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
-        | SET_ROLE_BINDING | LIST_SUBBOTS => IN_SETTINGS_BOT,
+        | SET_ROLE_BINDING => IN_SETTINGS_BOT,
         _ => return None,
     })
 }
@@ -369,6 +386,7 @@ const IN_COLLABORATION: &str = "inside a collaboration thread, for the member wh
 const IN_BOT_OR_COLLABORATION: &str = "in a bot's own conversation, and in a collaboration thread when the question was put there";
 const IN_LAUNCHED_CHAT: &str = "in a chat Crosspond launched (this server speaks for no chat to show into)";
 const IN_WAITING_CHAT: &str = "in a chat whose runtime brings its agent back after background work ends";
+const IN_A_THREAD: &str = "in a thread of a bot's workspace — where a task's work is done, rather than the bot's own conversation, which coordinates it";
 const IN_BOT_WORKSPACE: &str = "in a bot's own conversation or a thread of its task (a plain chat holds no task)";
 const IN_ANY_CHAT: &str = "in any chat Crosspond launched — one that holds no task reads it to be told where a workflow is walked; only a hand-started server speaks for no chat";
 const IN_BOT_WORKSPACE_OR_REVIEW: &str = "where a task's run is read: a bot's own conversation, its task's thread, the task's review thread, or a fan-out child";
@@ -448,7 +466,13 @@ fn subbot_tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "role": { "type": "string", "description": "The role, one word, as the workflow template names it — `implementer`, `reviewer`, …" },
-                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit to clear the role, so each bot's own worker answers." }
+                    "bot": { "type": "string", "description": "The bot this is an override for, by id or exact name. Omit for the account's answer, which every bot inherits." },
+                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit (with nothing else named) to clear it, so each acting bot's own worker answers." },
+                    "harness": { "type": "string", "description": "Give the role a model: the agent it runs on (see list_models), with `model` and `reasoning`." },
+                    "model": { "type": "string", "description": "A model id that agent declares; requires `harness`." },
+                    "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
+                    "clearSubbot": { "type": "boolean", "description": "Take the identity away without touching the model the role runs." },
+                    "clearModel": { "type": "boolean", "description": "Hand the model back to the layer below (the bot's thread model) without touching who acts." }
                 },
                 "required": ["role"]
             }),
@@ -459,7 +483,7 @@ fn subbot_tools() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "bot": { "type": "string", "description": "List only the subbots this bot may use (its `worker` first): its id or exact name. Omit for every subbot of this profile." }
+                    "bot": { "type": "string", "description": "A bot whose list to read, by id or name. Omitted is the caller's." }
                 }
             }),
         },
@@ -567,7 +591,7 @@ fn catalog() -> Vec<ToolDef> {
                     "cloud": { "type": "boolean", "default": false, "description": "Run on a Cloud machine of its own (cloning the project's GitHub repository) instead of the project's device. From a Cloud chat, the child clones the same repository; without cloud it shares this machine, unless device or project names another of the person's devices." },
                     "prompt": { "type": "string", "description": "First message to send right away." },
                     "wait": { "type": "boolean", "default": false, "description": "With prompt: block until the first turn finishes and return the reply." },
-                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS, "default": DEFAULT_WAIT_SECS, "description": "Seconds a wait blocks (a poll, not a session)." }
                 }
             }),
         },
@@ -588,14 +612,14 @@ fn catalog() -> Vec<ToolDef> {
                 "text": { "type": "string" },
                 "mode": { "type": "string", "enum": ["auto", "run", "steer", "queue"], "default": "auto" },
                 "wait": { "type": "boolean", "default": false },
-                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
+                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS, "default": DEFAULT_WAIT_SECS, "description": "Seconds a wait blocks (a poll, not a session)." }
             })),
         },
         ToolDef {
             name: "wait_for_turn",
-            description: "Wait for completed, awaitingInput, interrupted, errored, or timedOut. Native pendingInput can be answered with respond_to_input; terminalActivity input must be handled in its terminal. Stale/offline activity is not completion. Returns assistant replies when available.",
+            description: "Block until a chat's turn settles: completed, awaitingInput, interrupted, errored, or timedOut. Keep it short (default 90 s): it is a poll, and ending your turn is how a thread tells you its result. Native pendingInput can be answered with respond_to_input; terminalActivity input must be handled in its terminal. Stale/offline activity is not completion. Returns assistant replies when available.",
             input_schema: chat_key_schema(json!({
-                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 3600, "default": 600 }
+                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS, "default": DEFAULT_WAIT_SECS, "description": "Seconds to wait (a poll)." }
             })),
         },
         ToolDef {
@@ -865,6 +889,7 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "action": { "type": "string", "enum": ["get", "start"], "description": "`get` (default): the stage this task is in, its loop counts and its frozen criteria. `start`: open a run — the engine writes it at the workflow's entry stage and freezes the criteria you pass." },
                     "workflow": { "type": "string", "description": "For start: the workflow id — `development` (implement → review → fix loop → merge-proposal → done) when omitted, or one this bot offers (see `workflow_templates`). It is copied into the run, so a later edit to its YAML does not move this run." },
+                    "path": { "type": "string", "description": "For start: the named route the run walks (`feature`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`: see `workflow_templates` → `paths`). It starts where the route starts and never enters a stage it excludes; undeclared is refused by name." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "For start: the task's acceptance criteria as the person stated them, one item each. They are frozen with the run and never rewritten." },
                     "task": { "type": "string", "description": "For start: a task name of your own. Omit it and the task is this chat." },
                     "note": { "type": "string", "description": "For start: one line about why the work starts now." }
@@ -945,6 +970,7 @@ fn catalog() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "verdict": { "type": "string", "enum": ["advance", "loopBack", "escalate"], "description": "`advance`: the stage is complete. `loopBack`: it needs another round. `escalate`: it cannot be judged here, or the person has to decide." },
+                    "outcome": { "type": "string", "description": "A name the stage declares (`contract.outcomes`, e.g. `no-change`); the template routes it to its next step. Undeclared is refused by name." },
                     "reason": { "type": "string", "description": "What you checked and what you found, in your words — the judgment a person reads afterwards." },
                     "inputs": { "type": "array", "items": { "type": "string" }, "description": "The deliverable names this verdict rests on." },
                     "scores": { "type": "array", "description": "The rubric: one row per acceptance criterion you judged, so what was scored is in the ledger rather than only in `reason`.", "items": { "type": "object", "properties": { "criterion": { "type": "string", "description": "The acceptance criterion this row scores." }, "pass": { "type": "boolean", "description": "Pass or fail, for a criterion that is a condition." }, "score": { "type": "integer", "description": "A grade from 0 to 100, for a rubric that scores rather than passes." }, "note": { "type": "string", "description": "What you found for this criterion." } }, "required": ["criterion"] } }
@@ -1008,6 +1034,7 @@ fn catalog() -> Vec<ToolDef> {
                     "title": { "type": "string", "description": "What this unit of work is, in one line: the header the person sees in their list." },
                     "brief": { "type": "string", "description": "The whole task for the thread, one paragraph: what to achieve and how it will know it is done. Link state instead of copying it." },
                     "workflow": { "type": "string", "description": "`development` to walk a procedure (implement → review → fix loop → merge-proposal → done), or an id this bot offers (`workflow_templates`) — the template is copied into the task's run. Omit it for a plain task with no stages." },
+                    "path": { "type": "string", "description": "The named route the run walks (`feature`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`: `workflow_templates` → `paths`). It starts where the route starts and never enters a stage it excludes; an undeclared name is refused." },
                     "criteria": { "type": "array", "items": { "type": "string" }, "description": "The acceptance criteria as the person stated them, one item each. Required with a workflow: the engine freezes them with the task and never rewrites them." },
                     "project": { "type": "string", "description": "One of your linked projects (its id, or its name as your prompt lists it): the task's thread works in that checkout instead of your home." },
                     "worktree": { "type": "string", "description": "An existing worktree of that project to work in, instead of cutting a fresh `zeron/<name>` one: the `cwd` the earlier thread on this work reported (`get_chat`), so the task continues on the branch that exists. Verified against the repository's own worktree list and refused by name otherwise." },
@@ -1228,6 +1255,7 @@ fn catalog() -> Vec<ToolDef> {
     tools.extend(plugins::catalog());
     tools.extend(themes::catalog());
     tools.extend(commands::catalog());
+    tools.extend(desktop::catalog());
     tools.extend(mcp_servers::catalog());
     tools
 }
@@ -1341,18 +1369,17 @@ clamped to the bot's at run time. The bot's own `worker` keeps its name and the 
 those are the bot's.";
 
 const SET_ROLE_BINDING_DESCRIPTION: &str = "\
-Say which subbot fills one workflow role — `implementer`, `reviewer`, … — for every bot. The \
-binding is the account's, not one bot's: a role is the same job whichever bot's workflow runs it, \
-so it is said once, and every bot's workflow threads that fill it run that subbot. The role is the \
-one-word name the template uses; naming no subbot clears it, so each acting bot's own worker \
-answers. This is the step that makes \"a bot that develops\" actually work — a role with no subbot \
-falls back to the worker.";
+Say who fills one workflow role — `implementer`, `reviewer`, … — and what it runs. Without `bot` \
+the answer is the account's, which every bot inherits; with `bot` it is that bot's override, so one \
+bot's implementer can run another model without touching any other bot. Who acts (`subbot`) and \
+what it runs (`harness`, `model`, `reasoning`) are separate: name either, or both. A role with no \
+model of its own runs the bot's **thread model** — what a thread that names no role runs — and a \
+role with no subbot runs the acting bot's `worker`. `clearSubbot` / `clearModel` take one fact \
+away and leave the other. This is the step that makes \"a bot that develops\" actually work.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
-The subbots this profile has (id, name, scope, owner, device, model, memory, skills, MCP servers, \
-readOnly, whether retired), or the ones one bot may use with its `worker` first. A retired subbot \
-stays listed so old threads still resolve; a bot's `worker` comes only with its bot, never in the \
-account's list.";
+Subbots a bot may use (id, name, scope, owner, device, model, memory, skills, MCP servers, \
+readOnly, retired), `worker` first. Omitted `bot`: the caller's list, or Settings' profile.";
 
 const LIST_BOTS_DESCRIPTION: &str = "\
 The other Crosspond bots in this workspace: id (the address), name, whether it is archived (an \
@@ -2284,6 +2311,7 @@ impl Tools {
             command if commands::NAMES.contains(&command) => {
                 return self.commands(command, args).await;
             }
+            desktop::DESKTOP => Box::pin(self.desktop(args)).await,
             theme if themes::NAMES.contains(&theme) => {
                 return self.themes(theme, args).await;
             }
@@ -4345,14 +4373,17 @@ mod tests {
                     { "id": "bo", "name": "Bo", "archived": false, "deviceId": "dev-local", "local": true },
                     { "id": "cy", "name": "Cy", "archived": true, "deviceId": "dev-local", "local": true },
                 ]})),
-                methods::LIST_SUBBOTS => RpcReply::Value(json!({ "subbots": [
+                methods::LIST_SUBBOTS => {
+                    self.reads.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "subbots": [
                     { "id": "sub-reviewer", "name": "Tester", "scope": "own",
                       "ownerBotId": "ada", "skills": ["review"], "readOnly": true,
                       "mcpServers": [], "doneAt": null },
                     { "id": "ada:worker", "name": "Worker", "scope": "own",
                       "ownerBotId": "ada", "skills": [], "readOnly": false,
                       "mcpServers": [], "doneAt": null },
-                ]})),
+                    ]}))
+                }
                 methods::CREATE_SUBBOT | methods::CONFIGURE_SUBBOT | methods::SET_ROLE_BINDING => {
                     self.writes
                         .lock()
@@ -5888,13 +5919,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        let surface = [
-            CREATE_SUBBOT,
-            CONFIGURE_SUBBOT,
-            SET_ROLE_BINDING,
-            LIST_SUBBOTS,
-        ];
-        for name in surface {
+        let settings_only = [CREATE_SUBBOT, CONFIGURE_SUBBOT, SET_ROLE_BINDING];
+        for name in settings_only {
             assert!(tools.has(name), "{name}");
         }
         let other = agent_tools(
@@ -5906,8 +5932,40 @@ mod tests {
                 ..Default::default()
             },
         );
-        for name in surface {
+        for name in settings_only {
             assert!(!other.has(name), "another bot is not Settings: {name}");
+        }
+
+        // Issue #443: `list_subbots` reads what a bot can run, and a bot's own
+        // conversation reads its own list without naming itself.
+        assert!(tools.has(LIST_SUBBOTS));
+        assert!(other.has(LIST_SUBBOTS), "any bot reads its subbots");
+        other
+            .call(LIST_SUBBOTS, json!({}))
+            .await
+            .expect("the calling bot's own subbots");
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::LIST_SUBBOTS)
+                .unwrap_or_else(|| panic!("ListSubbots was not called: {reads:?}"));
+            assert_eq!(params["botId"], json!("ada"), "{params}");
+        }
+        // The settings bot names no bot and reads the profile's rows, as before.
+        tools
+            .call(LIST_SUBBOTS, json!({}))
+            .await
+            .expect("the profile's subbots");
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::LIST_SUBBOTS)
+                .expect("ListSubbots");
+            assert!(params.get("botId").is_none(), "{params}");
         }
 
         // A read-only reviewer for Ada, holding the review skill.
@@ -6025,21 +6083,24 @@ mod tests {
             .await
             .expect("set_role_binding");
         assert_eq!(bound["roles"][0]["subbotId"], json!("sub-reviewer"));
-        tools
-            .call(
-                SET_ROLE_BINDING,
-                json!({ "role": "implementer", "subbot": "Ada:worker" }),
-            )
-            .await
-            .expect("clear a role");
-        {
+        // The reserved name is read without case here too (issue #443): a
+        // `WORKER` binding is the unbound role, not a subbot lookup that could
+        // find a row named `Worker`.
+        for worker in ["Ada:worker", "worker", "Worker", "WORKER"] {
+            tools
+                .call(
+                    SET_ROLE_BINDING,
+                    json!({ "role": "implementer", "subbot": worker }),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("clear a role with {worker}: {error}"));
             let writes = world.writes.lock().unwrap();
             let (_, params) = writes
                 .iter()
                 .rev()
                 .find(|(method, _)| method == methods::SET_ROLE_BINDING)
                 .expect("SetRoleBinding");
-            assert!(params.get("subbot").is_none(), "{params}");
+            assert!(params.get("subbot").is_none(), "{worker}: {params}");
         }
         let error = tools
             .call(
@@ -6749,6 +6810,62 @@ mod tests {
         world.writes.lock().unwrap().iter().map(|(m, _)| m.clone()).collect()
     }
 
+    /// A bot's own thread is not a delegated task (issue #409): with async
+    /// delegation on, a follow-up to it goes through the thread supervisor, so
+    /// the bot is woken once by the `[result for …]` turn — not also by a
+    /// delegated result from a second ledger. A plain subagent still delegates.
+    #[tokio::test]
+    async fn a_follow_up_to_a_bot_thread_is_not_a_delegated_task() {
+        let child = |id: &str, bot_kind: Option<&str>| {
+            let mut row = json!({
+                "id": id, "deviceId": "dev-local", "title": "Work",
+                "archived": false, "spaceId": "space-1",
+                "parentChatId": "chat-alpha-1", "childKind": "subagent",
+                "config": { "harness": "claude-code", "model": "opus", "reasoning": null, "sandbox": "workspace-write" },
+                "createdAt": "2026-09-01T00:00:00Z"
+            });
+            if let Some(kind) = bot_kind {
+                row["botId"] = json!("ada");
+                row["botChatKind"] = json!(kind);
+            }
+            row
+        };
+
+        let world = Arc::new(World {
+            extra_chats: vec![child("chat-thread-1", Some("thread"))],
+            ..Default::default()
+        });
+        let tools = parent_tools(&world, "chat-alpha-1");
+        let sent = tools
+            .call(
+                "send_message",
+                json!({ "chat": "chat-thread-1", "text": "and now the second thing" }),
+            )
+            .await
+            .expect("send_message");
+        assert_eq!(sent["sent"]["delivery"], "run", "{sent}");
+        assert!(sent.get("taskId").is_none(), "{sent}");
+        let written = methods_written(&world);
+        assert!(
+            !written.contains(&methods::REGISTER_DELEGATED_TASK.to_string()),
+            "the thread supervisor owns it: {written:?}"
+        );
+        assert!(written.contains(&methods::QUEUE_COMMAND.to_string()), "{written:?}");
+
+        // A plain subagent of the same conversation is still a delegated task.
+        let world = Arc::new(World {
+            extra_chats: vec![child("chat-sub-2", None)],
+            ..Default::default()
+        });
+        let tools = parent_tools(&world, "chat-alpha-1");
+        let sent = tools
+            .call("send_message", json!({ "chat": "chat-sub-2", "text": "more work" }))
+            .await
+            .expect("send_message");
+        assert!(sent.get("taskId").is_some(), "{sent}");
+        assert!(methods_written(&world).contains(&methods::REGISTER_DELEGATED_TASK.to_string()));
+    }
+
     #[tokio::test]
     async fn a_delegated_chat_returns_at_once_and_is_recorded_before_its_prompt_goes() {
         let world = Arc::new(World::default());
@@ -6955,6 +7072,49 @@ mod tests {
             .unwrap();
         assert_eq!(waited["turn"]["outcome"], "completed");
         assert_eq!(waited["turn"]["replies"][0]["text"], "hello back");
+    }
+
+    /// Issue #390: a blocking wait is a poll, not a session. The default used to
+    /// be ten minutes, which is most of a bot turn spent on a "not yet" — and
+    /// the schema, the constant and the handler have to say the same thing.
+    #[test]
+    fn a_wait_defaults_to_a_poll_and_its_schemas_say_so() {
+        assert!(
+            (60..=120).contains(&DEFAULT_WAIT_SECS),
+            "the default wait is a poll, not a session: {DEFAULT_WAIT_SECS} s"
+        );
+        assert_eq!(wait_duration(None), Duration::from_secs(DEFAULT_WAIT_SECS));
+        assert_eq!(wait_duration(Some(1)), Duration::from_secs(1));
+        // A caller that really wants one long wait still gets it, up to the
+        // declared ceiling; nothing above it is silently granted.
+        assert_eq!(wait_duration(Some(900)), Duration::from_secs(900));
+        assert_eq!(wait_duration(Some(MAX_WAIT_SECS)), MAX_WAIT);
+        assert_eq!(wait_duration(Some(u64::MAX)), MAX_WAIT);
+
+        for name in ["create_chat", "send_message", "wait_for_turn"] {
+            let def = catalog()
+                .into_iter()
+                .find(|tool| tool.name == name)
+                .unwrap_or_else(|| panic!("`{name}` is listed"));
+            let timeout = &def.input_schema["properties"]["timeout_secs"];
+            assert_eq!(
+                timeout["default"], DEFAULT_WAIT_SECS,
+                "`{name}` declares the default it enforces: {timeout}"
+            );
+            assert_eq!(
+                timeout["maximum"], MAX_WAIT_SECS,
+                "`{name}` declares the ceiling it enforces: {timeout}"
+            );
+        }
+
+        // The wait says what it is for, and that ending the turn is the durable
+        // way to be told (ADR 0006's `[result for …]`).
+        let wait = catalog()
+            .into_iter()
+            .find(|tool| tool.name == "wait_for_turn")
+            .expect("listed");
+        assert!(wait.description.contains("poll"), "{}", wait.description);
+        assert!(wait.description.contains("ending your turn"), "{}", wait.description);
     }
 
     #[tokio::test]

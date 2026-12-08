@@ -36,6 +36,7 @@ local locale = require("@ds/locale")
 local SessionLanes = require("@ds/session_lanes")
 local sessions = require("@account/sessions")
 local BotThreads = require("@account/bot_threads")
+local Tasks = require("@account/tasks")
 local route = require("@app/screens/shell/route")
 local store = require("@app/screens/chat/store")
 
@@ -143,6 +144,13 @@ local CHILD = "chat:"
 -- work (issue #374). Those the person started aren't, at any level. A child
 -- chat's says what it runs on and, when that's another device than the chat's
 -- own, where; what it asks the person, answered on its row; and can be stopped.
+-- A thread a task of the conversation holds is not listed here (issue #424):
+-- the Tasks tab draws it under its task (`screens/chat/task_strip`), and the
+-- deck would otherwise show the same thread twice and count it twice. Only a
+-- task the Tasks tab draws holds a thread: a closed task (done or cancelled)
+-- draws no rows, so its threads stay here -- a cancelled task's thread can
+-- still be running, and the Stop that ends it is this row's (issue #424's
+-- review).
 -- A child whose row has no status yet (a bot's thread the supervisor has not
 -- sent the brief of, or whose device stopped reporting) counts as running
 -- while the thread itself is open (`BotThreads.is_open`): the row lags the
@@ -193,6 +201,21 @@ function M.tasks(session: string?): { any }
 	end
 	-- (Oldest first, as subagents are spawned; at work, running; else how
 	-- it ended, a chat at rest done.)
+	-- (The child chats the Tasks tab is drawing under its tasks, read at the
+	-- same stamp it reads them at: what is a row under a task there is not a
+	-- row of its own here. The tasks it draws are the ones still owed --
+	-- `Tasks.active` -- so a closed task holds nothing, and its threads keep
+	-- their row here rather than disappearing from the deck with it.)
+	local held: { [string]: boolean } = {}
+	local conversation = Tasks.conversation_of(session)
+	if conversation then
+		Tasks.follow(conversation, Tasks.stamp(conversation))
+		for _, t in Tasks.active(conversation) do
+			for _, row in t.threads do
+				held[row.chat] = true
+			end
+		end
+	end
 	-- (Every level below the chat, not only its own children: a workflow's
 	-- review thread is made under the implement thread that did the work
 	-- (issue #374), and a thread nobody lists is work that looks absent.)
@@ -200,54 +223,30 @@ function M.tasks(session: string?): { any }
 	table.sort(children, function(a: any, b: any): boolean
 		return (a.created or 0) < (b.created or 0)
 	end)
-	-- (A bot's thread the engine still holds open, by its child chat: the row
-	-- lags the spawn -- the brief goes out on the supervisor's next look, and
-	-- a quiet or restarted device can leave the child's row unsettled -- so
-	-- the thread's own reading says it is running when the row does not.)
-	local open: { [string]: boolean } = {}
-	for _, t in BotThreads.of(session) do
-		if BotThreads.is_open(t) then
-			open[t.chat] = true
-		end
-	end
 	for _, c in children do
-		if c.child_kind ~= nil then
-			local task: any = {
-				id = CHILD .. c.id,
-				kind = "agent",
-				name = c.title,
-				-- (A collaboration thread is a child chat too, but not the host's
-				-- own work on one agent: it says what it is in the list, ADR 0036,
-				-- issue #159.)
-				detail = if c.child_kind == "collaboration"
-					then locale.s("ds.chat.collaboration_child")
-					else sessions.ran_on(c),
-			}
-			local st = c.status
-			if st == nil then
-				-- (No live row yet: its thread is open, so it is at work; settled,
-				-- the row would have said how.)
-				if open[c.id] then
-					table.insert(active, task)
-				else
-					task.ended = "done"
+		if c.child_kind ~= nil and not held[c.id] then
+			local read = M.child_row(session, c.id)
+			if read then
+				local task: any = {
+					id = CHILD .. c.id,
+					kind = "agent",
+					name = c.title,
+					detail = read.detail,
+					since = read.since,
+					stops = read.stops,
+					state = read.state,
+					ask = read.ask,
+					ended = read.ended,
+					failed = read.failed,
+				}
+				if not read.live then
 					table.insert(finished, 1, task)
+				elseif task.state == "approval" or task.state == "input" then
+					-- (What needs the person, first: a long list keeps it in view.)
+					table.insert(asking, task)
+				else
+					table.insert(active, task)
 				end
-			elseif st == "working" or st == "waiting" or st == "input" then
-				task.since = c.since
-				task.stops = true
-				if st == "input" then
-					task.state = if asks:get()[c.id] == "approval" then "approval" else "input"
-					task.ask = ask_of(c.id)
-				elseif st == "waiting" then
-					task.state = "waiting"
-				end
-				-- (What needs the person, first: a long list keeps it in view.)
-				table.insert(if task.state == "approval" or task.state == "input" then asking else active, task)
-			else
-				task.ended = if st == "failed" then "failed" else "done"
-				task.failed = st == "failed" or nil
-				table.insert(finished, 1, task)
 			end
 		end
 	end
@@ -258,6 +257,69 @@ end
 
 -- A tray row's subagent, opened as a tab of the session's panel; a child
 -- chat's, as a side chat's tab, as the panel's own list opens one.
+function M.child_ref(chat: string): string
+	return CHILD .. chat
+end
+
+-- One child chat as a row reads it, from the chat's own status and the
+-- thread's reading (a chat the engine still holds a thread open for is at
+-- work even before its row says so). `nil` when the chat is not below this
+-- conversation. Both surfaces that list a thread use it -- the tray for the
+-- loose ones, the task strip for a task's (issue #424) -- so a thread's Stop
+-- and its ask read the same on either.
+function M.child_row(session: string?, chat: string): any
+	for _, c in sessions.descendants(session) do
+		if c.id == chat then
+			local open = false
+			for _, t in BotThreads.of(session) do
+				if t.chat == chat and BotThreads.is_open(t) then
+					open = true
+					break
+				end
+			end
+			local row: any = {
+				chat = c.id,
+				title = c.title,
+				-- (A collaboration thread is a child chat too, but not the host's
+				-- own work on one agent: it says what it is, ADR 0036, #159.)
+				detail = if c.child_kind == "collaboration" then locale.s("ds.chat.collaboration_child") else sessions.ran_on(c),
+			}
+			local st = c.status
+			if st == nil then
+				-- (No live row yet: its thread is open, so it is at work;
+				-- settled, the row would have said how.)
+				if open then
+					row.live = true
+				else
+					row.ended = "done"
+				end
+			elseif st == "working" or st == "waiting" or st == "input" then
+				row.live = true
+				row.since = c.since
+				row.stops = true
+				if st == "input" then
+					row.state = if asks:get()[c.id] == "approval" then "approval" else "input"
+					row.ask = ask_of(c.id)
+				elseif st == "waiting" then
+					row.state = "waiting"
+				end
+			else
+				row.ended = if st == "failed" then "failed" else "done"
+				row.failed = st == "failed" or nil
+			end
+			return row
+		end
+	end
+	return nil
+end
+
+-- What a child asks the person, as a row shows it (nil when it asks nothing):
+-- the task strip's rows carry the same card a tray row's does, since a task's
+-- thread is no longer a tray row (issue #424).
+function M.ask_of(child: string): any
+	return ask_of(child)
+end
+
 function M.open_task(session: string, ref: string)
 	if string.sub(ref, 1, #CHILD) == CHILD then
 		local id = string.sub(ref, #CHILD + 1)
@@ -280,6 +342,12 @@ end
 -- The child chat a tray row stands for, nil for a subagent of its own.
 function M.child_of(ref: string): string?
 	return if string.sub(ref, 1, #CHILD) == CHILD then string.sub(ref, #CHILD + 1) else nil
+end
+
+-- Stop a child chat from its row: its turn's Stop, wherever it runs (the
+-- same act a tray row's Stop is).
+function M.stop_child(chat: string, failed: () -> ())
+	sessions.stop(chat):after(function() end, failed)
 end
 
 -- An answer picked on a child's row ("once", "deny", an option; "open" its chat).

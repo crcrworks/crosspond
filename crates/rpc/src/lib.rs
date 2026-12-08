@@ -81,6 +81,13 @@ pub mod methods {
     /// (`{enabled, cloud}`; set with `{enabled}`).
     pub const GET_COMMIT_CREDIT: &str = "GetCommitCredit";
     pub const SET_COMMIT_CREDIT: &str = "SetCommitCredit";
+    /// Direct sync as this engine serves it (ADR 0038, Settings → Devices):
+    /// `{}` → `{enabled, host?, port?, fingerprint?, pairing?, loopback}`,
+    /// `pairing` the `crosspond-sync://host:port?token=…&pin=…` a device
+    /// pastes, and absent while the listener is off. Read-only: nothing is
+    /// minted, revoked or moved. The string carries this host's bearer, so it
+    /// is answered over this device's local IPC only ([`crate::local_only`]).
+    pub const GET_DIRECT_SYNC: &str = "GetDirectSync";
     /// Which providers on this device run without their own subagents
     /// (`{switchable, off}`; set with `{harness, enabled}`).
     pub const GET_NATIVE_SUBAGENTS: &str = "GetNativeSubagents";
@@ -264,31 +271,42 @@ pub mod methods {
     /// finish; nothing new starts under it. The `worker` cannot be done: it is
     /// what a thread that names nothing runs.
     pub const SET_SUBBOT_DONE: &str = "SetSubbotDone";
-    /// `SetRoleBinding {role, subbot?}` → `{roles}`: which subbot fills one
-    /// workflow role for the whole account (`implementer`, `reviewer`, …),
-    /// ADR 0046 §5 and issues #241, #310 and #365.
+    /// `SetRoleBinding {role, bot?, subbot?, model?, clearSubbot?, clearModel?}`
+    /// → `{roles}`: who fills one workflow role and what it runs — the account's
+    /// answer, or one bot's override of it (`implementer`, `reviewer`, …). ADR
+    /// 0046 §5 and issues #241, #310, #365 and #387.
     ///
-    /// The binding is the account's, not one bot's: a role is the same job
-    /// whichever bot's workflow runs it, so a person says which subbot answers
-    /// for `reviewer` once, in Settings → Bots, and every bot's workflow runs
-    /// it. The template never names a subbot, and there is no per-template
-    /// level any more (issue #365): a template declares its roles and the
-    /// account answers each one once. A role nobody bound runs the acting
-    /// bot's own `worker`, which is exactly what every role did before
-    /// bindings existed. `subbot` is resolved as a run resolves one (id, id
-    /// prefix or name) and refused by name when no bot may run it, rather than
-    /// quietly leaving the role unassigned; naming nothing, or a bot's own
-    /// `worker`, clears the role.
+    /// The role is a job, not a bot's: without `bot` the write is the account's,
+    /// which every bot inherits, and with `bot` it is that bot's override — so
+    /// one bot's `implementer` can run another model without touching any other
+    /// bot. Who acts (`subbot`, resolved as a run resolves one: id, id prefix or
+    /// name, refused by name when no bot may run it) and what it runs (`model`, a
+    /// whole `{harness, model?, reasoning?}`) are separate facts: name either or
+    /// both, and `clearSubbot` / `clearModel` take one away without touching the
+    /// other. A role with no model of its own runs the bot's **thread model**
+    /// (what a thread that names no role runs), and a role with no subbot runs
+    /// the acting bot's `worker` — which is what every role did before bindings
+    /// existed.
     ///
-    /// The same gate as the subbot surface: the person's app, or the settings
-    /// bot's own conversation.
+    /// The template never names a subbot or a model, and there is no per-template
+    /// level (issue #365). The same gate as the subbot surface: the person's app,
+    /// or the settings bot's own conversation.
     pub const SET_ROLE_BINDING: &str = "SetRoleBinding";
-    /// `ListRoleBindings {}` → `{roles}`: every role the account's workflow
-    /// templates name, each with the subbot bound to it (`subbotId`, absent
-    /// when unbound) and the templates that ask for it (`templates`), plus any
-    /// role bound here that no template names any more (its `templates` empty),
-    /// kept so it can be cleared (ADR 0046 §5, issue #365). Read-only, and
-    /// answered without a bot: the bindings are the account's.
+    /// `ListRoleBindings {bot?}` → `{roles}`: every role the account's workflow
+    /// templates name, each with the subbot bound to it (`subbotId`, absent when
+    /// unbound), the model it runs (`model`, absent when it inherits), and the
+    /// templates that ask for it (`templates`), plus any role bound here that no
+    /// template names any more (its `templates` empty), kept so it can be
+    /// cleared.
+    ///
+    /// With `bot`, the listing is that bot's view (issues #387): `overrideSubbotId`
+    /// and `overrideModel` are its own answers (absent when it inherits), and
+    /// `resolved` is what a run of it will actually use — `{layer, subbotId,
+    /// harness, model, reasoning, explanation}`, where `explanation` is the one
+    /// line a person reads (`implementer: bot override → mock/ada-model`) and
+    /// `layer` is `bot override` | `account default` | `thread model` |
+    /// `its subbot`. A role bound to a subbot that bot cannot run answers
+    /// `resolvedError` instead of failing the whole listing.
     pub const LIST_ROLE_BINDINGS: &str = "ListRoleBindings";
     /// `ListSharedSkills {}` → `{skills}`: this device's shared skill library —
     /// the definitions a bot can be attached to (`{data}/skills/<id>/SKILL.md`),
@@ -306,6 +324,28 @@ pub mod methods {
     /// The bot's *private* skills (`<home>/.agents/skills/<name>`) are the
     /// person's files and are untouched by this call.
     pub const SET_BOT_SKILLS: &str = "SetBotSkills";
+    /// `SetBotThreadLimits {botId, perTurn?, openPerBot?, maxPerTask?}` → the
+    /// bot row: this bot's own thread limits, over this device's (issue #406),
+    /// written whole so two devices editing at once end on one of their
+    /// choices. A field absent is the device's — and the built-in default when
+    /// the device has none — and the ranges are
+    /// [`Self::SET_THREAD_LIMITS`]'s. Refused by name: an unknown
+    /// bot, and a value out of its range. The person's to set, like the bot's
+    /// capability set: a bot raising its own fan-out is not a thing this engine
+    /// offers.
+    pub const SET_BOT_THREAD_LIMITS: &str = "SetBotThreadLimits";
+    /// `SetBotSendMode {botId, mode: "queue" | "steer" | nil}` → the bot row:
+    /// what a message sent while one of this bot's turns runs does (issue
+    /// #428), written whole. `nil` (or absent) hands the choice back to this
+    /// device's [`Self::SET_SEND_MODE`], which is the built-in default (queue)
+    /// when nobody chose there either — so every bot behaves as it always
+    /// has until somebody chooses otherwise. Refused by name: an unknown or
+    /// archived bot, and a word that is not a mode.
+    ///
+    /// The person's, like the bot's limits: a bot choosing how its own
+    /// mid-turn messages arrive is a decision about how it is driven, which
+    /// stays outside the run being driven.
+    pub const SET_BOT_SEND_MODE: &str = "SetBotSendMode";
     /// `SetBotMcpServers {botId, mcpServers: [serverId]}` → the bot row: the
     /// MCP servers this bot may use, written whole. The ids are the ones
     /// `ListMcpServers` reports (`id`), plus `plugin-<pluginId>` for a plugin's
@@ -516,9 +556,9 @@ pub mod methods {
     /// closed. A closed row is not closed twice (the record of how it ended is
     /// not rewritten).
     pub const CLOSE_COMMITMENT: &str = "CloseCommitment";
-    /// `StartWorkflow {task?, chatId?, workflow?, criteria?, note?}` → the run:
-    /// open the thin machine layer under a skill-driven procedure (issue #46,
-    /// ADR 0021).
+    /// `StartWorkflow {task?, chatId?, workflow?, path?, criteria?, note?}` →
+    /// the run: open the thin machine layer under a skill-driven procedure
+    /// (issue #46, ADR 0021).
     ///
     /// The run is written at the workflow's entry stage, and the acceptance
     /// criteria it was given are **frozen** with it — a later
@@ -526,10 +566,12 @@ pub mod methods {
     /// before the work started. `workflow` is a template id the bot offers —
     /// the bundled `development`, or its own `<home>/workflows/<id>.yaml` — and
     /// the template is copied into the run, so editing the file afterwards does
-    /// not change a run in flight (ADR 0030). There is still no transition
-    /// graph: the bot follows the procedure's markdown and records each move,
-    /// and the ledger keeps the position, the loop counts and the criteria. A
-    /// task has one unfinished run; starting a second is refused by name.
+    /// not change a run in flight (ADR 0030). `path` names a route the template
+    /// declares (`feature`, `bug-fix`, …): the run starts where that route
+    /// starts, freezes the name with the criteria, and never enters a stage the
+    /// route excludes (ADR 0073) — a name the template does not declare is
+    /// refused by name. A task has one unfinished run; starting a second is
+    /// refused by name.
     ///
     /// An agent may start a run only for the chat it is running in: the engine
     /// replaces `chatId` with that chat and derives the task id from it unless
@@ -598,15 +640,20 @@ pub mod methods {
     /// while a declared deliverable is missing, on a stage that declares no
     /// judgment, and while this stage already has an unspent verdict.
     pub const START_WORKFLOW_REVIEW: &str = "StartWorkflowReview";
-    /// `RecordWorkflowVerdict {verdict, reason, inputs?, run? | task?, judge?}`
-    /// → the run: record a judgment of the stage the run is in (issue #87).
+    /// `RecordWorkflowVerdict {verdict, outcome?, reason, inputs?, scores?,
+    /// run? | task?, judge?}` → the run: record a judgment of the stage the run
+    /// is in (issue #87).
     ///
     /// The verdict is `advance`, `loopBack` or `escalate`, with the reason and
     /// the artifact names it rested on; the ledger keeps it with the thread and
-    /// subbot that produced it. A verdict from any chat but the run's recorded
-    /// review thread is refused by name — separation is identity, not
-    /// instruction text — and one is spent by the move it allowed. `escalate` is a durable outcome: the
-    /// run does not move on it, and the person decides.
+    /// subbot that produced it. A judged stage that declares `outcomes` (issue
+    /// #419) also takes `outcome`, one of its declared names, and the template
+    /// routes it to its own next stage — a name the stage does not declare is
+    /// refused by name with nothing moved or counted. A verdict from any chat
+    /// but the run's recorded review thread is refused by name — separation is
+    /// identity, not instruction text — and one is spent by the move it allowed.
+    /// `escalate` is a durable outcome: the run does not move on it, and the
+    /// person decides.
     pub const RECORD_WORKFLOW_VERDICT: &str = "RecordWorkflowVerdict";
     /// `StartWorkflowFanOut {run? | task?, children, join?, quorum?}` →
     /// `{fanout, run}`: build independent child executions of the stage the run
@@ -904,6 +951,31 @@ pub mod methods {
     pub const LIST_FOLDERS: &str = "ListFolders";
     pub const GET_WORKTREE_SETTINGS: &str = "GetWorktreeSettings";
     pub const SET_WORKTREE_SETTINGS: &str = "SetWorktreeSettings";
+    /// `GetThreadLimits {}` → `{settings, resolved}`: this device's thread
+    /// limits for bots (issue #406) — the tier under a bot's own overrides —
+    /// and the numbers a bot with no override is actually held to.
+    pub const GET_THREAD_LIMITS: &str = "GetThreadLimits";
+    /// `SetThreadLimits {settings: {perTurn?, openPerBot?,
+    /// maxPerTask?}}` → the status `GetThreadLimits` answers: this device's defaults. Every
+    /// field absent is the built-in default (3, 6, 12); a value out of its
+    /// range (1..=8, 1..=24, 1..=48) is refused by name, never clamped, and
+    /// there is no zero and no "unlimited" — the caps exist so a bot that
+    /// delegates has a bound.
+    ///
+    /// The person's, not an agent's: raising a bot's fan-out is a decision about
+    /// what it may do unattended, which is Settings → Bots'.
+    pub const SET_THREAD_LIMITS: &str = "SetThreadLimits";
+    /// `GetSendMode {}` → `{settings, resolved}`: this device's send mode
+    /// (issue #428) — what a message typed while a turn runs does here, the
+    /// tier under a bot's own choice — and the mode a chat with no bot above
+    /// it actually sends with. `settings` is absent when nobody chose here.
+    pub const GET_SEND_MODE: &str = "GetSendMode";
+    /// `SetSendMode {mode: "queue" | "steer" | nil}` → the status
+    /// `GetSendMode` answers: this device's default for plain chats, and what
+    /// a bot that chose nothing follows. `nil` clears it back to the built-in
+    /// default (queue). The person's, not an agent's — the choice is how a
+    /// person drives the turn that is running.
+    pub const SET_SEND_MODE: &str = "SetSendMode";
     /// The device's browse roots: home plus mounted drives/volumes.
     pub const LIST_DRIVES: &str = "ListDrives";
     /// Folders under the host's home by name (new-project picker).
@@ -1001,6 +1073,27 @@ pub mod methods {
     /// now and each time one starts or ends. The chat's host follows its
     /// agent's commands on other devices with it (its background band).
     pub const WATCH_BACKGROUND_COMMANDS: &str = "WatchBackgroundCommands";
+    /// `{action, owner?, ...}` → the task's or thread's GUI machine (issue
+    /// #412): `start`, `status`, `list`, `stop`, `run`, `tree`, `find`,
+    /// `activate`, `setValue`, `setText`, `focus`, `scroll`, `key`, `click`,
+    /// `screenshot`, `ticket`. The machine runs on the device the task is
+    /// worked on; `Desktop*` below is the lifecycle half the engine owns (the
+    /// reaper, the cap, the viewer), this is the operation half.
+    pub const DESKTOP: &str = "Desktop";
+    /// `{owner?|chatId?}` → `Desktop` (or null): a machine, without starting one.
+    pub const DESKTOP_STATUS: &str = "DesktopStatus";
+    /// `{}` → `[Desktop]`: every GUI machine this device holds, for a viewer
+    /// list and for the cap.
+    pub const DESKTOP_MACHINES: &str = "DesktopMachines";
+    /// `{owner?|chatId?, why?}` → `{ok}`: stop one machine and give its
+    /// resources back.
+    pub const DESKTOP_STOP: &str = "DesktopStop";
+    /// `{owner?|chatId?}` → `{ticket, url, expiresInSeconds}`: a short-lived way
+    /// into the unauthenticated loopback display, which is what keeps it inside
+    /// Crosspond's own authentication.
+    pub const DESKTOP_TICKET: &str = "DesktopTicket";
+    /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
+    pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
     /// Checkout-diff stream for the target device's chats (DataRpc,
     /// relay-forwardable — diffs are produced where the checkout lives).
     pub const WATCH_CHECKOUT_DIFFS: &str = "WatchCheckoutDiffs";
@@ -1421,6 +1514,10 @@ pub fn local_only(method: &str) -> bool {
             // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
+            // This host's direct-sync pairing string carries its bearer: a
+            // paired peer asking through the relay would be handed the
+            // credential the relay itself authenticates with.
+            | methods::GET_DIRECT_SYNC
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // An API key typed into this device's app: stored here alone.
@@ -1640,6 +1737,15 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::RECORD_WORKFLOW_CHILD_OUTCOME
             | methods::JOIN_WORKFLOW_FAN_OUT
             | methods::ABANDON_WORKFLOW_FAN_OUT
+            // A task's GUI machine (issue #412): the desktop an agent starts and
+            // drives for what a shell cannot reach. The engine resolves the
+            // owner from the calling chat and refuses a machine that is not
+            // that chat's, so a name in the call grants nothing; the display
+            // itself stays closed behind a ticket only this engine mints.
+            | methods::DESKTOP
+            | methods::DESKTOP_STATUS
+            | methods::DESKTOP_STOP
+            | methods::DESKTOP_TICKET
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the
@@ -2007,6 +2113,33 @@ mod tests {
     }
 
     #[test]
+    fn a_bots_thread_limits_are_the_persons_to_set() {
+        // Issue #406: a bot's fan-out is a decision about what it may do
+        // unattended, so neither the bot's own override nor this device's
+        // default is an agent's to write — the bound exists to be somebody
+        // else's judgement. Both are the device's file/row, written where the
+        // engine that enforces them runs.
+        for method in [methods::SET_BOT_THREAD_LIMITS, methods::SET_THREAD_LIMITS] {
+            assert!(!agent_allowed(method), "{method}");
+        }
+        assert!(!local_only(methods::SET_THREAD_LIMITS));
+        assert!(!local_only(methods::SET_BOT_THREAD_LIMITS));
+    }
+
+    #[test]
+    fn how_a_mid_turn_message_arrives_is_the_persons_to_choose() {
+        // Issue #428: whether a message sent while a turn runs is steered into
+        // it or queued behind it is how a person drives the turn, so neither
+        // the bot's own mode nor this device's default is an agent's to write.
+        // Both are the device's file/row, written where the engine's sender
+        // reads them.
+        for method in [methods::SET_BOT_SEND_MODE, methods::SET_SEND_MODE] {
+            assert!(!agent_allowed(method), "{method}");
+            assert!(!local_only(method), "{method}");
+        }
+    }
+
+    #[test]
     fn a_bot_reads_the_shared_bot_default_but_only_the_person_writes_it() {
         // Issue #108: Settings says what an unpinned bot will actually run, so
         // the read is on the agent allow-list; the write is a settings change
@@ -2026,6 +2159,20 @@ mod tests {
         // The files live on the device that runs the bot's turns: a search
         // aimed at that device is forwarded like any other read of its folders.
         assert!(!local_only(methods::MEMORY_SEARCH));
+    }
+
+    #[test]
+    fn this_hosts_pairing_string_never_crosses_the_relay() {
+        // The string carries the bearer the direct listener authenticates
+        // with, so it is answered over this device's own IPC alone: not to a
+        // paired peer through the relay, and not to an agent's token either
+        // (never on the allow-list, which is what keeps it the app's).
+        assert!(local_only(methods::GET_DIRECT_SYNC));
+        assert!(peer_refused(
+            methods::GET_DIRECT_SYNC,
+            &serde_json::Value::Null
+        ));
+        assert!(!agent_allowed(methods::GET_DIRECT_SYNC));
     }
 
     #[test]

@@ -26,6 +26,32 @@ ui.command { id = "context.pick", title = "Pick another file in the existing tab
 		end
 	end
 end }
+-- A task of a1 holding a thread that asks the person (issue #424's review):
+-- the deck's Tasks tab is drawn by every composer, so the side-chat lane
+-- tab's has to answer a press there as the chat page's does.
+ui.command { id = "context.task_asks", title = "a1's task holds a thread that asks", run = function()
+	local sessions = require("@account/sessions")
+	local tasks = require("@account/tasks")
+	local at = os.time()
+	local now = table.clone(sessions.now:peek() :: any)
+	local children = table.clone(now.children or {})
+	children.s1 = {
+		{ id = "k80", parent = "s1", title = "the task's own thread", device = "mac", status = "input", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 900 },
+	}
+	now.children = children
+	sessions.now:set(now)
+	tasks.seed("s1", {
+		{
+			id = "tk80", bot = "ada", chat = "s1", title = "Ship the invoice import",
+			status = "inProgress", open = true, criteria = {},
+			threads = { { id = "k80", chat = "k80", added = at - 900 } },
+			created = at - 900, updated = at - 30, closed = 0,
+		},
+	})
+	ui.shared("chat.ask_details", {} :: { [string]: any }):set({ k80 = { request = "r80", kind = "approval", command = "cargo fuzz run parse80" } })
+	ui.shared("chat.asks", {} :: { [string]: string }):set({ k80 = "approval" })
+end }
+
 local snapshot = ui.state("context.snapshot", {} :: any)
 ui.command { id = "context.snapshot", title = "Read context drafts and tabs", run = function()
 	snapshot:set({

@@ -1531,7 +1531,8 @@ local function Composer(): Node
 	local dictation = Dictation.bind(shared.text, function(): string
 		return `{session_id:get() or ""}|{if editing:get() then editing:get().item else ""}|{route.current:get().name}`
 	end, function(): boolean
-		return asks.question:get() ~= nil or asks.approval:get() ~= nil or route.current:get().name == "settings" or route.current:get().name == "plugin"
+		local name = route.current:get().name
+		return asks.question:get() ~= nil or asks.approval:get() ~= nil or name == "settings" or name == "plugin" or name == "bot"
 	end, "main")
 
 	local composer_sizes = ui.state("chat_composer_sizes", nil :: ds.ComposerSizes?)
@@ -1541,6 +1542,9 @@ local function Composer(): Node
 		local worked = TaskStrip.bind {
 			chat = function(): string?
 				return session_id:get()
+			end,
+			failed = function(key: string)
+				own_notice:set { tone = "danger", key = key, dismissable = true }
 			end,
 		}
 		return ds.Composer {
@@ -1578,6 +1582,12 @@ local function Composer(): Node
 			work = worked.work,
 			on_open_work = worked.on_open_work,
 			on_open_work_thread = worked.on_open_thread,
+			-- (A task's thread is no longer a tray row (issue #424), so what
+			-- that row gave the person -- Stop on a live chat, and the card
+			-- that answers what it asks -- the task's own row gives instead.
+			-- The strip owns both, so every composer that binds it has them.)
+			on_stop_work_thread = worked.on_stop_thread,
+			on_answer_work_thread = worked.on_answer_thread,
 			value = shared.text,
 			atoms = shared.atoms,
 			placeholder = ui.t("chat.composer.placeholder"),
@@ -2061,10 +2071,12 @@ local function Composer(): Node
 	-- hides the chat frame, its state kept: nothing here is made again.)
 	return ui.overlay {
 		ref = page,
-		-- Not seen over a plugin's page (the chat's is kept unseen under it),
-		-- nor anything placed round the composer: the page takes the pointer.
+		-- Not seen over a plugin's page or a bot's Dashboard (`/bot/:id`,
+		-- issue #425: a page of its own, with no chat under it), nor anything
+		-- placed round the composer: the page takes the pointer.
 		opacity = function(): number
-			return if route.current:get().name == "plugin" then 0 else 1
+			local name = route.current:get().name
+			return if name == "plugin" or name == "bot" then 0 else 1
 		end,
 		on_resize = function(size: { w: number, h: number })
 			-- (Hidden, Settings standing in its place, it has no height: not somewhere to
@@ -2155,7 +2167,8 @@ local function Composer(): Node
 				-- (And not over a plugin's page: the chat's page is kept unseen
 				-- under it, and so is this.)
 				ui.show(function(): boolean
-					return not route.needs_project:get() and route.current:get().name ~= "plugin"
+					local name = route.current:get().name
+					return not route.needs_project:get() and name ~= "plugin" and name ~= "bot"
 				end, composer()),
 			},
 			},

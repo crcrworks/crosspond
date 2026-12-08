@@ -155,6 +155,11 @@ struct RunHandle {
     voice: Option<zeron_harness::codex::realtime::RealtimeHandle>,
     voice_active: Arc<VoiceActivity>,
     run_id: String,
+    /// The user message this run answers — the prompt whose turn opened it.
+    /// A steer (or another message joining the run) does not replace it: every
+    /// assistant entry the run writes carries this id in `answers`, so a
+    /// thread spawned meanwhile must be keyed by the same id (issue #408).
+    user_message_id: String,
     steerable: bool,
     runtime_config: RuntimeConfig,
     steer_tx: mpsc::Sender<SteerMessage>,
@@ -643,7 +648,7 @@ impl SessionsEngine {
             .turn_in_flight(chat_id)
             .then(|| self.inner.doc_host())
             .flatten()
-            .map(|host| crate::delegation::current_turn(&host, chat_id));
+            .map(|host| crate::delegation::current_turn(&host, Some(self), chat_id));
         let held = delegations.waiting_on(chat_id).is_some();
         let stopped = delegations.stop_parent(chat_id, turn.as_deref());
         if held {
@@ -921,6 +926,20 @@ impl SessionsEngine {
         lock(&self.inner.statuses)
             .get(chat_id)
             .is_some_and(is_active)
+    }
+
+    /// The user message the chat's live run answers, when one is running.
+    ///
+    /// A message that joins an active run (a steer, a warm dispatch, a reply
+    /// to a question) is a newer `User` entry in the doc without starting a
+    /// new turn: the run still answers the prompt it was dispatched with, and
+    /// that is the id its assistant entries carry in `answers`. The spawn path
+    /// keys a thread by this, so its chip lands on the same message the reply
+    /// does (issue #408).
+    pub fn answered_message(&self, chat_id: &str) -> Option<String> {
+        lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|handle| handle.user_message_id.clone())
     }
 
     /// Whether the chat's live runtime reports background work (subagents,
@@ -1841,6 +1860,7 @@ impl SessionsEngine {
                 voice: (harness_id == HarnessId::Codex).then_some(voice_handle),
                 voice_active: voice_active.clone(),
                 run_id: run_id.clone(),
+                user_message_id: user_id.clone(),
                 steerable: harness.supports_steering(),
                 runtime_config: RuntimeConfig::new(harness_id, &request, harness.clone()),
                 steer_tx,
@@ -4231,9 +4251,17 @@ fn own_conversation_bot(
     /// what a run of `chat_id` would see. Run assembly calls this before every
     /// bot turn, so an attachment made a moment ago is in place with no
     /// restart; a chat with no bot is left alone.
+    ///
+    /// The same run reaches the engine's `development` pair into the home the
+    /// run stands in (issue #444). `bot_skills::sync` deliberately does not call
+    /// `ensure_home` (issue 80: it must not resurrect a deleted `BOTS.md`), so a
+    /// home made before #421 would never be seeded by its bot turning — this is
+    /// the path every turn already takes, and the seed's `.seeded` record makes
+    /// it a no-op on a home that has the pair or deleted it.
     pub(super) fn sync_bot_skills(&self, chat_id: &str) -> Option<crate::bot_skills::SyncOutcome> {
         let store = lock(&self.bots).clone()?;
         let bot = self.capability_bot(chat_id)?;
+        self.seed_development(&store, &bot);
         let library = crate::bot_skills::SkillLibrary::beside(&store);
         match crate::bot_skills::sync(&store, &library, &bot) {
             Ok(outcome) => {
@@ -4254,6 +4282,28 @@ fn own_conversation_bot(
         }
     }
 
+    /// Seed the engine's `development` pair into the home a run of `bot` stands
+    /// in, when it is there and unseeded (issue #444).
+    ///
+    /// `bot` is the effective identity of the run ([`Self::capability_bot`]), so
+    /// its id is the home the run reads its template from: the subbot's own for a
+    /// subbot, the bot's for the worker. The seed never makes a home and never
+    /// fails a turn.
+    fn seed_development(&self, store: &crate::bots::BotStore, bot: &zeron_proto::Bot) {
+        let home = store.home(&bot.id);
+        if !home.is_dir() {
+            return;
+        }
+        match crate::workflows::seed_development(&home) {
+            Ok(outcome) if !outcome.is_empty() => {
+                tracing::info!(bot = %bot.id, files = ?outcome.written, "workflows: seeded `development` into an existing home")
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(bot = %bot.id, %error, "workflows: could not seed `development`")
+            }
+        }
+    }
 
     fn workspace(&self) -> Option<crate::workspace_host::WorkspaceHost> {
         self.doc_host().and_then(|host| host.workspace().cloned())

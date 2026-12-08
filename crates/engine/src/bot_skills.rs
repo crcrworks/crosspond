@@ -103,7 +103,9 @@ fn entry(id: &str, path: &Path, body: &str) -> SharedSkill {
     let (name, description) = frontmatter(body);
     SharedSkill {
         id: id.to_owned(),
-        name: name.filter(|name| !name.is_empty()).unwrap_or_else(|| id.to_owned()),
+        name: name
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| id.to_owned()),
         description,
         path: path.to_string_lossy().into_owned(),
     }
@@ -340,6 +342,8 @@ mod tests {
             projects: Vec::new(),
             skills: skills.iter().map(|id| (*id).to_owned()).collect(),
             mcp_servers: Vec::new(),
+            thread_limits: Default::default(),
+            send_mode: None,
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -400,7 +404,10 @@ mod tests {
         sync(&store, &library, &detached).unwrap();
         assert!(!one_dir.join("review").exists());
         sync(&store, &library, &detached).unwrap();
-        assert!(two_dir.join("site-copy").exists(), "another bot keeps its own");
+        assert!(
+            two_dir.join("site-copy").exists(),
+            "another bot keeps its own"
+        );
     }
 
     #[test]
@@ -423,7 +430,10 @@ mod tests {
             std::fs::read_to_string(home_skill.join(SKILL_FILE)).unwrap(),
             "the bot's own"
         );
-        assert_eq!(private_skills(&store, "one", &library), vec!["mine", "review"]);
+        assert_eq!(
+            private_skills(&store, "one", &library),
+            vec!["mine", "review"]
+        );
 
         // Detaching does not delete either of them.
         sync(&store, &library, &bot("one", &[])).unwrap();
