@@ -4,6 +4,15 @@
 --
 -- On ui/bot_pane_fixture.luau (Ada's conversation `z1`, an ordinary chat
 -- `s2` beside it).
+--
+-- Two of these guards are written to be able to fail, which takes some care:
+-- a tab's own `label` (its name, for assistive technology) appears in the
+-- tree on the same line as the tab, so `~"Ada"` under it is true however the
+-- tab is drawn, and a check that merely says `#panel-empty` is absent passes
+-- on a fixture whose panel cannot shut at all. So the avatar-only check asks
+-- that no text node at all stands under the chip, and the fallback check
+-- reads what the panel asked the shell (`on_last_closed`), which is the line
+-- that would shut it.
 
 local function open(): any
 	local app = mount("bot_pane_fixture.luau")
@@ -12,8 +21,12 @@ local function open(): any
 	return app
 end
 
-local function panel_tabs(app: any): { any }
-	return (((app:state("panel_sessions") :: any) or {})["chat:z1"] or { tabs = {} }).tabs
+local function panel_tabs(app: any, chat: string): { any }
+	return (((app:state("panel_sessions") :: any) or {})[`chat:{chat}`] or { tabs = {} }).tabs
+end
+
+local function last_closed(app: any): string
+	return app:state("test_bot_pane_last_closed") or ""
 end
 
 -- A box from the test tree's first line under `target`: x, y, w, h.
@@ -29,11 +42,15 @@ test("a bot's pane carries its own tab, first in the strip, the avatar alone", f
 	-- holds.
 	expect(app:has("#panel-strip")).to_be(true)
 	expect(app:has("#panel-bot-tab")).to_be(true)
-	-- The avatar alone: no name in the tab's words (its label, for assistive
-	-- technology, is the bot's name).
-	expect(app:tree("#panel-bot-tab")).never.to_contain("~\"Ada\"")
+	-- The avatar alone: nothing drawn inside the chip but its icon. (Its name
+	-- is the chip's own label, which reads on the chip's line, not under it —
+	-- so a name the chip *drew* would be a text node here, and nothing else
+	-- would be.)
+	expect(app:has("#panel-bot-tab >> role:text")).to_be(false)
+	expect(app:has("#panel-bot-tab >> role:button")).to_be(false)
+	-- It is a tab of the strip, named for assistive technology.
 	expect(app:has('#panel-strip >> role:tab "Ada"')).to_be(true)
-	-- It has no × to close it with, and a right click offers no Close.
+	-- It has no × to close it with.
 	expect(app:has('#panel-bot-tab >> role:button "Close Tab"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
@@ -42,12 +59,18 @@ test("the bot's tab stands at the strip's start, before the conversation's other
 	local app = open()
 	app:command("test.bot_pane_open_tab")
 	app:frames(30)
-	expect(#panel_tabs(app)).to_be(1)
+	expect(#panel_tabs(app, "z1")).to_be(1)
 	app:click('#panel-strip >> role:tab "Bot threads"')
 	app:frames(20)
+	local strip_x = bounds(app, "#panel-strip")
 	local bx, _, bw = bounds(app, "#panel-bot-tab")
 	local tx = bounds(app, '#panel-strip >> role:tab "Bot threads"')
-	expect(bx <= tx).to_be(true)
+	-- First: the chip begins where the strip's own tabs do, and the ordinary
+	-- tab comes after it. (Inside the strip's scroll, a chip drawn among the
+	-- tabs would sit at the left only while nothing was chosen; this reads the
+	-- chip against the strip's edge, so it holds whatever is in front.)
+	expect(bx - strip_x <= 8).to_be(true)
+	expect(bx < tx).to_be(true)
 	-- Small: an icon's square, not a tab as wide as its title.
 	expect(bw <= 32).to_be(true)
 	expect(app:error()).to_be(nil)
@@ -60,22 +83,37 @@ test("closing the last ordinary tab shows the bot's tab, not a shut pane", funct
 	app:set_state("settings_close_panel_with_last_tab", true)
 	app:command("test.bot_pane_open_tab")
 	app:frames(30)
-	expect(#panel_tabs(app)).to_be(1)
+	expect(#panel_tabs(app, "z1")).to_be(1)
 	app:click('#panel-strip >> role:tab "Bot threads"')
 	app:key("cmd+w")
 	app:frames(40)
 	-- No tab left, and the pane still stands: on the bot's own surface.
-	expect(#panel_tabs(app)).to_be(0)
+	expect(#panel_tabs(app, "z1")).to_be(0)
 	expect(app:has("#panel-bot-tab")).to_be(true)
 	expect(app:has("#panel-bot-info")).to_be(true)
 	expect(app:has("#panel-empty")).to_be(false)
+	-- And it never asked the shell to shut the panel: this is the line that
+	-- would have, and the fixture notes every ask.
+	expect(last_closed(app)).to_be("")
 	expect(app:error()).to_be(nil)
 end)
 
-test("an ordinary chat has no pinned tab", function()
+test("an ordinary chat's last tab still shuts the panel, and it has no pinned tab", function()
 	local app = open()
 	app:command("test.bot_pane_s2")
 	app:frames(30)
 	expect(app:has("#panel-bot-tab")).to_be(false)
+	-- (The same way a bot's did, on a chat that is not a bot's: the shell is
+	-- asked to shut the panel, so the guard above is not a fixture that never
+	-- asks.)
+	app:set_state("settings_close_panel_with_last_tab", true)
+	app:command("test.bot_pane_open_tab")
+	app:frames(30)
+	expect(#panel_tabs(app, "s2")).to_be(1)
+	app:click('#panel-strip >> role:tab "Bot threads"')
+	app:key("cmd+w")
+	app:frames(40)
+	expect(#panel_tabs(app, "s2")).to_be(0)
+	expect(last_closed(app)).to_be("s2")
 	expect(app:error()).to_be(nil)
 end)
