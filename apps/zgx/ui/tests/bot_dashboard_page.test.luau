@@ -128,3 +128,18 @@ test("a page asking for anything else is refused by name", function()
 	expect(app:state("calls")).to_be("")
 	expect(app:error()).to_be(nil)
 end)
+
+test("a page that asks while it renders makes no chat: a press is required", function()
+	local app = open()
+	app:command("fixture.dashboard_page")
+	app:frames(30)
+	-- (The fixture's page asks for a chat only when its control is pressed; a
+	-- script that asks at the top of its view is the case the sandbox refuses
+	-- — `crates/visual` tests it, and here the Dashboard's asks are empty
+	-- until a press.)
+	app:command("fixture.dashboard_ask_at_mount")
+	app:frames(30)
+	expect(app:state("calls")).to_be("")
+	expect(app:state("fixture_open_chat")).to_be("")
+	expect(app:error()).to_be(nil)
+end)

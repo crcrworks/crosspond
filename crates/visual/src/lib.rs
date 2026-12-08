@@ -125,12 +125,28 @@ pub struct CanvasDrawing {
 /// which requests it honours (a Bot Dashboard's script may open a chat, a task
 /// or its settings — never start a turn, and never make chat after chat). The
 /// request is `{ what, id? }`, all of it plain text.
+///
+/// **Only a handler may record one.** The view function is run to *draw*, on
+/// every render — including the first, which nothing the reader did caused —
+/// so an ask made there would act with no click (and again on every redraw).
+/// `ui.open` called while the view renders (or while a canvas draws) records
+/// nothing: it is a mistake in the script, and it must not be a chat the bot
+/// made by being looked at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     /// What the script wants opened: `chat`, `task`, `settings`, `new-chat`,
     /// `home`, or whatever else it typed (the host refuses the rest by name).
     pub what: String,
     pub id: Option<String>,
+}
+
+/// Clears the handler gate when the handler's call ends, however it ends.
+struct Acting(Rc<Cell<bool>>);
+
+impl Drop for Acting {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 /// One visual's live program.
@@ -145,6 +161,9 @@ pub struct Visual {
     /// What the script asked for with `ui.open`, newest last, until the host
     /// takes them.
     asks: Rc<RefCell<Vec<Ask>>>,
+    /// Whether a **handler** is running: the only place `ui.open` is heard.
+    /// The view's render, and a canvas's draw, leave it false.
+    in_handler: Rc<Cell<bool>>,
     assets: Assets,
 }
 
@@ -256,6 +275,8 @@ impl Visual {
         // nothing: what happens is the host's to decide, never the script's.
         let asks: Rc<RefCell<Vec<Ask>>> = Rc::default();
         let recorded = asks.clone();
+        let acting = Rc::new(Cell::new(false));
+        let heard = acting.clone();
         ui.set(
             "open",
             lua.create_function(move |_, request: Table| {
@@ -271,6 +292,12 @@ impl Visual {
                             .into(),
                     ));
                 };
+                // (What the reader pressed, not what drawing happened to do:
+                // a view that asks while it renders is drawing, and a drawing
+                // may not open a chat.)
+                if !heard.get() {
+                    return Ok(());
+                }
                 recorded.borrow_mut().push(Ask {
                     what,
                     id: field("id")?,
@@ -279,14 +306,14 @@ impl Visual {
             })?,
         )?;
         globals.set("ui", ui)?;
-        // A page's bot data, as the global `data`: plain tables and strings.
+        // A page's bot data, as the global `data`: plain tables and strings,
+        // a copy of the Dashboard's own (so a page may read all of it and
+        // write nothing back).
+        let table = lua.create_table()?;
         if let Some(data) = data {
-            let table = lua.create_table()?;
             json_into(&lua, &table, data)?;
-            globals.set("data", table)?;
-        } else {
-            globals.set("data", lua.create_table()?)?;
         }
+        globals.set("data", table)?;
         let math: Table = globals.get("math")?;
         let randomseed: Function = math.get("randomseed")?;
         lua.sandbox(true)?;
@@ -331,6 +358,7 @@ impl Visual {
             deadline,
             logs,
             asks,
+            in_handler: acting,
             assets: Assets::default(),
         })
     }
@@ -390,13 +418,21 @@ impl Visual {
     /// Call an event handler. The caller renders again afterwards.
     pub fn call(&mut self, id: HandlerId, arg: HandlerArg) -> Result<(), VisualError> {
         let handler = self.handler(id)?.clone();
-        self.budgeted(CALL_BUDGET, || match arg {
+        // (A handler is the one place `ui.open` is heard: set for the call,
+        // cleared before the caller renders the view again.)
+        self.in_handler.set(true);
+        // (`finally`: a handler that errors still leaves the gate shut, so a
+        // render after a failed click hears nothing.)
+        let guard = Acting(self.in_handler.clone());
+        let outcome = self.budgeted(CALL_BUDGET, || match arg {
             HandlerArg::None => handler.call::<()>(()),
             HandlerArg::Text(text) => handler.call::<()>(text),
             HandlerArg::Bool(b) => handler.call::<()>(b),
             HandlerArg::Number(n) => handler.call::<()>(n),
             HandlerArg::Point(x, y) => handler.call::<()>((x, y)),
-        })
+        });
+        drop(guard);
+        outcome
     }
 
     /// Run a canvas's draw function at a size, in design pixels.

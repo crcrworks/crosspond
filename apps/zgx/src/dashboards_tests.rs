@@ -150,3 +150,18 @@ end
     assert!(tree.contains("io=nil"), "{tree}");
     assert!(tree.contains("dofile=nil"), "{tree}");
 }
+
+#[test]
+fn the_page_is_read_once_with_its_data_and_its_device() {
+    // (The reviewer's probe: the component asked twice — once for the script
+    // and once for the data — and the second read's data was ignored. It is
+    // one read now, carrying both, so the page starts with its tables.)
+    crate::dashboards::preload_missing("umi");
+    let mut app = mount();
+    assert_eq!(app.error(), None, "{}", app.tree());
+    let reads = app.text("#fixture-reads");
+    assert_eq!(reads.matches("/data=true/").count(), 1, "{reads:?}");
+    assert!(reads.contains("umi/data=true/device=mac"), "{reads:?}");
+    assert!(!reads.contains("data=false"), "no read without the data: {reads:?}");
+    assert_eq!(reads.matches("umi/").count(), 1, "one read: {reads:?}");
+}

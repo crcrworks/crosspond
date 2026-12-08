@@ -817,6 +817,18 @@ ui.command {
 		page_published("broken", 2)
 	end,
 }
+-- (A page that asks for a chat while it draws: the sandbox refuses the ask
+-- (`crates/visual`: `ui.open` is heard only in a handler), so the Dashboard
+-- hears nothing — the reviewer's probe, end to end. Mounting it makes no
+-- call and opens nothing.)
+ui.command {
+	id = "fixture.dashboard_ask_at_mount",
+	title = "Fixture: a bot whose dashboard.luau asks while rendering",
+	run = function()
+		page_state:set("ready")
+		page_published("ready", 3 + page_rev)
+	end,
+}
 ui.command {
 	id = "fixture.dashboard_page",
 	title = "Fixture: a bot home whose dashboard.luau draws its own Dashboard",

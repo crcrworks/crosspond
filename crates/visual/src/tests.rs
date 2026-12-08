@@ -628,3 +628,94 @@ fn a_script_that_does_not_compile_is_named_without_running_it() {
     let too_long = "x".repeat(MAX_SCRIPT_BYTES + 1);
     assert!(compile(&too_long).unwrap_err().message.contains("KB"));
 }
+
+#[test]
+fn a_page_that_asks_while_drawing_asks_for_nothing() {
+    // (The view renders on mount and on every redraw, with no reader action:
+    // an ask made there would make a chat by being looked at.)
+    let mut visual = Visual::load_page(
+        r#"
+        return function()
+          ui.open { what = "new-chat" }
+          return ui.column { ui.text { "drawn" } }
+        end
+        "#,
+        1,
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        assert_eq!(text_of(&visual.render().unwrap()), "drawn");
+    }
+    assert!(visual.take_asks().is_empty(), "drawing is not a press");
+
+    // (The same script from a button is a press, and is heard once.)
+    let mut pressed = Visual::load_page(
+        r#"
+        local s = ui.state { n = 0 }
+        return function()
+          return ui.column {
+            ui.text { tostring(s.n) },
+            ui.button { label = "Make", on_click = function()
+              s.n = s.n + 1
+              ui.open { what = "new-chat" }
+            end },
+          }
+        end
+        "#,
+        1,
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    let tree = pressed.render().unwrap();
+    fn first_button(node: &Node, out: &mut Option<HandlerId>) {
+        if out.is_none()
+            && let NodeKind::Button { on_click, .. } = &node.kind
+        {
+            *out = Some(*on_click);
+        }
+        for child in children(node) {
+            first_button(child, out);
+        }
+    }
+    let mut found = None;
+    first_button(&tree, &mut found);
+    pressed.call(found.expect("a button"), HandlerArg::None).unwrap();
+    assert_eq!(
+        pressed.take_asks(),
+        vec![Ask { what: "new-chat".into(), id: None }]
+    );
+    // (Rendering after the press asks nothing more.)
+    pressed.render().unwrap();
+    pressed.render().unwrap();
+    assert!(pressed.take_asks().is_empty());
+}
+
+#[test]
+fn a_canvas_draw_is_not_a_press_either() {
+    let mut visual = Visual::load_page(
+        r#"
+        return function()
+          return ui.canvas { height = 60, draw = function(g)
+            ui.open { what = "new-chat" }
+            g:line(0, 0, 10, 10, { color = "border" })
+          end }
+        end
+        "#,
+        1,
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    let tree = visual.render().unwrap();
+    let NodeKind::Canvas(canvas) = &tree.kind else {
+        panic!("a canvas")
+    };
+    visual
+        .draw_canvas(canvas.draw, 100.0, 60.0, 0.0, None)
+        .unwrap();
+    visual
+        .draw_canvas(canvas.draw, 100.0, 60.0, 0.0, None)
+        .unwrap();
+    assert!(visual.take_asks().is_empty(), "a drawing cannot open a chat");
+}
+

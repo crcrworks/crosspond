@@ -18,7 +18,11 @@ local bot = ui.shared("fixture_page_bot", "umi"):get()
 -- are preloaded by the test (src/dashboards_tests.rs), so asking again would
 -- only overwrite them with "could not be read".)
 local dashboards = require("@account/dashboards")
-dashboards.follow = function() end
+local reads: { any } = {}
+dashboards.follow = function(bot_id: string?, device: string?, data: any): ()
+	table.insert(reads, { bot = bot_id, device = device, data = data })
+end
+dashboards.data = function() end
 
 local DATA = {
 	bot = { id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
@@ -58,6 +62,16 @@ return ui.column {
 				w_full = true,
 				ui.text { "The default Dashboard" },
 			}
+		end,
+	},
+	ui.text {
+		id = "fixture-reads",
+		function(): string
+			local out = {}
+			for _, read in reads do
+				table.insert(out, `{read.bot or ""}/data={read.data ~= nil}/device={read.device or ""}`)
+			end
+			return table.concat(out, " ")
 		end,
 	},
 	ui.text {

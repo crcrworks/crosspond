@@ -152,6 +152,28 @@ thread_local! {
 }
 
 impl Dashboards {
+    /// The bot's tables moved: the page already on screen runs once more with
+    /// the newer data, and no engine read happens. A page that is not mine to
+    /// start (missing, broken, loading) keeps what it has.
+    fn apply_data(&self, bot: &str, data: Json) {
+        let changed = self
+            .with(bot, |e| {
+                // (The same tables are not a change: a mount's first data
+                // effect would otherwise restart a page the read just drew.)
+                if e.data == data {
+                    return false;
+                }
+                e.data = data.clone();
+                e.load == Load::Ready
+            })
+            .unwrap_or(false);
+        if changed {
+            crate::visuals::set_page_data(bot, data);
+            self.with(bot, |e| e.rev += 1);
+            self.publish();
+        }
+    }
+
     /// The stamps the scripts read: a changed one says "read it again".
     fn revs(&self) -> Value {
         let entries = self.entries.borrow();
@@ -207,6 +229,22 @@ pub fn register(host: &ScriptHost) {
     host.async_action("dashboards.load", move |arg| {
         let b = b.clone();
         async move { load(b, arg).await }
+    });
+    // `dashboards.data { bot, data }`: the bot's tables moved (a chat opened, a
+    // task done) — the page already on screen runs once more with them, and
+    // the engine is asked nothing (a second `GetBotDashboard` is what once
+    // asked the wrong device and wiped a remote bot's page).
+    let b = boards.clone();
+    host.action("dashboards.data", move |arg| {
+        let bot = arg.field("bot").map(crate::auth::text).unwrap_or_default();
+        if bot.is_empty() {
+            return;
+        }
+        let data = arg
+            .field("data")
+            .and_then(|value| serde_json::from_str::<Json>(&value.to_json()).ok())
+            .unwrap_or(Json::Null);
+        b.apply_data(&bot, data);
     });
     // `dashboards.get bot`: what the scripts draw.
     let b = boards.clone();
@@ -391,10 +429,20 @@ impl Dashboards {
             .entry(bot.to_string())
             .or_insert_with(|| Entry::at(Load::Loading));
         let same = entry.stamp == stamp && entry.load == Load::Ready;
+        let data_moved = same && entry.data != data;
+
         entry.stamp = stamp;
         entry.data = data.clone();
         match state {
-            "ready" if same => {}
+            // (The same script, newer tables: the page on screen is given them
+            // and keeps its state — a re-read at one stamp is never a restart.)
+            "ready" if same => {
+                if data_moved {
+                    entry.rev += 1;
+                    drop(entries);
+                    crate::visuals::set_page_data(bot, data);
+                }
+            }
             "ready" => {
                 let source = answer["source"].as_str().unwrap_or_default().to_string();
                 entry.source = source.clone();
@@ -482,9 +530,252 @@ pub fn preload_missing(bot: &str) {
     boards.publish();
 }
 
+/// (For tests: the state a bot's page is in, as the entry holds it.)
+#[cfg(test)]
+impl Dashboards {
+    fn stamp_of(&self, bot: &str) -> String {
+        self.entries
+            .borrow()
+            .get(bot)
+            .map(|e| e.stamp.clone())
+            .unwrap_or_default()
+    }
+
+    fn load_of(&self, bot: &str) -> &'static str {
+        match self.entries.borrow().get(bot).map(|e| &e.load) {
+            Some(Load::Ready) => "ready",
+            Some(Load::Missing) => "missing",
+            Some(Load::Broken(_)) => "broken",
+            _ => "loading",
+        }
+    }
+
+
+}
+
 /// (For tests: the state a bot's page is in.)
 #[cfg(test)]
 pub fn load_state(bot: &str) -> String {
     let value = snapshot(bot);
     value.field("state").map(crate::auth::text).unwrap_or_default()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zeron_visual as zv;
+
+    fn ready_answer(source: &str, stamp: &str) -> Json {
+        json!({ "state": "ready", "stamp": stamp, "source": source })
+    }
+
+    /// The module's registry (the tests each own their bot id: the page cache
+    /// is per thread and outlives a test).
+    fn boards() -> Rc<Dashboards> {
+        DASHBOARDS.with(Rc::clone)
+    }
+
+    #[test]
+    fn a_page_is_started_with_the_data_its_first_read_carried() {
+        // (The reviewer's probe: a page reading `data.chats` must not throw,
+        // because the read that starts it is the one with the tables.)
+        let source = r#"
+            return function()
+              return ui.column { gap = 8,
+                ui.text { data.bot.name .. ":" .. tostring(#data.chats) },
+              }
+            end
+        "#;
+        let bot = "rev-data";
+        let boards = boards();
+        let data = json!({ "bot": { "name": "Umi" }, "chats": [ {}, {} ] });
+        boards.answer(bot, ready_answer(source, "s1"), data);
+        assert_eq!(boards.load_of(bot), "ready");
+        let snapshot = crate::visuals::snapshot(&crate::visuals::page_id(bot));
+        assert_eq!(
+            snapshot.field("state").map(crate::auth::text).as_deref(),
+            Some("ready"),
+            "the page drew, rather than throwing on missing data: {:?}",
+            snapshot.field("error").map(crate::auth::text)
+        );
+        let tree = snapshot.field("tree").expect("a tree").clone();
+        assert!(zdt(&tree).contains("Umi:2"), "{}", zdt(&tree));
+        crate::visuals::release_page(bot);
+    }
+
+    /// Every text a tree's nodes carry, joined (the page's words).
+    fn zdt(value: &Value) -> String {
+        fn walk(value: &Value, out: &mut Vec<String>) {
+            if let Value::Map(fields) = value {
+                let mut texts = Vec::new();
+                for (key, field) in fields.iter() {
+                    if &**key == "spans"
+                        && let Value::List(spans) = field
+                    {
+                        for span in spans.iter() {
+                            if let Some(t) = span.field("t") {
+                                texts.push(crate::auth::text(&t));
+                            }
+                        }
+                    }
+                }
+                out.extend(texts);
+                for (key, field) in fields.iter() {
+                    if &**key == "spans" {
+                        continue;
+                    }
+                    walk(field, out);
+                }
+            } else if let Value::List(items) = value {
+                for item in items.iter() {
+                    walk(item, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(value, &mut out);
+        out.join("|")
+    }
+
+    #[test]
+    fn newer_data_reaches_the_page_on_screen() {
+        let source = r#"
+            return function()
+              return ui.column { gap = 8,
+                ui.text { data.bot.name .. ":" .. tostring(#data.chats) },
+              }
+            end
+        "#;
+        let bot = "rev-data-2";
+        let boards = boards();
+        boards.answer(
+            bot,
+            ready_answer(source, "s1"),
+            json!({ "bot": { "name": "Umi" }, "chats": [ {} ] }),
+        );
+        let page = crate::visuals::page_id(bot);
+        let first = crate::visuals::snapshot(&page);
+        assert!(zdt(&first.field("tree").expect("a tree")).contains("Umi:1"));
+
+
+        // (A store moved: the same stamp, newer tables.)
+        boards.answer(
+            bot,
+            ready_answer(source, "s1"),
+            json!({ "bot": { "name": "Umi" }, "chats": [ {}, {}, {} ] }),
+        );
+        let second = crate::visuals::snapshot(&page);
+
+        assert!(
+            zdt(&second.field("tree").expect("a tree")).contains("Umi:3"),
+            "newer data reaches the page on screen"
+        );
+        // (The registry's own stamp is what a Dashboard follows: it did not
+        // ask the engine again, so the stamp is the one it had.)
+        assert_eq!(boards.stamp_of(bot), "s1");
+        crate::visuals::release_page(bot);
+    }
+
+    #[test]
+    fn a_second_answer_at_one_stamp_never_turns_a_ready_page_missing() {
+        // (The reviewer's probe: a device-less read of a bot whose home is on
+        // another device answered `missing`, and wiped the ready page.)
+        let bot = "rev-remote";
+        let boards = boards();
+        boards.answer(
+            bot,
+            ready_answer("return function() return ui.text 'remote' end", "s1"),
+            Json::Null,
+        );
+        assert_eq!(boards.load_of(bot), "ready");
+        // (The host is told about a change of tables, never a new read: the
+        // `answer` of a missing file must not be what a data update becomes.)
+        boards.apply_data(bot, json!({ "chats": [] }));
+        assert_eq!(boards.load_of(bot), "ready", "the page stays");
+        crate::visuals::release_page(bot);
+    }
+
+    #[test]
+    fn a_page_that_asks_while_rendering_makes_nothing() {
+        let bot = "rev-ask";
+        let boards = boards();
+        boards.answer(
+            bot,
+            ready_answer(
+                r#"
+                return function()
+                  ui.open { what = "new-chat" }
+                  return ui.text { "drawn" }
+                end
+                "#,
+                "s1",
+            ),
+            Json::Null,
+        );
+        assert!(crate::dashboards::asks(bot).is_empty(), "drawing is not a press");
+        crate::visuals::release_page(bot);
+    }
+
+    #[test]
+    fn a_press_asks_once_and_a_redraw_asks_nothing_more() {
+        let bot = "rev-press";
+        let boards = boards();
+        boards.answer(
+            bot,
+            ready_answer(
+                r#"
+                return function()
+                  return ui.button { label = "Make", on_click = function()
+                    ui.open { what = "new-chat" }
+                  end }
+                end
+                "#,
+                "s1",
+            ),
+            Json::Null,
+        );
+        let page = crate::visuals::page_id(bot);
+        let snapshot = crate::visuals::snapshot(&page);
+        let tree = snapshot.field("tree").expect("a tree").clone();
+        let handler = find_button(&tree).expect("a button");
+        crate::visuals::event(&page, handler, None);
+        assert_eq!(crate::dashboards::asks(bot).len(), 1);
+        crate::visuals::event(&page, handler, None);
+        assert_eq!(crate::dashboards::asks(bot).len(), 1, "one click, one ask");
+        crate::visuals::release_page(bot);
+    }
+
+    fn find_button(value: &Value) -> Option<u32> {
+        if let Value::Map(fields) = value {
+            let is_button = fields.iter().any(|(key, field)| {
+                &**key == "k" && matches!(field, Value::Str(t) if &**t == "button")
+            });
+            if is_button {
+                return fields
+                    .iter()
+                    .find(|(key, _)| &**key == "click")
+                    .and_then(|(_, click)| match click {
+                        Value::Num(n) => Some(*n as u32),
+                        _ => None,
+                    });
+            }
+            for (key, field) in fields.iter() {
+                if &**key == "spans" {
+                    continue;
+                }
+                if let Some(found) = find_button(field) {
+                    return Some(found);
+                }
+            }
+        } else if let Value::List(items) = value {
+            for item in items.iter() {
+                if let Some(found) = find_button(item) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+}
+

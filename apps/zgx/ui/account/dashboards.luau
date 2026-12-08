@@ -3,21 +3,28 @@
 -- `dashboard.luau` in the bot's home, read through the engine
 -- (`GetBotDashboard`, src/dashboards.rs) and run in the visual sandbox.
 --
---   dashboards.follow(bot, device?)  ask once for the bot's script, and again
---                                    whenever its stamp says it changed (a
---                                    bot that rewrote the file). A read
---                                    never polls: the stamp comes from the
---                                    host's shared `dashboards` record.
+--   dashboards.follow(bot, device?, data?)  read the bot's script — one read,
+--                                    with the bot's data and the device that
+--                                    holds its home — and again whenever the
+--                                    stamp says it changed (a bot that
+--                                    rewrote the file, a home that moved).
+--                                    Never two reads for one page: the data
+--                                    rides with the first, so a page is
+--                                    started with it. A read never polls: the
+--                                    stamp comes from the host's shared
+--                                    `dashboards` record.
+--   dashboards.data(bot, data)       hand a page already read its newer bot
+--                                    data (the stores moved): the same page,
+--                                    the same state, the newer tables — and
+--                                    never a second `GetBotDashboard`, which
+--                                    would ask this device for a bot whose
+--                                    home is elsewhere.
 --   dashboards.of(bot)               what the Dashboard draws, as plain data:
 --                                    `{ state, stamp, error?, tree? }` —
 --                                    `state` is "loading", "missing",
 --                                    "broken" or "ready". "missing" is the
 --                                    ordinary case: the default Dashboard
 --                                    draws.
---   dashboards.data(bot, data)       hand the page its bot data (plain
---                                    tables built from the engine's rows):
---                                    read-only, and nothing the page does
---                                    writes it back.
 --   dashboards.event(bot, handler, arg)  a control's handler, then the view
 --                                    rendered again.
 --   dashboards.ask(bot)              what the page asked the app to do, each
@@ -93,8 +100,10 @@ end
 
 -- Read `bot`'s script once, at this stamp. `device` names the device that
 -- holds the bot's home when it is not this one; the engine asks it for the
--- file, so the same bytes draw wherever the Dashboard is shown.
-function M.follow(bot: string?, device: string?): ()
+-- file, so the same bytes draw wherever the Dashboard is shown. `data` is the
+-- bot's tables, read with the script: a page started from this read has them
+-- from its first render.
+function M.follow(bot: string?, device: string?, data: any): ()
 	if bot == nil or bot == "" then
 		return
 	end
@@ -104,22 +113,32 @@ function M.follow(bot: string?, device: string?): ()
 		return
 	end
 	asked_at[bot] = stamp
-	if not ask("dashboards.load", { bot = bot, device = device }) then
+	-- (One read, carrying both: the page is started from it, so there is
+	-- never a second read at the same stamp whose data would be ignored.)
+	local args: any = { bot = bot, device = device }
+	if data ~= nil then
+		args.data = data
+	end
+	if not ask("dashboards.load", args) then
 		unsupported[bot] = true
 	end
 end
 
--- The bot's data, handed to its page. `data` is plain tables (the bot's
--- profile, chats, threads, tasks, automations): read-only by construction —
--- the page's own tables are a JSON copy, never the stores' (`src/dashboards.rs`).
+-- The bot's newer data, handed to a page already read. `data` is plain tables
+-- (the bot's profile, chats, threads, tasks, automations): read-only by
+-- construction — the page reads a copy, and writing it writes nothing of the
+-- stores' (`src/dashboards.rs`). Nothing is read from the engine here: the
+-- script is the one already on screen, and only its tables move.
 function M.data(bot: string?, data: any): ()
 	if bot == nil or bot == "" then
 		return
 	end
-	if not ask("dashboards.load", { bot = bot, data = data }) then
-		unsupported[bot] = true
+	if unsupported[bot] then
+		return
 	end
-	asked_at[bot] = stamp_of(bot)
+	-- (A handler, not a redraw: the host must not hear this ask as the page
+	-- pressing a control.)
+	pcall(ui.invoke, "dashboards.data", { bot = bot, data = data })
 end
 
 -- What the Dashboard draws for `bot`: a snapshot, or a page that is not here

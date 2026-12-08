@@ -84,16 +84,18 @@ end
 
 return ui.component(function(props: Props): Node
 	local bot = props.bot
-	-- (The page's script is read through the engine, once per stamp: a
-	-- rewritten `dashboard.luau` is a newer stamp, which reads it again — the
-	-- hot reload — and a Dashboard mounted again asks nothing new.)
+	-- (The page's script is read through the engine, once per stamp, with the
+	-- bot's data **and** the device that holds its home: one read, so the page
+	-- is started with the tables it reads and is never asked of the wrong
+	-- device. A rewritten `dashboard.luau` is a newer stamp, which reads it
+	-- again — the hot reload.)
 	ui.effect(function()
 		local device = props.device and props.device() or nil
-		dashboards.follow(bot, device)
+		dashboards.follow(bot, device, props.data())
 	end)
-	-- (The bot's data is the Dashboard's, read as the stores move: the page is
-	-- handed what the caller has now, and a page that asks for it again after
-	-- a change gets the newer tables.)
+	-- (The bot's stores moving reach a page already on screen as newer tables,
+	-- through the host alone: no second `GetBotDashboard`. The same tables are
+	-- not a change, so a mount's first pass does nothing.)
 	ui.effect(function()
 		local data = props.data()
 		dashboards.data(bot, data)

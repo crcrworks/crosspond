@@ -85,15 +85,34 @@ then removes the main conversation's role in a later phase.
    same plain data a visual's does, and `ds/visual`'s builders draw both, so a
    page and a visual cannot draw differently.
 
-8. **The seam is an ask, not an action.** A page may call `ui.open { what, id? }`;
-   that records a request, and the host does nothing with it. The Dashboard
-   reads the asks (`dashboards.ask`) and honours only navigations — `chat`,
-   `task`, `settings`, `home` — and one deliberate `new-chat`, which goes
-   through the same one-empty-chat rule as the Dashboard's own `+` (issue #212).
-   A page cannot spawn a turn, start a thread, write a store or a file, or fill
-   the sidebar with chats: what it can do is what a person clicking the
-   Dashboard could do. This is constraint 5 of the issue applied to the
-   customization itself.
+   **The data rides with the read.** The Dashboard reads the script once, at
+   one stamp, carrying both the bot's tables and the device that holds its home
+   (`dashboards.follow(bot, device, data)`): a page is started from that read,
+   so it draws with data on its first render. There is never a second read for
+   a page at the same stamp — a second, device-less read is what once asked
+   this device for a bot whose home was elsewhere and answered `missing` over a
+   good `ready`. When the stores move afterwards, `dashboards.data` hands the
+   newer tables to the page already on screen, and the host runs the same
+   script once more: the engine is asked nothing, and the sandbox's copy of
+   `data` (which it may not swap under a running VM) is rebuilt rather than
+   pushed.
+
+8. **The seam is an ask, not an action — and only a press asks.** A page may
+   call `ui.open { what, id? }`; that records a request, and the host does
+   nothing with it. The Dashboard reads the asks (`dashboards.ask`) and honours
+   only navigations — `chat`, `task`, `settings`, `home` — and one deliberate
+   `new-chat`, which goes through the same one-empty-chat rule as the
+   Dashboard's own `+` (issue #212).
+
+   The ask is heard **only while a handler runs**, never while the view renders
+   or a canvas draws. The view function is run to draw on every render,
+   including the first, which nothing the reader did caused: an ask made there
+   would open a chat by being looked at, and again on each redraw. So
+   `ui.open` outside a handler records nothing at all — not a filtered verb, a
+   refused call. A page therefore cannot spawn a turn, start a thread, write a
+   store or a file, or fill the sidebar with chats: what it can do is what a
+   person pressing one of its controls could do. This is constraint 5 of the
+   issue applied to the customization itself.
 
 9. **A script that fails never takes the page away.** A missing file draws the
    default Dashboard with no notice. A broken one draws the default Dashboard

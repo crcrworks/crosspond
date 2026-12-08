@@ -558,6 +558,27 @@ pub fn page_id(bot: &str) -> String {
     format!("page:{bot}")
 }
 
+/// Give a page already on screen newer data: the same script, started again
+/// with the Dashboard's tables as they are now. (A page's `data` is a copy the
+/// sandbox hands the script once — it may not be swapped under a running VM —
+/// so newer tables mean the script runs once more. What a rerun resets is the
+/// script's own controls, which is worse to get wrong than stale tables.)
+pub fn set_page_data(bot: &str, data: serde_json::Value) {
+    let id = page_id(bot);
+    VISUALS.with(|v| {
+        v.with(&id, |e| {
+            if e.load != Load::Ready {
+                e.data = Some(data);
+                return;
+            }
+            let source = e.source.clone();
+            e.start(&id, source, zv::Assets::default(), Some(data));
+            e.rev += 1;
+        });
+        v.publish();
+    });
+}
+
 /// What the page's script has asked for since the last read, each `{what,id?}`.
 pub fn page_asks(bot: &str) -> Vec<zv::Ask> {
     VISUALS
