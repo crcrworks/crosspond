@@ -206,6 +206,9 @@ struct Rig {
     gates: Arc<Gates>,
     /// A parked run lets go of its turn (the joined-turn test).
     release: Option<Arc<tokio::sync::Semaphore>>,
+    /// The run holds its turn until the test ends it, so the session parks
+    /// warm between turns as it does for a real steerable harness.
+    turns: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 /// A run that parks mid-turn until the test lets it end, so a message can join
@@ -274,6 +277,88 @@ impl Harness for ParkedRecorder {
     }
 }
 
+/// A turn that waits to be ended: its session parks warm after it, as a real
+/// steerable harness's does, so the next message joins a live run.
+struct HeldRecorder {
+    prompts: Arc<Mutex<Vec<String>>>,
+    turns: Arc<tokio::sync::Semaphore>,
+}
+
+#[async_trait]
+impl Harness for HeldRecorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Held recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::StepBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[ReasoningLevel::Minimal, ReasoningLevel::High]
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![Model {
+            default: true,
+            id: "mock-1".into(),
+            label: "Mock 1".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![ReasoningLevel::Minimal, ReasoningLevel::High],
+            options: vec![],
+        }])
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        mut controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.prompts.lock().unwrap().push(request.prompt.clone());
+        let turns = self.turns.clone();
+        let prompts = self.prompts.clone();
+        let session_id = "held-recorder".to_string();
+        let (tx, rx) = mpsc::channel(16);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    Some(steer) = controls.steering.recv() => {
+                        prompts.lock().unwrap().push(steer.prompt.clone());
+                        let _ = tx
+                            .send(Ok(AgentEvent::Steered {
+                                assistant_message_id: None,
+                                next_assistant_message_id: None,
+                            }))
+                            .await;
+                    }
+                    // One permit ends one turn; the stream stays open, as a
+                    // persistent session's does, so the run parks warm.
+                    _ = turns.acquire() => {
+                        let _ = tx
+                            .send(Ok(AgentEvent::Done {
+                                status: DoneStatus::Completed,
+                                result: None,
+                                error: None,
+                                session_id: Some(session_id.clone()),
+                            }))
+                            .await;
+                    }
+                }
+            }
+        });
+        Ok(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        })
+        .boxed())
+    }
+}
+
 impl Rig {
     fn new(dir: &std::path::Path) -> Self {
         let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -308,6 +393,30 @@ impl Rig {
         (Self { release: Some(release), ..rig }, started)
     }
 
+    /// A rig whose every turn holds until the test lets it end: a steerable
+    /// harness whose session parks warm between turns.
+    fn held(dir: &std::path::Path) -> Self {
+        let turns = Arc::new(tokio::sync::Semaphore::new(0));
+        let prompts: Arc<Mutex<Vec<String>>> = Arc::default();
+        let rig = Self::with_recorder(
+            dir,
+            Arc::new(HeldRecorder {
+                prompts: prompts.clone(),
+                turns: turns.clone(),
+            }),
+            prompts,
+            Arc::default(),
+        );
+        Self { turns: Some(turns), ..rig }
+    }
+
+    /// Let the held turn of `chat` finish (one permit ends one turn).
+    fn end_turn(&self) {
+        if let Some(turns) = &self.turns {
+            turns.add_permits(1);
+        }
+    }
+
     /// Assemble around a harness and keep the prompts it is asked to run.
     fn with_recorder(
         dir: &std::path::Path,
@@ -339,6 +448,7 @@ impl Rig {
             prompts,
             gates,
             release: None,
+            turns: None,
         }
     }
 
@@ -790,6 +900,76 @@ async fn a_bot_is_told_when_it_has_started_enough_threads() {
     let next = rig.spawn("ada", "the fourth").await;
     assert_eq!(rig.threads(&chat_id).await.len(), 4, "{next:?}");
     assert_ne!(next["parentTurnId"], "start");
+    rig.core.shutdown().await;
+}
+
+/// Each new user message is a turn of its own, so the cohort it may delegate
+/// to is its own too (issue #454). A steerable harness keeps its session warm
+/// between turns, so the run that takes the next message is the same live run
+/// — and the turn is the message that opened it, not the prompt it answered
+/// last turn. Reading the run's answered prompt instead charged the new turn
+/// the one before it, refusing its first thread at the fan-out limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_user_message_starts_a_new_turn_for_the_thread_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::held(dir.path());
+    let chat_id = rig.bot("ada").await;
+
+    // The bot's first turn, held open by its harness.
+    let first = rig
+        .core
+        .doc_host
+        .queue_message(&chat_id, "opening", Vec::new())
+        .expect("the person's opening message");
+    rig.wait_for("the first turn started", |rig| {
+        rig.ran().iter().any(|prompt| prompt.ends_with("opening"))
+    })
+    .await;
+    // Its whole cohort: what one turn may start, all of it.
+    rig.core.doc_host.hold_work();
+    for n in 0..zeron_proto::bot_thread::FANOUT_PER_TURN {
+        let spawned = rig.spawn("ada", &format!("task {n}")).await;
+        assert_eq!(spawned["parentTurnId"], first.as_str(), "{spawned}");
+    }
+
+    // The turn ends, and its session parks warm: the run stays live.
+    rig.core.doc_host.lift_quiesce();
+    rig.end_turn();
+    rig.wait_for("the first turn ended", |rig| {
+        rig.core
+            .sessions
+            .session_status(&chat_id)
+            .is_some_and(|row| row.status == zeron_proto::SessionStatus::Idle)
+            && rig.core.sessions.answered_message(&chat_id).as_deref() == Some(&first)
+    })
+    .await;
+    assert!(rig.core.sessions.has_run(&chat_id), "the session parked warm");
+
+    // The person's next message joins that warm run. Its turn is this message,
+    // so it starts a cohort of its own: the fourth thread is admitted.
+    let second = rig
+        .core
+        .doc_host
+        .queue_message(&chat_id, "one more thing", Vec::new())
+        .expect("the person's next message");
+    rig.wait_for("the next turn started", |rig| {
+        rig.core.sessions.answered_message(&chat_id).as_deref() == Some(&second)
+    })
+    .await;
+    assert!(
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.ends_with("one more thing"))
+    );
+    let spawned = rig.spawn("ada", "the next turn's work").await;
+    assert_eq!(
+        spawned["parentTurnId"], second.as_str(),
+        "the new turn, not the one before it: {spawned}"
+    );
+    assert_eq!(
+        rig.threads(&chat_id).await.len(),
+        zeron_proto::bot_thread::FANOUT_PER_TURN + 1
+    );
     rig.core.shutdown().await;
 }
 
