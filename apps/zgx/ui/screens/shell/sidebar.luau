@@ -479,10 +479,11 @@ end)
 -- it knows.
 --
 -- A bot may own more than one chat the person talks to it in (issue #180):
--- its main conversation, then any made under it, each with its own state. The
--- main conversation is the bot's row itself — clicking the row opens it — so
--- it is never a row under the row (issue #220); only the chats made with `+`
--- hang there. Threads are execution internals, not a row of this tree or of
+-- its main conversation, then any made under it, each with its own state. A
+-- click on the bot's row opens its **Dashboard** (`/bot/:id`, issue #425), not
+-- a chat: its main conversation is listed there as one of its chats, so it is
+-- never a row under the row (issue #220) — only the chats made with `+` hang
+-- there. Threads are execution internals, not a row of this tree or of
 -- the person's list anywhere (issue #211); what one does is read in the chat
 -- that started it.
 --
@@ -574,8 +575,10 @@ end)
 -- A chat with nothing said in it yet is a chat the person has not used: `+`
 -- on a bot that already has one opens that chat instead of making another,
 -- however often it is pressed (issue #212). Only the additional chats count:
--- the bot's main conversation is the bot's row itself, so an empty one is
--- never what `+` opens (issue #220). Once a chat has a message it counts as
+-- a bot's main conversation is not one `+` makes or opens — it is the chat the
+-- engine still addresses during Phase 1, listed on the bot's Dashboard
+-- (ADR 0074) — so an empty main conversation is never what `+` opens (issue
+-- #220). Once a chat has a message it counts as
 -- used, and the next `+` makes a fresh chat. While the engine is making a
 -- chat, a further press opens nothing: its row is not here yet, so asking
 -- twice would make two (`NewBotChat` is idempotent only when the caller names
@@ -609,8 +612,8 @@ end
 -- A bot's row clicked: its Dashboard (`/bot/:id`, issue #425), which is the
 -- bot's own surface — its conversations, threads, tasks, automations and
 -- settings — rather than a chat. Its main conversation survives as one chat
--- among the others, opened from the Dashboard (and from its own row's `+`
--- menu), never implicitly: the row is the bot, not a conversation.
+-- among the others, opened from the Dashboard's own row for it, never
+-- implicitly: the row is the bot, not a conversation.
 local function open_bot(b: any)
 	route.open_bot(b.id)
 end
