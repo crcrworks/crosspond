@@ -3918,6 +3918,7 @@
       "browser": "浏览器",
       "terminal": "终端",
       "files": "文件",
+      "desktop": "桌面",
       "running": "执行中",
       "running_empty": "目前没有正在运行的会话。",
       "automations": "自动化",

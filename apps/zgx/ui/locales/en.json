@@ -3888,6 +3888,7 @@
       "browser": "Browser",
       "terminal": "Terminal",
       "files": "Files",
+      "desktop": "Desktop",
       "running": "Running",
       "running_empty": "Nothing running right now.",
       "automations": "Automations",

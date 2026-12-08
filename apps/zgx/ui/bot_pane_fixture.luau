@@ -19,6 +19,11 @@ local projects_stub = require("@account/projects")
 local chat_store = require("@app/screens/chat/store")
 local AddProject = require("@app/screens/shell/add_project")
 local Panel = require("@app/screens/panel")
+local desktop_api = require("@app/screens/panel/desktop_api") :: any
+local desktop_fixture = require("@app/desktop_fixture") :: any
+desktop_api.open, desktop_api.close, desktop_api.status = desktop_fixture.open, desktop_fixture.close, desktop_fixture.status
+desktop_api.takeover, desktop_api.input, desktop_api.stop = desktop_fixture.takeover, desktop_fixture.input, desktop_fixture.stop
+desktop_api.map, desktop_api.chord, desktop_api.state = desktop_fixture.map, desktop_fixture.chord, desktop_fixture.state
 
 -- The open lane, noted (`open_lane:<child chat id>`): the panel opens a
 -- lane tab for a thread's row, whose own watch the host would answer — here

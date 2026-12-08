@@ -102,10 +102,12 @@ jobs:
             echo "NOTARY_ISSUER_ID=$AC_API_ISSUER_ID"
           } >>"$GITHUB_ENV"
       - name: build the GUI machine's helper
+        timeout-minutes: 10
         # The guest binary a package carries (issue #412): static musl arm64,
         # installed by the engine at boot from beside itself.
         run: scripts/desktop/build-helper.sh
       - name: package dmg
+        timeout-minutes: 20
         env:
           CARGO_FLAGS: --locked
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-zgx-macos.sh
@@ -182,8 +184,10 @@ jobs:
           LUAU_CXXFLAGS: -DNDEBUG
         run: cargo build --release --locked -p zeron --bin zeron-engine
       - name: build the GUI machine's helper
+        timeout-minutes: 10
         run: scripts/desktop/build-helper.sh
       - name: package
+        timeout-minutes: 20
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-linux.sh
       - name: inspect and install the tarball
         run: |
