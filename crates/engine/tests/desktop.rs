@@ -575,3 +575,142 @@ async fn the_release_packaging_carries_the_helper() {
         assert!(text.contains("warning"), "{script} would fail silently");
     }
 }
+
+#[tokio::test]
+async fn a_display_ticket_names_no_url_and_answers_with_the_machines_size() {
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    start(&core, "task-a", true).await;
+    let client = memory_client(core.rpc_service());
+    let ticket = client
+        .call(methods::DESKTOP_TICKET, json!({ "owner": "task-a" }))
+        .await
+        .unwrap();
+    // No `url`: the display's port speaks RFB, not HTTP, so a WebSocket URL
+    // there would be a door nobody serves. The ticket is the door, spent by
+    // its first use (`crates/desktop`'s lifecycle test holds that half).
+    assert!(ticket.get("url").is_none(), "{ticket}");
+    assert_eq!(ticket["spentOnUse"], true);
+    assert_eq!(ticket["expiresInSeconds"], 120);
+    assert_eq!(ticket["width"], 1280);
+    assert_eq!(ticket["height"], 800);
+    assert_eq!(ticket["owner"], "task-a");
+
+    // The `desktop` tool's `ticket` action answers the same way — the agent's
+    // route to a ticket must not promise a door the tree does not have
+    // (`Desktop` is the operation half's one verb, and it answers no URL).
+    let from_tool = as_app(
+        &core,
+        methods::DESKTOP,
+        json!({ "action": "ticket", "owner": "task-a" }),
+    )
+    .await
+    .unwrap();
+    assert!(from_tool.get("url").is_none(), "{from_tool}");
+    assert_eq!(from_tool["spentOnUse"], true);
+    assert_eq!(from_tool["width"], 1280);
+
+    // A ticket that is not one is refused by name, in the words the viewer
+    // shows as "get the screen again" — before any socket is opened.
+    let said = as_app(
+        &core,
+        methods::WATCH_DESKTOP,
+        json!({ "ticket": "not-a-ticket" }),
+    )
+    .await
+    .err()
+    .unwrap_or_default();
+    assert!(said.contains("expired"), "{said}");
+}
+
+#[tokio::test]
+async fn a_persons_takeover_stops_an_agents_input_until_they_let_go() {
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    // A loose thread is its own owner, so the agent running in `chat-a`
+    // reaches the machine the person is looking at.
+    start(&core, "chat-a", false).await;
+
+    // The person takes the machine from the app.
+    let taken = as_app(
+        &core,
+        methods::DESKTOP_TAKEOVER,
+        json!({ "owner": "chat-a", "on": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(taken["taken"], true, "{taken}");
+    // `DesktopStatus` says so, for the agent that will be refused and for the
+    // pane that shows it.
+    let status = as_app(&core, methods::DESKTOP_STATUS, json!({ "owner": "chat-a" }))
+        .await
+        .unwrap();
+    assert_eq!(status["taken"], true, "{status}");
+
+    // The agent's every input verb fails with the reason, not a bare error.
+    for params in [
+        json!({ "action": "key", "key": "Return" }),
+        json!({ "action": "click", "x": 10, "y": 10 }),
+        json!({ "action": "type", "text": "hi" }),
+    ] {
+        let said = as_agent(&core, "chat-a", methods::DESKTOP, params.clone())
+            .await
+            .expect_err(&format!(
+                "the agent's input went through the takeover: {params}"
+            ));
+        assert!(said.contains("the person is operating"), "{params}: {said}");
+    }
+
+    // Let go: the takeover is over, and the agent is not refused for it.
+    as_app(
+        &core,
+        methods::DESKTOP_TAKEOVER,
+        json!({ "owner": "chat-a", "on": false }),
+    )
+    .await
+    .unwrap();
+    let status = as_app(&core, methods::DESKTOP_STATUS, json!({ "owner": "chat-a" }))
+        .await
+        .unwrap();
+    assert_eq!(status["taken"], false, "{status}");
+    let said = as_agent(
+        &core,
+        "chat-a",
+        methods::DESKTOP,
+        json!({ "action": "key", "key": "Return" }),
+    )
+    .await
+    .err()
+    .unwrap_or_default();
+    assert!(!said.contains("the person is operating"), "{said}");
+}
+
+#[tokio::test]
+async fn a_takeover_names_only_a_machine_that_is_there_and_the_persons_input_reaches_it() {
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    // No machine: there is nothing to operate.
+    let said = as_app(
+        &core,
+        methods::DESKTOP_TAKEOVER,
+        json!({ "owner": "task-nobody", "on": true }),
+    )
+    .await
+    .expect_err("a takeover of nothing");
+    assert!(said.contains("nothing to operate"), "{said}");
+
+    start(&core, "task-a", true).await;
+    // The person's own pointer event goes to the display (and the fake has
+    // none, so it fails at the socket — which is past the gate, not refused
+    // by it, and a takeover does not stop it).
+    let said = as_app(
+        &core,
+        methods::DESKTOP_INPUT,
+        json!({ "owner": "task-a", "kind": "pointer", "x": 640, "y": 400, "buttons": 1 }),
+    )
+    .await
+    .err()
+    .unwrap_or_default();
+    assert!(!said.contains("the person is operating"), "{said}");
+    assert!(!said.contains("not input the display takes"), "{said}");
+}

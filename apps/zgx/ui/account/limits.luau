@@ -58,8 +58,26 @@ local function resolved_of(row: any): Resolved
 	return { perTurn = pick("perTurn"), openPerBot = pick("openPerBot"), maxPerTask = pick("maxPerTask") }
 end
 
+-- This device's answer wraps what was chosen in `settings` (`GetThreadLimits`
+-- answers `{ state, settings, resolved }`), so a page reads it one field down.
+-- A bot's row is not that shape — `sessions.Bot.threadLimits` is the flat
+-- `{perTurn?, openPerBot?, maxPerTask?}` — and `overrides_of` reads it as it is:
+-- handing it to this parser would find no `settings` and call every cap unset.
 local function settings_of(row: any): Limits
 	local source = if type(row) == "table" and type(row.settings) == "table" then row.settings else {}
+	local function pick(key: string): number?
+		if type(source[key]) == "number" then
+			return source[key]
+		end
+		return nil
+	end
+	return { perTurn = pick("perTurn"), openPerBot = pick("openPerBot"), maxPerTask = pick("maxPerTask") }
+end
+
+-- A bot's own overrides: the same three fields, but on the flat row itself
+-- (`sessions.Bot.threadLimits`), which has no `settings` wrapper around them.
+local function overrides_of(row: any): Limits
+	local source = if type(row) == "table" then row else {}
 	local function pick(key: string): number?
 		if type(source[key]) == "number" then
 			return source[key]
@@ -107,9 +125,10 @@ function M.set(settings: Limits): any
 	return promise
 end
 
--- A bot's own overrides, from its row (`sessions.Bot.threadLimits`).
+-- A bot's own overrides, from its flat row (`sessions.Bot.threadLimits`):
+-- `{perTurn?, openPerBot?, maxPerTask?}`, a field nil for "follow the device".
 function M.of(bot: sessions.Bot): Limits
-	return settings_of(bot.threadLimits)
+	return overrides_of(bot.threadLimits)
 end
 
 -- Write one bot's overrides. The bot's row comes back through `WatchBots`, as

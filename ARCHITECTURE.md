@@ -844,9 +844,10 @@ changes; repository, source or multi-file investigation and diagnosis even when
 brief; command execution and verification (tests, logs, builds); creating or
 changing an artifact; research beyond a quick factual lookup; and anything
 long-running or potentially long-running. One thread per independent task: not
-one per step, and not the conversation itself. The bot acknowledges work in one
-line, starts the thread, and ends its turn; the result comes back as a
-`[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
+one per step, and not the conversation itself. The bot starts the thread first
+and acknowledges it in one line afterwards — a turn that only says it is looking
+into it has started nothing (issue #437) — then ends its turn; the result comes
+back as a `[result for …]` turn to audit against the brief. `CREATE_THREAD_DESCRIPTION`
 (`crates/mcp/src/tools.rs`) states the same boundary and keeps the brief
 discipline (one paragraph, usually under 100 words, links over copied state, the
 approach belongs to the thread). Worker threads are unchanged: `VOICE` and
@@ -1019,7 +1020,10 @@ person.
   `confirm` refuses the move into the terminal stage until the person's own
   verdict is on the run. The default `development` is a
   shipped file (`crates/engine/workflows/development.yaml`, seeded into a bot's
-  home — ADR 0072) and carries the five methods as named paths — `feature`
+  home once by `workflows::seed_development` and, for a home that already
+  existed, by `seed_development_for_bots` over the profile at boot and by
+  `Sessions::seed_development` on a run's own home before its turn — ADR 0072)
+  and carries the five methods as named paths — `feature`
   (the default route: `implement, review, fix, merge-proposal, done`), `bug-fix`,
   `perf`, `why`, `refactoring`, `swarm-race` — over one stage set and one edge
   set (ADR 0073). A bot's own templates are

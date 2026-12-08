@@ -3707,7 +3707,8 @@
       "close_left": "关闭左侧标签页",
       "close_right": "关闭右侧标签页",
       "unsaved": "未保存的更改",
-      "bot_threads": "Bot threads"
+      "bot_threads": "Bot threads",
+      "desktop": "桌面"
     },
     "strip": {
       "label": "面板标签页",
@@ -3722,7 +3723,8 @@
       "title": "打开标签页",
       "side_chat": "侧边对话",
       "fork": "分叉对话",
-      "bot_threads": "Bot threads"
+      "bot_threads": "Bot threads",
+      "desktop": "桌面"
     },
     "plugin_off": "其插件目前未启用。",
     "broken": {
@@ -3737,6 +3739,10 @@
       "tab": {
         "title": "此标签页未能载入",
         "body": "修复后再次保存文件，即可在此恢复原状。"
+      },
+      "desktop": {
+        "title": "桌面查看器未加载",
+        "body": "这个构建里缺少面板的桌面标签页。"
       }
     },
     "escape_hint": "按 Escape 前往文件所在的标签页",
@@ -4059,6 +4065,24 @@
         "empty": "还没有 workflow 声明角色，所以这里没有可设的。",
         "failed": "这个机器人的角色没有改成",
         "subbot_overall": "整体设置（{subbot}）"
+      }
+    },
+    "desktop": {
+      "none_title": "还没有 GUI 机器",
+      "none_body": "这个任务还没有启动它的 Linux GUI 机器。它第一次需要桌面时会自己启动 —— 这里不会替它启动。",
+      "stopped_title": "GUI 机器已停止",
+      "stopped_body": "桌面随之消失，已登录的东西也一并消失。代理下次需要桌面时会启动新的机器。",
+      "operate": "操作",
+      "reconnect": "重新获取画面",
+      "stop": "停止",
+      "stage": {
+        "none": "没有机器",
+        "idle": "未连接",
+        "connecting": "正在连接…",
+        "connected": "已连接",
+        "expired": "画面已超时",
+        "stopped": "已停止",
+        "error": "无法获取画面"
       }
     }
   },

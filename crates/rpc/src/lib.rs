@@ -1091,10 +1091,36 @@ pub mod methods {
     /// `{owner?|chatId?, why?}` → `{ok}`: stop one machine and give its
     /// resources back.
     pub const DESKTOP_STOP: &str = "DesktopStop";
-    /// `{owner?|chatId?}` → `{ticket, url, expiresInSeconds}`: a short-lived way
-    /// into the unauthenticated loopback display, which is what keeps it inside
-    /// Crosspond's own authentication.
+    /// `{owner?|chatId?}` → `{ticket, owner, width, height, expiresInSeconds}`:
+    /// a short-lived way into the unauthenticated loopback display, which is
+    /// what keeps it inside Crosspond's own authentication.
+    ///
+    /// A ticket is **spent by its first use** (`WatchDesktop`,
+    /// `DesktopFrames`, `Desktop`'s `screenshot`): the string that opened one
+    /// connection cannot open a second. There is no `url`, because the RFB port
+    /// speaks no HTTP and the engine — not the machine — is what a viewer talks
+    /// to.
     pub const DESKTOP_TICKET: &str = "DesktopTicket";
+    /// `{ticket}` → stream of `{width, height, x, y, w, h, rgba}`: the live
+    /// display, a whole frame first and then only the rectangles that changed
+    /// (base64 RGBA). The stream ends when the connection drops or the ticket's
+    /// machine stops; the ticket is spent when the stream opens.
+    pub const WATCH_DESKTOP: &str = "WatchDesktop";
+    /// `{owner?|chatId?}` → `{png, width, height, ticket, expiresInSeconds}`:
+    /// one frame as PNG, for a caller that wants a still rather than a stream
+    /// (and the fallback a viewer can use when a stream cannot open). The
+    /// ticket it answers with is fresh and unspent, so a caller may follow it.
+    pub const DESKTOP_FRAMES: &str = "DesktopFrames";
+    /// `{owner?|chatId?, on}` → `{taken}`: the person takes the machine's
+    /// pointer and keyboard (or gives them back). While `on`, every agent input
+    /// call is refused with a reason, so a person dragging a slider is not
+    /// fought by an agent's click.
+    pub const DESKTOP_TAKEOVER: &str = "DesktopTakeover";
+    /// `{owner?|chatId?, kind, ...}` → `{ok}`: the person's own input from the
+    /// viewer. `pointer` (`x`, `y`, `buttons?`, `wheel?`), `key` (a chord in
+    /// `key`), or `key_event` (`keysym`, `down`). Not refused by a takeover:
+    /// this is the takeover.
+    pub const DESKTOP_INPUT: &str = "DesktopInput";
     /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
     pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
     /// Checkout-diff stream for the target device's chats (DataRpc,
