@@ -145,8 +145,8 @@ impl EngineRpc {
     /// default.
     pub(super) fn bot_default_binding(&self) -> Option<BotBinding> {
         self.doc_host
-            .model_registry()
-            .and_then(|registry| registry.bot_default())
+            .bot_model_default()
+            .and_then(|store| store.get())
     }
 
     /// `WatchBots`: every bot row, current value first.

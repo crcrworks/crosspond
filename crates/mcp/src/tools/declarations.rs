@@ -290,8 +290,8 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              Acknowledge it in one line, start it, then end your turn: it runs in the background \
              and its result comes back as a `[result for …]` turn. Name a `project` when the work \
              belongs to a repository. What it runs is the `subbot` it runs as (leave it out for \
-             your `worker`, which is you): a subbot's model configuration picks from the device's \
-             model catalog, so name the subbot rather than a model."
+             your `worker`, which is you): a subbot carries its own model configuration, so \
+             name the subbot rather than a model."
         }
         super::START_TASK => {
             "Start one unit of work: a task — the container the person sees, which holds the thread \
@@ -1113,16 +1113,12 @@ mod tests {
         }
         // (A delegated child's own surface reached 52,852 bytes with every
         // description gone and the budget moved to 53,200 for issue #390, so
-        // it fits now; the five below still cannot be brought under it with
-        // their declarations as they stand. Trimming them is the work this
-        // list records.)
-        let known = [
-            "settings bot conversation",
-            "settings bot as a delegating parent",
-            "review",
-            "child",
-            "delegating parent",
-        ];
+        // it fits now. The two below still cannot be brought under it with
+        // their declarations as they stand; trimming them is the work this
+        // list records. Issue #475 removed `model_entries` and
+        // `register_model`, which took the review, child and delegating-parent
+        // shapes under the budget.)
+        let known = ["settings bot conversation", "settings bot as a delegating parent"];
         assert_eq!(
             over, known,
             "these shapes cannot be brought under the {DROPPED_SURFACE_BUDGET}-byte surface budget \

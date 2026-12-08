@@ -23,8 +23,6 @@ use super::Tools;
 
 pub(super) const CREATE_THREAD: &str = "create_thread";
 pub(super) const BOT_THREAD_STATUS: &str = "bot_thread_status";
-pub(super) const MODEL_ENTRIES: &str = "model_entries";
-pub(super) const REGISTER_MODEL: &str = "register_model";
 
 #[derive(Deserialize)]
 pub(super) struct CreateThreadArgs {
@@ -67,26 +65,6 @@ pub(super) struct BotThreadStatusArgs {
     thread: Option<String>,
 }
 
-#[derive(Deserialize, Default)]
-pub(super) struct RegisterModelArgs {
-    /// The name of the entry in the device's model catalog (`implementation`,
-    /// `review`). Registering a label that already exists retunes that entry.
-    label: String,
-    /// The agent it runs on (`list_harnesses`). Required unless `remove`.
-    harness: Option<zeron_proto::HarnessId>,
-    /// The model as that agent declares it (`list_models`); omitted means the
-    /// agent's own default.
-    model: Option<String>,
-    reasoning: Option<zeron_proto::ReasoningLevel>,
-    /// Whose arrangement this is: omitted is a shared preset every bot may name;
-    /// a bot may only name itself — the settings bot, which arranges every
-    /// bot's models as the app does, names any (ADR 0022).
-    bot_id: Option<String>,
-    /// Delete the entry instead of writing one.
-    #[serde(default)]
-    remove: bool,
-}
-
 impl Tools {
     /// The threads this bot started, newest last, as the engine holds them.
     ///
@@ -127,54 +105,6 @@ impl Tools {
             "thread": thread,
             "note": "Started in the background. Its result comes back to this conversation as a `[result for …]` turn, so end your turn when you have nothing else to do — don't poll. A follow-up on this thread is `send_message` to it: it reopens the thread and its answer comes back here the same way.",
         }))
-    }
-
-    /// The device's model catalog: the entries a subbot's model configuration
-    /// picks from (ADR 0046). Shared presets and this bot's own.
-    pub(super) async fn model_entries(&self) -> anyhow::Result<Value> {
-        let reply = self
-            .zeron
-            .call(methods::LIST_MODEL_REGISTRY, json!({}))
-            .await?;
-        Ok(json!({
-            "entries": reply["entries"],
-            "note": "The catalog a subbot's model configuration picks from (set a subbot's model with the subbot tools). It does not name what a thread runs: a thread runs the subbot it was started as.",
-        }))
-    }
-
-    /// Register (or retune) a model catalog entry, or remove one.
-    pub(super) async fn register_model(&self, args: RegisterModelArgs) -> anyhow::Result<Value> {
-        let label = args.label.trim();
-        anyhow::ensure!(!label.is_empty(), "a model entry needs a label");
-        if args.remove {
-            let entry = self
-                .zeron
-                .call(
-                    methods::DELETE_MODEL_REGISTRY_ENTRY,
-                    json!({ "entry": label, "botId": args.bot_id }),
-                )
-                .await?;
-            return Ok(json!({ "removed": entry }));
-        }
-        let harness = args
-            .harness
-            .ok_or_else(|| anyhow::anyhow!("a model entry needs a harness (see list_harnesses)"))?;
-        let mut entry = json!({
-            "label": label,
-            "harness": harness,
-            "model": args.model,
-            "reasoning": args.reasoning,
-        });
-        // Shared when absent: no `botId` at all, rather than a null the engine
-        // would have to read two ways.
-        if let Some(bot) = args.bot_id.as_deref().filter(|bot| !bot.trim().is_empty()) {
-            entry["botId"] = json!(bot.trim());
-        }
-        let entry = self
-            .zeron
-            .call(methods::SET_MODEL_REGISTRY_ENTRY, json!({ "entry": entry }))
-            .await?;
-        Ok(json!({ "entry": entry }))
     }
 
     /// What this bot's threads are doing: the strip a conversation shows, and

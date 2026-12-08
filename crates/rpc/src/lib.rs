@@ -456,23 +456,6 @@ pub mod methods {
     /// started, with their state — what its conversation's strip shows running
     /// and what its archive keeps.
     pub const LIST_BOT_THREADS: &str = "ListBotThreads";
-    /// `ListModelRegistry {}` → `{entries}`: the device's model catalog
-    /// (design 3.7.5, issue #33; a catalog rather than a router since issue
-    /// #243), shared and per-bot. The harness catalog is the universe; an entry
-    /// is one selection from it, and what a subbot's model configuration picks.
-    pub const LIST_MODEL_REGISTRY: &str = "ListModelRegistry";
-    /// `SetModelRegistryEntry {entry}` → the stored entry: register (or retune)
-    /// a catalog entry — `{id?, label, botId?, harness, model?, reasoning?}` —
-    /// naming a harness, model and effort this device actually offers. Open to
-    /// the person's app and to bots (a bot's own conversation arranges shared
-    /// entries or its own; never another bot's). Refused by name, never
-    /// guessed: a model the harness does not declare is not registered, and an
-    /// entry decides no thread's model (issue #243).
-    pub const SET_MODEL_REGISTRY_ENTRY: &str = "SetModelRegistryEntry";
-    /// `DeleteModelRegistryEntry {entry, botId?}` → the entry that went.
-    /// `entry` names one by id, a unique id prefix, or its label; threads
-    /// already running keep what they were started on.
-    pub const DELETE_MODEL_REGISTRY_ENTRY: &str = "DeleteModelRegistryEntry";
     /// `GetBotModelDefault {}` → `{backend}`: the device's **shared bot
     /// default** (issue #85) — the binding a bot whose own binding pins no
     /// model runs in its conversation, above the harness's own default.
@@ -1670,14 +1653,6 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::START_TASK
             | methods::LIST_TASKS
             | methods::SET_TASK_STATUS
-            // The model registry a thread can be started from (issue #33).
-            // Registration is deliberately machine-operable: settings work is
-            // delegated to a bot, so a settings bot registers and retunes
-            // entries over IPC rather than through a UI only. The engine
-            // scopes an agent's write to shared entries or its own bot's.
-            | methods::LIST_MODEL_REGISTRY
-            | methods::SET_MODEL_REGISTRY_ENTRY
-            | methods::DELETE_MODEL_REGISTRY_ENTRY
             // A bot's own automations: its standing wirings, made and read from
             // its own conversation (ADR 0017). The engine's gate pins every one
             // of these to the bot whose conversation is calling, so an agent

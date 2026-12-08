@@ -241,11 +241,10 @@ struct WorkspaceHostInner {
     /// Chats whose row this host claimed for a command that outran their
     /// `createChat` ([`WorkspaceHost::claim_chat`]).
     claimed: Mutex<std::collections::HashSet<String>>,
-    /// The device's model registry, once the engine wires it: a bot's chat is
-    /// born with what its turns run, and a binding that pins no model is
-    /// answered by the registry's shared bot default
-    /// ([`crate::bots::effective_binding`]).
-    model_registry: Mutex<Option<crate::model_registry::ModelRegistry>>,
+    /// The device's shared bot default, once the engine wires it: a bot's chat
+    /// is born with what its turns run, and a binding that pins no model is
+    /// answered by it ([`crate::bots::effective_binding`], issue #85).
+    bot_model_default: Mutex<Option<crate::bot_model_default::BotModelDefault>>,
     /// Called with a device id whenever its presence heartbeat proves it alive —
     /// wired to `LinkCache::reset_cooldown` so a peer that comes back is dialed
     /// immediately instead of waiting out the failure backoff.
@@ -356,13 +355,13 @@ impl WorkspaceHost {
         WeakWorkspaceHost(Arc::downgrade(&self.inner))
     }
 
-    /// Wire the device's model registry (engine assembly). A bot's chat is born
-    /// with what its turns run, and the shared bot default — which only the
-    /// registry holds — is what a binding that pins no model resolves to
-    /// ([`crate::bots::effective_binding`]).
-    pub fn set_model_registry(&self, registry: crate::model_registry::ModelRegistry) {
-        if let Ok(mut slot) = self.inner.model_registry.lock() {
-            *slot = Some(registry);
+    /// Wire the device's shared bot default (engine assembly). A bot's chat is
+    /// born with what its turns run, and that one setting is what a binding
+    /// that pins no model resolves to ([`crate::bots::effective_binding`],
+    /// issue #85).
+    pub fn set_bot_model_default(&self, store: crate::bot_model_default::BotModelDefault) {
+        if let Ok(mut slot) = self.inner.bot_model_default.lock() {
+            *slot = Some(store);
         }
     }
 
@@ -496,7 +495,7 @@ impl WorkspaceHost {
                 changed_tx,
                 presence_seen: Mutex::new(std::collections::HashMap::new()),
                 claimed: Mutex::default(),
-                model_registry: Mutex::new(None),
+                bot_model_default: Mutex::new(None),
                 peer_alive: Mutex::new(None),
                 presence_watch: Mutex::new(PresenceWatch::default()),
                 room_joined_at: std::sync::atomic::AtomicI64::new(0),
@@ -1518,11 +1517,9 @@ impl WorkspaceHost {
         // half).
         let config = match &claimed_by {
             Some(bot) => {
-                let default = self.inner.model_registry.lock().ok().and_then(|registry| {
-                    registry
-                        .as_ref()
-                        .and_then(|registry| registry.bot_default())
-                    });
+                let default = self.inner.bot_model_default.lock().ok().and_then(|store| {
+                    store.as_ref().and_then(|store| store.get())
+                });
                 let binding = crate::bots::effective_binding(&bot.backend, default.as_ref());
                 Some(crate::bots::conversation_config(&binding))
             }

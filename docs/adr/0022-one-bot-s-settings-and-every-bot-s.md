@@ -3,6 +3,10 @@
 Date: 2026-11-30
 Status: accepted
 
+Amended by: [0076](0076-a-model-is-named-where-it-is-used.md) — the Model
+  catalog the page and the settings bot's tools shared is removed; both edit a
+  bot's binding, a subbot's model and a role's model directly (issue #475).
+
 Amended by: [0028](0028-a-bot-s-pane-edits-its-own-thread-models.md) — the
   pane's Model group also edits the bot's thread models (its own `default`, and
   the purpose labels in any scope its rows show), not only its binding

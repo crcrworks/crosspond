@@ -6,6 +6,9 @@ Amended in part by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md)
   — the bot half holds; a thread resolves the `worker` subbot, whose model
   configuration defaults to inherit-parent, so the shared thread default stops
   being the resolver and the registry stays a catalog (issue #239).
+Amended in part by: [0076](0076-a-model-is-named-where-it-is-used.md) — the
+  shared bot default itself is unchanged; it moves out of `model-registry.json`
+  into `bot-model-default.json` with the catalog's removal (issue #475).
 
 ## Context
 

@@ -1624,8 +1624,7 @@ async fn a_blank_pinned_model_pins_nothing_and_takes_the_default() {
 
 /// Issue #85: the bot default goes through the same catalog check a bot's own
 /// binding does (a model this device does not offer is refused by name), and
-/// it is a setting of its own — it writes no registry entry — that a restart
-/// reads back.
+/// it is a setting of its own that a restart reads back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_bot_default_is_checked_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -1651,16 +1650,6 @@ async fn the_bot_default_is_checked_and_survives_a_restart() {
     )
     .await
     .expect("setBotModelDefault");
-    // The two defaults are separate: a bot default is not a thread default.
-    let registry = rig
-        .rpc(methods::LIST_MODEL_REGISTRY, json!({}))
-        .await
-        .expect("listModelRegistry");
-    assert_eq!(
-        registry["entries"].as_array().map(Vec::len),
-        Some(0),
-        "the bot default writes no registry entry: {registry}"
-    );
 
     rig.core.shutdown().await;
     drop(rig);
@@ -1672,7 +1661,75 @@ async fn the_bot_default_is_checked_and_survives_a_restart() {
         .expect("getBotModelDefault after a restart");
     assert_eq!(read["backend"]["model"], "mock-1");
     assert_eq!(read["backend"]["reasoning"], "high");
+    // Issue #475: the setting has a file of its own now, and it is the only
+    // thing there.
+    let path = second
+        .core
+        .doc_host
+        .bot_model_default()
+        .expect("the store")
+        .path()
+        .to_path_buf();
+    assert_eq!(path.file_name().unwrap(), "bot-model-default.json");
     second.core.shutdown().await;
+}
+
+/// Issue #475: the shared bot default used to sit beside the Model catalog in
+/// `model-registry.json`. A profile from a build with the catalog keeps the
+/// default the person chose and loses nothing else — the catalog's own rows
+/// are dropped, and no bot's binding changes with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retired_registry_file_lends_its_bot_default_and_loses_its_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    // A store root from an older build, written before any engine opens it. (It
+    // is where this engine keeps its stores, asked of a live one first.)
+    let store_root = {
+        let rig = Rig::new(dir.path());
+        let root = rig
+            .core
+            .doc_host
+            .bot_model_default()
+            .expect("the store")
+            .path()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        rig.core.shutdown().await;
+        drop(rig);
+        std::fs::remove_file(root.join("bot-model-default.json")).ok();
+        root
+    };
+    std::fs::write(
+        store_root.join("model-registry.json"),
+        json!({
+            "entries": [
+                { "id": "one", "label": "review", "harness": "mock", "model": "mock-1" },
+                { "id": "two", "label": "implementation", "harness": "mock" },
+            ],
+            "botDefault": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rig = Rig::new(dir.path());
+    let read = rig
+        .rpc(methods::GET_BOT_MODEL_DEFAULT, json!({}))
+        .await
+        .expect("getBotModelDefault");
+    assert_eq!(read["backend"]["model"], "mock-narrow", "{read}");
+    assert_eq!(read["backend"]["reasoning"], "minimal", "{read}");
+    // The removed catalog has no door left on the IPC.
+    for method in [
+        "ListModelRegistry",
+        "SetModelRegistryEntry",
+        "DeleteModelRegistryEntry",
+    ] {
+        assert!(
+            rig.rpc(method, json!({})).await.is_err(),
+            "{method} is still on the IPC"
+        );
+    }
+    rig.core.shutdown().await;
 }
 
 /// Issue #180: a bot the person talks to in more than one chat. Each chat runs

@@ -1661,29 +1661,6 @@ async fn a_thread_without_a_project_inherits_its_parents_project() {
 }
 
 impl Rig {
-    /// Register a model entry as the app does (`SetModelRegistryEntry`):
-    /// `bot_id` absent is a shared preset every bot may use.
-    async fn register(
-        &self,
-        label: &str,
-        bot_id: Option<&str>,
-        model: Option<&str>,
-        reasoning: Option<ReasoningLevel>,
-    ) -> serde_json::Value {
-        self.rpc(
-            methods::SET_MODEL_REGISTRY_ENTRY,
-            json!({ "entry": {
-                "label": label,
-                "botId": bot_id,
-                "harness": "mock",
-                "model": model,
-                "reasoning": reasoning,
-            } }),
-        )
-        .await
-        .expect("setModelRegistryEntry")
-    }
-
     async fn spawn_on(
         &self,
         bot_id: &str,
@@ -1697,34 +1674,18 @@ impl Rig {
         .await
     }
 
-    /// The registry as the settings page reads it (`ListModelRegistry`).
-    async fn entries(&self) -> Vec<serde_json::Value> {
-        self.rpc(methods::LIST_MODEL_REGISTRY, json!({}))
-            .await
-            .expect("listModelRegistry")["entries"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-    }
 }
 
-/// Issue #243: a spawn no longer names a model. The purpose-label routing is
-/// gone — a thread runs the subbot it is started as, and that subbot's model
-/// configuration decides — so a caller that still names one is refused by name
-/// rather than quietly given a model it did not ask for. The refusal says where
-/// the choice lives now.
+/// Issue #243, kept after the catalog's removal (issue #475): a spawn does not
+/// name a model. A thread runs the subbot it is started as, and that subbot's
+/// model configuration decides — so a caller that still names one is refused by
+/// name rather than quietly given a model it did not ask for, and the refusal
+/// says where the choice lives now.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_spawn_that_names_a_model_is_refused_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let chat_id = rig.bot("ada").await;
-    rig.register(
-        "review",
-        None,
-        Some("mock-1"),
-        Some(ReasoningLevel::Minimal),
-    )
-        .await;
 
     let error = rig
         .spawn_on("ada", "read the diff", "review")
@@ -1739,10 +1700,6 @@ async fn a_spawn_that_names_a_model_is_refused_by_name() {
         rig.threads(&chat_id).await
     );
     assert_eq!(rig.ran_containing("read the diff"), 0);
-
-    // The registry itself is untouched by the refusal: it is the person's
-    // catalog, which a subbot's model configuration picks from.
-    assert_eq!(rig.entries().await.len(), 1);
 
     // A spawn that names none is unchanged.
     rig.spawn("ada", "read the plain diff").await;
@@ -1780,245 +1737,6 @@ async fn a_task_that_names_a_model_is_refused_by_name() {
         .await
         .expect("a task");
     assert_eq!(task["task"]["title"], "Group the work");
-    rig.core.shutdown().await;
-}
-
-/// The registry keeps its catalog check, on the write that makes an entry: a
-/// model this device's harness does not offer is refused by name, not stored
-/// and not swapped for another.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_entry_whose_model_left_the_catalog_is_refused_when_written() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = Rig::new(dir.path());
-    rig.bot("ada").await;
-    let error = rig
-        .rpc(
-            methods::SET_MODEL_REGISTRY_ENTRY,
-            json!({ "entry": { "label": "review", "harness": "mock", "model": "mock-9" } }),
-        )
-        .await
-        .expect_err("registration checks the catalog");
-    assert!(error.contains("mock-9"), "{error}");
-    assert!(rig.entries().await.is_empty());
-    rig.core.shutdown().await;
-}
-
-/// Issue #243: the reserved `default` label was the thread fallback, never a
-/// catalog entry. A row an older build left under it is dropped when the store
-/// opens rather than coming back as a model called "default" — the migration is
-/// a clean drop, with nothing for the person to fix up (ADR 0054).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_retired_default_row_is_not_a_catalog_entry() {
-    let dir = tempfile::tempdir().unwrap();
-    // Where this engine keeps its registry: found through a live one, then
-    // written behind the RPC's back — as a registry file from an older build
-    // would be — and read again by the next boot.
-    let path = {
-        let rig = Rig::new(dir.path());
-        let path = rig
-            .core
-            .doc_host
-            .model_registry()
-            .expect("a registry")
-            .path()
-            .to_path_buf();
-        rig.core.shutdown().await;
-        path
-    };
-    std::fs::write(
-        &path,
-        json!({
-            "entries": [
-                {
-                    "id": "old-default",
-                    "label": "default",
-                    "harness": "mock",
-                    "model": "mock-1",
-                    "createdAt": "2026-01-01T00:00:00Z",
-                },
-                {
-                    "id": "kept",
-                    "label": "review",
-                    "harness": "mock",
-                    "model": "mock-1",
-                    "createdAt": "2026-01-01T00:00:00Z",
-                },
-            ],
-            "botDefault": { "harness": "mock", "model": "mock-1" },
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let rig = Rig::new(dir.path());
-    rig.bot("ada").await;
-    let entries = rig.entries().await;
-    assert_eq!(entries.len(), 1, "{entries:?}");
-    assert_eq!(entries[0]["label"], "review");
-    // The device-wide bot default is a different setting (ADR 0026) and stays.
-    assert_eq!(
-        rig.rpc(methods::GET_BOT_MODEL_DEFAULT, json!({}))
-            .await
-            .expect("getBotModelDefault")["backend"]["model"],
-        "mock-1"
-    );
-    rig.core.shutdown().await;
-}
-
-/// Scope: a bot's entries and the shared ones are separate arrangements, and an
-/// agent registers only for itself or for everyone — never for another bot.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_entry_registered_for_another_bot_is_not_this_bot_s() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = Rig::new(dir.path());
-    let ada = rig.bot("ada").await;
-    rig.bot("bo").await;
-    // Bo's own arrangement, written by the person; a shared one beside it.
-    rig.register(
-        "review",
-        Some("bo"),
-        Some("mock-1"),
-        Some(ReasoningLevel::Minimal),
-    )
-        .await;
-    rig.register("review", None, Some("mock-1"), Some(ReasoningLevel::High))
-        .await;
-    let entries = rig.entries().await;
-    assert_eq!(entries.len(), 2, "{entries:?}");
-    assert!(
-        entries
-            .iter()
-            .any(|entry| entry["botId"] == "bo" && entry["reasoning"] == "minimal"),
-        "{entries:?}"
-    );
-    assert!(
-        entries
-            .iter()
-            .any(|entry| entry["botId"].is_null() && entry["reasoning"] == "high"),
-        "{entries:?}"
-    );
-
-    // An agent may register for itself and for everyone, never for another bot.
-    let as_ada = |params: serde_json::Value| {
-        rig.as_agent(
-            &ada,
-            methods::SET_MODEL_REGISTRY_ENTRY,
-            json!({ "entry": params }),
-        )
-    };
-    as_ada(json!({ "label": "mine", "harness": "mock" }))
-        .await
-        .expect("an agent registers for its own bot");
-    as_ada(json!({ "label": "ours", "harness": "mock" }))
-        .await
-        .expect("an agent registers a shared preset");
-    let error = as_ada(json!({ "label": "bo's", "harness": "mock", "botId": "bo" }))
-        .await
-        .expect_err("an agent does not arrange another bot");
-    assert!(error.contains("bo"), "{error}");
-
-    rig.core.shutdown().await;
-}
-
-/// An agent cannot take over another bot's entry by naming its id: a write is
-/// scoped by the stored row's owner, not only by the `botId` parameter. Without
-/// this, naming Bo's id with no scope would rewrite his entry in place and make
-/// it shared.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_entry_cannot_be_rewritten_by_its_id_from_another_scope() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = Rig::new(dir.path());
-    let ada = rig.bot("ada").await;
-    rig.bot("bo").await;
-    let bo = rig
-        .register(
-            "review",
-            Some("bo"),
-            Some("mock-1"),
-            Some(ReasoningLevel::Minimal),
-        )
-        .await;
-    let bo_id = bo["id"].as_str().unwrap().to_string();
-
-    let error = rig
-        .as_agent(
-            &ada,
-            methods::SET_MODEL_REGISTRY_ENTRY,
-            json!({ "entry": {
-                "id": bo_id,
-                "label": "hijacked",
-                "harness": "mock",
-                "model": "mock-1",
-            } }),
-        )
-        .await
-        .expect_err("an agent does not rewrite another bot's entry");
-    assert!(error.contains("bo"), "{error}");
-
-    // Bo's entry is untouched: same id, same scope, same label.
-    let entries = rig.entries().await;
-    assert_eq!(entries.len(), 1, "{entries:?}");
-    assert_eq!(entries[0]["id"], bo_id);
-    assert_eq!(entries[0]["botId"], "bo");
-    assert_eq!(entries[0]["label"], "review");
-
-    rig.core.shutdown().await;
-}
-
-/// A label that would be shortened is refused rather than stored under a
-/// different name the person would not find again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_over_long_label_is_refused_not_shortened() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = Rig::new(dir.path());
-    rig.bot("ada").await;
-    let long = "x".repeat(70);
-    let error = rig
-        .rpc(
-            methods::SET_MODEL_REGISTRY_ENTRY,
-            json!({ "entry": { "label": long, "harness": "mock" } }),
-        )
-        .await
-        .expect_err("a label longer than the stored form is refused");
-    assert!(error.contains("at most"), "{error}");
-    assert!(rig.entries().await.is_empty());
-    rig.core.shutdown().await;
-}
-
-/// The catalog is machine-operable end to end: an entry is written, retuned in
-/// place by its label, listed, and deleted — the surface a subbot's model
-/// configuration picks from (ADR 0046, issue #243).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_entry_is_written_retuned_listed_and_deleted() {
-    let dir = tempfile::tempdir().unwrap();
-    let rig = Rig::new(dir.path());
-    rig.bot("ada").await;
-    let first = rig
-        .register(
-            " review ",
-            None,
-            Some("mock-1"),
-            Some(ReasoningLevel::Minimal),
-        )
-        .await;
-    assert_eq!(first["label"], "review");
-    assert_eq!(rig.entries().await.len(), 1);
-
-    // The same label in the same scope retunes the entry it already is.
-    let retuned = rig
-        .register("review", None, Some("mock-1"), Some(ReasoningLevel::High))
-        .await;
-    assert_eq!(retuned["id"], first["id"]);
-    let entries = rig.entries().await;
-    assert_eq!(entries.len(), 1, "{entries:?}");
-    assert_eq!(entries[0]["reasoning"], "high");
-
-    rig.rpc(
-        methods::DELETE_MODEL_REGISTRY_ENTRY,
-        json!({ "entry": "review" }),
-    )
-        .await
-        .expect("deleteModelRegistryEntry");
-    assert!(rig.entries().await.is_empty());
     rig.core.shutdown().await;
 }
 

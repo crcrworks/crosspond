@@ -22,7 +22,6 @@ pub mod entities;
 pub mod file_mentions;
 pub mod invocation;
 pub mod mcp;
-pub mod model_registry;
 pub mod motion;
 pub mod plan_usage;
 pub mod preview;
@@ -62,7 +61,6 @@ pub use delegation::{
 };
 pub use entities::*;
 pub use mcp::*;
-pub use model_registry::ModelRegistryEntry;
 pub use preview::*;
 pub use program_status::*;
 pub use send_mode::{SendMode, SendModeStatus};

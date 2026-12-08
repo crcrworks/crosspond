@@ -62,11 +62,11 @@
 mod agent_gate;
 mod automations;
 mod bot_threads;
+mod bot_model_default;
 mod bots;
 mod collaborations;
 mod commitments;
 mod device_stats;
-mod model_registry;
 mod remote_plugins;
 mod reply_expectations;
 mod settings_bot;
@@ -5110,11 +5110,6 @@ impl RpcService for EngineRpc {
             methods::START_TASK => Box::pin(self.start_task(params)).await,
             methods::LIST_TASKS => self.list_tasks(params),
             methods::SET_TASK_STATUS => self.set_task_status(params),
-            methods::LIST_MODEL_REGISTRY => self.list_model_registry(params),
-            methods::SET_MODEL_REGISTRY_ENTRY => {
-                Box::pin(self.set_model_registry_entry(params)).await
-            }
-            methods::DELETE_MODEL_REGISTRY_ENTRY => self.delete_model_registry_entry(params),
             methods::GET_BOT_MODEL_DEFAULT => self.get_bot_model_default(params),
             // The shared bot default (issue #85): the same gate a bot's own
             // binding has — the person's app, and the settings bot.
