@@ -239,7 +239,10 @@ pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
 /// [`seed_development`] runs where a home is *made*; an existing bot's home is
 /// never made again, so a home from before #421 would wait forever for a seed it
 /// never reaches. This walks the bot rows and the subbot rows the caller reads
-/// and seeds each home — the whole profile, once, at boot (ADR 0072 §2).
+/// and seeds each home — the whole profile, once, at boot (ADR 0072 §2). It is
+/// not the only route an existing home has: a settings write reaches the seed
+/// through `BotStore::ensure_home`, and a bot turn through
+/// `Sessions::seed_development`. This is the one that runs with no write at all.
 ///
 /// The per-turn path does not go through here: `Sessions::seed_development`
 /// knows the one home its run stands in and calls [`seed_development`] on it

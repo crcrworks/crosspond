@@ -64,9 +64,14 @@ and what a seeded file does when a later release changes the engine's copy.
    - **never fail a caller** — a seed that cannot be written is a warning, and
      the home is still a home.
 
-   A home is *made* only once, so those two paths reach a new home and never an
-   existing one again (amendment: #444). Two callers reach a home that already
-   exists, and they are deliberately not the same function:
+   Those two paths are reached mainly when a home is *made* — a bot create, a
+   subbot create, the settings-bot seed — which is why a pre-#421 home, whose
+   make happened under an engine that did not seed, could go without the pair
+   (amendment: #444). They are not only creation paths, though: `write_file` and
+   `write_file_if_empty` (`SetBotInstructions`, `SetBotMemory`) call
+   `ensure_home` for an existing bot too, so a settings write seeds that home as
+   well. What was missing was a caller that runs with no write at all, and that
+   is what the two below are:
 
    - **at boot**, `workflows::seed_development_for_bots` walks the bot rows and
      subbot rows the profile holds (`read_bots`, `read_subbots`) and seeds each
@@ -81,8 +86,9 @@ and what a seeded file does when a later release changes the engine's copy.
      write a deleted `BOTS.md` back (issue #80), which is exactly what
      `bot_skills::sync` refuses to do.
 
-   The `.seeded` record is what makes both callers cheap and safe: a home that
-   was seeded, or whose pair was deleted after seeding, is a no-op. A bare
+   The `.seeded` record is what makes every route cheap and safe — the creation
+   paths, the boot walk and the turn: a home that was seeded, or whose pair was
+   deleted after seeding, is a no-op. A bare
    `workflows/` folder is not evidence of a seed, so a home whose folder exists
    without the record (the shape a pre-#421 home has) is seeded like a new one.
 
@@ -153,9 +159,10 @@ and what a seeded file does when a later release changes the engine's copy.
 - A change to the default method is a file edit in the shipped assets, not a
   Rust literal — the engine still has to ship the file for other bots, but it
   no longer *knows* the stages.
-- Every existing home gets the pair on its next boot or its next bot turn
-  (amendment: #444) and keeps whatever it had. Nothing migrates; there is
-  nothing to migrate.
+- Every existing home gets the pair on its next `ensure_home` (a bot turn, a
+  settings write, a subbot home) — and, for a home that gets none of those, on
+  its next boot or its next bot turn (amendment: #444). It keeps whatever it
+  had. Nothing migrates; there is nothing to migrate.
 - Two copies of "the default" now exist on a seeded device: the engine's asset
   and the home file. They are reported apart (`bundled`, `staleSeeded`) rather
   than kept identical by overwriting. A person who wants the engine's copy back
