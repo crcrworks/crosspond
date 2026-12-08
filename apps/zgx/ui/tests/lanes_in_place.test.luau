@@ -117,9 +117,15 @@ test("a lane of a thread running as a subbot names it, has a read-only footer an
 	expect(app:has('.subagent-tab >> #thread-footer-access-sub-rev >> "Supervised"')).to_be(true)
 	expect(app:has('.subagent-tab >> #thread-footer-location-sub-rev >> "Mac › atlas › main"')).to_be(true)
 	expect(app:has('.subagent-tab >> #thread-footer-model-sub-rev >> "Opus 5.5"')).to_be(true)
-	-- Footer contents are text, not focusable controls.
+	expect(app:has('.subagent-tab >> #thread-footer-model-sub-rev >> "High"')).to_be(true)
+	expect(app:has('.subagent-tab >> #thread-footer-context-sub-rev')).to_be(true)
+	-- Footer contents are display-only, not focusable controls.
 	expect(app:has('.subagent-tab >> role:button "Access"')).to_be(false)
+	expect(app:has('.subagent-tab >> role:button "Branch"')).to_be(false)
 	expect(app:has('.subagent-tab >> role:button "Model"')).to_be(false)
+	expect(app:has('.subagent-tab >> role:slider')).to_be(false)
+	expect(app:has('.subagent-tab >> role:switch')).to_be(false)
+	expect(app:has('.subagent-tab >> #thread-footer-context-sub-rev >> role:button')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
