@@ -57,12 +57,17 @@ return function(props: Props): Node
 	local function on_plugin(): boolean
 		return route.current:get().name == "plugin"
 	end
+	-- A bot's Dashboard open (`/bot/:id`, issue #425): a page of its own too,
+	-- as a plugin's is.
+	local function on_dashboard(): boolean
+		return route.current:get().name == "bot"
+	end
 
 	-- What the chat route shows, under the title bar: a new chat, or a
 	-- session (a page swap; another session is the same page, showing it,
 	-- in place).
 	local view = ui.presence(function(): string
-		if route.chat:get().name == "plugin" then
+		if route.chat:get().name == "plugin" or route.current:get().name == "bot" then
 			return "none"
 		end
 		return if in_session() then "session" else "home"
@@ -152,9 +157,10 @@ return function(props: Props): Node
 		right = 0,
 		top = TITLE_H,
 		bottom = 0,
-		-- (Under a plugin's page, kept and unseen: it comes back as it was.)
+		-- (Under a plugin's page or a bot's Dashboard, kept and unseen: it
+		-- comes back as it was.)
 		opacity = function(): number
-			return if on_plugin() then 0 else 1
+			return if on_plugin() or on_dashboard() then 0 else 1
 		end,
 		view,
 	})
@@ -356,6 +362,33 @@ return function(props: Props): Node
 				end, plugin_page, { w_full = true, h_full = true }),
 			}
 		)
+	)
+
+	-- A bot's Dashboard (`/bot/:id`, issue #425): the bot's own page, where
+	-- its row in the sidebar lands.
+	local Dashboard: any = boundary.load("@app/screens/bot/dashboard")
+	table.insert(
+		pane,
+		ui.show(on_dashboard, ui.column {
+			id = "bot-dashboard-area",
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = TITLE_H,
+			bottom = 0,
+			-- (The bot the route names; the page follows the bot's row, so a
+			-- relaunch onto a saved `/bot/:id` fills in as it arrives — issue
+			-- #425.)
+			ui.presence(function(): string
+				local c = route.current:get()
+				return if c.name == "bot" then (c.bot or "") else ""
+			end, function(bot: string): Node
+				if Dashboard == nil then
+					return ui.div {}
+				end
+				return Dashboard { bot = bot }
+			end, { w_full = true, h_full = true }),
+		})
 	)
 
 	-- The title bar's strip over the page moves the window (a double click
