@@ -125,6 +125,9 @@ search.index(M.ID, ui.t("settings.subbots.title"), ui.t("settings.subbots.terms"
 -- id), the model it follows ("" the parent bot's, else a picker value) and
 -- whether every run of it is read-only.
 local new_name = ui.state("settings_subbots_new_name", "")
+-- When to use it, in the person's words (issue #452): the line a bot reads
+-- beside the name when it decides where a piece of work belongs.
+local new_description = ui.state("settings_subbots_new_description", "")
 local new_scope = ui.state("settings_subbots_new_scope", "")
 local new_owner = ui.state("settings_subbots_new_owner", "")
 local new_model = ui.state("settings_subbots_new_model", "")
@@ -169,8 +172,12 @@ local function name_field(id: string): Node
 		local live = subbots.get(id)
 		local typed = ui.use_state(if live then live.name else "")
 		local focused = ui.use_state(false)
+		-- One line, as the engine stores it (issue #452): a name sits beside the
+		-- description in the bot's prompt, so a newline in the field is not sent
+		-- as one. The engine collapses it again, whoever writes the row.
 		local function current(): string
-			return (string.gsub(typed:get(), "^%s*(.-)%s*$", "%1"))
+			local said = string.gsub(typed:get(), "%s+", " ")
+			return (string.gsub(said, "^%s*(.-)%s*$", "%1"))
 		end
 		local function save()
 			local now = subbots.get(id)
@@ -206,6 +213,71 @@ local function name_field(id: string): Node
 				disabled = function(): boolean
 					local now = subbots.get(id)
 					return now == nil or current() == "" or current() == now.name
+				end,
+				on_click = save,
+			},
+		}
+	end)({})
+end
+
+-- When to use it (issue #452), editable in place like the name: the field holds
+-- what is being typed and follows the row whenever it is not being typed in (a
+-- description written from another surface, or the engine's answer). An
+-- emptied field takes the description away — a person who cleared it meant
+-- none, not "keep the old one".
+local function description_field(id: string): Node
+	return ui.component(function(): Node
+		local live = subbots.get(id)
+		local typed = ui.use_state(if live then (live.description or "") else "")
+		local focused = ui.use_state(false)
+		local function current(): string
+			return (string.gsub(typed:get(), "^%s*(.-)%s*$", "%1"))
+		end
+		local function stored(): string
+			local now = subbots.get(id)
+			return if now then (string.gsub(now.description or "", "^%s*(.-)%s*$", "%1")) else ""
+		end
+		ui.effect(function()
+			if focused:peek() or current() == stored() then
+				return
+			end
+			typed:set(stored())
+		end)
+		local function save()
+			if current() == stored() then
+				return
+			end
+			write(
+				subbots.configure(id, { description = current() }),
+				ui.t("settings.subbots.blurb_failed"):get()
+			)
+		end
+		return ui.row {
+			w_full = true,
+			gap = "$space.2",
+			items = "end",
+			ui.div {
+				id = `settings-subbots-description-{id}`,
+				grow = 1,
+				min_w = 0,
+				ds.TextField {
+					value = typed,
+					label = ui.t("settings.subbots.blurb.label"),
+					placeholder = ui.t("settings.subbots.blurb.placeholder"),
+					size = "sm",
+					on_focus_change = function(on: boolean)
+						focused:set(on)
+					end,
+					on_commit = save,
+				},
+			},
+			ds.Button {
+				id = `settings-subbots-description-save-{id}`,
+				ui.t("settings.subbots.blurb.save"),
+				tone = "secondary",
+				size = "sm",
+				disabled = function(): boolean
+					return current() == stored()
 				end,
 				on_click = save,
 			},
@@ -304,15 +376,16 @@ local function subbot_rows(s: subbots.Subbot): Node
 			label = function(): string
 				return live:get().name
 			end,
-			-- The one thing every row of this page says: whose it is, and what it
-			-- runs.
+			-- The one thing every row of this page says: what it is for (when the
+			-- person wrote it down), whose it is, and what it runs.
 			description = function(): string
 				local now = live:get()
 				local words = { scope = subbots.scope_label(now), model = subbots.describe(now) }
-				if now.done then
-					return ui.t("settings.subbots.row.retired", words):get()
-				end
-				return ui.t("settings.subbots.row.description", words):get()
+				local said = if now.done
+					then ui.t("settings.subbots.row.retired", words):get()
+					else ui.t("settings.subbots.row.description", words):get()
+				local hint = subbots.hint(now)
+				return if hint then `{hint} · {said}` else said
 			end,
 			badge = ds.Badge {
 				ui.t("settings.subbots.never"),
@@ -378,6 +451,12 @@ local function subbot_rows(s: subbots.Subbot): Node
 			control = read_only_switch(s.id, s),
 		},
 		ds.Settings.Row {
+			label = ui.t("settings.subbots.blurb.label"),
+			description = ui.t("settings.subbots.blurb.description"),
+			stacked = true,
+			control = description_field(s.id),
+		},
+		ds.Settings.Row {
 			label = ui.t("settings.subbots.name.label"),
 			description = ui.t("settings.subbots.name.description"),
 			stacked = true,
@@ -417,6 +496,20 @@ local function add_form(): Node
 					label = ui.t("settings.subbots.name.label"),
 					placeholder = ui.t("settings.subbots.name.placeholder"),
 					error = add_error,
+					on_commit = function()
+						if not adding:get() then
+							M.add()
+						end
+					end,
+				},
+			},
+			ui.div {
+				id = "settings-subbots-add-description",
+				w_full = true,
+				ds.TextField {
+					value = new_description,
+					label = ui.t("settings.subbots.blurb.label"),
+					placeholder = ui.t("settings.subbots.blurb.placeholder"),
 					on_commit = function()
 						if not adding:get() then
 							M.add()
@@ -535,6 +628,7 @@ function M.add()
 	local pick = new_model:get()
 	local made = subbots.create({
 		name = new_name:get(),
+		description = new_description:get(),
 		scope = if new_scope:get() == "bot" then "own" else "shared",
 		bot = if new_scope:get() == "bot" then new_owner:get() else nil,
 		model = if pick == "" then { inherit = true } else model_of_pick(pick, new_effort:get(), nil),
@@ -543,6 +637,7 @@ function M.add()
 	made:after(function()
 		adding:set(false)
 		new_name:set("")
+		new_description:set("")
 		new_model:set("")
 		new_effort:set(nil)
 		subbots.load()

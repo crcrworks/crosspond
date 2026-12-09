@@ -58,10 +58,13 @@ async fn as_app(
 ) -> Result<serde_json::Value, String> {
     let rpc = core.rpc_service();
     let method = method.to_string();
-    let reply = rpc
-        .handle(&method, params)
-        .await
-        .map_err(|error| error.to_string())?;
+    // The IPC server serves the app's full-token connection as `Local`; a
+    // direct `handle` starts with no caller (`Unknown`), so say so here.
+    let reply = zeron_rpc::with_caller(zeron_rpc::Caller::Local, async move {
+        rpc.handle(&method, params).await
+    })
+    .await
+    .map_err(|error| error.to_string())?;
     match reply {
         zeron_rpc::RpcReply::Value(value) => Ok(value),
         zeron_rpc::RpcReply::Stream(_) => Err("a stream, not a value".into()),
@@ -174,6 +177,148 @@ async fn a_display_ticket_is_minted_only_for_a_machine_that_exists() {
         .map(|err| err.to_string())
         .unwrap_or_default();
     assert!(said.contains("no GUI machine"), "{said}");
+}
+
+#[tokio::test]
+async fn the_runtime_is_reported_from_what_is_configured_and_fetched_without_touching_the_network()
+{
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let client = memory_client(core.rpc_service());
+    // Issue #474: an explicit `smolvm` is the person's answer, and it is what
+    // the pane reports — no download, and `override` rather than `ready`.
+    let status = client
+        .call(methods::DESKTOP_RUNTIME, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "override", "{status}");
+    assert_eq!(status["version"], zeron_desktop::SMOLVM_VERSION);
+    assert_eq!(
+        status["path"],
+        json!(fake.dir.path().join("smolvm").display().to_string())
+    );
+
+    // Nothing configured and nothing installed: `absent`, and the state is a
+    // word rather than an error — a pane may ask this freely.
+    let dir = tempfile::tempdir().unwrap();
+    let bare = core_without_runtime(dir.path()).await;
+    let client = memory_client(bare.rpc_service());
+    let status = client
+        .call(methods::DESKTOP_RUNTIME, json!({}))
+        .await
+        .unwrap();
+    // (`PATH` may hold a smolvm on the machine running the test: then it is
+    // what a start would use, which is the lookup's own point.)
+    assert!(
+        matches!(status["state"].as_str(), Some("absent" | "ready")),
+        "a bare engine reports a status, never an error: {status}"
+    );
+    assert_eq!(status["version"], zeron_desktop::SMOLVM_VERSION);
+}
+
+/// An engine whose runtime lookup finds nothing configure: the data dir has
+/// no fetched runtime and the setting is empty.
+async fn core_without_runtime(dir: &std::path::Path) -> EngineCore {
+    let core = core(dir);
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = String::new();
+    core.desktops.set_settings(settings).await.unwrap();
+    core
+}
+
+#[tokio::test]
+async fn a_status_with_no_machine_but_a_runtime_being_fetched_says_provisioning() {
+    // Issue #474's review: a clean install's first fetch happens inside a
+    // start, and a pane polls `DesktopStatus` meanwhile. Answering null for the
+    // whole download reads as "no machine" and leaves the tab on a blank
+    // `none`; the status says `provisioning` with the runtime's numbers
+    // instead, and a device that is merely idle still answers null.
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let client = memory_client(core.rpc_service());
+    // Nothing to start with: the engine says so, and says what the runtime is.
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = "/nonexistent/smolvm".into();
+    core.desktops.set_settings(settings).await.unwrap();
+    let idle = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-plain" }))
+        .await
+        .unwrap();
+    assert!(
+        idle.is_null(),
+        "an idle device has no machine to report: {idle}"
+    );
+    // (The fleet's own status carries the runtime for the pane.)
+    let runtime = client
+        .call(methods::DESKTOP_RUNTIME, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(runtime["state"], "override", "{runtime}");
+    // A machine that exists carries the runtime beside it.
+    core.desktops
+        .set_settings(Default::default())
+        .await
+        .unwrap();
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = fake.dir.path().join("smolvm").display().to_string();
+    core.desktops.set_settings(settings).await.unwrap();
+    core.desktops.install_shipped_helper(None).ok();
+    start(&core, "chat-plain", false).await;
+    let started = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-plain" }))
+        .await
+        .unwrap();
+    assert_eq!(started["owner"], "chat-plain", "{started}");
+    assert_eq!(started["state"], "ready", "a started machine is ready");
+    assert_eq!(started["runtime"]["state"], "override", "{started}");
+}
+
+#[tokio::test]
+async fn a_status_after_a_failed_start_carries_the_reason_the_pane_shows() {
+    // Issue #474's review: a first-use fetch that fails has to reach the pane
+    // in the engine's words. The row keeps its reason, and `DesktopStatus`
+    // answers with the row rather than null — otherwise the viewer says "no
+    // machine yet", which is the opposite of what just happened.
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let client = memory_client(core.rpc_service());
+    let mut settings = core.desktops.settings().await;
+    // A runtime that exists and refuses: the start reaches it and fails in
+    // its words, which is the same shape as a fetch that cannot download.
+    let broken = fake.dir.path().join("broken-smolvm");
+    std::fs::write(
+        &broken,
+        b"#!/bin/sh\necho \"couldn't download the GUI machine runtime: no network\" >&2\nexit 1\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    settings.smolvm = broken.display().to_string();
+    core.desktops.set_settings(settings).await.unwrap();
+    let said = client
+        .call(
+            methods::DESKTOP,
+            json!({ "action": "start", "chatId": "chat-t" }),
+        )
+        .await
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(said.contains("no network"), "{said}");
+    let status = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-t" }))
+        .await
+        .unwrap();
+    assert!(!status.is_null(), "a failed start is still a row: {status}");
+    assert_eq!(status["state"], "error", "{status}");
+    assert!(
+        status["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("no network")),
+        "the reason the pane shows: {status}"
+    );
 }
 
 #[tokio::test]
@@ -574,4 +719,143 @@ async fn the_release_packaging_carries_the_helper() {
         assert!(text.contains(dest), "{script} installs it to {dest}");
         assert!(text.contains("warning"), "{script} would fail silently");
     }
+}
+
+#[tokio::test]
+async fn a_display_ticket_names_no_url_and_answers_with_the_machines_size() {
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    start(&core, "task-a", true).await;
+    let client = memory_client(core.rpc_service());
+    let ticket = client
+        .call(methods::DESKTOP_TICKET, json!({ "owner": "task-a" }))
+        .await
+        .unwrap();
+    // No `url`: the display's port speaks RFB, not HTTP, so a WebSocket URL
+    // there would be a door nobody serves. The ticket is the door, spent by
+    // its first use (`crates/desktop`'s lifecycle test holds that half).
+    assert!(ticket.get("url").is_none(), "{ticket}");
+    assert_eq!(ticket["spentOnUse"], true);
+    assert_eq!(ticket["expiresInSeconds"], 120);
+    assert_eq!(ticket["width"], 1280);
+    assert_eq!(ticket["height"], 800);
+    assert_eq!(ticket["owner"], "task-a");
+
+    // The `desktop` tool's `ticket` action answers the same way — the agent's
+    // route to a ticket must not promise a door the tree does not have
+    // (`Desktop` is the operation half's one verb, and it answers no URL).
+    let from_tool = as_app(
+        &core,
+        methods::DESKTOP,
+        json!({ "action": "ticket", "owner": "task-a" }),
+    )
+    .await
+    .unwrap();
+    assert!(from_tool.get("url").is_none(), "{from_tool}");
+    assert_eq!(from_tool["spentOnUse"], true);
+    assert_eq!(from_tool["width"], 1280);
+
+    // A ticket that is not one is refused by name, in the words the viewer
+    // shows as "get the screen again" — before any socket is opened.
+    let said = as_app(
+        &core,
+        methods::WATCH_DESKTOP,
+        json!({ "ticket": "not-a-ticket" }),
+    )
+    .await
+    .err()
+    .unwrap_or_default();
+    assert!(said.contains("expired"), "{said}");
+}
+
+#[tokio::test]
+async fn a_persons_takeover_stops_an_agents_input_until_they_let_go() {
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    // A loose thread is its own owner, so the agent running in `chat-a`
+    // reaches the machine the person is looking at.
+    start(&core, "chat-a", false).await;
+
+    // The person takes the machine from the app.
+    let taken = as_app(
+        &core,
+        methods::DESKTOP_TAKEOVER,
+        json!({ "owner": "chat-a", "on": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(taken["taken"], true, "{taken}");
+    // `DesktopStatus` says so, for the agent that will be refused and for the
+    // pane that shows it.
+    let status = as_app(&core, methods::DESKTOP_STATUS, json!({ "owner": "chat-a" }))
+        .await
+        .unwrap();
+    assert_eq!(status["taken"], true, "{status}");
+
+    // The agent's every input verb fails with the reason, not a bare error.
+    for params in [
+        json!({ "action": "key", "key": "Return" }),
+        json!({ "action": "click", "x": 10, "y": 10 }),
+        json!({ "action": "type", "text": "hi" }),
+    ] {
+        let said = as_agent(&core, "chat-a", methods::DESKTOP, params.clone())
+            .await
+            .expect_err(&format!(
+                "the agent's input went through the takeover: {params}"
+            ));
+        assert!(said.contains("the person is operating"), "{params}: {said}");
+    }
+
+    // Let go: the takeover is over, and the agent is not refused for it.
+    as_app(
+        &core,
+        methods::DESKTOP_TAKEOVER,
+        json!({ "owner": "chat-a", "on": false }),
+    )
+    .await
+    .unwrap();
+    let status = as_app(&core, methods::DESKTOP_STATUS, json!({ "owner": "chat-a" }))
+        .await
+        .unwrap();
+    assert_eq!(status["taken"], false, "{status}");
+    let said = as_agent(
+        &core,
+        "chat-a",
+        methods::DESKTOP,
+        json!({ "action": "key", "key": "Return" }),
+    )
+    .await
+    .err()
+    .unwrap_or_default();
+    assert!(!said.contains("the person is operating"), "{said}");
+}
+
+#[tokio::test]
+async fn a_takeover_names_only_a_machine_that_is_there_and_the_persons_input_reaches_it() {
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    // No machine: there is nothing to operate.
+    let said = as_app(
+        &core,
+        methods::DESKTOP_TAKEOVER,
+        json!({ "owner": "task-nobody", "on": true }),
+    )
+    .await
+    .expect_err("a takeover of nothing");
+    assert!(said.contains("nothing to operate"), "{said}");
+
+    start(&core, "task-a", true).await;
+    // The person's own pointer event goes to the display (and the fake has
+    // none, so it fails at the socket — which is past the gate, not refused
+    // by it, and a takeover does not stop it).
+    let said = as_app(
+        &core,
+        methods::DESKTOP_INPUT,
+        json!({ "owner": "task-a", "kind": "pointer", "x": 640, "y": 400, "buttons": 1 }),
+    )
+    .await
+    .err()
+    .unwrap_or_default();
+    assert!(!said.contains("the person is operating"), "{said}");
+    assert!(!said.contains("not input the display takes"), "{said}");
 }

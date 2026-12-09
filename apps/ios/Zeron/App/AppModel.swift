@@ -171,7 +171,46 @@ final class AppModel {
     /// client dials it directly, with no edge and no account behind it.
     /// `isSignedIn` is then true too — the shell is the same shell.
     private(set) var directHost: DirectHost?
+
+    /// Every host this phone paired with, and which one is in use (issue #436
+    /// §3, ADR 0081): a person with a laptop and a studio switches between
+    /// them without re-pairing, and the one authority ADR 0038 assumes is
+    /// still one host at a time — the one dialed now.
+    private(set) var directHosts: [DirectHost] = []
+
     var isDirect: Bool { directHost != nil }
+
+    /// The row a host list draws: its id, machine name and address, and
+    /// whether it is the one in use.
+    struct DirectHostRow: Equatable, Identifiable {
+        let id: String
+        let name: String
+        let address: String
+        let platform: String?
+        let active: Bool
+    }
+
+    var directHostRows: [DirectHostRow] {
+        directHosts
+            .map { host in
+                DirectHostRow(
+                    id: host.id,
+                    name: host.displayName,
+                    address: host.address,
+                    platform: host.platform,
+                    active: host.id == directHost?.id
+                )
+            }
+            .sorted { a, b in
+                if a.active != b.active { return a.active }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            }
+    }
+
+    /// Reload the book from the Keychain (a switch or a removal elsewhere).
+    private func reloadDirectHosts() {
+        directHosts = DirectHostStore.load().hosts
+    }
 
     /// Where the paired host's link is (nil when this phone is on an account).
     var directState: DirectHostState { DirectHostState.read(connectivity) }
@@ -234,8 +273,10 @@ final class AppModel {
         }
         // A paired host outranks both an account and the launch-argument
         // demo path (`-route` alone starts the demo): the person chose this
-        // host, and its link is the whole workspace.
-        let paired = DirectHost.launchArgument() ?? DirectHostStore.load()
+        // host, and its link is the whole workspace. The launch argument
+        // wins over the book's active host (rigs pick a host per run).
+        reloadDirectHosts()
+        let paired = DirectHost.launchArgument() ?? DirectHostStore.active()
         if args.contains("-demo") || args.contains("-route") && Credentials.stored() == nil && paired == nil {
             start(.demo(options: Self.demoOptions()))
         } else if let paired {
@@ -269,18 +310,34 @@ final class AppModel {
         let owner: String
         switch credentials {
         case let .workOs(userId, orgId, _), let .dev(userId, orgId): owner = "\(userId)/\(orgId)"
-        case .direct: owner = "direct"
-        case .demo: return
+        // A pairing keeps its own `core/direct/<host:port>` (see
+        // `start(host:)`), so this path never claims a store for one.
+        case .direct, .demo: return
         }
         claimCoreDir(for: owner)
     }
 
+    /// The local store one paired host keeps. Its own directory under `core`,
+    /// keyed by the address: a switch moves to the other host's files, and
+    /// nothing of either leaks into the other (ADR 0038's "one authority" is
+    /// one host's rows on screen, not one shared cache).
+    private static func directOwner(_ host: DirectHost) -> String {
+        let key = host.id.replacingOccurrences(of: "/", with: "_")
+        return "direct/\(key)"
+    }
+
     private static func claimCoreDir(for owner: String) {
-        let marker = coreDir.appendingPathComponent(".owner")
+        // A pairing keeps its store where it is (`direct/<host:port>`): only
+        // an account's store is one directory claimed by one identity, so the
+        // marker still moves it when a different account signs in.
+        let dir = owner.hasPrefix("direct/")
+            ? coreDir.appendingPathComponent(owner, isDirectory: true)
+            : coreDir
+        let marker = dir.appendingPathComponent(".owner")
         if (try? String(contentsOf: marker, encoding: .utf8)) != owner {
-            try? FileManager.default.removeItem(at: coreDir)
+            try? FileManager.default.removeItem(at: dir)
         }
-        try? FileManager.default.createDirectory(at: coreDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? owner.write(to: marker, atomically: true, encoding: .utf8)
     }
 
@@ -324,11 +381,14 @@ final class AppModel {
     /// argument does not.
     @discardableResult
     private func start(host: DirectHost, persist: Bool) -> Bool {
-        Self.claimCoreDir(for: "direct")
-        try? FileManager.default.createDirectory(at: Self.coreDir, withIntermediateDirectories: true)
+        // One paired host's store is not another's: a phone that switches must
+        // not show the last host's sessions while the new one fills in, and a
+        // removal must not delete a host that is still paired.
+        let dir = Self.coreDir.appendingPathComponent(Self.directOwner(host), isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let config = CoreConfig(
             edgeUrl: host.url,
-            dataDir: Self.coreDir.path,
+            dataDir: dir.path,
             deviceId: Self.deviceId,
             deviceName: UIDevice.current.name,
             platform: "ios",
@@ -339,7 +399,13 @@ final class AppModel {
         do {
             client = try CoreClient(config: config, credentials: .direct(token: host.token), listener: bridge)
             directHost = host
-            if persist { DirectHostStore.save(host) }
+            if persist {
+                // One book, one write: the row is added (or replaced) and
+                // made the one in use. An older single-host item migrates
+                // here on its first read, so nothing paired before is lost.
+                DirectHostStore.add(host)
+                reloadDirectHosts()
+            }
             started()
             return true
         } catch {
@@ -405,25 +471,134 @@ final class AppModel {
 
     /// Pair with a host by the string it prints: prove the pin and the token
     /// first (a wrong paste is a message on the sheet, not a workspace that
-    /// never fills), then dial it directly. No edge, no account.
+    /// never fills), then dial it directly — or, with another host already in
+    /// use, keep it in the book and switch to it. No edge, no account.
     func pair(with pairing: String) async throws {
         let paired = try parsePairing(pairing: pairing.trimmingCharacters(in: .whitespacesAndNewlines))
         try await probePairedHost(host: paired)
-        let host = DirectHost(paired)
+        try await keepAndSwitch(to: DirectHost(paired))
+    }
+
+    /// Add the host this phone found on its tailnet by asking it to pair
+    /// (issue #436 §3): the host's `/healthz` gave its pin, this device asks
+    /// with that pin, a person at the host approves it, and the bearer comes
+    /// back. Polling keeps the ask approvable, so a person who is looking at
+    /// the host can let this phone in without a string being copied.
+    ///
+    /// `found` is the discovery row (`name`, `host`, `port`, `platform`,
+    /// `fingerprint`). A host that printed no pin cannot be asked this way —
+    /// the sheet says to paste its string instead.
+    func pairWithDiscoveredHost(host: String, port: UInt16, name: String?, platform: String?, fingerprint: String) async throws {
+        let asked = try await requestPairing(
+            host: host,
+            port: port,
+            fingerprint: fingerprint,
+            name: UIDevice.current.name,
+            platform: "ios",
+            hostName: name
+        )
+        switch asked {
+        case let .approved(_, paired):
+            var host = DirectHost(paired)
+            host.name = name?.nilIfEmpty ?? host.name
+            host.platform = platform?.nilIfEmpty
+            try await keepAndSwitch(to: host)
+        case .refused:
+            throw CoreError.Auth(message: "The host declined this phone. Try again, or paste its pairing string.")
+        case .timedOut:
+            throw CoreError.HostUnavailable(message: "Nobody answered at the host in time. Ask them to approve this phone in Settings → Devices, then try again.")
+        }
+    }
+
+    /// Sweep this phone's tailnet for hosts that are not paired yet. A phone
+    /// runs no Tailscale CLI, so this is empty in a shipped build; it is here
+    /// so a build that can see a tailnet (and the rigs) uses one code path.
+    func discoverHosts() async -> [DiscoveredHost] {
+        (try? await discoverHostsCore()) ?? []
+    }
+
+    /// Pair by approval with a host whose address this phone was told
+    /// (issue #436 §3): read its `/healthz` for the machine name and the pin
+    /// its pairing strings carry, then ask it to pair this phone. Without the
+    /// sweep — a phone has no Tailscale CLI — this is the way in that needs
+    /// no string. A host that publishes no pin is older than this, and says so
+    /// before anything is stored.
+    func pairWithAddress(host: String, port: UInt16) async throws {
+        guard let found = try await identifyDirectHost(host: host, port: port) else {
+            throw CoreError.InvalidArgument(message: "Nothing Crosspond answered at \(host):\(port). Check the address, and that the computer serves direct sync.")
+        }
+        guard let fingerprint = found.fingerprint, fingerprint.count == 64 else {
+            throw CoreError.InvalidArgument(message: "That host is older than pairing by approval — paste its pairing string instead.")
+        }
+        try await pairWithDiscoveredHost(
+            host: found.host,
+            port: found.port,
+            name: found.name.nilIfEmpty,
+            platform: found.platform,
+            fingerprint: fingerprint
+        )
+    }
+
+    /// Keep `host` in the book and work with it. The live client stops first:
+    /// the store it claims belongs to the host it opened.
+    @MainActor private func keepAndSwitch(to host: DirectHost) async throws {
+        // (`start` below writes the book and reloads the rows.)
         let started = await MainActor.run {
-            // The sheet is reachable from a live shell now (an account, the
-            // demo, or "Pair Again…"), so the old client stops before the new
-            // one claims the store — as unpair stops it.
             self.stopLiveClient()
             return self.start(host: host, persist: true)
         }
         guard started else {
-            // The old client is gone: put the root back where the state is
-            // (the welcome page) instead of leaving a shell with no client.
             await MainActor.run { self.onPairingChanged?() }
             throw CoreError.InvalidArgument(message: "Couldn't open the host's workspace.")
         }
         await MainActor.run { onPairingChanged?() }
+    }
+
+    /// Switch to another host this phone already paired with (issue #436 §3).
+    /// The book's active entry is written first, so a relaunch dials the same
+    /// host, and the client is restarted on it — the same path a launch takes.
+    func switchHost(to id: String) async throws {
+        guard let host = directHosts.first(where: { $0.id == id }) else {
+            throw CoreError.InvalidArgument(message: "That host isn't paired with this phone any more.")
+        }
+        guard host.id != directHost?.id else { return }
+        DirectHostStore.activate(id)
+        reloadDirectHosts()
+        let started = await MainActor.run {
+            self.stopLiveClient()
+            return self.start(host: host, persist: false)
+        }
+        if !started {
+            await MainActor.run { self.onPairingChanged?() }
+            throw CoreError.InvalidArgument(message: "Couldn't open that host's workspace.")
+        }
+        await MainActor.run { onPairingChanged?() }
+    }
+
+    /// Forget one host from the book. The one in use can be removed too: the
+    /// client stops and the next host (or the welcome page) takes over, which
+    /// is what `unpair` does when it is the last one.
+    @MainActor func removeHost(_ id: String) async {
+        let wasActive = directHost?.id == id || DirectHostStore.load().activeHost?.id == id
+        let removed = directHosts.first { $0.id == id }
+        DirectHostStore.remove(id)
+        reloadDirectHosts()
+        // The confirm says the phone forgets the pairing *and its local copy*,
+        // so that host's store goes whether or not it was the one in use —
+        // otherwise re-pairing the same address would resume the old cache.
+        // Another paired host keeps its own store.
+        if let gone = removed {
+            try? FileManager.default.removeItem(at: Self.coreDir.appendingPathComponent(Self.directOwner(gone), isDirectory: true))
+        }
+        guard wasActive else { return }
+        stopLiveClient()
+        directHost = nil
+        cloud.reset()
+        forgetWorkspace()
+        if let next = DirectHostStore.active() {
+            _ = start(host: next, persist: false)
+        }
+        onPairingChanged?()
     }
 
     /// Stop the live client and the pieces that ride on it (voice, terminals,
@@ -443,6 +618,9 @@ final class AppModel {
         stopLiveClient()
         directHost = nil
         DirectHostStore.clear()
+        directHosts = []
+        // Every paired host's store, and a pre-book one that sat at `core`'s
+        // root before hosts had directories of their own.
         try? FileManager.default.removeItem(at: Self.coreDir)
         cloud.reset()
         forgetWorkspace()
@@ -1165,7 +1343,7 @@ final class AppModel {
     /// Who's signed in, by name (never the WorkOS user / org ids).
     var accountName: String {
         if isDemo { return "Demo" }
-        if let host = directHost { return host.name }
+        if let host = directHost { return host.displayName }
         guard client != nil else { return "Signed out" }
         let p = AccountProfile.load()
         return p.name ?? p.email ?? "Signed in"

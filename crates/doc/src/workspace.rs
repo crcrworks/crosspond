@@ -860,6 +860,10 @@ pub(crate) struct RawChat {
     /// were recorded, and on every chat the engine never numbered.
     #[serde(default)]
     bot_chat_number: Option<u32>,
+    /// The chat whose bot opened this one (issue #455): engine-stamped
+    /// provenance, absent on every chat no bot made for itself.
+    #[serde(default)]
+    created_by_chat_id: Option<String>,
 }
 
 /// A bot row as the registry stores it: the home directory is a path (the
@@ -896,7 +900,7 @@ pub(crate) struct RawBot {
     thread_limits: zeron_proto::BotThreadLimits,
     /// How a message sent while this bot's turn runs reaches it (issue #428).
     /// Absent is not chosen here: this device's setting, then the built-in
-    /// default (queue). An unknown word from a newer peer is no choice either
+    /// default (steer). An unknown word from a newer peer is no choice either
     /// (`lenient_send_mode`), so it reads as unset rather than refusing the
     /// whole row.
     #[serde(default, deserialize_with = "lenient_send_mode")]
@@ -952,6 +956,10 @@ pub(crate) struct RawSubbot {
     id: String,
     #[serde(default)]
     name: Option<String>,
+    /// When to use it (issue #452). Absent on every row written before the
+    /// field existed, which reads as "not described".
+    #[serde(default)]
+    description: Option<String>,
     #[serde(default, deserialize_with = "lenient_subbot_scope")]
     scope: Option<zeron_proto::SubbotScope>,
     #[serde(default)]
@@ -983,6 +991,7 @@ impl From<RawSubbot> for zeron_proto::Subbot {
         Self {
             id: raw.id,
             name: raw.name.unwrap_or_default(),
+            description: raw.description.filter(|text| !text.trim().is_empty()),
             scope: raw.scope.unwrap_or(zeron_proto::SubbotScope::Shared),
             owner_bot_id: raw.owner_bot_id,
             device_id: raw.device_id.unwrap_or_default(),
@@ -1078,6 +1087,7 @@ impl From<RawChat> for Chat {
             bot_id: raw.bot_id,
             title_auto: raw.title_auto,
             bot_chat_number: raw.bot_chat_number,
+            created_by_chat_id: raw.created_by_chat_id,
         }
     }
 }
@@ -1226,6 +1236,7 @@ mod tests {
             bot_id: None,
             title_auto: None,
             bot_chat_number: None,
+            created_by_chat_id: None,
         }
     }
 

@@ -301,9 +301,9 @@ impl EngineRpc {
         Ok((bot, parent))
     }
 
-    /// Start one thread of `bot`, parented by its conversation: the limits (the
-    /// turn's cohort, the bot's open threads), where it works, the child chat,
-    /// and the durable row the supervisor sends.
+    /// Start one thread of `bot`, parented by its conversation: the limit (the
+    /// bot's open threads, issue #453), where it works, the child chat, and the
+    /// durable row the supervisor sends.
     ///
     /// `StartTask` starts its thread through this too, so a task's thread is an
     /// ordinary thread — the same limits, the same send, the same model — and
@@ -350,13 +350,8 @@ impl EngineRpc {
         // built-in defaults — and a refusal that interpolates the number
         // actually enforced, not the constant.
         let limits = self.resolved_thread_limits(&bot);
-        crate::bot_thread_spawn::admit_thread(
-            &threads,
-            &bot,
-            &parent_turn_id,
-            &limits,
-        )
-        .map_err(|error| RpcError::Failed(error.to_string()))?;
+        crate::bot_thread_spawn::admit_thread(&threads, &bot, &limits)
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
         let title = title
             .as_deref()
             .map(str::trim)
@@ -841,7 +836,11 @@ pub(super) fn calling_chat() -> Option<String> {
         zeron_rpc::Caller::Agent { chat } => chat,
         // The app and a peer device name the bot themselves, as they do for
         // every other bot call: the gate here is about an agent's own run.
-        zeron_rpc::Caller::Local | zeron_rpc::Caller::Peer { .. } => None,
+        // A task that lost its caller (`Unknown`) is not the app either: it
+        // names no chat, so every gate above refuses it rather than guessing.
+        zeron_rpc::Caller::Local
+        | zeron_rpc::Caller::Peer { .. }
+        | zeron_rpc::Caller::Unknown => None,
     }
 }
 

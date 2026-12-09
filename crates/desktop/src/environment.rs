@@ -6,6 +6,10 @@
 //! copy-on-write boot of something already on disk and never a package
 //! installation.
 //!
+//! The **runtime** is smolvm, and it is neither Crosspond's nor in the image:
+//! it is upstream's pinned release, fetched and verified on first use
+//! ([`crate::runtime`], issue #474) rather than installed by hand.
+//!
 //! The **operation helper** is not in the image. It is Crosspond's own static
 //! musl binary (`crates/desktop/helper`), bound at start read-only at
 //! `/run/crosspond` (`-v <dir>:/run/crosspond:ro`), so updating the engine does
@@ -57,7 +61,10 @@ pub struct DesktopSettings {
     /// The OCI image the machine boots. Pinned (`name:tag`), rebuilt by
     /// `scripts/desktop/build-image.sh`.
     pub image: String,
-    /// `smolvm` wrapper script (or `smolvm` on `PATH`). Empty: found on `PATH`.
+    /// An explicit `smolvm` program (a path, or a word on `PATH`) that wins
+    /// over everything else. Empty — the default — means the runtime the
+    /// engine fetched under `{data dir}/runtime/smolvm-<version>` (issue
+    /// #474), and only then a `smolvm` on `PATH`.
     pub smolvm: String,
     /// Display size, `WIDTHxHEIGHT`.
     pub display: String,
@@ -223,13 +230,35 @@ impl LaunchSpec {
         settings: &DesktopSettings,
         helper_dir: &Path,
         engine_id: &str,
+        program: &str,
     ) -> Self {
-        let name = format!("crosspond-{}", slug(owner));
-        let program = if settings.smolvm.trim().is_empty() {
-            "smolvm".to_owned()
-        } else {
-            settings.smolvm.clone()
-        };
+        Self::named(
+            &format!("crosspond-{}", slug(owner)),
+            owner,
+            settings,
+            helper_dir,
+            engine_id,
+            program,
+        )
+    }
+
+    /// [`Self::new`] under a machine name the caller chose (a **placeholder**
+    /// the supervisor registers before the runtime exists, and replaces with
+    /// the real machine once it has one — issue #474). `owner` still travels
+    /// as the label the reaper reads, whatever the machine is called.
+    pub fn named(
+        name: &str,
+        owner: &str,
+        settings: &DesktopSettings,
+        helper_dir: &Path,
+        engine_id: &str,
+        program: &str,
+    ) -> Self {
+        let name = name.to_owned();
+        // Resolved by the supervisor ([`crate::Supervisor::runtime`]), which
+        // knows the data dir: an explicit setting, else the runtime this
+        // engine fetched, else `PATH`.
+        let program = program.to_owned();
         // The script is run from inside the mount, at the guest path — the
         // host path it lives at is not visible in the machine.
         let script = format!("{HELPER_MOUNT}/start.sh");
@@ -307,7 +336,7 @@ impl LaunchSpec {
 }
 
 /// A machine name smolvm accepts: lowercase alphanumerics and dashes.
-fn slug(owner: &str) -> String {
+pub fn slug(owner: &str) -> String {
     let mut out = String::with_capacity(owner.len());
     for ch in owner.chars() {
         if ch.is_ascii_alphanumeric() {
@@ -359,7 +388,13 @@ mod tests {
     #[test]
     fn a_launch_is_detached_named_labeled_and_mounts_the_helper_read_only() {
         let settings = DesktopSettings::default();
-        let spec = LaunchSpec::new("task-abc", &settings, Path::new("/tmp/helper"), "engine-9");
+        let spec = LaunchSpec::new(
+            "task-abc",
+            &settings,
+            Path::new("/tmp/helper"),
+            "engine-9",
+            "smolvm",
+        );
         assert_eq!(spec.program, "smolvm");
         assert_eq!(spec.name, "crosspond-task-abc");
         let line = spec.args.join(" ");
@@ -390,14 +425,14 @@ mod tests {
     #[test]
     fn a_pack_boots_from_its_sidecar_and_a_tag_from_the_registry() {
         let mut settings = DesktopSettings::default();
-        let spec = LaunchSpec::new("t", &settings, Path::new("/h"), "e");
+        let spec = LaunchSpec::new("t", &settings, Path::new("/h"), "e", "smolvm");
         assert!(
             spec.args
                 .windows(2)
                 .any(|pair| pair == ["--image", "ghcr.io/crcrworks/crosspond-desktop:1"])
         );
         settings.image = "/tmp/floor.smolmachine".into();
-        let spec = LaunchSpec::new("t", &settings, Path::new("/h"), "e");
+        let spec = LaunchSpec::new("t", &settings, Path::new("/h"), "e", "smolvm");
         assert!(
             spec.args
                 .windows(2)
@@ -407,11 +442,18 @@ mod tests {
     }
 
     #[test]
-    fn a_configured_wrapper_is_used_as_the_program() {
-        let mut settings = DesktopSettings::default();
-        settings.smolvm = "/opt/smolvm/smolvm".into();
-        let spec = LaunchSpec::new("thread-1", &settings, Path::new("/h"), "e");
-        assert_eq!(spec.program, "/opt/smolvm/smolvm");
+    fn a_resolved_program_is_used_verbatim() {
+        // The supervisor resolves it (an explicit setting, the fetched
+        // runtime, then `PATH`); the launch shape only carries the answer.
+        let settings = DesktopSettings::default();
+        let spec = LaunchSpec::new(
+            "thread-1",
+            &settings,
+            Path::new("/h"),
+            "e",
+            "/data/runtime/smolvm-1.40.4/smolvm",
+        );
+        assert_eq!(spec.program, "/data/runtime/smolvm-1.40.4/smolvm");
     }
 
     #[test]

@@ -1,21 +1,25 @@
 --!strict
 -- Settings → Bots: every bot this profile knows, side by side — the model its
 -- own turns run (its binding, ADR 0011/0021) — with room to retune one bot, or
--- several at once; and this device's model catalog (the model registry, ADR
--- 0021, issue #33), which a subbot's model configuration picks from (ADR 0046).
--- The catalog no longer routes a thread (issue #243): a thread runs the subbot
--- it was started as.
+-- several at once; the device's shared bot default (issue #85); this device's
+-- thread limits (issue #406); and the account's workflow roles (issues #241,
+-- #365 and #387).
+--
+-- The named **Model catalog** that stood here is gone (issue #475): workflow
+-- roles pick a model directly, account-wide and per bot (issue #387), and a
+-- subbot carries its own model configuration, so catalog entries were a second
+-- name for what those rows already hold.
 --
 -- The pane on a bot's conversation (screens/panel/bot_info, ADR 0016) is the
 -- per-bot view of the same rows; this page is the cross-bot one. Both write
--- through the same calls (`SetBotBinding`, `SetModelRegistryEntry`,
--- `DeleteModelRegistryEntry`), which are also what the settings bot uses over
--- IPC/MCP (`configure_bot_model`, `register_model`): nothing here is UI-only.
+-- through the same calls (`SetBotBinding`, `SetBotModelDefault`, `SetRoleBinding`),
+-- which are also what the settings bot uses over IPC/MCP (`configure_bot_model`,
+-- `set_role_binding`): nothing here is UI-only.
 --
--- A bot's model is picked from this device's catalog (`chat.catalog`), as the
--- composer's picker is; a pick of another agent's model takes that agent with
--- it, and an effort the picked model does not declare is let go rather than
--- refused. The registry's entries are checked by the engine, not here.
+-- A bot's model is picked from this device's catalog (`chat.catalog`, what its
+-- harnesses offer), as the composer's picker is; a pick of another agent's model
+-- takes that agent with it, and an effort the picked model does not declare is
+-- let go rather than refused. The engine checks every write, not here.
 
 local ds = require("@ds")
 local search = require("@app/screens/settings/search")
@@ -45,7 +49,6 @@ search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
 	{ key = "limits", title = ui.t("settings.bots.limits.title"), terms = ui.t("settings.bots.limits.terms") },
 	{ key = "roles", title = ui.t("settings.bots.roles.title"), terms = ui.t("settings.bots.roles.terms") },
-	{ key = "catalog", title = ui.t("settings.bots.catalog.title"), terms = ui.t("settings.bots.catalog.terms") },
 })
 
 -- Which bots are selected for a bulk change, by id (nothing: none).
@@ -53,25 +56,6 @@ local selected = ui.state("settings_bots_selected", {} :: { [string]: boolean })
 -- Bumped after a bulk pick, its picker (which holds no value of its own: what
 -- it applies went to the bots) goes back to saying what to do.
 local bulk_at = ui.state("settings_bots_bulk", 0)
--- The add form's fields: a name, the model it means (and the reasoning it
--- names, where that model declares one), and whose it is ("" every bot's).
-local new_label = ui.state("settings_bots_new_label", "")
-local new_model = ui.state("settings_bots_new_model", "")
-local new_effort = ui.state("settings_bots_new_effort", nil :: string?)
-local new_scope = ui.state("settings_bots_new_scope", "")
-local adding = ui.state("settings_bots_adding", false)
--- (An entry the engine refused, under its field.)
-local add_error = ui.state("settings_bots_add_error", "")
-
-local function agent_label(harness: string?): string
-	for _, h in chat_store.catalog:get().harnesses or {} do
-		if h.id == harness then
-			return h.label
-		end
-	end
-	return harness or ""
-end
-
 -- A model's value in the picker's spelling is "<agent>/<id>"; a binding keeps
 -- the id its agent declares, which may hold a `/` of its own (Pi's
 -- `opencode-go/deepseek-v4.1-flash`), so only the agent's own prefix comes off.
@@ -477,7 +461,15 @@ local RoleRow = ui.component(function(props: { row: subbots.RoleRow }): Node
 	local function choices(): { any }
 		local out: { any } = { { value = "", label = ui.t("settings.bots.roles.unbound") } }
 		for _, s in subbots.pickable() do
-			table.insert(out, { value = s.id, label = s.name, description = subbots.describe(s) })
+			-- What it is for comes first (issue #452): a role picker's job is to
+			-- choose the specialist, and the model it runs is a detail.
+			local hint = subbots.hint(s)
+			local model = subbots.describe(s)
+			table.insert(out, {
+				value = s.id,
+				label = s.name,
+				description = if hint then `{hint} · {model}` else model,
+			})
 		end
 		return out
 	end
@@ -616,12 +608,6 @@ local LimitRows = ui.component(function(): Node
 	end
 	return ds.Settings.Group {
 		row(
-			"perTurn",
-			"settings-bots-limits-per-turn",
-			ui.t("settings.bots.limits.per_turn"):get(),
-			ui.t("settings.bots.limits.per_turn_description"):get()
-		),
-		row(
 			"openPerBot",
 			"settings-bots-limits-open",
 			ui.t("settings.bots.limits.open_per_bot"):get(),
@@ -653,178 +639,17 @@ local function role_rows(): Node
 	}
 end
 
-local function remove_entry(entry: models.Entry)
-	models.remove(entry.id, entry.bot):after(function()
-		models.load()
-	end, function(err: any)
-		toast.show {
-			title = ui.t("settings.bots.catalog.failed"):get(),
-			body = said(err),
-			tone = "danger",
-		}
-	end)
-end
-
--- One catalog entry: its name, what it means and whose it is, and the way to
--- delete it.
-local function entry_row(entry: models.Entry): Node
-	local scope = if entry.bot then (if bot_of(entry.bot) then (bot_of(entry.bot) :: any).name else entry.bot) else ui.t("settings.bots.everyone"):get()
-	local reasoning = if entry.reasoning then ` · {entry.reasoning}` else ""
-	local model = entry.model or ui.t("settings.bots.model.none"):get()
-	return ds.Settings.Row {
-		label = entry.label,
-		description = `{agent_label(entry.harness)} · {model}{reasoning}`,
-		badge = ds.Badge { scope, tone = "neutral", size = "sm" },
-		control = ds.IconButton {
-			id = `settings-bots-remove-{entry.id}`,
-			icon = "trash-bin-minimalistic",
-			label = ui.t("settings.bots.catalog.remove", { label = entry.label }),
-			size = "sm",
-			tone = "quiet",
-			on_click = function()
-				remove_entry(entry)
-			end,
-		},
-	}
-end
-
--- Adding an entry: its name, the model it means (its agent comes with the
--- model) and whose arrangement it is. The engine checks the pick, so a model
--- this device does not offer is refused there, not guessed here.
-local function add_entry()
-	local label = new_label:get()
-	local value = new_model:get()
-	local scope = new_scope:get()
-	if label == "" or value == "" or adding:get() then
-		return
-	end
-	local m = catalog_model(value)
-	if m == nil then
-		return
-	end
-	adding:set(true)
-	add_error:set("")
-	models.set({
-		label = label,
-		bot = if scope ~= "" then scope else nil,
-		harness = m.harness or "",
-		model = declared(m.harness, value),
-		reasoning = new_effort:get(),
-	}):after(function()
-		adding:set(false)
-		new_label:set("")
-		new_model:set("")
-		new_effort:set(nil)
-		models.load()
-	end, function(err: any)
-		adding:set(false)
-		add_error:set(if type(err) == "table" and type(err.message) == "string" then err.message else ui.t("settings.bots.add.failed"):get())
-	end)
-end
-
-local function add_row(): Node
-	return ds.Settings.Row {
-		label = ui.t("settings.bots.add.title"),
-		description = ui.t("settings.bots.add.description"),
-		stacked = true,
-		control = ui.column {
-			w_full = true,
-			gap = "$space.2",
-			ui.div {
-				id = "settings-bots-add-label",
-				w_full = true,
-				ds.TextField {
-					value = new_label,
-					label = ui.t("settings.bots.add.name"),
-					placeholder = ui.t("settings.bots.add.placeholder"),
-					error = add_error,
-				},
-			},
-			ui.row {
-				gap = "$space.2",
-				items = "end",
-				ui.div {
-					id = "settings-bots-add-model",
-					shrink = 0,
-					ds.ModelSetting {
-						model = function(): string
-							return new_model:get()
-						end,
-						effort = function(): string?
-							return new_effort:get()
-						end,
-						none = ui.t("settings.bots.add.choose"),
-						label = ui.t("settings.bots.add.model"),
-						harnesses = harnesses,
-						models = catalog_models,
-						loading = catalog_loading,
-						on_write = function(value: string, effort: string?, _revert: () -> ())
-							new_model:set(value)
-							new_effort:set(effort)
-						end,
-					},
-				},
-				ui.div {
-					id = "settings-bots-add-scope",
-					shrink = 0,
-					ds.Select {
-						value = new_scope,
-						name = ui.t("settings.bots.add.scope"),
-						w = 160,
-						options = function(): { any }
-							local out: { any } = { { value = "", label = ui.t("settings.bots.everyone") } }
-							for _, b in sessions.bots:get() do
-								table.insert(out, { value = b.id, label = b.name })
-							end
-							return out
-						end,
-					},
-				},
-				ds.Button {
-					id = "settings-bots-add",
-					ui.t("settings.bots.add.action"),
-					tone = "secondary",
-					size = "sm",
-					disabled = function(): boolean
-						return adding:get() or new_label:get() == "" or new_model:get() == ""
-					end,
-					on_click = add_entry,
-				},
-			},
-		},
-	}
-end
-
 -- A row that says there is nothing to list yet.
 local function nothing(): Node
 	return ds.Settings.Row { label = ui.t("settings.bots.none") }
 end
 
--- The catalog, as `SetModelRegistryEntry` answered it last (the shared entries
--- first, then each bot's own).
-local entries = ui.computed(function(): { models.Entry }
-	local out: { models.Entry } = {}
-	for _, e in models.now:get().entries do
-		table.insert(out, e)
-	end
-	return out
-end)
-
-local function no_entries(): boolean
-	return #entries:get() == 0
-end
-
 function M.view(): Node
-	-- The catalog is this device's, read once while the page is up (as the
-	-- composer reads it); the registry once per look.
+	-- This device's models are the picker's, read once while the page is up (as
+	-- the composer reads them).
 	ui.effect(function()
 		if chat_store.catalog:get().state == "looking" then
 			pcall(chat_store.load_catalog)
-		end
-	end)
-	ui.effect(function()
-		if models.now:get().state ~= "ready" then
-			pcall(models.load)
 		end
 	end)
 	-- The shared bot default is its own setting, read once while the page is up
@@ -906,24 +731,6 @@ function M.view(): Node
 				}
 			),
 		},
-		ds.Settings.Section {
-			title = ui.t("settings.bots.catalog.title"),
-			description = ui.t("settings.bots.catalog.description"),
-			search.anchor(
-				"catalog",
-				ui.column {
-					w_full = true,
-					gap = "$space.2",
-					ds.Settings.Each(entries, entry_row, {
-						key = function(entry: models.Entry): string
-							return entry.id
-						end,
-					}),
-					ui.show(no_entries, ds.Settings.Group { nothing() }),
-				}
-			),
-		},
-		ds.Settings.Section { ds.Settings.Group { add_row() } },
 	}
 end
 

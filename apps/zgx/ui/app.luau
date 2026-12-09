@@ -21,6 +21,9 @@ require("@app/screens/language")
 if ui.shared("window", "onboarding"):peek() == "main" then
 	-- Plugins: their page in Settings, and what they're shown of Crosspond.
 	require("@app/screens/plugins")
+	-- A bot's browser tabs (issue #472): what the host asks of a page is
+	-- drained by this effect, once per window.
+	require("@app/screens/panel/browser_bot").install()
 	local shell = require("@app/screens/shell")
 	return shell()
 end

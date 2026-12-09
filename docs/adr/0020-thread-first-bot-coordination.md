@@ -57,8 +57,21 @@ work go to implementation threads.
    task ledger, thread-control mechanism or telemetry is added. How often bots
    actually use threads is a possible follow-up, out of scope here.
 
-## Consequences
+## Errata (issue #437)
 
+- **The call comes before the line.** Decision 2's "The bot acknowledges work in
+  one line, starts the thread, and ends its turn" ordered the acknowledgement
+  first, and a bot reading it could write a complete, satisfying line and end
+  the turn with the thread never started (a live Antigravity run did, and the
+  shape recurs in 3.1% of that bot's turns). The order is the other way round
+  now: `create_thread`/`start_task` is the turn's first act, the line reports
+  it afterwards, and a bot that cannot start the thread says so instead of
+  implying it is running. `VOICE`, `WORK_BOUNDARY`,
+  `CREATE_THREAD_DESCRIPTION` and its compact form say it. Nothing else about
+  the decision moves: the acknowledgement stays, and the split is still
+  guidance rather than machinery.
+
+## Consequences
 - A bot reading its prompt sees the line as a rule it can act on, and the tool
   it calls restates the same rule at the moment of choosing.
 - Ordinary small work moves out of the person's conversation by default, so the

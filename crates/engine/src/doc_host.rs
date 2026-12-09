@@ -226,6 +226,25 @@ impl EdgeConfig {
         })
     }
 
+    /// A host this device paired with (issue #436 §3, ADR 0038): its whole
+    /// `crosspond-sync://host:port?token=…&pin=…` string, so this engine
+    /// dials that machine exactly as it dialed the edge — one pinned
+    /// certificate, one bearer, the same rooms.
+    ///
+    /// The string is a credential: nothing here prints it.
+    pub fn paired_host(pairing: &str, device_id: impl Into<String>) -> Result<Self, String> {
+        let paired = zeron_sync::direct::Pairing::parse(pairing.trim())?;
+        let tls = zeron_sync::direct::pinned_client_config(&paired.fingerprint)?;
+        let http = zeron_sync::direct::pinned_http_client(&paired.fingerprint)?;
+        Ok(Self {
+            url: paired.base_url(),
+            token: Arc::new(zeron_rpc::StaticToken(paired.token)),
+            device_id: device_id.into(),
+            tls: Some(tls),
+            http: Some(http),
+        })
+    }
+
     /// The HTTPS client every edge call should use: the pinned one in direct
     /// mode, the caller's default otherwise.
     pub fn http(&self) -> Option<&reqwest::Client> {
@@ -400,10 +419,10 @@ struct DocHostInner {
     /// (issue #159).
     collaborations: OnceLock<crate::collaborations::CollaborationStore>,
     bot_threads: OnceLock<crate::bot_threads::BotThreads>,
-    /// The purpose-labelled models a thread may be started on (engine
-    /// assembly): `SetModelRegistryEntry` writes it, `SpawnBotThread` reads it
-    /// (issue #33).
-    model_registry: OnceLock<crate::model_registry::ModelRegistry>,
+    /// The device's shared bot default (engine assembly): `SetBotModelDefault`
+    /// writes it, and every turn that resolves an unpinned binding reads it
+    /// (issue #85, ADR 0026).
+    bot_model_default: OnceLock<crate::bot_model_default::BotModelDefault>,
     /// The search index over the bots' `memory/` folders (engine assembly).
     memory_index: OnceLock<crate::bot_memory::MemoryIndex>,
     bot_mentions: OnceLock<crate::bot_mentions::BotMentions>,
@@ -1599,7 +1618,7 @@ impl DocHost {
                 bot_turns: OnceLock::new(),
                 collaborations: OnceLock::new(),
                 bot_threads: OnceLock::new(),
-                model_registry: OnceLock::new(),
+                bot_model_default: OnceLock::new(),
                 memory_index: OnceLock::new(),
                 bot_mentions: OnceLock::new(),
                 automations: OnceLock::new(),
@@ -2018,16 +2037,15 @@ impl DocHost {
         self.inner.bot_threads.get().cloned()
     }
 
-    /// Wire the model registry (engine assembly): the calls that register a
-    /// catalog entry write it, and a subbot's model configuration picks from
-    /// it (issue #243: no thread resolves through one).
-    pub fn set_model_registry(&self, registry: crate::model_registry::ModelRegistry) {
-        let _ = self.inner.model_registry.set(registry);
+    /// Wire the device's shared bot default (engine assembly): every turn that
+    /// resolves an unpinned binding reads it (issue #85, ADR 0026).
+    pub fn set_bot_model_default(&self, store: crate::bot_model_default::BotModelDefault) {
+        let _ = self.inner.bot_model_default.set(store);
     }
 
-    /// The model registry, when this assembly has one.
-    pub fn model_registry(&self) -> Option<crate::model_registry::ModelRegistry> {
-        self.inner.model_registry.get().cloned()
+    /// That setting, when this assembly has one.
+    pub fn bot_model_default(&self) -> Option<crate::bot_model_default::BotModelDefault> {
+        self.inner.bot_model_default.get().cloned()
     }
 
     /// Wire the search index over the bots' `memory/` folders (engine
@@ -2539,6 +2557,18 @@ impl DocHost {
         // identity is the subbot, so its instructions are its own file and its
         // threads read them (ADR 0046).
         let as_subbot = bot.id != bot_id;
+        // The specialists this bot may run (issue #452): the same listing
+        // `ListSubbots {botId}` answers — its `worker` first, then its own and
+        // the shared ones — so a bot's own conversation can say which one a
+        // piece of work belongs to when it starts a thread. A listing that
+        // cannot be read costs the section, never the prompt.
+        let subbots: Option<Vec<zeron_proto::Subbot>> = match main_conversation {
+            true => workspace
+                .read_subbots()
+                .ok()
+                .map(|rows| crate::subbots::for_bot(&rows, &bot)),
+            false => None,
+        };
         let (prompt, problems) = if collaboration.is_some() {
             // A collaboration thread is a room the bot was invited into, not a
             // worker it started (issue #159, ADR 0036): the thread-started
@@ -2557,7 +2587,13 @@ impl DocHost {
                 _ => bots.prompt_with_links(&bot, main_conversation, &projects, standing),
             }
         } else {
-            bots.prompt_with_links(&bot, main_conversation, &projects, standing)
+            bots.prompt_with_links_and_subbots(
+                &bot,
+                main_conversation,
+                &projects,
+                standing,
+                subbots.as_deref(),
+            )
         };
         for path in problems {
             // One unreadable home file costs its section, not the bot: the
@@ -7340,8 +7376,8 @@ impl DocHost {
     fn apply_bot_model_default(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
         if let Some(bot) = self.collaboration_speaker(chat_id) {
             let default = self
-                .model_registry()
-                .and_then(|registry| registry.bot_default());
+                .bot_model_default()
+                .and_then(|store| store.get());
             let binding = crate::bots::effective_binding(&bot.backend, default.as_ref());
             let config = crate::bots::conversation_config(&binding);
             request.harness = Some(config.harness);
@@ -7373,8 +7409,8 @@ impl DocHost {
         // inherited) runs what it runs rather than falling back to the
         // harness's own default. Whatever the thread's own pick pinned stays.
         let default = self
-            .model_registry()
-            .and_then(|registry| registry.bot_default());
+            .bot_model_default()
+            .and_then(|store| store.get());
         let binding = if chat.is_bot_user_chat(bot.conversation_chat_id.as_deref()) {
             if crate::bots::pins_model(&bot.backend) {
                 return;

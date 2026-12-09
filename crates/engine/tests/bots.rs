@@ -95,6 +95,7 @@ struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<RunRequest>>>,
+    data_dir: std::path::PathBuf,
 }
 
 impl Rig {
@@ -123,6 +124,7 @@ impl Rig {
             core,
             prompts,
             requests,
+            data_dir: dir.to_path_buf(),
         }
     }
 
@@ -1624,8 +1626,7 @@ async fn a_blank_pinned_model_pins_nothing_and_takes_the_default() {
 
 /// Issue #85: the bot default goes through the same catalog check a bot's own
 /// binding does (a model this device does not offer is refused by name), and
-/// it is a setting of its own — it writes no registry entry — that a restart
-/// reads back.
+/// it is a setting of its own that a restart reads back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_bot_default_is_checked_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -1651,16 +1652,6 @@ async fn the_bot_default_is_checked_and_survives_a_restart() {
     )
     .await
     .expect("setBotModelDefault");
-    // The two defaults are separate: a bot default is not a thread default.
-    let registry = rig
-        .rpc(methods::LIST_MODEL_REGISTRY, json!({}))
-        .await
-        .expect("listModelRegistry");
-    assert_eq!(
-        registry["entries"].as_array().map(Vec::len),
-        Some(0),
-        "the bot default writes no registry entry: {registry}"
-    );
 
     rig.core.shutdown().await;
     drop(rig);
@@ -1672,7 +1663,75 @@ async fn the_bot_default_is_checked_and_survives_a_restart() {
         .expect("getBotModelDefault after a restart");
     assert_eq!(read["backend"]["model"], "mock-1");
     assert_eq!(read["backend"]["reasoning"], "high");
+    // Issue #475: the setting has a file of its own now, and it is the only
+    // thing there.
+    let path = second
+        .core
+        .doc_host
+        .bot_model_default()
+        .expect("the store")
+        .path()
+        .to_path_buf();
+    assert_eq!(path.file_name().unwrap(), "bot-model-default.json");
     second.core.shutdown().await;
+}
+
+/// Issue #475: the shared bot default used to sit beside the Model catalog in
+/// `model-registry.json`. A profile from a build with the catalog keeps the
+/// default the person chose and loses nothing else — the catalog's own rows
+/// are dropped, and no bot's binding changes with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retired_registry_file_lends_its_bot_default_and_loses_its_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    // A store root from an older build, written before any engine opens it. (It
+    // is where this engine keeps its stores, asked of a live one first.)
+    let store_root = {
+        let rig = Rig::new(dir.path());
+        let root = rig
+            .core
+            .doc_host
+            .bot_model_default()
+            .expect("the store")
+            .path()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        rig.core.shutdown().await;
+        drop(rig);
+        std::fs::remove_file(root.join("bot-model-default.json")).ok();
+        root
+    };
+    std::fs::write(
+        store_root.join("model-registry.json"),
+        json!({
+            "entries": [
+                { "id": "one", "label": "review", "harness": "mock", "model": "mock-1" },
+                { "id": "two", "label": "implementation", "harness": "mock" },
+            ],
+            "botDefault": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rig = Rig::new(dir.path());
+    let read = rig
+        .rpc(methods::GET_BOT_MODEL_DEFAULT, json!({}))
+        .await
+        .expect("getBotModelDefault");
+    assert_eq!(read["backend"]["model"], "mock-narrow", "{read}");
+    assert_eq!(read["backend"]["reasoning"], "minimal", "{read}");
+    // The removed catalog has no door left on the IPC.
+    for method in [
+        "ListModelRegistry",
+        "SetModelRegistryEntry",
+        "DeleteModelRegistryEntry",
+    ] {
+        assert!(
+            rig.rpc(method, json!({})).await.is_err(),
+            "{method} is still on the IPC"
+        );
+    }
+    rig.core.shutdown().await;
 }
 
 /// Issue #180: a bot the person talks to in more than one chat. Each chat runs
@@ -2202,6 +2261,427 @@ async fn an_answer_returns_to_the_chat_it_was_asked_in() {
     );
     assert_eq!(answered["expectationClosed"].as_str(), Some(expectation.as_str()));
     assert_ne!(answered["chatId"].as_str(), Some(ada_main.as_str()));
+
+    rig.core.shutdown().await;
+}
+
+// ---- a bot's own Dashboard script (issue #425, Phase 2) ----------------------
+
+/// Write `body` as `bot_id`'s `dashboard.luau`, in the home the engine made.
+fn write_dashboard(rig: &Rig, bot_id: &str, body: &str) -> std::path::PathBuf {
+    // (The bots' root the engine reads: `{data_dir}/bots/<bot>/dashboard.luau`.)
+    let home = zeron_engine::BotDashboards::new(&rig.data_dir).file_of(bot_id);
+    let home = home.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("dashboard.luau");
+    std::fs::write(&file, body).unwrap();
+    file
+}
+
+#[tokio::test]
+async fn a_bot_with_no_dashboard_script_is_missing_not_broken() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("umi", "You are Umi.").await;
+
+    let answer = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("getBotDashboard");
+    let dashboard = &answer["dashboard"];
+    assert_eq!(dashboard["state"], json!("missing"));
+    assert_eq!(dashboard["stamp"], json!(""));
+    assert!(dashboard["source"].is_null());
+    assert!(dashboard["error"].is_null());
+    assert!(
+        dashboard["file"].as_str().is_some_and(|file| file.ends_with("dashboard.luau")),
+        "{dashboard}"
+    );
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_bot_with_a_dashboard_script_is_served_it_with_a_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("umi", "You are Umi.").await;
+    write_dashboard(&rig, "umi", "return function() return ui.text 'hi' end");
+
+    let first = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("getBotDashboard");
+    let dashboard = &first["dashboard"];
+    assert_eq!(dashboard["state"], json!("ready"), "{dashboard}");
+    assert_eq!(dashboard["source"], json!("return function() return ui.text 'hi' end"));
+    let stamp = dashboard["stamp"].as_str().expect("a stamp").to_string();
+    assert!(!stamp.is_empty());
+
+    // (The same file is the same script again: a stamp is compared, not
+    // ordered, so an unchanged file never reloads a page.)
+    let again = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("getBotDashboard");
+    assert_eq!(again["dashboard"]["stamp"], json!(stamp));
+
+    // (Rewritten: another stamp, which is what the Dashboard follows.)
+    write_dashboard(&rig, "umi", "return function() return ui.text 'hello' end");
+    let changed = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("getBotDashboard");
+    assert_eq!(changed["dashboard"]["state"], json!("ready"));
+    assert_ne!(changed["dashboard"]["stamp"], json!(stamp));
+    assert_eq!(changed["dashboard"]["source"], json!("return function() return ui.text 'hello' end"));
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_dashboard_script_that_does_not_compile_is_named_with_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("umi", "You are Umi.").await;
+    write_dashboard(&rig, "umi", "return function( end");
+
+    let answer = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("getBotDashboard");
+    let dashboard = &answer["dashboard"];
+    assert_eq!(dashboard["state"], json!("broken"), "{dashboard}");
+    assert!(dashboard["source"].is_null(), "a broken file serves no script");
+    let error = dashboard["error"].as_str().expect("a reason");
+    assert!(error.contains("does not compile"), "{error}");
+    assert!(error.contains("dashboard.luau"), "{error}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn dashboards_are_listed_per_bot_and_an_unknown_bot_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("umi", "You are Umi.").await;
+    rig.bot_with_instructions("sora", "You are Sora.").await;
+    write_dashboard(&rig, "umi", "return function() return ui.text 'umi' end");
+
+    let listed = rig
+        .rpc(methods::LIST_BOT_DASHBOARDS, json!({}))
+        .await
+        .expect("listBotDashboards");
+    let rows = listed["dashboards"].as_array().expect("rows");
+    // (The settings bot every profile ships with is a row too: its own home
+    // has no script, so it is `missing` like Sora.)
+    assert!(rows.len() >= 2, "{listed}");
+    let states: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|row| (row["botId"].as_str().unwrap_or_default(), row["state"].as_str().unwrap_or_default()))
+        .collect();
+    assert!(states.contains(&("umi", "ready")), "{states:?}");
+    assert!(states.contains(&("sora", "missing")), "{states:?}");
+
+    let named = rig
+        .rpc(methods::LIST_BOT_DASHBOARDS, json!({ "botIds": ["sora"] }))
+        .await
+        .expect("listBotDashboards");
+    assert_eq!(named["dashboards"].as_array().map(Vec::len), Some(1), "{named}");
+
+    let refused = rig
+        .rpc(methods::GET_BOT_DASHBOARD, json!({ "botId": "nobody" }))
+        .await
+        .expect_err("an unknown bot");
+    assert!(refused.contains("nobody"), "{refused}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_dashboard_watch_sends_the_script_and_then_its_rewrite() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot_with_instructions("umi", "You are Umi.").await;
+    write_dashboard(&rig, "umi", "return function() return ui.text 'one' end");
+
+    // (`WatchBotDashboard` is a stream; ask the service directly so the test
+    // can read its frames without waiting for the stream to end.)
+    let zeron_rpc::RpcReply::Stream(mut stream) = rig
+        .core
+        .rpc_service()
+        .handle(methods::WATCH_BOT_DASHBOARD, json!({ "botId": "umi" }))
+        .await
+        .expect("watchBotDashboard")
+    else {
+        panic!("WatchBotDashboard is a stream");
+    };
+    let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .expect("a first frame")
+        .expect("a frame");
+    assert_eq!(first["dashboard"]["state"], json!("ready"), "{first}");
+    assert_eq!(first["dashboard"]["source"], json!("return function() return ui.text 'one' end"));
+    let stamp = first["dashboard"]["stamp"].as_str().expect("a stamp").to_string();
+
+    // (The hub installs its OS watch on a worker of its own; a write before
+    // that is caught by the rescan the hub sends as it goes live.)
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    // (The file changes: the watch sends the new script at its new stamp.)
+    write_dashboard(&rig, "umi", "return function() return ui.text 'two' end");
+    let next = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = stream.next().await?;
+            if frame["dashboard"]["stamp"] != json!(stamp) {
+                return Some(frame);
+            }
+        }
+    })
+    .await
+    .expect("a changed frame")
+    .expect("a frame");
+    assert_eq!(next["dashboard"]["source"], json!("return function() return ui.text 'two' end"));
+
+    // (Deleted: the Dashboard falls back to its default.)
+    let file = write_dashboard(&rig, "umi", "return function() return ui.text 'two' end");
+    std::fs::remove_file(&file).unwrap();
+    let gone = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame = stream.next().await?;
+            if frame["dashboard"]["state"] == json!("missing") {
+                return Some(frame);
+            }
+        }
+    })
+    .await
+    .expect("a missing frame")
+    .expect("a frame");
+    assert_eq!(gone["dashboard"]["state"], json!("missing"));
+    rig.core.shutdown().await;
+}
+
+/// Issue #455: a bot opens a top-level conversation of its own, through the
+/// engine's agent-facing `NewBotConversation`. The chat is the bot's, a
+/// user-facing one (`BotChatKind::Chat`), runs the bot's binding, and records
+/// which of the bot's chats opened it — engine-stamped provenance, never the
+/// caller's word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_opens_a_top_level_conversation_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let main = rig.bot_with_instructions("ada", "Be terse.").await;
+    // A second chat the person made, so the bot has more than its main one to
+    // open from.
+    let second = rig.new_chat("ada").await;
+
+    let opened = rig
+        .as_agent(
+            &second,
+            methods::NEW_BOT_CONVERSATION,
+            json!({ "title": "Invoice triage" }),
+        )
+        .await
+        .expect("a bot's own conversation opens one");
+    let chat_id = opened["chatId"]
+        .as_str()
+        .expect("the new chat's id")
+        .to_string();
+    assert_eq!(opened["created"], json!(true));
+
+    let row = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+    assert_eq!(
+        row.bot_chat_kind,
+        Some(zeron_proto::BotChatKind::Chat),
+        "a bot-opened conversation is user-facing, not a thread"
+    );
+    assert_eq!(row.parent_chat_id, None, "it is top-level, not nested");
+    assert_eq!(row.title.as_deref(), Some("Invoice triage"));
+    assert_eq!(
+        row.created_by_chat_id.as_deref(),
+        Some(second.as_str()),
+        "the chat that opened it is recorded, engine-stamped"
+    );
+    let home = zeron_engine::bots::BotStore::home_cwd("ada");
+    assert_eq!(row.cwd.as_deref(), Some(home.as_str()));
+    assert_eq!(
+        row.config.as_ref().and_then(|c| c.model.as_deref()),
+        Some("mock-1"),
+        "it runs the bot's binding"
+    );
+    // The bot's main conversation did not move, and the new chat is one of the
+    // bot's user-facing chats.
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert_eq!(bot.conversation_chat_id.as_deref(), Some(main.as_str()));
+    assert!(row.is_bot_user_chat_of(&bot));
+
+    // A retry naming the chat it made returns that chat, not a second one, and
+    // reports it was not created again.
+    let again = rig
+        .as_agent(
+            &second,
+            methods::NEW_BOT_CONVERSATION,
+            json!({ "chatId": chat_id }),
+        )
+        .await
+        .expect("a retry");
+    assert_eq!(again["chatId"], json!(chat_id));
+    assert_eq!(again["created"], json!(false));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #455: only a bot's own conversation opens one for it. A thread it
+/// started carries the bot's id but is not where the person talks to the bot,
+/// and a plain chat is nobody's conversation — both are refused by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_or_a_plain_chat_opens_no_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let main = rig.bot_with_instructions("ada", "Be terse.").await;
+
+    // A thread of the bot: a child chat, refused as the caller's own
+    // conversation.
+    let thread = rig
+        .as_agent(
+            &main,
+            methods::SPAWN_BOT_THREAD,
+            json!({ "brief": "sweep the pond" }),
+        )
+        .await
+        .expect("spawnBotThread");
+    let child = thread["childChatId"].as_str().expect("a child chat").to_string();
+    let refused = rig
+        .as_agent(
+            &child,
+            methods::NEW_BOT_CONVERSATION,
+            json!({ "title": "another" }),
+        )
+        .await
+        .expect_err("a thread is not the bot's own conversation");
+    assert!(
+        refused.contains("not ada's conversation") || refused.contains("not a bot's"),
+        "{refused}"
+    );
+
+    // The person's own chat: no bot at all.
+    let mine = rig.core.device_id.clone();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": "mine",
+            "deviceId": mine,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat");
+    let refused = rig
+        .as_agent("mine", methods::NEW_BOT_CONVERSATION, json!({}))
+        .await
+        .expect_err("a person's chat opens none");
+    assert!(refused.contains("isn't a bot's conversation"), "{refused}");
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #455, with #425's constraint: a bot cannot fill the sidebar. The
+/// count cap is on the chats a bot may *hold* — the person's own chats count
+/// toward it, so a bot filling an already-busy bot's row is refused, and it is
+/// refused by name with the number that is enforced.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_cannot_hold_more_conversations_than_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let main = rig.bot_with_instructions("ada", "Be terse.").await;
+
+    // Fill the bot's row to one below the cap with the person's own chats (the
+    // main conversation is the first). A person may open these freely; what
+    // the cap then guards is the bot adding to them unattended.
+    loop {
+        let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+        let held = rig
+            .core
+            .workspace
+            .read_chats()
+            .unwrap()
+            .iter()
+            .filter(|c| c.is_bot_user_chat_of(&bot))
+            .count();
+        if held >= zeron_proto::MAX_BOT_CHATS - 1 {
+            break;
+        }
+        rig.new_chat("ada").await;
+    }
+
+    // One more is still admitted: the row is one below the cap.
+    let opened = rig
+        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+        .await
+        .expect("one below the cap is admitted");
+    assert_eq!(opened["created"], json!(true));
+
+    // Now the count bites, and the refusal names the number.
+    let refused = rig
+        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+        .await
+        .expect_err("a bot at its cap is refused");
+    assert!(
+        refused.contains(&format!("the limit is {}", zeron_proto::MAX_BOT_CHATS)),
+        "{refused}"
+    );
+    assert!(refused.contains("already has"), "{refused}");
+
+    // The person can still open one: the bound is on what a bot does, not on
+    // their own deliberate press.
+    let over = rig.new_chat("ada").await;
+    let row = rig.core.workspace.chat(&over).unwrap().unwrap();
+    assert_eq!(row.created_by_chat_id, None, "a person's chat records no opener");
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    assert!(row.is_bot_user_chat_of(&bot));
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #455: the rate limit is on what a bot opens *for itself* in a rolling
+/// day, which is the unattended case #425 is about. A bot at its daily limit is
+/// refused by name; a chat the person opened for the same bot on the same day
+/// does not count against it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daily_rate_counts_only_what_the_bot_opened_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let main = rig.bot_with_instructions("ada", "Be terse.").await;
+    // Room under the count cap so the rate is what bites: `CHATS_PER_DAY` is
+    // smaller than `MAX_BOT_CHATS - 1`, so the daily rate is reached first.
+
+    // The person opens a chat: it records no opener and never counts.
+    let _persons = rig.new_chat("ada").await;
+
+    for n in 0..zeron_proto::CHATS_PER_DAY {
+        rig.as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+            .await
+            .unwrap_or_else(|error| panic!("open {n} of the day: {error}"));
+    }
+    let refused = rig
+        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+        .await
+        .expect_err("past the daily rate a bot is refused");
+    assert!(
+        refused.contains(&format!("the limit is {}", zeron_proto::CHATS_PER_DAY)),
+        "{refused}"
+    );
+    assert!(refused.contains("hours"), "{refused}");
+
+    // The person can still open one — and it does not reset or consume the
+    // bot's own budget, which is spent against the bot's opens alone.
+    rig.new_chat("ada").await;
+    let refused_again = rig
+        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+        .await
+        .expect_err("the person's chat did not spend the bot's budget");
+    assert!(
+        refused_again.contains(&format!("the limit is {}", zeron_proto::CHATS_PER_DAY)),
+        "{refused_again}"
+    );
 
     rig.core.shutdown().await;
 }

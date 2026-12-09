@@ -4,6 +4,9 @@
 -- host calls answered by ui/settings_stub.luau.
 
 local SIDE = "#shell-sidebar"
+-- (The foot itself: the list's rows may name this computer too, as a device
+-- group's header and a chat's second line do.)
+local FOOT = "#shell-sidebar >> #sidebar-foot"
 local SIGNED_OUT_PAGE = "Sign in to show up as yourself across Crosspond."
 
 local function open(command: string): any
@@ -21,12 +24,17 @@ end
 
 test("restoring: the sidebar's foot says no workspace of its own", function()
 	local app = open("settings_stub.restoring")
-	expect(shows(app, SIDE, "Local")).to_be(false)
+	-- (The row is there, its name empty: nothing is claimed about who you are.)
+	expect(shows(app, FOOT, "MacBook Pro")).to_be(false)
+	expect(shows(app, FOOT, "This computer")).to_be(false)
 end)
 
-test("signed out, said by the engine: the sidebar's foot says Local", function()
+-- (This machine's name, from its own device row: `"Local"` is a
+-- connection scope, not a computer — issue #436 §4.)
+test("signed out, said by the engine: the sidebar's foot says this machine's name", function()
 	local app = open("settings_stub.signed_out")
-	expect(shows(app, SIDE, "Local")).to_be(true)
+	expect(shows(app, FOOT, "MacBook Pro")).to_be(true)
+	expect(shows(app, SIDE, "Local")).to_be(false)
 end)
 
 test("restoring: the Account page isn't the signed-out one", function()

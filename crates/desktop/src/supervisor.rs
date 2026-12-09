@@ -6,11 +6,13 @@
 //! **task** (or, without a task, each thread) one Linux GUI machine, started on
 //! the first `desktop` call and used through it until the work is done.
 //!
-//! The machine is a smolvm microVM, an **external runtime**: smolvm is fetched
-//! and verified by `scripts/desktop/install-smolvm.sh`, not bundled. Its
-//! bundled `libkrunfw` carries a Linux kernel under GPL-2.0, so Crosspond
-//! (MIT) points at it instead of redistributing it — and the bundled kernel is
-//! never the copy on this disk that a person is asked to trust.
+//! The machine is a smolvm microVM, an **external runtime**: smolvm is
+//! upstream's release, fetched and verified by the engine on first use
+//! ([`crate::runtime`], issue #474) into `{data dir}/runtime/smolvm-<version>`,
+//! not bundled. Its bundled `libkrunfw` carries a Linux kernel under GPL-2.0,
+//! so Crosspond (MIT) points at it instead of redistributing it — and the
+//! bundled kernel is never the copy on this disk that a person is asked to
+//! trust.
 //!
 //! What is guaranteed here, in the order a reviewer should check it:
 //!
@@ -33,8 +35,19 @@
 //! start. Its version must equal the engine's ([`Supervisor::helper_version`]):
 //! a machine running a helper from another build is stopped rather than used,
 //! because the two halves of the protocol are deployed as one.
+//!
+//! # Where the runtime comes from (issue #474)
+//!
+//! Three answers, in this order, and [`Supervisor::runtime`] is the one place
+//! that decides them: an explicit [`DesktopSettings::smolvm`] (a path, or a
+//! word on `PATH` — the developer's and the offline machine's answer); else
+//! the pinned runtime this engine fetched into the data dir; else a fetch,
+//! on the first `desktop` call that needs a machine, from a pinned and
+//! checksum-verified archive ([`crate::runtime`]). `PATH` is still looked at
+//! last so a hand-installed `scripts/desktop/install-smolvm.sh` keeps working
+//! untouched.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -47,6 +60,7 @@ use crate::environment::{
     DEFAULT_IMAGE, DesktopSettings, HELPER_BINARY, HELPER_MOUNT, LaunchSpec, START_SCRIPT,
 };
 use crate::rfb::{Framebuffer, RfbClient};
+use crate::runtime::RuntimeStatus;
 
 /// The state a machine can be in. The words match the Cloud provider contract
 /// (`edge/src/cloud/sandbox-provider.ts`) so a UI can draw both the same way.
@@ -164,8 +178,20 @@ pub struct Supervisor {
     /// Short-lived display tickets (issue #412: the display is unauthenticated,
     /// so a ticket stands in for Crosspond's authentication).
     tickets: Mutex<HashMap<String, Ticket>>,
+    /// Who has the machine's pointer and keyboard right now (issue #442): the
+    /// person, when they took it over from the live viewer, so the agent's own
+    /// input is refused with a reason instead of fighting them. Kept in memory
+    /// and cleared with the machine: an engine that restarts holds no takeover.
+    takeovers: Mutex<HashSet<String>>,
     /// How long ago a machine was last used; a test may move it forward.
     clock: Clock,
+    /// The runtime a start would use, and how a bootstrap of it is going
+    /// (issue #474): `None` until someone asks, so a device that never opens
+    /// a machine never looks at the network.
+    runtime: Arc<Mutex<Option<RuntimeStatus>>>,
+    /// One bootstrap at a time: two owners starting at once share the one
+    /// download rather than racing two into the same folder.
+    bootstrapping: Mutex<()>,
     /// Whether a start waits for the display port to answer. A caller with a
     /// fake runtime (tests) turns the wait off; production always waits.
     display_probe: std::sync::atomic::AtomicBool,
@@ -174,6 +200,12 @@ pub struct Supervisor {
 struct Ticket {
     owner: String,
     expires: Instant,
+}
+
+impl Ticket {
+    fn live(&self, now: Instant) -> bool {
+        self.expires > now
+    }
 }
 
 /// Where `now` comes from: a real clock, or a test's own.
@@ -205,7 +237,10 @@ impl Supervisor {
             pending_worktrees: Mutex::new(HashMap::new()),
             starting: Mutex::new(()),
             tickets: Mutex::new(HashMap::new()),
+            takeovers: Mutex::new(HashSet::new()),
             clock: Clock::default(),
+            runtime: Arc::new(Mutex::new(None)),
+            bootstrapping: Mutex::new(()),
             display_probe: std::sync::atomic::AtomicBool::new(true),
         })
     }
@@ -223,6 +258,11 @@ impl Supervisor {
         std::fs::write(DesktopSettings::path(&self.data_dir), bytes)
             .map_err(|err| DesktopError::Io(format!("can't write the desktop settings: {err}")))?;
         *self.settings.lock().await = settings;
+        // The answer to "which runtime?" depends on `smolvm` (issue #474), so a
+        // remembered answer is stale the moment the setting changes: forget it
+        // rather than keep pointing a start at the runtime the person just
+        // replaced.
+        *self.runtime.lock().await = None;
         Ok(())
     }
 
@@ -368,7 +408,63 @@ impl Supervisor {
         }
         let (width, height) = settings.dimensions();
         let slot = self.next_port(&settings).await?;
-        let mut spec = LaunchSpec::new(owner, &settings, &self.helper_dir, &self.engine_id);
+        // The row goes in **before** the runtime is resolved, so a clean
+        // install's first fetch is visible as a machine being provisioned
+        // instead of a status that says there is none (issue #474): the pane
+        // reads `DesktopStatus` while `desktop start` is still downloading.
+        // Its machine name is a placeholder — nothing of it reaches smolvm —
+        // and the real one replaces it below, once there is a runtime to
+        // start it with.
+        let placeholder = LaunchSpec::named(
+            &format!("crosspond-{}", crate::environment::slug(owner)),
+            owner,
+            &settings,
+            &self.helper_dir,
+            &self.engine_id,
+            "smolvm",
+        );
+        let mut machine = Desktop {
+            owner: owner.to_owned(),
+            is_task,
+            machine: placeholder.name,
+            state: State::Provisioning,
+            reason: None,
+            vnc_port: slot,
+            width,
+            height,
+            helper_version: None,
+            started_at: chrono::Utc::now(),
+            last_used: None,
+            worktree: None,
+        };
+        self.machines
+            .lock()
+            .await
+            .insert(owner.to_owned(), machine.clone());
+        // Now the runtime: an explicit setting, the fetched copy, `PATH`, else
+        // a bootstrap whose progress `runtime_status` reports.
+        let program = match self.program().await {
+            Ok(program) => program,
+            Err(err) => {
+                // Nothing to start with: the row keeps the reason, so the pane
+                // says why rather than nothing at all.
+                machine.state = State::Error;
+                machine.reason = Some(err.to_string());
+                self.machines
+                    .lock()
+                    .await
+                    .insert(owner.to_owned(), machine.clone());
+                return Err(err);
+            }
+        };
+        let mut spec = LaunchSpec::named(
+            &format!("crosspond-{}", crate::environment::slug(owner)),
+            owner,
+            &settings,
+            &self.helper_dir,
+            &self.engine_id,
+            &program,
+        );
         spec.vnc_port = slot;
         // Only a folder a caller explicitly named: the machine has no other
         // view of this host. It may have been recorded on an earlier row (a
@@ -387,20 +483,8 @@ impl Supervisor {
         if let Some(worktree) = worktree.as_deref() {
             spec.share(worktree, "/workspace");
         }
-        let machine = Desktop {
-            owner: owner.to_owned(),
-            is_task,
-            machine: spec.name.clone(),
-            state: State::Provisioning,
-            reason: None,
-            vnc_port: slot,
-            width,
-            height,
-            helper_version: None,
-            started_at: chrono::Utc::now(),
-            last_used: None,
-            worktree,
-        };
+        machine.machine = spec.name.clone();
+        machine.worktree = worktree;
         self.machines
             .lock()
             .await
@@ -411,6 +495,7 @@ impl Supervisor {
             Ok(()) => {
                 if let Some(machine) = machines.get_mut(owner) {
                     machine.state = State::Ready;
+                    machine.reason = None;
                     machine.last_used = Some(self.clock.now());
                 }
                 Ok(machines.get(owner).cloned().unwrap_or(machine))
@@ -591,9 +676,24 @@ impl Supervisor {
     }
 
     /// The machine `owner` has (`None` when it has none), without starting one.
+    ///
+    /// Only a **live** machine: a row that failed to start is not something a
+    /// ticket, an `exec` or an input can be sent to. What a reader that must
+    /// show the failure instead ([`Self::row`]) asks for is the row as it is.
     pub async fn get(&self, owner: &str) -> Option<Desktop> {
         let machines = self.machines.lock().await;
         machines.get(owner).filter(|m| m.state.live()).cloned()
+    }
+
+    /// The row `owner` has, whatever state it is in — including `error`, so a
+    /// start that failed can say why where the pane looks (issue #474). An
+    /// owner with no row at all is `None`.
+    pub async fn row(&self, owner: &str) -> Option<Desktop> {
+        let machines = self.machines.lock().await;
+        machines
+            .get(owner)
+            .filter(|m| !matches!(m.state, State::Stopped | State::Deleted))
+            .cloned()
     }
 
     /// Every machine this engine holds.
@@ -615,6 +715,7 @@ impl Supervisor {
             .lock()
             .await
             .retain(|_, ticket| ticket.owner != owner);
+        self.takeovers.lock().await.remove(owner);
         let Some(mut machine) = machine else {
             return Ok(());
         };
@@ -756,6 +857,11 @@ impl Supervisor {
 
     /// Hand out a display ticket: a viewer or the screenshot uses this, and the
     /// ticket is what stands in for the missing RFB authentication.
+    ///
+    /// A ticket is **spent once**: [`Self::redeem`] takes it out of the table,
+    /// so the string that opened one viewer cannot open a second. The live
+    /// viewer therefore asks for one per connection (and again when a ticket
+    /// expires), which is what its 2-minute lifetime is for.
     pub async fn ticket(&self, owner: &str) -> Result<(String, u16)> {
         let machine = self
             .get(owner)
@@ -772,13 +878,27 @@ impl Supervisor {
         Ok((id, machine.vnc_port))
     }
 
-    /// Whether a ticket is good, and for which machine's port. Every viewer
-    /// connection and every screenshot passes through this.
-    pub async fn redeem(&self, ticket: &str) -> Option<u16> {
+    /// Who a ticket was minted for, without spending it: what the engine
+    /// reads to know whose display a viewer is asking for (the ticket is the
+    /// authority; the caller never names the owner). `None` once it is spent
+    /// or expired, which is why it is read *before* [`Self::live`] redeems it.
+    pub async fn owner_of_ticket(&self, ticket: &str) -> Option<String> {
         let now = self.clock.now();
         let tickets = self.tickets.lock().await;
         let ticket = tickets.get(ticket)?;
-        if ticket.expires <= now {
+        ticket.live(now).then(|| ticket.owner.clone())
+    }
+
+    /// Whether a ticket is good, and for which machine's port. Every viewer
+    /// connection and every screenshot passes through this, and **spends the
+    /// ticket**: the same string is refused the second time.
+    ///
+    /// An expired ticket is refused the same way a spent one is (`None`), which
+    /// is what the viewer says as "ask for the screen again".
+    pub async fn redeem(&self, ticket: &str) -> Option<u16> {
+        let now = self.clock.now();
+        let ticket = self.tickets.lock().await.remove(ticket)?;
+        if !ticket.live(now) {
             return None;
         }
         self.machines
@@ -787,6 +907,56 @@ impl Supervisor {
             .get(&ticket.owner)
             .filter(|m| m.state == State::Ready)
             .map(|m| m.vnc_port)
+    }
+
+    /// The port a ticket names, **without** spending it: for the one call the
+    /// viewer makes with a ticket it already holds (an input event on the
+    /// connection the ticket opened). A ticket that was spent or expired is
+    /// still refused, because it is no longer in the table.
+    pub async fn look(&self, ticket: &str) -> Option<u16> {
+        let now = self.clock.now();
+        let tickets = self.tickets.lock().await;
+        let ticket = tickets.get(ticket)?;
+        if !ticket.live(now) {
+            return None;
+        }
+        self.machines
+            .lock()
+            .await
+            .get(&ticket.owner)
+            .filter(|m| m.state == State::Ready)
+            .map(|m| m.vnc_port)
+    }
+
+    /// Who holds the machine right now: `false` until the person takes it
+    /// over from the live viewer.
+    pub async fn taken_over(&self, owner: &str) -> bool {
+        self.takeovers.lock().await.contains(owner)
+    }
+
+    /// The person takes the machine's pointer and keyboard (`on`) or gives
+    /// them back. Answers whether that changed anything.
+    ///
+    /// This is not a lock: the agent is not blocked, its input calls are
+    /// refused by name while the takeover holds, so a person dragging a slider
+    /// is not fought by an agent's click at the same moment.
+    pub async fn take_over(&self, owner: &str, on: bool) -> bool {
+        let mut taken = self.takeovers.lock().await;
+        if on {
+            taken.insert(owner.to_owned())
+        } else {
+            taken.remove(owner)
+        }
+    }
+
+    /// The agent's input, refused while the person has the machine.
+    async fn refuse_if_taken_over(&self, owner: &str) -> Result<()> {
+        if self.taken_over(owner).await {
+            return Err(DesktopError::refused(
+                "the person is operating this GUI machine from the app's viewer right now, so its input belongs to them; wait for them to let go (or ask them to) and try again",
+            ));
+        }
+        Ok(())
     }
 
     /// One screenshot, straight from the host's framebuffer.
@@ -806,13 +976,59 @@ impl Supervisor {
         max_side: Option<u32>,
     ) -> Result<Framebuffer> {
         let (ticket, _port) = self.ticket(owner).await?;
-        self.screenshot_with_ticket(owner, &ticket, crop, max_side)
+        let shot = self
+            .screenshot_with_ticket(owner, &ticket, crop, max_side)
             .await
-            .map(|(_, frame)| frame)
+            .map(|(_, frame)| frame);
+        // (The ticket was minted for this one shot: whatever came of it, it is
+        // not left lying around unspent.)
+        let _ = self.redeem(&ticket).await;
+        shot
+    }
+
+    /// Follow a display ticket as a **live** session: the gate is passed once
+    /// (which spends the ticket, as every connection does), then the frames
+    /// come on that one connection until `stop` says otherwise.
+    ///
+    /// Each item is what changed: `(x, y, w, h, rgba)` — one rectangle,
+    /// because RFB delivers rectangles and a viewer blits them into the
+    /// picture it already has. A whole frame is asked for first, so a viewer
+    /// that joins late is not left with holes; after that the requests are
+    /// incremental and a quiet guest sends nothing (an empty update is not
+    /// forwarded: there is nothing to draw).
+    ///
+    /// This is the same gate as the screenshot's — the loopback RFB port has
+    /// no authentication, so the engine is the only way in — and the
+    /// connection closes when the returned receiver is dropped, so a viewer
+    /// that goes away costs nothing.
+    pub async fn live(&self, owner: &str, ticket: &str) -> Result<LiveSession> {
+        let port = self.redeem(ticket).await.ok_or_else(|| {
+            DesktopError::refused("that display ticket has expired: ask for the screen again")
+        })?;
+        self.get(owner)
+            .await
+            .filter(|machine| machine.vnc_port == port)
+            .ok_or_else(|| DesktopError::refused(format!("there is no GUI machine for {owner}")))?;
+        self.touch(owner).await;
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        // The viewer's end of this session: dropped by whoever holds it (the
+        // engine's stream, when its consumer goes), which is what stops the
+        // blocking thread — and with it the RFB connection — even for a guest
+        // that never draws again.
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let watching = alive.clone();
+        tokio::task::spawn_blocking(move || {
+            live_loop(port, watching, tx);
+        });
+        Ok(LiveSession { frames: rx, alive })
     }
 
     /// One screenshot for a ticket a caller was given: the display's own gate,
-    /// exactly as the live viewer will pass through it.
+    /// exactly as the live viewer passes through it.
+    ///
+    /// The ticket is **looked at**, not spent: a screenshot is taken on a
+    /// connection this call opens and closes, and the caller's ticket is the
+    /// viewer's own (spending it here would close a viewer already open).
     pub async fn screenshot_with_ticket(
         &self,
         owner: &str,
@@ -820,7 +1036,7 @@ impl Supervisor {
         crop: Option<(u16, u16, u16, u16)>,
         max_side: Option<u32>,
     ) -> Result<(u16, Framebuffer)> {
-        let port = self.redeem(ticket).await.ok_or_else(|| {
+        let port = self.look(ticket).await.ok_or_else(|| {
             DesktopError::refused("that display ticket has expired: ask for the screen again")
         })?;
         self.get(owner)
@@ -900,6 +1116,7 @@ impl Supervisor {
     /// commands, for what neither reaches (a canvas, a custom-drawn UI). It
     /// holds the display port no longer than the events themselves.
     pub async fn input(&self, owner: &str, request: &serde_json::Value) -> Result<()> {
+        self.refuse_if_taken_over(owner).await?;
         let machine = self
             .get(owner)
             .await
@@ -908,18 +1125,93 @@ impl Supervisor {
         let action = request["action"].as_str().unwrap_or_default().to_owned();
         let spec = request.clone();
         self.touch(owner).await;
+        self.act(port, action, spec).await
+    }
+
+    /// The person's own input, from the app's live viewer: the same display,
+    /// the same events, but **not** refused by a takeover — this is the
+    /// takeover. It takes a display ticket like everything else does, and the
+    /// ticket is a viewer's (minted when its connection opened), so an input
+    /// event cannot outlive the connection that owns it.
+    ///
+    /// `pointer` carries `{x, y, buttons?, wheel?}` and `key` carries
+    /// `{keysym, down}` or a chord in `key`; both are the display's own
+    /// devices, which is the point: a person is not typing into a tree.
+    pub async fn person_input(&self, owner: &str, request: &serde_json::Value) -> Result<()> {
+        let machine = self
+            .get(owner)
+            .await
+            .ok_or_else(|| DesktopError::refused(format!("there is no GUI machine for {owner}")))?;
+        let port = machine.vnc_port;
+        let action = request["action"].as_str().unwrap_or_default().to_owned();
+        let spec = request.clone();
+        self.touch(owner).await;
+        self.act(port, action, spec).await
+    }
+
+    /// Send one input request down the machine's RFB connection.
+    async fn act(&self, port: u16, action: String, spec: serde_json::Value) -> Result<()> {
         tokio::task::spawn_blocking(move || {
+            let number = |key: &str| spec[key].as_u64().unwrap_or(0);
+            let coordinates = || {
+                (
+                    number("x").min(u64::from(u16::MAX)) as u16,
+                    number("y").min(u64::from(u16::MAX)) as u16,
+                )
+            };
             let mut client = RfbClient::connect(("127.0.0.1", port))
                 .map_err(|err| DesktopError::Io(format!("the display refused input: {err}")))?;
             let outcome = match action.as_str() {
                 "key" => crate::input::press(&mut client, spec["key"].as_str().unwrap_or_default()),
+                "key_event" => {
+                    let keysym = spec["keysym"].as_u64().unwrap_or(0) as u32;
+                    if keysym == 0 {
+                        return Err(DesktopError::refused(
+                            "`key_event` needs a `keysym` (an X11 keysym)",
+                        ));
+                    }
+                    let down = spec["down"].as_bool().unwrap_or(false);
+                    crate::input::key_event(&mut client, keysym, down)
+                }
                 "type" => {
                     crate::input::type_text(&mut client, spec["text"].as_str().unwrap_or_default())
                 }
                 "click" => {
-                    let x = spec["x"].as_u64().unwrap_or(0) as u16;
-                    let y = spec["y"].as_u64().unwrap_or(0) as u16;
+                    let (x, y) = coordinates();
                     crate::input::click(&mut client, x, y)
+                }
+                "pointer" => {
+                    let (x, y) = coordinates();
+                    crate::input::pointer(
+                        &mut client,
+                        crate::input::Pointer {
+                            x,
+                            y,
+                            buttons: spec["buttons"].as_u64().unwrap_or(0) as u8,
+                            wheel: spec["wheel"].as_i64().unwrap_or(0) as i32,
+                        },
+                    )
+                }
+                "wheel" => {
+                    // A wheel step where the pointer already is: a caller that
+                    // knows the position sends `pointer` instead. Both names
+                    // are taken (`wheel` is what the viewer sends, `dy` what a
+                    // hand-written call may say), so neither spelling is
+                    // silently a no-op.
+                    let steps = spec["wheel"]
+                        .as_i64()
+                        .or_else(|| spec["dy"].as_i64())
+                        .unwrap_or(0);
+                    let (x, y) = coordinates();
+                    crate::input::pointer(
+                        &mut client,
+                        crate::input::Pointer {
+                            x,
+                            y,
+                            buttons: spec["buttons"].as_u64().unwrap_or(0) as u8,
+                            wheel: steps as i32,
+                        },
+                    )
                 }
                 other => {
                     return Err(DesktopError::refused(format!(
@@ -1030,13 +1322,117 @@ impl Supervisor {
         Ok(output.trim().to_owned())
     }
 
-    async fn run_smolvm(&self, args: &[&str]) -> Result<String> {
-        let settings = self.settings().await;
-        let program = if settings.smolvm.trim().is_empty() {
-            "smolvm".to_owned()
-        } else {
-            settings.smolvm.clone()
+    /// The program a machine runs, resolving (and on a clean install fetching)
+    /// the pinned runtime when nothing else says otherwise.
+    ///
+    /// This is the whole of issue #474's decision, in one place: an explicit
+    /// setting wins and is used as given; else the pinned runtime already under
+    /// `{data dir}/runtime`; else a `smolvm` a person put on `PATH` themselves
+    /// (what `scripts/desktop/install-smolvm.sh` used to leave them to do); else
+    /// the bootstrap, which downloads, verifies and installs the pinned release
+    /// and says why when it cannot.
+    pub async fn program(&self) -> Result<String> {
+        if let Some(status) = self.runtime_status().await
+            && let Some(path) = status.path.as_deref()
+        {
+            return Ok(path.to_owned());
+        }
+        let status = self.bootstrap_runtime().await;
+        match status.path.as_deref() {
+            Some(path) if status.usable() => Ok(path.to_owned()),
+            _ => Err(DesktopError::refused(status.reason.clone().unwrap_or_else(
+                || "no GUI machine runtime is available".to_owned(),
+            ))),
+        }
+    }
+
+    /// Where the runtime stands right now, without touching the network: an
+    /// explicit setting, an installed pinned runtime, or a `smolvm` on `PATH`.
+    /// `None` only when nothing at all could be found — the one answer that
+    /// means "fetch it", which only a start does.
+    pub async fn runtime_status(&self) -> Option<RuntimeStatus> {
+        {
+            let known = self.runtime.lock().await.clone();
+            if let Some(status) = known {
+                return Some(status);
+            }
+        }
+        let found = self.probe_runtime().await;
+        *self.runtime.lock().await = found.clone();
+        found
+    }
+
+    /// [`Self::runtime_status`], but a device with no runtime fetches the
+    /// pinned one (once; concurrent callers share it). A failure is a status,
+    /// not an error: the pane shows it, and the next call tries again.
+    pub async fn bootstrap_runtime(&self) -> RuntimeStatus {
+        let _one_at_a_time = self.bootstrapping.lock().await;
+        if let Some(status) = self.probe_runtime().await {
+            *self.runtime.lock().await = Some(status.clone());
+            return status;
+        }
+        let (os, arch) = crate::runtime::this_host();
+        let Some(_) = crate::runtime::this_asset() else {
+            let status = RuntimeStatus::new("unsupported")
+                .with_reason(crate::runtime::unsupported(os, arch));
+            *self.runtime.lock().await = Some(status.clone());
+            return status;
         };
+        // A previous attempt's failure is not remembered: a machine that is
+        // asked for again is a person or an agent trying again, with the
+        // network back up or the proxy fixed.
+        *self.runtime.lock().await = Some(RuntimeStatus::new("downloading"));
+        let data_dir = self.data_dir.clone();
+        let progress = {
+            let supervisor = self.runtime.clone();
+            move |received: u64, total: Option<u64>| {
+                // Non-blocking: a progress tick must never hold a start up, so
+                // it is written only when the lock is free.
+                if let Ok(mut slot) = supervisor.try_lock() {
+                    let mut status = RuntimeStatus::new("downloading");
+                    status.received = received;
+                    status.total = total;
+                    *slot = Some(status);
+                }
+            }
+        };
+        let outcome = crate::runtime::install(&data_dir, progress).await;
+        let status = match outcome {
+            Ok(program) => RuntimeStatus::at("ready", &program),
+            Err(err) => {
+                tracing::info!(error = %err, "desktop: the GUI machine runtime could not be fetched");
+                RuntimeStatus::failed(err)
+            }
+        };
+        *self.runtime.lock().await = Some(status.clone());
+        status
+    }
+
+    /// What is already on this disk, in the order it wins: the explicit
+    /// setting, the pinned runtime, then `PATH`.
+    async fn probe_runtime(&self) -> Option<RuntimeStatus> {
+        let settings = self.settings().await;
+        let explicit = settings.smolvm.trim();
+        if !explicit.is_empty() {
+            // A configured program is the person's answer, whether or not it
+            // is there yet: a start says what failed, in their own path's
+            // words, rather than quietly fetching another runtime.
+            return Some(RuntimeStatus::at("override", Path::new(explicit)));
+        }
+        if let Some(program) = crate::runtime::installed(&self.data_dir) {
+            return Some(RuntimeStatus::at("ready", &program));
+        }
+        if let Some(program) = on_path("smolvm") {
+            return Some(RuntimeStatus::at("ready", &program));
+        }
+        // Nothing anywhere: the explicit answer is "fetch it", which only a
+        // start does (a status call must not download 46 MB behind a pane's
+        // back).
+        None
+    }
+
+    async fn run_smolvm(&self, args: &[&str]) -> Result<String> {
+        let program = self.program().await?;
         let output = zeron_harness::process::Command::new(&program)
             .args(args)
             .stdin(std::process::Stdio::null())
@@ -1044,7 +1440,8 @@ impl Supervisor {
             .await
             .map_err(|err| {
                 DesktopError::Smolvm(format!(
-                    "couldn't run {program} (see scripts/desktop/install-smolvm.sh): {err}"
+                    "couldn't run {program} (the GUI machine runtime; see `DesktopRuntime` and \
+                     docs/design/desktop-machines.md): {err}"
                 ))
             })?;
         if !output.status.success() {
@@ -1088,6 +1485,132 @@ impl Supervisor {
     pub fn advance_clock(&self, by: Duration) {
         self.clock.offset.fetch_add(by.as_secs(), Ordering::Relaxed);
     }
+}
+
+/// What one live update carries: a rectangle of RGBA pixels the viewer blits
+/// into its picture at `(x, y)`.
+#[derive(Debug, Clone)]
+pub struct LiveFrame {
+    pub width: u16,
+    pub height: u16,
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+    /// `w * h * 4` bytes, row-major.
+    pub rgba: Vec<u8>,
+}
+
+/// One live display session: the frames as they arrive, and the flag that
+/// says the viewer is still there.
+///
+/// Dropping this ends the session — the blocking reader sees it between
+/// reads and closes the connection — so a tab that is closed (or hidden)
+/// costs nothing even when the guest never draws again.
+pub struct LiveSession {
+    frames: tokio::sync::mpsc::Receiver<LiveFrame>,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl LiveSession {
+    /// The next rectangle that changed, or `None` when the session ended.
+    pub async fn recv(&mut self) -> Option<LiveFrame> {
+        self.frames.recv().await
+    }
+}
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        self.alive
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// How long a live read blocks before looking at whether the viewer is still
+/// there. Short enough that a closed tab releases its connection promptly,
+/// long enough that a quiet desktop costs one wake a second.
+const LIVE_TICK: Duration = Duration::from_millis(250);
+
+/// Read frames off one RFB connection until `alive` goes false or the display
+/// goes.
+///
+/// Blocking (the socket has a short read timeout, so the flag is looked at
+/// between reads): run on a blocking thread, and the sender it fills is
+/// bounded, so a viewer that stops reading makes the loop wait rather than
+/// pile frames up in memory.
+fn live_loop(
+    port: u16,
+    alive: Arc<std::sync::atomic::AtomicBool>,
+    tx: tokio::sync::mpsc::Sender<LiveFrame>,
+) {
+    use std::sync::atomic::Ordering as AtomicOrdering;
+    let Ok(mut client) = RfbClient::connect(("127.0.0.1", port)) else {
+        return;
+    };
+    // One tick of silence is How the viewer's flag is looked at between
+    // messages; a message already under way waits through a slow frame
+    // (`read_exact_mid`), and stops early if the viewer goes.
+    let _ = client.set_read_timeout(LIVE_TICK);
+    client.set_alive(alive.clone());
+    let size = (client.width, client.height);
+    let mut frame = Framebuffer::blank(size.0, size.1);
+    if client.request(false).is_err() {
+        return;
+    }
+    while alive.load(AtomicOrdering::Relaxed) {
+        frame.mark_clean();
+        match client.read_update(&mut frame) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                // Either nothing has arrived this tick (ask again on the next
+                // one, when the viewer's flag has been looked at) or the
+                // viewer went away mid-frame (`read_exact_mid`'s signal).
+                if !alive.load(AtomicOrdering::Relaxed) {
+                    return;
+                }
+                continue;
+            }
+            Err(_) => return,
+        }
+        let Some((x, y, w, h)) = frame.changed() else {
+            // An update that changed nothing (a shared session whose damage
+            // another client already saw): nothing to draw, ask again.
+            if client.request(true).is_err() {
+                return;
+            }
+            continue;
+        };
+        let mut rgba = Vec::with_capacity(usize::from(w) * usize::from(h) * 4);
+        for row in 0..u32::from(h) {
+            let start = ((u32::from(y) + row) * u32::from(size.0) + u32::from(x)) as usize * 4;
+            rgba.extend_from_slice(&frame.rgba[start..start + usize::from(w) * 4]);
+        }
+        let live = LiveFrame {
+            width: size.0,
+            height: size.1,
+            x,
+            y,
+            w,
+            h,
+            rgba,
+        };
+        if tx.blocking_send(live).is_err() {
+            // The viewer went away.
+            return;
+        }
+        if client.request(true).is_err() {
+            return;
+        }
+    }
+}
+
+/// The one thing this module needs a `smolvm` wrapper, and never an image
+/// fetch: whether `name` is a program on `PATH`, as `PATH` commands work.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
 }
 
 /// Whether anything listens on `port` on loopback right now.

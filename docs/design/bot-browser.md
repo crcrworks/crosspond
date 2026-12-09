@@ -1,0 +1,95 @@
+# A bot's browser
+
+Issue [#472](https://github.com/crcrworks/crosspond/issues/472). The decision
+and its reasoning are [ADR 0080](../adr/0080-a-bots-browser-is-the-apps-pages-reached-by-ref.md);
+this page is what a person running it needs.
+
+## What it is
+
+A bot's work often stops at a page: a form only the site accepts, a sign-in the
+person asked it to walk through, a README behind a cookie wall. `browser` gives
+it the browser tabs of **Crosspond's own window** — the pages the person is
+already looking at — instead of a second Chrome with a debug port.
+
+It acts by **ref**, never by JavaScript or coordinates:
+
+```text
+browser { action: "open",   url: "https://example.com/settings", title: "Settings" }
+browser { action: "snapshot" }
+browser { action: "click",  ref: "e4" }      # the Save button the snapshot named
+browser { action: "snapshot" }               # the page moved: the refs did too
+browser { action: "fill",   ref: "e9", text: "cats" }
+```
+
+## The pieces
+
+| where | what |
+| --- | --- |
+| `crates/proto/src/browser.rs` | the wire: `BrowserCall`, `Snapshot`, `TabInfo`, `BrowserError` |
+| `crates/browser` | the registry (tabs by chat, refs by generation, one queue per tab), the two page scripts, the door (`door.rs`) |
+| `apps/zgx/src/browser.rs` | the host: the app's `ui.web` pages behind the registry |
+| `apps/zgx/src/browser_host.rs` | the door's thread and the pump that runs a call on the window's thread |
+| `apps/zgx/ui/screens/panel/browser_bot.luau` | the scripts' half: makes a tab's page, runs the host's scripts, answers |
+| `crates/engine/src/rpc/browser.rs` | `Browser`: the owner from the calling chat, the door in the data dir |
+| `crates/mcp/src/tools/browser.rs` | the `browser` tool |
+
+## What is guaranteed
+
+- **No debug port.** One loopback listener, bound to port 0, whose port and a
+  bearer minted for the run are written into the engine's own data dir
+  (`browser-host.json`). Any local process could read that file — it is the
+  engine's token directory — and nothing else can reach the door.
+- **No JavaScript.** The only scripts a page runs are `zeron_browser::script`'s
+  two constants. Every argument a call carries is quoted into them as JSON.
+- **Bounded snapshots.** 400 nodes, 24 deep, 200 characters a name, and the
+  reply says when it was cut.
+- **A ref dies with its page.** Every read and every act runs `script::BASE`
+  first (the refs' home and the page's `MutationObserver`), the snapshot carries
+  the page's own generation and an act carries it back; the page refuses one
+  whose generation moved. On the host's side a navigation or a DOM change
+  (`Registry::changed`, called by the panel's browser tab as its page
+  navigates, and `Bot.changed`), the person's take-over toggle
+  (`Bot.taken_over`), or a click that reports a change bumps the tab's
+  generation. A ref from before is refused, with the words to take a new
+  snapshot. A ref is never a selector.
+- **One queue per tab.** Two calls on a page are one after the other; two pages
+  are at the same time, because the door serves each connection on a thread of its
+  own and the app takes a request per page, not one for the window (a `wait`'s
+  polls name no ref, so they are unarmed and never refused on a generation).
+  A person's click in another tab is never queued behind a bot's.
+- **A person's field.** A password, a payment, a one-time code or a
+  confirmation is marked sensitive, never read, and refused for `fill`/`click`.
+  A tab the person takes over is refused for acting until they let it go.
+- **Ownership.** A tab belongs to the chat that opened it; the engine takes the
+  owner from its own token, and the host resolves a named tab within that list
+  only. Another chat's name is "no such tab".
+- **The app is the browser.** If Crosspond's window is closed, there are no
+  pages, and the tool says so in words rather than opening a second browser.
+
+## What a model sees
+
+`snapshot` answers twice: the typed nodes, and a `tree` of lines — depth by
+indent, then `ref role "name" [states]`, with a sensitive node marked "(the
+person's)". The lines are what it reads; the refs are what it acts on.
+
+`list` is the chat's own tabs (`id`, address, title, whether a person took it
+over). A bot's tab is one of the app's pages (the panel's page factory makes it),
+made when the bot first acts and reached by its id: a page its snapshot reads
+while the panel is on another tab.
+
+`screenshot` is refused, in words: a page is the platform's own view, and zgx's
+picture of the window is what it drew under the page, not the page. It is named
+in the wire and the tool for a host that can take one (a future page drawn into
+the window), so a caller's `screenshot` fails as a statement rather than an
+unknown verb.
+
+## Not in this slice
+
+- A bot's tab opens in the panel (`Panel.open_bot_tab`, with the take-over
+  toggle), but a bot that opens one while no chat of its is showing has a page
+  the panel does not mount: its calls then say the page did not answer.
+- A bot driving a tab on another of the person's devices: the door is this
+  device's.
+- Downloads, a page's files, and cookies a script may read.
+- Recording what a bot did in a page for an audit beyond the transcript's own
+  call rows.

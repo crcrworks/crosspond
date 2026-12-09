@@ -206,6 +206,11 @@ local function fake_web(id: string): any
 	})
 end
 bapi.web = function(id: string, _options: any?): any
+	-- (Each id one page: a bot's page is the same page whether the host made
+	-- it first or the panel asks for it.)
+	if string.sub(id, 1, 4) == "bot-" then
+		web_note(`web:{id}`)
+	end
 	local w = pages[id]
 	if not w then
 		w = fake_web(id)
@@ -338,6 +343,14 @@ ui.command {
 	end,
 }
 
+-- The desktop tab's host, stood in for (ui/desktop_fixture.luau): a machine
+-- whose stage and size the test sets, and whose input calls it reads.
+local dapi = require("@app/screens/panel/desktop_api") :: any
+local dex = require("@app/desktop_fixture") :: any
+dapi.open, dapi.close, dapi.status = dex.open, dex.close, dex.status
+dapi.takeover, dapi.input, dapi.stop = dex.takeover, dex.input, dex.stop
+dapi.map, dapi.chord, dapi.state = dex.map, dex.chord, dex.state
+
 local Panel = require("@app/screens/panel")
 local Workspace = require("@app/screens/files/workspace")
 
@@ -410,6 +423,18 @@ ui.command {
 	title = "Open Link",
 	run = function()
 		Panel.open_url(session:peek(), open_url:peek())
+	end,
+}
+-- A bot's browser tab, opened in the session's panel (Panel.open_bot_tab,
+-- issue #472): `test_bot_tab` says what, { web, url, owner }.
+local bot_tab = ui.state("test_bot_tab", nil :: any)
+local bot_tab_shown = ui.state("test_bot_tab_shown", false)
+ui.command {
+	id = "test.open_bot_tab",
+	title = "Open Bot Tab",
+	run = function()
+		local tab = bot_tab:peek()
+		bot_tab_shown:set(tab ~= nil and Panel.open_bot_tab(session:peek(), tab))
 	end,
 }
 -- A file mentioned in a chat, opened in its session's panel (Panel.open_file).

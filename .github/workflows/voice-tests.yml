@@ -41,6 +41,7 @@ jobs:
           apt-packages: >-
             libasound2-dev clang libclang-dev pkg-config meson ninja-build
       - name: Native audio and WebRTC AEC3
+        timeout-minutes: 35
         run: cargo nextest run --config-file scripts/ci/nextest.toml --locked --no-fail-fast -p zeron-audio --features aec --lib
       - name: Record the pass (CI skips this job while its inputs stay the same)
         if: inputs.pass-key != ''
@@ -71,6 +72,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - name: Initialize a projected Windows runtime (no provider or audio devices)
+        timeout-minutes: 30
         run: |
           $env:ZERON_VOICE_MEDIA_DIR = Join-Path $env:RUNNER_TEMP 'zeron-media/codex-resources/voice'
           python scripts/package-voice-runtime.py --download --destination $env:ZERON_VOICE_MEDIA_DIR

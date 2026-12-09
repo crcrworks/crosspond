@@ -1274,8 +1274,8 @@ return function(id: string): any
 
 	-- A message into a chat ("messages.send"), as you'd send it from the
 	-- composer: a turn of its own when nothing runs; while a turn runs,
-	-- queued for its end (`mode = "queue"`, the default) or steering it
-	-- (`"steer"`). `attachments`: files' paths on the chat's device (they
+	-- steering it (`mode = "steer"`, the default) or queued for its end
+	-- (`"queue"`). `attachments`: files' paths on the chat's device (they
 	-- need "files.read" too). A promise of { status, chat, delivery, id }.
 	function M.send_message(s: { chat: string, text: string, attachments: { string }?, mode: string? }): any
 		return agents("send_message", { chat = s.chat, text = s.text, attachments = s.attachments, mode = s.mode })

@@ -23,8 +23,20 @@ use super::Tools;
 
 pub(super) const CREATE_THREAD: &str = "create_thread";
 pub(super) const BOT_THREAD_STATUS: &str = "bot_thread_status";
-pub(super) const MODEL_ENTRIES: &str = "model_entries";
-pub(super) const REGISTER_MODEL: &str = "register_model";
+pub(super) const NEW_BOT_CONVERSATION: &str = "new_bot_conversation";
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct NewBotConversationArgs {
+    /// What the new conversation is called in the person's sidebar. Omitted,
+    /// it takes the engine's placeholder (`Ada 2`) and the first turn's prompt
+    /// names it like any other chat's.
+    title: Option<String>,
+    /// A name to give the new chat, so a retried call returns that chat rather
+    /// than making a second one. Omitted, every call is a new conversation —
+    /// which is what the control means.
+    chat_id: Option<String>,
+}
 
 #[derive(Deserialize)]
 pub(super) struct CreateThreadArgs {
@@ -65,26 +77,6 @@ pub(super) struct CreateThreadArgs {
 #[derive(Deserialize, Default)]
 pub(super) struct BotThreadStatusArgs {
     thread: Option<String>,
-}
-
-#[derive(Deserialize, Default)]
-pub(super) struct RegisterModelArgs {
-    /// The name of the entry in the device's model catalog (`implementation`,
-    /// `review`). Registering a label that already exists retunes that entry.
-    label: String,
-    /// The agent it runs on (`list_harnesses`). Required unless `remove`.
-    harness: Option<zeron_proto::HarnessId>,
-    /// The model as that agent declares it (`list_models`); omitted means the
-    /// agent's own default.
-    model: Option<String>,
-    reasoning: Option<zeron_proto::ReasoningLevel>,
-    /// Whose arrangement this is: omitted is a shared preset every bot may name;
-    /// a bot may only name itself — the settings bot, which arranges every
-    /// bot's models as the app does, names any (ADR 0022).
-    bot_id: Option<String>,
-    /// Delete the entry instead of writing one.
-    #[serde(default)]
-    remove: bool,
 }
 
 impl Tools {
@@ -129,52 +121,42 @@ impl Tools {
         }))
     }
 
-    /// The device's model catalog: the entries a subbot's model configuration
-    /// picks from (ADR 0046). Shared presets and this bot's own.
-    pub(super) async fn model_entries(&self) -> anyhow::Result<Value> {
-        let reply = self
+    /// Open one more conversation of your own: a top-level chat the person
+    /// talks to you in, as itself — the bot's own `NewBotChat` (issue #455).
+    ///
+    /// No `botId` travels: the engine takes the bot from the conversation that
+    /// is calling, so this can never open a chat as another bot, and a chat
+    /// that is not your own conversation is refused by name. The engine also
+    /// bounds it (issue #425): you may hold at most a small number of
+    /// conversations at once and open a few for yourself in a day, and past
+    /// either you are told the number and the reason rather than quietly
+    /// trimmed. A person's own `+` is neither counted nor bounded.
+    pub(super) async fn new_bot_conversation(
+        &self,
+        args: NewBotConversationArgs,
+    ) -> anyhow::Result<Value> {
+        let title = args
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|title| !title.is_empty());
+        let chat_id = args
+            .chat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let answer = self
             .zeron
-            .call(methods::LIST_MODEL_REGISTRY, json!({}))
+            .call(
+                methods::NEW_BOT_CONVERSATION,
+                json!({ "title": title, "chatId": chat_id }),
+            )
             .await?;
         Ok(json!({
-            "entries": reply["entries"],
-            "note": "The catalog a subbot's model configuration picks from (set a subbot's model with the subbot tools). It does not name what a thread runs: a thread runs the subbot it was started as.",
+            "chatId": answer["chatId"],
+            "created": answer["created"],
+            "note": "A top-level conversation of your own, listed beside your other chats — not a thread (work to hand off is `create_thread`, and its result comes back to the chat that started it), and not where your threads report back. The person talks to you there as they do anywhere. The engine bounds how many you hold and how many you open for yourself in a day. Say which chat you opened and why — this is a new place for the person to read.",
         }))
-    }
-
-    /// Register (or retune) a model catalog entry, or remove one.
-    pub(super) async fn register_model(&self, args: RegisterModelArgs) -> anyhow::Result<Value> {
-        let label = args.label.trim();
-        anyhow::ensure!(!label.is_empty(), "a model entry needs a label");
-        if args.remove {
-            let entry = self
-                .zeron
-                .call(
-                    methods::DELETE_MODEL_REGISTRY_ENTRY,
-                    json!({ "entry": label, "botId": args.bot_id }),
-                )
-                .await?;
-            return Ok(json!({ "removed": entry }));
-        }
-        let harness = args
-            .harness
-            .ok_or_else(|| anyhow::anyhow!("a model entry needs a harness (see list_harnesses)"))?;
-        let mut entry = json!({
-            "label": label,
-            "harness": harness,
-            "model": args.model,
-            "reasoning": args.reasoning,
-        });
-        // Shared when absent: no `botId` at all, rather than a null the engine
-        // would have to read two ways.
-        if let Some(bot) = args.bot_id.as_deref().filter(|bot| !bot.trim().is_empty()) {
-            entry["botId"] = json!(bot.trim());
-        }
-        let entry = self
-            .zeron
-            .call(methods::SET_MODEL_REGISTRY_ENTRY, json!({ "entry": entry }))
-            .await?;
-        Ok(json!({ "entry": entry }))
     }
 
     /// What this bot's threads are doing: the strip a conversation shows, and

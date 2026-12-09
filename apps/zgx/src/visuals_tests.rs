@@ -176,13 +176,13 @@ fn a_control_used_after_rest_acts_on_the_same_visual_and_keeps_its_vm() {
     assert!(first.starts_with("0 of "), "{first}");
     crate::visuals::rest();
     // (Handler 0 is the button: the same number in the tree it restarted to.)
-    crate::visuals::event("rest-control", 0);
+    crate::visuals::event("rest-control", 0, None);
     let second = scale(&crate::visuals::snapshot("rest-control"));
     assert_eq!(second, first.replacen('0', "1", 1), "the same random data, one click on");
     // It has state its source doesn't give now: rest keeps it.
     crate::visuals::rest();
     assert!(crate::visuals::awake("rest-control"));
-    crate::visuals::event("rest-control", 0);
+    crate::visuals::event("rest-control", 0, None);
     assert!(scale(&crate::visuals::snapshot("rest-control")).starts_with("2 of "));
 }
 

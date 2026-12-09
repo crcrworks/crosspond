@@ -1771,6 +1771,12 @@ RustBuffer uniffi_zeron_mobile_fn_func_auth_production_edge_url(RustCallStatus *
 uint64_t uniffi_zeron_mobile_fn_func_auth_refresh(RustBuffer edge_url, RustBuffer refresh_token, RustBuffer organization_id
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_DISCOVER_HOSTS_CORE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_DISCOVER_HOSTS_CORE
+uint64_t uniffi_zeron_mobile_fn_func_discover_hosts_core(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_FALLBACK_HARNESSES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_FALLBACK_HARNESSES
 RustBuffer uniffi_zeron_mobile_fn_func_fallback_harnesses(RustCallStatus *_Nonnull out_status
@@ -1785,6 +1791,11 @@ RustBuffer uniffi_zeron_mobile_fn_func_fallback_models(RustBuffer harness, RustC
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_HARNESS_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_HARNESS_LABEL
 RustBuffer uniffi_zeron_mobile_fn_func_harness_label(RustBuffer harness, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_IDENTIFY_DIRECT_HOST
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_IDENTIFY_DIRECT_HOST
+uint64_t uniffi_zeron_mobile_fn_func_identify_direct_host(RustBuffer host, uint16_t port
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_JWT_EXPIRY
@@ -1842,6 +1853,11 @@ RustBuffer uniffi_zeron_mobile_fn_func_reasoning_label(RustBuffer level, RustCal
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_RELATIVE_TIME_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_RELATIVE_TIME_LABEL
 RustBuffer uniffi_zeron_mobile_fn_func_relative_time_label(int64_t at_ms, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_REQUEST_PAIRING
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_REQUEST_PAIRING
+uint64_t uniffi_zeron_mobile_fn_func_request_pairing(RustBuffer host, uint16_t port, RustBuffer fingerprint, RustBuffer name, RustBuffer platform, RustBuffer host_name
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_WORKOS_AUTHORIZE_URL
@@ -2193,6 +2209,12 @@ uint16_t uniffi_zeron_mobile_checksum_func_auth_refresh(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_DISCOVER_HOSTS_CORE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_DISCOVER_HOSTS_CORE
+uint16_t uniffi_zeron_mobile_checksum_func_discover_hosts_core(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_FALLBACK_HARNESSES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_FALLBACK_HARNESSES
 uint16_t uniffi_zeron_mobile_checksum_func_fallback_harnesses(void
@@ -2208,6 +2230,12 @@ uint16_t uniffi_zeron_mobile_checksum_func_fallback_models(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HARNESS_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_HARNESS_LABEL
 uint16_t uniffi_zeron_mobile_checksum_func_harness_label(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_IDENTIFY_DIRECT_HOST
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_IDENTIFY_DIRECT_HOST
+uint16_t uniffi_zeron_mobile_checksum_func_identify_direct_host(void
     
 );
 #endif
@@ -2274,6 +2302,12 @@ uint16_t uniffi_zeron_mobile_checksum_func_reasoning_label(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_RELATIVE_TIME_LABEL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_RELATIVE_TIME_LABEL
 uint16_t uniffi_zeron_mobile_checksum_func_relative_time_label(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_REQUEST_PAIRING
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_REQUEST_PAIRING
+uint16_t uniffi_zeron_mobile_checksum_func_request_pairing(void
     
 );
 #endif

@@ -214,13 +214,23 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         s.appendSections(["Devices"])
         var devices: [Row] = []
         if let host = app.directHost {
-            // The pairing itself: where its status lives (an account has the
-            // edge's own pill instead), with unpair beside it — and the sheet
-            // still reachable, since a host can move.
+            // The pairing in use: where its status lives (an account has the
+            // edge's own pill instead). The list itself is one row below, so
+            // a second host is a switch rather than a re-pair (issue #436 §3).
             let state = app.directState
-            devices.append(Row(id: "direct-host", title: host.name, subtitle: state.line, symbol: "link", accessory: .dot(state.online)))
+            devices.append(Row(id: "direct-host", title: host.displayName, subtitle: state.line, symbol: "link", accessory: .dot(state.online)))
             devices.append(Row(id: "unpair", title: "Remove Host", symbol: "trash", accessory: .none, destructive: true))
         }
+        // Every host this phone keeps, which one is in use, and the ways to
+        // add another (ADR 0081).
+        devices.append(Row(
+            id: "hosts",
+            title: "Hosts",
+            subtitle: app.directHostRows.isEmpty
+                ? "Pair with a string, or find one on your tailnet"
+                : "\(app.directHostRows.count) paired · \(app.directHostRows.first { $0.active }?.name ?? "none in use")",
+            symbol: "desktopcomputer"
+        ))
         devices.append(Row(
             id: "pair-host",
             title: app.directHost == nil ? "Pair a Host…" : "Pair Again…",
@@ -277,6 +287,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         guard let row = dataSource.itemIdentifier(for: path) else { return }
         switch row.id {
         case "pair-host": DirectHostPairingController.present(from: self, app: app)
+        case "hosts": HostBookController.present(from: self, app: app)
         case "voice": navigationController?.pushViewController(VoiceViewController(app: app), animated: true)
         case "activity": navigationController?.pushViewController(ActivitySettingsViewController(app: app), animated: true)
         case "providers":
@@ -333,12 +344,20 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         case "archived":
             navigationController?.pushViewController(FolderViewController(app: app, folder: FolderRowVM(id: "archived", name: "Archived", count: 0, symbol: "archivebox")), animated: true)
         case "unpair":
+            // Only this host: with another still paired, the next one takes
+            // over (the last one gone is the old unpair — the welcome page).
+            let others = app.directHostRows.filter { !$0.active }
             let alert = UIAlertController(
                 title: "Remove this host?",
-                message: "This phone forgets the pairing and its local copy. The host keeps its own sessions.",
+                message: others.isEmpty
+                    ? "This phone forgets the pairing and its local copy. The host keeps its own sessions."
+                    : "This phone forgets the pairing and its local copy. \(others[0].name) takes over.",
                 preferredStyle: .actionSheet
             )
-            alert.addAction(UIAlertAction(title: "Remove Host", style: .destructive) { [weak self] _ in self?.app.unpair() })
+            alert.addAction(UIAlertAction(title: "Remove Host", style: .destructive) { [weak self] _ in
+                guard let self, let host = self.app.directHost else { return }
+                Task { @MainActor in await self.app.removeHost(host.id) }
+            })
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
             alert.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
             present(alert, animated: true)

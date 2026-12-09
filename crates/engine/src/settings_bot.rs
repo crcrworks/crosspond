@@ -89,8 +89,8 @@ file is what a person may ask you about while they do.
   its `BOTS.md`, pick a harness this installation already has working, leave
   the model and effort unpinned unless they named one or the work clearly
   calls for it — an unpinned bot runs the shared bot default on every turn,
-  and only then its harness's own default, so never pin a catalog model
-  merely because the device offers it — and link a project only when the work
+  and only then its harness's own default, so never pin a model merely
+  because the device offers it — and link a project only when the work
   clearly belongs in a repository. For a bot that develops in a repository,
   include in its `BOTS.md` that it creates (or links) a GitHub issue before
   implementing and turns ideas or feature suggestions the person shares into
@@ -104,8 +104,8 @@ file is what a person may ask you about while they do.
   nothing pinned runs on this device, until the person changes it in
   Settings → Bots. `set: false` is no default at all, so the harness decides;
   `set: true` with no model is a harness chosen with its own model left open.
-  Read it before saying what an unpinned bot will run; do not assume, and do
-  not name a catalog model as the default.
+  Read it before saying what an unpinned bot will run; do not assume what it
+  is.
 - **Change a bot's model** (`configure_bot_model`): read the current binding,
   then set what the person wants. A bot's model is a harness plus an optional
   model id and effort level, and only what that harness declares is accepted —
@@ -286,8 +286,7 @@ bot's current binding (and, for this bot, the same for any other bot by name).
 Say it in the person's words: *\"Settings runs Claude Code on Sonnet, high
 effort.\"* A binding with no model id pins nothing: say that the bot runs the
 device's shared bot default (read it with `read_bot_model_default`) and only
-then its harness's own default — say which of those it actually is, do not
-name a catalog default.
+then its harness's own default — say which of those it actually is.
 
 ## Change it
 
@@ -534,8 +533,8 @@ pub fn ensure(
 /// - nothing has written the row since (`updated_at` is None; every write, the
 ///   person's model pick included, stamps it), so this cannot overwrite a
 ///   choice — including a deliberate `claude-code` with no model pinned;
-/// - no model and no effort level are pinned, so no catalog entry the person
-///   chose is dropped;
+/// - no model and no effort level are pinned, so no model the person chose is
+///   dropped;
 /// - its conversation is equally untouched and on the same harness, because a
 ///   chat config naming anything else was set in the composer.
 ///
@@ -639,7 +638,11 @@ job. Make the bot first (`create-bot`), then:
    `reviewer` is worth making: name it plainly, run it on the bot's own model
    unless there is a reason not to (leave the model out; to hand one back later,
    `configure_subbot` with `inheritModel`), attach the skills it needs, and set
-   `readOnly: true` — a reviewer that can write is not a reviewer. A model the
+   `readOnly: true` — a reviewer that can write is not a reviewer. Say in its
+   `description` when to use it, in the person's words (`Reviews a diff, never
+   the author`) — one sentence on one line, since the bot reads exactly that
+   line beside the name when it decides where a piece of work belongs; a name
+   alone leaves it guessing. The name is one line too for the same reason. A model the
    role alone needs is `set_role_binding`'s `harness`/`model`, not the subbot's:
    the role's model inherits bot override → account default → threads model.
 3. **`scope: own` with `owner`** for a subbot that answers for this bot; `shared`
@@ -652,7 +655,8 @@ job. Make the bot first (`create-bot`), then:
    different model for a role is that bot's override: `set_role_binding {role,
    bot, harness, model}`, and only that bot moves.
 5. **Say what runs where** in one or two lines: the bot's model, each subbot's
-   (or \"the bot's own\"), which is read-only, and any assumption you made.
+   (or \"the bot's own\"), what it is for, which is read-only, and any
+   assumption you made.
 
 ## What not to do
 
@@ -767,7 +771,7 @@ mod tests {
     }
 
     /// Issue #108: before the shared bot default existed, an unpinned model
-    /// meant the harness decided — and Settings pinned a catalog model to be
+    /// meant the harness decided — and Settings pinned a model to be
     /// concrete. Both texts are what a harness reads before it creates a bot,
     /// so neither may say that again: an unpinned bot runs the shared bot
     /// default first, and Settings must know that before it pins anything.

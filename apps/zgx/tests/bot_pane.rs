@@ -51,8 +51,8 @@ fn pane_with(refuse: bool) -> (TestApp, Calls) {
         host.async_action("settings.engine", |arg: Value| async move {
             let asked: serde_json::Value = serde_json::from_str(&arg.to_json()).unwrap_or_default();
             let answer = match asked["method"].as_str().unwrap_or_default() {
-                "GetSendMode" => r#"{"settings":null,"resolved":"queue"}"#,
-                _ => r#"{"settings":{},"resolved":{"perTurn":3,"openPerBot":6,"maxPerTask":12}}"#,
+                "GetSendMode" => r#"{"settings":null,"resolved":"steer"}"#,
+                _ => r#"{"settings":{},"resolved":{"openPerBot":6,"maxPerTask":12}}"#,
             };
             Ok(Value::from_json(answer).unwrap_or(Value::Nil))
         });
@@ -791,9 +791,9 @@ fn the_settings_hold_the_thread_limits_and_each_one_says_whose_number_it_is() {
         "{}",
         app.tree()
     );
+    // There is no per-turn cap (issue #453): the row is gone, not disabled.
     assert!(
-        app.find("#panel-bot-info-limits-per-turn >> role:spinbutton")
-            .is_some(),
+        app.find("#panel-bot-info-limits-per-turn").is_none(),
         "{}",
         app.tree()
     );
@@ -811,9 +811,9 @@ fn the_settings_hold_the_thread_limits_and_each_one_says_whose_number_it_is() {
     );
     let tree = app.tree();
     assert!(tree.contains("Thread limits"), "{tree}");
-    assert!(tree.contains("The device's default (3)"), "{tree}");
-    // A step writes the bot's own value, the other caps left on the device's.
-    app.click("#panel-bot-info-limits-per-turn >> role:button ~\"Increase\"");
+    assert!(tree.contains("The device's default (6)"), "{tree}");
+    // A step writes the bot's own value, the other cap left on the device's.
+    app.click("#panel-bot-info-limits-open >> role:button ~\"Increase\"");
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "sessions.set_bot_thread_limits", 1),
@@ -822,8 +822,8 @@ fn the_settings_hold_the_thread_limits_and_each_one_says_whose_number_it_is() {
     );
     let asks = called(&calls, "sessions.set_bot_thread_limits");
     assert_eq!(asks[0]["bot"], "Ada");
-    assert_eq!(asks[0]["perTurn"], 4);
-    assert!(asks[0]["openPerBot"].is_null(), "{:?}", asks[0]);
+    assert_eq!(asks[0]["openPerBot"], 7);
+    assert!(asks[0].get("perTurn").is_none(), "{:?}", asks[0]);
     assert!(asks[0]["maxPerTask"].is_null(), "{:?}", asks[0]);
     assert!(app.error().is_none(), "{:?}", app.error());
 }
@@ -851,10 +851,16 @@ fn the_settings_hold_the_send_mode_and_say_whose_choice_it_is() {
     );
     let tree = app.tree();
     assert!(tree.contains("When it's working"), "{tree}");
-    assert!(tree.contains("The device's default (Queue it)"), "{tree}");
+    // (Nothing chosen here, so the built-in default is what the line says and
+    // the track marks: Steer.)
+    assert!(
+        tree.contains("The device's default (Steer it in)"),
+        "{tree}"
+    );
 
-    // A pick writes the bot's own mode.
-    app.click("#panel-bot-info-send-mode >> role:radio \"Steer it in\"");
+    // A pick writes the bot's own mode: the bot follows the built-in default
+    // until one is made, and Queue is still reachable per bot.
+    app.click("#panel-bot-info-send-mode >> role:radio \"Queue it\"");
     app.frames(20);
     assert!(
         waited(&mut app, &calls, "sessions.set_bot_send_mode", 1),
@@ -863,15 +869,15 @@ fn the_settings_hold_the_send_mode_and_say_whose_choice_it_is() {
     );
     let asks = called(&calls, "sessions.set_bot_send_mode");
     assert_eq!(asks[0]["bot"], "Ada");
-    assert_eq!(asks[0]["mode"], "steer");
+    assert_eq!(asks[0]["mode"], "queue");
 
     // A second pick writes the other mode: the row never writes the default
     // on its own — "the device's default" is what a bot that chose nothing
     // keeps saying, which the reset hands it back to.
-    app.click("#panel-bot-info-send-mode >> role:radio \"Queue it\"");
+    app.click("#panel-bot-info-send-mode >> role:radio \"Steer it in\"");
     app.frames(20);
     let asks = called(&calls, "sessions.set_bot_send_mode");
     assert_eq!(asks.len(), 2, "{asks:?}");
-    assert_eq!(asks[1]["mode"], "queue");
+    assert_eq!(asks[1]["mode"], "steer");
     assert!(app.error().is_none(), "{:?}", app.error());
 }

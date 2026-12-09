@@ -4366,6 +4366,7 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
         .upsert_subbot(&zeron_proto::Subbot {
             id: "reviewer".into(),
             name: "Reviewer".into(),
+            description: Some("Reviews the diff and the run's evidence.".into()),
             scope: zeron_proto::SubbotScope::Own,
             owner_bot_id: Some("ada".into()),
             device_id: rig.core.device_id.clone(),
@@ -6774,6 +6775,141 @@ async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
         .find(|template| template["id"] == "development")
         .expect("offered");
     assert_eq!(development["bundled"], json!(false));
+}
+
+/// Issue #444: a home made before #421 has no `workflows/` pair, and it never
+/// gets one from being made again — so the boot walk seeds it, and a home made
+/// after the boot is seeded as it is made. The `.seeded` record still keeps a
+/// deleted pair deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_existing_home_is_seeded_at_boot() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_path_buf();
+    // The shape a pre-#421 profile has: a bot and its home, with no pair, made
+    // before the engine that seeds one.
+    {
+        let rig = Rig::at(&path);
+        rig.chat("ada").await;
+        rig.core.workspace.flush();
+    }
+    let home = path.join("bots").join("ada");
+    let workflows = home.join("workflows");
+    // Delete the seeded pair and the record, and put an empty `workflows/`
+    // folder there instead — a home this device shows for a bot that existed
+    // before the seed shipped.
+    std::fs::remove_dir_all(&workflows).unwrap();
+    std::fs::create_dir_all(&workflows).unwrap();
+    assert!(std::fs::read_dir(&workflows).unwrap().next().is_none());
+
+    // A shutdown saves the registry a second boot reads back; the boot then
+    // walks the rows and seeds the home that is already there.
+    let rig = Rig::at(&path);
+    assert!(workflows.join("development.yaml").is_file());
+    assert!(workflows.join("development.md").is_file());
+    assert!(workflows.join(".seeded").is_file());
+    // The home's own files are untouched: the seed is not an `ensure_home`.
+    assert!(home.join("BOTS.md").is_file());
+
+    // A new bot made after the boot is seeded by its create, and a subbot's own
+    // home as its row is made.
+    let chat = rig.chat("bob").await;
+    let bob = path.join("bots").join("bob").join("workflows");
+    assert!(bob.join("development.yaml").is_file());
+    rig.rpc(
+        methods::CREATE_SUBBOT,
+        json!({
+            "subbotId": "ada-reviewer",
+            "name": "reviewer",
+            "scope": "own",
+            "ownerBotId": "ada",
+        }),
+    )
+    .await
+    .expect("createSubbot");
+    let reviewer = path.join("bots").join("ada-reviewer").join("workflows");
+    assert!(
+        reviewer.join("development.yaml").is_file(),
+        "a subbot home is seeded as it is made"
+    );
+
+    // A pair deleted after the record is there stays deleted (issue #80): the
+    // seed never writes it back, and the engine's own copy answers.
+    std::fs::remove_file(bob.join("development.yaml")).unwrap();
+    std::fs::remove_file(bob.join("development.md")).unwrap();
+    let tools = rig.tools(&chat);
+    let listed = call(&tools, "workflow_templates", json!({})).await;
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("the engine's copy");
+    assert_eq!(development["bundled"], json!(true), "{development}");
+    assert!(!bob.join("development.yaml").exists());
+
+    // And the first bot's pair is still the file it was seeded with: an
+    // existing home is seeded once, not synced.
+    assert!(workflows.join("development.yaml").is_file());
+}
+
+/// Issue #444: the boot walk is not the only path an existing home has to take.
+/// A home that is unseeded when the engine is already running — a bot whose
+/// `workflows/` was made by something else, or a home that appeared later — is
+/// seeded before its turn, from the skill sync every turn already goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unseeded_home_reaches_the_pair_before_its_turn() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let workflows = rig.home("ada").join("workflows");
+    // The home a pre-#421 device shows: no pair, no record, nothing seeded.
+    std::fs::remove_dir_all(&workflows).unwrap();
+
+    // A thread of the bot runs: its turn's skill sync seeds the home it stands
+    // in, with no restart and no create.
+    rig.rpc(
+        methods::SPAWN_BOT_THREAD,
+        json!({ "botId": "ada", "brief": "walk the parser fix to a review" }),
+    )
+    .await
+    .expect("spawnBotThread");
+    // The record is written last, so waiting for it waits for the whole seed.
+    rig.wait_for("the thread's turn reached the skill sync", |_| {
+        workflows.join(".seeded").is_file()
+    })
+    .await;
+    assert!(workflows.join("development.yaml").is_file());
+    assert!(workflows.join("development.md").is_file());
+    // The home's files are the person's, untouched by the seed.
+    assert!(rig.home("ada").join("BOTS.md").is_file());
+
+    // Deleted after the record, it stays deleted even as turns keep running.
+    std::fs::remove_file(workflows.join("development.yaml")).unwrap();
+    rig.rpc(
+        methods::SPAWN_BOT_THREAD,
+        json!({ "botId": "ada", "brief": "and one more turn, to be sure" }),
+    )
+    .await
+    .expect("spawnBotThread");
+    rig.wait_for("the second thread ran", |rig| {
+        rig.runs()
+            .iter()
+            .filter(|(prompt, _)| prompt.contains("one more turn"))
+            .count()
+            == 1
+    })
+    .await;
+    assert!(
+        !workflows.join("development.yaml").exists(),
+        "a deleted pair stays deleted (issue #80)"
+    );
+    let listed = call(&rig.tools(&chat), "workflow_templates", json!({})).await;
+    let development = listed["templates"]
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|template| template["id"] == "development")
+        .expect("the engine's copy");
+    assert_eq!(development["bundled"], json!(true), "{development}");
 }
 
 /// Issue #420: deleting the seeded file is answered by the engine's own copy,

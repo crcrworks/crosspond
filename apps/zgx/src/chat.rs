@@ -1992,7 +1992,7 @@ impl Chats {
     /// This device's send mode (issue #428), as Settings → General last chose
     /// it: read with the catalog, and again when Settings writes it, so a
     /// send reads the choice the person just made. `None` is nobody having
-    /// chosen here — the built-in default (queue).
+    /// chosen here — the built-in default (steer).
     async fn load_send_mode(self: &Rc<Self>) {
         match engine::get().call("GetSendMode", json!({})).await {
             Ok(status) => {
@@ -2018,7 +2018,7 @@ impl Chats {
 
     /// What a message sent while a turn runs in chat `chat` does (issue #428):
     /// the bot's own choice (`botId`'s row, over this device's), then this
-    /// device's, then the queue.
+    /// device's, then the built-in default (steer).
     fn send_mode(&self, chat: &Json) -> SendMode {
         send_mode_for(&self.bots.borrow(), chat, *self.send_mode.borrow())
     }
@@ -8164,8 +8164,7 @@ mod tests {
     /// How a mid-turn message is sent resolves bot → device → default (issue
     /// #428), through the seam the app really has: a `WatchBots` frame fills
     /// the bots map, and a chat's send reads that map — so a bot's own row, and
-    /// not only the device, decides. Nothing chosen anywhere is the queue every
-    /// send took before the setting existed.
+    /// not only the device, decides. Nothing chosen anywhere resolves to the built-in Steer default.
     #[test]
     fn a_watch_bots_frame_reaches_the_send_decision_bot_before_device() {
         use super::{CHATS, SendMode};
@@ -8198,7 +8197,7 @@ mod tests {
             );
             assert_eq!(
                 chats.send_mode(&json!({ "id": "c3" })),
-                SendMode::Queue,
+                SendMode::Steer,
                 "no bot above it, nothing chosen: the default"
             );
 

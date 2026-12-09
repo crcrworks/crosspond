@@ -34,11 +34,11 @@ type Lane = mpsc::UnboundedSender<(u64, String, serde_json::Value)>;
 /// Runs a lane's calls one after another; each answer is sent beside it, so
 /// a client slow to read answers doesn't hold the next write back. Ends once
 /// its sender is gone and what was queued has run.
-fn lane(service: Arc<dyn RpcService>, out: mpsc::Sender<String>) -> Lane {
+fn lane(caller: crate::Caller, service: Arc<dyn RpcService>, out: mpsc::Sender<String>) -> Lane {
     let (lane, mut queued) = mpsc::unbounded_channel::<(u64, String, serde_json::Value)>();
     tokio::spawn(async move {
         while let Some((id, method, params)) = queued.recv().await {
-            let result = service.handle(&method, params).await;
+            let result = crate::with_caller(caller.clone(), service.handle(&method, params)).await;
             tokio::spawn(respond(out.clone(), id, method, result));
         }
     });
@@ -49,7 +49,22 @@ fn lane(service: Arc<dyn RpcService>, out: mpsc::Sender<String>) -> Lane {
 /// Returns when `inbound` closes; all in-flight request tasks are aborted on exit, but
 /// a terminal's input already sent still goes in ([`ordered`] calls: one lane a
 /// terminal, each one after another in the order sent, beside the rest).
+///
+/// Every call is served as [`crate::Caller::Local`]: this is the in-process
+/// transport and the full-token WebSocket, both the person's own app.
 pub async fn serve_connection(
+    service: Arc<dyn RpcService>,
+    out: mpsc::Sender<String>,
+    inbound: mpsc::Receiver<String>,
+) {
+    serve_connection_as(crate::Caller::Local, service, out, inbound).await
+}
+
+/// [`serve_connection`] serving every call as `caller` — the authority the
+/// connection arrived with (the bearer it presented), never something a frame
+/// says about itself.
+pub async fn serve_connection_as(
+    caller: crate::Caller,
     service: Arc<dyn RpcService>,
     out: mpsc::Sender<String>,
     mut inbound: mpsc::Receiver<String>,
@@ -84,11 +99,12 @@ pub async fn serve_connection(
             if let Some(terminal) = ordered(&method, &frame.params) {
                 let queue = lanes
                     .entry(terminal)
-                    .or_insert_with(|| lane(service.clone(), out.clone()));
+                    .or_insert_with(|| lane(caller.clone(), service.clone(), out.clone()));
                 let _ = queue.send((frame.id, method, frame.params));
                 continue;
             }
             let task = tokio::spawn(handle_request(
+                caller.clone(),
                 service.clone(),
                 out.clone(),
                 frame.id,
@@ -106,13 +122,14 @@ pub async fn serve_connection(
 }
 
 async fn handle_request(
+    caller: crate::Caller,
     service: Arc<dyn RpcService>,
     out: mpsc::Sender<String>,
     id: u64,
     method: String,
     params: serde_json::Value,
 ) {
-    let result = service.handle(&method, params).await;
+    let result = crate::with_caller(caller, service.handle(&method, params)).await;
     respond(out, id, method, result).await;
 }
 
@@ -200,7 +217,11 @@ async fn respond(
 pub async fn serve_ws_listener(listener: TcpListener, service: Arc<dyn RpcService>, token: String) {
     // One full token; an agent token no one holds.
     let tokens = match crate::ipc_auth::generate_token() {
-        Ok(agent) => IpcTokens { full: token, agent },
+        Ok(agent) => IpcTokens {
+            full: token,
+            agent,
+            runs: crate::ipc_auth::RunTokens::new(),
+        },
         Err(err) => {
             tracing::error!(error = %err, "rpc: no randomness for the agent token; not serving");
             return;
@@ -209,10 +230,16 @@ pub async fn serve_ws_listener(listener: TcpListener, service: Arc<dyn RpcServic
     serve_ws_listener_scoped(listener, service, tokens).await
 }
 
-/// [`serve_ws_listener`] answering two tokens: the full one, and the
-/// agent-scoped one, whose connections reach only
-/// [`crate::agent_allowed`] methods and are served as
-/// [`crate::Caller::Agent`].
+/// [`serve_ws_listener`] answering the engine's tokens: the full one, the
+/// shared agent-scoped one, and the run tokens it minted. A connection's
+/// authority is read from the bearer it presented, never from a header:
+///
+/// - the full token is the app's and the CLI's ([`crate::Caller::Local`]);
+/// - a **run token** is one run's, pinned to the chat the engine minted it
+///   for — the only way an agent's connection names a chat;
+/// - the **shared agent token** reaches only [`crate::agent_allowed`] methods
+///   and names no chat at all, so every method that needs a calling chat
+///   refuses it rather than trusting `x-zeron-chat`.
 pub async fn serve_ws_listener_scoped(listener: TcpListener, service: Arc<dyn RpcService>, tokens: IpcTokens) {
     let tokens = Arc::new(tokens);
     loop {
@@ -231,18 +258,21 @@ pub async fn serve_ws_listener_scoped(listener: TcpListener, service: Arc<dyn Rp
 
 /// An agent-token connection's view of the service: only what
 /// [`crate::agent_allowed`] lists, each served as [`crate::Caller::Agent`].
+///
+/// `chat` is the chat the run token the connection presented was minted for
+/// — the engine's own answer, never a header. A connection that presented the
+/// shared agent token names no chat (`chat: None`): its methods that need one
+/// are refused, never resolved from the request.
 pub(crate) struct AgentGuard {
     pub(crate) inner: Arc<dyn RpcService>,
     pub(crate) chat: Option<String>,
-    /// `chat` is verified (the engine minted the caller's credential for
-    /// it), so the methods that act on the calling chat act on it alone.
-    pub(crate) pinned: bool,
 }
 
-/// Methods that act on the calling chat, named by `chatId`: for a pinned
-/// agent ([`agent_service`]), only its own. (A bot's threads are pinned by the
-/// engine instead: its agent gate takes the bot from the calling conversation
-/// rather than from the arguments, so an agent cannot name another bot at all.)
+/// Methods that act on the calling chat, named by `chatId`: a run's token
+/// names exactly one chat, and these act on it and no other. (A bot's threads
+/// are pinned by the engine instead: its agent gate takes the bot from the
+/// calling conversation rather than from the arguments, so an agent cannot
+/// name another bot at all.)
 const CALLING_CHAT_METHODS: [&str; 7] = [
     crate::methods::PUBLISH_VISUAL,
     crate::methods::PUBLISH_IMAGE,
@@ -254,15 +284,14 @@ const CALLING_CHAT_METHODS: [&str; 7] = [
 ];
 
 /// The service as one run's agent reaches it: only [`crate::agent_allowed`]
-/// methods, served as [`crate::Caller::Agent`] for `chat` — which, unlike
-/// the WS handshake's claimed `x-zeron-chat`, the engine itself vouches for
-/// (the run's own MCP token named it). What acts on "the calling chat"
+/// methods, served as [`crate::Caller::Agent`] for `chat` — the chat the
+/// engine minted this run's credential for, which is the only authority for
+/// "the calling chat". What acts on "the calling chat"
 /// ([`CALLING_CHAT_METHODS`]) is refused for any other chat.
 pub fn agent_service(inner: Arc<dyn RpcService>, chat: String) -> Arc<dyn RpcService> {
     Arc::new(AgentGuard {
         inner,
         chat: Some(chat),
-        pinned: true,
     })
 }
 
@@ -275,14 +304,20 @@ impl RpcService for AgentGuard {
                 "{method} isn't open to agents: only the person can do that, in Crosspond"
             )));
         }
-        if self.pinned
-            && CALLING_CHAT_METHODS.contains(&method)
-            && params.get("chatId").and_then(serde_json::Value::as_str) != self.chat.as_deref()
-        {
-            tracing::warn!(method, chat = ?self.chat, "rpc: refused an agent's call on another chat");
-            return Err(RpcError::Failed(format!(
-                "{method} acts on the calling chat only"
-            )));
+        if CALLING_CHAT_METHODS.contains(&method) {
+            let named = params.get("chatId").and_then(serde_json::Value::as_str);
+            let Some(chat) = self.chat.as_deref() else {
+                tracing::warn!(method, "rpc: refused an agent's call with no chat of its own");
+                return Err(RpcError::Failed(format!(
+                    "{method} acts on the calling chat only, and this agent's connection names none"
+                )));
+            };
+            if named != Some(chat) {
+                tracing::warn!(method, chat = ?self.chat, "rpc: refused an agent's call on another chat");
+                return Err(RpcError::Failed(format!(
+                    "{method} acts on the calling chat only"
+                )));
+            }
         }
         let caller = crate::Caller::Agent { chat: self.chat.clone() };
         crate::with_caller(caller, self.inner.handle(method, params)).await
@@ -304,8 +339,10 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
     //
     // The large `Err` (ErrorResponse) is the shape tungstenite's Callback
     // trait requires; it can't be boxed away here.
-    // Set by the handshake when the agent-scoped token was presented: the
-    // chat it says it serves.
+    // Set by the handshake from the bearer it presented: `None` for the full
+    // token (the person's own), `Some(Some(chat))` for a run token, and
+    // `Some(None)` for the shared agent token (which names no chat at all —
+    // `x-zeron-chat` is a claim, never an authority).
     let scope: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
     #[allow(clippy::result_large_err)]
     let authorize = |req: &HandshakeRequest, resp: HandshakeResponse| {
@@ -322,7 +359,7 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
             .headers()
             .get(tokio_tungstenite::tungstenite::http::header::AUTHORIZATION)
             .map(|value| value.as_bytes());
-        let Some(agent) = crate::ipc_auth::bearer_scope(&tokens, presented) else {
+        let Some(bearer) = crate::ipc_auth::bearer(&tokens, presented) else {
             tracing::warn!(
                 presented = presented.is_some(),
                 "rpc: rejecting IPC handshake without the engine's bearer token"
@@ -333,13 +370,25 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
             *err.status_mut() = StatusCode::UNAUTHORIZED;
             return Err(err);
         };
-        if agent {
-            let chat = req
-                .headers()
-                .get(crate::ipc_auth::CHAT_HEADER)
-                .and_then(|value| value.to_str().ok())
-                .map(|chat| chat.chars().take(128).collect::<String>());
-            *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(chat);
+        match bearer {
+            crate::ipc_auth::Bearer::Full => {}
+            crate::ipc_auth::Bearer::Run(chat) => {
+                *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Some(chat));
+            }
+            crate::ipc_auth::Bearer::Agent => {
+                // The chat a shared agent token names is only a record. Log it
+                // as such (truncated, as a header could be long) so a run that
+                // has not picked up its token yet is visible, and never use it.
+                let claimed = req
+                    .headers()
+                    .get(crate::ipc_auth::CHAT_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(|chat| chat.chars().take(128).collect::<String>());
+                if claimed.is_some() {
+                    tracing::debug!(?claimed, "rpc: shared agent token claimed a chat (ignored: no run token)");
+                }
+                *scope.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(None);
+            }
         }
         Ok(resp)
     };
@@ -369,11 +418,14 @@ async fn serve_ws_socket(stream: TcpStream, service: Arc<dyn RpcService>, tokens
         }
     });
 
+    let caller = crate::Caller::Local;
     let service: Arc<dyn RpcService> = match scope.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
-        Some(chat) => Arc::new(AgentGuard { inner: service, chat, pinned: false }),
+        // A run token pins the connection to the chat the engine minted it
+        // for — the same authority `agent_service` gives an in-process run.
+        Some(chat) => Arc::new(AgentGuard { inner: service, chat }),
         None => service,
     };
-    serve_connection(service, out_tx, in_rx).await;
+    serve_connection_as(caller, service, out_tx, in_rx).await;
     pump.abort();
 }
 

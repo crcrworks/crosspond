@@ -125,3 +125,9 @@ The pieces it needs already exist, and the question was only how to attach:
   that line. What does not change: `message_bot` still delivers one labelled
   turn through the queue, still answers a `[message from …]` with `reply: true`,
   and the prompt and tool descriptions say so.
+- **Superseded for one-to-one work by ADR 0078 (issue #470).** A collaboration
+  thread is no longer the default transport for one bot handing work to one bot:
+  that is a chat of the target bot's, reached with `message_bot` (`chat`,
+  `createChat` on the first message) and continued there. A thread keeps the
+  multi-party role this errata gave it — several bots, or the person following
+  the exchange — not a single question.

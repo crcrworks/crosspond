@@ -42,6 +42,9 @@ local ZeronCommands = require("@app/screens/chat/zeron_commands")
 local Asks = require("@app/screens/chat/asks")
 local Appshots = require("@app/screens/chat/appshots")
 local DropOverlay = require("@ds/drop_overlay")
+local Icon = require("@ds/icon")
+local ContextUsage = require("@ds/context_usage")
+local FadeText = require("@ds/fade_text")
 
 -- Two values (seeded tables included), the same.
 local function same(a: any, b: any): boolean
@@ -63,6 +66,178 @@ local function same(a: any, b: any): boolean
 	end
 	return true
 end
+
+-- A read-only footer for a thread lane: the same details as the composer's
+-- footer, with no picker controls or composer above it. It keeps the band the
+-- docked composer's footer keeps (`Dock.FOOTER` tall, `Dock.GAP` above the
+-- page's foot), and has no surface of its own either: the conversation runs
+-- under it, fading out through that band (the transcript's `foot`).
+local ThreadFooter = ui.component(function(props: { chat: string, view: any }): Node
+	local session = props.view.session
+	local function fixed(): any
+		local s = session:get()
+		if not s then
+			return nil
+		end
+		local p = nil
+		for _, project in sessions.projects:get() do
+			if project.id == s.project then
+				p = project
+				break
+			end
+		end
+		local device = nil
+		for _, d in sessions.devices:get() do
+			if d.id == s.device then
+				device = d.name
+				break
+			end
+		end
+		return { session = s, project = p, device = device }
+	end
+	local catalog = store.catalog
+	local function model_name(): string
+		local f = fixed()
+		local s = if f then f.session else nil
+		if not s then
+			return ""
+		end
+		for _, m in catalog:get().models do
+			if m.value == s.model then
+				return m.label
+			end
+		end
+		return s.model_label or s.model or s.harness or ""
+	end
+	local function effort_name(): string
+		local f = fixed()
+		local s = if f then f.session else nil
+		if not s or not s.effort then
+			return ""
+		end
+		for _, m in catalog:get().models do
+			if m.value == s.model then
+				for _, e in m.efforts or {} do
+					if e.value == s.effort then
+						return e.label
+					end
+				end
+			end
+		end
+		return s.effort
+	end
+	local function access_name(): string
+		local f = fixed()
+		local s = if f then f.session else nil
+		local mode = if s then s.access else nil
+		return locale.s(if mode == "supervised" then "ds.composer.access.supervised"
+			elseif mode == "edits" then "ds.composer.access.edits"
+			elseif mode == "auto" then "ds.composer.access.auto"
+			else "ds.composer.access.full")
+	end
+	local function access_icon(): string
+		local f = fixed()
+		local s = if f then f.session else nil
+		local mode = if s then s.access else nil
+		return if mode == "supervised" then "access-supervised"
+			elseif mode == "edits" then "access-edits"
+			elseif mode == "auto" then "shield-check"
+			else "access-full"
+	end
+	local function context_fraction(): number
+		local f = fixed()
+		local s = if f then f.session else nil
+		return ContextUsage.fraction(if s then { tokens = s.context_tokens, window = s.context_window } else nil) or 0
+	end
+	local function location(): string
+		local f = fixed()
+		if not f then
+			return ""
+		end
+		local s, p = f.session, f.project
+		local parts = {}
+		if f.device and f.device ~= "" then
+			table.insert(parts, f.device)
+		end
+		if p then
+			table.insert(parts, p.name)
+		end
+		if s.branch and s.branch ~= "" then
+			table.insert(parts, s.branch)
+		end
+		return table.concat(parts, " › ")
+	end
+	return ui.row {
+		id = `thread-footer-{props.chat}`,
+		class = "thread-readonly-footer",
+		absolute = true,
+		left = 0,
+		right = 0,
+		bottom = Dock.GAP,
+		px = "$space.6",
+		justify = "center",
+		ui.row {
+			w_full = true,
+			max_w = function(): number return prefs.conversation_width:get() end,
+			min_w = 0,
+			h = Dock.FOOTER,
+			gap = "$space.1",
+			items = "center",
+			ui.row {
+				id = `thread-footer-access-{props.chat}`,
+				h = 24,
+				px = "$zeron.space.tight",
+				gap = "$zeron.space.tight",
+				items = "center",
+				shrink = 0,
+				Icon { name = access_icon :: any, size = 12 },
+				FadeText { access_name, text_size = "$font.size.sm", color = "$text.tertiary", shrink = 1 },
+			},
+			ui.row {
+				id = `thread-footer-location-{props.chat}`,
+				h = 24,
+				px = "$zeron.space.tight",
+				gap = "$zeron.space.tight",
+				items = "center",
+				min_w = 0,
+				shrink = 1,
+				Icon { name = function(): any
+					local f = fixed()
+					local s = if f then f.session else nil
+					return if s and s.cwd and s.project then "worktree" else "folder"
+				end, size = 12 },
+				FadeText { location, text_size = "$font.size.sm", color = "$text.tertiary", shrink = 1, fade = 16 },
+			},
+			ui.row {
+				id = `thread-footer-model-{props.chat}`,
+				h = 24,
+				px = "$zeron.space.tight",
+				gap = "$zeron.space.tight",
+				items = "center",
+				min_w = 0,
+				shrink = 0,
+				ui.presence(model_name, function(name: string): Node
+					return if name == "" then ui.div {} else FadeText { name, text_size = "$font.size.sm", color = "$text.tertiary", max_w = 160, shrink = 1 }
+				end),
+				ui.presence(effort_name, function(effort: string): Node
+					return if effort == "" then ui.div {} else FadeText { effort, text_size = "$font.size.xs", color = "$text.disabled", shrink = 0 }
+				end),
+			},
+			ui.show(function(): boolean
+				local f = fixed()
+				local s = if f then f.session else nil
+				return s ~= nil and s.context_window ~= nil and s.context_window > 0
+			end, ui.row {
+				id = `thread-footer-context-{props.chat}`,
+				h = 24,
+				px = "$zeron.space.tight",
+				items = "center",
+				aria_hidden = true,
+				ContextUsage.Ring { fraction = context_fraction },
+			}),
+		},
+	}
+end)
 
 -- What its tab says, and its icon, as the shipping app's.
 local M = {}
@@ -900,6 +1075,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		return if s and s.state ~= "missing" then s else nil
 	end
 	local pictures = ReplyImages.for_session(lane_session)
+	-- (A thread's read-only footer is the whole foot under its transcript.)
+	local footer_room = Dock.footer_room()
 	local sent_pictures = ReplyImages.for_attachments(function(): any
 		local s = lane_session()
 		if s then
@@ -974,8 +1151,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		draft = view.draft,
 		offset = offset,
 		keep = anchor,
-		foot = if tab.kind == "subagent" then nil else room.foot,
-		foot_target = if tab.kind == "subagent" then nil else room.foot_target,
+		-- (A thread's lane has no composer: its read-only footer is the whole
+		-- foot, and the conversation ends and fades at that line. A side
+		-- chat's is its composer's, docked over it.)
+		foot = if tab.kind == "subagent" then footer_room.foot else room.foot,
+		foot_target = if tab.kind == "subagent" then footer_room.foot_target else room.foot_target,
 		beside = if tab.kind == "subagent"
 			then nil
 			else function(): number?
@@ -1026,7 +1206,18 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end),
 	}
 	if tab.kind == "subagent" then
-		return ui.column { id = `lane-{slot}`, class = "lane-tab subagent-tab", provide = { session = chat }, grow = 1, w_full = true, min_h = 0, relative = true, transcript, find.Bar() }
+		return ui.column {
+			id = `lane-{slot}`,
+			class = "lane-tab subagent-tab",
+			provide = { session = chat },
+			grow = 1,
+			w_full = true,
+			min_h = 0,
+			relative = true,
+			transcript,
+			find.Bar(),
+			ThreadFooter { chat = chat, view = view },
+		}
 	end
 	return ui.column {
 		id = `lane-{slot}`,

@@ -118,6 +118,11 @@ install -m 644 "$ROOT/LICENSE" "$ROOT/THIRD_PARTY_NOTICES.md" "$STAGE/"
 # installs from beside itself at boot. Without it `desktop` can only say what to
 # build, so a Linux package must carry the arm64 build (there is no x86_64 GUI
 # machine yet — see docs/design/desktop-machines.md).
+#
+# The **runtime** (smolvm) is deliberately not in this tarball (issue #474):
+# the engine fetches upstream's pinned, checksum-verified release into the
+# data dir on first use, which keeps the GPL-2.0 kernel inside `libkrunfw` out
+# of a Crosspond artifact. Nothing here changes when that version moves.
 DESKTOP_HELPER="${DESKTOP_HELPER:-$ROOT/crates/desktop/helper/dist/zeron-atspi-helper}"
 if [[ -f "$DESKTOP_HELPER" ]]; then
   install -m 755 "$DESKTOP_HELPER" "$STAGE/zeron-atspi-helper"

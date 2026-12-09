@@ -29,6 +29,11 @@ local function open(): any
 	return app
 end
 
+-- The sidebar's list, and its own things out of it: the foot is the
+-- account's, and may carry a word the list also uses (this computer's name is
+-- also a device group's).
+local SIDE_LIST = "#shell-sidebar >> #sidebar"
+
 -- A row as the tree draws it, by its label under `scope`: its height, and
 -- what's in it, each where it stands from the row's left edge: its glyphs
 -- (`img`) and its words, all but its title and its corner's time (what
@@ -88,7 +93,7 @@ test("every sidebar view option draws a side chat's row and group header as the 
 			for _, off in { "", "harness", "project_icon", "location", "branch" } do
 				set(app, compact, organize, if off == "" then nil else off)
 				local case = `compact={compact} organize={table.concat(organize, ">")} off={off}`
-				local s = row(app, SIDE, "Tidy the tests")
+				local s = row(app, SIDE_LIST, "Tidy the tests")
 				local p = row(app, PANEL, "Open side chat Look into the flake", "Look into the flake")
 				expect(`{case}: rows {s ~= nil} {p ~= nil}`).to_be(`{case}: rows true true`)
 				local sr, pr = s :: Row, p :: Row
@@ -102,7 +107,7 @@ test("every sidebar view option draws a side chat's row and group header as the 
 				local NAME = { project = "Atlas", device = "MacBook Pro" }
 				for _, level in organize do
 					local group = NAME[level]
-					local sh = row(app, SIDE, group) :: Row
+					local sh = row(app, SIDE_LIST, group) :: Row
 					local ph = row(app, PANEL, group)
 					expect(`{case} {group} header {ph ~= nil}`).to_be(`{case} {group} header true`)
 					expect(`{case} {group} header: {(ph :: Row).inside} {(ph :: Row).h}`).to_be(`{case} {group} header: {sh.inside} {sh.h}`)

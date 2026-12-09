@@ -258,9 +258,8 @@ local function declared_id(harness: string?, model: string?): string?
 	return model
 end
 
--- Something that pins a model — a bot's binding, or a registry entry — as
--- its picker reads it: "" where it pins none (the agent's own default is what
--- runs).
+-- Something that pins a model — a bot's binding, or a role's — as its picker
+-- reads it: "" where it pins none (the agent's own default is what runs).
 local function wired(pinned: { harness: string?, model: string?, reasoning: string? }?): string
 	if pinned == nil or type(pinned.model) ~= "string" or pinned.model == "" then
 		return ""
@@ -466,7 +465,7 @@ local function nothing(id: string, words: (string | () -> string)): Node
 	}
 end
 
--- What a binding (or a registry entry) keeps of an effort: "" where none is
+-- What a binding (or a role's model) keeps of an effort: "" where none is
 -- pinned.
 local function effort_of(pinned: { reasoning: string? }?): string
 	if pinned and type(pinned.reasoning) == "string" then
@@ -568,9 +567,9 @@ local function subbot_model_of_pick(value: string, effort: string?, fallback: st
 	return { inherit = false, harness = harness, model = declared_id(harness, value), reasoning = reasoning }
 end
 
--- A bot's thread limits (issue #406): how many threads one of its turns may
--- start, how many of it may be open at once, and how many one of its tasks may
--- hold. Each stepper shows the number that will actually bite — the bot's own
+-- A bot's thread limits (issue #406, revised by #453): how many of its threads
+-- may be open at once, and how many one of its tasks may hold. There is no
+-- per-turn cap any more. Each stepper shows the number that will actually bite — the bot's own
 -- where it sets one, this device's default otherwise — and the line under it
 -- says which of the two it is. A bot that has its own value can hand it back to
 -- the device's default, so the tier is never a number nobody can undo.
@@ -692,7 +691,6 @@ local ThreadLimits = ui.component(function(props: { bot: string }): Node
 			text_size = SUB,
 			color = "$text.tertiary",
 		},
-		row("perTurn", "panel-bot-info-limits-per-turn", locale.s("panel.bot_info.limits.per_turn")),
 		row("openPerBot", "panel-bot-info-limits-open", locale.s("panel.bot_info.limits.open_per_bot")),
 		row("maxPerTask", "panel-bot-info-limits-task", locale.s("panel.bot_info.limits.max_per_task")),
 	}
@@ -795,7 +793,7 @@ local SendMode = ui.component(function(props: { bot: string }): Node
 					if mine ~= nil then
 						return locale.s("panel.bot_info.send_mode.its_own")
 					end
-					return locale.s("panel.bot_info.send_mode.from_device", { mode = word(send_mode.now:get().settings) })
+					return locale.s("panel.bot_info.send_mode.from_device", { mode = word(send_mode.now:get().resolved) })
 				end,
 				grow = 1,
 				min_w = 0,
@@ -1147,7 +1145,15 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 								},
 							}
 							for _, s in subbots.pickable() do
-								table.insert(out, { value = s.id, label = s.name, description = subbots.describe(s) })
+								-- What it is for first, then what it runs (issue
+								-- #452): the picker chooses a specialist.
+								local hint = subbots.hint(s)
+								local model = subbots.describe(s)
+								table.insert(out, {
+									value = s.id,
+									label = s.name,
+									description = if hint then `{hint} · {model}` else model,
+								})
 							end
 							return out
 						end,
@@ -2058,7 +2064,6 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 				end
 				local r = limits.resolved(b)
 				return locale.s("panel.bot_info.limits.summary", {
-					per_turn = r.perTurn,
 					open = r.openPerBot,
 					task = r.maxPerTask,
 				})
@@ -2445,6 +2450,15 @@ function M.Pane(props: Props): Node
 					tone = "quiet",
 					on_click = function()
 						props.open_kind("files")
+					end,
+				},
+				IconButton {
+					icon = "monitor",
+					label = locale.s("panel.bot_info.desktop"),
+					size = "sm",
+					tone = "quiet",
+					on_click = function()
+						props.open_kind("desktop")
 					end,
 				},
 			},

@@ -37,7 +37,9 @@ pub fn build_id() -> &'static str {
 }
 pub mod auth;
 pub mod automations;
+pub mod bot_dashboards;
 pub mod bot_memory;
+pub mod bot_model_default;
 pub mod bot_mentions;
 pub mod bot_skills;
 mod bot_thread_limits;
@@ -63,6 +65,8 @@ pub mod delegation;
 pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
+pub mod direct_hosts;
+pub mod direct_hosts_book;
 pub mod direct_sync;
 pub mod doc_host;
 mod fs_watch;
@@ -79,7 +83,6 @@ pub mod managed;
 pub mod mcp_servers;
 mod model_catalogs;
 pub mod model_publish;
-pub mod model_registry;
 pub mod orchestration;
 mod plugin_agents;
 pub mod plugins;
@@ -119,6 +122,7 @@ mod worktree_settings;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
 pub use auth::{Auth, AuthConfig, AuthState, AuthUser, OrgMembership, ScreenHint, SignInOptions};
+pub use bot_dashboards::{BotDashboard, BotDashboards};
 pub use change_requests::{ChangeRequestCacheKey, CheckoutChangeRequests};
 pub use diff_sync::{
     CheckoutDiffSync, DiffFileTextPair, DiffSidecar, DiffSnapshot, TreeSnapshot, TurnSnapshot,
@@ -202,6 +206,17 @@ pub struct EngineConfig {
     /// Serve the chat2/relay protocol from this engine (ADR 0038). `None` =
     /// the engine is a client of the public edge (or offline), as before.
     pub direct: Option<DirectServeConfig>,
+    /// The host this engine works *through* instead of the public edge
+    /// (ADR 0038, issue #436 §3): a whole
+    /// `crosspond-sync://host:port?token=…&pin=…` string. `None` = the edge,
+    /// or offline — or this device's host book's active entry, which is where
+    /// the interface writes a switch (`crate::direct_hosts_book`). A runtime
+    /// that serves its own listener ignores this: an edge and a viewer are
+    /// one decision each.
+    pub direct_host: Option<String>,
+    /// Where this device keeps the hosts it paired with. `None` =
+    /// `<data dir>/direct-hosts.json`.
+    pub direct_hosts_file: Option<PathBuf>,
 }
 
 /// Direct sync, host side: this engine listens on its own TLS port and plays
@@ -212,32 +227,117 @@ pub struct DirectServeConfig {
     /// TCP port for the direct listener. `0` binds an ephemeral port (tests).
     pub port: u16,
     /// Host a pairing string advertises (a tailnet name or LAN IP). `None`
-    /// advertises loopback and binds loopback: only this machine can pair.
+    /// advertises this machine's MagicDNS name when Tailscale is up, else its
+    /// name.
+    ///
+    /// It no longer decides *where* the listener binds: see [`Self::bind`].
     pub host: Option<String>,
+    /// Where to listen (issue #436 §3). Never `0.0.0.0` by default: a
+    /// listener that advertises a tailnet name used to bind every interface,
+    /// which is a wider surface than the name suggests.
+    pub bind: DirectBind,
+    /// Ask Tailscale who this machine is, and advertise its MagicDNS name
+    /// when the CLI answers. Off = advertise the machine name.
+    pub discover_tailscale: bool,
+}
+
+/// Where a direct listener binds (issue #436 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectBind {
+    /// `127.0.0.1` only: no other machine can reach it. The default.
+    Loopback,
+    /// The tailnet address (`tailscale ip -4`), so only the tailnet can
+    /// reach it — plus loopback, which a local client uses. The default when
+    /// a tailnet is up and the host advertises a MagicDNS name.
+    Tailnet,
+    /// One address the operator named (`ZERON_DIRECT_SYNC_BIND`): the escape
+    /// hatch, `0.0.0.0` included, for a machine behind a tunnel or a LAN.
+    Address(std::net::IpAddr),
 }
 
 impl DirectServeConfig {
     /// The port a host listens on unless configured otherwise. Fixed so a
-    /// pairing string stays valid across restarts.
-    pub const DEFAULT_PORT: u16 = 47821;
+    /// pairing string stays valid across restarts (one constant, shared with
+    /// a discovery probe that has no config in hand).
+    pub const DEFAULT_PORT: u16 = zeron_sync::direct::pairing::DEFAULT_PORT;
 
     pub fn new(port: u16) -> Self {
-        Self { port, host: None }
+        Self {
+            port,
+            host: None,
+            bind: DirectBind::Loopback,
+            discover_tailscale: false,
+        }
     }
 
-    /// Advertise `host` to peers (and bind every interface).
+    /// Advertise `host` to peers. The bind stays loopback unless the caller
+    /// picks one: a name in a pairing string is not, by itself, a reason to
+    /// open a port to every interface.
     pub fn with_host(mut self, host: impl Into<String>) -> Self {
         self.host = Some(host.into());
         self
     }
 
-    fn bind_addr(&self) -> std::net::IpAddr {
-        if self.host.is_some() {
-            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)
-        } else {
-            std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+    /// Listen where `bind` says (see [`DirectBind`]).
+    pub fn with_bind(mut self, bind: DirectBind) -> Self {
+        self.bind = bind;
+        self
+    }
+
+    /// Ask Tailscale who this machine is, and advertise its MagicDNS name
+    /// when the CLI answers (issue #436 §2).
+    pub fn with_discover_tailscale(mut self, discover: bool) -> Self {
+        self.discover_tailscale = discover;
+        self
+    }
+
+    /// Resolve the addresses to bind. Every variant keeps `127.0.0.1` when
+    /// it is not itself loopback, so this machine's own client (and the
+    /// pairing file's `127.0.0.1` host) keeps working.
+    pub fn bind_addrs(&self) -> Vec<std::net::IpAddr> {
+        match self.bind {
+            DirectBind::Loopback => vec![std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)],
+            DirectBind::Tailnet => {
+                // No tailnet address to bind (the CLI went away between the
+                // decision and the bind): loopback is the safe answer, and
+                // the log's bind list says this host is not reachable from
+                // the tailnet yet.
+                let mut addrs = tailscale_addresses();
+                addrs.push(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+                addrs
+            }
+            DirectBind::Address(addr) => {
+                if addr.is_loopback() {
+                    vec![addr]
+                } else {
+                    vec![addr, std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)]
+                }
+            }
         }
     }
+}
+
+/// The tailnet addresses `tailscale status --json` reports for this machine.
+/// Empty when the CLI is absent or the backend is not running — a caller then
+/// binds loopback rather than every interface.
+pub fn tailscale_addresses() -> Vec<std::net::IpAddr> {
+    let Ok(status) = zeron_sync::tailscale::read_status() else {
+        return Vec::new();
+    };
+    if !status.is_running() {
+        return Vec::new();
+    }
+    status
+        .this_device
+        .as_ref()
+        .map(|device| {
+            device
+                .addresses
+                .iter()
+                .filter_map(|address| address.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The assembled engine core — also constructible without the IPC server for tests
@@ -297,6 +397,12 @@ pub struct EngineCore {
     /// off until the runtime's listener starts and records the host it
     /// advertises.
     direct_sync: std::sync::Mutex<direct_sync::DirectSyncStatus>,
+    /// The hosts file this device was configured with, when one was named
+    /// (`EngineConfig::direct_hosts_file`): `None` is the data dir's own.
+    direct_hosts_file: std::sync::Mutex<Option<PathBuf>>,
+    /// Whether this runtime dials a host it paired with rather than an edge
+    /// (issue #436 §3): no listener of its own, no account.
+    viewer: std::sync::Mutex<bool>,
     _agent_ledger: zeron_harness::process::registry::Attachment,
     _instance_lock: InstanceLock,
 }
@@ -466,6 +572,22 @@ impl EngineCore {
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "the settings bot could not be seeded"),
         }
+        // The `development` pair is seeded where a home is *made*, which an
+        // existing bot's home never is again: a home from before #421 would
+        // wait forever for the seed. This walks the rows this device holds and
+        // seeds each home once — the `.seeded` record keeps it a no-op after
+        // that, and a deleted pair stays deleted (issue #80).
+        {
+            let store = bots::BotStore::new(data_dir);
+            let seeded = workflows::seed_development_for_bots(
+                &store,
+                &workspace.read_bots().unwrap_or_default(),
+                &workspace.read_subbots().unwrap_or_default(),
+            );
+            if !seeded.is_empty() {
+                tracing::info!(homes = ?seeded, "seeded `development` into existing bot homes");
+            }
+        }
         let plugins = plugins::Plugins::new(data_dir, &device_id);
         plugins.set_workspace(workspace.clone());
         // A service's `zeron.folders()`: where this device's chats and
@@ -594,12 +716,13 @@ impl EngineCore {
         // through the same durable queue as every other wake).
         let bot_threads = bot_threads::BotThreads::open(profile.store_root());
         doc_host.set_bot_threads(bot_threads.clone());
-        // The purpose-labelled models a thread may be started on (issue #33):
-        // a closed choice set over the harness catalog, written by the app or a
-        // bot and read when a spawn names an entry.
-        let model_registry = model_registry::ModelRegistry::open(profile.store_root());
-        doc_host.set_model_registry(model_registry.clone());
-        workspace.set_model_registry(model_registry);
+        // The device's shared bot default (issue #85, ADR 0026): what a bot
+        // whose own binding pins no model runs in its conversation. It lived
+        // beside the model catalog until issue #475 removed it; the setting
+        // itself stays, on its own file.
+        let bot_model_default = bot_model_default::BotModelDefault::open(profile.store_root());
+        doc_host.set_bot_model_default(bot_model_default.clone());
+        workspace.set_bot_model_default(bot_model_default);
         bot_threads::Supervisor {
             threads: bot_threads.clone(),
             doc_host: doc_host.clone(),
@@ -818,6 +941,8 @@ impl EngineCore {
             viewport_focus,
             forge: std::sync::Mutex::new(None),
             direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
+            direct_hosts_file: std::sync::Mutex::new(None),
+            viewer: std::sync::Mutex::new(false),
             _agent_ledger: agent_ledger,
             _instance_lock: lock,
         })
@@ -835,6 +960,31 @@ impl EngineCore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Where the hosts *this device* paired with are kept, when the app named
+    /// a file for them (`EngineConfig::direct_hosts_file`).
+    pub fn set_direct_hosts_file(&self, path: Option<PathBuf>) {
+        *self
+            .direct_hosts_file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = path;
+    }
+
+    /// Whether this runtime dials a host it paired with rather than an edge
+    /// (issue #436 §3).
+    pub fn set_viewer(&self, viewer: bool) {
+        *self
+            .viewer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = viewer;
+    }
+
+    fn viewer(&self) -> bool {
+        *self
+            .viewer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Record the listener the runtime started (once, at assembly).
@@ -996,6 +1146,16 @@ impl EngineCore {
     }
 
     pub fn rpc_service(&self) -> Arc<EngineRpc> {
+        self.rpc_service_with_direct(None)
+    }
+
+    /// The same service, with a runtime's direct listener attached: the
+    /// direct-device methods ([`methods::LIST_DIRECT_DEVICES`], ...) answer
+    /// from it.
+    pub fn rpc_service_with_direct(
+        &self,
+        direct: Option<Arc<zeron_sync::direct::DirectServer>>,
+    ) -> Arc<EngineRpc> {
         let mut rpc = EngineRpc::new(
             self.sessions.clone(),
             self.doc_host.clone(),
@@ -1035,9 +1195,28 @@ impl EngineCore {
         if let Some(forge) = self.forge() {
             rpc = rpc.with_forge(forge);
         }
-        // Direct sync's read-only view (Settings → Devices): the live
-        // listener, or off. The core holds both, so no new state moves.
+        // Direct sync's read-only view (Settings → Devices, issue #394): the
+        // live listener, or off. The core holds both, so no new state moves.
         rpc = rpc.with_direct_sync(self.direct_sync());
+        // The devices this host lets in (issue #436 §4). The runtime's own
+        // listener is handed over when there is one, so its approvals and
+        // revocations answer from the open list.
+        if direct.is_some() {
+            rpc = rpc.with_direct_server(direct);
+        }
+        // The hosts *this device* paired with (issue #436 §3), beside its
+        // other own files: the book is a credential store, so it lives in the
+        // data dir and never in a workspace's shared store.
+        let hosts_file = self
+            .direct_hosts_file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        // (Whether the book is what this runtime dials: the same two
+        // decisions the assembly above made.)
+        rpc = rpc
+            .with_settings_dir(self.repos.data_dir().to_path_buf(), hosts_file)
+            .with_viewer(self.viewer());
         Arc::new(rpc)
     }
 
@@ -1106,6 +1285,21 @@ impl EngineCore {
             // Then reclaim what a previous engine left behind, and keep the
             // reaper going.
             desktops.boot(None).await;
+            // The runtime (issue #474): say what a start will use, without
+            // fetching anything. A clean install has neither a runtime nor a
+            // helper yet, so this is an info line, not a warning; the first
+            // `desktop` call is what downloads the pinned release.
+            match desktops.runtime_status().await {
+                Some(status) => tracing::info!(
+                    state = %status.state,
+                    path = status.path.as_deref().unwrap_or("-"),
+                    "desktop: GUI machine runtime"
+                ),
+                None => tracing::info!(
+                    version = zeron_desktop::SMOLVM_VERSION,
+                    "desktop: no GUI machine runtime yet; the first \"desktop\" call fetches it"
+                ),
+            }
             loop {
                 tokio::time::sleep(crate::rpc::desktop::REAP_EVERY).await;
                 let open = |owner: &str, is_task: bool| -> bool {
@@ -1234,19 +1428,31 @@ pub struct EngineRuntime {
 async fn start_direct_listener(
     config: &DirectServeConfig,
     data_dir: &std::path::Path,
+    device_id: &str,
 ) -> anyhow::Result<(zeron_sync::direct::DirectServer, String)> {
-    let identity = zeron_sync::direct::DirectIdentity::load_or_create(data_dir).map_err(|e| {
-        anyhow::anyhow!(
-            "direct sync material under {}: {e}",
-            data_dir.display()
-        )
-    })?;
-    let bind = std::net::SocketAddr::new(config.bind_addr(), config.port);
-    let server = zeron_sync::direct::DirectServer::start(bind, identity).await?;
-    let host = config
-        .host
-        .clone()
-        .unwrap_or_else(|| "127.0.0.1".to_owned());
+    // One name for this machine (issue #436 §4): the identity's default
+    // device entry, the pairing string's `name=`, `/healthz` and every device
+    // row all read it from here.
+    let device_name = local_device_name(device_id);
+    let identity =
+        zeron_sync::direct::DirectIdentity::load_or_create_named(data_dir, &device_name).map_err(
+            |e| {
+                anyhow::anyhow!(
+                    "direct sync material under {}: {e}",
+                    data_dir.display()
+                )
+            },
+        )?;
+    let addrs = config.bind_addrs();
+    let binds: Vec<std::net::SocketAddr> = addrs
+        .iter()
+        .map(|addr| std::net::SocketAddr::new(*addr, config.port))
+        .collect();
+    let server = zeron_sync::direct::DirectServer::start_many(&binds, identity).await?;
+    let host = match config.host.clone() {
+        Some(host) => host,
+        None => advertise_host(config),
+    };
     let pairing = server.pairing(&host);
     if let Err(error) = write_pairing_file(data_dir, &pairing) {
         tracing::warn!(%error, "direct sync: pairing string could not be written");
@@ -1256,11 +1462,32 @@ async fn start_direct_listener(
     tracing::info!(
         port = server.port(),
         host = %host,
+        bind = ?addrs,
+        name = server.device_name(),
         pin = server.fingerprint(),
         pairing_file = %zeron_sync::direct::pairing::material_dir(data_dir).join("pairing.txt").display(),
         "direct sync listening (the pairing string is in the file named here)"
     );
     Ok((server, host))
+}
+
+/// The **address** a pairing string advertises when the operator named none.
+///
+/// An address is something a device dials, so the answer is the tailnet's
+/// MagicDNS name when Tailscale is up and discovery is on (issue #436 §2), and
+/// otherwise loopback: `127.0.0.1` is what a local client reaches, and it is
+/// deliberately *not* this machine's name (issue #436 §4 keeps the two apart —
+/// `CRCRのMac Studio` is a display name, never a host in a URL). The display
+/// name rides in the string's `name=` and in `/healthz`.
+fn advertise_host(config: &DirectServeConfig) -> String {
+    if config.discover_tailscale
+        && let Ok(status) = zeron_sync::tailscale::read_status()
+        && status.is_running()
+        && let Some(host) = status.advertise_host()
+    {
+        return host;
+    }
+    "127.0.0.1".to_owned()
 }
 
 fn write_pairing_file(
@@ -1359,6 +1586,13 @@ impl EngineRuntime {
     /// A read-only snapshot; calling it changes nothing.
     pub fn direct_sync(&self) -> direct_sync::DirectSyncStatus {
         self.core.direct_sync()
+    }
+
+    /// This runtime's RPC surface with its direct listener attached, so the
+    /// direct-device methods answer from here (the app's own IPC service).
+    pub fn rpc_service_with_direct(&self) -> Arc<EngineRpc> {
+        let direct = self.direct.as_ref().map(|(server, _)| server.clone());
+        self.core.rpc_service_with_direct(direct)
     }
 
     pub fn disconnect_edge(&self) {
@@ -1606,15 +1840,36 @@ impl Engine {
         // Independent of sign-in — a local profile serves the same rooms.
         let direct = match config.direct.as_ref() {
             Some(direct) => {
-                let (server, host) = start_direct_listener(direct, &config.data_dir).await?;
+                let (server, host) =
+                    start_direct_listener(direct, &config.data_dir, &device_id).await?;
                 Some((Arc::new(server), host))
             }
             None => None,
         };
+        // A **viewer** device (issue #436 §3): this engine dials the host the
+        // person paired it with, exactly as it dialed the edge before. The
+        // string comes from `ZERON_DIRECT_HOST`, else from this device's host
+        // book (written by `ActivateDirectHost`), and never when the engine
+        // serves its own listener or has an account's edge: those are edges.
+        let pairing_host = if direct.is_none() && !edge_enabled {
+            config
+                .direct_host
+                .clone()
+                .filter(|pairing| !pairing.trim().is_empty())
+                .or_else(|| {
+                    direct_hosts_book::HostBook::open(direct_hosts_book::HostBook::path_for(
+                        &config.data_dir,
+                        config.direct_hosts_file.as_deref(),
+                    ))
+                    .active_pairing()
+                })
+        } else {
+            None
+        };
         // Only an EDGE runtime gets the edge's remote-only machinery (device
         // relay, preview signaling, network-path parking): a direct listener
         // serves the sync rooms and nothing else yet.
-        let edge_remote = edge_enabled && direct.is_none();
+        let edge_remote = edge_enabled && direct.is_none() && pairing_host.is_none();
         if edge_remote {
             // OS network-path events (macOS NWPathMonitor): the instant the
             // path returns every parked reconnect backoff redials, and while
@@ -1626,6 +1881,12 @@ impl Engine {
             Some((server, _)) => {
                 Some(EdgeConfig::direct(server, device_id).map_err(anyhow::Error::msg)?)
             }
+            // A host this device paired with: one string, one pinned
+            // certificate, one bearer — the path the edge takes, dialed at a
+            // machine instead.
+            None if let Some(pairing) = pairing_host.as_deref() => Some(
+                EdgeConfig::paired_host(pairing, device_id).map_err(anyhow::Error::msg)?,
+            ),
             None if edge_enabled => Some(
                 EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone()))
                     .with_device(device_id),
@@ -1657,6 +1918,10 @@ impl Engine {
             )?,
         };
         core.set_auth(auth.clone());
+        // Where this device keeps the hosts it paired with (issue #436 §3),
+        // when the app named a file for them.
+        core.set_direct_hosts_file(config.direct_hosts_file.clone());
+        core.set_viewer(direct.is_none() && !edge_enabled);
         // What Settings → Devices reads (`GetDirectSync`): the listener started
         // above, with the host it advertises — never re-derived from the file.
         if let Some((server, host)) = &direct {
@@ -1984,12 +2249,22 @@ impl Engine {
         // transport (see `serve_ipc`).
         let (stop_tx, mut stop_rx) = tokio::sync::mpsc::unbounded_channel();
         let service: Arc<dyn RpcService> = Arc::new(HeadlessRpc {
-            inner: runtime.core().rpc_service(),
+            inner: runtime.rpc_service_with_direct(),
             doc_host: runtime.core().doc_host.clone(),
             stop_tx,
             data_dir: config.data_dir.clone(),
         });
-        let server = serve_ipc(config.ipc_port, &config.data_dir, service).await?;
+        // The run tokens this engine's own `zeron mcp` servers present: a
+        // token each, naming its chat, so a WS agent's identity is the
+        // engine's answer rather than a header it could choose.
+        let run_tokens = zeron_rpc::ipc_auth::RunTokens::new();
+        let server = serve_ipc_with_run_tokens(
+            config.ipc_port,
+            &config.data_dir,
+            service,
+            run_tokens.clone(),
+        )
+        .await?;
         // Only a port this process actually serves goes to agents: the
         // injected MCP server must dial back into THIS engine. (Its bearer
         // first: a run revived on boot waits on the port, then reads both.)
@@ -1997,6 +2272,10 @@ impl Engine {
             .core()
             .sessions
             .set_ipc_token_file(zeron_rpc::ipc_auth::agent_token_path(&config.data_dir));
+        runtime
+            .core()
+            .sessions
+            .set_run_tokens(run_tokens, config.data_dir.clone());
         // Agents' Crosspond tools come from this engine itself (before the port:
         // a run revived on boot waits on the port, then reads both).
         if let Err(err) = runtime
@@ -2141,7 +2420,20 @@ pub async fn serve_ipc(
     data_dir: &Path,
     service: std::sync::Arc<dyn zeron_rpc::RpcService>,
 ) -> std::io::Result<tokio::task::JoinHandle<()>> {
-    let tokens = zeron_rpc::ipc_auth::issue_tokens(data_dir)?;
+    serve_ipc_with_run_tokens(port, data_dir, service, zeron_rpc::ipc_auth::RunTokens::new()).await
+}
+
+/// [`serve_ipc`] with the run-token registry an engine's runs are minted
+/// against. Hand the same `runs` to the engine
+/// ([`SessionsEngine::set_run_tokens`]) or every stdio `zeron mcp` dials with
+/// a token the server doesn't know.
+pub async fn serve_ipc_with_run_tokens(
+    port: u16,
+    data_dir: &Path,
+    service: std::sync::Arc<dyn zeron_rpc::RpcService>,
+    runs: std::sync::Arc<zeron_rpc::ipc_auth::RunTokens>,
+) -> std::io::Result<tokio::task::JoinHandle<()>> {
+    let tokens = zeron_rpc::ipc_auth::issue_tokens(data_dir)?.with_runs(runs);
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     tracing::info!(port, "IPC server listening");
     Ok(tokio::spawn(zeron_rpc::serve_ws_listener_scoped(
@@ -2308,62 +2600,11 @@ async fn run_org_onboarding(auth: Auth) {
     }
 }
 
-/// Best-effort human name for this device's registry row.
+/// Best-effort human name for this device's registry row, its pairing
+/// string and `/healthz`: one source (`zeron_sync::device_name`, issue #436
+/// §4), so the same machine cannot be three names.
 fn local_device_name(device_id: &str) -> String {
-    select_local_device_name(
-        [
-            std::env::var("ZERON_DEVICE_NAME").ok(),
-            native_friendly_device_name(),
-            std::env::var("HOSTNAME").ok(),
-            gethostname::gethostname().into_string().ok(),
-            std::fs::read_to_string("/etc/hostname").ok(),
-        ],
-        device_id,
-        std::env::consts::OS,
-    )
-}
-
-fn select_local_device_name(
-    candidates: impl IntoIterator<Item = Option<String>>,
-    device_id: &str,
-    platform: &str,
-) -> String {
-    candidates
-        .into_iter()
-        .flatten()
-        .map(|name| name.trim().to_string())
-        .find(|name| !name.is_empty())
-        .unwrap_or_else(|| {
-            let platform = match platform {
-                "macos" => "macOS",
-                "windows" => "Windows",
-                "linux" => "Linux",
-                _ => "Local",
-            };
-            let short_id: String = device_id.chars().take(8).collect();
-            format!("{platform} device {short_id}")
-        })
-}
-
-#[cfg(target_os = "macos")]
-fn native_friendly_device_name() -> Option<String> {
-    let output = std::process::Command::new("/usr/sbin/scutil")
-        .args(["--get", "ComputerName"])
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-#[cfg(not(target_os = "macos"))]
-fn native_friendly_device_name() -> Option<String> {
-    #[cfg(target_os = "windows")]
-    return std::env::var("COMPUTERNAME").ok();
-
-    #[cfg(not(target_os = "windows"))]
-    None
+    zeron_sync::device_name::local_device_name(device_id)
 }
 
 #[cfg(all(test, windows))]
@@ -2407,8 +2648,74 @@ mod identity_lock_retry_tests {
 }
 
 #[cfg(test)]
+mod direct_bind_tests {
+    use super::{DirectBind, DirectServeConfig};
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[test]
+    fn a_host_name_in_a_pairing_string_does_not_open_every_interface() {
+        // The #436 §3 trap: `with_host("mac.tail.ts.net")` used to bind
+        // 0.0.0.0. A name alone is now loopback, and the operator has to ask
+        // for anything wider.
+        let config = DirectServeConfig::new(47821).with_host("mac.tail.ts.net");
+        assert_eq!(config.bind_addrs(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+        assert!(!config.bind_addrs().contains(&IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+    }
+
+    #[test]
+    fn a_tailnet_bind_keeps_loopback_for_this_machines_own_client() {
+        let config = DirectServeConfig::new(1).with_bind(DirectBind::Tailnet);
+        let addrs = config.bind_addrs();
+        assert!(
+            addrs.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            "the engine's self-client dials 127.0.0.1: {addrs:?}"
+        );
+        // Whatever else it binds is a real address, never the wide one.
+        for addr in addrs {
+            assert_ne!(addr, IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        }
+    }
+
+    /// A display name is not an address: with no tailnet and no operator-set
+    /// host, the string advertises loopback, never the machine name (a review
+    /// caught the first cut putting `CRCRのMac Studio` into a URL).
+    #[test]
+    fn with_no_tailnet_the_advertised_address_is_loopback_not_the_machine_name() {
+        let config = DirectServeConfig::new(47821);
+        assert_eq!(
+            super::advertise_host(&config),
+            "127.0.0.1",
+            "a machine name resolves nowhere"
+        );
+    }
+
+    #[test]
+    fn an_operator_can_still_ask_for_every_interface_by_name() {
+        let config = DirectServeConfig::new(1)
+            .with_bind(DirectBind::Address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        let addrs = config.bind_addrs();
+        assert!(addrs.contains(&IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert!(addrs.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    }
+
+    #[test]
+    fn one_explicit_address_is_what_it_says() {
+        let lan: IpAddr = "192.168.1.20".parse().unwrap();
+        let config = DirectServeConfig::new(1).with_bind(DirectBind::Address(lan));
+        assert_eq!(
+            config.bind_addrs(),
+            vec![lan, IpAddr::V4(Ipv4Addr::LOCALHOST)]
+        );
+        // Loopback is not doubled.
+        let config = DirectServeConfig::new(1)
+            .with_bind(DirectBind::Address(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert_eq!(config.bind_addrs(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    }
+}
+
+#[cfg(test)]
 mod device_name_tests {
-    use super::select_local_device_name;
+    use zeron_sync::device_name::select_local_device_name;
 
     fn name(candidates: &[Option<&str>], device_id: &str, platform: &str) -> String {
         select_local_device_name(
@@ -2479,6 +2786,15 @@ mod device_name_tests {
             name(&[None, Some(" ")], "17bc0aa2-rest", "linux"),
             "Linux device 17bc0aa2"
         );
+    }
+
+    /// "Local" is a connection scope (`WorkspaceScope::Local`), not a machine:
+    /// issue #436 §4 removes it from every place a host is *named*.
+    #[test]
+    fn no_fallback_is_ever_named_local() {
+        for platform in ["macos", "windows", "linux", "ios", "android", "plan9"] {
+            assert!(!name(&[None, None], "17bc0aa2-rest", platform).contains("Local"));
+        }
     }
 }
 

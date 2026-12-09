@@ -8,9 +8,11 @@ pub mod agent_messages;
 pub mod annotation;
 pub mod attachment_mentions;
 pub mod automation;
+pub mod bot_chat;
 pub mod bot_mention;
 pub mod bot_thread;
 pub mod bot_turn;
+pub mod browser;
 pub mod change_request_assessment;
 pub mod chat_mentions;
 pub mod cloud;
@@ -22,7 +24,6 @@ pub mod entities;
 pub mod file_mentions;
 pub mod invocation;
 pub mod mcp;
-pub mod model_registry;
 pub mod motion;
 pub mod plan_usage;
 pub mod preview;
@@ -48,9 +49,11 @@ pub use automation::{
     Automation, AutomationRun, AutomationRunStatus, AutomationStatus, EventFilter, ExecutionThread,
     MISSED_GRACE_MINUTES, Trigger, TriggerKind, WhenMissed,
 };
+pub use bot_chat::{
+    BotChatAdmission, CHATS_PER_DAY, CHATS_PER_DAY_WINDOW, MAX_BOT_CHATS, admit_bot_chat,
+};
 pub use bot_thread::{
-    BotThreadLimits, LimitRange, MAX_PER_TASK_RANGE, OPEN_PER_BOT_RANGE, PER_TURN_RANGE,
-    ResolvedThreadLimits,
+    BotThreadLimits, LimitRange, MAX_PER_TASK_RANGE, OPEN_PER_BOT_RANGE, ResolvedThreadLimits,
 };
 pub use bot_turn::{TurnLabel, label_discipline, quote_labels};
 pub use cloud::*;
@@ -62,14 +65,14 @@ pub use delegation::{
 };
 pub use entities::*;
 pub use mcp::*;
-pub use model_registry::ModelRegistryEntry;
 pub use preview::*;
 pub use program_status::*;
 pub use send_mode::{SendMode, SendModeStatus};
 pub use sidebar_pins::*;
 pub use skill::{MAX_SHARED_SKILL_ID, SharedSkill, valid_shared_skill_id};
 pub use subbot::{
-    MAX_ROLE_BYTES, RoleBinding, Subbot, SubbotMemory, SubbotModel, SubbotScope,
+    MAX_DESCRIPTION_BYTES, MAX_ROLE_BYTES, RoleBinding, Subbot, SubbotMemory, SubbotModel,
+    SubbotScope,
     WORKER_ID_SEPARATOR, WORKER_NAME,
 };
 pub use task::{Task, TaskStatus, TaskThread};

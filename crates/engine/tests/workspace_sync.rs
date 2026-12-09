@@ -776,6 +776,7 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
             bot_id: None,
             title_auto: None,
             bot_chat_number: None,
+            created_by_chat_id: None,
             })
             .unwrap();
         legacy

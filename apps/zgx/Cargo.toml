@@ -126,6 +126,11 @@ zeron-launch = { path = "../../crates/launch" }
 zeron-notify = { path = "../../crates/notify" }
 # (A message between chats: its routing header, read as the engine writes it.)
 zeron-proto = { path = "../../crates/proto" }
+# A bot's browser tabs (issue #472, src/browser.rs): the registry of pages,
+# their bounded snapshots and refs, and one queue per tab. The pages are this
+# app's (`ui.web`); the crate never names a platform view.
+zeron-browser = { path = "../../crates/browser" }
+async-trait = "0.1"
 # (Already in the build through zeron-proto: its times are chrono's, and its
 # rows are read straight from the engine's JSON, not cloned first.)
 chrono = "0.4"

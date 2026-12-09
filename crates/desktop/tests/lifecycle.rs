@@ -66,6 +66,23 @@ esac
     }
 }
 
+/// A supervisor over `data` with `program` configured, or with nothing
+/// configured at all (`None`), as a clean install starts out.
+async fn supervisor_with(data: &Path, program: Option<PathBuf>) -> std::sync::Arc<Supervisor> {
+    std::fs::create_dir_all(data.join("desktop/helper")).unwrap();
+    std::fs::write(data.join("desktop/helper/zeron-atspi-helper"), b"helper").unwrap();
+    let supervisor = Supervisor::open(data, "engine-1");
+    supervisor.without_display_probe();
+    let settings = zeron_desktop::DesktopSettings {
+        smolvm: program
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    supervisor.set_settings(settings).await.unwrap();
+    supervisor
+}
+
 async fn supervisor(fake: &Fake) -> std::sync::Arc<Supervisor> {
     let dir = tempfile::tempdir().unwrap();
     std::mem::forget(dir);
@@ -83,6 +100,197 @@ async fn supervisor(fake: &Fake) -> std::sync::Arc<Supervisor> {
     };
     supervisor.set_settings(settings).await.unwrap();
     supervisor
+}
+
+#[tokio::test]
+async fn an_installed_runtime_is_used_without_a_download_or_a_person_s_help() {
+    // Issue #474: the runtime the engine fetched itself is found by itself.
+    // The marker and the program are what a completed bootstrap leaves; a
+    // start then runs them with no `smolvm` setting and no `PATH` entry.
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let install = zeron_desktop::runtime::install_dir(&data);
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::copy(fake.program(), install.join("smolvm")).unwrap();
+    zeron_desktop::runtime::mark_installed(&install).unwrap();
+    let supervisor = supervisor_with(&data, None).await;
+    let status = supervisor
+        .runtime_status()
+        .await
+        .expect("a runtime is found");
+    assert_eq!(status.state, "ready");
+    assert_eq!(
+        status.path.as_deref(),
+        Some(install.join("smolvm").display().to_string().as_str())
+    );
+    supervisor.ensure("task-a", true).await.unwrap();
+    let calls = std::fs::read_to_string(fake.dir.path().join("calls.log")).unwrap();
+    assert!(
+        calls.contains("machine create --name crosspond-task-a"),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_setting_wins_over_the_fetched_runtime() {
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let install = zeron_desktop::runtime::install_dir(&data);
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(install.join("smolvm"), b"#!/bin/sh\nexit 1\n").unwrap();
+    zeron_desktop::runtime::mark_installed(&install).unwrap();
+    let supervisor = supervisor_with(&data, Some(fake.program())).await;
+    let status = supervisor.runtime_status().await.unwrap();
+    assert_eq!(
+        status.state, "override",
+        "the person's answer, not the copy"
+    );
+    assert_eq!(
+        status.path.as_deref(),
+        Some(fake.program().display().to_string().as_str())
+    );
+    supervisor.ensure("task-a", true).await.unwrap();
+    assert!(
+        fake.calls()
+            .contains("machine create --name crosspond-task-a"),
+        "the configured program ran"
+    );
+}
+
+#[tokio::test]
+async fn a_status_that_said_nothing_is_asked_again_after_the_setting_changes() {
+    // Issue #474's review: the answer to "which runtime?" is cached, and it
+    // depends on the `smolvm` setting — so setting one must not leave a start
+    // pointed at the runtime the person just replaced (or vice versa).
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, None).await;
+    let before = supervisor.runtime_status().await;
+    if before
+        .as_ref()
+        .is_some_and(|status| status.state == "override")
+    {
+        eprintln!("this host has a smolvm on PATH: skipping the ordering assertion");
+        return;
+    }
+    let settings = zeron_desktop::DesktopSettings {
+        smolvm: fake.program().display().to_string(),
+        ..Default::default()
+    };
+    supervisor.set_settings(settings).await.unwrap();
+    let after = supervisor.runtime_status().await.expect("the new answer");
+    assert_eq!(after.state, "override", "the setting is what a start uses");
+    assert_eq!(
+        after.path.as_deref(),
+        Some(fake.program().display().to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_machine_is_visible_as_provisioning_while_it_is_being_made() {
+    // Issue #474's review: on a clean install the runtime fetch happens inside
+    // a start, and a pane reading `DesktopStatus` during that download must
+    // see a machine being provisioned rather than nothing at all. The row is
+    // inserted before the runtime is resolved, so this holds for the fetch
+    // itself; a fake runtime slow enough to observe stands in for it.
+    let fake = Fake::new();
+    // `machine create` takes a moment, which is the window the row must cover.
+    let script = fake.dir.path().join("smolvm");
+    let body = std::fs::read_to_string(&script).unwrap();
+    std::fs::write(
+        &script,
+        body.replace("echo created", "sleep 0.4; echo created"),
+    )
+    .unwrap();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, Some(fake.program())).await;
+    let starting = tokio::spawn({
+        let supervisor = supervisor.clone();
+        async move { supervisor.ensure("task-a", true).await }
+    });
+    let mut seen_provisioning = false;
+    for _ in 0..100 {
+        if let Some(row) = supervisor.get("task-a").await
+            && row.state == State::Provisioning
+        {
+            seen_provisioning = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let started = starting.await.unwrap().unwrap();
+    assert_eq!(started.state, State::Ready);
+    assert!(
+        seen_provisioning,
+        "the row was never visible as provisioning while the machine was being made"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_start_keeps_its_row_and_its_reason_for_the_pane() {
+    // Issue #474's review: `get` is for callers that will send the machine
+    // something, so it hides an `error` row; the pane needs the row *with* the
+    // reason, which is what `row` is for.
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    // A runtime program that fails every command: the start gets as far as
+    // smolvm, then records why.
+    let broken = fake.dir.path().join("broken-smolvm");
+    std::fs::write(
+        &broken,
+        b"#!/bin/sh\necho 'the runtime is missing its libkrunfw' >&2\nexit 3\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let supervisor = supervisor_with(&data, Some(broken)).await;
+    let refused = supervisor.ensure("task-a", true).await.unwrap_err();
+    assert!(refused.to_string().contains("libkrunfw"), "{refused}");
+    assert!(
+        supervisor.get("task-a").await.is_none(),
+        "a failed machine is not one a ticket can be minted for"
+    );
+    let row = supervisor.row("task-a").await.expect("the row is kept");
+    assert_eq!(row.state, State::Error);
+    assert!(
+        row.reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("libkrunfw")),
+        "the reason travels with the row: {:?}",
+        row.reason
+    );
+}
+
+#[tokio::test]
+async fn asking_what_a_machine_would_run_never_downloads_it() {
+    // The bootstrap is a start's business, and `bootstrap_runtime` is where it
+    // happens: a status call — what a pane asks every time it opens — answers
+    // from the disk (or `PATH`) and stops there, rather than pulling 46 MB
+    // behind the person's back.
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, None).await;
+    // (A `smolvm` on this test machine's `PATH` is a legitimate answer — the
+    // lookup's last resort — so what is asserted is the answer's shape and
+    // that nothing was fetched.)
+    match supervisor.runtime_status().await {
+        Some(status) => {
+            assert_eq!(status.state, "ready", "{status:?}");
+            assert!(status.path.is_some(), "a ready runtime names its program");
+        }
+        None => assert_eq!(
+            supervisor.runtime_status().await.map(|status| status.state),
+            None,
+            "a device with nothing installed keeps saying so"
+        ),
+    }
+    assert!(
+        !data.join("runtime").exists(),
+        "a status call fetched the runtime: {}",
+        data.join("runtime").display()
+    );
 }
 
 #[tokio::test]
@@ -328,6 +536,83 @@ async fn a_screenshot_reads_the_display_through_a_ticket() {
 }
 
 #[tokio::test]
+async fn a_ticket_is_spent_once_and_an_expired_one_is_refused() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    let (ticket, _) = supervisor.ticket("task-a").await.unwrap();
+    assert!(
+        supervisor.redeem(&ticket).await.is_some(),
+        "the first use opens it"
+    );
+    assert!(
+        supervisor.redeem(&ticket).await.is_none(),
+        "the same string is refused the second time"
+    );
+    // A second ticket, expired: refused, and refused again.
+    let (short, _) = supervisor.ticket("task-a").await.unwrap();
+    supervisor.advance_clock(zeron_desktop::TICKET_TTL + Duration::from_secs(1));
+    assert!(supervisor.redeem(&short).await.is_none());
+    assert!(supervisor.redeem(&short).await.is_none());
+}
+
+#[tokio::test]
+async fn looking_at_a_ticket_does_not_spend_it_and_stopping_takes_the_takeover_with_it() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    let (ticket, port) = supervisor.ticket("task-a").await.unwrap();
+    assert_eq!(supervisor.look(&ticket).await, Some(port));
+    assert_eq!(supervisor.look(&ticket).await, Some(port), "still open");
+    assert_eq!(supervisor.redeem(&ticket).await, Some(port));
+    assert_eq!(supervisor.look(&ticket).await, None, "spent, so gone");
+
+    // The person's takeover: on, seen, and off again.
+    assert!(!supervisor.taken_over("task-a").await);
+    assert!(supervisor.take_over("task-a", true).await);
+    assert!(supervisor.taken_over("task-a").await);
+    assert!(
+        !supervisor.take_over("task-a", true).await,
+        "already theirs"
+    );
+    assert!(supervisor.take_over("task-a", false).await);
+    assert!(!supervisor.taken_over("task-a").await);
+    // A machine that stops holds no takeover either.
+    supervisor.take_over("task-a", true).await;
+    supervisor.stop("task-a", "done").await.unwrap();
+    assert!(!supervisor.taken_over("task-a").await);
+}
+
+#[tokio::test]
+async fn an_agents_input_is_refused_while_the_person_has_the_machine() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    supervisor.take_over("task-a", true).await;
+    let said = supervisor
+        .input(
+            "task-a",
+            &serde_json::json!({ "action": "key", "key": "Return" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("the person is operating"), "{said}");
+    // Let go: the refusal is not about the ticket, the display is next (and
+    // nothing listens on the fake's port).
+    supervisor.take_over("task-a", false).await;
+    let said = supervisor
+        .input(
+            "task-a",
+            &serde_json::json!({ "action": "key", "key": "Return" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!said.contains("the person is operating"), "{said}");
+}
+
+#[tokio::test]
 async fn a_folder_named_before_the_first_start_is_mounted_on_it() {
     let fake = Fake::new();
     let supervisor = supervisor(&fake).await;
@@ -382,12 +667,249 @@ async fn a_ticket_expires() {
     let supervisor = supervisor(&fake).await;
     supervisor.ensure("task-a", true).await.unwrap();
     let (ticket, port) = supervisor.ticket("task-a").await.unwrap();
-    assert_eq!(supervisor.redeem(&ticket).await, Some(port));
+    assert_eq!(supervisor.look(&ticket).await, Some(port));
     supervisor.advance_clock(zeron_desktop::TICKET_TTL + Duration::from_secs(1));
-    assert_eq!(supervisor.redeem(&ticket).await, None);
+    assert_eq!(
+        supervisor.redeem(&ticket).await,
+        None,
+        "an expired ticket opens nothing"
+    );
 }
 
 #[allow(dead_code)]
 fn exists(path: &Path) -> bool {
     path.exists()
+}
+
+/// A display server that speaks just enough RFB for the host's client: the
+/// handshake, one framebuffer whose size the test picks, one frame, then
+/// silence (a guest that draws nothing more). It keeps every pointer message
+/// the client sent and whether the client's socket is still open — the two
+/// things the input and the stream-lifetime tests read.
+struct FakeDisplay {
+    port: u16,
+    messages: std::sync::Arc<std::sync::Mutex<Vec<[u8; 6]>>>,
+    open: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl FakeDisplay {
+    /// A display on `port` (the machine's own, so the supervisor's port
+    /// picker — which skips a port someone holds — lands there).
+    fn new(port: u16, width: u16, height: u16) -> Self {
+        use std::io::{Read as _, Write as _};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        let messages: std::sync::Arc<std::sync::Mutex<Vec<[u8; 6]>>> = Default::default();
+        let open = std::sync::Arc::new(AtomicBool::new(false));
+        let (kept, live) = (messages.clone(), open.clone());
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            live.store(true, Ordering::Relaxed);
+            let _ = stream.write_all(b"RFB 003.008\n");
+            let mut version = [0u8; 12];
+            if stream.read_exact(&mut version).is_err() {
+                return;
+            }
+            let _ = stream.write_all(&[1, 1]);
+            let mut chosen = [0u8; 1];
+            if stream.read_exact(&mut chosen).is_err() {
+                return;
+            }
+            let _ = stream.write_all(&[0, 0, 0, 0]);
+            let mut shared = [0u8; 1];
+            if stream.read_exact(&mut shared).is_err() {
+                return;
+            }
+            let mut init = Vec::new();
+            init.extend_from_slice(&width.to_be_bytes());
+            init.extend_from_slice(&height.to_be_bytes());
+            init.extend_from_slice(&[0u8; 16]);
+            init.extend_from_slice(&0u32.to_be_bytes());
+            let _ = stream.write_all(&init);
+            let mut format = [0u8; 20];
+            if stream.read_exact(&mut format).is_err() {
+                return;
+            }
+            let mut header = [0u8; 4];
+            if stream.read_exact(&mut header).is_err() {
+                return;
+            }
+            let mut encodings =
+                vec![0u8; usize::from(u16::from_be_bytes([header[2], header[3]])) * 4];
+            if stream.read_exact(&mut encodings).is_err() {
+                return;
+            }
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+            let mut answered = false;
+            let mut head = [0u8; 1];
+            loop {
+                match stream.read(&mut head) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => break,
+                }
+                match head[0] {
+                    // FramebufferUpdateRequest: one frame the first time (so
+                    // a viewer is connected), then nothing at all — a guest
+                    // that went quiet.
+                    3 => {
+                        let mut rest = [0u8; 9];
+                        if stream.read_exact(&mut rest).is_err() {
+                            break;
+                        }
+                        if !answered {
+                            answered = true;
+                            let mut update = Vec::new();
+                            update.push(0);
+                            update.push(0);
+                            update.extend_from_slice(&1u16.to_be_bytes());
+                            update.extend_from_slice(&0u16.to_be_bytes());
+                            update.extend_from_slice(&0u16.to_be_bytes());
+                            update.extend_from_slice(&1u16.to_be_bytes());
+                            update.extend_from_slice(&1u16.to_be_bytes());
+                            update.extend_from_slice(&0i32.to_be_bytes());
+                            update.extend_from_slice(&[7u8, 8, 9, 255]);
+                            let _ = stream.write_all(&update);
+                        }
+                    }
+                    // PointerEvent: kept whole (`[5, buttons, x, y]`).
+                    5 => {
+                        let mut rest = [0u8; 5];
+                        if stream.read_exact(&mut rest).is_err() {
+                            break;
+                        }
+                        kept.lock()
+                            .unwrap()
+                            .push([head[0], rest[0], rest[1], rest[2], rest[3], rest[4]]);
+                    }
+                    // KeyEvent (8 bytes): read and dropped.
+                    4 => {
+                        let mut rest = [0u8; 7];
+                        if stream.read_exact(&mut rest).is_err() {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            live.store(false, Ordering::Relaxed);
+        });
+        Self {
+            port,
+            messages,
+            open,
+        }
+    }
+
+    fn messages(&self) -> Vec<[u8; 6]> {
+        self.messages.lock().unwrap().clone()
+    }
+
+    fn open(&self) -> bool {
+        self.open.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// A supervisor with one running machine on `port`, and a display server
+/// listening there once the machine exists (so the supervisor's port picker —
+/// which skips a port someone holds — picks the one the test will serve).
+async fn supervisor_and_display(
+    width: u16,
+    height: u16,
+) -> (std::sync::Arc<Supervisor>, FakeDisplay) {
+    // A free port, reserved for the machine: the listener that found it is
+    // dropped so the picker sees it free, then the display takes it back.
+    let port = {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        held.local_addr().unwrap().port()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_owned();
+    std::mem::forget(dir);
+    let supervisor = Supervisor::open(&root, "engine-1");
+    std::fs::create_dir_all(root.join("desktop/helper")).unwrap();
+    std::fs::write(root.join("desktop/helper/zeron-atspi-helper"), b"helper").unwrap();
+    // A fake `smolvm` that boots nothing: the machine row is what the display
+    // tests reach.
+    let script = root.join("smolvm");
+    std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    supervisor
+        .set_settings(zeron_desktop::DesktopSettings {
+            smolvm: script.display().to_string(),
+            vnc_base_port: port,
+            max_running: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    supervisor.without_display_probe();
+    let machine = supervisor.ensure("task-a", true).await.unwrap();
+    assert_eq!(machine.vnc_port, port);
+    let display = FakeDisplay::new(port, width, height);
+    (supervisor, display)
+}
+
+#[tokio::test]
+async fn a_wheel_step_reaches_the_guest_as_button_four_and_five_presses() {
+    let (supervisor, display) = supervisor_and_display(64, 48).await;
+    // Exactly what the viewer's pane sends for a wheel over a point: the step
+    // and where the pointer is (the pane maps its box's point first).
+    supervisor
+        .person_input(
+            "task-a",
+            &serde_json::json!({ "action": "wheel", "wheel": 1, "x": 10, "y": 20 }),
+        )
+        .await
+        .unwrap();
+    // The move (no button), then button 5 down and up. (The display's own
+    // thread reads them asynchronously: waited for, not assumed.)
+    let mut messages = display.messages();
+    for _ in 0..50 {
+        if messages.len() >= 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        messages = display.messages();
+    }
+    assert_eq!(messages.len(), 3, "{messages:?}");
+    assert_eq!(messages[0], [5, 0, 0, 10, 0, 20]);
+    assert_eq!(messages[1], [5, 5, 0, 10, 0, 20], "button 5 pressed");
+    assert_eq!(messages[2], [5, 0, 0, 10, 0, 20], "and released");
+}
+
+#[tokio::test]
+async fn a_closed_viewer_closes_its_display_connection_even_when_the_guest_is_quiet() {
+    let (supervisor, display) = supervisor_and_display(64, 48).await;
+    let (ticket, _) = supervisor.ticket("task-a").await.unwrap();
+    let mut session = supervisor.live("task-a", &ticket).await.unwrap();
+    // The first frame arrives, so the connection is up…
+    let frame = tokio::time::timeout(Duration::from_secs(5), session.recv())
+        .await
+        .expect("a first frame")
+        .expect("a frame");
+    assert_eq!((frame.w, frame.h), (1, 1));
+    assert!(display.open(), "the display connection is up");
+    // …and the viewer going away closes it, with no further frame needed.
+    drop(session);
+    let mut closed = false;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if !display.open() {
+            closed = true;
+            break;
+        }
+    }
+    assert!(closed, "the display connection outlived the viewer");
 }

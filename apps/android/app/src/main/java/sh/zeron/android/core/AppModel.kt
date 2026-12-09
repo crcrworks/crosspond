@@ -52,6 +52,12 @@ import uniffi.zeron_core.authExchangeCode
 import uniffi.zeron_core.authListOrgs
 import uniffi.zeron_core.authProductionEdgeUrl
 import uniffi.zeron_core.authRefresh
+import uniffi.zeron_core.DiscoveredHost
+import uniffi.zeron_core.PairOutcome
+import uniffi.zeron_core.PairedHost
+import uniffi.zeron_core.parsePairing
+import uniffi.zeron_core.probePairedHost
+import uniffi.zeron_core.requestPairing
 import uniffi.zeron_core.parseAuthCallback
 import uniffi.zeron_core.workosAuthorizeUrl
 import java.io.File
@@ -103,6 +109,18 @@ class AppModel(private val app: Application) {
     private val main = Handler(Looper.getMainLooper())
     val credentials = CredentialStore(app)
     val wallpaper = WallpaperStore(app)
+
+    /**
+     * The hosts this phone paired with and which one it uses (issue #436 §3,
+     * ADR 0081). Several registrations, one authority at a time: the client
+     * dials the active one, and a switch restarts it on the other.
+     */
+    val directHosts = DirectHostStore(app)
+    private val _hostBook = MutableStateFlow(DirectHostBook())
+    val hostBook: StateFlow<DirectHostBook> = _hostBook.asStateFlow()
+    /** The host the running client dials (`null` on an account or the demo). */
+    private val _directHost = MutableStateFlow<DirectHost?>(null)
+    val directHost: StateFlow<DirectHost?> = _directHost.asStateFlow()
 
     /** The app-wide voice call (one at a time, outlives screens). */
     val voice: sh.zeron.android.voice.VoiceController by lazy {
@@ -241,12 +259,30 @@ class AppModel(private val app: Application) {
         if (options.remoteVoice) voice.forced = true
         if (options.voicePreview && voice.preview() && options.voiceStage) voice.requestStage()
         if (options.voiceSelfTest) voice.selfTest()
+        _hostBook.value = directHosts.load()
+        // A paired host outranks both an account and the launch-argument demo
+        // path: the person chose this host, and its link is the whole
+        // workspace (iOS AppModel.init takes the same order). The book is the
+        // only source a direct client is opened from — `stored()` is an
+        // account, never a bearer on its own (BootTarget, and review finding
+        // 1: a `Credentials.Direct` without a host opened a non-direct shell
+        // against the production edge).
+        val host = directHosts.active()
         val stored = credentials.stored()
-        when {
-            options.dev != null -> start(Credentials.Dev(options.dev.first, options.dev.second))
-            // A `route` with nobody signed in opens on the demo (screenshots, tests).
-            options.demo || options.route != null && stored == null -> start(Credentials.Demo(demoOptions()))
-            stored != null -> start(stored)
+        when (
+            val target = BootTarget.choose(
+                dev = options.dev,
+                demo = options.demo,
+                routeDemo = options.route != null,
+                hostId = host?.id,
+                hasAccount = stored != null,
+            )
+        ) {
+            is BootTarget.Dev -> start(Credentials.Dev(target.userId, target.orgId))
+            BootTarget.Demo -> start(Credentials.Demo(demoOptions()))
+            is BootTarget.Host -> startHost(host!!)
+            BootTarget.Account -> start(stored!!)
+            BootTarget.None -> Unit
         }
         // Relative times ("4m") and staleness age without events.
         scope.launch {
@@ -276,7 +312,9 @@ class AppModel(private val app: Application) {
         val owner = when (credentials) {
             is Credentials.WorkOs -> "${credentials.userId}/${credentials.orgId}"
             is Credentials.Dev -> "${credentials.userId}/${credentials.orgId}"
-            is Credentials.Direct -> "direct"
+            // A pairing's store is `core/direct/<host:port>` (startHost), not
+            // the shared directory: one host's rows must not be another's.
+            is Credentials.Direct -> return
             is Credentials.Demo -> return
         }
         val marker = File(coreDir, ".owner")
@@ -290,6 +328,7 @@ class AppModel(private val app: Application) {
         val dir = if (demo) File(app.filesDir, "demo") else coreDir
         if (!demo) claimCoreDir(credentials)
         dir.mkdirs()
+        _directHost.value = null
         val config = CoreConfig(
             edgeUrl = edgeUrl,
             dataDir = dir.path,
@@ -303,7 +342,9 @@ class AppModel(private val app: Application) {
         )
         return try {
             val client = CoreClient(config, credentials, listener)
-            if (credentials is Credentials.WorkOs) this.credentials.store(credentials)
+            // Only real accounts and pairings persist; dev bearers come from
+            // launch args and would be rejected by the production edge.
+            if (credentials is Credentials.WorkOs || credentials is Credentials.Direct) this.credentials.store(credentials)
             _client.value = client
             client.setNetworkOnline(networkPath.online)
             refreshWorkspace()
@@ -320,6 +361,167 @@ class AppModel(private val app: Application) {
     fun startDemo() {
         start(Credentials.Demo(demoOptions()))
     }
+
+    // ── direct hosts (ADR 0038, ADR 0081, issue #436) ──────────────────────
+
+    /**
+     * Start (or restart) on a paired host: the string's URL is the edge URL,
+     * its pin is the TLS pin, and its bearer is the credential. Nothing here
+     * writes the book — `pair`/`switchHost` do, so a launch argument or a
+     * migrated row does not rewrite it.
+     */
+    private fun startHost(host: DirectHost): Boolean {
+        stopLiveClient()
+        // One paired host's store is not another's: a switch moves to the
+        // other host's files instead of showing the last host's sessions
+        // (ADR 0038's "one authority" is one host's rows on screen).
+        val dir = File(coreDir, "direct/" + host.id.replace("/", "_"))
+        dir.mkdirs()
+        val config = CoreConfig(
+            edgeUrl = host.url,
+            dataDir = dir.path,
+            deviceId = deviceId,
+            deviceName = deviceName(),
+            platform = "android",
+            appVersion = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "0",
+            relayLayer = !launch.noRelayLayer,
+            directFingerprint = host.fingerprint,
+        )
+        return try {
+            val client = CoreClient(config, Credentials.Direct(host.token), listener)
+            // The bearer is kept in the pairing's own slot (never the
+            // account's), so the book's row and its credential agree.
+            credentials.store(Credentials.Direct(host.token))
+            _client.value = client
+            _directHost.value = host
+            client.setNetworkOnline(networkPath.online)
+            refreshWorkspace()
+            client.preloadSessions()
+            cloud.refresh()
+            true
+        } catch (e: Exception) {
+            Log.e("Zeron", "direct host start failed", e)
+            _directHost.value = null
+            false
+        }
+    }
+
+    /** Stop the client and the pieces that ride on it before another identity claims the store. */
+    private fun stopLiveClient() {
+        voice.stop()
+        terminals.signOut()
+        endDeliveryHold()
+        _client.value?.shutdown()
+        _client.value = null
+        _workspace.value = null
+        _connectivity.value = null
+    }
+
+    /**
+     * Pair with a host by the string it prints (ADR 0039): prove the pin and
+     * the token first — a wrong paste is a message on the sheet, not a
+     * workspace that never fills — then keep it and dial it. No account.
+     */
+    suspend fun pairWithString(text: String): Result<DirectHost> = runCatching {
+        val paired = parsePairing(text.trim())
+        probePairedHost(paired)
+        val host = DirectHost.from(paired)
+        if (!startHost(host)) throw IllegalStateException("Couldn't open the host's workspace.")
+        _hostBook.value = directHosts.add(host)
+        host
+    }
+
+    /**
+     * Pair with a host this phone found (issue #436 §3): ask it with the pin
+     * its `/healthz` published, and keep the bearer a person at the host
+     * approved. Polling is what keeps the ask approvable, so nothing is
+     * minted for a phone that stopped asking.
+     */
+    suspend fun pairWithDiscoveredHost(host: DiscoveredHost): Result<DirectHost> = runCatching {
+        val fingerprint = host.fingerprint ?: throw IllegalArgumentException(
+            "This host is older than pairing by approval — paste its pairing string instead.",
+        )
+        val outcome = requestPairing(
+            host = host.host,
+            port = host.port,
+            fingerprint = fingerprint,
+            name = deviceName(),
+            platform = "android",
+            hostName = host.name,
+        )
+        when (outcome) {
+            is PairOutcome.Approved -> {
+                val paired = DirectHost.from(outcome.pairing).copy(
+                    name = (outcome.pairing.name ?: host.name.takeIf { it.isNotBlank() }),
+                    platform = host.platform,
+                )
+                if (!startHost(paired)) throw IllegalStateException("Couldn't open the host's workspace.")
+                _hostBook.value = directHosts.add(paired)
+                paired
+            }
+            PairOutcome.Refused -> throw IllegalStateException("The host declined this phone. Try again, or paste its pairing string.")
+            PairOutcome.TimedOut -> throw IllegalStateException("Nobody answered at the host in time. Ask them to approve this phone in Settings → Devices, then try again.")
+        }
+    }
+
+    /** Work with a host this phone already paired with. */
+    fun switchHost(id: String) {
+        val book = directHosts.load()
+        val host = book.hosts.firstOrNull { it.id == id } ?: return
+        if (host.id == _directHost.value?.id) return
+        _hostBook.value = directHosts.activate(id)
+        startHost(host)
+    }
+
+    /**
+     * Forget one host. The one in use hands over to the next (or signs out,
+     * if it was the last): its store and its bearer go with it, so a relaunch
+     * never starts a pairing with no host behind it.
+     */
+    fun removeHost(id: String) {
+        val wasActive = _directHost.value?.id == id || directHosts.load().activeHost?.id == id
+        val removed = directHosts.load().hosts.firstOrNull { it.id == id }
+        val book = directHosts.remove(id)
+        _hostBook.value = book
+        // The confirm says the phone forgets the pairing *and its local copy*,
+        // so that host's store goes whether or not it was the one in use —
+        // otherwise re-pairing the same address would resume the old cache.
+        if (removed != null) File(coreDir, "direct/" + removed.id.replace("/", "_")).deleteRecursively()
+        if (!wasActive) return
+        stopLiveClient()
+        _directHost.value = null
+        cloud.reset()
+        val next = book.activeHost
+        if (next != null) {
+            _hostBook.value = directHosts.activate(next.id)
+            startHost(next)
+        } else {
+            // Nothing dials a host any more: the pairing's bearer must not be
+            // left in a slot a launch could pick up without an address.
+            credentials.clearDirect()
+        }
+    }
+
+    /** Unpair everything this phone paired with: the direct connection's sign-out. */
+    fun unpairAll() {
+        stopLiveClient()
+        _directHost.value = null
+        directHosts.clear()
+        _hostBook.value = DirectHostBook()
+        File(coreDir, "direct").deleteRecursively()
+        credentials.clearDirect()
+        cloud.reset()
+    }
+
+    /** Forget this phone's pairing: the last host gone, and its local copy. */
+    fun signOutDirect() {
+        unpairAll()
+        credentials.clear()
+    }
+
+    /** What the host at `host:port` says it is (its `/healthz`), unauthenticated. */
+    suspend fun identifyHost(host: String, port: Int): DiscoveredHost? =
+        uniffi.zeron_core.identifyDirectHost(host, port.toUShort())
 
     val edgeUrl: String get() = launch.edge ?: authProductionEdgeUrl()
 
@@ -421,6 +623,7 @@ class AppModel(private val app: Application) {
             credentials.clear()
             if (forget) coreDir.deleteRecursively()
         }
+        _directHost.value = null
         // Nothing of the account stays in memory (or seeds the next one's new session).
         lastDraft = NewSessionDraft()
         newSessionText = ""
@@ -430,14 +633,22 @@ class AppModel(private val app: Application) {
     val accountName: String
         get() = when {
             isDemo -> "Demo"
+            _directHost.value != null -> _directHost.value!!.displayName
             _client.value == null -> "Signed out"
             else -> credentials.profile.let { it.name ?: it.email ?: "Signed in" }
         }
 
     val accountDetail: String
-        get() = if (isDemo) "Offline demo workspace" else credentials.profile.let { p ->
-            listOfNotNull(if (p.name != null) p.email else null, p.orgName).joinToString(" · ").ifEmpty { "Zeron account" }
+        get() = when {
+            isDemo -> "Offline demo workspace"
+            _directHost.value != null -> "Direct host · ${_directHost.value!!.id}"
+            else -> credentials.profile.let { p ->
+                listOfNotNull(if (p.name != null) p.email else null, p.orgName).joinToString(" · ").ifEmpty { "Zeron account" }
+            }
         }
+
+    /** This client is on a paired host rather than an account (ADR 0038). */
+    val isDirect: Boolean get() = _directHost.value != null
 
     // ── events ─────────────────────────────────────────────────────────────
 

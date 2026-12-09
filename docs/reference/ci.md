@@ -10,7 +10,7 @@ Pull requests, `main` and the merge queue all go through one workflow,
 2. **admit** ([`scripts/ci/admit.py`](../../scripts/ci/admit.py)) waits until
    all of those runners are free.
 3. **The suites** all start together. Each is a reusable workflow:
-   `zgx-tests.yml` (macOS and Linux), `ui-tests.yml` (Linux core tests),
+   `zgx-tests.yml` (Linux), `ui-tests.yml` (Linux core tests),
    `windows.yml`, `macos.yml` (macOS and iOS), `voice-tests.yml`,
    `android.yml`, `preview-tests.yml`, `linux-installer.yml` and
    `cursor-compatibility.yml`.
@@ -21,7 +21,7 @@ Pull requests, `main` and the merge queue all go through one workflow,
 
 | | Pull request (fast tier) | `main`, merge queue, manual run (full tier) |
 |---|---|---|
-| ZGX desktop app (`zgx-macos`, `zgx-linux`) | `apps/zgx` or crates it/plugin host builds changed | when their files change |
+| ZGX desktop app (`zgx-linux`) | `apps/zgx` or crates it/plugin host builds changed | when their files change |
 | Linux core, Cursor, edge, installer | when their files change | when their files change |
 | iOS core (Linux) | app or mobile core changed | app or mobile core changed |
 | iOS simulator | the app, `crates/mobile` or `crates/client` changed | with iOS core |
@@ -32,11 +32,27 @@ Pull requests, `main` and the merge queue all go through one workflow,
 
 The `iOS core` paths come from the Cargo graph: every crate `zeron-mobile`
 depends on. The `zgx` suite runs `scripts/ci/test-zgx.sh rust` (Rust host unit
-tests), `scripts/ci/test-zgx.sh tests` (integration tests in `apps/zgx/tests/`),
-and `scripts/ci/test-zgx.sh ui` (`zgx test ui` Luau UI tests) on macOS and
-Linux, plus the engine's plugin tests on macOS. Release and beta packaging of
-`apps/zgx` across macOS, Linux, and Windows runs in `zgx-build.yml` (called by
-`release.yml` and `zgx-beta.yml`).
+tests), `scripts/ci/test-zgx.sh tests` (integration tests in `apps/zgx/tests/`)
+and `scripts/ci/test-zgx.sh ui` (the Luau UI tests, in parallel:
+`scripts/ci/zgx-ui-parallel.py` runs one test file per worker instead of the
+whole suite on one thread) on Linux. The engine's plugin tests it alone ran on
+macOS are in `core-tests` (`scripts/ci/test-core.sh`).
+
+The suite had a `zgx-macos` twin until issue #460 removed it. It was 93 % of
+the macOS bill: no run of it ever passed, and 78 % of its minutes went to jobs
+that wedged on the runner and were billed to GitHub's 6-hour limit without
+leaving a log. Linux runs everything it ran. Release and beta packaging of
+`apps/zgx` across macOS, Linux, and Windows still runs in `zgx-build.yml`
+(called by `release.yml` and `zgx-beta.yml`), and `macos.yml` keeps the
+macOS-native tests.
+
+### Limits
+
+Every job that runs steps declares a `timeout-minutes`, and the long test and
+build steps declare a shorter one of their own, so a step that wedges on a
+runner fails within minutes with its log instead of being billed for hours
+(issue #460). `scripts/tests/test_ci_workflows.py` checks both, and that the
+steps known to do the long work carry a limit.
 
 On the fast tier, a change counts as platform specific when it touches:
 
@@ -193,7 +209,7 @@ these. A fork's author can't label their own pull request.
   wait for, so the next runners to free up go to them. Running jobs are never
   stopped.
 - **`ci:lock`**: while the pull request is open, admission treats a full run's
-  worth of runners (10 Linux, 3 Windows, 3 macOS) as taken, whether or not
+  worth of runners (10 Linux, 3 Windows, 2 macOS) as taken, whether or not
   the pull request is running anything. Its own runs skip the queue and are
   admitted as soon as their runners are free. The lock ends when:
   - the label is removed;
@@ -294,9 +310,8 @@ admission:
 The repository has 10 GB of Actions cache. When it is full, GitHub evicts the
 least recently used entries. Only `main` saves caches, so pull requests can't
 push out the caches that `main` seeds. There is one cache per build: ZGX
-(macOS and Linux, plus `zgx-cli` and `zgx-ghostty`), Linux core,
-Linux voice, one shared by the Windows jobs, macOS native, iOS core and
-simulator, and Android.
+(Linux, plus `zgx-cli`), Linux core, Linux voice, one shared by the Windows
+jobs, macOS native, iOS core and simulator, and Android.
 
 ## Locally
 

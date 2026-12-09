@@ -34,6 +34,9 @@ local boundary = require("@app/screens/shell/boundary")
 local control = require("@ds/control")
 local locale = require("@ds/locale")
 local ds_session_row = require("@ds/session_row")
+-- (A bot's chats in the order its branch draws them: the step through the
+-- sidebar's chats goes the way the rows stand, issue #479.)
+local ds_bot_row = require("@ds/bot_row")
 local activity = require("@app/screens/shell/activity")
 
 export type Props = {
@@ -892,9 +895,23 @@ local function filter_notice(): Node
 	)
 end
 
--- You, at the foot: your name, else your email; signed out, the
--- workspace's ("Local", as Crosspond's: kept on this device); nothing until the
--- engine has said which.
+-- This computer's name, as its own device row says it (issue #436 §4): the
+-- engine lists itself among the devices (`sessions.devices`, `here`), so the
+-- foot, the Devices page and a pairing string cannot disagree. Never
+-- `"Local"` — that is a connection scope, not a computer.
+local function machine_name(): string
+	for _, d in sessions.devices:get() or {} do
+		if d.here and d.name and d.name ~= "" then
+			return d.name
+		end
+	end
+	-- (No device row yet: the id the engine stamped this engine's own entry
+	-- with is still not a name, and an empty foot is worse than a plain one.)
+	return locale.s("shell.sidebar.this_machine")
+end
+
+-- You, at the foot: your name, else your email; signed out, this machine's
+-- name; nothing until the engine has said which.
 type User = { id: string?, name: string }
 local function user(): User
 	local u = auth.user:get()
@@ -910,7 +927,7 @@ local function user(): User
 	if auth.state:get() == "restoring" then
 		return { name = "" }
 	end
-	return { name = locale.s("shell.sidebar.local") }
+	return { name = machine_name() }
 end
 
 -- What stands over you at the foot: the engine's update notice (C's
@@ -1212,6 +1229,50 @@ end)
 -- The sessions the list shows, in its order (those folded away, and those
 -- past a group's "Show N more", left out): ⌘1–9 go to its first nine.
 M.order = ui.state("shell_sidebar_order", {} :: { string })
+-- Every chat the sidebar draws, in the order it draws them: the bots' chats
+-- above the sessions' (their own section stands above the list), those
+-- folded away left out. ⌃Tab and ⌃⇧Tab step through these (issue #479), so a
+-- row the person can see is a row the keys reach — the bots' own rows are
+-- not among them: a click on one opens its Dashboard, not a chat.
+M.chats = ui.state("shell_sidebar_chats", {} :: { string })
+-- (Whether the bots' section is open. The sidebar's own title toggles it, so
+-- it is kept here, as its folds are, and read back by the step above.)
+M.bots_open = ui.state("shell_sidebar_bots_open", true)
+-- `order` with the bots' chats in front of it, as the sidebar draws them (its
+-- section stands above the list's): the chats ⌃Tab and ⌃⇧Tab step through.
+ui.effect(function()
+	local bots = bots:get()
+	local list = M.order:get()
+	local out: { string } = {}
+	local seen: { [string]: boolean } = {}
+	if M.bots_open:get() then
+		for _, b in bots do
+			for _, c in ds_bot_row.chats_in_order(b.chats or {}) do
+				if not seen[c.id] then
+					seen[c.id] = true
+					table.insert(out, c.id)
+				end
+			end
+		end
+	end
+	for _, id in list do
+		if not seen[id] then
+			seen[id] = true
+			table.insert(out, id)
+		end
+	end
+	local was = M.chats:peek()
+	local same = #was == #out
+	for i = 1, if same then #out else 0 do
+		if was[i] ~= out[i] then
+			same = false
+			break
+		end
+	end
+	if not same then
+		M.chats:set(out)
+	end
+end)
 -- ⌘ held alone: those nine wear their keys (Crosspond's jump hints): shown at
 -- once, as Crosspond's are, kept through the ⌘1–9 they offer, and only while
 -- this window is the one typed in and no palette has the keys. Any other
@@ -2043,6 +2104,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 		bots = if props.island
 			then nil
 			else bots :: any,
+		-- (Its section's fold, kept here so the step above knows whether its
+		-- rows are the person's to reach.)
+		bots_open = if props.island then nil else M.bots_open,
 		-- (A bot's own row's menu, and its chats' (the Chat section's own), as
 		-- issue #224 hands them over.)
 		bot_menu = if props.island then nil else bot_menu,

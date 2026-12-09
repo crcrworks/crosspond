@@ -71,7 +71,10 @@ def mirror(app: pathlib.Path, root: pathlib.Path, n: int, copy: bool) -> pathlib
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("app", help="the app's directory, which holds app.luau")
+    parser.add_argument(
+        "app",
+        help="the app's directory, which holds app.luau (relative to the working directory)",
+    )
     parser.add_argument("--zgx", default="zgx", help="the zgx CLI (default: on PATH)")
     parser.add_argument("-j", "--jobs", type=int, default=min(8, os.cpu_count() or 4))
     parser.add_argument(
@@ -87,8 +90,12 @@ def main() -> int:
         sys.exit(f"{app} holds no app.luau")
     if shutil.which(args.zgx) is None:
         sys.exit(f"no zgx at {args.zgx} (build one at the rev apps/zgx/Cargo.toml pins)")
+    # The zgx CLI runs `zgx test` in the directory it is given (each worker's
+    # cwd is one), so a name filter is one process there, as `zgx test ui` runs
+    # it, and not split over workers (a filter cannot be).
+    flat = app if args.app != "." else pathlib.Path(".")
     if args.filter is not None:
-        return subprocess.run([args.zgx, "test", str(app), args.filter]).returncode
+        return subprocess.run([args.zgx, "test", str(flat), args.filter]).returncode
     files = sorted(app.rglob(f"*{TESTS}"))
     if not files:
         sys.exit(f"no tests under {app} (files named *{TESTS})")

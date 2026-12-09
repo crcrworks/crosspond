@@ -11,9 +11,7 @@ and what the engine says when it is not assembling.
 
 ```sh
 export ZERON_DIRECT_SYNC=1
-# the address a pairing string advertises (a tailnet name or LAN IP devices can reach)
-export ZERON_DIRECT_SYNC_HOST=mac-studio.tail1234.ts.net
-# optional, default 47821
+# optional: the port a pairing string keeps across restarts
 export ZERON_DIRECT_SYNC_PORT=47821
 ```
 
@@ -21,14 +19,31 @@ export ZERON_DIRECT_SYNC_PORT=47821
 | --- | --- |
 | `ZERON_DIRECT_SYNC=1` | Serve the sync rooms from this engine. `0` / `false` turns it off. |
 | `ZERON_DIRECT_SYNC_PORT=<port>` | The listener's port (also enables direct sync on its own). Fixed across restarts so a pairing string stays valid. |
-| `ZERON_DIRECT_SYNC_HOST=<name>` | The address a pairing string advertises: a tailnet name, LAN IP or DNS name the paired devices can reach. Unset, the engine advertises this machine's hostname (`gethostname`), which is often not a name another device can resolve — set it. |
+| `ZERON_DIRECT_SYNC_HOST=<name>` | The address a pairing string advertises: a tailnet name, LAN IP or DNS name the paired devices can reach. Unset, the host advertises its Tailscale MagicDNS name when Tailscale is running and discovery is on, else `127.0.0.1` — the machine's *name* is a display name, and rides in the string's `name=` and in `/healthz`, never as the address. It does **not** decide what the listener binds. |
+| `ZERON_DIRECT_SYNC_BIND=<where>` | Where it listens: `loopback` (default), `tailnet` (the tailnet address plus `127.0.0.1`), `all`/`any` (`0.0.0.0`), or an explicit IP. |
+| `ZERON_DIRECT_SYNC_TAILSCALE=0` | Do not read `tailscale status` (no MagicDNS advertisement, no tailnet default bind). |
 
-There is no loopback-only mode through these variables: with direct sync on, the
-listener binds every interface whether or not `ZERON_DIRECT_SYNC_HOST` is set
-(only the advertised name changes). It serves TLS with its own pinned,
-self-signed certificate and requires the pairing token, but it is reachable from
-anything that can route to the host's port — enable it on a machine you mean to
-be a sync host.
+### Where it listens (ADR 0077)
+
+The advertised name and the bound address are two decisions, and the default
+is the narrow one:
+
+- **No setting** — loopback only (`127.0.0.1`). Only this machine can pair.
+- **Tailscale running** (and `ZERON_DIRECT_SYNC_TAILSCALE` not `0`) — the
+  tailnet address *and* `127.0.0.1`, so a tailnet peer and this machine's own
+  client both reach the rooms. Nothing else can.
+- **Explicit `ZERON_DIRECT_SYNC_BIND`** — exactly that address (plus loopback
+  when it is not already loopback). `all` is the old behaviour, and it is now
+  something an operator asks for.
+
+Before ADR 0077, setting `ZERON_DIRECT_SYNC_HOST` (which the env path always
+did) bound `0.0.0.0`, so the listener was reachable from anything that could
+route to the port. It now binds the tailnet address or loopback, and a host
+name in a pairing string no longer widens it.
+
+The listener serves TLS with its own pinned, self-signed certificate and
+requires a per-device bearer; enable it on a machine you mean to be a sync
+host.
 
 The variables are read by the **engine process** at startup. Packaged builds run
 the engine as a separate process (`zeron-engine`, started detached by the app, or
@@ -127,16 +142,166 @@ account's synced workspace instead.
 
 ## 4. Checking a host
 
-1. The startup log has `direct sync listening` (with the port, host, pin and the
-   pairing-file path) and `engine core assembled`.
-2. `ls <data dir>/direct/` has `pairing.txt` (0600).
-3. `curl -k https://<host>:<port>/healthz` answers `ok` (TLS is mandatory and
-   self-signed; `/healthz` is unauthenticated).
+1. The startup log has `direct sync listening` (with the port, host, **bind**
+   addresses, machine name, pin and the pairing-file path) and
+   `engine core assembled`.
+2. `ls <data dir>/direct/` has `pairing.txt` (0600) and `devices.json` (0600).
+3. `curl -k https://<host>:<port>/healthz` answers
+   `{"product":"crosspond","name":"CRCRのMac Studio","port":47821,"pairing":true}`
+   (TLS is mandatory and self-signed; `/healthz` is unauthenticated — it names
+   the product and the machine, never a secret, which is what Tailscale
+   discovery reads).
 4. A device pairs with the string from Settings → Devices (or, with no app
-   open, from `pairing.txt`). The host's own copy of the
-   rooms lives in its `DocsStore`; a restarted host re-seeds rooms from its
-   checkpoints, so pairing keeps working across restarts.
+   open, from `pairing.txt`), which now carries the machine name too:
+   `crosspond-sync://host:port?token=…&pin=…&name=CRCR%20Mac%20Studio`. The
+   host's own copy of the rooms lives in its `DocsStore`; a restarted host
+   re-seeds rooms from its checkpoints, so pairing keeps working across
+   restarts.
+
+## 5. Pairing another device without copying a string
+
+A host on a tailnet can be found: another Crosspond device reads
+`tailscale status --json`, asks each online peer's `/healthz` who it is, and
+lists the ones that answer `product: "crosspond"`. Finding is not pairing —
+the bearer is not discoverable — so the first connection still takes one
+approval:
+
+1. The device asks the host to be paired (`POST /direct/pair-requests` with
+   its name). The answer is `202` plus that ask's own `requestId` +
+   `requestSecret`; only that device holds the secret, so no other peer can
+   join the ask, and a peer that copies the name from a list gets its own ask.
+2. The device polls with its secret (a few seconds apart) until there is an
+   answer, so the host can see it is still there.
+3. The host's person approves it in **Settings → Devices**, which mints that
+   device's own bearer, and the next poll collects it.
+4. If the device stopped polling before the click, nothing is created: the row
+   stays visible for a little while so you can see who asked and left, but
+   approving it mints nothing. Asking does not block a connection open, which
+   is what makes this checkable — a blocking request cannot tell a live device
+   from one whose own timeout fired.
+
+The list of waiting asks is served to the host's own bearer alone
+(`GET /direct/pair-requests`), never to a peer — the pin is public, so an
+unauthenticated list would hand any listener the names to copy. It is also
+bounded twice: one address may hold at most four fresh asks, and at most 32
+rows are kept overall (a row nobody has polled for ten minutes is retired).
+One peer cannot fill the list and lock your other devices out; when the list is
+full a slot is reused by dropping a row whose device has gone, never a device
+that is still polling.
+
+The same screen lists the devices a host has let in (`ListDirectDevices`) and
+revokes one (`ResolveDirectDevice`). A revocation is per device and takes
+effect at once: the device's next request is a `401` *and* the sockets it
+already holds are closed, since a WebSocket is one long request. The others
+keep working, which was not possible with the old single `direct/token`
+(ADR 0077). The host's own entry cannot be revoked — it is what `pairing.txt`
+prints and what the engine's self-client dials with. A host upgraded from
+before per-device tokens also shows one `legacy` row: the old shared bearer.
+Revoking it retires that token; the devices that used it pair again and get
+their own.
 
 If (1) is missing, the log says why before anything else: look for
 `engine profile resolved workspace_scope=…` (which profile it opened), then
 `engine assembly failed error=…` (a runtime that could not open).
+
+## 6. A device that works through a host
+
+The other end of the same seam: an engine with no listener and no account
+dials a host instead of the edge — the same pinned certificate, the same
+bearer, the same rooms (`EdgeConfig::paired_host`). The string comes from
+`ZERON_DIRECT_HOST`, or from the host book the app keeps for that device
+(`<data dir>/direct-hosts.json`, mode 0600): a list of the hosts it paired
+with and which one is active.
+
+| Setting | Meaning |
+| --- | --- |
+| `ZERON_DIRECT_HOST=<string>` | Dial this `crosspond-sync://…` host. Unset, the book's active host is dialed, and with no book the engine is offline. |
+| `ZERON_DIRECT_HOSTS_FILE=<path>` | Keep the book here instead of `<data dir>/direct-hosts.json`. |
+
+The app writes that book; nothing else should. Its RPC surface, all answered
+over this device's own IPC only (a row can dial a host, so a peer never reads
+one, and no row carries a pairing string back):
+
+- `ListDirectHosts` → `{hosts: [{id, name, address, platform?, active, seenAt?}], active?, applies}`
+  — `applies` is false when this engine dials an edge instead (an account, or
+  its own listener), so a screen can say a switch waits rather than looking done
+- `AddDirectHost {pairing, name?, platform?}` — parsed first, then read once
+  through its own pin: a host that answers gets `seenAt` now; one that is
+  asleep is still stored
+- `ActivateDirectHost {id}` — the one the next start dials
+- `RemoveDirectHost {id}`
+- `ValidateDirectPairing {pairing}` → `{host, port, name, url, reachable, problem?}`,
+  read through the string's own pin, so a certificate that is not the one the
+  string names is `reachable: false`
+- `ScanDirectHosts` → `{hosts: [{name, host, port, platform, url}], provider}`,
+  the tailnet's Crosspond hosts (`provider: "none"` when there is no tailnet)
+
+Switching hosts restarts the engine: it dials the active host as it starts, so
+a switch is one `engine.restart` after `ActivateDirectHost`.
+
+The app side of both ends lives in Settings → Devices: **Pairing** (the host's
+asks, its devices, and a Revoke behind a confirm), **Direct sync** (the
+pairing string, as before), and **Computers you work with** (the paired hosts
+with Switch and Forget, a tailnet Scan, and the paste sheet). The sidebar's
+foot names this computer by the same machine name its device row does, never
+`"Local"` (issue #436 §4).
+
+## 7. Phones: the same book, and pairing by approval
+
+Both phone apps keep the book ADR 0081 gave the desktop, each in its own
+secure storage (ADR 0082):
+
+| | iOS | Android |
+| --- | --- | --- |
+| The book | Keychain item `sh.zeron.ios` / `direct-hosts` (the one host before this lived in `/ direct-host`, migrated on first read) | `DirectHostStore`, sealed with a Keystore key (preferences file `direct`) |
+| Several hosts | `DirectHostBook {hosts, active}` | `DirectHostBook(hosts, active)` |
+| Where | Settings → Devices → **Hosts** | Settings → **Hosts** (also on the welcome page, signed out) |
+
+One host is active (ADR 0038's one authority is the client, not the list):
+switching writes the book's active entry and restarts the client on that host,
+so what a person sees after a switch is what a relaunch shows. Removing the
+host in use hands over to the next one; removing the last is the old unpair.
+`Credentials.Direct` is persisted on both (the bearer only — the address, pin
+and name are the book's), so a launch with no account opens the active host.
+
+### Pairing without a string
+
+A phone that can reach a host but has no string asks it to pair (ADR 0077 §2,
+ADR 0082):
+
+1. It reads the host's `/healthz` (unauthenticated) for the machine name, the
+   port and the host's **pin**. A pin is public — every pairing string prints
+   it — so this is not a secret being handed out.
+2. It posts `/direct/pair-requests` with its own name and platform, pinned to
+   that certificate, and polls every 3 s with the ask's `requestId` +
+   `requestSecret` for up to the host's own `PAIR_APPROVAL_WAIT` (120 s).
+3. A person at the host approves the row in its Settings → Devices, and the
+   next poll collects the bearer minted for that device.
+
+A phone has no Tailscale CLI, so the sweep is empty on a device and the way in
+is an address someone tells you:
+
+- **iOS**: Settings → Devices → Hosts → **Add by Address…**, or **Find a
+  Host…** (the sweep, for a build that can see a tailnet).
+- **Android**: Settings → Hosts → **Find a host**.
+
+The address is typed (a LAN or tailnet one), the phone asks who is there
+(`identify_direct_host` / `identifyDirectHost`), and a host that publishes a
+pin is asked to pair. Both apps fall back to the paste sheet for a host older
+than this.
+
+The host list deletes any row, not only the one in use (iOS: swipe it;
+Android: Remove), and removing the last one clears the pairing's bearer as
+well — an account's tokens are a separate slot and stay. A removed host's
+local store (`core/direct/<host:port>`) goes with it whether or not it was
+the one in use, so re-pairing the same address starts clean.
+
+An address is typed strictly, because a misread one fails as "nothing
+answered" and reads as a network fault: IPv6 is written the way a URL writes
+it (`[::1]:47821`), a bare `::1` is refused rather than read as host `""` and
+port `1`, and `host:notaport` is refused rather than taken as the default
+port.
+
+Android 17 keeps an app off the local network until it is allowed there, so
+opening the Hosts page asks for `ACCESS_LOCAL_NETWORK` once
+(`ui/LocalNetworkAccess.kt`); a denial leaves the direct link on the relay.
