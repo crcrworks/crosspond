@@ -10,6 +10,10 @@
 --   state.close(key, id)          gone; the last visited open one becomes
 --                                 active (else the first, else the empty page)
 --   state.activate(key, id?)      that tab (nil: the empty page)
+--   state.show_home(key)          the empty page, whatever the key's context
+--                                 would otherwise show with no tab in front
+--                                 (a bot's pane, whose face the pinned tab is)
+--   state.home(key)               whether that page was asked for
 --   state.move(key, id, to)       to place `to` (from 1)
 --
 -- `key`: the session's ("chat:<id>"), a project's with none open, or a
@@ -26,6 +30,11 @@ export type Tab = {
 	-- A browser tab's address, as it was last navigated (its page lives in
 	-- the host by the tab's id, screens/panel/browser).
 	url: string?,
+	-- A bot's tab (issue #472): the page the host made (`bot-<owner>-<n>`),
+	-- and the chat it works for. The panel shows it, and the person uses it,
+	-- so a bot's page is a tab a person can watch and take over.
+	web: string?,
+	owner: string?,
 	-- A terminal's number, for its title ("Terminal 2"); the engine's
 	-- terminal it shows, on which device, and the command zgx runs for it.
 	n: number?,
@@ -49,7 +58,7 @@ export type Tab = {
 	-- it shows (a side chat's id, a subagent's doc).
 	chat: string?,
 }
-export type Session = { tabs: { Tab }, active: string?, visited: { string } }
+export type Session = { tabs: { Tab }, active: string?, visited: { string }, home: boolean? }
 
 M.sessions = ui.state("panel_sessions", {} :: { [string]: Session })
 local next_id = ui.state("panel_next_id", 1)
@@ -95,7 +104,7 @@ local function write(key: string, s: Session)
 end
 
 local function copy(s: Session): Session
-	return { tabs = table.clone(s.tabs), active = s.active, visited = table.clone(s.visited) }
+	return { tabs = table.clone(s.tabs), active = s.active, visited = table.clone(s.visited), home = s.home }
 end
 
 -- (Visited last first, each once.)
@@ -176,6 +185,7 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	end
 	if kind == "browser" and extra then
 		tab.url = extra.url
+		tab.web, tab.owner, tab.title = extra.web, extra.owner, extra.title
 	end
 	if (kind == "side_chat" or kind == "subagent") and extra then
 		tab.chat, tab.title, tab.data = extra.chat, extra.title, extra.data
@@ -195,6 +205,7 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	end
 	table.insert(s.tabs, tab)
 	s.active = id
+	s.home = nil
 	visit(s, id)
 	write(key, s)
 	M.want_keys(key, id)
@@ -205,16 +216,45 @@ function M.activate(key: string, id: string?)
 	local s = copy(peek(key))
 	-- (Turned to again, already in front, as the panel opens on it: the
 	-- keyboard all the same.)
-	if s.active == id then
+	if s.active == id and not s.home then
 		M.want_keys(key, id)
 		return
 	end
 	s.active = id
+	-- (Turning to a tab, or to nothing, is never the empty page asked for
+	-- over a bot's pane: that is a press of "+" (or a letter the page takes),
+	-- and this is every other way a tab comes to the front.)
+	s.home = nil
 	visit(s, id)
 	ui.batch(function()
 		write(key, s)
 	end)
 	M.want_keys(key, id)
+end
+
+-- The empty page, asked for over what `key`'s context shows with no tab in
+-- front (a bot's conversation shows the bot's own surface there, ADR 0016 —
+-- "+" is the panel's new-tab page, not a way back to the bot, which its
+-- pinned tab is). Kept with the tabs, so it outlives the views as they do.
+function M.show_home(key: string)
+	local s = copy(peek(key))
+	if s.active == nil and s.home then
+		return
+	end
+	s.active = nil
+	s.home = true
+	ui.batch(function()
+		write(key, s)
+	end)
+end
+
+-- Whether `key`'s empty page was asked for (see `show_home`). (Read through
+-- `of`, tracked: it is what the panel's view and its pinned tab follow.)
+function M.home(key: string?): boolean
+	if not key then
+		return false
+	end
+	return M.of(key).home == true
 end
 
 -- The tab with `id` (in `key`), if it's still open.

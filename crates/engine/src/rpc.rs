@@ -62,16 +62,18 @@
 mod agent_gate;
 mod automations;
 mod bot_threads;
+mod bot_model_default;
 mod bots;
 mod collaborations;
 mod commitments;
 mod device_stats;
-mod model_registry;
+mod direct_hosts_rpc;
 mod remote_plugins;
 mod reply_expectations;
 mod settings_bot;
 mod subbots;
 mod tasks;
+pub(crate) mod browser;
 pub(crate) mod desktop;
 mod voice_chat;
 mod voice_remote;
@@ -1033,9 +1035,21 @@ pub struct EngineRpc {
     /// Direct sync as this runtime serves it (ADR 0038), for `GetDirectSync`:
     /// off in a bare test assembly, which serves no listener.
     direct_sync: crate::direct_sync::DirectSyncStatus,
+    /// The bots' own Dashboard scripts (issue #425, Phase 2): read from their
+    /// homes and watched, so a rewritten file reaches every Dashboard showing
+    /// it. One per engine: the watch and the readers share its signal.
+    bot_dashboards: crate::bot_dashboards::BotDashboards,
     /// This runtime's direct listener, when it serves one: the devices it
     /// lets in and the pairing asks waiting for a person (issue #436 §4).
     direct: Option<std::sync::Arc<zeron_sync::direct::DirectServer>>,
+    /// This device's own files (issue #436 §3): its data dir, and the hosts
+    /// file when one was named for it.
+    settings_dir: std::path::PathBuf,
+    direct_hosts_file: Option<std::path::PathBuf>,
+    /// Whether this runtime is one that *works through* a host it paired
+    /// with — no listener of its own, no account edge — so the book's active
+    /// entry is what it dials (issue #436 §3).
+    viewer: bool,
     engine_info: EngineInfo,
 }
 
@@ -1071,6 +1085,7 @@ impl EngineRpc {
             },
             build: Some(crate::build_id().to_owned()),
         };
+        let bot_dashboards = crate::bot_dashboards::BotDashboards::new(repos.data_dir());
         let github = GitHubCli::new().with_store(repos.data_dir());
         let forge: std::sync::Arc<dyn crate::ForgePublisher> =
             std::sync::Arc::new(crate::source_control::GitHubForge::new());
@@ -1104,7 +1119,11 @@ impl EngineRpc {
             mcp_servers: None,
             desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
+            bot_dashboards,
             direct: None,
+            settings_dir: Default::default(),
+            direct_hosts_file: None,
+            viewer: false,
             engine_info,
         }
     }
@@ -1121,6 +1140,28 @@ impl EngineRpc {
     /// The GUI machines, when this engine has a supervisor.
     pub(crate) fn desktops(&self) -> Option<&std::sync::Arc<zeron_desktop::Supervisor>> {
         self.desktops.as_ref()
+    }
+
+    /// Where this device keeps what is its own rather than a workspace's
+    /// (its data dir, and the hosts file if one was named).
+    #[must_use]
+    pub fn with_settings_dir(
+        mut self,
+        dir: std::path::PathBuf,
+        hosts_file: Option<std::path::PathBuf>,
+    ) -> Self {
+        self.settings_dir = dir;
+        self.direct_hosts_file = hosts_file;
+        self
+    }
+
+    /// Whether this runtime dials the hosts book rather than the edge: a
+    /// device with no listener and no account (`Engine::assemble_runtime`'s
+    /// own reading of the same two decisions).
+    #[must_use]
+    pub fn with_viewer(mut self, viewer: bool) -> Self {
+        self.viewer = viewer;
+        self
     }
 
     /// Attach this runtime's direct listener (the direct-device methods).
@@ -2982,6 +3023,11 @@ fn forwardable(method: &str) -> bool {
         methods::FORK_SIDE_CHAT
             | methods::LIST_DIRECT_DEVICES
             | methods::RESOLVE_DIRECT_DEVICE
+            // (Discovery and a pasted string are answered where the tailnet
+            // is, so another device may be asked. Its own host *book* is not
+            // forwardable: it is this device's, and `local_only`.)
+            | methods::SCAN_DIRECT_HOSTS
+            | methods::VALIDATE_DIRECT_PAIRING
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -3161,6 +3207,12 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_MCP_SERVERS
             | methods::WATCH_MCP_SERVERS
             | methods::REFRESH_MCP_SERVERS
+            // A bot's Dashboard script lives in its home, on one device — the
+            // one that runs it. The app shows the Dashboard from wherever it
+            // is, so it asks that device for the file (issue #425, Phase 2).
+            | methods::GET_BOT_DASHBOARD
+            | methods::LIST_BOT_DASHBOARDS
+            | methods::WATCH_BOT_DASHBOARD
     )
 }
 
@@ -3185,6 +3237,7 @@ fn is_stream_method(method: &str) -> bool {
             | methods::WATCH_PLUGINS
             | methods::WATCH_MCP_SERVERS
             | methods::WATCH_BOTS
+            | methods::WATCH_BOT_DASHBOARD
     )
 }
 
@@ -3811,6 +3864,9 @@ impl EngineRpc {
         match method {
             methods::LIST_DIRECT_DEVICES => return self.list_direct_devices(),
             methods::RESOLVE_DIRECT_DEVICE => return self.resolve_direct_device(params),
+            methods::LIST_DIRECT_HOSTS => return self.list_direct_hosts(),
+            methods::ACTIVATE_DIRECT_HOST => return self.activate_direct_host(params),
+            methods::REMOVE_DIRECT_HOST => return self.remove_direct_host(params),
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
                 let child = self
@@ -4027,6 +4083,28 @@ impl RpcService for EngineRpc {
         // account's devices with its own deadline and error words.
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
+        }
+        // Discovery, a pasted string, and a host added from one (issue #436
+        // §2 and §3): the client half of direct sync, answered here because
+        // the engine knows the tailnet and owns a Tokio runtime. (A call that
+        // names another device as its target falls through to the forward
+        // below: a sweep is the tailnet of the device asked.) The rest of this
+        // device's own hosts needs no await, and is answered beside the other
+        // direct-sync calls.
+        let for_another = params
+            .get("targetDeviceId")
+            .and_then(|v| v.as_str())
+            .is_some_and(|target| target != self.doc_host.device_id());
+        if !for_another {
+            if method == methods::SCAN_DIRECT_HOSTS {
+                return crate::direct_hosts::scan_hosts().await;
+            }
+            if method == methods::VALIDATE_DIRECT_PAIRING {
+                return crate::direct_hosts::validate_pairing(params).await;
+            }
+            if method == methods::ADD_DIRECT_HOST {
+                return self.add_direct_host(params).await;
+            }
         }
         // Device-addressed routing: forward calls that target another device over its
         // relay. The target compares the id to its own, so forwards cannot loop.
@@ -4915,6 +4993,9 @@ impl RpcService for EngineRpc {
             | methods::LIST_DELEGATED_TASKS
             | methods::LIST_DIRECT_DEVICES
             | methods::RESOLVE_DIRECT_DEVICE
+            | methods::LIST_DIRECT_HOSTS
+            | methods::ACTIVATE_DIRECT_HOST
+            | methods::REMOVE_DIRECT_HOST
             | methods::GET_ASYNC_DELEGATION
             | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),
             methods::STOP_WAITING => {
@@ -5243,11 +5324,6 @@ impl RpcService for EngineRpc {
             methods::START_TASK => Box::pin(self.start_task(params)).await,
             methods::LIST_TASKS => self.list_tasks(params),
             methods::SET_TASK_STATUS => self.set_task_status(params),
-            methods::LIST_MODEL_REGISTRY => self.list_model_registry(params),
-            methods::SET_MODEL_REGISTRY_ENTRY => {
-                Box::pin(self.set_model_registry_entry(params)).await
-            }
-            methods::DELETE_MODEL_REGISTRY_ENTRY => self.delete_model_registry_entry(params),
             methods::GET_BOT_MODEL_DEFAULT => self.get_bot_model_default(params),
             // The shared bot default (issue #85): the same gate a bot's own
             // binding has — the person's app, and the settings bot.
@@ -5298,6 +5374,9 @@ impl RpcService for EngineRpc {
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
+            methods::GET_BOT_DASHBOARD => self.get_bot_dashboard(params),
+            methods::LIST_BOT_DASHBOARDS => self.list_bot_dashboards(params),
+            methods::WATCH_BOT_DASHBOARD => self.watch_bot_dashboard(params),
             // A write that can drive the run to a stage's gate publishes forge
             // steps first (issue #292): box the futures that may hold one, so
             // the dispatcher's own frame stays small.
@@ -6775,6 +6854,7 @@ impl RpcService for EngineRpc {
             | methods::DESKTOP_TAKEOVER
             | methods::DESKTOP_INPUT
             | methods::DESKTOP_SETTINGS => self.desktop_rpc(method, params).await,
+            methods::BROWSER => self.browser_rpc(method, params).await,
             methods::RUN_COMMAND => {
                 let p: RunCommandParams = parse_params(params)?;
                 // Its chat's folder by default, when the chat runs here.

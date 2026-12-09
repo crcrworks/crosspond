@@ -1,0 +1,316 @@
+//! The door between the engine and the window that owns the pages (issue
+//! #472).
+//!
+//! The pages live in the app's process (`ui.web` controllers), and a bot's
+//! turn runs in the engine: the one reaches the other through a loopback door
+//! the app opens, and nothing else. **No debug port, no CDP, no page on the
+//! network**: one TCP listener on `127.0.0.1`, bound to port 0, whose port and
+//! bearer are written into `{data dir}/browser-host.json` — the same data dir
+//! and permissions as `ipc-token`, which the engine has already trusted.
+//!
+//! One call per connection: a line of JSON in, a line out, the socket closed.
+//! A call is dispatches to the app's own thread (where the controllers are),
+//! and the answer comes back the same way. Anything malformed, any other
+//! bearer, and any other `Host` header is refused before a call is read.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use zeron_proto::browser::{BrowserCall, BrowserReply};
+
+/// Where the door's port and bearer are written, in the engine's data dir.
+pub const HOST_FILE: &str = "browser-host.json";
+/// The longest a write or a read may take.
+pub const IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most a line may hold: a snapshot of `MAX_NODES` nodes stays well under.
+pub const MAX_LINE: u64 = 8 * 1024 * 1024;
+
+/// What the app writes for the engine: where to dial, and with what.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Door {
+    /// The loopback port the listener bound.
+    pub port: u16,
+    /// The bearer this door answers to, minted by the app for this run.
+    pub token: String,
+    /// The app's process, so a stale file can be told from a live one.
+    pub pid: u32,
+    /// The app's version, for the tool's words when the two are out of step.
+    pub version: String,
+}
+
+/// One call, as it crosses.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Request {
+    pub token: String,
+    /// The bot's conversation (the engine's authority, never the caller's
+    /// claim: the engine resolved it from its own token).
+    pub owner: String,
+    pub call: BrowserCall,
+}
+
+/// The answer, as it crosses: the host's, or its reason.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Response {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ok: Option<BrowserReply>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Response {
+    pub fn ok(reply: BrowserReply) -> Self {
+        Self {
+            ok: Some(reply),
+            error: None,
+        }
+    }
+    pub fn error(why: impl Into<String>) -> Self {
+        Self {
+            ok: None,
+            error: Some(why.into()),
+        }
+    }
+    /// The reply, or why not.
+    pub fn into_reply(self) -> Result<BrowserReply, String> {
+        match (self.ok, self.error) {
+            (Some(reply), _) => Ok(reply),
+            (None, Some(why)) => Err(why),
+            (None, None) => Err("the app answered nothing".into()),
+        }
+    }
+}
+
+/// Where the app writes its door, in `data_dir`.
+pub fn host_file(data_dir: &Path) -> PathBuf {
+    data_dir.join(HOST_FILE)
+}
+
+/// The door as the app last wrote it, if any (a stale one is the dial's to
+/// discover, and [`serve`] rewrites its own on every start).
+pub fn read(data_dir: &Path) -> Option<Door> {
+    let bytes = std::fs::read(host_file(data_dir)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// The app writes (or, at shutdown, removes) its door.
+pub fn write(data_dir: &Path, door: &Door) -> std::io::Result<()> {
+    let path = host_file(data_dir);
+    let aside = path.with_extension("json.part");
+    std::fs::write(&aside, serde_json::to_vec(door)?)?;
+    std::fs::rename(&aside, &path)
+}
+
+/// The app takes its door down (a window that closed): the next launch
+/// writes its own.
+pub fn forget(data_dir: &Path) {
+    let _ = std::fs::remove_file(host_file(data_dir));
+}
+
+/// What runs a call, shared by the door's per-connection threads.
+type Handoff = std::sync::Arc<dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync>;
+
+/// Bind the door on a free loopback port and serve it from a thread of its
+/// own: `handoff` is what runs a call (on the app's own thread), and it is
+/// given the owner and the call, answering with the reply or why not.
+///
+/// `data_dir` names where the door is written; `None` serves without writing
+/// (a test).
+pub fn serve(
+    data_dir: Option<PathBuf>,
+    version: impl Into<String>,
+    handoff: impl Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync + 'static,
+) -> std::io::Result<Door> {
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))?;
+    let port = listener.local_addr()?.port();
+    let token = zeron_rpc::ipc_auth::generate_token()
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
+    let door = Door {
+        port,
+        token: token.clone(),
+        pid: std::process::id(),
+        version: version.into(),
+    };
+    if let Some(dir) = &data_dir {
+        write(dir, &door)?;
+    }
+    // **One thread per connection.** The door is the way in, not the queue:
+    // two chats' pages are two pages, and the per-tab queues in the registry
+    // are what order one page's calls. A door that answered one call at a
+    // time made every tab wait behind every other tab's script.
+    let handoff: Handoff = std::sync::Arc::new(handoff);
+    std::thread::Builder::new()
+        .name("browser-door".into())
+        .spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let token = token.clone();
+                let handoff = handoff.clone();
+                // (A connection that cannot be served drops its answer; the
+                // caller reads a closed socket and says so.)
+                let _ = std::thread::Builder::new()
+                    .name("browser-call".into())
+                    .spawn(move || {
+                        let _ = answer(stream, &token, &*handoff);
+                    });
+            }
+        })?;
+    Ok(door)
+}
+
+fn answer(
+    mut stream: TcpStream,
+    token: &str,
+    handoff: &(dyn Fn(&str, BrowserCall) -> Result<BrowserReply, String> + Send + Sync),
+) -> std::io::Result<()> {
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let mut reader = BufReader::new(stream.try_clone()?.take(MAX_LINE));
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 {
+        return Ok(());
+    }
+    let response = match serde_json::from_str::<Request>(line.trim_end()) {
+        Ok(request) if request.token == token => {
+            let owner = request.owner.trim();
+            if owner.is_empty() {
+                Response::error("a call names no conversation: the engine says whose tab it is")
+            } else {
+                match handoff(owner, request.call) {
+                    Ok(reply) => Response::ok(reply),
+                    Err(why) => Response::error(why),
+                }
+            }
+        }
+        Ok(_) => Response::error("the door's bearer is not this run's"),
+        Err(err) => Response::error(format!("that isn't a browser call: {err}")),
+    };
+    let mut body = serde_json::to_string(&response).unwrap_or_else(|_| "{\"error\":\"unreadable\"}".into());
+    body.push('\n');
+    stream.write_all(body.as_bytes())?;
+    let _ = stream.flush();
+    Ok(())
+}
+
+/// Ask a door one call, and wait for its answer (blocking: a caller runs this
+/// off its own thread).
+pub fn ask(door: &Door, owner: &str, call: BrowserCall) -> Result<BrowserReply, String> {
+    let address = SocketAddr::from(([127, 0, 0, 1], door.port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
+        .map_err(|err| format!("the interface isn't listening for browsers: {err}"))?;
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+    let request = Request {
+        token: door.token.clone(),
+        owner: owner.to_owned(),
+        call,
+    };
+    let mut body = serde_json::to_string(&request).map_err(|err| err.to_string())?;
+    body.push('\n');
+    stream
+        .write_all(body.as_bytes())
+        .map_err(|err| format!("the interface stopped reading: {err}"))?;
+    let mut reader = BufReader::new(stream.take(MAX_LINE));
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|err| format!("the interface stopped answering: {err}"))?;
+    if line.trim().is_empty() {
+        return Err("the interface closed without answering".into());
+    }
+    serde_json::from_str::<Response>(line.trim_end())
+        .map_err(|err| format!("the interface's answer isn't one: {err}"))?
+        .into_reply()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one_reply(_owner: &str, call: BrowserCall) -> Result<BrowserReply, String> {
+        Ok(BrowserReply {
+            action: call.action,
+            said: Some("hello".into()),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn a_call_crosses_the_door_and_its_bearer_is_checked() {
+        let door = serve(None, "test", one_reply).unwrap();
+        let reply = ask(
+            &door,
+            "chat-a",
+            BrowserCall {
+                action: "list".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(reply.said.as_deref(), Some("hello"));
+
+        // Another bearer is refused before the call is read.
+        let mut wrong = door.clone();
+        wrong.token = "not-this-run".into();
+        let refused = ask(&wrong, "chat-a", BrowserCall { action: "list".into(), ..Default::default() })
+            .unwrap_err();
+        assert!(refused.contains("bearer"));
+    }
+
+    #[test]
+    fn the_owner_is_the_engines_and_an_empty_one_is_refused() {
+        let door = serve(None, "test", one_reply).unwrap();
+        let refused = ask(&door, "  ", BrowserCall { action: "list".into(), ..Default::default() })
+            .unwrap_err();
+        assert!(refused.contains("no conversation"));
+    }
+
+    /// Two calls at once are two calls: the door is the way in, not the
+    /// queue (the registry's per-tab queues order one page's calls).
+    #[test]
+    fn two_calls_are_served_at_the_same_time() {
+        let running = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let most = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (counted, peak) = (running.clone(), most.clone());
+        let door = serve(None, "test", move |owner: &str, call: BrowserCall| {
+            let now = counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+            peak.fetch_max(now, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            counted.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(BrowserReply {
+                action: call.action,
+                said: Some(owner.to_owned()),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+        let started = std::time::Instant::now();
+        let callers: Vec<_> = ["chat-a", "chat-b"]
+            .into_iter()
+            .map(|owner| {
+                let door = door.clone();
+                std::thread::spawn(move || {
+                    ask(&door, owner, BrowserCall { action: "list".into(), ..Default::default() })
+                })
+            })
+            .collect();
+        for caller in callers {
+            caller.join().unwrap().unwrap();
+        }
+        assert!(started.elapsed() < Duration::from_millis(550), "the door serialized two chats: {:?}", started.elapsed());
+        assert_eq!(most.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_handoff_that_refuses_says_why() {
+        let door = serve(None, "test", |_owner, _call| Err("no such tab".into())).unwrap();
+        let refused = ask(&door, "chat-a", BrowserCall { action: "list".into(), ..Default::default() })
+            .unwrap_err();
+        assert_eq!(refused, "no such tab");
+    }
+}

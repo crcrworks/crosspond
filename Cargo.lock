@@ -8437,6 +8437,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "zeron-browser"
+version = "0.3.21"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tokio",
+ "zeron-proto",
+ "zeron-rpc",
+]
+
+[[package]]
 name = "zeron-cli"
 version = "0.3.21"
 dependencies = [
@@ -8568,6 +8580,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "windows-sys 0.61.2",
+ "zeron-browser",
  "zeron-client",
  "zeron-desktop",
  "zeron-doc",
@@ -8941,6 +8954,7 @@ dependencies = [
  "image",
  "mlua",
  "naga",
+ "serde_json",
  "thiserror 2.0.20",
 ]
 

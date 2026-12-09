@@ -138,6 +138,34 @@ impl NewTurn {
 #[serde(default, rename_all = "camelCase")]
 struct State {
     turns: Vec<Turn>,
+    /// Which chat of a bot the pair last exchanged in, keyed by
+    /// `sender_chat\u{1f}target_bot` (issue #470). A turn is forgotten once it
+    /// settles, so a reply that carries no durable expectation has no queued row
+    /// left to route on; this keeps the pair's chat after the turn is gone.
+    pairs: Vec<PairChat>,
+}
+
+/// The chat a pair of bots last worked in, for one direction (issue #470).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairChat {
+    /// The chat the sender wrote from.
+    pub sender_chat: String,
+    /// The bot it wrote to.
+    pub target_bot: String,
+    /// The chat of `target_bot` the message landed in.
+    pub chat: String,
+    pub at: DateTime<Utc>,
+}
+
+impl PairChat {
+    fn key(&self) -> String {
+        pair_key(&self.sender_chat, &self.target_bot)
+    }
+}
+
+fn pair_key(sender_chat: &str, target_bot: &str) -> String {
+    format!("{sender_chat}\u{1f}{target_bot}")
 }
 
 /// The durable queue ([`Supervisor`] drains it).
@@ -273,6 +301,43 @@ impl BotTurns {
     /// The turn reached its chat: forget it.
     pub fn settle(&self, id: &str) {
         self.update(|state| state.turns.retain(|turn| turn.id != id));
+    }
+
+    /// Remember which chat of `target_bot` this sender last exchanged in
+    /// (issue #470): the reply that carries no durable expectation has no queued
+    /// row left once the ask settles, so this outlives the turn.
+    pub fn record_pair(&self, sender_chat: &str, target_bot: &str, chat: &str) {
+        let key = pair_key(sender_chat, target_bot);
+        let row = PairChat {
+            sender_chat: sender_chat.to_string(),
+            target_bot: target_bot.to_string(),
+            chat: chat.to_string(),
+            at: Utc::now(),
+        };
+        self.update(|state| {
+            match state.pairs.iter_mut().find(|pair| pair.key() == key) {
+                Some(existing) => *existing = row,
+                None => state.pairs.push(row),
+            }
+            // One row per pair: never grow without bound.
+            let keep = 2_000;
+            if state.pairs.len() > keep {
+                state.pairs.sort_by(|a, b| a.at.cmp(&b.at));
+                let excess = state.pairs.len() - keep;
+                state.pairs.drain(..excess);
+            }
+        });
+    }
+
+    /// The chat this sender last wrote to `target_bot` in (issue #470), when it
+    /// recorded one. `None` when the pair have no history.
+    pub fn pair_chat(&self, sender_chat: &str, target_bot: &str) -> Option<String> {
+        let key = pair_key(sender_chat, target_bot);
+        lock(&self.inner.state)
+            .pairs
+            .iter()
+            .find(|pair| pair.key() == key)
+            .map(|pair| pair.chat.clone())
     }
 
     /// Apply `change` and keep what it left on disk before anyone acts on it.
@@ -673,6 +738,39 @@ mod tests {
         assert!(turns.pending().is_empty());
         assert!(BotTurns::open(dir.path()).pending().is_empty());
         assert_eq!(turns.of_chat("a").len(), 0);
+    }
+
+    /// Issue #470: the pair's chat outlives the turn that recorded it, so a
+    /// reply with no durable expectation still routes back after the ask has
+    /// settled out of the queue.
+    #[test]
+    fn the_pairs_chat_survives_the_turn_and_a_restart() {
+        let (dir, turns) = store();
+        let queued = turns.enqueue(turn("bo-audit"));
+        turns.record_pair("ada-second", "bo", "bo-audit");
+        turns.record_pair("bo-audit", "ada", "ada-second");
+        // The turn settles and is gone; the record is not.
+        turns.settle(&queued.id);
+        assert!(turns.pending().is_empty());
+        drop(turns);
+        let reopened = BotTurns::open(dir.path());
+        assert_eq!(
+            reopened.pair_chat("ada-second", "bo").as_deref(),
+            Some("bo-audit")
+        );
+        assert_eq!(
+            reopened.pair_chat("bo-audit", "ada").as_deref(),
+            Some("ada-second"),
+            "the answer direction is recorded too"
+        );
+        assert_eq!(reopened.pair_chat("ada-second", "cy"), None);
+        // A later exchange in another chat replaces the pair's row (one per
+        // pair), so a follow-up takes the latest chat, not a growing list.
+        reopened.record_pair("ada-second", "bo", "bo-other");
+        assert_eq!(
+            reopened.pair_chat("ada-second", "bo").as_deref(),
+            Some("bo-other")
+        );
     }
 
     #[test]

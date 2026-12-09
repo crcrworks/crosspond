@@ -29,6 +29,7 @@ members = [
     "crates/client",
     "crates/mcp",
     "crates/desktop",
+    "crates/browser",
     "crates/text",
     "crates/visual",
     "crates/visual-gpu",
@@ -73,6 +74,7 @@ zeron-client = { path = "crates/client" }
 zeron-theme = { path = "crates/theme" }
 zeron-mcp = { path = "crates/mcp" }
 zeron-desktop = { path = "crates/desktop" }
+zeron-browser = { path = "crates/browser" }
 zeron-text = { path = "crates/text" }
 zatex = { path = "crates/zatex" }
 zeron-visual = { path = "crates/visual" }

@@ -490,23 +490,6 @@ pub mod methods {
     /// refused by name with the number actually enforced. A named `chatId` is a
     /// retry, not a new chat: it is neither created again nor counted.
     pub const NEW_BOT_CONVERSATION: &str = "NewBotConversation";
-    /// `ListModelRegistry {}` → `{entries}`: the device's model catalog
-    /// (design 3.7.5, issue #33; a catalog rather than a router since issue
-    /// #243), shared and per-bot. The harness catalog is the universe; an entry
-    /// is one selection from it, and what a subbot's model configuration picks.
-    pub const LIST_MODEL_REGISTRY: &str = "ListModelRegistry";
-    /// `SetModelRegistryEntry {entry}` → the stored entry: register (or retune)
-    /// a catalog entry — `{id?, label, botId?, harness, model?, reasoning?}` —
-    /// naming a harness, model and effort this device actually offers. Open to
-    /// the person's app and to bots (a bot's own conversation arranges shared
-    /// entries or its own; never another bot's). Refused by name, never
-    /// guessed: a model the harness does not declare is not registered, and an
-    /// entry decides no thread's model (issue #243).
-    pub const SET_MODEL_REGISTRY_ENTRY: &str = "SetModelRegistryEntry";
-    /// `DeleteModelRegistryEntry {entry, botId?}` → the entry that went.
-    /// `entry` names one by id, a unique id prefix, or its label; threads
-    /// already running keep what they were started on.
-    pub const DELETE_MODEL_REGISTRY_ENTRY: &str = "DeleteModelRegistryEntry";
     /// `GetBotModelDefault {}` → `{backend}`: the device's **shared bot
     /// default** (issue #85) — the binding a bot whose own binding pins no
     /// model runs in its conversation, above the harness's own default.
@@ -776,6 +759,27 @@ pub mod methods {
     /// same way a person's sidepane does, and a file that does not load is
     /// named rather than silently missing.
     pub const LIST_WORKFLOW_TEMPLATES: &str = "ListWorkflowTemplates";
+    /// `GetBotDashboard {botId}` → `{dashboard}`: the bot's own Dashboard
+    /// script (issue #425, Phase 2), read from `dashboard.luau` in its home
+    /// on the device that holds it — `{botId, state, stamp, source?, error?,
+    /// file}`. `state` is `missing` (the app draws the default Dashboard),
+    /// `ready` (the script, with the `stamp` it was read at) or `broken`
+    /// (`error` saying why, in words a person can act on). The read is
+    /// device-addressed (`targetDeviceId`): a script lives in one home, and
+    /// the app asks that device for it, so the same file arrives whichever
+    /// device shows the Dashboard.
+    pub const GET_BOT_DASHBOARD: &str = "GetBotDashboard";
+    /// `ListBotDashboards {botIds?}` → `{dashboards}`: every bot's script, or
+    /// the named ones, each as [`Self::GET_BOT_DASHBOARD`] answers. A
+    /// Dashboard reading many bots in one go (a template's "needs you"
+    /// surface) reads this rather than one call a bot.
+    pub const LIST_BOT_DASHBOARDS: &str = "ListBotDashboards";
+    /// `WatchBotDashboard {botId}` → the bot's script, current value first,
+    /// then a frame whenever the file changed: the hot reload a Dashboard
+    /// follows. A frame is the same `{botId, state, stamp, …}` as
+    /// [`Self::GET_BOT_DASHBOARD`], so a rewritten script replaces the one on
+    /// screen at its next stamp, and a deleted one falls back to the default.
+    pub const WATCH_BOT_DASHBOARD: &str = "WatchBotDashboard";
     /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
     /// name, whether it is archived, and the device its turns run on.
     ///
@@ -918,6 +922,34 @@ pub mod methods {
     /// revoke a paired device (`{deviceId}` → `{ok}`). A person's click on
     /// the host machine ([`LIST_DIRECT_DEVICES`]'s peer).
     pub const RESOLVE_DIRECT_DEVICE: &str = "ResolveDirectDevice";
+    /// The Crosspond hosts this machine can see on its tailnet (issue #436
+    /// §2): `{}` → `{hosts: [{name, host, port, platform, url}], provider}`,
+    /// `provider` `"tailscale"` or `"none"`. Listing only: a person still
+    /// approves each pairing. Answered where the tailnet is, so another
+    /// device's answer is that device's sweep (`{targetDeviceId?}`).
+    pub const SCAN_DIRECT_HOSTS: &str = "ScanDirectHosts";
+    /// What a pasted `crosspond-sync://…` string claims: `{pairing}` →
+    /// `{host, port, name, url, reachable, problem?}`. The string is a
+    /// credential, so it is never echoed; a string with no `name=` takes the
+    /// name the host's `/healthz` answers, so a manual pairing names the
+    /// machine too (issue #436 §4).
+    pub const VALIDATE_DIRECT_PAIRING: &str = "ValidateDirectPairing";
+    /// The hosts *this device* paired with (issue #436 §3): `{}` →
+    /// `{hosts: [{id, name, address, platform?, active, seenAt?}], active?}`.
+    /// A row never carries its pairing string, which is a credential; this
+    /// device's own book alone ([`crate::local_only`]), so a peer cannot read
+    /// one.
+    pub const LIST_DIRECT_HOSTS: &str = "ListDirectHosts";
+    /// Add a host from a pasted `crosspond-sync://…` string
+    /// (`{pairing, name?, platform?}` → the row), or replace the row at the
+    /// same address.
+    pub const ADD_DIRECT_HOST: &str = "AddDirectHost";
+    /// Work with one of them from now on: `{id}` → `{ok, active}`. The
+    /// engine dials the active host when it starts.
+    pub const ACTIVATE_DIRECT_HOST: &str = "ActivateDirectHost";
+    /// Forget one: `{id}` → `{ok}`. Its string goes with it; the host's own
+    /// list is unchanged (that is the host's `ResolveDirectDevice`).
+    pub const REMOVE_DIRECT_HOST: &str = "RemoveDirectHost";
     /// Readiness barrier for the engine runtime. The call completes once stores
     /// and journals are assembled, or fails with the assembly error.
     pub const ENGINE_READY: &str = "EngineReady";
@@ -1155,6 +1187,15 @@ pub mod methods {
     pub const DESKTOP_INPUT: &str = "DesktopInput";
     /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
     pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
+    /// `{action, tab?, url?, ref?, text?, key?, …, owner?}` → `BrowserReply`:
+    /// a bot's browser tabs in the app that shows them (issue #472). The
+    /// engine resolves the owner from the calling chat and reaches the app's
+    /// own door (`browser-host.json`), so a name in the call grants nothing;
+    /// `list` and `open` come back with the caller's tabs, `snapshot` with a
+    /// bounded tree of refs, and an act with the one line it did. A page is
+    /// never addressed by JavaScript or a coordinate: only by a ref the app
+    /// handed out, which its next change retires.
+    pub const BROWSER: &str = "Browser";
     /// Checkout-diff stream for the target device's chats (DataRpc,
     /// relay-forwardable — diffs are produced where the checkout lives).
     pub const WATCH_CHECKOUT_DIFFS: &str = "WatchCheckoutDiffs";
@@ -1579,6 +1620,12 @@ pub fn local_only(method: &str) -> bool {
             // paired peer asking through the relay would be handed the
             // credential the relay itself authenticates with.
             | methods::GET_DIRECT_SYNC
+            // This device's paired hosts: every row is a host this device may
+            // dial, and the book behind them is a credential store.
+            | methods::LIST_DIRECT_HOSTS
+            | methods::ADD_DIRECT_HOST
+            | methods::ACTIVATE_DIRECT_HOST
+            | methods::REMOVE_DIRECT_HOST
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // An API key typed into this device's app: stored here alone.
@@ -1702,6 +1749,8 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::WATCH_DEVICES
             | methods::DEVICE_STATS
             | methods::LIST_DIRECT_DEVICES
+            | methods::SCAN_DIRECT_HOSTS
+            | methods::VALIDATE_DIRECT_PAIRING
             | methods::WATCH_SPACES
             | methods::WATCH_CHATS
             | methods::WATCH_SESSIONS
@@ -1747,14 +1796,6 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::START_TASK
             | methods::LIST_TASKS
             | methods::SET_TASK_STATUS
-            // The model registry a thread can be started from (issue #33).
-            // Registration is deliberately machine-operable: settings work is
-            // delegated to a bot, so a settings bot registers and retunes
-            // entries over IPC rather than through a UI only. The engine
-            // scopes an agent's write to shared entries or its own bot's.
-            | methods::LIST_MODEL_REGISTRY
-            | methods::SET_MODEL_REGISTRY_ENTRY
-            | methods::DELETE_MODEL_REGISTRY_ENTRY
             // A bot's own automations: its standing wirings, made and read from
             // its own conversation (ADR 0017). The engine's gate pins every one
             // of these to the bot whose conversation is calling, so an agent
@@ -1786,6 +1827,14 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
             | methods::LIST_WORKFLOW_TEMPLATES
+            // A bot's own Dashboard script (issue #425, Phase 2): the bot
+            // writes `dashboard.luau` in its home with its ordinary file
+            // tools, and reads it back here the same way a person's Dashboard
+            // does. The engine scopes the read to a bot the caller names, and
+            // serves the file as data — never as a turn or a call.
+            | methods::GET_BOT_DASHBOARD
+            | methods::LIST_BOT_DASHBOARDS
+            | methods::WATCH_BOT_DASHBOARD
             // The two primitives of issue #87, carried by subbot identity in
             // issue #240: a stage's declared deliverable, and the verdict the
             // reviewer subbot's thread records. The review thread may send only
@@ -1813,6 +1862,12 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::DESKTOP_STATUS
             | methods::DESKTOP_STOP
             | methods::DESKTOP_TICKET
+            // A bot's browser tabs (issue #472): the pages the app shows,
+            // asked through its own loopback door. The engine takes the owner
+            // from the calling chat, so a tab named in the call is still only
+            // that chat's, and the pages run this app's scripts, never a
+            // caller's JavaScript.
+            | methods::BROWSER
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the

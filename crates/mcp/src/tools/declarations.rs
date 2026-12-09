@@ -272,13 +272,12 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              `automation`, a `create_thread`, a task, a decision — use that instead."
         }
         super::MESSAGE_BOT => {
-            "Write one loose note to another bot (`bot` / `botId` / `name`), in `text`. It lands \
-             in that bot's own conversation and returns at once: the answer comes later as a \
-             `[reply from …]` turn. Pass `reply` when answering one, `expects_reply` to ask for \
-             a durable answer, and `expectation_id` to close the exact wait named in a \
-             `[reply requested: …]` block. A question the person is involved in — even one that \
-             closes in its answer — belongs in a collaboration thread, as does work that takes more \
-             than one exchange: use `start_collaboration` instead."
+            "Write to one other bot in one of its chats (`bot` / `name`, `chat`), in `text`. A \
+             one-to-one delegation defaults to this, not a collaboration thread; a new `chat` id \
+             makes that chat. Returns at once: the answer comes later as a `[reply from …]` turn. \
+             Pass `reply` when answering, `expects_reply` to ask for a durable answer, and \
+             `expectation_id` to close the wait a `[reply requested: …]` block names. A thread \
+             (`start_collaboration`) is for several bots or the person following along."
         }
         super::NEW_BOT_CONVERSATION => {
             "Open one more top-level conversation of your own: a new chat the person talks to \
@@ -296,8 +295,8 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              Start it first: a line with no call behind it starts nothing. Then end your turn; \
              its result comes back as a `[result for …]` turn. Name a `project` when the work \
              belongs to a repository. What it runs is the `subbot` it runs as (leave it out for \
-             your `worker`, which is you): a subbot's model configuration picks from the device's \
-             model catalog, so name the subbot rather than a model."
+             your `worker`, which is you): a subbot carries its own model configuration, so \
+             name the subbot rather than a model."
         }
         super::START_TASK => {
             "Start one unit of work: a task — the container the person sees, which holds the thread \
@@ -337,6 +336,14 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              server, a watcher, a long build — pass `background: true`: it returns an `id` at once; \
              read its output with command_output and stop it with stop_command, and it stops when \
              this chat is archived or deleted. Only a chat with full access may use this."
+        }
+        super::browser::BROWSER => {
+            "Crosspond's own browser tabs, for work a shell cannot do: a page that needs a click, a form, \
+             or reading. `list` shows this chat's tabs; `open` makes one at a `url`; `snapshot` reads a tab \
+             as a bounded tree of nodes with refs (`e12`); `click`, `fill`, `press`, `scroll` act on a ref; \
+             `navigate`, `back`, `forward`, `reload` move it; `wait` waits for text, a ref, or the page to \
+             settle. Take a new snapshot after the page moves: an old ref is refused as stale. A password, \
+             a payment or a confirmation is the person's. No JavaScript."
         }
         super::desktop::DESKTOP => {
             "A Linux GUI machine for this task (or thread), for what a shell cannot do: a browser \
@@ -485,6 +492,10 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         // Every field's meaning is in the description and the enum is the
         // actions themselves: no schema prose to spend the budget on.
         (super::desktop::DESKTOP, _) => None,
+        // The browser's fields likewise: its description names them (a `ref`,
+        // a `key`, a `direction`, what `wait` waits for), so a schema line
+        // would spend the budget twice.
+        (super::browser::BROWSER, _) => None,
         (super::WORKFLOW_FANOUT, "readOnly") => Some("Default true: cannot edit what it checks."),
         (super::WORKFLOW_FANOUT, _) => None,
         (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => Some("`oauth` (default) or `none`."),
@@ -1107,6 +1118,7 @@ mod tests {
             for tool in floor.iter_mut() {
                 strip_descriptions(&mut tool.input_schema);
             }
+
             assert_eq!(
                 total,
                 surface_bytes(&floor),
@@ -1118,16 +1130,12 @@ mod tests {
         }
         // (A delegated child's own surface reached 52,852 bytes with every
         // description gone and the budget moved to 53,200 for issue #390, so
-        // it fits now; the five below still cannot be brought under it with
-        // their declarations as they stand. Trimming them is the work this
-        // list records.)
-        let known = [
-            "settings bot conversation",
-            "settings bot as a delegating parent",
-            "review",
-            "child",
-            "delegating parent",
-        ];
+        // it fits now. The two below still cannot be brought under it with
+        // their declarations as they stand; trimming them is the work this
+        // list records. Issue #475 removed `model_entries` and
+        // `register_model`, which took the review, child and delegating-parent
+        // shapes under the budget.)
+        let known = ["settings bot conversation", "settings bot as a delegating parent"];
         assert_eq!(
             over, known,
             "these shapes cannot be brought under the {DROPPED_SURFACE_BUDGET}-byte surface budget \
@@ -1205,6 +1213,31 @@ mod tests {
         );
         // The text that actually ships there passes: it names `mode` and `wake`.
         assert!(borrowed_property_names(&create.description, &own, &known).is_empty());
+    }
+
+    /// Issue #470: the compact `message_bot` an Antigravity bot is handed must
+    /// say what the full one does — a one-to-one delegation is a chat of the
+    /// target bot, not a collaboration thread — and must not name `botId`, which
+    /// the trimmed schema no longer offers.
+    #[test]
+    fn the_compact_mail_description_matches_the_change() {
+        let text = compact_description(super::super::MESSAGE_BOT, Delegation::Off).unwrap();
+        assert!(
+            text.contains("one-to-one delegation defaults to this"),
+            "the compact text keeps the chat-first default: {text}"
+        );
+        assert!(
+            !text.contains("belongs in a collaboration thread"),
+            "the old default is gone: {text}"
+        );
+        assert!(!text.contains("botId"), "it does not name a property the schema dropped: {text}");
+        // And it names what the trimmed schema does offer.
+        let props = property_names(&offered(&bot_origin(Some(HarnessId::Antigravity)))
+            .into_iter()
+            .find(|tool| tool.name == super::super::MESSAGE_BOT)
+            .unwrap()
+            .input_schema);
+        assert!(props.contains(&"chat".to_owned()), "chat is offered: {props:?}");
     }
 
     /// Stripping descriptions is a last resort that removes prose only: a

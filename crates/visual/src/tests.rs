@@ -115,22 +115,33 @@ fn the_sandbox_has_no_io_and_bounds_time_and_memory() {
 fn a_bytecode_script_is_refused() {
     // A real compiled chunk whose bytes happen to be UTF-8 (as a script's
     // must): before R5 it ran.
-    let script = ["return { kind = 'text' }", "return 7", "return nil", "return {}", "return 'x'"]
-        .iter()
-        .find_map(|source| {
-            for level in 0..=2 {
-                let bytes = mlua::chunk::Compiler::new().set_optimization_level(level).compile(source).unwrap();
-                if let Ok(text) = String::from_utf8(bytes) {
-                    return Some(text);
-                }
+    let script = [
+        "return { kind = 'text' }",
+        "return 7",
+        "return nil",
+        "return {}",
+        "return 'x'",
+    ]
+    .iter()
+    .find_map(|source| {
+        for level in 0..=2 {
+            let bytes = mlua::chunk::Compiler::new()
+                .set_optimization_level(level)
+                .compile(source)
+                .unwrap();
+            if let Ok(text) = String::from_utf8(bytes) {
+                return Some(text);
             }
-            None
-        })
-        .expect("a chunk whose bytecode is UTF-8");
+        }
+        None
+    })
+    .expect("a chunk whose bytecode is UTF-8");
     let err = Visual::load(&script, 1).err().expect("bytecode was run");
     assert!(err.message.contains("binary chunk"), "{}", err.message);
     // A hand-made chunk too: a version byte, then garbage.
-    let err = Visual::load("\u{6}\u{3}\u{1}garbage", 1).err().expect("garbage bytecode was loaded");
+    let err = Visual::load("\u{6}\u{3}\u{1}garbage", 1)
+        .err()
+        .expect("garbage bytecode was loaded");
     assert!(err.message.contains("binary chunk"), "{}", err.message);
 }
 
@@ -483,3 +494,228 @@ fn missing_and_broken_assets_fail_the_check_with_their_names() {
         error.message
     );
 }
+
+#[test]
+fn a_page_reads_its_bots_data_as_plain_tables() {
+    let data = serde_json::json!({
+        "bot": { "id": "umi", "name": "Umi" },
+        "chats": [{ "id": "bot-umi", "title": "Main conversation" }],
+        "tasks": [{ "id": "k1", "status": "open", "criteria": ["read"] }],
+    });
+    let mut visual = Visual::load_page(
+        r#"
+        return function()
+          return ui.column { gap = 8,
+            ui.text { data.bot.name },
+            ui.text { data.chats[1].title },
+            ui.text { data.tasks[1].criteria[1] },
+            ui.text { tostring(#data.chats) },
+          }
+        end
+        "#,
+        1,
+        &data,
+    )
+    .unwrap();
+    assert_eq!(
+        text_of(&visual.render().unwrap()),
+        "Umi|Main conversation|read|1"
+    );
+    // (Nothing of the app is reachable through it: no `os`, no `require`, no
+    // file or socket library — the globals are the sandbox's.)
+    for global in ["os", "io", "dofile"] {
+        let script = format!("return function() return ui.text {{ tostring({global}) }} end");
+        let mut page = Visual::load_page(&script, 1, &data).unwrap();
+        let tree = page.render().unwrap();
+        assert_eq!(text_of(&tree), "nil", "{global} must not be there");
+        assert!(matches!(
+            Visual::load_page(&format!("return {global}.time()"), 1, &data).map(|mut p| p.render()),
+            Err(_) | Ok(Err(_))
+        ));
+    }
+    // (`require` is Luau's own, with no loader behind it: it can load no
+    // file, which is what the sandbox means here.)
+    let mut page = Visual::load_page(
+        r#"local ok = pcall(require, "/etc/passwd") return ui.text { tostring(ok) }"#,
+        1,
+        &data,
+    )
+    .unwrap();
+    assert_eq!(text_of(&page.render().unwrap()), "false");
+    let mut plain = Visual::load_page("return ui.text 'x'", 1, &data).unwrap();
+    assert_eq!(text_of(&plain.render().unwrap()), "x");
+}
+
+#[test]
+fn a_page_asks_for_what_it_wants_and_the_host_decides() {
+    let mut visual = Visual::load_page(
+        r#"
+        return function()
+          return ui.column {
+            ui.button { label = "Open", on_click = function()
+              ui.open { what = "chat", id = "bot-umi-2" }
+            end },
+            ui.button { label = "New", on_click = function() ui.open { what = "new-chat" } end },
+            ui.button { label = "Bad", on_click = function() ui.open {} end },
+          }
+        end
+        "#,
+        1,
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    let tree = visual.render().unwrap();
+    fn buttons(node: &Node, into: &mut Vec<HandlerId>) {
+        if let NodeKind::Button { on_click, .. } = &node.kind {
+            into.push(*on_click);
+        }
+        for child in children(node) {
+            buttons(child, into);
+        }
+    }
+    let mut found = Vec::new();
+    buttons(&tree, &mut found);
+    let buttons = found;
+    assert_eq!(buttons.len(), 3, "three buttons");
+    visual.call(buttons[0], HandlerArg::None).unwrap();
+    visual.call(buttons[1], HandlerArg::None).unwrap();
+    assert_eq!(
+        visual.take_asks(),
+        vec![
+            Ask {
+                what: "chat".into(),
+                id: Some("bot-umi-2".into())
+            },
+            Ask {
+                what: "new-chat".into(),
+                id: None
+            },
+        ]
+    );
+    assert!(matches!(
+        visual.call(buttons[2], HandlerArg::None),
+        Err(VisualError { ref message }) if message.contains("ui.open needs `what`")
+    ));
+}
+
+#[test]
+fn a_page_that_fails_or_runs_away_is_an_error_not_a_freeze() {
+    let mut page = Visual::load_page(
+        "return function() return ui.text { nowhere.field } end",
+        1,
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    let err = page.render().err().expect("a failing view is an error");
+    assert!(err.message.contains("nil"), "{}", err.message);
+    let err = Visual::load_page("while true do end", 1, &serde_json::json!({}))
+        .err()
+        .expect("an endless loop is stopped");
+    assert!(
+        err.message.contains("budget") || err.message.contains("memory"),
+        "{}",
+        err.message
+    );
+}
+
+#[test]
+fn a_script_that_does_not_compile_is_named_without_running_it() {
+    assert!(compile("return function() return ui.text 'x' end").is_ok());
+    let err = compile("return function( end").unwrap_err();
+    assert!(!err.message.is_empty());
+    // (Compiling runs nothing: an endless loop is a valid program.)
+    assert!(compile("while true do end").is_ok());
+    let too_long = "x".repeat(MAX_SCRIPT_BYTES + 1);
+    assert!(compile(&too_long).unwrap_err().message.contains("KB"));
+}
+
+#[test]
+fn a_page_that_asks_while_drawing_asks_for_nothing() {
+    // (The view renders on mount and on every redraw, with no reader action:
+    // an ask made there would make a chat by being looked at.)
+    let mut visual = Visual::load_page(
+        r#"
+        return function()
+          ui.open { what = "new-chat" }
+          return ui.column { ui.text { "drawn" } }
+        end
+        "#,
+        1,
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        assert_eq!(text_of(&visual.render().unwrap()), "drawn");
+    }
+    assert!(visual.take_asks().is_empty(), "drawing is not a press");
+
+    // (The same script from a button is a press, and is heard once.)
+    let mut pressed = Visual::load_page(
+        r#"
+        local s = ui.state { n = 0 }
+        return function()
+          return ui.column {
+            ui.text { tostring(s.n) },
+            ui.button { label = "Make", on_click = function()
+              s.n = s.n + 1
+              ui.open { what = "new-chat" }
+            end },
+          }
+        end
+        "#,
+        1,
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    let tree = pressed.render().unwrap();
+    fn first_button(node: &Node, out: &mut Option<HandlerId>) {
+        if out.is_none()
+            && let NodeKind::Button { on_click, .. } = &node.kind
+        {
+            *out = Some(*on_click);
+        }
+        for child in children(node) {
+            first_button(child, out);
+        }
+    }
+    let mut found = None;
+    first_button(&tree, &mut found);
+    pressed.call(found.expect("a button"), HandlerArg::None).unwrap();
+    assert_eq!(
+        pressed.take_asks(),
+        vec![Ask { what: "new-chat".into(), id: None }]
+    );
+    // (Rendering after the press asks nothing more.)
+    pressed.render().unwrap();
+    pressed.render().unwrap();
+    assert!(pressed.take_asks().is_empty());
+}
+
+#[test]
+fn a_canvas_draw_is_not_a_press_either() {
+    let mut visual = Visual::load_page(
+        r#"
+        return function()
+          return ui.canvas { height = 60, draw = function(g)
+            ui.open { what = "new-chat" }
+            g:line(0, 0, 10, 10, { color = "border" })
+          end }
+        end
+        "#,
+        1,
+        &serde_json::json!({}),
+    )
+    .unwrap();
+    let tree = visual.render().unwrap();
+    let NodeKind::Canvas(canvas) = &tree.kind else {
+        panic!("a canvas")
+    };
+    visual
+        .draw_canvas(canvas.draw, 100.0, 60.0, 0.0, None)
+        .unwrap();
+    visual
+        .draw_canvas(canvas.draw, 100.0, 60.0, 0.0, None)
+        .unwrap();
+    assert!(visual.take_asks().is_empty(), "a drawing cannot open a chat");
+}
+

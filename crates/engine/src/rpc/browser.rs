@@ -1,0 +1,136 @@
+//! A bot's browser tabs on the IPC (issue #472): the engine's half.
+//!
+//! The pages live in the app that shows them, so the engine's job here is
+//! exactly three things, and each is the same discipline ADR 0071 set for GUI
+//! machines:
+//!
+//! - **Ownership.** A tab belongs to the chat that opened it. The engine takes
+//!   that chat from the transport ([`super::bot_threads::calling_chat`]), never
+//!   from the arguments: an agent's token names its chat, a person's app names
+//!   one, and a `tab` in the call is only ever resolved within it — the app's
+//!   registry refuses another chat's tab with "no such tab".
+//! - **One door, this device's.** The app writes its door (`browser-host.json`)
+//!   into the engine's own data dir: a loopback port, a bearer minted for that
+//!   run, the app's pid and version. Nothing on the public network, no CDP
+//!   port, and a call that comes back refused says which — the app is not up,
+//!   or the door is stale.
+//! - **The answer, as it is.** A `BrowserReply` crosses untouched (bounded
+//!   snapshots are bounded in `zeron_browser`), and a refusal is
+//!   `BrowserError`'s own words so a model reads why a ref went stale rather
+//!   than a generic failure.
+
+use serde_json::Value;
+use zeron_browser::door;
+use zeron_proto::browser::{BrowserCall, BrowserReply};
+use zeron_rpc::{RpcError, RpcReply, methods};
+
+use super::{EngineRpc, parse_params};
+
+impl EngineRpc {
+    /// The chat this call acts for. A GUI machine's owner, a browser tab's
+    /// owner and an agent's identity are all the same reading: the app's own
+    /// caller (pinned to the chat its token names), then the chat it carried.
+    fn browser_owner(&self, chat_id: Option<&str>) -> Result<String, RpcError> {
+        let calling = match zeron_rpc::caller() {
+            zeron_rpc::Caller::Agent { .. } => super::bot_threads::calling_chat(),
+            _ => super::bot_threads::calling_chat().or_else(|| chat_id.map(str::to_owned)),
+        };
+        calling.ok_or_else(|| {
+            RpcError::Failed(
+                "a browser tab belongs to a chat: this call names none, and an agent's run says which chat it serves"
+                    .to_owned(),
+            )
+        })
+    }
+
+    pub(crate) async fn browser_rpc(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<RpcReply, RpcError> {
+        match method {
+            methods::BROWSER => self.browser_call(params).await,
+            other => Err(RpcError::UnknownMethod(other.to_owned())),
+        }
+    }
+
+    /// `Browser {action, …}` → a reply, asked of the app's door.
+    async fn browser_call(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let mut call: BrowserCall = parse_params(params.clone())?;
+        let chat = params
+            .get("chatId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let owner = self.browser_owner(chat.as_deref())?;
+        // (A name in the call grants nothing: the tab is looked up in the
+        // caller's own list by the app, and another chat's is no tab.)
+        let data_dir = self.repos.data_dir().to_path_buf();
+        let Some(host) = door::read(&data_dir) else {
+            return Err(RpcError::Failed(
+                "the browser's tabs are open in Crosspond's window, and it isn't running: open the app, or ask the person to"
+                    .to_owned(),
+            ));
+        };
+        if host.pid != 0 && !process_alive(host.pid) {
+            // (A door left by a window that closed: the next launch writes
+            // its own, so this only saves a bot a dial that cannot answer.)
+            door::forget(&data_dir);
+            return Err(RpcError::Failed(
+                "Crosspond's window has closed: its browser tabs went with it".to_owned(),
+            ));
+        }
+        let host = host.clone();
+        let reply: Result<BrowserReply, String> = tokio::task::spawn_blocking(move || {
+            door::ask(&host, &owner, call)
+        })
+        .await
+        .map_err(|err| RpcError::Failed(format!("the browser's answer was lost: {err}")))?;
+        match reply {
+            Ok(reply) => RpcReply::value(&reply),
+            Err(why) => Err(RpcError::Failed(why)),
+        }
+    }
+}
+
+/// Whether `pid` names a process still running (a door from a window that
+/// closed answers nothing, and a bot should be told at once).
+fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: signal 0 asks about the process and does nothing to it.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_reads_the_wire_the_tool_sends() {
+        let call: BrowserCall = parse_params(serde_json::json!({
+            "action": "click",
+            "tab": "tab-2",
+            "ref": "e7",
+        }))
+        .unwrap();
+        assert_eq!(call.verb(), "click");
+        assert_eq!(call.tab.as_deref(), Some("tab-2"));
+        assert_eq!(call.reference(), Some("e7"));
+    }
+
+    #[test]
+    fn this_process_is_alive_and_a_freed_pid_is_not() {
+        assert!(process_alive(std::process::id()));
+        // (A pid near the top of the range is not one a test runs as; on a
+        // system without /proc it simply answers "alive", which is the safe
+        // reading.)
+        #[cfg(target_os = "linux")]
+        assert!(!process_alive(4_194_303));
+    }
+}

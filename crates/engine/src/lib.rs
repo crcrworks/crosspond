@@ -37,7 +37,9 @@ pub fn build_id() -> &'static str {
 }
 pub mod auth;
 pub mod automations;
+pub mod bot_dashboards;
 pub mod bot_memory;
+pub mod bot_model_default;
 pub mod bot_mentions;
 pub mod bot_skills;
 mod bot_thread_limits;
@@ -63,6 +65,8 @@ pub mod delegation;
 pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
+pub mod direct_hosts;
+pub mod direct_hosts_book;
 pub mod direct_sync;
 pub mod doc_host;
 mod fs_watch;
@@ -79,7 +83,6 @@ pub mod managed;
 pub mod mcp_servers;
 mod model_catalogs;
 pub mod model_publish;
-pub mod model_registry;
 pub mod orchestration;
 mod plugin_agents;
 pub mod plugins;
@@ -119,6 +122,7 @@ mod worktree_settings;
 
 pub use agent_accounts::{AgentAccounts, AgentAccountsConfig};
 pub use auth::{Auth, AuthConfig, AuthState, AuthUser, OrgMembership, ScreenHint, SignInOptions};
+pub use bot_dashboards::{BotDashboard, BotDashboards};
 pub use change_requests::{ChangeRequestCacheKey, CheckoutChangeRequests};
 pub use diff_sync::{
     CheckoutDiffSync, DiffFileTextPair, DiffSidecar, DiffSnapshot, TreeSnapshot, TurnSnapshot,
@@ -202,6 +206,17 @@ pub struct EngineConfig {
     /// Serve the chat2/relay protocol from this engine (ADR 0038). `None` =
     /// the engine is a client of the public edge (or offline), as before.
     pub direct: Option<DirectServeConfig>,
+    /// The host this engine works *through* instead of the public edge
+    /// (ADR 0038, issue #436 §3): a whole
+    /// `crosspond-sync://host:port?token=…&pin=…` string. `None` = the edge,
+    /// or offline — or this device's host book's active entry, which is where
+    /// the interface writes a switch (`crate::direct_hosts_book`). A runtime
+    /// that serves its own listener ignores this: an edge and a viewer are
+    /// one decision each.
+    pub direct_host: Option<String>,
+    /// Where this device keeps the hosts it paired with. `None` =
+    /// `<data dir>/direct-hosts.json`.
+    pub direct_hosts_file: Option<PathBuf>,
 }
 
 /// Direct sync, host side: this engine listens on its own TLS port and plays
@@ -382,6 +397,12 @@ pub struct EngineCore {
     /// off until the runtime's listener starts and records the host it
     /// advertises.
     direct_sync: std::sync::Mutex<direct_sync::DirectSyncStatus>,
+    /// The hosts file this device was configured with, when one was named
+    /// (`EngineConfig::direct_hosts_file`): `None` is the data dir's own.
+    direct_hosts_file: std::sync::Mutex<Option<PathBuf>>,
+    /// Whether this runtime dials a host it paired with rather than an edge
+    /// (issue #436 §3): no listener of its own, no account.
+    viewer: std::sync::Mutex<bool>,
     _agent_ledger: zeron_harness::process::registry::Attachment,
     _instance_lock: InstanceLock,
 }
@@ -695,12 +716,13 @@ impl EngineCore {
         // through the same durable queue as every other wake).
         let bot_threads = bot_threads::BotThreads::open(profile.store_root());
         doc_host.set_bot_threads(bot_threads.clone());
-        // The purpose-labelled models a thread may be started on (issue #33):
-        // a closed choice set over the harness catalog, written by the app or a
-        // bot and read when a spawn names an entry.
-        let model_registry = model_registry::ModelRegistry::open(profile.store_root());
-        doc_host.set_model_registry(model_registry.clone());
-        workspace.set_model_registry(model_registry);
+        // The device's shared bot default (issue #85, ADR 0026): what a bot
+        // whose own binding pins no model runs in its conversation. It lived
+        // beside the model catalog until issue #475 removed it; the setting
+        // itself stays, on its own file.
+        let bot_model_default = bot_model_default::BotModelDefault::open(profile.store_root());
+        doc_host.set_bot_model_default(bot_model_default.clone());
+        workspace.set_bot_model_default(bot_model_default);
         bot_threads::Supervisor {
             threads: bot_threads.clone(),
             doc_host: doc_host.clone(),
@@ -919,6 +941,8 @@ impl EngineCore {
             viewport_focus,
             forge: std::sync::Mutex::new(None),
             direct_sync: std::sync::Mutex::new(direct_sync::DirectSyncStatus::off()),
+            direct_hosts_file: std::sync::Mutex::new(None),
+            viewer: std::sync::Mutex::new(false),
             _agent_ledger: agent_ledger,
             _instance_lock: lock,
         })
@@ -936,6 +960,31 @@ impl EngineCore {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    /// Where the hosts *this device* paired with are kept, when the app named
+    /// a file for them (`EngineConfig::direct_hosts_file`).
+    pub fn set_direct_hosts_file(&self, path: Option<PathBuf>) {
+        *self
+            .direct_hosts_file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = path;
+    }
+
+    /// Whether this runtime dials a host it paired with rather than an edge
+    /// (issue #436 §3).
+    pub fn set_viewer(&self, viewer: bool) {
+        *self
+            .viewer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = viewer;
+    }
+
+    fn viewer(&self) -> bool {
+        *self
+            .viewer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Record the listener the runtime started (once, at assembly).
@@ -1155,6 +1204,19 @@ impl EngineCore {
         if direct.is_some() {
             rpc = rpc.with_direct_server(direct);
         }
+        // The hosts *this device* paired with (issue #436 §3), beside its
+        // other own files: the book is a credential store, so it lives in the
+        // data dir and never in a workspace's shared store.
+        let hosts_file = self
+            .direct_hosts_file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        // (Whether the book is what this runtime dials: the same two
+        // decisions the assembly above made.)
+        rpc = rpc
+            .with_settings_dir(self.repos.data_dir().to_path_buf(), hosts_file)
+            .with_viewer(self.viewer());
         Arc::new(rpc)
     }
 
@@ -1769,10 +1831,30 @@ impl Engine {
             }
             None => None,
         };
+        // A **viewer** device (issue #436 §3): this engine dials the host the
+        // person paired it with, exactly as it dialed the edge before. The
+        // string comes from `ZERON_DIRECT_HOST`, else from this device's host
+        // book (written by `ActivateDirectHost`), and never when the engine
+        // serves its own listener or has an account's edge: those are edges.
+        let pairing_host = if direct.is_none() && !edge_enabled {
+            config
+                .direct_host
+                .clone()
+                .filter(|pairing| !pairing.trim().is_empty())
+                .or_else(|| {
+                    direct_hosts_book::HostBook::open(direct_hosts_book::HostBook::path_for(
+                        &config.data_dir,
+                        config.direct_hosts_file.as_deref(),
+                    ))
+                    .active_pairing()
+                })
+        } else {
+            None
+        };
         // Only an EDGE runtime gets the edge's remote-only machinery (device
         // relay, preview signaling, network-path parking): a direct listener
         // serves the sync rooms and nothing else yet.
-        let edge_remote = edge_enabled && direct.is_none();
+        let edge_remote = edge_enabled && direct.is_none() && pairing_host.is_none();
         if edge_remote {
             // OS network-path events (macOS NWPathMonitor): the instant the
             // path returns every parked reconnect backoff redials, and while
@@ -1784,6 +1866,12 @@ impl Engine {
             Some((server, _)) => {
                 Some(EdgeConfig::direct(server, device_id).map_err(anyhow::Error::msg)?)
             }
+            // A host this device paired with: one string, one pinned
+            // certificate, one bearer — the path the edge takes, dialed at a
+            // machine instead.
+            None if let Some(pairing) = pairing_host.as_deref() => Some(
+                EdgeConfig::paired_host(pairing, device_id).map_err(anyhow::Error::msg)?,
+            ),
             None if edge_enabled => Some(
                 EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone()))
                     .with_device(device_id),
@@ -1815,6 +1903,10 @@ impl Engine {
             )?,
         };
         core.set_auth(auth.clone());
+        // Where this device keeps the hosts it paired with (issue #436 §3),
+        // when the app named a file for them.
+        core.set_direct_hosts_file(config.direct_hosts_file.clone());
+        core.set_viewer(direct.is_none() && !edge_enabled);
         // What Settings → Devices reads (`GetDirectSync`): the listener started
         // above, with the host it advertises — never re-derived from the file.
         if let Some((server, host)) = &direct {
