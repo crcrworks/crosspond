@@ -65,13 +65,42 @@ never writes this file):
 }
 ```
 
-The base image is still a build step: it is ~1.2 GB of OS floor (a compositor,
+The base image is still a build step: it is ~640 MB of OS floor (a compositor,
 the a11y bus, a browser) and the project publishes it as
 `ghcr.io/crcrworks/crosspond-desktop:1`, which a machine pulls on its first
 boot. `scripts/desktop/build-image.sh` rebuilds it for a change of the floor;
 `scripts/desktop/build-helper.sh` builds the operation helper, which every
 packaged build ships beside the engine instead (`scripts/package-linux.sh`,
 `scripts/package-zgx-macos.sh`).
+
+`build-image.sh` needs no Docker on the machine that runs it: it installs the
+floor with `apk` inside a throwaway smolvm machine, packs that machine's root
+filesystem into one gzipped layer **there**, and downloads the layer to
+assemble the `docker save` archive on the host (smolvm 1.40.4 has no `machine
+files export`, and its own `machine files archive` fails on a whole rootfs). It
+prints where the archive went and boots it once as a check. Interrupting it
+with Ctrl-C or `SIGTERM` exits (130/143) and deletes the build machine on the
+way out; the exit comes at the next point the script runs its own code, so it
+is immediate while waiting for `apk` or after that, and waits for the
+foreground `tar`/`gzip` in the guest to finish first (a few tens of seconds)
+in the packing step. `DEBUG_KEEP=1` leaves that machine behind for inspection.
+
+What the build run writes is not the image's: `/etc/hosts`, `/etc/resolv.conf`,
+`/etc/hostname` and the package cache belong to the boot, not the floor, so
+they are reset before the layer is packed — the guest agent *appends* its own
+hostname to `/etc/hosts` rather than rewriting it, so a build machine's name
+would otherwise survive into every machine booted from the image.
+
+Publishing is the only step that wants Docker, and only a maintainer runs it:
+
+```sh
+docker load -i dist/crosspond-desktop.tar
+docker push ghcr.io/crcrworks/crosspond-desktop:1   # write:packages token
+```
+
+Until the tag is on GHCR a person can point `image` at the archive itself
+(`{"image": "/path/to/crosspond-desktop.tar"}`); it is a local source smolvm
+boots by path, exactly as it boots a registry tag by name.
 
 ## What the runtime is, and why it is downloaded rather than bundled
 
@@ -190,7 +219,8 @@ Taken while building this, against a real machine:
 | `machine exec` round trip | **50–70 ms** |
 | `machine exec` + helper + AT-SPI2 tree (one `find`) | **~0.2 s** |
 | VM memory at rest with a compositor | 0.58 GiB of 1.94 GiB (30 %) |
-| image with the OS floor (weston, dbus, at-spi2, firefox, fonts) | ~1.2 GB installed; 255 MB as a `.smolmachine` pack |
+| image with the OS floor (weston, dbus, at-spi2, firefox, fonts) | ~640 MB installed; 228 MB as a gzipped layer, 239 MB `docker save` archive |
+| `scripts/desktop/build-image.sh` end to end (apk, pack, download, verify boot) | ~1 min on this Mac |
 
 The first frame is the slow one: the compositor presents on its first damage.
 
