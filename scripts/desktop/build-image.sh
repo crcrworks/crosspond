@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the GUI machine's base image (issue #412).
+# Build the GUI machine's base image (issue #412, #493).
 #
 # The image is **the OS floor**, not Crosspond's: a Wayland compositor (weston,
 # because it is in every distro's package set and needs no GPU-specific
@@ -17,14 +17,38 @@
 # Rebuilds must bump the tag, so a machine never silently changes underneath a
 # task that is mid-way through a login.
 #
-# Runs in a throwaway smolvm machine, so the host needs no Docker daemon, no
-# root and no build tools — only smolvm (scripts/desktop/install-smolvm.sh).
+# ## What it does (and no longer does)
+#
+# The build runs in a throwaway smolvm machine, so the host needs no Docker
+# daemon, no root and no build tools — only smolvm
+# (scripts/desktop/install-smolvm.sh). The floor is installed with `apk` in
+# that machine, its root filesystem is packed **inside the guest** into one
+# gzipped layer, and the layer is downloaded with `smolvm machine files
+# download` and assembled on the host into the `docker save` archive smolvm
+# boots by path (`--image ./crosspond-desktop.tar`).
+#
+# The first version of this script could not finish: smolvm 1.40.4 has no
+# `machine files export`, and `machine files archive /` fails on the same
+# version because the guest agent's archiver gives up part-way. Packing with
+# `tar` in the guest and moving one regular file out is the path that works,
+# and it is also the only one whose bytes we can hash for the layer's
+# `diff_id`.
+#
+# Usage:
+#
+#   scripts/desktop/build-image.sh [OUT]        # build, verify, write OUT
+#   PUSH=1 scripts/desktop/build-image.sh       # then load and push IMAGE
+#   SKIP_VERIFY=1 scripts/desktop/build-image.sh  # skip the boot check
+#
+# OUT defaults to `dist/crosspond-desktop.tar`. IMAGE (the tag baked into the
+# archive) defaults to the engine's own pinned default.
 set -eu
 IMAGE=${IMAGE:-ghcr.io/crcrworks/crosspond-desktop:1}
 BASE=${BASE:-alpine:3.21}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 out=${1:-"$root/dist/crosspond-desktop.tar"}
 smolvm=${SMOLVM:-smolvm}
+machine=crosspond-desktop-build
 
 if [ ! -x "$(command -v "$smolvm" 2>/dev/null || echo "$smolvm")" ]; then
   echo "smolvm not found: run scripts/desktop/install-smolvm.sh first" >&2
@@ -32,21 +56,40 @@ if [ ! -x "$(command -v "$smolvm" 2>/dev/null || echo "$smolvm")" ]; then
 fi
 mkdir -p "$(dirname "$out")"
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+# The build machine is named, so a failed run can be inspected; it is deleted
+# on every exit path, success or failure.
+cleanup() {
+  "$smolvm" machine stop --name "$machine" --force >/dev/null 2>&1 || true
+  "$smolvm" machine delete --force --name "$machine" >/dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT INT TERM
+# A name left by a killed run would otherwise refuse to start another.
+"$smolvm" machine delete --force --name "$machine" >/dev/null 2>&1 || true
 
-cat > "$work/build.sh" <<'BUILD'
+# ---- in the guest -----------------------------------------------------------
+
+cat > "$work/floor.sh" <<'FLOOR'
 #!/bin/sh
-# Runs as the building machine's workload: a real Alpine rootfs with the OS
-# floor installed, packed as a rootfs directory for smolvm's `--image`.
+# Runs as the building machine's workload: install the OS floor into the
+# machine's root filesystem, then say so and stay up for the export.
 set -eu
+status=/tmp/build-status
+fail() { echo "failed: $*" > "$status"; exit 1; }
+
 echo "installing the OS floor"
+# `at-spi2-core-libs` does not exist on Alpine 3.21: at-spi2-core carries its
+# own libraries (`apk info -L at-spi2-core`). Asking for the split package
+# fails the whole `apk add`, which is what broke the first version of this
+# script.
 apk add --no-cache --no-progress \
   weston weston-backend-drm weston-shell-desktop weston-xwayland weston-clients \
   seatd mesa-dri-gallium mesa-vulkan-swrast \
-  dbus dbus-x11 at-spi2-core at-spi2-core-libs gsettings-desktop-schemas \
+  dbus dbus-x11 at-spi2-core gsettings-desktop-schemas \
   font-dejavu ttf-liberation \
-  firefox \
-  tzdata > /tmp/apk.log 2>&1 || { tail -40 /tmp/apk.log; exit 1; }
+  firefox pcmanfm \
+  tzdata > /tmp/apk.log 2>&1 || { tail -40 /tmp/apk.log; fail "apk add"; }
+
 # A browser's accessibility tree is what the whole design rests on, and a
 # browser only builds one when something is watching. Firefox reads
 # `accessibility.force_disabled` from a pref file the distribution applies to
@@ -59,47 +102,170 @@ printf 'pref("accessibility.force_disabled", -1);\n' \
 mkdir -p /root/.config/crosspond/desktop
 printf 'user_pref("accessibility.force_disabled", -1);\n' \
   > /root/.config/crosspond/desktop/user.js
-# A place to click into and a file manager are part of "a desktop", not extras.
-apk add --no-cache --no-progress pcmanfm > /tmp/apk2.log 2>&1 || true
+
+# What this build run wrote, not what the image should carry: the guest agent
+# writes its own resolv.conf, hostname and shell history on every boot, and
+# the package cache is not part of the floor.
+rm -f /etc/resolv.conf /etc/hostname /root/.ash_history
+rm -rf /var/cache/apk /root/.cache /tmp/apk.log
+
+echo ok > "$status"
 echo "os floor installed"
-BUILD
-chmod +x "$work/build.sh"
+# `machine run --detach` keeps the VM up after this exits, which is what the
+# export needs.
+exec sleep 7200
+FLOOR
 
-echo "building $IMAGE from $BASE inside a smolvm machine"
-# `machine run --detach` with a name, so the rootfs can be exported afterwards
-# (the image is the machine's own disk, which is what makes the whole build
-# need no Docker daemon).
-"$smolvm" machine run --detach --name crosspond-desktop-build --net \
-  --image "$BASE" -v "$work:/build:ro" -- /bin/sh /build/build.sh
+cat > "$work/pack.sh" <<'PACK'
+#!/bin/sh
+# Pack the machine's root filesystem into one layer, inside the guest.
+#
+# `smolvm machine files archive /` fails on smolvm 1.40.4 ("archive
+# directory: exit status 1"), so `tar` does it here and the result is moved out
+# as a single regular file. The layer is addressed by the digest of its
+# *uncompressed* bytes (`diff_id`), which is why the tar is hashed before it is
+# gzipped.
+set -eu
+cat > /tmp/exclude <<'EX'
+./proc
+./sys
+./dev
+./run
+./tmp
+./workspace
+./storage
+./build
+./var/cache/apk
+./root/.cache
+EX
+rm -f /tmp/rootfs.tar /tmp/rootfs.tar.gz /tmp/rootfs.diffid
+tar -C / -cf /tmp/rootfs.tar -X /tmp/exclude .
+sha256sum /tmp/rootfs.tar | cut -d' ' -f1 > /tmp/rootfs.diffid
+# The gzip goes to a file the shell here opens, not to a redirect on the
+# caller's side: the caller's redirect would be opened before this script ran,
+# and the `rm` above would then delete the file being written to.
+gzip -6 -c /tmp/rootfs.tar > /tmp/rootfs.tar.gz
 
-echo "waiting for the build"
-"$smolvm" machine logs --name crosspond-desktop-build || true
+PACK
+
+# ---- the build --------------------------------------------------------------
+
+echo "building the OS floor from $BASE in a smolvm machine"
+"$smolvm" machine run --detach --name "$machine" --net \
+  --cpus 4 --mem 4096 --image "$BASE" \
+  -v "$work:/build:ro" -- /bin/sh /build/floor.sh >/dev/null
+
+echo "waiting for apk to finish"
+status=
 for _ in $(seq 1 120); do
-  if "$smolvm" machine exec --name crosspond-desktop-build -- test -f /tmp/apk2.log >/dev/null 2>&1 \
-    && "$smolvm" machine exec --name crosspond-desktop-build -- which firefox >/dev/null 2>&1; then
-    break
-  fi
+  status=$("$smolvm" machine exec --name "$machine" -- cat /tmp/build-status 2>/dev/null || true)
+  case "$status" in
+    ok | failed*) break ;;
+  esac
   sleep 5
 done
-"$smolvm" machine exec --name crosspond-desktop-build -- test -x /usr/bin/weston \
-  || { echo "the build did not install weston" >&2; exit 1; }
+case "$status" in
+  ok) ;;
+  failed*)
+    echo "the floor did not install: ${status#failed: }" >&2
+    "$smolvm" machine exec --name "$machine" -- sh -c 'tail -40 /tmp/apk.log' 2>&1 | tail -40 >&2 || true
+    exit 1
+    ;;
+  *)
+    echo "the floor did not finish installing in 10 minutes; the machine '$machine'" >&2
+    echo "is left behind only until this script exits" >&2
+    exit 1
+    ;;
+esac
+"$smolvm" machine exec --name "$machine" -- test -x /usr/bin/weston \
+  && "$smolvm" machine exec --name "$machine" -- test -x /usr/lib/firefox/firefox \
+  && "$smolvm" machine exec --name "$machine" -- test -x /usr/libexec/at-spi-bus-launcher \
+  || { echo "the floor installed but is missing weston, firefox or at-spi" >&2; exit 1; }
 
-# The rootfs becomes a `docker save`-style archive smolvm boots by name.
-echo "exporting to $out"
-"$smolvm" machine files export --name crosspond-desktop-build --path / --out "$out" 2>/dev/null \
-  || echo "note: export skipped; use \`smolvm machine run --image\` with the machine's disk, or build the archive on a host with docker" >&2
-"$smolvm" machine stop --name crosspond-desktop-build >/dev/null 2>&1 || true
-"$smolvm" machine delete --name crosspond-desktop-build >/dev/null 2>&1 || true
-echo "base image: $IMAGE"
-cat <<'NOTE'
+echo "packing the root filesystem (a minute or two)"
+arch=$("$smolvm" machine exec --name "$machine" -- uname -m)
+"$smolvm" machine exec --name "$machine" -- /bin/sh /build/pack.sh >/dev/null
+diff_id=$("$smolvm" machine exec --name "$machine" -- cat /tmp/rootfs.diffid)
+case "$diff_id" in
+  [0-9a-f][0-9a-f]*) ;;
+  *) echo "no layer digest came back from the guest" >&2; exit 1 ;;
+esac
 
-Load the archive where the engine will boot it:
+echo "downloading the layer"
+"$smolvm" machine files --name "$machine" download /tmp/rootfs.tar.gz "$work/rootfs.tar.gz"
 
-  smolvm images import "$out"            # or: docker load < "$out"
+# `machine run --image` reads a Docker-save/OCI archive on the host; the image
+# config supplies the layer digest and the platform it was built for.
+case "$arch" in
+  aarch64 | arm64) platform=arm64 ;;
+  x86_64 | amd64) platform=amd64 ;;
+  *) echo "unsupported build architecture: $arch" >&2; exit 1 ;;
+esac
+cat > "$work/config.json" <<CONFIG
+{"architecture":"$platform","os":"linux","created":"$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+ "config":{"Env":["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"],
+           "Cmd":["/bin/sh"],"WorkingDir":"/"},
+ "rootfs":{"type":"layers","diff_ids":["sha256:$diff_id"]},
+ "history":[{"created":"$(date -u +%Y-%m-%dT%H:%M:%SZ)","created_by":"scripts/desktop/build-image.sh from $BASE"}]}
+CONFIG
+cat > "$work/manifest.json" <<MANIFEST
+[{"Config":"config.json","RepoTags":["$IMAGE"],"Layers":["rootfs.tar.gz"]}]
+MANIFEST
 
-and pin it in the engine's settings (`{data dir}/desktop.json`):
+echo "writing $out"
+rm -f "$out"
+tar -cf "$out" -C "$work" config.json manifest.json rootfs.tar.gz
+echo "image: $(wc -c < "$out") bytes, layer sha256:$diff_id"
 
-  {"image": "ghcr.io/crcrworks/crosspond-desktop:1"}
+# The build is only done when the image boots and carries the floor: an image
+# that is one package short fails on a person's first `desktop start`, not
+# here.
+if [ "${SKIP_VERIFY:-0}" != 1 ]; then
+  echo "verifying: booting the image once"
+  version=$("$smolvm" machine run --net --image "$out" -- sh -c '
+    command -v weston >/dev/null || exit 1
+    command -v firefox >/dev/null || exit 1
+    test -x /usr/libexec/at-spi-bus-launcher || exit 1
+    test -f /usr/lib/firefox/defaults/pref/crosspond-a11y.js || exit 1
+    cat /etc/alpine-release')
+  echo "verified: the image boots and carries the floor (Alpine $version)"
+fi
+
+if [ "${PUSH:-0}" = 1 ]; then
+  echo "pushing $IMAGE"
+  docker load -i "$out"
+  docker push "$IMAGE"
+fi
+
+cat <<NOTE
+
+Done: $out
+
+Boot it locally, without a registry (desktop.json):
+
+  {"image": "$out"}
+
+or run a machine's own smolvm on the archive:
+
+  smolvm machine run --image "$out" -- /bin/sh
+
+Publish it. Only this step wants Docker, and only on the maintainer's machine —
+a person running Crosspond never does:
+
+  docker load -i "$out" && docker push "$IMAGE"
+
+which needs a token with the write:packages scope logged in at ghcr.io:
+
+  echo \$TOKEN | docker login ghcr.io -u <user> --password-stdin
+
+or the same thing in one command:
+
+  PUSH=1 IMAGE=$IMAGE scripts/desktop/build-image.sh
+
+Then a machine boots it by tag — the engine's own default, or {data
+dir}/desktop.json:
+
+  {"image": "$IMAGE"}
 
 The helper is separate: build it with scripts/desktop/build-helper.sh, and a
 machine mounts it read-only at /run/crosspond on every start.

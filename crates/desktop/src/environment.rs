@@ -233,8 +233,9 @@ impl LaunchSpec {
         // The script is run from inside the mount, at the guest path — the
         // host path it lives at is not visible in the machine.
         let script = format!("{HELPER_MOUNT}/start.sh");
-        // A `.smolmachine` pack (what build-image.sh produces) boots with
-        // `--from`; a registry reference or an archive boots with `--image`.
+        // A `.smolmachine` pack or a checkpoint boots with `--from`; a
+        // registry reference (what build-image.sh publishes) or the local
+        // `docker save` archive it writes boots with `--image`.
         let (source_flag, source) = if settings.image.ends_with(".smolmachine")
             || settings.image.ends_with(".smolcheckpoint")
         {

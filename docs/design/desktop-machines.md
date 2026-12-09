@@ -25,6 +25,23 @@ scripts/desktop/build-image.sh         # the OS floor, as an OCI image
 scripts/desktop/build-helper.sh        # Crosspond's static a11y helper
 ```
 
+`build-image.sh` needs no Docker: it installs the floor with `apk` inside a
+throwaway smolvm machine, packs that machine's root filesystem into one gzipped
+layer **there**, and downloads the layer to assemble the `docker save` archive
+on the host (smolvm 1.40.4 has no `machine files export`, and its own
+`machine files archive` fails on a whole rootfs). It prints where the archive
+went and boots it once as a check. Publishing it is the only step that wants
+Docker, and only a maintainer runs it:
+
+```sh
+docker load -i dist/crosspond-desktop.tar
+docker push ghcr.io/crcrworks/crosspond-desktop:1   # write:packages token
+```
+
+Until it is pushed there, point `image` at the archive itself
+(`{"image": "/path/to/crosspond-desktop.tar"}`); it is a local source smolvm
+boots by path, exactly as it boots a registry tag by name.
+
 Then `{data dir}/desktop.json` (all fields optional; these are the defaults):
 
 ```json
@@ -91,7 +108,8 @@ Taken while building this, against a real machine:
 | `machine exec` round trip | **50–70 ms** |
 | `machine exec` + helper + AT-SPI2 tree (one `find`) | **~0.2 s** |
 | VM memory at rest with a compositor | 0.58 GiB of 1.94 GiB (30 %) |
-| image with the OS floor (weston, dbus, at-spi2, firefox, fonts) | ~1.2 GB installed; 255 MB as a `.smolmachine` pack |
+| image with the OS floor (weston, dbus, at-spi2, firefox, fonts) | ~640 MB installed; 228 MB as a gzipped layer, 239 MB `docker save` archive |
+| `scripts/desktop/build-image.sh` end to end (apk, pack, download, verify boot) | ~1 min on this Mac |
 
 The first frame is the slow one: the compositor presents on its first damage.
 
