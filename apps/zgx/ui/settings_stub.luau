@@ -132,7 +132,7 @@ local engine: { [string]: any } = {
 	GetBackgroundSettings = { keepRunningAfterQuit = true },
 	-- This device's send mode (issue #428): nothing chosen here, and the
 	-- built-in default a plain chat sends with.
-	GetSendMode = { settings = nil, resolved = "queue" },
+	GetSendMode = { settings = nil, resolved = "steer" },
 }
 local banners = { desktop = true, background_only = true, agent_updates = true }
 -- This host's direct sync (Settings → Devices): on, advertising a tailnet
@@ -504,7 +504,7 @@ local answers: { [string]: (arg: any) -> any } = {
 				-- (Issue #428: the device's send mode, and what a plain chat
 				-- actually sends with. `mode` nil is the built-in default.)
 				local settings = if type(arg.params.mode) == "string" then arg.params.mode else nil
-				engine[get] = { settings = settings, resolved = settings or "queue" }
+				engine[get] = { settings = settings, resolved = settings or "steer" }
 			elseif m == "SetAsyncDelegation" then
 				engine[get] = { enabled = arg.params.enabled, chosen = true }
 			elseif m == "SetCommitCredit" then

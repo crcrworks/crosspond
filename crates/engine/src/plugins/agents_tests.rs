@@ -736,14 +736,16 @@ async fn messages_go_as_the_composer_sends_them() {
     // Nothing running: a turn of its own, whatever the mode.
     let sent = f.op("p", json!({ "op": "send_message", "chat": "c1", "text": " go on ", "mode": "queue" })).await.unwrap();
     assert_eq!((sent["delivery"].as_str(), sent["chat"].as_str()), (Some("run"), Some("c1")));
-    // Running: queued for its end by default, or steering it.
+    // Running: steers by default, or queues it explicitly.
     f.turn(SessionStatus::Working);
-    let queued = f.op("p", json!({ "op": "send_message", "chat": "c1", "text": "next" })).await.unwrap();
+    let steered_by_default = f.op("p", json!({ "op": "send_message", "chat": "c1", "text": "next" })).await.unwrap();
+    assert_eq!(steered_by_default["delivery"], "steer");
+    let queued = f.op("p", json!({ "op": "send_message", "chat": "c1", "text": "later", "mode": "queue" })).await.unwrap();
     assert_eq!(queued["delivery"], "queue");
     let steered = f.op("p", json!({ "op": "send_message", "chat": "c1", "text": "also", "mode": "steer" })).await.unwrap();
     assert_eq!(steered["delivery"], "steer");
     let d = f.delivered();
-    assert_eq!(d.iter().map(|x| (x.1.as_str(), x.3)).collect::<Vec<_>>(), [("go on", Delivery::Run), ("next", Delivery::Queue), ("also", Delivery::Steer)]);
+    assert_eq!(d.iter().map(|x| (x.1.as_str(), x.3)).collect::<Vec<_>>(), [("go on", Delivery::Run), ("next", Delivery::Steer), ("later", Delivery::Queue), ("also", Delivery::Steer)]);
     // Waiting on an answer: a steer is refused (answer it, or queue).
     f.turn(SessionStatus::AwaitingInput);
     let refused = f.op("p", json!({ "op": "send_message", "chat": "c1", "text": "x", "mode": "steer" })).await.unwrap_err();
@@ -758,7 +760,7 @@ async fn messages_go_as_the_composer_sends_them() {
         assert_eq!(f.op("p", args.clone()).await.unwrap_err().reason, why, "{args}");
     }
     f.grant("p", &[MESSAGES_SEND, "files.read"]);
-    f.op("p", json!({ "op": "send_message", "chat": "c1", "text": "see", "attachments": ["/tmp/a.png"] })).await.unwrap();
+    f.op("p", json!({ "op": "send_message", "chat": "c1", "text": "see", "mode": "queue", "attachments": ["/tmp/a.png"] })).await.unwrap();
     assert_eq!(f.delivered().last().unwrap().2, ["/tmp/a.png"]);
 }
 
@@ -801,9 +803,10 @@ async fn messages_turns_a_plugin_set_off_carry_its_by() {
     f.turn(SessionStatus::Working);
     f.turn(SessionStatus::Idle);
     assert!(f.told().iter().all(|t| t.4.get("by").is_none()));
-    // Queued behind a running turn: the turn after it is the plugin's.
+    // Queued behind a running turn (`mode = "queue"`, since a bare send now
+    // steers): the turn after it is the plugin's.
     f.turn(SessionStatus::Working);
-    f.op("p", json!({ "op": "send_message", "chat": "c1", "text": "after" })).await.unwrap();
+    f.op("p", json!({ "op": "send_message", "chat": "c1", "text": "after", "mode": "queue" })).await.unwrap();
     f.turn(SessionStatus::Idle);
     f.turn(SessionStatus::Working);
     f.turn(SessionStatus::Idle);
