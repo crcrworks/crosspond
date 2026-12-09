@@ -165,3 +165,30 @@ final class DirectHostBookTests: XCTestCase {
         XCTAssertNotEqual(read.displayName, "Local")
     }
 }
+
+/// The ways a phone adds and removes a host (issue #436 phase 3): the address
+/// a person types, and removing any host from the list it is in.
+final class HostBookControllerTests: XCTestCase {
+    func testAnAddressReadsWithOrWithoutASchemeAndAPort() {
+        XCTAssertTrue(HostBookController.parseAddress("studio.tail.ts.net:47821")! == ("studio.tail.ts.net", 47821))
+        XCTAssertTrue(HostBookController.parseAddress("192.168.1.20")! == ("192.168.1.20", 47821))
+        XCTAssertTrue(HostBookController.parseAddress("https://studio.tail.ts.net:5000/")! == ("studio.tail.ts.net", 5000))
+        XCTAssertTrue(HostBookController.parseAddress("  box.local  ")! == ("box.local", 47821))
+        XCTAssertNil(HostBookController.parseAddress(""))
+        XCTAssertNil(HostBookController.parseAddress("   "))
+    }
+
+    /// Removing a host that is not the one in use leaves the active one alone
+    /// — the list's own delete (previously only the active host could go).
+    func testRemovingAnotherHostKeepsTheOneInUse() {
+        var book = DirectHostBook()
+        let studio = DirectHost(PairedHost(host: "studio.tail.ts.net", port: 47821, url: "https://studio.tail.ts.net:47821", token: String(repeating: "a", count: 64), fingerprint: String(repeating: "b", count: 64), name: "Studio"))
+        let air = DirectHost(PairedHost(host: "air.tail.ts.net", port: 47821, url: "https://air.tail.ts.net:47821", token: String(repeating: "c", count: 64), fingerprint: String(repeating: "d", count: 64), name: "Air"))
+        book.upsert(studio)
+        book.upsert(air)
+        _ = book.activate(studio.id)
+        XCTAssertTrue(book.remove(air.id))
+        XCTAssertEqual(book.hosts.count, 1)
+        XCTAssertEqual(book.activeHost?.displayName, "Studio")
+    }
+}

@@ -21,6 +21,7 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
     private enum Row {
         case host(AppModel.DirectHostRow)
         case addFromTailnet
+        case addByAddress
         case addByString
         case scanning(String)
         case discovered(DiscoveredHost)
@@ -84,6 +85,9 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
             }
         }
         var more = Section(title: "Another Way In", rows: [])
+        // A phone has no Tailscale CLI, so the sweep is empty on a device: an
+        // address someone tells you is the way in that needs no string.
+        more.rows.append(.addByAddress)
         if !app.directHostRows.isEmpty { more.rows.append(.addByString) }
         more.rows.append(.localNetwork("Direct connections reach a machine on your network. Android asks for Local Network access; iOS asks the first time this phone dials one."))
         rows = [hosts, found, more]
@@ -122,6 +126,12 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
             content.image = UIImage(systemName: "wifi")
             cell.accessoryType = .none
             cell.accessibilityIdentifier = "hosts-scan"
+        case .addByAddress:
+            content.text = "Add by Address…"
+            content.secondaryText = "Type a computer's address and ask it to pair this phone"
+            content.image = UIImage(systemName: "number")
+            cell.accessoryType = .none
+            cell.accessibilityIdentifier = "hosts-address"
         case .addByString:
             content.text = "Pair with a String…"
             content.secondaryText = "Paste the string from the host's Settings → Devices"
@@ -157,6 +167,49 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
         return cell
     }
 
+    func tableView(_ tableView: UITableView, canEditRowAt indexPath: IndexPath) -> Bool {
+        if case .host = rows[indexPath.section].rows[indexPath.row] { return true }
+        return false
+    }
+
+    func tableView(
+        _ tableView: UITableView,
+        trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath
+    ) -> UISwipeActionsConfiguration? {
+        guard case let .host(host) = rows[indexPath.section].rows[indexPath.row] else { return nil }
+        let delete = UIContextualAction(style: .destructive, title: "Remove") { [weak self] _, _, done in
+            guard let self else { return done(false) }
+            self.confirmRemove(host)
+            done(true)
+        }
+        delete.image = UIImage(systemName: "trash")
+        let configuration = UISwipeActionsConfiguration(actions: [delete])
+        configuration.performsFirstActionWithFullSwipe = false
+        return configuration
+    }
+
+    /// Removing any host — the one in use or not — from the list it is in.
+    private func confirmRemove(_ host: AppModel.DirectHostRow) {
+        let rest = app.directHostRows.filter { $0.id != host.id }
+        let message: String
+        if rest.isEmpty {
+            message = "This phone forgets the pairing and its local copy. The host keeps its own sessions."
+        } else if host.active {
+            message = "This phone forgets the pairing and its local copy. \(rest[0].name) takes over."
+        } else {
+            message = "This phone forgets the pairing and its local copy. \(host.name) is not the one in use, so nothing else changes."
+        }
+        let alert = UIAlertController(title: "Remove \(host.name)?", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Remove", style: .destructive) { [weak self] _ in
+            Task { @MainActor in
+                await self?.app.removeHost(host.id)
+                self?.reload()
+            }
+        })
+        present(alert, animated: true)
+    }
+
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         switch rows[indexPath.section].rows[indexPath.row] {
@@ -165,12 +218,73 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
             switchHost(to: host.id)
         case .addFromTailnet:
             sweep()
+        case .addByAddress:
+            addByAddress()
         case .addByString:
             DirectHostPairingController.present(from: self, app: app)
         case let .discovered(host):
             pair(with: host)
         case .scanning, .sweepEmpty, .localNetwork:
             break
+        }
+    }
+
+    /// Type a host's address and ask it to pair this phone (issue #436 §3):
+    /// the way in on a phone, which has no tailnet sweep to find one with.
+    private func addByAddress() {
+        let alert = UIAlertController(
+            title: "Add by Address",
+            message: "The computer's address on your network — a LAN address, or a tailnet one. It must serve direct sync.",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = "192.168.1.20:47821"
+            field.keyboardType = .URL
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.accessibilityIdentifier = "hosts-address-field"
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Ask to Pair", style: .default) { [weak self, weak alert] _ in
+            guard let self else { return }
+            let text = alert?.textFields?.first?.text ?? ""
+            guard let (host, port) = Self.parseAddress(text) else {
+                self.present(self.alert("That address doesn't read", "Type it as host or host:port, e.g. 192.168.1.20:47821."), animated: true)
+                return
+            }
+            self.pairWithAddress(host: host, port: port)
+        })
+        present(alert, animated: true)
+    }
+
+    /// "host[:port]" as a host and its port (47821 unless one is named).
+    static func parseAddress(_ text: String) -> (String, UInt16)? {
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["https://", "http://"] where trimmed.hasPrefix(prefix) {
+            trimmed.removeFirst(prefix.count)
+        }
+        while trimmed.hasSuffix("/") { trimmed.removeLast() }
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(separator: ":", maxSplits: 1).map(String.init)
+        guard let host = parts.first, !host.isEmpty else { return nil }
+        let port = parts.count > 1 ? UInt16(parts[1]) : nil
+        return (host, port ?? 47821)
+    }
+
+    private func pairWithAddress(host: String, port: UInt16) {
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.startAnimating()
+        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spinner)
+        Task { @MainActor in
+            do {
+                try await app.pairWithAddress(host: host, port: port)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                navigationItem.rightBarButtonItem = nil
+                reload()
+            } catch {
+                navigationItem.rightBarButtonItem = nil
+                present(alert("Couldn't pair", (error as? CoreError)?.errorDescription ?? error.localizedDescription), animated: true)
+            }
         }
     }
 

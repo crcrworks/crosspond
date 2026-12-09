@@ -517,6 +517,28 @@ final class AppModel {
         (try? await discoverHostsCore()) ?? []
     }
 
+    /// Pair by approval with a host whose address this phone was told
+    /// (issue #436 §3): read its `/healthz` for the machine name and the pin
+    /// its pairing strings carry, then ask it to pair this phone. Without the
+    /// sweep — a phone has no Tailscale CLI — this is the way in that needs
+    /// no string. A host that publishes no pin is older than this, and says so
+    /// before anything is stored.
+    func pairWithAddress(host: String, port: UInt16) async throws {
+        guard let found = try await identifyDirectHost(host: host, port: port) else {
+            throw CoreError.InvalidArgument(message: "Nothing Crosspond answered at \(host):\(port). Check the address, and that the computer serves direct sync.")
+        }
+        guard let fingerprint = found.fingerprint, fingerprint.count == 64 else {
+            throw CoreError.InvalidArgument(message: "That host is older than pairing by approval — paste its pairing string instead.")
+        }
+        try await pairWithDiscoveredHost(
+            host: found.host,
+            port: found.port,
+            name: found.name.nilIfEmpty,
+            platform: found.platform,
+            fingerprint: fingerprint
+        )
+    }
+
     /// Keep `host` in the book and work with it. The live client stops first:
     /// the store it claims belongs to the host it opened.
     @MainActor private func keepAndSwitch(to host: DirectHost) async throws {

@@ -278,14 +278,21 @@ ADR 0082):
 3. A person at the host approves the row in its Settings → Devices, and the
    next poll collects the bearer minted for that device.
 
-On iOS the way in is Settings → Devices → Hosts → **Find a Host…**, which
-sweeps the tailnet (`ScanDirectHosts` in the engine — a shipped phone has no
-Tailscale CLI, so the sweep is empty there and the row says so) and offers
-each host it finds. On Android the way in is **Pair with a host → Find a
-host**: the address is typed (a LAN or tailnet one), the phone asks who is
-there (`identify_direct_host`), and a host that publishes a pin is asked to
-pair. Both apps fall back to the paste sheet for a host that is older than
-this, or on a network the phone cannot sweep.
+A phone has no Tailscale CLI, so the sweep is empty on a device and the way in
+is an address someone tells you:
+
+- **iOS**: Settings → Devices → Hosts → **Add by Address…**, or **Find a
+  Host…** (the sweep, for a build that can see a tailnet).
+- **Android**: Settings → Hosts → **Find a host**.
+
+The address is typed (a LAN or tailnet one), the phone asks who is there
+(`identify_direct_host` / `identifyDirectHost`), and a host that publishes a
+pin is asked to pair. Both apps fall back to the paste sheet for a host older
+than this.
+
+The host list deletes any row, not only the one in use (iOS: swipe it;
+Android: Remove), and removing the last one clears the pairing's bearer as
+well — an account's tokens are a separate slot and stay.
 
 Android 17 keeps an app off the local network until it is allowed there, so
 opening the Hosts page asks for `ACCESS_LOCAL_NETWORK` once

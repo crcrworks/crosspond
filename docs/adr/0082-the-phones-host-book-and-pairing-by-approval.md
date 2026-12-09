@@ -43,9 +43,15 @@ client dials* — not as "only one may be registered".
 - **Android** seals it with a Keystore key, as `CredentialStore` seals the
   account's tokens (`DirectHostStore`, preferences file `direct`). There was
   nothing to migrate: no Android build could pair before this one.
-- `Credentials.Direct` is now stored on Android too (kind `direct`, bearer
-  only); the address, pin and name live in the book, which is what a launch
-  reads. Both phones start on the active host before an account or the demo,
+- `Credentials.Direct` is now stored on Android too, **in its own slot**:
+  an account's tokens (`sealed`) and a pairing's bearer (`direct`) are two
+  ways in, so pairing never overwrites a signed-in account and a sign-out of
+  one does not take the other with it. The address, pin and name live in the
+  book, and **the book is the only place a direct client is opened from** — a
+  bearer on its own has no address to dial, so a launch never starts one
+  (`BootTarget`; a review of the first cut found a boot that did exactly that
+  against the production edge). Removing the last host clears the pairing's
+  slot with it. Both phones start on the active host before an account or the demo,
   as iOS already did (and the desktop's engine does through
   `ZERON_DIRECT_HOST` / the book).
 
@@ -87,6 +93,10 @@ reaches "ask", never "pair".
   pair.
 - Signed out, "Connect to a computer" opens the same page — a phone with no
   account is a first-class way in (ADR 0038, ADR 0042).
+- A host's address can be typed and asked to pair (iOS: **Add by Address…**,
+  Android: **Find a host**) — a phone has no tailnet sweep to find one with.
+- The list itself deletes a host (iOS: swipe a row; Android: Remove), not only
+  the one in use.
 - Opening the page asks for `ACCESS_LOCAL_NETWORK` once on Android 17+
   (`RequestLocalNetworkOnce`), which already existed and had no route to it.
 - The direct start path is `CoreConfig(directFingerprint = …)` +

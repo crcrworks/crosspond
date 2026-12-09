@@ -262,14 +262,27 @@ class AppModel(private val app: Application) {
         _hostBook.value = directHosts.load()
         // A paired host outranks both an account and the launch-argument demo
         // path: the person chose this host, and its link is the whole
-        // workspace (iOS AppModel.init takes the same order).
+        // workspace (iOS AppModel.init takes the same order). The book is the
+        // only source a direct client is opened from — `stored()` is an
+        // account, never a bearer on its own (BootTarget, and review finding
+        // 1: a `Credentials.Direct` without a host opened a non-direct shell
+        // against the production edge).
         val host = directHosts.active()
         val stored = credentials.stored()
-        when {
-            options.dev != null -> start(Credentials.Dev(options.dev.first, options.dev.second))
-            options.demo || options.route != null && stored == null && host == null -> start(Credentials.Demo(demoOptions()))
-            host != null -> startHost(host)
-            stored != null -> start(stored)
+        when (
+            val target = BootTarget.choose(
+                dev = options.dev,
+                demo = options.demo,
+                routeDemo = options.route != null,
+                hostId = host?.id,
+                hasAccount = stored != null,
+            )
+        ) {
+            is BootTarget.Dev -> start(Credentials.Dev(target.userId, target.orgId))
+            BootTarget.Demo -> start(Credentials.Demo(demoOptions()))
+            is BootTarget.Host -> startHost(host!!)
+            BootTarget.Account -> start(stored!!)
+            BootTarget.None -> Unit
         }
         // Relative times ("4m") and staleness age without events.
         scope.launch {
@@ -376,8 +389,8 @@ class AppModel(private val app: Application) {
         )
         return try {
             val client = CoreClient(config, Credentials.Direct(host.token), listener)
-            // The bearer is the account's credential here too, so a relaunch
-            // without the book's host still finds it (the book names the host).
+            // The bearer is kept in the pairing's own slot (never the
+            // account's), so the book's row and its credential agree.
             credentials.store(Credentials.Direct(host.token))
             _client.value = client
             _directHost.value = host
@@ -460,20 +473,30 @@ class AppModel(private val app: Application) {
         startHost(host)
     }
 
-    /** Forget one host. The one in use hands over to the next (or signs out). */
+    /**
+     * Forget one host. The one in use hands over to the next (or signs out,
+     * if it was the last): its store and its bearer go with it, so a relaunch
+     * never starts a pairing with no host behind it.
+     */
     fun removeHost(id: String) {
         val wasActive = _directHost.value?.id == id || directHosts.load().activeHost?.id == id
         val removed = directHosts.load().hosts.firstOrNull { it.id == id }
-        _hostBook.value = directHosts.remove(id)
+        val book = directHosts.remove(id)
+        _hostBook.value = book
         if (!wasActive) return
         stopLiveClient()
         _directHost.value = null
         // Only this host's store goes; another paired host keeps its own.
         removed?.let { File(coreDir, "direct/" + it.id.replace("/", "_")).deleteRecursively() }
         cloud.reset()
-        directHosts.load().activeHost?.let { next ->
+        val next = book.activeHost
+        if (next != null) {
             _hostBook.value = directHosts.activate(next.id)
             startHost(next)
+        } else {
+            // Nothing dials a host any more: the pairing's bearer must not be
+            // left in a slot a launch could pick up without an address.
+            credentials.clearDirect()
         }
     }
 
@@ -484,6 +507,7 @@ class AppModel(private val app: Application) {
         directHosts.clear()
         _hostBook.value = DirectHostBook()
         File(coreDir, "direct").deleteRecursively()
+        credentials.clearDirect()
         cloud.reset()
     }
 
