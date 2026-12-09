@@ -32,7 +32,8 @@ and says where the decision is made.
 ## Decision
 
 1. **A mode is a name, in two tiers.** `SendMode` is `Queue` or `Steer`, and
-   the built-in default is `Steer` (amended below, issue #291; it was `Queue`
+   the built-in default is `Steer` (amended below, issue
+   [#477](https://github.com/crcrworks/crosspond/issues/477); it was `Queue`
    when this record was written, which is what every send did before the
    setting existed). It resolves **bot's own row → this device's setting → the
    built-in default**. A field absent at both tiers is the default, so a bot
@@ -81,7 +82,7 @@ and says where the decision is made.
 - Settings → General's row and the bot pane's row say which tier answered, with
   a reset on the bot's, so the tier is never a number (or mode) nobody can undo.
 
-## Amendment (2026-12-08): the built-in default is Steer (issue #291)
+## Amendment (2026-12-08): the built-in default is Steer (issue #477, for #291)
 
 A person typing while the agent works is usually correcting or adding to the
 turn in flight; queueing that message makes the agent finish work the person
