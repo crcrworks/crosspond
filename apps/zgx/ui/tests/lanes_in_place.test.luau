@@ -129,6 +129,58 @@ test("a lane of a thread running as a subbot names it, has a read-only footer an
 	expect(app:error()).to_be(nil)
 end)
 
+test("a thread's read-only footer keeps its own band: the conversation ends above it", function()
+	-- (Issue #478: the footer was drawn over the conversation and over the
+	-- jump-to-latest pill, both of which read straight through it. It keeps
+	-- the composer footer's band instead: 32 tall, 8 above the page's foot,
+	-- which the transcript's `foot` holds clear and fades out through.)
+	local app = open()
+	app:command("subbot_lane")
+	app:frames(30)
+	app:command("thread_long")
+	app:frames(40)
+	local function box(target: string): { number }?
+		for line in app:tree(target):gmatch("[^\n]+") do
+			local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
+			if x then
+				return { tonumber(x) :: number, tonumber(y) :: number, tonumber(w) :: number, tonumber(h) :: number }
+			end
+		end
+		return nil
+	end
+	local lane, footer = box("#lane-tab1"), box("#thread-footer-sub-rev")
+	expect(lane).never.to_be_nil()
+	expect(footer).never.to_be_nil()
+	assert(lane and footer)
+	-- Its band: the page's foot less the footer and the 8 under it.
+	expect(footer[2] + footer[4] + 8).to_be(lane[2] + lane[4])
+	-- The list runs behind it (fading out through the band), never past it.
+	local list = box("#transcript")
+	expect(list).never.to_be_nil()
+	assert(list)
+	expect(list[2] + list[4]).to_be(lane[2] + lane[4])
+	-- At its end, the conversation's last row rests above the footer: what
+	-- the footer says is never read through the words it covers.
+	local last = nil
+	for line in app:tree("#transcript[1]"):gmatch("[^\n]+") do
+		local _, y, _, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
+		if y and line:find('article "', 1, true) then
+			last = { tonumber(y) :: number, tonumber(h) :: number }
+		end
+	end
+	expect(last).never.to_be_nil()
+	assert(last)
+	expect(last[1] + last[2] <= footer[2]).to_be(true)
+	-- Scrolled up, the way back to the latest stands above the footer.
+	app:scroll("#transcript", -600)
+	app:frames(40)
+	local pill = box('.subagent-tab >> role:button "Jump to latest"')
+	expect(pill).never.to_be_nil()
+	assert(pill)
+	expect(pill[2] + pill[4] <= footer[2]).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a lane of a worker thread says worker, not the bot", function()
 	local app = open()
 	app:command("worker_lane")

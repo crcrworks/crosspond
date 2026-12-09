@@ -269,6 +269,15 @@ end }
 ui.command { id = "worker_lane", title = "A worker thread opens", run = function()
 	require("@app/screens/chat/lanes").open("chat-1", { kind = "subagent", id = "sub-worker", title = "Audit the parser" })
 end }
+-- A thread's lane with a long conversation in it (`subbot_lane`'s thread,
+-- given enough rows to scroll): the geometry of its read-only footer's band.
+ui.command { id = "thread_long", title = "The thread has a long conversation", run = function()
+	local many = {}
+	for i = 1, 40 do
+		table.insert(many, { id = `long{i}`, role = "assistant", text = `Row {i} of the thread, long enough to wrap around the lane's column and take two lines of its own.` })
+	end
+	lanes.view("tab1").messages:set(many :: any)
+end }
 ui.command { id = "collab_thread", title = "A collaboration thread waits in the lanes", run = function()
 	bots = {
 		{ id = "bot-ada", name = "Ada", handle = "ada", device = "d", here = true, conversation = "chat-1" },

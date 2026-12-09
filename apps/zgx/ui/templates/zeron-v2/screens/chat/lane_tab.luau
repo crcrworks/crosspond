@@ -68,7 +68,10 @@ local function same(a: any, b: any): boolean
 end
 
 -- A read-only footer for a thread lane: the same details as the composer's
--- footer, with no picker controls or composer above it.
+-- footer, with no picker controls or composer above it. It keeps the band the
+-- docked composer's footer keeps (`Dock.FOOTER` tall, `Dock.GAP` above the
+-- page's foot), and has no surface of its own either: the conversation runs
+-- under it, fading out through that band (the transcript's `foot`).
 local ThreadFooter = ui.component(function(props: { chat: string, view: any }): Node
 	local session = props.view.session
 	local function fixed(): any
@@ -170,14 +173,14 @@ local ThreadFooter = ui.component(function(props: { chat: string, view: any }): 
 		absolute = true,
 		left = 0,
 		right = 0,
-		bottom = 8,
+		bottom = Dock.GAP,
 		px = "$space.6",
 		justify = "center",
 		ui.row {
 			w_full = true,
 			max_w = function(): number return prefs.conversation_width:get() end,
 			min_w = 0,
-			h = 32,
+			h = Dock.FOOTER,
 			gap = "$space.1",
 			items = "center",
 			ui.row {
@@ -1072,6 +1075,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		return if s and s.state ~= "missing" then s else nil
 	end
 	local pictures = ReplyImages.for_session(lane_session)
+	-- (A thread's read-only footer is the whole foot under its transcript.)
+	local footer_room = Dock.footer_room()
 	local sent_pictures = ReplyImages.for_attachments(function(): any
 		local s = lane_session()
 		if s then
@@ -1146,8 +1151,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		draft = view.draft,
 		offset = offset,
 		keep = anchor,
-		foot = if tab.kind == "subagent" then nil else room.foot,
-		foot_target = if tab.kind == "subagent" then nil else room.foot_target,
+		-- (A thread's lane has no composer: its read-only footer is the whole
+		-- foot, and the conversation ends and fades at that line. A side
+		-- chat's is its composer's, docked over it.)
+		foot = if tab.kind == "subagent" then footer_room.foot else room.foot,
+		foot_target = if tab.kind == "subagent" then footer_room.foot_target else room.foot_target,
 		beside = if tab.kind == "subagent"
 			then nil
 			else function(): number?
