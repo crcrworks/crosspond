@@ -448,13 +448,45 @@ private fun FindSheet(
     )
 }
 
-/** `host[:port]` as a host and its port (47821 unless one is named). */
+/**
+ * `host[:port]` as a host and its port (47821 unless one is named).
+ *
+ * Strict, because a mistyped address fails with "nothing answered" and looks
+ * like a network problem: a bracket-less IPv6 (`::1`) is refused rather than
+ * read as host `""` + port `1`, and a port that is not a number is refused
+ * rather than quietly taken as the default. IPv6 is written the way a URL
+ * writes it — `[::1]:47821`.
+ */
 internal fun parseAddress(text: String): Pair<String, Int>? {
-    val trimmed = text.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
+    var trimmed = text.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
     if (trimmed.isEmpty()) return null
-    val parts = trimmed.split(':')
-    val host = parts.firstOrNull()?.takeIf { it.isNotBlank() } ?: return null
-    val port = parts.getOrNull(1)?.toIntOrNull() ?: DEFAULT_DIRECT_PORT
+
+    val host: String
+    val portText: String?
+    if (trimmed.startsWith("[")) {
+        val close = trimmed.indexOf(']')
+        if (close < 0) return null
+        host = trimmed.substring(1, close)
+        val rest = trimmed.substring(close + 1)
+        portText = when {
+            rest.isEmpty() -> null
+            rest.startsWith(":") -> rest.substring(1)
+            else -> return null
+        }
+    } else {
+        val at = trimmed.indexOf(':')
+        if (at < 0) {
+            host = trimmed
+            portText = null
+        } else {
+            host = trimmed.substring(0, at)
+            portText = trimmed.substring(at + 1)
+        }
+    }
+    if (host.isEmpty() || ' ' in host) return null
+    if (portText == null) return host to DEFAULT_DIRECT_PORT
+    // Named, so it must be a port: `host:` and `host:notaport` are typos.
+    val port = portText.toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
     return host to port
 }
 

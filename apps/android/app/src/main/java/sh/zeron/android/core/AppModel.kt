@@ -483,11 +483,13 @@ class AppModel(private val app: Application) {
         val removed = directHosts.load().hosts.firstOrNull { it.id == id }
         val book = directHosts.remove(id)
         _hostBook.value = book
+        // The confirm says the phone forgets the pairing *and its local copy*,
+        // so that host's store goes whether or not it was the one in use —
+        // otherwise re-pairing the same address would resume the old cache.
+        if (removed != null) File(coreDir, "direct/" + removed.id.replace("/", "_")).deleteRecursively()
         if (!wasActive) return
         stopLiveClient()
         _directHost.value = null
-        // Only this host's store goes; another paired host keeps its own.
-        removed?.let { File(coreDir, "direct/" + it.id.replace("/", "_")).deleteRecursively() }
         cloud.reset()
         val next = book.activeHost
         if (next != null) {

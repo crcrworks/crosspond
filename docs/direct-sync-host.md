@@ -292,7 +292,15 @@ than this.
 
 The host list deletes any row, not only the one in use (iOS: swipe it;
 Android: Remove), and removing the last one clears the pairing's bearer as
-well — an account's tokens are a separate slot and stay.
+well — an account's tokens are a separate slot and stay. A removed host's
+local store (`core/direct/<host:port>`) goes with it whether or not it was
+the one in use, so re-pairing the same address starts clean.
+
+An address is typed strictly, because a misread one fails as "nothing
+answered" and reads as a network fault: IPv6 is written the way a URL writes
+it (`[::1]:47821`), a bare `::1` is refused rather than read as host `""` and
+port `1`, and `host:notaport` is refused rather than taken as the default
+port.
 
 Android 17 keeps an app off the local network until it is allowed there, so
 opening the Hosts page asks for `ACCESS_LOCAL_NETWORK` once

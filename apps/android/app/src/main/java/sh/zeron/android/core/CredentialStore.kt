@@ -69,14 +69,6 @@ class CredentialStore(context: Context) {
     fun stored(): Credentials? =
         storedJson(SLOT_ACCOUNT)?.let { parse(it) }?.takeIf { it !is Credentials.Direct }
 
-    /**
-     * The host this phone paired with, when the book has none to name (a
-     * `Credentials.Direct` is still the bearer, but its address and pin are
-     * the book's — a launch reads the book first).
-     */
-    fun direct(): Credentials.Direct? =
-        (storedJson(SLOT_DIRECT)?.let(::parse) as? Credentials.Direct)
-
     private fun parse(text: String): Credentials? {
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return null
         return when (json.optString("kind")) {
@@ -124,9 +116,21 @@ class CredentialStore(context: Context) {
         store(Credentials.WorkOs(current.userId, current.orgId, tokens))
     }
 
-    /** Forget both ways in (a sign-out of the app, or `--es signedOut`). */
+    /**
+     * Forget both ways in and the account's display identity (a sign-out of
+     * the app, or `--es signedOut`). The profile keys are cleared too: nothing
+     * renders them without a client, but leaving a signed-out name and email
+     * on disk is not what "clear" says.
+     */
     fun clear() {
-        prefs.edit().remove(SLOT_ACCOUNT).remove(SLOT_DIRECT).remove("credentials").apply()
+        prefs.edit()
+            .remove(SLOT_ACCOUNT)
+            .remove(SLOT_DIRECT)
+            .remove("credentials")
+            .remove("name")
+            .remove("email")
+            .remove("orgName")
+            .apply()
     }
 
     data class Profile(val name: String? = null, val email: String? = null, val orgName: String? = null)

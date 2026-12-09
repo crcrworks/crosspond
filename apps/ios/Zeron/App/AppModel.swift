@@ -583,13 +583,16 @@ final class AppModel {
         let removed = directHosts.first { $0.id == id }
         DirectHostStore.remove(id)
         reloadDirectHosts()
-        guard wasActive else { return }
-        stopLiveClient()
-        directHost = nil
-        // Only this host's store goes; another paired host keeps its own.
+        // The confirm says the phone forgets the pairing *and its local copy*,
+        // so that host's store goes whether or not it was the one in use —
+        // otherwise re-pairing the same address would resume the old cache.
+        // Another paired host keeps its own store.
         if let gone = removed {
             try? FileManager.default.removeItem(at: Self.coreDir.appendingPathComponent(Self.directOwner(gone), isDirectory: true))
         }
+        guard wasActive else { return }
+        stopLiveClient()
+        directHost = nil
         cloud.reset()
         forgetWorkspace()
         if let next = DirectHostStore.active() {

@@ -178,6 +178,24 @@ final class HostBookControllerTests: XCTestCase {
         XCTAssertNil(HostBookController.parseAddress("   "))
     }
 
+    /// A misread address fails as "nothing answered", which reads as a network
+    /// fault: so it is refused, not guessed at.
+    func testAnAddressItCannotReadIsRefusedRatherThanMisread() {
+        // IPv6 is written as a URL writes it; a bare one would parse as host
+        // "" / host "fd7a" and port 1.
+        XCTAssertTrue(HostBookController.parseAddress("[::1]")! == ("::1", 47821))
+        XCTAssertTrue(HostBookController.parseAddress("[fd7a::1]:5000")! == ("fd7a::1", 5000))
+        XCTAssertNil(HostBookController.parseAddress("::1"))
+        XCTAssertNil(HostBookController.parseAddress("fd7a:115c:a1e0::1"))
+        XCTAssertNil(HostBookController.parseAddress("[::1]junk"))
+        XCTAssertNil(HostBookController.parseAddress("[::1"))
+        // A port that is not a port is a typo, not the default.
+        XCTAssertNil(HostBookController.parseAddress("host:notaport"))
+        XCTAssertNil(HostBookController.parseAddress("host:"))
+        XCTAssertNil(HostBookController.parseAddress("host:0"))
+        XCTAssertNil(HostBookController.parseAddress("host:70000"))
+    }
+
     /// Removing a host that is not the one in use leaves the active one alone
     /// — the list's own delete (previously only the active host could go).
     func testRemovingAnotherHostKeepsTheOneInUse() {

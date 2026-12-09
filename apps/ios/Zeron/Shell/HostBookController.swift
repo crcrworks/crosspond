@@ -258,6 +258,12 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
     }
 
     /// "host[:port]" as a host and its port (47821 unless one is named).
+    ///
+    /// Strict, because a mistyped address fails with "nothing answered" and
+    /// looks like a network problem: a bracket-less IPv6 (`::1`) is refused
+    /// rather than read as host `""` + port `1`, and a port that is not a
+    /// number is refused rather than quietly taken as the default. IPv6 is
+    /// written the way a URL writes it — `[::1]:47821`.
     static func parseAddress(_ text: String) -> (String, UInt16)? {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         for prefix in ["https://", "http://"] where trimmed.hasPrefix(prefix) {
@@ -265,10 +271,33 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
         }
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
         guard !trimmed.isEmpty else { return nil }
-        let parts = trimmed.split(separator: ":", maxSplits: 1).map(String.init)
-        guard let host = parts.first, !host.isEmpty else { return nil }
-        let port = parts.count > 1 ? UInt16(parts[1]) : nil
-        return (host, port ?? 47821)
+
+        var host: String
+        var portText: String?
+        if trimmed.hasPrefix("[") {
+            // `[v6]` or `[v6]:port` — the only way a bare `:` can be the host's.
+            guard let close = trimmed.firstIndex(of: "]") else { return nil }
+            host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<close])
+            let rest = trimmed[trimmed.index(after: close)...]
+            if rest.isEmpty {
+                portText = nil
+            } else if rest.hasPrefix(":") {
+                portText = String(rest.dropFirst())
+            } else {
+                return nil
+            }
+        } else {
+            let parts = trimmed.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            host = parts[0]
+            portText = parts.count > 1 ? parts[1] : nil
+            // A host with a `:` and no brackets is an IPv6 typed the wrong way.
+            guard !host.contains(":") else { return nil }
+        }
+        guard !host.isEmpty, !host.contains(" ") else { return nil }
+        guard let portText else { return (host, 47821) }
+        // Named, so it must be a port: `host:` and `host:notaport` are typos.
+        guard let port = UInt16(portText), port > 0 else { return nil }
+        return (host, port)
     }
 
     private func pairWithAddress(host: String, port: UInt16) {
