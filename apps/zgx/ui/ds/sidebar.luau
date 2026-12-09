@@ -5223,6 +5223,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- it and uncovers it again: nothing in it moves, it only fades a little
 	-- (ds/motion `content`), as the panel's does.)
 	local body_el: any = nil
+	local body_ref = ui.ref()
 	if not is_island then
 		local folded_was = collapsed:peek()
 		ui.effect(function()
@@ -5238,6 +5239,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	end
 	local body: { [any]: any } = {
 		id = if is_island then nil else "sidebar-content",
+		ref = if is_island then nil else body_ref,
 		w = function(): number
 			return room()
 		end,
@@ -5331,7 +5333,8 @@ fn layer(input:LayerInput)->vec4<f32> {
 		table.insert(body, ui.column {
 			id = "sidebar-bots",
 			w_full = true,
-			shrink = 0,
+			shrink = 1,
+			min_h = 0,
 			gap = "$zeron.list.gap",
 			ui.show(function(): boolean
 				return #bot_list:get() > 0
@@ -5348,12 +5351,19 @@ fn layer(input:LayerInput)->vec4<f32> {
 				end,
 			}),
 			ui.show(function(): boolean
-				return bots_open:get()
+				return #bot_list:get() > 0 and bots_open:get()
 			end, ui.scroll {
 				id = "sidebar-bots-scroll",
 				w_full = true,
-				grow = 1,
+				shrink = 1,
 				min_h = 0,
+				max_h = function(): number
+					local h = body_ref.height
+					if h and h > 0 then
+						return math.max(96, math.floor(h * 0.45))
+					end
+					return 240
+				end,
 				fade = { 8, 8 },
 				fade_overflow = true,
 				ui.column {

@@ -10,7 +10,8 @@
 -- `fixture.bot_tree_shapes` gives a bot with no chat this device has, one with
 -- only its main conversation and one with several chats (issue #212), and
 -- whose `fixture.bot_chat_order` gives a bot chats in the order the engine
--- lists them, tied moves and all (issue #259).
+-- lists them, tied moves and all (issue #259), and `fixture.bot_many_chats`
+-- gives Umi forty additional chats to fill a narrow sidebar's scroll viewport.
 
 local SIDE = "#shell-sidebar"
 
@@ -39,6 +40,15 @@ local function ordered(): any
 	app:resize(1200, 1000)
 	app:frames(30)
 	app:command("fixture.bot_chat_order")
+	app:frames(30)
+	return app
+end
+
+local function many_bot_chats(): any
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 560)
+	app:frames(30)
+	app:command("fixture.bot_many_chats")
 	app:frames(30)
 	return app
 end
@@ -148,16 +158,24 @@ test("a bot's row carries its additional chats, and no thread is a row of the tr
 	expect(app:error()).to_be(nil)
 end)
 
-test("a bot's chats scroll within the sidebar when their tree is taller than the window", function()
-	local app = ordered()
-	app:resize(1200, 360)
-	app:frames(30)
-	app:scroll("#bot-chat-bot-umi-4", 500)
-	app:frames(30)
+test("a tall bot tree scrolls to its last chat without displacing Chats", function()
+	local app = many_bot_chats()
 	local scroll = box(app, "#sidebar-bots-scroll")
-	local last = box(app, "#bot-chat-bot-umi-4")
-	expect(last.y + last.h <= scroll.y + scroll.h).to_be(true)
-	expect(last.y >= scroll.y).to_be(true)
+	local chats = box(app, '#sidebar-content >> role:button "Fix the build"')
+	local chats_before = chats.y
+	local last = box(app, "#bot-chat-bot-umi-40")
+	expect(scroll.h > 0).to_be(true)
+	expect(chats.y >= scroll.y + scroll.h).to_be(true)
+	expect(last.y + last.h > scroll.y + scroll.h).to_be(true)
+	-- Scrolling the actual viewport reaches the bottom row; the Chats section
+	-- stays in the same place instead of being pushed below the window.
+	app:scroll("#sidebar-bots-scroll", 10000)
+	app:frames(30)
+	local scrolled = box(app, "#bot-chat-bot-umi-40")
+	expect(scrolled.y + scrolled.h <= scroll.y + scroll.h).to_be(true)
+	expect(scrolled.y >= scroll.y).to_be(true)
+	expect(scrolled.y < last.y).to_be(true)
+	expect(box(app, '#sidebar-content >> role:button "Fix the build"').y).to_be(chats_before)
 	expect(app:error()).to_be(nil)
 end)
 
