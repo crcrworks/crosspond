@@ -157,6 +157,8 @@ mod long_thread_tests;
 mod editor_scroll_tests;
 #[cfg(test)]
 mod i18n_tests;
+#[cfg(test)]
+mod truncated_lines_tests;
 mod updates;
 #[cfg(test)]
 mod visuals_tests;
