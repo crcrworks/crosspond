@@ -78,8 +78,17 @@ floor with `apk` inside a throwaway smolvm machine, packs that machine's root
 filesystem into one gzipped layer **there**, and downloads the layer to
 assemble the `docker save` archive on the host (smolvm 1.40.4 has no `machine
 files export`, and its own `machine files archive` fails on a whole rootfs). It
-prints where the archive went and boots it once as a check. Publishing is the
-only step that wants Docker, and only a maintainer runs it:
+prints where the archive went and boots it once as a check. Interrupting it
+with Ctrl-C or `SIGTERM` exits at once (130/143) and deletes the build machine
+on the way out; `DEBUG_KEEP=1` leaves that machine behind for inspection.
+
+What the build run writes is not the image's: `/etc/hosts`, `/etc/resolv.conf`,
+`/etc/hostname` and the package cache belong to the boot, not the floor, so
+they are reset before the layer is packed — the guest agent *appends* its own
+hostname to `/etc/hosts` rather than rewriting it, so a build machine's name
+would otherwise survive into every machine booted from the image.
+
+Publishing is the only step that wants Docker, and only a maintainer runs it:
 
 ```sh
 docker load -i dist/crosspond-desktop.tar

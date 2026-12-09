@@ -57,13 +57,30 @@ fi
 mkdir -p "$(dirname "$out")"
 work=$(mktemp -d)
 # The build machine is named, so a failed run can be inspected; it is deleted
-# on every exit path, success or failure.
+# on every exit path, success, failure, or a signal.
+#
+# The signal traps **exit** after cleaning up (`exit 130`/`143`). A trap that
+# only cleaned up would let the shell resume where it was interrupted — it
+# would go on polling a machine the cleanup had just deleted, for the rest of
+# the wait loop (`trap cleanup EXIT INT TERM` was exactly that bug). `cleaned`
+# makes the second call (EXIT after an `exit` in a trap) a no-op.
+cleaned=0
 cleanup() {
+  [ "$cleaned" = 0 ] || return 0
+  cleaned=1
+  # A failed run is worth inspecting: DEBUG_KEEP=1 leaves the machine alone.
+  if [ "${DEBUG_KEEP:-0}" = 1 ]; then
+    echo "DEBUG_KEEP=1: leaving machine '$machine' in place" >&2
+    return 0
+  fi
   "$smolvm" machine stop --name "$machine" --force >/dev/null 2>&1 || true
   "$smolvm" machine delete --force --name "$machine" >/dev/null 2>&1 || true
   rm -rf "$work"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+trap 'cleanup; exit 129' HUP
 # A name left by a killed run would otherwise refuse to start another.
 "$smolvm" machine delete --force --name "$machine" >/dev/null 2>&1 || true
 
@@ -108,6 +125,11 @@ printf 'user_pref("accessibility.force_disabled", -1);\n' \
 # the package cache is not part of the floor.
 rm -f /etc/resolv.conf /etc/hostname /root/.ash_history
 rm -rf /var/cache/apk /root/.cache /tmp/apk.log
+# /etc/hosts is not rewritten by the agent — it *appends* `127.0.1.1 <machine>`
+# to whatever is there, so every machine booted from this image would inherit
+# the build machine's name. Put back the file a fresh rootfs has.
+printf '127.0.0.1\tlocalhost localhost.localdomain\n::1\tlocalhost localhost.localdomain\n' \
+  > /etc/hosts
 
 echo ok > "$status"
 echo "os floor installed"
@@ -157,11 +179,24 @@ echo "building the OS floor from $BASE in a smolvm machine"
 
 echo "waiting for apk to finish"
 status=
+missing=0
 for _ in $(seq 1 120); do
   status=$("$smolvm" machine exec --name "$machine" -- cat /tmp/build-status 2>/dev/null || true)
   case "$status" in
     ok | failed*) break ;;
   esac
+  # An exec that cannot reach the machine at all is not a slow install: the
+  # machine is gone (deleted, or never started), and waiting ten minutes for it
+  # would report the wrong thing. Three misses in a row is gone.
+  if ! "$smolvm" machine exec --name "$machine" -- true >/dev/null 2>&1; then
+    missing=$((missing + 1))
+    [ "$missing" -lt 3 ] || {
+      echo "the build machine '$machine' is gone; it was never started, or something deleted it" >&2
+      exit 1
+    }
+  else
+    missing=0
+  fi
   sleep 5
 done
 case "$status" in
@@ -172,8 +207,8 @@ case "$status" in
     exit 1
     ;;
   *)
-    echo "the floor did not finish installing in 10 minutes; the machine '$machine'" >&2
-    echo "is left behind only until this script exits" >&2
+    echo "the floor did not finish installing within 10 minutes; the build machine" >&2
+    echo "'$machine' is deleted as this script exits (set DEBUG_KEEP=1 to keep it)" >&2
     exit 1
     ;;
 esac
