@@ -124,6 +124,12 @@ struct Viewer {
     watch: RefCell<Option<rpc::Watch>>,
     /// Whether the person has the pointer and keyboard.
     taken: Cell<bool>,
+    /// Whether this viewer is following a machine whose runtime is being
+    /// fetched (issue #474), and how many times it has asked so far: a newer
+    /// open or a closed tab clears the flag, which is what stops the timer,
+    /// and the count bounds a fetch that never finishes.
+    following: Cell<bool>,
+    follow_tries: Cell<u32>,
     /// What the pane is told: `desktop.state:<tab>`.
     state: Shared,
 }
@@ -312,6 +318,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         engine::get().on_connect(move |_| {
             for viewer in v.by_tab.borrow().values() {
                 viewer.watch.borrow_mut().take();
+                viewer.following.set(false);
                 let owner = viewer.owner();
                 viewer.publish("idle", "", &owner);
             }
@@ -331,6 +338,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         // its half), give the machine back if it was taken, and forget the
         // picture: a closed viewer is not resumed by another tab.
         viewer.watch.borrow_mut().take();
+        viewer.following.set(false);
         let gave_back = viewer.taken.replace(false);
         let chat = viewer.chat.borrow().clone();
         VIEWERS.with(|v| v.by_tab.borrow_mut().remove(&tab));
@@ -429,6 +437,8 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
                     flushing: Cell::new(false),
                     watch: RefCell::default(),
                     taken: Cell::new(false),
+                    following: Cell::new(false),
+                    follow_tries: Cell::new(0),
                     state,
                 });
                 by_tab.insert(tab.clone(), viewer.clone());
@@ -447,6 +457,16 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
         .map_err(said)?;
     if machine.is_null() {
         viewer.publish("none", "", "");
+        return Ok(viewer.state.signal().get());
+    }
+    // A machine whose runtime is being fetched (issue #474) has no display
+    // yet: the engine says so, and this follows the fetch by asking again
+    // until the status stops saying "downloading" — the pane then shows the
+    // download's numbers, and the start itself carries on.
+    if provisioning(&machine) {
+        let owner = machine["owner"].as_str().unwrap_or_default().to_string();
+        viewer.publish_runtime(&owner, &json_value(&machine["runtime"]));
+        follow_provisioning(viewer.clone(), chat.clone(), owner);
         return Ok(viewer.state.signal().get());
     }
     let owner = machine["owner"].as_str().unwrap_or_default().to_string();
@@ -511,6 +531,109 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
     };
     follow(viewer.clone(), ticket_id, owner.clone());
     Ok(viewer.state.signal().get())
+}
+
+/// Whether a `DesktopStatus` is a machine whose runtime is still being fetched
+/// (issue #474): the row says `provisioning`, or the runtime it reports is
+/// `downloading`. Either way there is no display to mint a ticket for yet, and
+/// the pane follows the fetch instead of asking for one.
+fn provisioning(machine: &serde_json::Value) -> bool {
+    machine["state"].as_str() == Some("provisioning")
+        || machine["runtime"]["state"].as_str() == Some("downloading")
+}
+
+/// How long the pane waits between asking about a machine whose runtime is
+/// being fetched (issue #474), and how many times it asks before giving up on
+/// the fetch ever finishing. The download is ~46 MB: at this pace the pane
+/// follows it about once a second without a polling loop of its own.
+const PROVISIONING_POLL: std::time::Duration = std::time::Duration::from_millis(1000);
+/// A fetch that never ends (or ended in a failure the engine keeps reporting)
+/// stops being followed after this many asks: the pane then says so and
+/// `desktop.open` is the person's to press again.
+const PROVISIONING_TRIES: u32 = 300;
+
+/// Keep the pane on a machine the engine is still making because it is
+/// fetching the runtime: ask `DesktopStatus` again a beat later, publish what
+/// it says, and — once the runtime is there and the machine is no longer
+/// `provisioning` — start the viewer again through its ordinary path, which
+/// mints the ticket and follows the stream.
+///
+/// A *call* rather than a stream (a status has no stream of its own), which is
+/// why this is a timer: one ask at a time, cancelled by closing the tab or by
+/// a newer open, and bounded so a fetch that never completes cannot leave a
+/// loop behind.
+fn follow_provisioning(viewer: Rc<Viewer>, chat: String, owner: String) {
+    // (A newer open, or a closed tab, clears this: the timer below checks it
+    // before every ask, which is what makes "follow the fetch" cancellable.)
+    viewer.following.set(true);
+    let me = viewer.clone();
+    let who = owner.clone();
+    let tries = viewer.follow_tries.get();
+    if tries >= PROVISIONING_TRIES {
+        me.following.set(false);
+        me.publish(
+            "error",
+            "the runtime is still being fetched; get the screen again once it is done",
+            &who,
+        );
+        return;
+    }
+    me.follow_tries.set(tries + 1);
+    engine::get().spawn(async move {
+        zgx::timer::sleep(PROVISIONING_POLL).await;
+        if !me.following.get() {
+            return;
+        }
+        let machine = match call("DesktopStatus", json!({ "chatId": chat.clone() })).await {
+            Ok(machine) => machine,
+            Err(error) => {
+                me.following.set(false);
+                me.publish("error", &said(error), &who);
+                return;
+            }
+        };
+        if machine.is_null() {
+            me.following.set(false);
+            me.publish("none", "", "");
+            return;
+        }
+        let runtime = machine
+            .get("runtime")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let downloading = runtime["state"].as_str() == Some("downloading");
+        let provisioning = machine["state"].as_str() == Some("provisioning");
+        if downloading || provisioning {
+            me.publish_runtime(&who, &json_value(&runtime));
+            follow_provisioning(me, chat, who);
+            return;
+        }
+        // The runtime is no longer being fetched. A failed one says why, and
+        // the pane shows the engine's words rather than pretending a machine
+        // exists; anything else hands back to `open`, which mints a ticket —
+        // the machine may not have registered its display until now.
+        if runtime["state"].as_str() == Some("failed") {
+            let said = runtime["reason"].as_str().unwrap_or_default().to_owned();
+            me.following.set(false);
+            me.publish("error", &said, &who);
+            return;
+        }
+        me.following.set(false);
+        // The tab's id, not the picture's name (`desktop:<tab>`): an open is
+        // keyed by what the script asked with.
+        let name = me.name.clone();
+        let Some(tab) = name.strip_prefix("desktop:").map(str::to_owned) else {
+            return;
+        };
+        let arg = Value::record([
+            ("tab", Value::from(tab.as_str())),
+            ("chat", Value::from(chat.as_str())),
+        ]);
+        match open(VIEWERS.with(Rc::clone), arg).await {
+            Ok(_) => {}
+            Err(error) => me.publish("error", &error, &who),
+        }
+    });
 }
 
 /// Follow a ticket's stream until it ends: the first frame whole, then each
@@ -848,10 +971,37 @@ mod tests {
     }
 
     #[test]
+    fn a_status_is_provisioning_only_while_its_runtime_is_being_fetched() {
+        // Issue #474's review: the pane has to tell "no machine" apart from
+        // "a machine whose runtime is being fetched", or it sits on a blank
+        // `none` for the whole download.
+        assert!(provisioning(&json!({
+            "owner": "task-a", "state": "provisioning",
+            "runtime": { "state": "downloading", "received": 12 }
+        })));
+        assert!(provisioning(&json!({
+            "owner": "task-a", "state": "ready",
+            "runtime": { "state": "downloading" }
+        })));
+        assert!(!provisioning(&json!({
+            "owner": "task-a", "state": "ready",
+            "runtime": { "state": "ready" }
+        })));
+        assert!(!provisioning(&serde_json::Value::Null));
+        // A failed fetch is not "provisioning": the pane says why instead of
+        // following a download that is over.
+        assert!(!provisioning(&json!({
+            "owner": "task-a", "state": "error",
+            "runtime": { "state": "failed", "reason": "no network" }
+        })));
+    }
+
+    #[test]
     fn a_provisioning_state_carries_the_runtime_a_start_is_waiting_for() {
         // Issue #474: the pane says "fetching its runtime, 12 of 46 MB"
         // rather than drawing a blank screen over a download it cannot see.
-        let runtime = json!({ "state": "downloading", "version": "1.40.4", "received": 12, "total": 46 });
+        let runtime =
+            json!({ "state": "downloading", "version": "1.40.4", "received": 12, "total": 46 });
         let value = state_value_with(
             "provisioning",
             Some((1280, 800)),

@@ -232,7 +232,29 @@ impl LaunchSpec {
         engine_id: &str,
         program: &str,
     ) -> Self {
-        let name = format!("crosspond-{}", slug(owner));
+        Self::named(
+            &format!("crosspond-{}", slug(owner)),
+            owner,
+            settings,
+            helper_dir,
+            engine_id,
+            program,
+        )
+    }
+
+    /// [`Self::new`] under a machine name the caller chose (a **placeholder**
+    /// the supervisor registers before the runtime exists, and replaces with
+    /// the real machine once it has one — issue #474). `owner` still travels
+    /// as the label the reaper reads, whatever the machine is called.
+    pub fn named(
+        name: &str,
+        owner: &str,
+        settings: &DesktopSettings,
+        helper_dir: &Path,
+        engine_id: &str,
+        program: &str,
+    ) -> Self {
+        let name = name.to_owned();
         // Resolved by the supervisor ([`crate::Supervisor::runtime`]), which
         // knows the data dir: an explicit setting, else the runtime this
         // engine fetched, else `PATH`.
@@ -313,7 +335,7 @@ impl LaunchSpec {
 }
 
 /// A machine name smolvm accepts: lowercase alphanumerics and dashes.
-fn slug(owner: &str) -> String {
+pub fn slug(owner: &str) -> String {
     let mut out = String::with_capacity(owner.len());
     for ch in owner.chars() {
         if ch.is_ascii_alphanumeric() {

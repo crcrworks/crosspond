@@ -36,10 +36,13 @@ call that needs a machine:
    `desktop.json` edit.
 
 The first use therefore needs the network, about 46 MB, and a few seconds. The
-app says so while it does it: the `desktop` tool's reply and the panel's
-desktop tab both carry the runtime's state (`downloading`, with the bytes
-received and the archive's size), so a first start reads as "getting its
-runtime… 12 of 46 MB" rather than as a machine that never appears.
+app says so while it does it: the machine's row is registered **before** the
+runtime is resolved, so `DesktopStatus` answers a `provisioning` machine with
+the download's own numbers while `desktop start` is still fetching, and the
+panel's desktop tab shows "getting its runtime… 12 of 46 MB" instead of a
+blank screen. The pane follows that fetch itself — one status ask a second
+until the runtime is there — and then mints its ticket as usual, so a first
+start never has to be noticed by hand.
 
 Then `{data dir}/desktop.json` — all fields optional; these are the defaults
 (`smolvm` empty means "the runtime the engine fetched", so a clean install
@@ -106,7 +109,7 @@ already are. Nothing of smolvm is in a Crosspond artifact, and
 
 | what the pane says | what it means | what to do |
 | --- | --- | --- |
-| "Getting the machine's runtime" (with MB) | the first-use download, working | wait; it happens once |
+| "Getting the machine's runtime" (with MB) | the first-use download, working | wait; it happens once, and the pane switches to the machine by itself when it is done |
 | "couldn't download the GUI machine runtime …" | no network, or it was refused | check the network or a proxy, then call `desktop` again (every start retries; a failure is not remembered) |
 | "…is not the pinned release (sha256 …)" | the archive on the way in was not upstream's | nothing was installed; check the network or a proxy |
 | "GUI machines have no smolvm 1.40.4 runtime for this host …" | macOS Intel or Windows | no GUI machine on that host |

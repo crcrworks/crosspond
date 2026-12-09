@@ -214,16 +214,37 @@ impl EngineRpc {
                 // is being refused right now, so it belongs in the one status
                 // an agent and the pane both read.
                 let taken = desktop.taken_over(&owner).await;
-                // The machine's own row, plus what a start would use for a
-                // runtime (issue #474): the pane shows "fetching its runtime"
-                // beside the machine rather than a start that looks hung.
+                // What a start would use for a runtime (issue #474), and the
+                // one thing that makes a first start visible: while the pinned
+                // release is being fetched, a row that would otherwise read
+                // `none` says so instead, with the download's own numbers — so
+                // the pane follows the fetch rather than waiting out a blank
+                // screen.
                 let runtime = desktop.runtime_status().await;
-                RpcReply::value(&desktop.get(&owner).await.map(|machine| {
-                    let mut summary = machine.summary();
-                    summary["taken"] = json!(taken);
-                    summary["runtime"] = json!(runtime);
-                    summary
-                }))
+                let downloading = runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.state == "downloading");
+                let machine = desktop.get(&owner).await;
+                RpcReply::value(&match (machine, downloading) {
+                    (Some(machine), _) => {
+                        let mut summary = machine.summary();
+                        summary["taken"] = json!(taken);
+                        summary["runtime"] = json!(runtime);
+                        Some(summary)
+                    }
+                    (None, true) => {
+                        // (No row, no owner: a placeholder the engine is not
+                        // standing behind — the pane says "fetching" and asks
+                        // again `desktop.open` once it has answered.)
+                        Some(json!({
+                            "owner": owner,
+                            "state": "provisioning",
+                            "runtime": runtime,
+                            "taken": taken,
+                        }))
+                    }
+                    (None, false) => None,
+                })
             }
             methods::DESKTOP_RUNTIME => {
                 // `fetch` is a start's own answer to "there is none": a pane

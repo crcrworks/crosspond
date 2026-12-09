@@ -158,6 +158,75 @@ async fn an_explicit_setting_wins_over_the_fetched_runtime() {
 }
 
 #[tokio::test]
+async fn a_status_that_said_nothing_is_asked_again_after_the_setting_changes() {
+    // Issue #474's review: the answer to "which runtime?" is cached, and it
+    // depends on the `smolvm` setting — so setting one must not leave a start
+    // pointed at the runtime the person just replaced (or vice versa).
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, None).await;
+    let before = supervisor.runtime_status().await;
+    if before
+        .as_ref()
+        .is_some_and(|status| status.state == "override")
+    {
+        eprintln!("this host has a smolvm on PATH: skipping the ordering assertion");
+        return;
+    }
+    let settings = zeron_desktop::DesktopSettings {
+        smolvm: fake.program().display().to_string(),
+        ..Default::default()
+    };
+    supervisor.set_settings(settings).await.unwrap();
+    let after = supervisor.runtime_status().await.expect("the new answer");
+    assert_eq!(after.state, "override", "the setting is what a start uses");
+    assert_eq!(
+        after.path.as_deref(),
+        Some(fake.program().display().to_string().as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_machine_is_visible_as_provisioning_while_it_is_being_made() {
+    // Issue #474's review: on a clean install the runtime fetch happens inside
+    // a start, and a pane reading `DesktopStatus` during that download must
+    // see a machine being provisioned rather than nothing at all. The row is
+    // inserted before the runtime is resolved, so this holds for the fetch
+    // itself; a fake runtime slow enough to observe stands in for it.
+    let fake = Fake::new();
+    // `machine create` takes a moment, which is the window the row must cover.
+    let script = fake.dir.path().join("smolvm");
+    let body = std::fs::read_to_string(&script).unwrap();
+    std::fs::write(
+        &script,
+        body.replace("echo created", "sleep 0.4; echo created"),
+    )
+    .unwrap();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, Some(fake.program())).await;
+    let starting = tokio::spawn({
+        let supervisor = supervisor.clone();
+        async move { supervisor.ensure("task-a", true).await }
+    });
+    let mut seen_provisioning = false;
+    for _ in 0..100 {
+        if let Some(row) = supervisor.get("task-a").await
+            && row.state == State::Provisioning
+        {
+            seen_provisioning = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let started = starting.await.unwrap().unwrap();
+    assert_eq!(started.state, State::Ready);
+    assert!(
+        seen_provisioning,
+        "the row was never visible as provisioning while the machine was being made"
+    );
+}
+
+#[tokio::test]
 async fn asking_what_a_machine_would_run_never_downloads_it() {
     // The bootstrap is a start's business, and `bootstrap_runtime` is where it
     // happens: a status call — what a pane asks every time it opens — answers

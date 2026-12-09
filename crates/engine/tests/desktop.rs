@@ -227,6 +227,53 @@ async fn core_without_runtime(dir: &std::path::Path) -> EngineCore {
 }
 
 #[tokio::test]
+async fn a_status_with_no_machine_but_a_runtime_being_fetched_says_provisioning() {
+    // Issue #474's review: a clean install's first fetch happens inside a
+    // start, and a pane polls `DesktopStatus` meanwhile. Answering null for the
+    // whole download reads as "no machine" and leaves the tab on a blank
+    // `none`; the status says `provisioning` with the runtime's numbers
+    // instead, and a device that is merely idle still answers null.
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let client = memory_client(core.rpc_service());
+    // Nothing to start with: the engine says so, and says what the runtime is.
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = "/nonexistent/smolvm".into();
+    core.desktops.set_settings(settings).await.unwrap();
+    let idle = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-plain" }))
+        .await
+        .unwrap();
+    assert!(
+        idle.is_null(),
+        "an idle device has no machine to report: {idle}"
+    );
+    // (The fleet's own status carries the runtime for the pane.)
+    let runtime = client
+        .call(methods::DESKTOP_RUNTIME, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(runtime["state"], "override", "{runtime}");
+    // A machine that exists carries the runtime beside it.
+    core.desktops
+        .set_settings(Default::default())
+        .await
+        .unwrap();
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = fake.dir.path().join("smolvm").display().to_string();
+    core.desktops.set_settings(settings).await.unwrap();
+    core.desktops.install_shipped_helper(None).ok();
+    start(&core, "chat-plain", false).await;
+    let started = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-plain" }))
+        .await
+        .unwrap();
+    assert_eq!(started["owner"], "chat-plain", "{started}");
+    assert_eq!(started["state"], "ready", "a started machine is ready");
+    assert_eq!(started["runtime"]["state"], "override", "{started}");
+}
+
+#[tokio::test]
 async fn the_settings_round_trip_with_the_defaults_a_device_starts_with() {
     let dir = tempfile::tempdir().unwrap();
     let core = core(dir.path());

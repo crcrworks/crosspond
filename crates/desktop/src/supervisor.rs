@@ -258,6 +258,11 @@ impl Supervisor {
         std::fs::write(DesktopSettings::path(&self.data_dir), bytes)
             .map_err(|err| DesktopError::Io(format!("can't write the desktop settings: {err}")))?;
         *self.settings.lock().await = settings;
+        // The answer to "which runtime?" depends on `smolvm` (issue #474), so a
+        // remembered answer is stale the moment the setting changes: forget it
+        // rather than keep pointing a start at the runtime the person just
+        // replaced.
+        *self.runtime.lock().await = None;
         Ok(())
     }
 
@@ -393,9 +398,6 @@ impl Supervisor {
     }
 
     async fn start(&self, owner: &str, is_task: bool) -> Result<Desktop> {
-        // Resolved before anything else, so a clean install's first call is
-        // one fetch rather than a start that fails on a missing program.
-        let program = self.program().await?;
         let settings = self.settings().await;
         let helper = self.helper_path();
         if !helper.exists() {
@@ -406,7 +408,57 @@ impl Supervisor {
         }
         let (width, height) = settings.dimensions();
         let slot = self.next_port(&settings).await?;
-        let mut spec = LaunchSpec::new(
+        // The row goes in **before** the runtime is resolved, so a clean
+        // install's first fetch is visible as a machine being provisioned
+        // instead of a status that says there is none (issue #474): the pane
+        // reads `DesktopStatus` while `desktop start` is still downloading.
+        // Its machine name is a placeholder — nothing of it reaches smolvm —
+        // and the real one replaces it below, once there is a runtime to
+        // start it with.
+        let placeholder = LaunchSpec::named(
+            &format!("crosspond-{}", crate::environment::slug(owner)),
+            owner,
+            &settings,
+            &self.helper_dir,
+            &self.engine_id,
+            "smolvm",
+        );
+        let mut machine = Desktop {
+            owner: owner.to_owned(),
+            is_task,
+            machine: placeholder.name,
+            state: State::Provisioning,
+            reason: None,
+            vnc_port: slot,
+            width,
+            height,
+            helper_version: None,
+            started_at: chrono::Utc::now(),
+            last_used: None,
+            worktree: None,
+        };
+        self.machines
+            .lock()
+            .await
+            .insert(owner.to_owned(), machine.clone());
+        // Now the runtime: an explicit setting, the fetched copy, `PATH`, else
+        // a bootstrap whose progress `runtime_status` reports.
+        let program = match self.program().await {
+            Ok(program) => program,
+            Err(err) => {
+                // Nothing to start with: the row keeps the reason, so the pane
+                // says why rather than nothing at all.
+                machine.state = State::Error;
+                machine.reason = Some(err.to_string());
+                self.machines
+                    .lock()
+                    .await
+                    .insert(owner.to_owned(), machine.clone());
+                return Err(err);
+            }
+        };
+        let mut spec = LaunchSpec::named(
+            &format!("crosspond-{}", crate::environment::slug(owner)),
             owner,
             &settings,
             &self.helper_dir,
@@ -431,20 +483,8 @@ impl Supervisor {
         if let Some(worktree) = worktree.as_deref() {
             spec.share(worktree, "/workspace");
         }
-        let machine = Desktop {
-            owner: owner.to_owned(),
-            is_task,
-            machine: spec.name.clone(),
-            state: State::Provisioning,
-            reason: None,
-            vnc_port: slot,
-            width,
-            height,
-            helper_version: None,
-            started_at: chrono::Utc::now(),
-            last_used: None,
-            worktree,
-        };
+        machine.machine = spec.name.clone();
+        machine.worktree = worktree;
         self.machines
             .lock()
             .await
@@ -455,6 +495,7 @@ impl Supervisor {
             Ok(()) => {
                 if let Some(machine) = machines.get_mut(owner) {
                     machine.state = State::Ready;
+                    machine.reason = None;
                     machine.last_used = Some(self.clock.now());
                 }
                 Ok(machines.get(owner).cloned().unwrap_or(machine))
