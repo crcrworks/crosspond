@@ -274,6 +274,54 @@ async fn a_status_with_no_machine_but_a_runtime_being_fetched_says_provisioning(
 }
 
 #[tokio::test]
+async fn a_status_after_a_failed_start_carries_the_reason_the_pane_shows() {
+    // Issue #474's review: a first-use fetch that fails has to reach the pane
+    // in the engine's words. The row keeps its reason, and `DesktopStatus`
+    // answers with the row rather than null — otherwise the viewer says "no
+    // machine yet", which is the opposite of what just happened.
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let client = memory_client(core.rpc_service());
+    let mut settings = core.desktops.settings().await;
+    // A runtime that exists and refuses: the start reaches it and fails in
+    // its words, which is the same shape as a fetch that cannot download.
+    let broken = fake.dir.path().join("broken-smolvm");
+    std::fs::write(
+        &broken,
+        b"#!/bin/sh\necho \"couldn't download the GUI machine runtime: no network\" >&2\nexit 1\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    settings.smolvm = broken.display().to_string();
+    core.desktops.set_settings(settings).await.unwrap();
+    let said = client
+        .call(
+            methods::DESKTOP,
+            json!({ "action": "start", "chatId": "chat-t" }),
+        )
+        .await
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(said.contains("no network"), "{said}");
+    let status = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-t" }))
+        .await
+        .unwrap();
+    assert!(!status.is_null(), "a failed start is still a row: {status}");
+    assert_eq!(status["state"], "error", "{status}");
+    assert!(
+        status["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("no network")),
+        "the reason the pane shows: {status}"
+    );
+}
+
+#[tokio::test]
 async fn the_settings_round_trip_with_the_defaults_a_device_starts_with() {
     let dir = tempfile::tempdir().unwrap();
     let core = core(dir.path());

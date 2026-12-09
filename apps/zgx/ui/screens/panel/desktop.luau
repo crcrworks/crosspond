@@ -498,18 +498,27 @@ M.Desktop = ui.component(function(props: Props): Node
 		min_h = 0,
 		ui.presence(stage, function(st: string): Node
 			if st == "provisioning" then
-				-- The runtime is being fetched (issue #474): the machine does
-				-- not exist yet, and the one thing worth saying is how far the
-				-- download has come — never a blank picture over it.
-				-- (`body` is a function so every progress tick repaints the one
-				-- line, while the stage stays `provisioning` for the download.)
+				-- A machine is being made and there is no display yet. Two
+				-- different things look like this (issue #474), and the words
+				-- must not mix them: its **runtime is being fetched** (the
+				-- first use, once — how far the download has come), or an
+				-- ordinary VM start (a boot, a restart) whose runtime is
+				-- already there. The runtime's own state says which.
+				-- (`body` is a function so every progress tick repaints the
+				-- one line, while the stage stays `provisioning`.)
+				local m = current()
+				local fetching = type(m) == "table"
+					and type(m.runtime) == "table"
+					and m.runtime.state == "downloading"
 				return ds.EmptyState {
 					icon = "monitor",
 					size = "sm",
 					fill = true,
-					title = ui.t("panel.desktop.provisioning_title"):get(),
+					title = ui.t(if fetching then "panel.desktop.provisioning_title" else "panel.desktop.starting_title"):get(),
 					body = function(): string
-						return runtime_note(current())
+						return if fetching
+							then runtime_note(current())
+							else ui.t("panel.desktop.starting_body"):get()
 					end,
 				}
 			end

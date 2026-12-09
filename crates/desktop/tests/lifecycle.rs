@@ -227,6 +227,43 @@ async fn a_machine_is_visible_as_provisioning_while_it_is_being_made() {
 }
 
 #[tokio::test]
+async fn a_failed_start_keeps_its_row_and_its_reason_for_the_pane() {
+    // Issue #474's review: `get` is for callers that will send the machine
+    // something, so it hides an `error` row; the pane needs the row *with* the
+    // reason, which is what `row` is for.
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    // A runtime program that fails every command: the start gets as far as
+    // smolvm, then records why.
+    let broken = fake.dir.path().join("broken-smolvm");
+    std::fs::write(
+        &broken,
+        b"#!/bin/sh\necho 'the runtime is missing its libkrunfw' >&2\nexit 3\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let supervisor = supervisor_with(&data, Some(broken)).await;
+    let refused = supervisor.ensure("task-a", true).await.unwrap_err();
+    assert!(refused.to_string().contains("libkrunfw"), "{refused}");
+    assert!(
+        supervisor.get("task-a").await.is_none(),
+        "a failed machine is not one a ticket can be minted for"
+    );
+    let row = supervisor.row("task-a").await.expect("the row is kept");
+    assert_eq!(row.state, State::Error);
+    assert!(
+        row.reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("libkrunfw")),
+        "the reason travels with the row: {:?}",
+        row.reason
+    );
+}
+
+#[tokio::test]
 async fn asking_what_a_machine_would_run_never_downloads_it() {
     // The bootstrap is a start's business, and `bootstrap_runtime` is where it
     // happens: a status call — what a pane asks every time it opens — answers

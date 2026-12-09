@@ -676,9 +676,24 @@ impl Supervisor {
     }
 
     /// The machine `owner` has (`None` when it has none), without starting one.
+    ///
+    /// Only a **live** machine: a row that failed to start is not something a
+    /// ticket, an `exec` or an input can be sent to. What a reader that must
+    /// show the failure instead ([`Self::row`]) asks for is the row as it is.
     pub async fn get(&self, owner: &str) -> Option<Desktop> {
         let machines = self.machines.lock().await;
         machines.get(owner).filter(|m| m.state.live()).cloned()
+    }
+
+    /// The row `owner` has, whatever state it is in — including `error`, so a
+    /// start that failed can say why where the pane looks (issue #474). An
+    /// owner with no row at all is `None`.
+    pub async fn row(&self, owner: &str) -> Option<Desktop> {
+        let machines = self.machines.lock().await;
+        machines
+            .get(owner)
+            .filter(|m| !matches!(m.state, State::Stopped | State::Deleted))
+            .cloned()
     }
 
     /// Every machine this engine holds.

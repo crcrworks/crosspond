@@ -224,7 +224,12 @@ impl EngineRpc {
                 let downloading = runtime
                     .as_ref()
                     .is_some_and(|runtime| runtime.state == "downloading");
-                let machine = desktop.get(&owner).await;
+                // The **row**, not only a live machine: a start that failed
+                // (a fetch that could not reach the network, a runtime that
+                // would not unpack) keeps its reason on the row, and the pane
+                // reads it here — the alternative is telling the person "no
+                // machine yet" after the engine just said why there is none.
+                let machine = desktop.row(&owner).await;
                 RpcReply::value(&match (machine, downloading) {
                     (Some(machine), _) => {
                         let mut summary = machine.summary();

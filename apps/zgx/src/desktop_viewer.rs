@@ -459,6 +459,15 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
         viewer.publish("none", "", "");
         return Ok(viewer.state.signal().get());
     }
+    // A start that failed keeps its reason on the row (issue #474): show it
+    // rather than the "no machine yet" page, which would be wrong the moment
+    // after the engine said why.
+    if machine["state"].as_str() == Some("error") {
+        let why = machine["reason"].as_str().unwrap_or_default().to_owned();
+        let owner = machine["owner"].as_str().unwrap_or_default().to_string();
+        viewer.publish("error", &why, &owner);
+        return Ok(viewer.state.signal().get());
+    }
     // A machine whose runtime is being fetched (issue #474) has no display
     // yet: the engine says so, and this follows the fetch by asking again
     // until the status stops saying "downloading" — the pane then shows the
@@ -533,13 +542,13 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
     Ok(viewer.state.signal().get())
 }
 
-/// Whether a `DesktopStatus` is a machine whose runtime is still being fetched
-/// (issue #474): the row says `provisioning`, or the runtime it reports is
-/// `downloading`. Either way there is no display to mint a ticket for yet, and
-/// the pane follows the fetch instead of asking for one.
+/// Whether a `DesktopStatus` is a machine whose **runtime is still being
+/// fetched** (issue #474): the runtime it reports is `downloading`. That is the
+/// only reason the pane claims a first-use download — a row that is merely
+/// `provisioning` is an ordinary VM start (a boot, a restart after a stop), and
+/// its copy is "starting the machine", not "fetching the runtime".
 fn provisioning(machine: &serde_json::Value) -> bool {
-    machine["state"].as_str() == Some("provisioning")
-        || machine["runtime"]["state"].as_str() == Some("downloading")
+    machine["runtime"]["state"].as_str() == Some("downloading")
 }
 
 /// How long the pane waits between asking about a machine whose runtime is
@@ -986,6 +995,13 @@ mod tests {
         assert!(!provisioning(&json!({
             "owner": "task-a", "state": "ready",
             "runtime": { "state": "ready" }
+        })));
+        // An ordinary VM start is `provisioning` with a ready runtime: that is
+        // "starting the machine", never a first-use download (issue #474's
+        // review: this used to claim one on every start of every task).
+        assert!(!provisioning(&json!({
+            "owner": "task-a", "state": "provisioning",
+            "runtime": { "state": "ready", "path": "/data/runtime/smolvm-1.40.4/smolvm" }
         })));
         assert!(!provisioning(&serde_json::Value::Null));
         // A failed fetch is not "provisioning": the pane says why instead of

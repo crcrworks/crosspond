@@ -4121,6 +4121,8 @@
       "operate": "操作",
       "reconnect": "重新获取画面",
       "stop": "停止",
+      "starting_title": "正在启动机器",
+      "starting_body": "GUI 机器正在启动，需要几秒钟；桌面就绪后会显示在这里。",
       "provisioning_title": "正在获取机器运行时",
       "runtime": {
         "fetching": "正在下载 Crosspond 的 GUI 机器所用的固定版本 smolvm。只在首次使用时下载一次。",

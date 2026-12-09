@@ -80,6 +80,44 @@ test("a machine whose runtime is being fetched says the download's progress", fu
 	end)).to_be(true)
 end)
 
+test("an ordinary start says it is starting, not that it is fetching a runtime", function()
+	-- Issue #474's review: `provisioning` covers two different things — the
+	-- first-use runtime download, and an ordinary VM boot. Only the download
+	-- may claim to be a download; otherwise every task's first start on an
+	-- already-provisioned device says "this happens once, on first use".
+	local app = open_panel()
+	open_desktop(app)
+	app:set_state("test_desktop_runtime_tab1", {
+		state = "ready",
+		version = "1.40.4",
+		path = "/data/runtime/smolvm-1.40.4/smolvm",
+	})
+	app:set_state("test_desktop_stage_tab1", "provisioning")
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-tab1 >> ~\"Starting the machine\"")
+	end)).to_be(true)
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-tab1 >> ~\"The GUI machine is booting\"")
+	end)).to_be(true)
+	-- And it never mentions a first-use download.
+	expect(app:has("#panel-desktop-tab1 >> ~\"Downloading the pinned smolvm build\"")).to_be(false)
+end)
+
+test("a failed start says why, not that there is no machine", function()
+	-- Issue #474's review: a failed first-use fetch (no network, a file where
+	-- the runtime folder goes) must reach the pane in the engine's words. The
+	-- "no machine yet … nothing here starts one for it" page is the one thing
+	-- that is wrong right after the engine said why.
+	local app = open_panel()
+	open_desktop(app)
+	app:set_state("test_desktop_stage_tab1", "error")
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-reason-tab1")
+	end)).to_be(true)
+	expect(app:has("#panel-desktop-tab1 >> ~\"the display refused a read\"")).to_be(true)
+	expect(app:has("#panel-desktop-tab1 >> ~\"No GUI machine yet\"")).to_be(false)
+end)
+
 test("a connected machine draws its picture, and Stop is the one verb that ends it", function()
 	local app = open_panel()
 	open_desktop(app)
