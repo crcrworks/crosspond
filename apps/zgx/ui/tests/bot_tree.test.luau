@@ -148,6 +148,19 @@ test("a bot's row carries its additional chats, and no thread is a row of the tr
 	expect(app:error()).to_be(nil)
 end)
 
+test("a bot's chats scroll within the sidebar when their tree is taller than the window", function()
+	local app = ordered()
+	app:resize(1200, 360)
+	app:frames(30)
+	app:scroll("#bot-chat-bot-umi-4", 500)
+	app:frames(30)
+	local scroll = box(app, "#sidebar-bots-scroll")
+	local last = box(app, "#bot-chat-bot-umi-4")
+	expect(last.y + last.h <= scroll.y + scroll.h).to_be(true)
+	expect(last.y >= scroll.y).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a bot's chats stand newest first, wherever they sit in the engine's list", function()
 	local app = ordered()
 	-- (The engine lists a bot's chats as they were made — Q&A 2, Q&A 3, Q&A 6 —

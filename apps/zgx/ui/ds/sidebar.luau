@@ -5349,14 +5349,27 @@ fn layer(input:LayerInput)->vec4<f32> {
 			}),
 			ui.show(function(): boolean
 				return bots_open:get()
-			end, ui.each(bot_list, bot_row, {
-				key = function(b: any): string
-					return b.id
-				end,
+			end, ui.scroll {
+				id = "sidebar-bots-scroll",
 				w_full = true,
-				gap = "$zeron.list.gap",
-				animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
-			})),
+				grow = 1,
+				min_h = 0,
+				fade = { 8, 8 },
+				fade_overflow = true,
+				ui.column {
+					w_full = true,
+					shrink = 0,
+					gap = "$zeron.list.gap",
+					ui.each(bot_list, bot_row, {
+						key = function(b: any): string
+							return b.id
+						end,
+						w_full = true,
+						gap = "$zeron.list.gap",
+						animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
+					}),
+				},
+			}),
 		})
 	end
 	if props.notice then
