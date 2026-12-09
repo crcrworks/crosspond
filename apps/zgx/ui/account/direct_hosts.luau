@@ -1,0 +1,206 @@
+-- The hosts this device works with (issue #436 §2, §3): the ones on the
+-- tailnet that answered as Crosspond hosts, the ones paired by a pasted
+-- `crosspond-sync://…` string, and which of them this device is using now.
+--
+--   direct.host_rows()   the paired hosts, the one in use first
+--   direct.load()        ask the engine for the list (once a visit, and
+--                        after every change)
+--   direct.discover()    sweep the tailnet for hosts not paired yet
+--   direct.validate(text)  what a pasted string claims: a promise of
+--                        {name?, host, port, reachable, problem?}
+--   direct.add(text, name?, platform?)  pair with it: a promise of its row
+--   direct.activate(id)  use it from now on
+--   direct.remove(id)    forget it here
+--
+-- A pairing string is a credential: it is sent to the engine and never kept
+-- here, and no row the engine lists carries one. Switching hosts is the
+-- engine's (`ActivateDirectHost`): it dials the one marked active when it
+-- starts, so this module asks for a restart after a switch and the app's
+-- supervisor brings the engine back on the other host.
+
+local host = require("@app/screens/settings/host")
+
+local M = {}
+
+export type PairedHost = {
+	id: string,
+	name: string,
+	address: string,
+	platform: string?,
+	active: boolean?,
+	seenAt: number?,
+}
+
+-- The tailnet's hosts: `provider` says whether there was a tailnet to sweep
+-- ("tailscale") or none at all ("none").
+export type Discovered = {
+	name: string,
+	host: string,
+	port: number,
+	platform: string?,
+	url: string,
+}
+
+-- The paired hosts, and the one in use (its id), as the engine answered.
+M.hosts = ui.state("direct_hosts", {} :: { PairedHost })
+M.active = ui.state("direct_hosts_active", nil :: string?)
+-- Whether this engine dials the host it marks active: a host (its own
+-- listener) and a signed-in engine dial elsewhere, so a switch waits for the
+-- engine to become a viewer (issue #436 §3).
+M.applies = ui.state("direct_hosts_applies", true)
+
+-- "loading" | "ready" | "failed" | "outdated" | "offline"
+M.status = ui.state("direct_hosts_status", "loading")
+M.error = ui.state("direct_hosts_error", nil :: string?)
+
+-- The sweep: none yet, "scanning", or what it found (empty: nothing to pair).
+M.scan = ui.state("direct_scan", nil :: { Discovered }?)
+M.provider = ui.state("direct_scan_provider", nil :: string?)
+M.scanning = ui.state("direct_scanning", false)
+M.scan_error = ui.state("direct_scan_error", nil :: string?)
+
+local function word(err: any): string
+	if type(err) == "table" or type(err) == "userdata" then
+		return err.message or "failed"
+	end
+	return tostring(err)
+end
+
+-- In use first, then by name: the row a person reaches for is at the top.
+local function ordered(list: { PairedHost }): { PairedHost }
+	local out = table.clone(list)
+	table.sort(out, function(a: PairedHost, b: PairedHost): boolean
+		if (a.active == true) ~= (b.active == true) then
+			return a.active == true
+		end
+		return string.lower(a.name) < string.lower(b.name)
+	end)
+	return out
+end
+
+-- Each load's answer counts only while it is the latest.
+local asked = 0
+function M.load(visit: boolean?)
+	asked += 1
+	local mine = asked
+	if visit and #M.hosts:peek() == 0 then
+		M.status:set("loading")
+	end
+	host.call("settings.direct_hosts"):after(function(answer: any)
+		if mine ~= asked then
+			return
+		end
+		ui.batch(function()
+			M.hosts:set(ordered(answer.hosts or {}))
+			M.active:set(answer.active)
+			M.applies:set(answer.applies ~= false)
+			M.status:set("ready")
+			M.error:set(nil)
+		end)
+	end, function(err: any)
+		if mine ~= asked then
+			return
+		end
+		local why = word(err)
+		M.status:set(why)
+		M.error:set(why)
+	end)
+end
+
+-- Who is out there, not paired yet. A sweep is the tailnet's, so it costs a
+-- second or two and is only run when asked (or once a visit).
+function M.discover()
+	if M.scanning:peek() then
+		return
+	end
+	M.scanning:set(true)
+	M.scan_error:set(nil)
+	host.call("settings.direct_discover"):after(function(answer: any)
+		local paired = {}
+		for _, h in M.hosts:peek() do
+			paired[h.id] = true
+		end
+		local found = {}
+		for _, d in answer.hosts or {} do
+			-- (A host already paired is its row's, not a second candidate.)
+			if not paired[`{d.host}:{d.port}`] then
+				table.insert(found, d)
+			end
+		end
+		ui.batch(function()
+			M.scanning:set(false)
+			M.provider:set(answer.provider or "none")
+			M.scan:set(found)
+		end)
+	end, function(err: any)
+		ui.batch(function()
+			M.scanning:set(false)
+			M.scan:set({})
+			M.scan_error:set(word(err))
+		end)
+	end)
+end
+
+-- What a pasted string names, before anything is kept: the host's address, the
+-- machine name (the string's `name=`, else the one its `/healthz` answers), and
+-- whether it answers now.
+function M.validate(text: string): any
+	return host.call("settings.direct_validate", { pairing = text })
+end
+
+-- Pair with it: a promise of the row added. The engine probes the pin first,
+-- so a mistyped string is refused here rather than becoming a dead workspace.
+function M.add(text: string, name: string?, platform: string?): any
+	local promise = host.call("settings.add_direct_host", { pairing = text, name = name, platform = platform })
+	promise:after(function()
+		M.load()
+	end)
+	return promise
+end
+
+-- Work through `id` from now on. The engine dials the host it has marked
+-- active when it starts, so this asks for a restart once it is saved: the
+-- app's supervisor starts the engine again on the other host.
+local switching = ui.state("direct_host_switching", false)
+function M.activate(id: string)
+	if switching:peek() or M.active:peek() == id then
+		return
+	end
+	switching:set(true)
+	host.call("settings.activate_direct_host", { id = id }):after(function()
+		M.load()
+		-- The engine dials its active host as it starts: it has to start
+		-- again for the switch to be the one it works through.
+		host.call("engine.restart")
+		switching:set(false)
+	end, function(err: any)
+		switching:set(false)
+		M.error:set(word(err))
+	end)
+end
+
+function M.remove(id: string): any
+	local promise = host.call("settings.remove_direct_host", { id = id })
+	promise:after(function()
+		M.load()
+	end)
+	return promise
+end
+
+-- Forget everything heard (signed out to another account, a preview's data
+-- swapped out): the next visit asks again.
+function M.forget()
+	ui.batch(function()
+		M.hosts:set({})
+		M.active:set(nil)
+		M.applies:set(true)
+		M.status:set("loading")
+		M.error:set(nil)
+		M.scan:set(nil)
+		M.provider:set(nil)
+		M.scanning:set(false)
+		M.scan_error:set(nil)
+	end)
+end
+
+return M

@@ -121,6 +121,10 @@ struct Entry {
     runtime: Option<zv::Visual>,
     /// What it starts from, again after a sleep.
     source: String,
+    /// A page's data (`Visual::load_page`): the bot's own tables, when this
+    /// visual is a bot's Dashboard script (issue #425, Phase 2) rather than
+    /// an agent's `show_visual`.
+    data: Option<serde_json::Value>,
     assets: zv::Assets,
     seed: u64,
     /// Its script's state may be more than its source gives: a control or
@@ -146,6 +150,7 @@ impl Entry {
             load: Load::Loading,
             runtime: None,
             source: String::new(),
+            data: None,
             assets: zv::Assets::default(),
             seed: 0,
             keep_awake: false,
@@ -159,14 +164,21 @@ impl Entry {
         }
     }
 
-    /// Run `source`'s setup and first render, seeded from `id`.
-    fn start(&mut self, id: &str, source: String, assets: zv::Assets) {
+    /// Run `source`'s setup and first render, seeded from `id`. `data` makes it
+    /// a **page** (a bot's Dashboard script): the tables arrive as the script's
+    /// `data` global, and `ui.open` records asks instead of doing anything.
+    fn start(&mut self, id: &str, source: String, assets: zv::Assets, data: Option<serde_json::Value>) {
         let started = std::time::Instant::now();
         let seed = zv::seed_for(id);
-        match zv::Visual::load(&source, seed) {
+        let loaded = match &data {
+            Some(data) => zv::Visual::load_page(&source, seed, data),
+            None => zv::Visual::load(&source, seed),
+        };
+        match loaded {
             Ok(runtime) => {
                 self.runtime = Some(runtime.with_assets(assets.clone()));
                 (self.source, self.assets, self.seed) = (source, assets, seed);
+                self.data = data;
                 self.load = Load::Ready;
                 self.render();
                 self.keep_awake = started.elapsed() > UNFELT_START;
@@ -225,7 +237,11 @@ impl Entry {
             if self.load != Load::Ready {
                 return Err("not running".into());
             }
-            let loaded = zv::Visual::load(&self.source, self.seed).map_err(|e| e.message)?;
+            let loaded = match &self.data {
+                Some(data) => zv::Visual::load_page(&self.source, self.seed, data),
+                None => zv::Visual::load(&self.source, self.seed),
+            }
+            .map_err(|e| e.message)?;
             let mut runtime = loaded.with_assets(self.assets.clone());
             let tree = runtime.render().map_err(|e| e.message)?;
             if self.tree.as_ref() != Some(&tree) {
@@ -246,7 +262,14 @@ impl Entry {
             Err(why) => return self.fail(zv::VisualError::script(why)),
         };
         match runtime.call(zv::HandlerId(handler), arg) {
-            Ok(()) => self.render(),
+            Ok(()) => {
+                // (A page's `ui.open` is a change the scripts must hear about
+                // even when the tree it draws is the same one.)
+                if !runtime.asks().is_empty() {
+                    self.rev += 1;
+                }
+                self.render();
+            }
             Err(error) => self.fail(error),
         }
     }
@@ -269,6 +292,12 @@ impl Entry {
             fields.push(("tree", self.value.clone()));
         }
         Value::record(fields)
+    }
+
+    /// What the script asked for with `ui.open` since it was last read
+    /// (a page's `ui.open`; a visual has none).
+    fn take_asks(&mut self) -> Vec<zv::Ask> {
+        self.runtime.as_mut().map(zv::Visual::take_asks).unwrap_or_default()
     }
 
     /// A canvas's drawing.
@@ -452,7 +481,7 @@ pub fn surfaces(id: &str) -> (Vec<(String, u32)>, Vec<String>) {
 pub fn preload(id: &str, title: &str, source: &str) {
     VISUALS.with(|v| {
         let mut e = Entry::new(title.into());
-        e.start(id, source.into(), zv::Assets::default());
+        e.start(id, source.into(), zv::Assets::default(), None);
         v.entries.borrow_mut().insert(id.into(), e);
         v.publish();
     });
@@ -471,7 +500,6 @@ pub fn awake(id: &str) -> bool {
 }
 
 /// (For tests: visual `id` as the scripts get it.)
-#[cfg(test)]
 pub fn snapshot(id: &str) -> Value {
     VISUALS.with(|v| v.with(id, |e| e.snapshot()).unwrap_or(Value::Nil))
 }
@@ -482,20 +510,91 @@ pub fn versions(id: &str) -> (u64, u64) {
     VISUALS.with(|v| v.with(id, |e| (e.rev, e.generation)).unwrap_or_default())
 }
 
-/// (For tests: a control's handler, as `visuals.event` runs it.)
-#[cfg(test)]
-pub fn event(id: &str, handler: u32) {
-    VISUALS.with(|v| v.with(id, |e| e.event(handler, zv::HandlerArg::None)));
+/// A control's handler, as `visuals.event` runs it (a bot's Dashboard page
+/// uses this too: a page is a visual).
+pub fn event(id: &str, handler: u32, arg: Option<&Value>) {
+    let arg = handler_arg(arg);
+    VISUALS.with(|v| {
+        v.with(id, |e| {
+            let before = (e.rev, e.generation);
+            e.event(handler, arg);
+            (e.rev, e.generation) != before
+        })
+    });
 }
 
-/// (For tests: a canvas's drawing, as `visuals.draw` makes it.)
-#[cfg(test)]
+/// A canvas's drawing, as `visuals.draw` makes it (a page's too).
 pub fn draw(id: &str, arg: Value) -> Value {
     VISUALS.with(|v| v.with(id, |e| e.draw(&arg)).unwrap_or(Value::Nil))
 }
 
 fn text(value: Option<&Value>) -> String {
     value.map(crate::auth::text).unwrap_or_default()
+}
+
+// ---- a bot's Dashboard page (issue #425, Phase 2) -----------------------------
+//
+// A page is a visual with two differences: its data arrives with it (the
+// bot's own tables, as `data`), and its `ui.open` asks are recorded rather
+// than done. Everything else — the sandbox, the tree, the handlers, the
+// time budget, the renders — is the code above, so a page and a visual cannot
+// draw differently.
+
+/// Start (or restart) bot `bot`'s Dashboard script from `source` with `data`,
+/// as `visual page:<bot>`; the engine has already checked that it compiles.
+pub fn open_page(bot: &str, source: &str, data: serde_json::Value) {
+    let id = page_id(bot);
+    let v = VISUALS.with(Rc::clone);
+    let mut entries = v.entries.borrow_mut();
+    let mut entry = Entry::new(format!("{bot}'s Dashboard"));
+    entry.start(&id, source.to_string(), zv::Assets::default(), Some(data));
+    entries.insert(id, entry);
+    drop(entries);
+    v.publish();
+}
+
+/// The id a bot's page runs under.
+pub fn page_id(bot: &str) -> String {
+    format!("page:{bot}")
+}
+
+/// Give a page already on screen newer data: the same script, started again
+/// with the Dashboard's tables as they are now. (A page's `data` is a copy the
+/// sandbox hands the script once — it may not be swapped under a running VM —
+/// so newer tables mean the script runs once more. What a rerun resets is the
+/// script's own controls, which is worse to get wrong than stale tables.)
+pub fn set_page_data(bot: &str, data: serde_json::Value) {
+    let id = page_id(bot);
+    VISUALS.with(|v| {
+        v.with(&id, |e| {
+            if e.load != Load::Ready {
+                e.data = Some(data);
+                return;
+            }
+            let source = e.source.clone();
+            e.start(&id, source, zv::Assets::default(), Some(data));
+            e.rev += 1;
+        });
+        v.publish();
+    });
+}
+
+/// What the page's script has asked for since the last read, each `{what,id?}`.
+pub fn page_asks(bot: &str) -> Vec<zv::Ask> {
+    VISUALS
+        .with(|v| v.with(&page_id(bot), |e| e.take_asks()))
+        .unwrap_or_default()
+}
+
+/// A page is gone from the screen: its VM may go with it, and starting it
+/// again gives the same tree (the data is the caller's, so the host keeps it).
+pub fn release_page(bot: &str) {
+    VISUALS.with(|v| {
+        v.with(&page_id(bot), |e| {
+            e.runtime = None;
+            e.keep_awake = true;
+        })
+    });
 }
 
 /// `visuals.open`: read the script and its files, then start it.
@@ -522,7 +621,7 @@ async fn open(v: Rc<Visuals>, arg: Value) -> Result<Value, String> {
         None => read_visual(&text(arg.field("path")), arg.field("device").map(crate::auth::text)).await,
     };
     v.with(&id, |e| match loaded {
-        Ok((source, assets)) => e.start(&id, source, assets),
+        Ok((source, assets)) => e.start(&id, source, assets, None),
         Err(why) => {
             eprintln!("zeron-zgx: visual {id} unavailable: {why}");
             e.load = Load::Failed(why);
@@ -1418,7 +1517,7 @@ mod tests {
 
     fn started(id: &str, source: &str) -> Entry {
         let mut e = Entry::new("Test".into());
-        e.start(id, source.into(), zv::Assets::default());
+        e.start(id, source.into(), zv::Assets::default(), None);
         e
     }
 

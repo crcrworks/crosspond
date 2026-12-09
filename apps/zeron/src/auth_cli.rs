@@ -256,6 +256,8 @@ mod tests {
             org_id: None,
             workos_client_id: Some("client_test".into()),
             direct: None,
+            direct_host: None,
+            direct_hosts_file: None,
         }
     }
 

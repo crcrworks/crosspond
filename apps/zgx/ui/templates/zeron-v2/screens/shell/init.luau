@@ -175,7 +175,9 @@ return function(): Node
 			return
 		end
 		local sidebar: any = boundary.load("@app/screens/shell/sidebar")
-		local ids: { string } = if sidebar then sidebar.order:peek() else {}
+		-- (Every chat the sidebar draws, the bots' above the sessions': V2's
+		-- sidebar is the same design system's, so `chats` is there too.)
+		local ids: { string } = if sidebar then (sidebar.chats or sidebar.order):peek() else {}
 		if #ids == 0 then
 			return
 		end

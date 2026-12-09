@@ -11,6 +11,11 @@
   closed, and the pane falls back to it when the last ordinary tab closes
   instead of shutting; the "no tab bar until a tab is open" of point 2 goes
   with it (issue #439).
+- Amended by:
+  [0078](0078-a-bot-panes-plus-opens-the-new-tab-page.md) — the strip's "+"
+  asks for the panel's new-tab page rather than coming back to the bot, so a
+  bot's pane offers what an ordinary chat's does; the pinned tab is still
+  the way back (issue #476).
 
 ## Context
 

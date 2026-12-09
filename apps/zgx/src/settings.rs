@@ -121,6 +121,18 @@ const ENGINE_METHODS: &[&str] = &[
     // 0038): read-only, answered by this device's own engine. The string is a
     // credential — the page masks it, and it never goes to a log.
     "GetDirectSync",
+    // Direct sync's other half (issue #436): the devices this host lets in and
+    // the pairing asks waiting for a person, the hosts this device paired with
+    // (and which one it works through), the tailnet's discovery sweep, and what
+    // a pasted pairing string claims.
+    "ListDirectDevices",
+    "ResolveDirectDevice",
+    "ScanDirectHosts",
+    "ValidateDirectPairing",
+    "ListDirectHosts",
+    "AddDirectHost",
+    "ActivateDirectHost",
+    "RemoveDirectHost",
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
@@ -517,6 +529,156 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                         engine::outcome(&error).into()
                     }
                 })
+        }
+    });
+    install_direct_sync(host);
+}
+
+/// The words an engine too old for a method (or away) is answered with, so a
+/// page says what to do instead of "failed".
+fn engine_word(error: &str) -> String {
+    if error.to_ascii_lowercase().contains("unknown method") {
+        "outdated".into()
+    } else {
+        engine::outcome(error).into()
+    }
+}
+
+/// Settings → Devices' direct-sync calls (ADR 0038, ADR 0077, issue #436):
+/// this device's own engine answers all of them, `method` a key of
+/// [`ENGINE_METHODS`], `params` its arguments. Registered once so the page
+/// has one promise per action rather than one Rust closure per method.
+fn install_direct_sync(host: &ScriptHost) {
+    // The host's side: the devices this machine lets in, and the pairing asks
+    // waiting for a person (issue #436 §4). The list never carries a bearer.
+    host.async_action("settings.direct_devices", |_| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_devices");
+        async move {
+            allowed?;
+            engine::get()
+                .call("ListDirectDevices", json!({}))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    // A person's decision on the host: approve (`{requestId, approve: true}`)
+    // or refuse one ask, or revoke one paired device (`{deviceId}`).
+    host.async_action("settings.resolve_direct_device", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.resolve_direct_device");
+        let id = args.field("id").map(text).unwrap_or_default();
+        // (`approve` absent is a revoke; a request id with `approve: false`
+        // is a refusal. The page says which of the three it is asking.)
+        let kind = args.field("kind").map(text).unwrap_or_default();
+        async move {
+            allowed?;
+            if id.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            let params = match kind.as_str() {
+                "approve" => json!({ "requestId": id, "approve": true }),
+                "refuse" => json!({ "requestId": id, "approve": false }),
+                _ => json!({ "deviceId": id }),
+            };
+            engine::get()
+                .call("ResolveDirectDevice", params)
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    // The device's side: the hosts this machine paired with, which one it
+    // works through, and the discovery sweep and paste validation that fill
+    // the list (issue #436 §2, §3).
+    host.async_action("settings.direct_hosts", |_| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_hosts");
+        async move {
+            allowed?;
+            engine::get()
+                .call("ListDirectHosts", json!({}))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.direct_discover", |_| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_discover");
+        async move {
+            allowed?;
+            engine::get()
+                .call("ScanDirectHosts", json!({}))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.direct_validate", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_validate");
+        let pairing = args.field("pairing").map(text).unwrap_or_default();
+        async move {
+            allowed?;
+            if pairing.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            engine::get()
+                .call("ValidateDirectPairing", json!({ "pairing": pairing }))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.add_direct_host", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.add_direct_host");
+        let pairing = args.field("pairing").map(text).unwrap_or_default();
+        let name = args.field("name").map(text).filter(|n| !n.trim().is_empty());
+        let platform = args.field("platform").map(text).filter(|p| !p.trim().is_empty());
+        async move {
+            allowed?;
+            if pairing.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            let mut params = json!({ "pairing": pairing });
+            if let Some(name) = name {
+                params["name"] = Json::String(name);
+            }
+            if let Some(platform) = platform {
+                params["platform"] = Json::String(platform);
+            }
+            engine::get()
+                .call("AddDirectHost", params)
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.activate_direct_host", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.activate_direct_host");
+        let id = args.field("id").map(text).unwrap_or_default();
+        async move {
+            allowed?;
+            if id.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            engine::get()
+                .call("ActivateDirectHost", json!({ "id": id }))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.remove_direct_host", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.remove_direct_host");
+        let id = args.field("id").map(text).unwrap_or_default();
+        async move {
+            allowed?;
+            if id.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            engine::get()
+                .call("RemoveDirectHost", json!({ "id": id }))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
         }
     });
 }

@@ -258,9 +258,8 @@ local function declared_id(harness: string?, model: string?): string?
 	return model
 end
 
--- Something that pins a model — a bot's binding, or a registry entry — as
--- its picker reads it: "" where it pins none (the agent's own default is what
--- runs).
+-- Something that pins a model — a bot's binding, or a role's — as its picker
+-- reads it: "" where it pins none (the agent's own default is what runs).
 local function wired(pinned: { harness: string?, model: string?, reasoning: string? }?): string
 	if pinned == nil or type(pinned.model) ~= "string" or pinned.model == "" then
 		return ""
@@ -466,7 +465,7 @@ local function nothing(id: string, words: (string | () -> string)): Node
 	}
 end
 
--- What a binding (or a registry entry) keeps of an effort: "" where none is
+-- What a binding (or a role's model) keeps of an effort: "" where none is
 -- pinned.
 local function effort_of(pinned: { reasoning: string? }?): string
 	if pinned and type(pinned.reasoning) == "string" then

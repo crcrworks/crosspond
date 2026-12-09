@@ -185,8 +185,9 @@ return function(): Node
 		end
 		ui.invoke("close")
 	end
-	-- The next and previous session, in the sidebar's order, round from the
-	-- end (from a new chat, its first or last). (Crosspond's, shell/tabs.rs.)
+	-- The next and previous chat, in the order the sidebar draws them (the
+	-- bots' chats above the sessions'), round from the end (from a new chat,
+	-- its first or last). (Crosspond's, shell/tabs.rs.)
 	local function step(by: number)
 		-- (While the panel has the keyboard, its tabs, as Crosspond's right pane.)
 		local panel: any = boundary.load("@app/screens/panel")
@@ -194,7 +195,7 @@ return function(): Node
 			return
 		end
 		local sidebar: any = boundary.load("@app/screens/shell/sidebar")
-		local ids: { string } = if sidebar then sidebar.order:peek() else {}
+		local ids: { string } = if sidebar then sidebar.chats:peek() else {}
 		if #ids == 0 then
 			return
 		end
