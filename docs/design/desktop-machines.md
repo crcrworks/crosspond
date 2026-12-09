@@ -233,7 +233,9 @@ the agent — and lets the person take the pointer and keyboard.
   (first use, once — the pane shows how far the download has come), or an
   ordinary VM start (a boot, a restart) whose runtime is already there, which
   says "starting the machine". They are a shared state the host publishes; the
-  pane follows a runtime fetch with one status ask a second until it lands.
+  pane follows a `provisioning` row with one status ask a second until the
+  machine is ready, so a boot and a fetch both end on the desktop without the
+  person pressing anything.
 - **Hide and Stop** are different: closing the tab drops the stream and the
   machine keeps running (the agent's work is not the viewer's to end); Stop is
   the one verb the person has over the machine's lifetime.

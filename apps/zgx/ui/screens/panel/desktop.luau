@@ -503,20 +503,26 @@ M.Desktop = ui.component(function(props: Props): Node
 				-- must not mix them: its **runtime is being fetched** (the
 				-- first use, once — how far the download has come), or an
 				-- ordinary VM start (a boot, a restart) whose runtime is
-				-- already there. The runtime's own state says which.
-				-- (`body` is a function so every progress tick repaints the
-				-- one line, while the stage stays `provisioning`.)
-				local m = current()
-				local fetching = type(m) == "table"
-					and type(m.runtime) == "table"
-					and m.runtime.state == "downloading"
+				-- already there. The runtime's own state says which, and it is
+				-- read **when the words are drawn** rather than when this node
+				-- is built: the fetch finishing mid-stage flips the copy from
+				-- "getting its runtime" to "starting the machine" without the
+				-- stage word having to change.
+				local function fetching(): boolean
+					local m = current()
+					return type(m) == "table"
+						and type(m.runtime) == "table"
+						and m.runtime.state == "downloading"
+				end
 				return ds.EmptyState {
 					icon = "monitor",
 					size = "sm",
 					fill = true,
-					title = ui.t(if fetching then "panel.desktop.provisioning_title" else "panel.desktop.starting_title"):get(),
+					title = function(): string
+						return ui.t(if fetching() then "panel.desktop.provisioning_title" else "panel.desktop.starting_title"):get()
+					end,
 					body = function(): string
-						return if fetching
+						return if fetching()
 							then runtime_note(current())
 							else ui.t("panel.desktop.starting_body"):get()
 					end,

@@ -103,6 +103,31 @@ test("an ordinary start says it is starting, not that it is fetching a runtime",
 	expect(app:has("#panel-desktop-tab1 >> ~\"Downloading the pinned smolvm build\"")).to_be(false)
 end)
 
+test("the fetch finishing mid-stage turns the copy into starting the machine", function()
+	-- Issue #474's review (residual): the stage word stays `provisioning` while
+	-- the runtime lands and the machine boots, so the copy has to follow the
+	-- runtime's state inside the stage — not be decided once when it is built.
+	local app = open_panel()
+	open_desktop(app)
+	app:set_state("test_desktop_runtime_tab1", {
+		state = "downloading",
+		version = "1.40.4",
+		received = 12 * 1024 * 1024,
+		total = 46 * 1024 * 1024,
+	})
+	app:set_state("test_desktop_stage_tab1", "provisioning")
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-tab1 >> ~\"Getting the machine's runtime\"")
+	end)).to_be(true)
+	-- The download finishes; the machine is still booting, so the stage word is
+	-- the same one it was.
+	app:set_state("test_desktop_runtime_tab1", { state = "ready", version = "1.40.4" })
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-tab1 >> ~\"Starting the machine\"")
+	end)).to_be(true)
+	expect(app:has("#panel-desktop-tab1 >> ~\"Downloading the pinned smolvm build\"")).to_be(false)
+end)
+
 test("a failed start says why, not that there is no machine", function()
 	-- Issue #474's review: a failed first-use fetch (no network, a file where
 	-- the runtime folder goes) must reach the pane in the engine's words. The

@@ -468,11 +468,13 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
         viewer.publish("error", &why, &owner);
         return Ok(viewer.state.signal().get());
     }
-    // A machine whose runtime is being fetched (issue #474) has no display
-    // yet: the engine says so, and this follows the fetch by asking again
-    // until the status stops saying "downloading" — the pane then shows the
-    // download's numbers, and the start itself carries on.
-    if provisioning(&machine) {
+    // A machine that is still being made (issue #474) has no display yet: the
+    // engine says so, and this follows the status by asking again until the
+    // row is ready. Which of the two it is shows in the copy, and the viewer
+    // publishes the runtime's state either way so the pane can tell them
+    // apart: a runtime being fetched shows the download's numbers, an
+    // ordinary boot says "starting the machine".
+    if still_being_made(&machine) {
         let owner = machine["owner"].as_str().unwrap_or_default().to_string();
         viewer.publish_runtime(&owner, &json_value(&machine["runtime"]));
         follow_provisioning(viewer.clone(), chat.clone(), owner);
@@ -540,6 +542,15 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
     };
     follow(viewer.clone(), ticket_id, owner.clone());
     Ok(viewer.state.signal().get())
+}
+
+/// Whether a `DesktopStatus` is a machine that is still being made (issue
+/// #474): the row says `provisioning`, or the runtime it reports is
+/// `downloading`. Either way there is no display to mint a ticket for yet, and
+/// the pane follows the status until there is one.
+fn still_being_made(machine: &serde_json::Value) -> bool {
+    machine["state"].as_str() == Some("provisioning")
+        || machine["runtime"]["state"].as_str() == Some("downloading")
 }
 
 /// Whether a `DesktopStatus` is a machine whose **runtime is still being
@@ -610,9 +621,7 @@ fn follow_provisioning(viewer: Rc<Viewer>, chat: String, owner: String) {
             .get("runtime")
             .cloned()
             .unwrap_or(serde_json::Value::Null);
-        let downloading = runtime["state"].as_str() == Some("downloading");
-        let provisioning = machine["state"].as_str() == Some("provisioning");
-        if downloading || provisioning {
+        if still_being_made(&machine) {
             me.publish_runtime(&who, &json_value(&runtime));
             follow_provisioning(me, chat, who);
             return;
@@ -1002,6 +1011,30 @@ mod tests {
         assert!(!provisioning(&json!({
             "owner": "task-a", "state": "provisioning",
             "runtime": { "state": "ready", "path": "/data/runtime/smolvm-1.40.4/smolvm" }
+        })));
+        // ...but it *is* a machine still being made, which is what the viewer
+        // follows and the pane says "Starting the machine" for.
+        assert!(still_being_made(&json!({
+            "owner": "task-a", "state": "provisioning",
+            "runtime": { "state": "ready" }
+        })));
+        assert!(still_being_made(&json!({
+            "owner": "task-a", "state": "provisioning",
+            "runtime": { "state": "downloading" }
+        })));
+        assert!(still_being_made(&json!({
+            "owner": "task-a", "state": "ready",
+            "runtime": { "state": "downloading" }
+        })));
+        assert!(!still_being_made(&json!({
+            "owner": "task-a", "state": "ready",
+            "runtime": { "state": "ready" }
+        })));
+        assert!(!still_being_made(&serde_json::Value::Null));
+        assert!(!still_being_made(&json!({
+            "owner": "task-a", "state": "error",
+            "reason": "no network",
+            "runtime": { "state": "failed" }
         })));
         assert!(!provisioning(&serde_json::Value::Null));
         // A failed fetch is not "provisioning": the pane says why instead of
