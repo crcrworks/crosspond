@@ -40,6 +40,7 @@ pub mod host_ledger;
 mod host_stream;
 mod live;
 pub mod pairing;
+pub mod pairing_request;
 pub mod provider_login;
 pub mod providers;
 pub mod rpc;
@@ -64,6 +65,7 @@ pub use host_ledger::{
 pub use events::{ClientEvent, ClientListener};
 pub use discovery::DiscoveredHost;
 pub use pairing::PairedHost;
+pub use pairing_request::{PairAsk, PAIR_APPROVAL_WAIT, PAIR_POLL_INTERVAL, request_pairing};
 pub use provider_login::{LoginProvider, ProviderLoginStart};
 pub use session::{
     AppendHint, BusyPolicy, ComposerState, Entry, HostCapabilities, HostInfo, InputRequest,

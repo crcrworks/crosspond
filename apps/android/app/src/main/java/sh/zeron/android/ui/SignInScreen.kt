@@ -41,7 +41,7 @@ import sh.zeron.android.core.AppModel
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun SignInScreen(model: AppModel) {
+fun SignInScreen(model: AppModel, onConnectToHost: () -> Unit = {}) {
     val context = LocalContext.current
     val error by model.signInError.collectAsState()
     val orgs by model.orgChoice.collectAsState()
@@ -85,6 +85,16 @@ fun SignInScreen(model: AppModel) {
             shapes = ButtonDefaults.shapes(),
         ) {
             Text("Explore the demo", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
+        }
+        // No account at all is a way in: a paired host's workspace (ADR 0038,
+        // ADR 0081) — string or a host found on this network (issue #436 §3).
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = onConnectToHost,
+            modifier = Modifier.fillMaxWidth().heightIn(min = ButtonDefaults.MediumContainerHeight),
+            shapes = ButtonDefaults.shapes(),
+        ) {
+            Text("Connect to a computer", style = ButtonDefaults.textStyleFor(ButtonDefaults.MediumContainerHeight))
         }
         error?.let {
             Spacer(Modifier.height(20.dp))

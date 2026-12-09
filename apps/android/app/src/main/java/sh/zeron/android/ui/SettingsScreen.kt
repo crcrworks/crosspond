@@ -62,6 +62,7 @@ fun SettingsScreen(
     onOpenProviders: () -> Unit = {},
     onOpenCloud: () -> Unit = {},
     onOpenBilling: () -> Unit = {},
+    onOpenHosts: () -> Unit = {},
 ) {
     val appearance by model.appearance.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
@@ -165,6 +166,31 @@ fun SettingsScreen(
                 ) { Text("Wallpaper colors") }
             }
         }
+        // The hosts this phone works with (issue #436 §3): a direct
+        // connection needs no account, so this is here for an account that
+        // wants one machine's workspace and for a phone paired to none yet.
+        section("Hosts")
+        item {
+            val book by model.hostBook.collectAsState()
+            val active by model.directHost.collectAsState()
+            SegmentedListItem(
+                onClick = onOpenHosts,
+                shapes = segmentedShapes(0, 1),
+                colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                leadingContent = { IconTile(ZIcons.Laptop) },
+                supportingContent = {
+                    Text(
+                        when {
+                            active != null -> "Connected directly to ${active!!.displayName}"
+                            book.hosts.isNotEmpty() -> "${book.hosts.size} paired · switch to a host"
+                            else -> "Pair with a computer by its string, or find one on your network"
+                        },
+                    )
+                },
+                trailingContent = { ZIcon(ZIcons.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline) },
+                modifier = Modifier.padding(horizontal = 16.dp),
+            ) { Text(active?.displayName ?: "Hosts") }
+        }
         section("Wallpaper")
         item { WallpaperSettings(model) }
         section("Sessions")
@@ -266,7 +292,18 @@ fun SettingsScreen(
                     shapes = segmentedShapes(1, 2),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(ZIcons.Logout, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer) },
-                ) { Text(if (model.isDemo) "Leave demo" else "Sign out", color = MaterialTheme.colorScheme.error) }
+                ) {
+                    // A paired phone signs out of its host (the last one gone
+                    // is the welcome page), as iOS's Unpair does.
+                    Text(
+                        when {
+                            model.isDemo -> "Leave demo"
+                            model.isDirect -> "Disconnect"
+                            else -> "Sign out"
+                        },
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         }
     }
@@ -276,13 +313,18 @@ fun SettingsScreen(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmSignOut = false },
             icon = { ZIcon(ZIcons.Logout, null) },
-            title = { Text("Sign out?") },
-            text = { Text("Local drafts stay on this device.") },
+            title = { Text(if (model.isDirect) "Disconnect?" else "Sign out?") },
+            text = {
+                Text(
+                    if (model.isDirect) "This phone forgets the pairing and its local copy. The host keeps its own sessions."
+                    else "Local drafts stay on this device.",
+                )
+            },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     confirmSignOut = false
-                    model.signOut()
-                }) { Text("Sign out", color = MaterialTheme.colorScheme.error) }
+                    if (model.isDirect) model.signOutDirect() else model.signOut()
+                }) { Text(if (model.isDirect) "Disconnect" else "Sign out", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )

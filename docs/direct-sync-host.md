@@ -245,3 +245,63 @@ pairing string, as before), and **Computers you work with** (the paired hosts
 with Switch and Forget, a tailnet Scan, and the paste sheet). The sidebar's
 foot names this computer by the same machine name its device row does, never
 `"Local"` (issue #436 §4).
+
+## 7. Phones: the same book, and pairing by approval
+
+Both phone apps keep the book ADR 0081 gave the desktop, each in its own
+secure storage (ADR 0082):
+
+| | iOS | Android |
+| --- | --- | --- |
+| The book | Keychain item `sh.zeron.ios` / `direct-hosts` (the one host before this lived in `/ direct-host`, migrated on first read) | `DirectHostStore`, sealed with a Keystore key (preferences file `direct`) |
+| Several hosts | `DirectHostBook {hosts, active}` | `DirectHostBook(hosts, active)` |
+| Where | Settings → Devices → **Hosts** | Settings → **Hosts** (also on the welcome page, signed out) |
+
+One host is active (ADR 0038's one authority is the client, not the list):
+switching writes the book's active entry and restarts the client on that host,
+so what a person sees after a switch is what a relaunch shows. Removing the
+host in use hands over to the next one; removing the last is the old unpair.
+`Credentials.Direct` is persisted on both (the bearer only — the address, pin
+and name are the book's), so a launch with no account opens the active host.
+
+### Pairing without a string
+
+A phone that can reach a host but has no string asks it to pair (ADR 0077 §2,
+ADR 0082):
+
+1. It reads the host's `/healthz` (unauthenticated) for the machine name, the
+   port and the host's **pin**. A pin is public — every pairing string prints
+   it — so this is not a secret being handed out.
+2. It posts `/direct/pair-requests` with its own name and platform, pinned to
+   that certificate, and polls every 3 s with the ask's `requestId` +
+   `requestSecret` for up to the host's own `PAIR_APPROVAL_WAIT` (120 s).
+3. A person at the host approves the row in its Settings → Devices, and the
+   next poll collects the bearer minted for that device.
+
+A phone has no Tailscale CLI, so the sweep is empty on a device and the way in
+is an address someone tells you:
+
+- **iOS**: Settings → Devices → Hosts → **Add by Address…**, or **Find a
+  Host…** (the sweep, for a build that can see a tailnet).
+- **Android**: Settings → Hosts → **Find a host**.
+
+The address is typed (a LAN or tailnet one), the phone asks who is there
+(`identify_direct_host` / `identifyDirectHost`), and a host that publishes a
+pin is asked to pair. Both apps fall back to the paste sheet for a host older
+than this.
+
+The host list deletes any row, not only the one in use (iOS: swipe it;
+Android: Remove), and removing the last one clears the pairing's bearer as
+well — an account's tokens are a separate slot and stay. A removed host's
+local store (`core/direct/<host:port>`) goes with it whether or not it was
+the one in use, so re-pairing the same address starts clean.
+
+An address is typed strictly, because a misread one fails as "nothing
+answered" and reads as a network fault: IPv6 is written the way a URL writes
+it (`[::1]:47821`), a bare `::1` is refused rather than read as host `""` and
+port `1`, and `host:notaport` is refused rather than taken as the default
+port.
+
+Android 17 keeps an app off the local network until it is allowed there, so
+opening the Hosts page asks for `ACCESS_LOCAL_NETWORK` once
+(`ui/LocalNetworkAccess.kt`); a denial leaves the direct link on the relay.
