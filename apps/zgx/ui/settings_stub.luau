@@ -147,6 +147,39 @@ local direct_sync = ui.state("settings_stub_direct_sync", {
 	loopback = false,
 } :: any)
 
+-- Direct sync's two other lists (issue #436): the devices this host lets in
+-- and the asks waiting on a person; and the hosts this device paired with.
+-- Every string here is obviously fake: a fixture must never carry a live one.
+local direct_devices = ui.state("settings_stub_direct_devices", {
+	listening = true,
+	name = "Mac Studio",
+	port = 47821,
+	devices = {
+		{ id = "host", name = "Mac Studio", platform = "macos", pairedAt = 1793000000, isHost = true },
+		{ id = "phone", name = "Wing's iPhone", platform = "ios", pairedAt = 1793100000 },
+	},
+	requests = {
+		{ id = "ask_1", name = "Ada's MacBook Air", platform = "macos", requestedAt = 1793600000, live = true },
+		{ id = "ask_2", name = "Old Laptop", platform = "linux", requestedAt = 1793500000, live = false },
+	},
+} :: any)
+local direct_hosts = ui.state("settings_stub_direct_hosts", {
+	hosts = {
+		{ id = "studio.example.ts.net:47821", name = "Mac Studio", address = "studio.example.ts.net:47821", platform = "macos", active = true, seenAt = 1793600000 },
+		{ id = "air.example.ts.net:47821", name = "MacBook Air", address = "air.example.ts.net:47821", platform = "macos", active = false },
+	},
+	active = "studio.example.ts.net:47821",
+	applies = true,
+} :: any)
+-- What a sweep answers: one unpaired host, one already paired (kept off the
+-- candidate list by the page itself). `settings_stub.no_tailnet` empties it.
+local direct_scan = ui.state("settings_stub_direct_scan", {
+	provider = "tailscale",
+	hosts = {
+		{ name = "devbox", host = "devbox.example.ts.net", port = 47821, platform = "linux", url = "https://devbox.example.ts.net:47821" },
+		{ name = "Mac Studio", host = "studio.example.ts.net", port = 47821, platform = "macos", url = "https://studio.example.ts.net:47821" },
+	},
+} :: any)
 local function find(list: { any }, id: string): number?
 	for i, item in list do
 		if item.id == id then
@@ -154,6 +187,18 @@ local function find(list: { any }, id: string): number?
 		end
 	end
 	return nil
+end
+
+-- The paired hosts as a copy that can be changed (a state's tables are
+-- read-only): each row cloned, the list and its active id with them.
+local function hosts_copy(): any
+	local now = direct_hosts:peek()
+	local d = table.clone(now)
+	d.hosts = {}
+	for _, h in now.hosts or {} do
+		table.insert(d.hosts, table.clone(h))
+	end
+	return d
 end
 
 local answers: { [string]: (arg: any) -> any } = {
@@ -322,6 +367,126 @@ local answers: { [string]: (arg: any) -> any } = {
 			return settled(nil, "outdated")
 		end
 		return settled(table.clone(d))
+	end,
+	["settings.direct_devices"] = function()
+		if direct_devices:peek() == "offline" then
+			return settled(nil, "offline")
+		end
+		return settled(table.clone(direct_devices:peek()))
+	end,
+	["settings.resolve_direct_device"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		-- (A copy that can be changed: the state's tables are read-only.)
+		local now = direct_devices:peek()
+		local d = table.clone(now)
+		d.devices = {}
+		for _, device in now.devices do
+			table.insert(d.devices, table.clone(device))
+		end
+		d.requests = {}
+		for _, ask in now.requests do
+			table.insert(d.requests, table.clone(ask))
+		end
+		if arg.kind == "approve" then
+			for i, ask in d.requests do
+				if ask.id == arg.id then
+					table.remove(d.requests, i)
+					table.insert(d.devices, { id = `dev_{#d.devices}`, name = ask.name, platform = ask.platform, pairedAt = os.time() })
+					break
+				end
+			end
+		elseif arg.kind == "refuse" then
+			for i, ask in d.requests do
+				if ask.id == arg.id then
+					table.remove(d.requests, i)
+					break
+				end
+			end
+		else
+			for i, device in d.devices do
+				if device.id == arg.id then
+					table.remove(d.devices, i)
+					break
+				end
+			end
+		end
+		direct_devices:set(d)
+		return settled({ ok = true })
+	end,
+	["settings.direct_hosts"] = function()
+		if direct_hosts:peek() == "offline" then
+			return settled(nil, "offline")
+		end
+		return settled(table.clone(direct_hosts:peek()))
+	end,
+	["settings.direct_discover"] = function()
+		if direct_scan:peek() == "offline" then
+			return settled(nil, "offline")
+		end
+		return settled(table.clone(direct_scan:peek()))
+	end,
+	["settings.direct_validate"] = function(arg: any)
+		local text = arg.pairing or ""
+		if string.find(text, "crosspond-sync://", 1, true) ~= 1 then
+			return settled(nil, "invalid")
+		end
+		-- (An address the fixture's tailnet does not have: nothing answers.)
+		local reachable = string.find(text, "gone.example", 1, true) == nil
+		return settled({
+			host = "devbox.example.ts.net",
+			port = 47821,
+			name = "devbox",
+			url = "https://devbox.example.ts.net:47821",
+			reachable = reachable,
+			problem = if reachable then nil else "unreachable",
+		})
+	end,
+	["settings.add_direct_host"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		local d = hosts_copy()
+		local address = "devbox.example.ts.net:47821"
+		table.insert(d.hosts, {
+			id = address,
+			name = arg.name or "devbox",
+			address = address,
+			platform = arg.platform,
+			active = false,
+			seenAt = nil,
+		})
+		direct_hosts:set(d)
+		return settled({ id = address, name = arg.name or "devbox", address = address, active = false })
+	end,
+	["settings.activate_direct_host"] = function(arg: any)
+		local d = hosts_copy()
+		d.active = arg.id
+		for _, h in d.hosts do
+			h.active = h.id == arg.id
+		end
+		direct_hosts:set(d)
+		return settled({ ok = true, active = arg.id })
+	end,
+	["settings.remove_direct_host"] = function(arg: any)
+		local d = hosts_copy()
+		for i, h in d.hosts do
+			if h.id == arg.id then
+				table.remove(d.hosts, i)
+				break
+			end
+		end
+		if d.active == arg.id then
+			d.active = if d.hosts[1] then d.hosts[1].id else nil
+		end
+		for _, h in d.hosts do
+			h.active = h.id == d.active
+		end
+		direct_hosts:set(d)
+		return settled({ ok = true })
 	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
@@ -761,6 +926,38 @@ ui.command {
 	title = "An engine too old for the pairing string",
 	run = function()
 		direct_sync:set("outdated" :: any)
+	end,
+}
+ui.command {
+	id = "settings_stub.no_tailnet",
+	title = "No tailnet to sweep",
+	run = function()
+		direct_scan:set({ provider = "none", hosts = {} } :: any)
+	end,
+}
+-- An engine that dials the edge (an account's, or a listener's own): a
+-- switch is saved but not in force until it is a viewer.
+ui.command {
+	id = "settings_stub.hosts_waiting",
+	title = "A host whose switch waits for this engine",
+	run = function()
+		-- (One field of its own: the state's tables are read-only, and the
+		-- rest of the answer stays as it is.)
+		direct_hosts:set_key({ "applies" }, false)
+	end,
+}
+ui.command {
+	id = "settings_stub.no_hosts",
+	title = "No paired hosts",
+	run = function()
+		direct_hosts:set({ hosts = {} } :: any)
+	end,
+}
+ui.command {
+	id = "settings_stub.no_devices_pairing",
+	title = "A host with no devices paired",
+	run = function()
+		direct_devices:set({ listening = true, name = "Mac Studio", port = 47821, devices = {}, requests = {} } :: any)
 	end,
 }
 ui.command {

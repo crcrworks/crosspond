@@ -895,9 +895,23 @@ local function filter_notice(): Node
 	)
 end
 
--- You, at the foot: your name, else your email; signed out, the
--- workspace's ("Local", as Crosspond's: kept on this device); nothing until the
--- engine has said which.
+-- This computer's name, as its own device row says it (issue #436 §4): the
+-- engine lists itself among the devices (`sessions.devices`, `here`), so the
+-- foot, the Devices page and a pairing string cannot disagree. Never
+-- `"Local"` — that is a connection scope, not a computer.
+local function machine_name(): string
+	for _, d in sessions.devices:get() or {} do
+		if d.here and d.name and d.name ~= "" then
+			return d.name
+		end
+	end
+	-- (No device row yet: the id the engine stamped this engine's own entry
+	-- with is still not a name, and an empty foot is worse than a plain one.)
+	return locale.s("shell.sidebar.this_machine")
+end
+
+-- You, at the foot: your name, else your email; signed out, this machine's
+-- name; nothing until the engine has said which.
 type User = { id: string?, name: string }
 local function user(): User
 	local u = auth.user:get()
@@ -913,7 +927,7 @@ local function user(): User
 	if auth.state:get() == "restoring" then
 		return { name = "" }
 	end
-	return { name = locale.s("shell.sidebar.local") }
+	return { name = machine_name() }
 end
 
 -- What stands over you at the foot: the engine's update notice (C's

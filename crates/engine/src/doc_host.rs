@@ -226,6 +226,25 @@ impl EdgeConfig {
         })
     }
 
+    /// A host this device paired with (issue #436 §3, ADR 0038): its whole
+    /// `crosspond-sync://host:port?token=…&pin=…` string, so this engine
+    /// dials that machine exactly as it dialed the edge — one pinned
+    /// certificate, one bearer, the same rooms.
+    ///
+    /// The string is a credential: nothing here prints it.
+    pub fn paired_host(pairing: &str, device_id: impl Into<String>) -> Result<Self, String> {
+        let paired = zeron_sync::direct::Pairing::parse(pairing.trim())?;
+        let tls = zeron_sync::direct::pinned_client_config(&paired.fingerprint)?;
+        let http = zeron_sync::direct::pinned_http_client(&paired.fingerprint)?;
+        Ok(Self {
+            url: paired.base_url(),
+            token: Arc::new(zeron_rpc::StaticToken(paired.token)),
+            device_id: device_id.into(),
+            tls: Some(tls),
+            http: Some(http),
+        })
+    }
+
     /// The HTTPS client every edge call should use: the pinned one in direct
     /// mode, the caller's default otherwise.
     pub fn http(&self) -> Option<&reqwest::Client> {

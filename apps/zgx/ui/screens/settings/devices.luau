@@ -10,14 +10,29 @@
 -- why instead. Cloud's machines aren't listed (they come and go with their
 -- sessions).
 --
--- Under the list, this host's direct sync (ADR 0038, ADR 0039): whether the
--- engine is serving its rooms itself, the address it advertises, and the
--- `crosspond-sync://host:port?token=…&pin=…` a device pastes to pair. The
--- string is the engine's (`GetDirectSync`, src/settings.rs) — the same one
--- `<data dir>/direct/pairing.txt` holds, never re-read from that file here,
--- since the engine knows the host it advertises and the file does not. It is
--- a credential: masked until Revealed, copied through the pasteboard, and
--- never put in a toast or a log.
+-- Under the list, direct sync (ADR 0038, ADR 0039, ADR 0081, issue #436):
+-- this host's side and this device's side of it.
+--
+-- The host's: the asks waiting for a decision (`ListDirectDevices`, approved
+-- or refused with `ResolveDirectDevice`), the devices it already lets in, and
+-- each one's Revoke behind a confirm. A device that stopped polling is still
+-- listed (a person can see who asked and left) but cannot be approved: the
+-- engine mints nothing for it.
+--
+-- The device's: the computers this device works with (`ListDirectHosts`), the
+-- one in use, switching (`ActivateDirectHost`, then a restart, since the
+-- engine dials its active host as it starts), forgetting one, a tailnet Scan
+-- (`ScanDirectHosts`), and a pasted pairing string checked through its own pin
+-- before it is kept (`ValidateDirectPairing`, `AddDirectHost`).
+--
+-- And the string itself: whether the engine is serving its rooms, the address
+-- it advertises, and the `crosspond-sync://host:port?token=…&pin=…` a device
+-- pastes to pair. The string is the engine's (`GetDirectSync`, src/settings.rs)
+-- — the same one `<data dir>/direct/pairing.txt` holds, never re-read from that
+-- file here, since the engine knows the host it advertises and the file does
+-- not. It is a credential: masked until Revealed, copied through the
+-- pasteboard, and never put in a toast or a log (as is a pasted one: nothing
+-- here reads one back).
 --
 -- The list is the engine's (account/sessions `now.devices`), a keyed
 -- `Settings.Each`, so a device coming online, renamed, or arriving changes
@@ -45,6 +60,8 @@ search.index(M.ID, ui.t("settings.devices.title"), ui.t("settings.devices.terms"
 	{ key = "devices", title = ui.t("settings.devices.rename_one.label"), terms = ui.t("settings.devices.rename_one.terms") },
 	{ key = "devices", title = ui.t("settings.devices.remove_one.label"), terms = ui.t("settings.devices.remove_one.terms") },
 	{ key = "direct_sync", title = ui.t("settings.devices.direct_sync.search_label"), terms = ui.t("settings.devices.direct_sync.terms") },
+	{ key = "pairing", title = ui.t("settings.devices.pairing.search_label"), terms = ui.t("settings.devices.pairing.terms") },
+	{ key = "connect", title = ui.t("settings.devices.connect.search_label"), terms = ui.t("settings.devices.connect.terms") },
 })
 
 local PLATFORMS: { [string]: string } = {
@@ -362,11 +379,99 @@ local function list_kind(list: State<{ sessions.Device }>): string
 	return if s == "offline" then "offline" elseif s == "ready" then "none" else "loading"
 end
 
--- Direct sync ─────────────────────────────────────────────────────────────
+-- This host: the devices it lets in, and the asks waiting for a person ──
 --
--- This host's pairing string (ADR 0038, ADR 0039): the engine answers it
--- (`GetDirectSync`), the same string `<data dir>/direct/pairing.txt` holds.
--- The answer is `{enabled, host, port, fingerprint, pairing, loopback}`.
+-- Direct sync (ADR 0038, ADR 0077): when this engine serves its rooms itself,
+-- another device pairs with it by one string and asks once to be let in. The
+-- host's side is three things a person at this machine does (issue #436):
+--
+--   * approve or refuse an ask (a device that just pasted the string),
+--   * see who is paired, and revoke one — one click, one device, and the
+--     sockets it already holds go with it,
+--   * copy this computer's pairing string for the next device.
+--
+-- The list is the engine's (`ListDirectDevices`, src/settings.rs): it never
+-- carries a bearer, only names and when. A decision is `ResolveDirectDevice`.
+
+type DirectDevice = {
+	id: string,
+	name: string,
+	platform: string?,
+	pairedAt: number?,
+	isHost: boolean?,
+	legacy: boolean?,
+}
+type DirectAsk = {
+	id: string,
+	name: string,
+	platform: string?,
+	requestedAt: number?,
+	live: boolean?,
+}
+type DirectDevices = {
+	listening: boolean?,
+	name: string?,
+	port: number?,
+	fingerprint: string?,
+	devices: { DirectDevice }?,
+	requests: { DirectAsk }?,
+}
+
+local direct_devices = ui.state("settings_direct_devices", nil :: DirectDevices?)
+local direct_devices_error = ui.state("settings_direct_devices_error", nil :: string?)
+-- The ask or device a decision is in flight for (so its button says so), and
+-- the device being revoked behind its confirm.
+local deciding = ui.state("settings_direct_deciding", "")
+local revoking = ui.state("settings_direct_revoking", "")
+local revoke_open = ui.state("settings_direct_revoke_open", false)
+local revoke_name = ui.state("settings_direct_revoke_name", "")
+
+local function load_direct_devices()
+	host.call("settings.direct_devices"):after(function(v: any)
+		direct_devices:set(v :: DirectDevices?)
+		direct_devices_error:set(nil)
+	end, function(err: any)
+		direct_devices_error:set(if type(err) == "string" then err else tostring(err))
+	end)
+end
+
+-- Approve or refuse one ask; revoke one device. `kind` is "approve",
+-- "refuse" or "revoke".
+local function decide(id: string, kind: string)
+	if deciding:peek() ~= "" then
+		return
+	end
+	deciding:set(id)
+	host.call("settings.resolve_direct_device", { id = id, kind = kind }):after(function()
+		deciding:set("")
+		load_direct_devices()
+	end, function(err: any)
+		deciding:set("")
+		toast.show {
+			title = ui.t("settings.devices.pairing.couldnt"):get(),
+			body = why(err),
+			tone = "danger",
+		}
+		load_direct_devices()
+	end)
+end
+
+local function revoke()
+	local id = revoking:peek()
+	if id == "" then
+		return
+	end
+	decide(id, "revoke")
+	ui.batch(function()
+		revoking:set("")
+		revoke_open:set(false)
+	end)
+end
+
+-- This host's pairing string, asked once a visit (ADR 0038, ADR 0039): the
+-- engine answers it (`GetDirectSync`), the same string
+-- `<data dir>/direct/pairing.txt` holds. `{enabled, host, port, fingerprint,
+-- pairing, loopback}`.
 type DirectSync = {
 	enabled: boolean,
 	host: string?,
@@ -376,8 +481,6 @@ type DirectSync = {
 	loopback: boolean?,
 }
 
--- Asked once a visit (not on every rebuild): the string is a credential and
--- nothing here can change it.
 local direct_sync = ui.state("settings_direct_sync", nil :: DirectSync?)
 local direct_error = ui.state("settings_direct_sync_error", nil :: string?)
 -- Revealed for this visit only: off again on the next, and never kept.
@@ -570,6 +673,609 @@ local function direct_section(): Node
 	}
 end
 
+-- What this host lets in ──────────────────────────────────────────────────
+--
+-- The asks waiting for a person, then the devices already paired. An ask is
+-- approvable while the device is still polling (`live`); one that gave up is
+-- listed (a person can see who asked) but its Approve says why it can't. A
+-- revoke is one device, behind a confirm, and its live sockets go with it.
+local function platform_name(platform: string?): string
+	return PLATFORMS[platform or ""] or platform or ""
+end
+
+local function ask_row(_a: DirectAsk, _i: number, a: State<DirectAsk>): Node
+	local id = a:peek().id
+	return ds.Settings.Row {
+		label = function(): string
+			return a:get().name
+		end,
+		description = function(): string
+			local parts = { ui.t("settings.devices.pairing.wants_to_pair"):get() }
+			local platform = platform_name(a:get().platform)
+			if platform ~= "" then
+				table.insert(parts, platform)
+			end
+			if a:get().live == false then
+				table.insert(parts, ui.t("settings.devices.pairing.stopped_waiting"):get())
+			end
+			return table.concat(parts, " · ")
+		end,
+		lead = ds.Icon { name = if a:peek().platform == "ios" or a:peek().platform == "android" then "smartphone" else "laptop", size = 18 },
+		control = ui.row {
+			gap = "$space.2",
+			items = "center",
+			ds.Button {
+				ui.t("settings.devices.pairing.refuse"),
+				tone = "ghost",
+				size = "sm",
+				disabled = function(): boolean
+					return deciding:get() ~= ""
+				end,
+				on_click = function()
+					decide(id, "refuse")
+				end,
+			},
+			ds.Button {
+				ui.t("settings.devices.pairing.approve"),
+				tone = "primary",
+				size = "sm",
+				disabled = function(): boolean
+					return a:get().live == false or deciding:get() ~= ""
+				end,
+				on_click = function()
+					decide(id, "approve")
+				end,
+			},
+		},
+	}
+end
+
+local function paired_row(_d: DirectDevice, _i: number, d: State<DirectDevice>): Node
+	local id = d:peek().id
+	local host_row = d:peek().isHost == true
+	return ds.Settings.Row {
+		label = function(): string
+			return d:get().name
+		end,
+		description = function(): string
+			local parts = {}
+			local platform = platform_name(d:get().platform)
+			if platform ~= "" then
+				table.insert(parts, platform)
+			end
+			if d:get().legacy then
+				table.insert(parts, ui.t("settings.devices.pairing.legacy"):get())
+			elseif d:get().pairedAt then
+				table.insert(parts, ui.t("settings.devices.pairing.paired_at", {
+					ago = status.ago(math.max(0, os.time() - (d:get().pairedAt or 0))),
+				}):get())
+			end
+			return table.concat(parts, " · ")
+		end,
+		lead = ds.Icon { name = if d:peek().isHost then "remote-server" else (if d:peek().platform == "ios" or d:peek().platform == "android" then "smartphone" else "laptop"), size = 18 },
+		badge = if host_row then ds.Badge { ui.t("settings.devices.this_device"), size = "sm" } else nil,
+		control = if host_row
+			then ds.Badge { ui.t("settings.devices.pairing.host"), size = "sm" }
+			else ds.Button {
+				ui.t("settings.devices.pairing.revoke"),
+				tone = "ghost",
+				size = "sm",
+				disabled = function(): boolean
+					return deciding:get() ~= ""
+				end,
+				on_click = function()
+					revoking:set(id)
+					revoke_name:set(d:peek().name)
+					revoke_open:set(true)
+				end,
+			},
+	}
+end
+
+-- The host's section: the asks waiting for a decision, and the devices it
+-- already lets in. A host whose listener is off has neither, and the Direct
+-- sync section below says how to turn one on.
+local function host_section(): Node
+	local function asks(): { DirectAsk }
+		return (direct_devices:get() or {}).requests or {}
+	end
+	local function paired(): { DirectDevice }
+		return (direct_devices:get() or {}).devices or {}
+	end
+	local function says_off(): boolean
+		local d = direct_devices:get()
+		return d ~= nil and d.listening ~= true
+	end
+	return ds.Settings.Section {
+		title = ui.t("settings.devices.pairing.title"),
+		ui.show(function(): boolean
+			return direct_devices_error:get() ~= nil
+		end, ds.Callout {
+			tone = "danger",
+			title = function(): string
+				local word = direct_devices_error:get()
+				if word == "outdated" then
+					return locale.s("settings.devices.direct_sync.unavailable")
+				end
+				return locale.s("settings.devices.direct_sync.failed")
+			end,
+		}),
+		-- (A host whose listener is off has nothing to approve: the string
+		-- section below says how to turn one on.)
+		ui.show(function(): boolean
+			return direct_devices:get() == nil and direct_devices_error:get() == nil
+		end, ds.Settings.Group {
+			ds.SkeletonRow { title = 120, line = 190 },
+			ds.SkeletonRow { title = 90, line = 160, trail = 60 },
+		}),
+		ui.show(function(): boolean
+			return #asks() > 0
+		end, ds.Settings.Group {
+			ds.Settings.Each(ui.computed(asks), ask_row, {
+				key = function(a: DirectAsk): string
+					return a.id
+				end,
+			}),
+		}),
+		ui.show(function(): boolean
+			return direct_devices:get() ~= nil and not says_off() and #paired() > 0
+		end, ds.Settings.Group {
+			ds.Settings.Each(ui.computed(paired), paired_row, {
+				key = function(d: DirectDevice): string
+					return d.id
+				end,
+			}),
+		}),
+		ui.show(function(): boolean
+			return direct_devices:get() ~= nil and not says_off() and #paired() == 0
+		end, ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.devices.pairing.none"),
+				description = ui.t("settings.devices.pairing.none_description"),
+				icon = "users-group-rounded",
+			},
+		}),
+		ui.show(function(): boolean
+			return direct_devices:get() ~= nil and not says_off() and #asks() == 0
+		end, ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.devices.pairing.no_asks"),
+				description = ui.t("settings.devices.pairing.no_asks_description"),
+				icon = "lock-keyhole-unlocked",
+			},
+		}),
+	}
+end
+
+-- The hosts this device works with ────────────────────────────────────────
+--
+-- Direct sync's other half (issue #436 §2, §3): the machines this device has
+-- paired with (one is in use now), the ones on the tailnet that answered as
+-- Crosspond hosts and are not paired yet, and a pasted
+-- `crosspond-sync://host:port?token=…&pin=…` string. A host's row is its
+-- machine name and the address it dials; switching is one click and starts
+-- this engine again on the other host (`ActivateDirectHost`). A pairing
+-- string is a credential: the field takes it, the engine probes its pin and
+-- keeps it, and nothing here reads one back.
+
+local direct = require("@account/direct_hosts")
+
+local paste = ui.state("settings_direct_paste", "")
+local paste_open = ui.state("settings_direct_paste_open", false)
+local paste_busy = ui.state("settings_direct_paste_busy", false)
+local paste_error = ui.state("settings_direct_paste_error", nil :: string?)
+-- What the string names, once the engine has been asked: shown before it is
+-- kept, so a mistyped address or a host that is away is said here.
+local checked = ui.state("settings_direct_checked", nil :: any)
+local checking = ui.state("settings_direct_checking", false)
+-- The host a removal is being confirmed for.
+local forgetting = ui.state("settings_direct_forgetting", "")
+local forget_open = ui.state("settings_direct_forget_open", false)
+local forgetting_name = ui.state("settings_direct_forgetting_name", "")
+
+local function checked_name(): string
+	local c = checked:get()
+	if not c then
+		return ""
+	end
+	return (c.name or c.host or "") .. ":" .. tostring(c.port or "")
+end
+
+-- `parsed`: the answer `ValidateDirectPairing` gives, or a word for why not.
+local function validate(text: string)
+	local trimmed = string.match(text, "^%s*(.-)%s*$") or ""
+	if trimmed == "" then
+		checked:set(nil)
+		paste_error:set(nil)
+		return
+	end
+	checking:set(true)
+	paste_error:set(nil)
+	direct.validate(trimmed):after(function(answer: any)
+		ui.batch(function()
+			checking:set(false)
+			checked:set(answer)
+			if answer.reachable == false then
+				paste_error:set(locale.s("settings.devices.connect.unreachable"))
+			else
+				paste_error:set(nil)
+			end
+		end)
+	end, function(err: any)
+		ui.batch(function()
+			checking:set(false)
+			checked:set(nil)
+			paste_error:set(locale.s("settings.devices.connect.invalid"))
+		end)
+	end)
+end
+
+local function connect()
+	local text = paste:peek()
+	if paste_busy:peek() or text == "" then
+		return
+	end
+	local c = checked:peek()
+	if c == nil or c.reachable == false then
+		validate(text)
+		return
+	end
+	paste_busy:set(true)
+	paste_error:set(nil)
+	direct.add(text, c.name, c.platform):after(function()
+		ui.batch(function()
+			paste_busy:set(false)
+			paste:set("")
+			checked:set(nil)
+			paste_open:set(false)
+		end)
+		toast.show { title = ui.t("settings.devices.connect.added"):get(), body = checked_name(), tone = "success" }
+	end, function(err: any)
+		ui.batch(function()
+			paste_busy:set(false)
+			paste_error:set(why(err))
+		end)
+	end)
+end
+
+local function forget()
+	local id = forgetting:peek()
+	if id == "" then
+		return
+	end
+	direct.remove(id):after(function()
+		ui.batch(function()
+			forgetting:set("")
+			forget_open:set(false)
+		end)
+	end, function(err: any)
+		ui.batch(function()
+			forget_open:set(false)
+		end)
+		toast.show { title = ui.t("settings.devices.connect.couldnt_forget"):get(), body = why(err), tone = "danger" }
+	end)
+end
+
+local function host_row(_h: direct.PairedHost, _i: number, h: State<direct.PairedHost>): Node
+	local id = h:peek().id
+	return ds.Settings.Row {
+		label = function(): string
+			return h:get().name
+		end,
+		description = function(): string
+			local parts = { h:get().address }
+			local platform = PLATFORMS[h:get().platform or ""]
+			if platform then
+				table.insert(parts, platform)
+			end
+			if h:get().active then
+				table.insert(parts, ui.t("settings.devices.connect.in_use"):get())
+			elseif h:get().seenAt then
+				table.insert(parts, ui.t("settings.devices.connect.last_reached", {
+					ago = status.ago(math.max(0, os.time() - (h:get().seenAt or 0))),
+				}):get())
+			end
+			return table.concat(parts, " · ")
+		end,
+		lead = ds.Icon { name = if h:peek().platform == "linux" then "remote-server" else "laptop", size = 18 },
+		badge = if h:peek().active then ds.Badge { ui.t("settings.devices.connect.current"), size = "sm" } else nil,
+		control = ui.row {
+			gap = "$space.2",
+			items = "center",
+			-- (The host in use has no switch: it is the one already worked
+			-- through.)
+			if h:peek().active
+				then nil
+				else ds.Button {
+					ui.t("settings.devices.connect.switch"),
+					tone = "secondary",
+					size = "sm",
+					on_click = function()
+						direct.activate(id)
+					end,
+				},
+			ds.IconButton {
+				icon = "trash-bin-minimalistic",
+				label = ui.t("settings.devices.connect.forget_one", { name = h:peek().name }),
+				size = "sm",
+				tone = "quiet",
+				on_click = function()
+					forgetting:set(id)
+					forgetting_name:set(h:peek().name)
+					forget_open:set(true)
+				end,
+			},
+		},
+	}
+end
+
+local function found_row(_d: direct.Discovered, _i: number, d: State<direct.Discovered>): Node
+	local host = d:peek()
+	local busy = ui.use_state(false)
+	return ds.Settings.Row {
+		label = function(): string
+			return d:get().name
+		end,
+		description = function(): string
+			local parts = { `{d:get().host}:{d:get().port}` }
+			local platform = PLATFORMS[d:get().platform or ""]
+			if platform then
+				table.insert(parts, platform)
+			end
+			table.insert(parts, ui.t("settings.devices.connect.not_paired"):get())
+			return table.concat(parts, " · ")
+		end,
+		lead = ds.Icon { name = if d:peek().platform == "linux" then "remote-server" else "laptop", size = 18 },
+		control = ds.Button {
+			ui.t("settings.devices.connect.pair"),
+			tone = "secondary",
+			size = "sm",
+			busy = busy,
+			on_click = function()
+				if busy:peek() then
+					return
+				end
+				busy:set(true)
+				-- (Discovery proves the address, not the bearer: pairing is
+				-- still one pasted string, which this asks for.)
+				ui.batch(function()
+					paste:set("")
+					checked:set(nil)
+					paste_open:set(true)
+					paste_error:set(ui.t("settings.devices.connect.paste_to_pair", { name = host.name }):get())
+				end)
+				busy:set(false)
+			end,
+		},
+	}
+end
+
+-- The paste sheet: the string, what it names once asked, and Connect.
+local function paste_form(): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.2",
+		ds.TextField {
+			value = paste,
+			name = ui.t("settings.devices.connect.paste"),
+			placeholder = "crosspond-sync://…",
+			mono = true,
+			w_full = true,
+			id = "settings-direct-paste",
+			on_change = function(text: string)
+				paste:set(text)
+				checked:set(nil)
+				paste_error:set(nil)
+			end,
+		},
+		ui.show(function(): boolean
+			return paste_error:get() ~= nil
+		end, small_text(function(): string
+			return paste_error:get() or ""
+		end)),
+		ui.show(function(): boolean
+			return checked:get() ~= nil and checked:get().reachable ~= false
+		end, small_text(function(): string
+			local c = checked:get()
+			if c == nil then
+				return ""
+			end
+			return ui.t("settings.devices.connect.checked", {
+				name = c.name or c.host or "",
+				address = `{c.host}:{c.port}`,
+			}):get()
+		end)),
+		ui.row {
+			w_full = true,
+			justify = "end",
+			gap = "$space.2",
+			ds.Button {
+				ui.t("settings.devices.connect.check"),
+				tone = "ghost",
+				size = "sm",
+				busy = checking,
+				disabled = function(): boolean
+					return (string.match(paste:get(), "%S") == nil) or paste_busy:get()
+				end,
+				on_click = function()
+					validate(paste:peek())
+				end,
+			},
+			ds.Button {
+				ui.t("settings.devices.connect.connect"),
+				tone = "primary",
+				size = "sm",
+				busy = paste_busy,
+				disabled = function(): boolean
+					local c = checked:get()
+					return c == nil or c.reachable == false
+				end,
+				on_click = connect,
+			},
+		},
+	}
+end
+
+local function connect_section(): Node
+	local function hosts(): { direct.PairedHost }
+		return direct.hosts:get()
+	end
+	local function found(): { direct.Discovered }
+		return direct.scan:get() or {}
+	end
+	return ds.Settings.Section {
+		title = ui.t("settings.devices.connect.title"),
+		ui.show(function(): boolean
+			return direct.error:get() ~= nil and #hosts() == 0
+		end, ds.Callout {
+			tone = "danger",
+			title = function(): string
+				local word = direct.error:get()
+				if word == "outdated" then
+					return locale.s("settings.devices.connect.unavailable")
+				elseif word == "offline" then
+					return locale.s("settings.engine.offline")
+				end
+				return locale.s("settings.devices.connect.failed")
+			end,
+		}),
+		ui.show(function(): boolean
+			return direct.status:get() == "loading" and #hosts() == 0
+		end, ds.Settings.Group {
+			ds.SkeletonRow { title = 120, line = 170 },
+		}),
+		ui.show(function(): boolean
+			return #hosts() > 0
+		end, ds.Settings.Group {
+			ds.Settings.Each(direct.hosts, host_row, {
+				key = function(h: direct.PairedHost): string
+					return h.id
+				end,
+			}),
+		}),
+		-- (The engine dials the edge (an account's, or a listener's own), so a
+		-- switch is written but not in force: said, rather than a button that
+		-- looked like it changed something.)
+		ui.show(function(): boolean
+			return not direct.applies:get() and #hosts() > 0
+		end, ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.devices.connect.waiting"),
+				description = ui.t("settings.devices.connect.waiting_description"),
+				icon = "info-circle",
+			},
+		}),
+		-- (No host yet: what this page is for, and the way in below.)
+		ui.show(function(): boolean
+			return direct.status:get() ~= "loading" and #hosts() == 0 and not paste_open:get()
+		end, ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.devices.connect.none"),
+				description = ui.t("settings.devices.connect.none_description"),
+				icon = "remote-server",
+			},
+		}),
+		-- The tailnet: found hosts come here, unpaired, and a sweep is the
+		-- only thing that costs a second.
+		ds.Settings.Group {
+			ui.show(function(): boolean
+				return direct.scanning:get()
+			end, ds.Settings.Row {
+				label = ui.t("settings.devices.connect.scanning"),
+				description = ui.t("settings.devices.connect.scanning_description"),
+				icon = "refresh",
+			}),
+			ui.show(function(): boolean
+				return not direct.scanning:get() and #found() > 0
+			end, ds.Settings.Each(ui.computed(found), found_row, {
+				key = function(d: direct.Discovered): string
+					return `{d.host}:{d.port}`
+				end,
+			})),
+			ui.show(function(): boolean
+				return not direct.scanning:get()
+					and direct.scan:get() ~= nil
+					and #found() == 0
+					and direct.scan_error:get() == nil
+			end, ds.Settings.Row {
+				label = function(): string
+					return if direct.provider:get() == "none"
+						then ui.t("settings.devices.connect.no_tailnet"):get()
+						else ui.t("settings.devices.connect.nothing_found"):get()
+				end,
+				description = function(): string
+					return if direct.provider:get() == "none"
+						then ui.t("settings.devices.connect.no_tailnet_description"):get()
+						else ui.t("settings.devices.connect.nothing_found_description"):get()
+				end,
+				icon = "wifi-off",
+				control = ds.Button {
+					ui.t("settings.devices.connect.scan"),
+					tone = "secondary",
+					size = "sm",
+					on_click = direct.discover,
+				},
+			}),
+			ui.show(function(): boolean
+				return direct.scan:get() == nil and not direct.scanning:get()
+			end, ds.Settings.Row {
+				label = ui.t("settings.devices.connect.tailnet"),
+				description = ui.t("settings.devices.connect.tailnet_description"),
+				icon = "wifi-off",
+				control = ds.Button {
+					ui.t("settings.devices.connect.scan"),
+					tone = "secondary",
+					size = "sm",
+					on_click = direct.discover,
+				},
+			}),
+			ui.show(function(): boolean
+				return direct.scan_error:get() ~= nil
+			end, ds.Settings.Row {
+				label = ui.t("settings.devices.connect.scan_failed"),
+				description = function(): string
+					return direct.scan_error:get() or ""
+				end,
+				icon = "wifi-off",
+				control = ds.Button {
+					ui.t("settings.devices.connect.scan"),
+					tone = "secondary",
+					size = "sm",
+					on_click = direct.discover,
+				},
+			}),
+		},
+		-- The string: the way in that needs no tailnet at all.
+		ds.Settings.Group {
+			ds.Settings.Row {
+				label = ui.t("settings.devices.connect.paste_title"),
+				description = ui.t("settings.devices.connect.paste_description"),
+				icon = "remote-server",
+				stacked = true,
+				control = ui.column {
+					w_full = true,
+					gap = "$space.2",
+					ui.show(function(): boolean
+						return not paste_open:get()
+					end, ui.row {
+						justify = "end",
+						w_full = true,
+						ds.Button {
+							ui.t("settings.devices.connect.add"),
+							tone = "secondary",
+							size = "sm",
+							on_click = function()
+								paste_open:set(true)
+							end,
+						},
+					}),
+					ui.show(paste_open, paste_form()),
+				},
+			},
+		},
+	}
+end
+
 function M.view(): Node
 	local list = ui.computed(function(): { sessions.Device }
 		return sessions.computers(sessions.devices:get())
@@ -583,6 +1289,10 @@ function M.view(): Node
 		-- (A string revealed on the last visit is masked again here.)
 		direct_revealed:set(false)
 		load_direct()
+		-- The host's devices and asks, and the hosts this device works with
+		-- (issue #436): both asked once a visit, and again after a decision.
+		load_direct_devices()
+		direct.load(true)
 	end)
 	return ui.column {
 		w_full = true,
@@ -630,7 +1340,9 @@ function M.view(): Node
 					end, { w_full = true, enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 60 }, mode = "wait" }),
 				}
 			),
-			direct_section(),
+			search.anchor("pairing", host_section()),
+			search.anchor("direct_sync", direct_section()),
+			search.anchor("connect", connect_section()),
 		},
 		ds.Dialog {
 			open = removing_open,
@@ -647,6 +1359,40 @@ function M.view(): Node
 					return removing_busy:get()
 				end,
 				on_click = remove,
+			},
+		},
+		-- Revoking a device this host let in: one device, and its live
+		-- sockets go with it (ADR 0077).
+		ds.Dialog {
+			open = revoke_open,
+			title = (function(): string
+				return ui.t("settings.devices.pairing.revoke_title", { name = revoke_name:get() }):get()
+			end) :: any,
+			body = ui.t("settings.devices.pairing.revoke_body"),
+			tone = "danger",
+			size = "sm",
+			confirm = {
+				label = ui.t("settings.devices.pairing.revoke_confirm"),
+				keep_open = true,
+				busy = function(): boolean
+					return deciding:get() ~= ""
+				end,
+				on_click = revoke,
+			},
+		},
+		-- Forgetting a host this device paired with: its string goes, the
+		-- host itself is unchanged.
+		ds.Dialog {
+			open = forget_open,
+			title = (function(): string
+				return ui.t("settings.devices.connect.forget_title", { name = forgetting_name:get() }):get()
+			end) :: any,
+			body = ui.t("settings.devices.connect.forget_body"),
+			tone = "danger",
+			size = "sm",
+			confirm = {
+				label = ui.t("settings.devices.connect.forget_confirm"),
+				on_click = forget,
 			},
 		},
 	}

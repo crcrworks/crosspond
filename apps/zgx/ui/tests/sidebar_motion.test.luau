@@ -177,7 +177,9 @@ test("a group folds and opens in one motion: the rows under it never pass their 
 	app:set_state("screens/shell/sidebar.luau::shell_sidebar_organize", { "project", "device" })
 	app:frames(40)
 	local function inner()
-		app:click(`{SIDE} >> role:button "MacBook Pro"`)
+		-- (The list's group header, not the foot: the foot's own name is this
+		-- computer's, which is also the device a group here is named for.)
+		app:click(`{SIDE} >> #sidebar >> role:button "MacBook Pro"`)
 	end
 	clean(track(app, SIDE, "Borealis", inner, 45), "inner close")
 	clean(track(app, SIDE, "Borealis", inner, 45), "inner open")

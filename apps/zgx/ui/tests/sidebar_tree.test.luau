@@ -7,7 +7,10 @@
 -- reordered by their handles (dragged) or by ⌥↑ ⌥↓. On the shell in
 -- ui/shell_fixture.luau, with Atlas on two devices (`atlas_on_box`).
 
-local SIDE = "#shell-sidebar"
+-- The list alone: `#sidebar` is the sessions, and the foot (this computer's
+-- name) is the account's, which can be the very name a device group here
+-- carries.
+local SIDE = "#shell-sidebar >> #sidebar"
 local K = "screens/shell/sidebar.luau::"
 
 local function open(): any
