@@ -142,6 +142,12 @@ plutil -lint "$PLIST" >/dev/null
 # The GUI machine's operation helper (issue #412): a guest binary the engine
 # installs from beside itself at boot. `Supervisor::shipped_helper` looks in
 # `Contents/MacOS` and `Contents/Resources`.
+#
+# The **runtime** (smolvm) is deliberately not in this bundle (issue #474): the
+# engine fetches upstream's pinned, checksum-verified release into the data dir
+# on first use. That keeps its dylibs out of the app's hardened runtime and
+# notarization on every release — no entitlement or signing change is needed
+# here when the pinned version moves.
 DESKTOP_HELPER="${DESKTOP_HELPER:-$ROOT/crates/desktop/helper/dist/zeron-atspi-helper}"
 if [[ -f "$DESKTOP_HELPER" ]]; then
   install -m 755 "$DESKTOP_HELPER" "$APP/Contents/MacOS/zeron-atspi-helper"

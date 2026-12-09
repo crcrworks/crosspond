@@ -1285,6 +1285,21 @@ impl EngineCore {
             // Then reclaim what a previous engine left behind, and keep the
             // reaper going.
             desktops.boot(None).await;
+            // The runtime (issue #474): say what a start will use, without
+            // fetching anything. A clean install has neither a runtime nor a
+            // helper yet, so this is an info line, not a warning; the first
+            // `desktop` call is what downloads the pinned release.
+            match desktops.runtime_status().await {
+                Some(status) => tracing::info!(
+                    state = %status.state,
+                    path = status.path.as_deref().unwrap_or("-"),
+                    "desktop: GUI machine runtime"
+                ),
+                None => tracing::info!(
+                    version = zeron_desktop::SMOLVM_VERSION,
+                    "desktop: no GUI machine runtime yet; the first \"desktop\" call fetches it"
+                ),
+            }
             loop {
                 tokio::time::sleep(crate::rpc::desktop::REAP_EVERY).await;
                 let open = |owner: &str, is_task: bool| -> bool {

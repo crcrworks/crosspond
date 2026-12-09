@@ -6,11 +6,13 @@
 //! **task** (or, without a task, each thread) one Linux GUI machine, started on
 //! the first `desktop` call and used through it until the work is done.
 //!
-//! The machine is a smolvm microVM, an **external runtime**: smolvm is fetched
-//! and verified by `scripts/desktop/install-smolvm.sh`, not bundled. Its
-//! bundled `libkrunfw` carries a Linux kernel under GPL-2.0, so Crosspond
-//! (MIT) points at it instead of redistributing it — and the bundled kernel is
-//! never the copy on this disk that a person is asked to trust.
+//! The machine is a smolvm microVM, an **external runtime**: smolvm is
+//! upstream's release, fetched and verified by the engine on first use
+//! ([`crate::runtime`], issue #474) into `{data dir}/runtime/smolvm-<version>`,
+//! not bundled. Its bundled `libkrunfw` carries a Linux kernel under GPL-2.0,
+//! so Crosspond (MIT) points at it instead of redistributing it — and the
+//! bundled kernel is never the copy on this disk that a person is asked to
+//! trust.
 //!
 //! What is guaranteed here, in the order a reviewer should check it:
 //!
@@ -33,6 +35,17 @@
 //! start. Its version must equal the engine's ([`Supervisor::helper_version`]):
 //! a machine running a helper from another build is stopped rather than used,
 //! because the two halves of the protocol are deployed as one.
+//!
+//! # Where the runtime comes from (issue #474)
+//!
+//! Three answers, in this order, and [`Supervisor::runtime`] is the one place
+//! that decides them: an explicit [`DesktopSettings::smolvm`] (a path, or a
+//! word on `PATH` — the developer's and the offline machine's answer); else
+//! the pinned runtime this engine fetched into the data dir; else a fetch,
+//! on the first `desktop` call that needs a machine, from a pinned and
+//! checksum-verified archive ([`crate::runtime`]). `PATH` is still looked at
+//! last so a hand-installed `scripts/desktop/install-smolvm.sh` keeps working
+//! untouched.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -47,6 +60,7 @@ use crate::environment::{
     DEFAULT_IMAGE, DesktopSettings, HELPER_BINARY, HELPER_MOUNT, LaunchSpec, START_SCRIPT,
 };
 use crate::rfb::{Framebuffer, RfbClient};
+use crate::runtime::RuntimeStatus;
 
 /// The state a machine can be in. The words match the Cloud provider contract
 /// (`edge/src/cloud/sandbox-provider.ts`) so a UI can draw both the same way.
@@ -171,6 +185,13 @@ pub struct Supervisor {
     takeovers: Mutex<HashSet<String>>,
     /// How long ago a machine was last used; a test may move it forward.
     clock: Clock,
+    /// The runtime a start would use, and how a bootstrap of it is going
+    /// (issue #474): `None` until someone asks, so a device that never opens
+    /// a machine never looks at the network.
+    runtime: Arc<Mutex<Option<RuntimeStatus>>>,
+    /// One bootstrap at a time: two owners starting at once share the one
+    /// download rather than racing two into the same folder.
+    bootstrapping: Mutex<()>,
     /// Whether a start waits for the display port to answer. A caller with a
     /// fake runtime (tests) turns the wait off; production always waits.
     display_probe: std::sync::atomic::AtomicBool,
@@ -218,6 +239,8 @@ impl Supervisor {
             tickets: Mutex::new(HashMap::new()),
             takeovers: Mutex::new(HashSet::new()),
             clock: Clock::default(),
+            runtime: Arc::new(Mutex::new(None)),
+            bootstrapping: Mutex::new(()),
             display_probe: std::sync::atomic::AtomicBool::new(true),
         })
     }
@@ -235,6 +258,11 @@ impl Supervisor {
         std::fs::write(DesktopSettings::path(&self.data_dir), bytes)
             .map_err(|err| DesktopError::Io(format!("can't write the desktop settings: {err}")))?;
         *self.settings.lock().await = settings;
+        // The answer to "which runtime?" depends on `smolvm` (issue #474), so a
+        // remembered answer is stale the moment the setting changes: forget it
+        // rather than keep pointing a start at the runtime the person just
+        // replaced.
+        *self.runtime.lock().await = None;
         Ok(())
     }
 
@@ -380,7 +408,63 @@ impl Supervisor {
         }
         let (width, height) = settings.dimensions();
         let slot = self.next_port(&settings).await?;
-        let mut spec = LaunchSpec::new(owner, &settings, &self.helper_dir, &self.engine_id);
+        // The row goes in **before** the runtime is resolved, so a clean
+        // install's first fetch is visible as a machine being provisioned
+        // instead of a status that says there is none (issue #474): the pane
+        // reads `DesktopStatus` while `desktop start` is still downloading.
+        // Its machine name is a placeholder — nothing of it reaches smolvm —
+        // and the real one replaces it below, once there is a runtime to
+        // start it with.
+        let placeholder = LaunchSpec::named(
+            &format!("crosspond-{}", crate::environment::slug(owner)),
+            owner,
+            &settings,
+            &self.helper_dir,
+            &self.engine_id,
+            "smolvm",
+        );
+        let mut machine = Desktop {
+            owner: owner.to_owned(),
+            is_task,
+            machine: placeholder.name,
+            state: State::Provisioning,
+            reason: None,
+            vnc_port: slot,
+            width,
+            height,
+            helper_version: None,
+            started_at: chrono::Utc::now(),
+            last_used: None,
+            worktree: None,
+        };
+        self.machines
+            .lock()
+            .await
+            .insert(owner.to_owned(), machine.clone());
+        // Now the runtime: an explicit setting, the fetched copy, `PATH`, else
+        // a bootstrap whose progress `runtime_status` reports.
+        let program = match self.program().await {
+            Ok(program) => program,
+            Err(err) => {
+                // Nothing to start with: the row keeps the reason, so the pane
+                // says why rather than nothing at all.
+                machine.state = State::Error;
+                machine.reason = Some(err.to_string());
+                self.machines
+                    .lock()
+                    .await
+                    .insert(owner.to_owned(), machine.clone());
+                return Err(err);
+            }
+        };
+        let mut spec = LaunchSpec::named(
+            &format!("crosspond-{}", crate::environment::slug(owner)),
+            owner,
+            &settings,
+            &self.helper_dir,
+            &self.engine_id,
+            &program,
+        );
         spec.vnc_port = slot;
         // Only a folder a caller explicitly named: the machine has no other
         // view of this host. It may have been recorded on an earlier row (a
@@ -399,20 +483,8 @@ impl Supervisor {
         if let Some(worktree) = worktree.as_deref() {
             spec.share(worktree, "/workspace");
         }
-        let machine = Desktop {
-            owner: owner.to_owned(),
-            is_task,
-            machine: spec.name.clone(),
-            state: State::Provisioning,
-            reason: None,
-            vnc_port: slot,
-            width,
-            height,
-            helper_version: None,
-            started_at: chrono::Utc::now(),
-            last_used: None,
-            worktree,
-        };
+        machine.machine = spec.name.clone();
+        machine.worktree = worktree;
         self.machines
             .lock()
             .await
@@ -423,6 +495,7 @@ impl Supervisor {
             Ok(()) => {
                 if let Some(machine) = machines.get_mut(owner) {
                     machine.state = State::Ready;
+                    machine.reason = None;
                     machine.last_used = Some(self.clock.now());
                 }
                 Ok(machines.get(owner).cloned().unwrap_or(machine))
@@ -603,9 +676,24 @@ impl Supervisor {
     }
 
     /// The machine `owner` has (`None` when it has none), without starting one.
+    ///
+    /// Only a **live** machine: a row that failed to start is not something a
+    /// ticket, an `exec` or an input can be sent to. What a reader that must
+    /// show the failure instead ([`Self::row`]) asks for is the row as it is.
     pub async fn get(&self, owner: &str) -> Option<Desktop> {
         let machines = self.machines.lock().await;
         machines.get(owner).filter(|m| m.state.live()).cloned()
+    }
+
+    /// The row `owner` has, whatever state it is in — including `error`, so a
+    /// start that failed can say why where the pane looks (issue #474). An
+    /// owner with no row at all is `None`.
+    pub async fn row(&self, owner: &str) -> Option<Desktop> {
+        let machines = self.machines.lock().await;
+        machines
+            .get(owner)
+            .filter(|m| !matches!(m.state, State::Stopped | State::Deleted))
+            .cloned()
     }
 
     /// Every machine this engine holds.
@@ -1234,13 +1322,117 @@ impl Supervisor {
         Ok(output.trim().to_owned())
     }
 
-    async fn run_smolvm(&self, args: &[&str]) -> Result<String> {
-        let settings = self.settings().await;
-        let program = if settings.smolvm.trim().is_empty() {
-            "smolvm".to_owned()
-        } else {
-            settings.smolvm.clone()
+    /// The program a machine runs, resolving (and on a clean install fetching)
+    /// the pinned runtime when nothing else says otherwise.
+    ///
+    /// This is the whole of issue #474's decision, in one place: an explicit
+    /// setting wins and is used as given; else the pinned runtime already under
+    /// `{data dir}/runtime`; else a `smolvm` a person put on `PATH` themselves
+    /// (what `scripts/desktop/install-smolvm.sh` used to leave them to do); else
+    /// the bootstrap, which downloads, verifies and installs the pinned release
+    /// and says why when it cannot.
+    pub async fn program(&self) -> Result<String> {
+        if let Some(status) = self.runtime_status().await
+            && let Some(path) = status.path.as_deref()
+        {
+            return Ok(path.to_owned());
+        }
+        let status = self.bootstrap_runtime().await;
+        match status.path.as_deref() {
+            Some(path) if status.usable() => Ok(path.to_owned()),
+            _ => Err(DesktopError::refused(status.reason.clone().unwrap_or_else(
+                || "no GUI machine runtime is available".to_owned(),
+            ))),
+        }
+    }
+
+    /// Where the runtime stands right now, without touching the network: an
+    /// explicit setting, an installed pinned runtime, or a `smolvm` on `PATH`.
+    /// `None` only when nothing at all could be found — the one answer that
+    /// means "fetch it", which only a start does.
+    pub async fn runtime_status(&self) -> Option<RuntimeStatus> {
+        {
+            let known = self.runtime.lock().await.clone();
+            if let Some(status) = known {
+                return Some(status);
+            }
+        }
+        let found = self.probe_runtime().await;
+        *self.runtime.lock().await = found.clone();
+        found
+    }
+
+    /// [`Self::runtime_status`], but a device with no runtime fetches the
+    /// pinned one (once; concurrent callers share it). A failure is a status,
+    /// not an error: the pane shows it, and the next call tries again.
+    pub async fn bootstrap_runtime(&self) -> RuntimeStatus {
+        let _one_at_a_time = self.bootstrapping.lock().await;
+        if let Some(status) = self.probe_runtime().await {
+            *self.runtime.lock().await = Some(status.clone());
+            return status;
+        }
+        let (os, arch) = crate::runtime::this_host();
+        let Some(_) = crate::runtime::this_asset() else {
+            let status = RuntimeStatus::new("unsupported")
+                .with_reason(crate::runtime::unsupported(os, arch));
+            *self.runtime.lock().await = Some(status.clone());
+            return status;
         };
+        // A previous attempt's failure is not remembered: a machine that is
+        // asked for again is a person or an agent trying again, with the
+        // network back up or the proxy fixed.
+        *self.runtime.lock().await = Some(RuntimeStatus::new("downloading"));
+        let data_dir = self.data_dir.clone();
+        let progress = {
+            let supervisor = self.runtime.clone();
+            move |received: u64, total: Option<u64>| {
+                // Non-blocking: a progress tick must never hold a start up, so
+                // it is written only when the lock is free.
+                if let Ok(mut slot) = supervisor.try_lock() {
+                    let mut status = RuntimeStatus::new("downloading");
+                    status.received = received;
+                    status.total = total;
+                    *slot = Some(status);
+                }
+            }
+        };
+        let outcome = crate::runtime::install(&data_dir, progress).await;
+        let status = match outcome {
+            Ok(program) => RuntimeStatus::at("ready", &program),
+            Err(err) => {
+                tracing::info!(error = %err, "desktop: the GUI machine runtime could not be fetched");
+                RuntimeStatus::failed(err)
+            }
+        };
+        *self.runtime.lock().await = Some(status.clone());
+        status
+    }
+
+    /// What is already on this disk, in the order it wins: the explicit
+    /// setting, the pinned runtime, then `PATH`.
+    async fn probe_runtime(&self) -> Option<RuntimeStatus> {
+        let settings = self.settings().await;
+        let explicit = settings.smolvm.trim();
+        if !explicit.is_empty() {
+            // A configured program is the person's answer, whether or not it
+            // is there yet: a start says what failed, in their own path's
+            // words, rather than quietly fetching another runtime.
+            return Some(RuntimeStatus::at("override", Path::new(explicit)));
+        }
+        if let Some(program) = crate::runtime::installed(&self.data_dir) {
+            return Some(RuntimeStatus::at("ready", &program));
+        }
+        if let Some(program) = on_path("smolvm") {
+            return Some(RuntimeStatus::at("ready", &program));
+        }
+        // Nothing anywhere: the explicit answer is "fetch it", which only a
+        // start does (a status call must not download 46 MB behind a pane's
+        // back).
+        None
+    }
+
+    async fn run_smolvm(&self, args: &[&str]) -> Result<String> {
+        let program = self.program().await?;
         let output = zeron_harness::process::Command::new(&program)
             .args(args)
             .stdin(std::process::Stdio::null())
@@ -1248,7 +1440,8 @@ impl Supervisor {
             .await
             .map_err(|err| {
                 DesktopError::Smolvm(format!(
-                    "couldn't run {program} (see scripts/desktop/install-smolvm.sh): {err}"
+                    "couldn't run {program} (the GUI machine runtime; see `DesktopRuntime` and \
+                     docs/design/desktop-machines.md): {err}"
                 ))
             })?;
         if !output.status.success() {
@@ -1409,6 +1602,15 @@ fn live_loop(
             return;
         }
     }
+}
+
+/// The one thing this module needs a `smolvm` wrapper, and never an image
+/// fetch: whether `name` is a program on `PATH`, as `PATH` commands work.
+fn on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
 }
 
 /// Whether anything listens on `port` on loopback right now.

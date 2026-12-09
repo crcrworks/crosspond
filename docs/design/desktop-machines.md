@@ -17,20 +17,43 @@ screenshots: `tree`, `find`, `activate`, `set_value`, `set_text`, `focus`,
 it comes from the **host's** framebuffer, so nothing has to be installed in the
 guest to take one.
 
-## Setup, once
+## Setup: nothing, on a clean install
 
-```sh
-scripts/desktop/install-smolvm.sh      # the runtime, pinned and checksum-verified
-scripts/desktop/build-image.sh         # the OS floor, as an OCI image
-scripts/desktop/build-helper.sh        # Crosspond's static a11y helper
-```
+The runtime is fetched by Crosspond itself (issue #474). The first `desktop`
+call that needs a machine:
 
-Then `{data dir}/desktop.json` (all fields optional; these are the defaults):
+1. looks for an explicit `smolvm` in `{data dir}/desktop.json` — a path, or a
+   word on `PATH`. Set, it is used as given, and nothing is downloaded;
+2. otherwise uses the runtime already installed at
+   `{data dir}/runtime/smolvm-1.40.4/` (what a previous first use left);
+3. otherwise uses a `smolvm` on `PATH`, which is where a copy made by
+   `scripts/desktop/install-smolvm.sh` lands (that script is now only for a
+   person who wants their own copy, a machine whose network the app cannot
+   reach, or CI);
+4. otherwise **downloads** the pinned release from smolvm's own GitHub
+   release, checks the archive's sha256 against the digest compiled into the
+   desktop crate, unpacks it, and installs it — once, with no shell and no
+   `desktop.json` edit.
+
+The first use therefore needs the network, about 46 MB, and a few seconds. The
+app says so while it does it: the machine's row is registered **before** the
+runtime is resolved, so `DesktopStatus` answers a `provisioning` machine whose
+runtime is `downloading` — with the download's own numbers — while `desktop
+start` is still fetching, and the panel's desktop tab shows "getting its
+runtime… 12 of 46 MB" instead of a blank screen. A start that **fails** keeps
+its row and its reason, which `DesktopStatus` answers too, so the pane shows
+the engine's sentence rather than "no machine yet". The pane follows that fetch itself — one status ask a second
+until the runtime is there — and then mints its ticket as usual, so a first
+start never has to be noticed by hand.
+
+Then `{data dir}/desktop.json` — all fields optional; these are the defaults
+(`smolvm` empty means "the runtime the engine fetched", so a clean install
+never writes this file):
 
 ```json
 {
   "image": "ghcr.io/crcrworks/crosspond-desktop:1",
-  "smolvm": "~/.zeron/runtime/smolvm-1.40.4/smolvm",
+  "smolvm": "",
   "display": "1280x800",
   "cpus": 2,
   "memoryMiB": 2048,
@@ -42,8 +65,65 @@ Then `{data dir}/desktop.json` (all fields optional; these are the defaults):
 }
 ```
 
-A device without smolvm boots exactly as before: `desktop` is the only thing
-that says what is missing, and it says which script builds it.
+The base image is still a build step: it is ~1.2 GB of OS floor (a compositor,
+the a11y bus, a browser) and the project publishes it as
+`ghcr.io/crcrworks/crosspond-desktop:1`, which a machine pulls on its first
+boot. `scripts/desktop/build-image.sh` rebuilds it for a change of the floor;
+`scripts/desktop/build-helper.sh` builds the operation helper, which every
+packaged build ships beside the engine instead (`scripts/package-linux.sh`,
+`scripts/package-zgx-macos.sh`).
+
+## What the runtime is, and why it is downloaded rather than bundled
+
+`crates/desktop/src/runtime.rs` is the whole of it:
+
+- **pinned**: `VERSION` is the smolvm release the supervisor's flags and the
+  start script are tested against, and `PINNED` carries the archive's name and
+  the sha256 upstream publishes for it. Moving it is a deliberate change with
+  a new digest.
+- **verified**: the archive is hashed as it downloads and compared with the
+  pinned digest *before* anything is unpacked, so a truncated download, a
+  proxy that rewrote the body, or a swapped archive is refused by name and
+  nothing is installed. The digest is a constant in the code, not a file
+  fetched beside the archive.
+- **installed once**: `{data dir}/runtime/smolvm-<version>/`, with an
+  `installed.json` marker naming the archive and its digest. A directory
+  without the marker for *this* build is not run, so a half-unpacked or older
+  install is never booted.
+- **atomic**: the archive unpacks into a temporary directory beside it and is
+  renamed into place, so a crash mid-install leaves the previous runtime or
+  none.
+- **supported hosts**: macOS arm64, Linux arm64, Linux x86_64 — exactly the
+  archives upstream publishes. macOS Intel and Windows have no smolvm at all;
+  there, `desktop` refuses with that sentence and the rest of Crosspond is
+  unaffected.
+
+Downloading it rather than putting it in the app bundle is a licensing and
+signing decision, not a size one: smolvm's bundled `libkrunfw` carries a Linux
+kernel under GPL-2.0, and its macOS dylibs would have to be signed, entitled
+and notarized as part of Crosspond's own bundle on every release. Fetching
+*upstream's* verified archive onto the person's disk keeps the redistribution
+duty and the code-signing work with smolvm's own release, which is where they
+already are. Nothing of smolvm is in a Crosspond artifact, and
+`THIRD_PARTY_NOTICES.md` gains nothing.
+
+## When it goes wrong
+
+| what the pane says | what it means | what to do |
+| --- | --- | --- |
+| "Getting the machine's runtime" (with MB) | the first-use download, working | wait; it happens once, and the pane switches to the machine by itself when it is done |
+| "couldn't download the GUI machine runtime …" (shown in the pane, from the failed machine's row) | no network, or it was refused | check the network or a proxy, then call `desktop` again (every start retries; a failure is not remembered) |
+| "…is not the pinned release (sha256 …)" | the archive on the way in was not upstream's | nothing was installed; check the network or a proxy |
+| "GUI machines have no smolvm 1.40.4 runtime for this host …" | macOS Intel or Windows | no GUI machine on that host |
+| "couldn't run <your path> …" | the `smolvm` you configured is not a program | fix the path, or clear it to use the fetched runtime |
+
+The runtime is also asked for on its own, without a machine:
+`DesktopRuntime {fetch?: bool}` answers `{version, state, path?, reason?,
+received, total}` for the app's pane, and with `fetch: true` performs the
+download. Without `fetch` it never touches the network.
+
+A `smolvm` that is already installed keeps working untouched: `PATH` is the
+last lookup before the download, and an explicit `smolvm` beats everything.
 
 ## The pieces
 
@@ -90,6 +170,10 @@ that says what is missing, and it says which script builds it.
   overrides; a development build finds `crates/desktop/helper/dist`). Nothing is
   copied by hand, so a clean install can start a machine on the first call. A
   build with no helper says so and names `scripts/desktop/build-helper.sh`.
+- **Where the runtime comes from** (issue #474): an explicit `smolvm`, else
+  `{data dir}/runtime/smolvm-<version>` (fetched, pinned, checksum-verified,
+  installed once), else a `smolvm` on `PATH`, else a first-use download. The
+  download is what a start does; a status call only reads the disk.
 - **The only folder inside**: a `worktree` a caller names is mounted at
   `/workspace` read-write — on the first start if it was named before one, and
   live (`smolvm machine mount add`) if the machine was already running.
@@ -143,7 +227,15 @@ the agent — and lets the person take the pointer and keyboard.
 - **The states**: `none` (the task has started no machine — the viewer never
   starts one), `connecting`, `connected`, `expired` (the ticket aged out: the
   pane offers "get the screen again"), `error`, `stopped`, `idle` (the engine
-  connection went). They are a shared state the host publishes, not a poll.
+  connection went), and `provisioning` — a machine is being made and there is
+  no display yet. That one word covers two different things, and the pane says
+  which by reading the runtime's own state: the **runtime is being fetched**
+  (first use, once — the pane shows how far the download has come), or an
+  ordinary VM start (a boot, a restart) whose runtime is already there, which
+  says "starting the machine". They are a shared state the host publishes; the
+  pane follows a `provisioning` row with one status ask a second until the
+  machine is ready, so a boot and a fetch both end on the desktop without the
+  person pressing anything.
 - **Hide and Stop** are different: closing the tab drops the stream and the
   machine keeps running (the agent's work is not the viewer's to end); Stop is
   the one verb the person has over the machine's lifetime.

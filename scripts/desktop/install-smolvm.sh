@@ -1,6 +1,13 @@
 #!/bin/sh
 # Fetch and verify smolvm, the GUI machines' runtime (issue #412).
 #
+# **The engine does this itself now** (issue #474): the first `desktop` call
+# that needs a machine downloads the same pinned, checksum-verified release
+# into `{data dir}/runtime/smolvm-<version>` and installs it, so a clean
+# Crosspond needs no script and no `desktop.json` edit. This script is what is
+# left for a person who wants a copy of their own, on a machine whose network
+# the app cannot reach, or in a CI job.
+#
 # smolvm is an **external runtime**, not something Crosspond bundles. Two
 # reasons, both of them the issue's:
 #
@@ -73,10 +80,14 @@ echo "smolvm $VERSION installed at $base"
 
 cat <<NOTE
 
-Point the engine at it ({data dir}/desktop.json):
+A Crosspond engine on this machine finds a runtime by itself, and rescues no
+`desktop.json` edit for it: what it fetches it keeps under its data dir. This
+copy is what an explicit setting names, and the whole setting is:
 
   {"smolvm": "$base/smolvm"}
 
-Then build the OS floor once (scripts/desktop/build-image.sh) and the operation
-helper (scripts/desktop/build-helper.sh). Nothing else is manual.
+(point at it only to override the engine's own — a local build, or a machine
+with no network). Then build the OS floor once (scripts/desktop/build-image.sh)
+and the operation helper (scripts/desktop/build-helper.sh). Nothing else is
+manual.
 NOTE

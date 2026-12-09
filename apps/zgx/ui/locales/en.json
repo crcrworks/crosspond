@@ -4091,11 +4091,20 @@
       "operate": "Operate",
       "reconnect": "Get the screen again",
       "stop": "Stop",
+      "starting_title": "Starting the machine",
+      "starting_body": "The GUI machine is booting. It takes a few seconds; the desktop appears here when it is ready.",
+      "provisioning_title": "Getting the machine's runtime",
+      "runtime": {
+        "fetching": "Downloading the pinned smolvm build Crosspond's GUI machines run on. This happens once, on first use.",
+        "progress": "Downloading the pinned smolvm build once, on first use — {received} of {total} MB.",
+        "received": "Downloading the pinned smolvm build once, on first use — {received} MB so far."
+      },
       "stage": {
         "none": "No machine",
         "idle": "Not connected",
         "connecting": "Connecting…",
         "connected": "Connected",
+        "provisioning": "Getting its runtime…",
         "expired": "The screen timed out",
         "stopped": "Stopped",
         "error": "Could not reach the screen"
