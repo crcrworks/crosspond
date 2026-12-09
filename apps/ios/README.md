@@ -49,6 +49,10 @@ Zeron/
                send/queue/steer/stop), question and queue panels, attachments
   Home/        The home page's Bots section above the chats: BotRowModel
                (state, badge priority, which chats are a bot's), BotCell
+  Bots/        A bot's Dashboard (issue #425, #496): its conversations with a
+               `+` that starts one more (`NewBotChat`), its open tasks, its
+               automations and what it is running — plus the older info sheet
+               (`BotInfoViewController`, issue #140) behind the gear.
   Threads/     Sessions (foldable sidebar sections)/folder/search lists,
                cells, new-project folder browser
   Shell/       Tab bar (Sessions, Settings, search; "New session" accessory
@@ -106,7 +110,7 @@ A session's subagents, side chats and terminals (`Companions/`):
 | `-demo` | Offline demo workspace (Rust `DemoHost`: registry, docs, streaming replies) |
 | `-fast` / `-longreply` | Demo stream speed / reply length |
 | `-big` / `-huge` | Demo transcripts with 120 / 600 turns |
-| `-route chat:<id>` / `new` / `more` / `search` | Open a screen at launch |
+| `-route chat:<id>` / `bot:<id>` / `new` / `more` / `search` | Open a screen at launch (a chat, a bot's Dashboard, …) |
 | `-send-on-open <text>` | With `-route chat:<id>`: send this once the session is open, for rigs driving a real stack (DEBUG) |
 | `-network-offline` | Report no network path whatever the OS says: a simulator shares its Mac's network (DEBUG) |
 | `-no-relay-layer` | Behave as a build without the relay layer does: an old phone in an account of new devices (DEBUG) |

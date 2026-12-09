@@ -406,32 +406,25 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         navigationController?.pushViewController(FolderViewController(app: app, folder: f), animated: true)
     }
 
-    /// A bot row opens its conversation: the one it has, or the one its host
-    /// makes now (the desktop sidebar's `open_bot`). A bot whose host cannot
-    /// be reached has nothing here to open.
+    /// A bot row opens its Dashboard (issue #425, #496): its conversations
+    /// (the main one and any made under it), a `+` that makes one more, its
+    /// open tasks and its automations. The row no longer jumps into one fixed
+    /// conversation — the main one is one row in the Dashboard, marked as
+    /// such, with the same way in. An offline host still opens the Dashboard:
+    /// the conversations are synced rows, and only the ledgers wait on the
+    /// host (the Dashboard says so in place of the rows it cannot read).
     func openBot(_ id: String) {
         guard let bot = botRows[id] ?? app.bots.first(where: { $0.id == id }) else { return }
-        guard bot.deviceOnline else {
-            let alert = UIAlertController(
-                title: "\(bot.name) is offline",
-                message: "Its host (\(bot.deviceName ?? bot.deviceId)) can't be reached right now. Its chats open here when it is.",
-                preferredStyle: .alert
-            )
-            alert.addAction(UIAlertAction(title: "OK", style: .default))
-            present(alert, animated: true)
+        // iPad: the Dashboard opens in the main column beside the sidebar.
+        if let split = splitViewController as? SplitRootController, !split.isCollapsed {
+            split.openBot(bot.id)
             return
         }
-        if let chatId = bot.conversationChatId, app.row(chatId) != nil {
-            return openSession(chatId)
+        if let shell = mainShell {
+            shell.openBot(bot.id)
+            return
         }
-        app.openBotConversation(botId: id) { [weak self] chatId in
-            guard let self else { return }
-            if let chatId {
-                self.openSession(chatId)
-            } else {
-                self.mainShell?.showSessionOpenError()
-            }
-        }
+        router?.openBot(bot.id)
     }
 
     // MARK: Actions

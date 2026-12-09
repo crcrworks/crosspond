@@ -4,6 +4,9 @@ import UIKit
 /// shell is on screen (iPhone tabs or the iPad split).
 protocol AppRouter: AnyObject {
     func openSession(_ chatId: String)
+    /// A bot's Dashboard (issue #425, #496): its conversations, a `+` for one
+    /// more, its tasks and its automations.
+    func openBot(_ botId: String)
     func presentNewSession(prompt: String?)
     func showSettings()
     func showSearch()
@@ -185,6 +188,20 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
         currentChatId = chatId
         sidebar.currentChatId = chatId
         detail.setViewControllers([session], animated: false)
+    }
+
+    /// A bot's Dashboard in the main column (its row in the sidebar). The
+    /// sidebar shrinks back, as it does for the new-session page: the Dashboard
+    /// is a page of the bot's, not a chat beside the list.
+    func openBot(_ botId: String) {
+        if presentedViewController != nil { dismiss(animated: true) }
+        guard !isCollapsed else { return tabs.openBot(botId) }
+        currentChatId = nil
+        sidebar.currentChatId = nil
+        let dashboard = BotDashboardViewController(app: app, botId: botId)
+        dashboard.openChat = { [weak self] chatId in self?.openSession(chatId) }
+        detail.setViewControllers([dashboard], animated: false)
+        show(.secondary)
     }
 
     private func showSessionOpenError() {
