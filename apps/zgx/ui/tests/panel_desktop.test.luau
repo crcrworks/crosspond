@@ -52,6 +52,34 @@ test("the empty page opens a desktop tab, which says when there is no machine", 
 	expect(calls(app)).to_contain("open:chat-1")
 end)
 
+test("a machine whose runtime is being fetched says the download's progress", function()
+	local app = open_panel()
+	open_desktop(app)
+	-- Issue #474: the first `desktop` call fetches the pinned smolvm, and the
+	-- pane says so with the engine's own numbers rather than drawing a blank
+	-- screen over a download nobody can see.
+	app:set_state("test_desktop_runtime_tab1", {
+		state = "downloading",
+		version = "1.40.4",
+		received = 12 * 1024 * 1024,
+		total = 46 * 1024 * 1024,
+	})
+	app:set_state("test_desktop_stage_tab1", "provisioning")
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-tab1 >> ~\"Getting the machine's runtime\"")
+	end)).to_be(true)
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-tab1 >> ~\"12 of 46 MB\"")
+	end)).to_be(true)
+	-- No picture: the machine does not exist yet.
+	expect(app:has("#panel-desktop-frame-tab1")).to_be(false)
+	-- With no size from the server, the bytes received are still said.
+	app:set_state("test_desktop_runtime_tab1", { state = "downloading", received = 7 * 1024 * 1024 })
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-tab1 >> ~\"7 MB so far\"")
+	end)).to_be(true)
+end)
+
 test("a connected machine draws its picture, and Stop is the one verb that ends it", function()
 	local app = open_panel()
 	open_desktop(app)

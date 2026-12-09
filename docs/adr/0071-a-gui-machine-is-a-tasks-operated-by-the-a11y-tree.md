@@ -77,9 +77,17 @@ minted by the engine for a caller it has already authenticated
 
 **smolvm is an external runtime.** Apache-2.0 itself, but its `libkrunfw`
 carries a GPL-2.0 kernel: Crosspond (MIT) fetches and verifies smolvm's own
-release (`scripts/desktop/install-smolvm.sh`, pinned version, their checksums)
-instead of redistributing it, so the licensing duty stays where it belongs.
-Signing follows: no `.dylib` in the app bundle to notarise.
+release (pinned version, their checksums) instead of redistributing it, so the
+licensing duty stays where it belongs. Signing follows: no `.dylib` in the app
+bundle to notarise.
+
+> Amended by issue #474: the fetch is the engine's own now
+> (`crates/desktop/src/runtime.rs`), on the first `desktop` call that needs a
+> machine, into `{data dir}/runtime/smolvm-<version>` with the digest compiled
+> in — so a clean install needs no script and no `desktop.json` edit. The
+> decision above (external, pinned, verified, not redistributed) is unchanged,
+> and the script remains for a person who wants their own copy. See
+> [desktop-machines.md](../design/desktop-machines.md).
 
 **macOS guests are out of scope.** Apple's quota is two per host, which makes
 "one per task" impossible; that is a pool-and-queue design, and a later issue.

@@ -1187,6 +1187,13 @@ pub mod methods {
     pub const DESKTOP_INPUT: &str = "DesktopInput";
     /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
     pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
+    /// `{fetch: bool}` → `RuntimeStatus`: the runtime a GUI machine runs on
+    /// (issue #474) — its pinned version, whether an explicit setting, the
+    /// fetched copy or `PATH` is what a start would use, and how a bootstrap
+    /// is going. `fetch` asks for the pinned release to be downloaded now
+    /// (what a start does on its own when nothing is installed); without it
+    /// this never touches the network, so a pane can ask freely.
+    pub const DESKTOP_RUNTIME: &str = "DesktopRuntime";
     /// `{action, tab?, url?, ref?, text?, key?, …, owner?}` → `BrowserReply`:
     /// a bot's browser tabs in the app that shows them (issue #472). The
     /// engine resolves the owner from the calling chat and reaches the app's
@@ -1862,6 +1869,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::DESKTOP_STATUS
             | methods::DESKTOP_STOP
             | methods::DESKTOP_TICKET
+            | methods::DESKTOP_RUNTIME
             // A bot's browser tabs (issue #472): the pages the app shows,
             // asked through its own loopback door. The engine takes the owner
             // from the calling chat, so a tab named in the call is still only

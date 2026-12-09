@@ -180,6 +180,53 @@ async fn a_display_ticket_is_minted_only_for_a_machine_that_exists() {
 }
 
 #[tokio::test]
+async fn the_runtime_is_reported_from_what_is_configured_and_fetched_without_touching_the_network()
+{
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let client = memory_client(core.rpc_service());
+    // Issue #474: an explicit `smolvm` is the person's answer, and it is what
+    // the pane reports — no download, and `override` rather than `ready`.
+    let status = client
+        .call(methods::DESKTOP_RUNTIME, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "override", "{status}");
+    assert_eq!(status["version"], zeron_desktop::SMOLVM_VERSION);
+    assert_eq!(
+        status["path"],
+        json!(fake.dir.path().join("smolvm").display().to_string())
+    );
+
+    // Nothing configured and nothing installed: `absent`, and the state is a
+    // word rather than an error — a pane may ask this freely.
+    let dir = tempfile::tempdir().unwrap();
+    let bare = core_without_runtime(dir.path()).await;
+    let client = memory_client(bare.rpc_service());
+    let status = client
+        .call(methods::DESKTOP_RUNTIME, json!({}))
+        .await
+        .unwrap();
+    // (`PATH` may hold a smolvm on the machine running the test: then it is
+    // what a start would use, which is the lookup's own point.)
+    assert!(
+        matches!(status["state"].as_str(), Some("absent" | "ready")),
+        "a bare engine reports a status, never an error: {status}"
+    );
+    assert_eq!(status["version"], zeron_desktop::SMOLVM_VERSION);
+}
+
+/// An engine whose runtime lookup finds nothing configure: the data dir has
+/// no fetched runtime and the setting is empty.
+async fn core_without_runtime(dir: &std::path::Path) -> EngineCore {
+    let core = core(dir);
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = String::new();
+    core.desktops.set_settings(settings).await.unwrap();
+    core
+}
+
+#[tokio::test]
 async fn the_settings_round_trip_with_the_defaults_a_device_starts_with() {
     let dir = tempfile::tempdir().unwrap();
     let core = core(dir.path());

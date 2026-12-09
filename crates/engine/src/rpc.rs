@@ -6853,7 +6853,8 @@ impl RpcService for EngineRpc {
             | methods::DESKTOP_FRAMES
             | methods::DESKTOP_TAKEOVER
             | methods::DESKTOP_INPUT
-            | methods::DESKTOP_SETTINGS => self.desktop_rpc(method, params).await,
+            | methods::DESKTOP_SETTINGS
+            | methods::DESKTOP_RUNTIME => self.desktop_rpc(method, params).await,
             methods::BROWSER => self.browser_rpc(method, params).await,
             methods::RUN_COMMAND => {
                 let p: RunCommandParams = parse_params(params)?;

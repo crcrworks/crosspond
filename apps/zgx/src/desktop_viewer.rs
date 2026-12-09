@@ -31,6 +31,9 @@
 //!
 //! - **none**: the task has started no machine. The viewer says so and never
 //!   starts one itself: only Stop is the person's to press.
+//! - **provisioning**: the task's machine exists (or is being made) and the
+//!   runtime it runs on is still being fetched (issue #474): the pane says so
+//!   with the download's progress, never a blank box that looks hung.
 //! - **connecting**: a ticket was minted and the stream is opening.
 //! - **connected**: frames are arriving.
 //! - **expired**: the ticket aged out (2 minutes): the pane offers "get the
@@ -50,7 +53,7 @@ use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{self, rpc};
-use crate::plugins::value_json;
+use crate::plugins::{json_value, value_json};
 
 /// The machine's picture as the viewer keeps it: one RGBA buffer, blitted
 /// into in place as rectangles arrive, and shown at most [`FLUSH`] apart.
@@ -148,7 +151,20 @@ fn state_value(
     reason: &str,
     owner: &str,
 ) -> Value {
-    let mut fields: Vec<(&str, Value)> = vec![
+    state_value_with(stage, size, taken, reason, owner, None)
+}
+
+/// [`state_value`], with one more field when a stage has something else to
+/// carry (the runtime a `provisioning` machine is waiting for).
+fn state_value_with(
+    stage: &str,
+    size: Option<(u32, u32)>,
+    taken: bool,
+    reason: &str,
+    owner: &str,
+    extra: Option<(&'static str, Value)>,
+) -> Value {
+    let mut fields: Vec<(&'static str, Value)> = vec![
         ("stage", Value::from(stage)),
         ("taken", Value::Bool(taken)),
         ("owner", Value::from(owner)),
@@ -159,6 +175,9 @@ fn state_value(
     }
     if !reason.is_empty() {
         fields.push(("reason", Value::from(reason)));
+    }
+    if let Some(extra) = extra {
+        fields.push(extra);
     }
     Value::record(fields)
 }
@@ -185,6 +204,21 @@ impl Viewer {
             self.taken.get(),
             reason,
             owner,
+        ));
+    }
+
+    /// [`Self::publish`], for a stage that is about the runtime rather than the
+    /// screen (issue #474): the pane reads `runtime` to say what a start is
+    /// doing — downloading the pinned release, how far along, or why it could
+    /// not — where a blank picture would say nothing.
+    fn publish_runtime(&self, owner: &str, runtime: &Value) {
+        self.state.set(state_value_with(
+            "provisioning",
+            self.size(),
+            self.taken.get(),
+            "",
+            owner,
+            Some(("runtime", runtime.clone())),
         ));
     }
 
@@ -427,6 +461,16 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
     {
         viewer.blank(width, height);
     }
+    // `DesktopStatus` carries the runtime a start would use (issue #474). A
+    // machine the engine is still making because it is fetching that runtime
+    // is a thing to say, not a timeout to wait out: the download is the
+    // engine's, so the pane reports it with the progress the status carries.
+    if let Some(runtime) = machine.get("runtime")
+        && runtime["state"].as_str() == Some("downloading")
+    {
+        viewer.publish_runtime(&owner, &json_value(runtime));
+        return Ok(viewer.state.signal().get());
+    }
     viewer.publish("connecting", "", &owner);
     let ticket = call("DesktopTicket", json!({ "owner": owner.clone() }))
         .await
@@ -440,11 +484,29 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
             why
         })?;
     let Some(ticket_id) = ticket["ticket"].as_str().map(str::to_owned) else {
+        // A machine that is still being made has no display yet — and the
+        // reason it has none is usually its runtime (issue #474): this is the
+        // moment the engine is downloading it, so the pane says that, with the
+        // progress it can read, instead of a generic refusal. Anything else is
+        // the engine's own words.
         let why = ticket["error"]
             .as_str()
             .unwrap_or("no display ticket")
             .to_owned();
-        viewer.publish("error", &why, &owner);
+        let runtime = match call("DesktopRuntime", json!({})).await {
+            Ok(runtime) if runtime["state"].is_string() => runtime,
+            _ => {
+                viewer.publish("error", &why, &owner);
+                return Ok(viewer.state.signal().get());
+            }
+        };
+        let state = runtime["state"].as_str().unwrap_or_default();
+        if state == "downloading" || state == "absent" {
+            viewer.publish_runtime(&owner, &json_value(&runtime));
+        } else {
+            let said = runtime["reason"].as_str().unwrap_or_default();
+            viewer.publish("error", if said.is_empty() { &why } else { said }, &owner);
+        }
         return Ok(viewer.state.signal().get());
     };
     follow(viewer.clone(), ticket_id, owner.clone());
@@ -783,6 +845,28 @@ mod tests {
         assert_eq!(map_contain((10.0, 200.0), (1000.0, 400.0), guest), None);
         // A box with no room is no point.
         assert_eq!(map_contain((1.0, 1.0), (0.0, 0.0), guest), None);
+    }
+
+    #[test]
+    fn a_provisioning_state_carries_the_runtime_a_start_is_waiting_for() {
+        // Issue #474: the pane says "fetching its runtime, 12 of 46 MB"
+        // rather than drawing a blank screen over a download it cannot see.
+        let runtime = json!({ "state": "downloading", "version": "1.40.4", "received": 12, "total": 46 });
+        let value = state_value_with(
+            "provisioning",
+            Some((1280, 800)),
+            false,
+            "",
+            "task-a",
+            Some(("runtime", json_value(&runtime))),
+        );
+        assert_eq!(value.field("stage"), Some(&Value::from("provisioning")));
+        let carried = value.field("runtime").expect("the runtime is carried");
+        assert_eq!(carried.field("state"), Some(&Value::from("downloading")));
+        assert_eq!(carried.field("received"), Some(&Value::from(12.0)));
+        // A stage that has no runtime to talk about does not grow one.
+        let idle = state_value("none", None, false, "", "");
+        assert!(idle.field("runtime").is_none());
     }
 
     #[test]

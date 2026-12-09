@@ -42,6 +42,15 @@ pub(crate) struct DesktopOwnerParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopRuntimeParams {
+    /// Download the pinned runtime when nothing is installed (a start does
+    /// this by itself; a pane's "Get it" button asks explicitly).
+    #[serde(default)]
+    fetch: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopSettingsParams {
     #[serde(default)]
     desktop: Option<DesktopSettings>,
@@ -205,11 +214,32 @@ impl EngineRpc {
                 // is being refused right now, so it belongs in the one status
                 // an agent and the pane both read.
                 let taken = desktop.taken_over(&owner).await;
+                // The machine's own row, plus what a start would use for a
+                // runtime (issue #474): the pane shows "fetching its runtime"
+                // beside the machine rather than a start that looks hung.
+                let runtime = desktop.runtime_status().await;
                 RpcReply::value(&desktop.get(&owner).await.map(|machine| {
                     let mut summary = machine.summary();
                     summary["taken"] = json!(taken);
+                    summary["runtime"] = json!(runtime);
                     summary
                 }))
+            }
+            methods::DESKTOP_RUNTIME => {
+                // `fetch` is a start's own answer to "there is none": a pane
+                // reads the status, and an agent (or a person pressing a
+                // button) may ask for the download now. Without it, nothing
+                // here touches the network.
+                let p: DesktopRuntimeParams = parse_params(params)?;
+                let status = if p.fetch.unwrap_or(false) {
+                    desktop.bootstrap_runtime().await
+                } else {
+                    desktop
+                        .runtime_status()
+                        .await
+                        .unwrap_or_else(|| zeron_desktop::RuntimeStatus::new("absent"))
+                };
+                RpcReply::value(&status)
             }
             methods::DESKTOP_MACHINES => {
                 let machines: Vec<Value> =

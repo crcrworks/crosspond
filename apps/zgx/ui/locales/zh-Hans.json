@@ -4121,11 +4121,18 @@
       "operate": "操作",
       "reconnect": "重新获取画面",
       "stop": "停止",
+      "provisioning_title": "正在获取机器运行时",
+      "runtime": {
+        "fetching": "正在下载 Crosspond 的 GUI 机器所用的固定版本 smolvm。只在首次使用时下载一次。",
+        "progress": "首次使用，正在下载固定版本的 smolvm —— 已下载 {received} / {total} MB。",
+        "received": "首次使用，正在下载固定版本的 smolvm —— 已下载 {received} MB。"
+      },
       "stage": {
         "none": "没有机器",
         "idle": "未连接",
         "connecting": "正在连接…",
         "connected": "已连接",
+        "provisioning": "正在获取运行时…",
         "expired": "画面已超时",
         "stopped": "已停止",
         "error": "无法获取画面"

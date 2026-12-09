@@ -66,6 +66,23 @@ esac
     }
 }
 
+/// A supervisor over `data` with `program` configured, or with nothing
+/// configured at all (`None`), as a clean install starts out.
+async fn supervisor_with(data: &Path, program: Option<PathBuf>) -> std::sync::Arc<Supervisor> {
+    std::fs::create_dir_all(data.join("desktop/helper")).unwrap();
+    std::fs::write(data.join("desktop/helper/zeron-atspi-helper"), b"helper").unwrap();
+    let supervisor = Supervisor::open(data, "engine-1");
+    supervisor.without_display_probe();
+    let settings = zeron_desktop::DesktopSettings {
+        smolvm: program
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    supervisor.set_settings(settings).await.unwrap();
+    supervisor
+}
+
 async fn supervisor(fake: &Fake) -> std::sync::Arc<Supervisor> {
     let dir = tempfile::tempdir().unwrap();
     std::mem::forget(dir);
@@ -83,6 +100,91 @@ async fn supervisor(fake: &Fake) -> std::sync::Arc<Supervisor> {
     };
     supervisor.set_settings(settings).await.unwrap();
     supervisor
+}
+
+#[tokio::test]
+async fn an_installed_runtime_is_used_without_a_download_or_a_person_s_help() {
+    // Issue #474: the runtime the engine fetched itself is found by itself.
+    // The marker and the program are what a completed bootstrap leaves; a
+    // start then runs them with no `smolvm` setting and no `PATH` entry.
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let install = zeron_desktop::runtime::install_dir(&data);
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::copy(fake.program(), install.join("smolvm")).unwrap();
+    zeron_desktop::runtime::mark_installed(&install).unwrap();
+    let supervisor = supervisor_with(&data, None).await;
+    let status = supervisor
+        .runtime_status()
+        .await
+        .expect("a runtime is found");
+    assert_eq!(status.state, "ready");
+    assert_eq!(
+        status.path.as_deref(),
+        Some(install.join("smolvm").display().to_string().as_str())
+    );
+    supervisor.ensure("task-a", true).await.unwrap();
+    let calls = std::fs::read_to_string(fake.dir.path().join("calls.log")).unwrap();
+    assert!(
+        calls.contains("machine create --name crosspond-task-a"),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_setting_wins_over_the_fetched_runtime() {
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let install = zeron_desktop::runtime::install_dir(&data);
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(install.join("smolvm"), b"#!/bin/sh\nexit 1\n").unwrap();
+    zeron_desktop::runtime::mark_installed(&install).unwrap();
+    let supervisor = supervisor_with(&data, Some(fake.program())).await;
+    let status = supervisor.runtime_status().await.unwrap();
+    assert_eq!(
+        status.state, "override",
+        "the person's answer, not the copy"
+    );
+    assert_eq!(
+        status.path.as_deref(),
+        Some(fake.program().display().to_string().as_str())
+    );
+    supervisor.ensure("task-a", true).await.unwrap();
+    assert!(
+        fake.calls()
+            .contains("machine create --name crosspond-task-a"),
+        "the configured program ran"
+    );
+}
+
+#[tokio::test]
+async fn asking_what_a_machine_would_run_never_downloads_it() {
+    // The bootstrap is a start's business, and `bootstrap_runtime` is where it
+    // happens: a status call — what a pane asks every time it opens — answers
+    // from the disk (or `PATH`) and stops there, rather than pulling 46 MB
+    // behind the person's back.
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, None).await;
+    // (A `smolvm` on this test machine's `PATH` is a legitimate answer — the
+    // lookup's last resort — so what is asserted is the answer's shape and
+    // that nothing was fetched.)
+    match supervisor.runtime_status().await {
+        Some(status) => {
+            assert_eq!(status.state, "ready", "{status:?}");
+            assert!(status.path.is_some(), "a ready runtime names its program");
+        }
+        None => assert_eq!(
+            supervisor.runtime_status().await.map(|status| status.state),
+            None,
+            "a device with nothing installed keeps saying so"
+        ),
+    }
+    assert!(
+        !data.join("runtime").exists(),
+        "a status call fetched the runtime: {}",
+        data.join("runtime").display()
+    );
 }
 
 #[tokio::test]
