@@ -675,12 +675,17 @@ test("the composer is made once: the sessions arriving, changing and growing lea
 	expect(`field @{field()}`).to_be(`field @{first}`)
 end)
 
-test("signed out, the foot says Local; Star on GitHub shows over it until put away", function()
+test("signed out, the foot says this machine's name; Star on GitHub shows over it until put away", function()
 	local app = open()
-	expect(app:has(`{SIDE} >> "Local"`)).to_be(true)
+	-- (Signed out, the foot says this machine's name, never "Local":
+	-- issue #436 §4.)
+	expect(app:has(`{SIDE} >> "MacBook Pro"`)).to_be(true)
+	expect(app:has(`{SIDE} >> "Local"`)).to_be(false)
 	expect(app:has(`{SIDE} >> #star-banner`)).to_be(true)
-	-- (Over you at the foot.)
-	expect(top_of(app, SIDE, "Star on GitHub") < top_of(app, SIDE, "Local")).to_be(true)
+	-- (Over you at the foot. The foot's own button: a chat's row may name the
+	-- same machine under its lines.)
+	local foot = top_of(app, `{SIDE} >> role:button "MacBook Pro"`, "MacBook Pro")
+	expect(top_of(app, SIDE, "Star on GitHub") < foot).to_be(true)
 	app:click(`#star-banner >> role:button "Dismiss"`)
 	app:frames(20)
 	expect(app:has(`{SIDE} >> #star-banner`)).to_be(false)
@@ -1085,7 +1090,7 @@ test("the foot's you opens your profile, and its settings button toggles setting
 	app:frames(20)
 	expect(app:has("#settings-nav")).to_be(false)
 	-- You: your profile.
-	app:click('#shell-sidebar >> role:button "Local"')
+	app:click('#shell-sidebar >> role:button "MacBook Pro"')
 	app:frames(20)
 	expect(app:has("#settings-nav")).to_be(true)
 	expect(app:tree()).to_contain('heading "Account"')
@@ -1110,10 +1115,10 @@ test("a settings search keeps the foot's you and settings at the foot", function
 		end
 		return nil
 	end
-	local before = y_of("Local")
+	local before = y_of("MacBook Pro")
 	expect(before ~= nil).to_be(true)
 	app:type("#settings-search >> role:textbox", "theme")
 	app:frames(30)
-	expect(y_of("Local")).to_be(before)
+	expect(y_of("MacBook Pro")).to_be(before)
 	expect(app:error()).to_be_nil()
 end)

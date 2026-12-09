@@ -29,6 +29,8 @@ fn config(
         org_id: None,
         workos_client_id: workos_client_id.map(str::to_string),
         direct: None,
+        direct_host: None,
+        direct_hosts_file: None,
     }
 }
 

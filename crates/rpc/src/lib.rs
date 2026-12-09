@@ -922,6 +922,34 @@ pub mod methods {
     /// revoke a paired device (`{deviceId}` → `{ok}`). A person's click on
     /// the host machine ([`LIST_DIRECT_DEVICES`]'s peer).
     pub const RESOLVE_DIRECT_DEVICE: &str = "ResolveDirectDevice";
+    /// The Crosspond hosts this machine can see on its tailnet (issue #436
+    /// §2): `{}` → `{hosts: [{name, host, port, platform, url}], provider}`,
+    /// `provider` `"tailscale"` or `"none"`. Listing only: a person still
+    /// approves each pairing. Answered where the tailnet is, so another
+    /// device's answer is that device's sweep (`{targetDeviceId?}`).
+    pub const SCAN_DIRECT_HOSTS: &str = "ScanDirectHosts";
+    /// What a pasted `crosspond-sync://…` string claims: `{pairing}` →
+    /// `{host, port, name, url, reachable, problem?}`. The string is a
+    /// credential, so it is never echoed; a string with no `name=` takes the
+    /// name the host's `/healthz` answers, so a manual pairing names the
+    /// machine too (issue #436 §4).
+    pub const VALIDATE_DIRECT_PAIRING: &str = "ValidateDirectPairing";
+    /// The hosts *this device* paired with (issue #436 §3): `{}` →
+    /// `{hosts: [{id, name, address, platform?, active, seenAt?}], active?}`.
+    /// A row never carries its pairing string, which is a credential; this
+    /// device's own book alone ([`crate::local_only`]), so a peer cannot read
+    /// one.
+    pub const LIST_DIRECT_HOSTS: &str = "ListDirectHosts";
+    /// Add a host from a pasted `crosspond-sync://…` string
+    /// (`{pairing, name?, platform?}` → the row), or replace the row at the
+    /// same address.
+    pub const ADD_DIRECT_HOST: &str = "AddDirectHost";
+    /// Work with one of them from now on: `{id}` → `{ok, active}`. The
+    /// engine dials the active host when it starts.
+    pub const ACTIVATE_DIRECT_HOST: &str = "ActivateDirectHost";
+    /// Forget one: `{id}` → `{ok}`. Its string goes with it; the host's own
+    /// list is unchanged (that is the host's `ResolveDirectDevice`).
+    pub const REMOVE_DIRECT_HOST: &str = "RemoveDirectHost";
     /// Readiness barrier for the engine runtime. The call completes once stores
     /// and journals are assembled, or fails with the assembly error.
     pub const ENGINE_READY: &str = "EngineReady";
@@ -1592,6 +1620,12 @@ pub fn local_only(method: &str) -> bool {
             // paired peer asking through the relay would be handed the
             // credential the relay itself authenticates with.
             | methods::GET_DIRECT_SYNC
+            // This device's paired hosts: every row is a host this device may
+            // dial, and the book behind them is a credential store.
+            | methods::LIST_DIRECT_HOSTS
+            | methods::ADD_DIRECT_HOST
+            | methods::ACTIVATE_DIRECT_HOST
+            | methods::REMOVE_DIRECT_HOST
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // An API key typed into this device's app: stored here alone.
@@ -1715,6 +1749,8 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::WATCH_DEVICES
             | methods::DEVICE_STATS
             | methods::LIST_DIRECT_DEVICES
+            | methods::SCAN_DIRECT_HOSTS
+            | methods::VALIDATE_DIRECT_PAIRING
             | methods::WATCH_SPACES
             | methods::WATCH_CHATS
             | methods::WATCH_SESSIONS

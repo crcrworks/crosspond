@@ -52,7 +52,27 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
         workos_client_id: workos_client_id_from_env(&edge_token),
         edge_token,
         direct: direct_serve_from_env(),
+        // A device that works *through* a host rather than serving one
+        // (issue #436 §3): the interface's Settings → Devices keeps the list,
+        // and this is the string it would dial if one were named here.
+        direct_host: direct_host_from_env(),
+        direct_hosts_file: std::env::var("ZERON_DIRECT_HOSTS_FILE")
+            .ok()
+            .map(|path| path.trim().to_owned())
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from),
     }
+}
+
+/// `ZERON_DIRECT_HOST`: the `crosspond-sync://…` string this engine dials
+/// instead of the edge. Unset, the engine reads the host its own book marks
+/// active (`<data dir>/direct-hosts.json`, written by `ActivateDirectHost`),
+/// so switching hosts needs no environment at all.
+fn direct_host_from_env() -> Option<String> {
+    std::env::var("ZERON_DIRECT_HOST")
+        .ok()
+        .map(|host| host.trim().to_owned())
+        .filter(|host| !host.is_empty())
 }
 
 /// Direct sync (ADR 0038), opt-in: `ZERON_DIRECT_SYNC=1` (or an explicit

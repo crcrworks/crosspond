@@ -5405,6 +5405,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 		table.insert(feet, ui.column {
 			-- You: out of plugins' reach.
 			hook = false,
+			-- Its own name, so a test (or an inspector) can tell the foot
+			-- from the list: `#sidebar` is the sessions, and the foot is the
+			-- account's, which may carry a word the list also uses.
+			id = "sidebar-foot",
 			w_full = true,
 			h = SLOT + PAD,
 			shrink = 0,

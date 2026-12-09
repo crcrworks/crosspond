@@ -1,0 +1,179 @@
+//! The hosts this device paired with, over the engine's RPC surface (ADR
+//! 0081, issue #436 §3): list them, add one from a pasted string, switch to
+//! one, forget one.
+//!
+//! The book itself is [`crate::direct_hosts_book`]; this file is the seam a
+//! screen asks. Nothing here lists a pairing string back: a string is a
+//! credential, and a row needs its name, its address and when it was last
+//! reached. The switch changes which host the engine dials, and the interface
+//! reconnects to its own engine to pick the change up.
+
+use serde_json::{Value, json};
+use zeron_rpc::{RpcError, RpcReply};
+
+use super::EngineRpc;
+use crate::direct_hosts_book::{HostBook, PairedHostRecord, record_for};
+
+impl EngineRpc {
+    /// `ListDirectHosts {}` → `{hosts: [{id, name, address, platform?,
+    /// active, seenAt?}], active?}`. This device's own book; a host's engine
+    /// answers with its own (usually empty — a host is an edge, not a
+    /// viewer).
+    pub(super) fn list_direct_hosts(&self) -> Result<RpcReply, RpcError> {
+        let book = self.host_book();
+        let active = book.active().map(|host| host.id);
+        let hosts: Vec<Value> = book
+            .hosts()
+            .into_iter()
+            .map(|host| {
+                let mut row = json!({
+                    "id": host.id,
+                    "name": host.name,
+                    "address": host.address,
+                    "active": active.as_deref() == Some(host.id.as_str()),
+                });
+                if let Some(platform) = host.platform {
+                    row["platform"] = Value::from(platform);
+                }
+                if let Some(seen) = host.seen_at {
+                    row["seenAt"] = Value::from(seen);
+                }
+                row
+            })
+            .collect();
+        let mut answer = json!({ "hosts": hosts });
+        if let Some(active) = active {
+            answer["active"] = Value::from(active);
+        }
+        // Whether this engine dials the host it marks active. A host (its own
+        // listener) and a signed-in engine dial the edge instead, so a switch
+        // waits for that engine to stop being either — the page says so
+        // rather than promising a change that cannot happen yet.
+        answer["applies"] = Value::from(self.viewer);
+        RpcReply::value(&answer)
+    }
+
+    /// `AddDirectHost {pairing, name?, platform?}` → the row added (or
+    /// replaced). The string is parsed first, then read once through its own
+    /// pin: a host that answers has its row marked reached now (`seenAt`), and
+    /// one that does not is still stored — a machine that is asleep is one a
+    /// person may pair with before it wakes. A mistyped string is refused
+    /// before either.
+    ///
+    /// A pairing string is a credential, so it is never echoed back.
+    pub(super) async fn add_direct_host(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let text = params
+            .get("pairing")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .ok_or_else(|| RpcError::BadParams("AddDirectHost needs a pairing string".into()))?;
+        let pairing = zeron_sync::direct::Pairing::parse(text)
+            .map_err(|error| RpcError::BadParams(error.to_string()))?;
+        // What the caller learnt of the host (a discovery row's name and OS),
+        // when it has one; the string's own `name=` otherwise.
+        let name = params
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        let platform = params
+            .get("platform")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|platform| !platform.is_empty())
+            .map(str::to_owned);
+        let record = record_for(&pairing, name, platform, now_secs());
+        // One read through the string's own pin: what makes "last reached"
+        // mean something (a host that is asleep stays without one).
+        let reached = crate::direct_hosts::probe_pinned(&pairing).await;
+        let mut book = HostBook::open(self.host_book_path());
+        book.upsert(record.clone())
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        if reached {
+            book.mark_seen(&record.id, now_secs())
+                .map_err(|error| RpcError::Failed(error.to_string()))?;
+        }
+        let seen = book
+            .hosts()
+            .into_iter()
+            .find(|host| host.id == record.id)
+            .and_then(|host| host.seen_at);
+        let mut row = json!({
+            "id": record.id,
+            "name": record.name,
+            "address": record.address,
+            "active": book.active().map(|host| host.id) == Some(record.id.clone()),
+        });
+        if let Some(seen) = seen {
+            row["seenAt"] = Value::from(seen);
+        }
+        RpcReply::value(&row)
+    }
+
+    /// `ActivateDirectHost {id}` → `{ok, active}`: the host the next
+    /// connection dials.
+    pub(super) fn activate_direct_host(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let id = host_id(&params)?;
+        let mut book = HostBook::open(self.host_book_path());
+        if !book
+            .activate(&id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+        {
+            return Err(RpcError::BadParams(format!(
+                "{id} isn't a host this device paired with"
+            )));
+        }
+        RpcReply::value(&json!({ "ok": true, "active": id }))
+    }
+
+    /// `RemoveDirectHost {id}` → `{ok}`. Its pairing string goes with it; the
+    /// host's own device list is not changed (that is the host's
+    /// `ResolveDirectDevice`, which a person clicks there).
+    pub(super) fn remove_direct_host(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let id = host_id(&params)?;
+        let mut book = HostBook::open(self.host_book_path());
+        if !book
+            .remove(&id)
+            .map_err(|error| RpcError::Failed(error.to_string()))?
+        {
+            return Err(RpcError::BadParams(format!(
+                "{id} isn't a host this device paired with"
+            )));
+        }
+        RpcReply::value(&json!({ "ok": true }))
+    }
+
+    /// The book as it is now, for a caller that has just written it.
+    #[allow(dead_code)]
+    pub(super) fn direct_hosts(&self) -> Vec<PairedHostRecord> {
+        HostBook::open(self.host_book_path()).hosts()
+    }
+
+    pub(super) fn host_book(&self) -> HostBook {
+        HostBook::open(self.host_book_path())
+    }
+
+    fn host_book_path(&self) -> std::path::PathBuf {
+        HostBook::path_for(&self.settings_dir, self.direct_hosts_file.as_deref())
+    }
+}
+
+/// One `id` out of `{id}` (`BadParams` when it is absent).
+fn host_id(params: &Value) -> Result<String, RpcError> {
+    params
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| RpcError::BadParams("a host id is needed".into()))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}

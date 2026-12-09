@@ -203,3 +203,45 @@ their own.
 If (1) is missing, the log says why before anything else: look for
 `engine profile resolved workspace_scope=…` (which profile it opened), then
 `engine assembly failed error=…` (a runtime that could not open).
+
+## 6. A device that works through a host
+
+The other end of the same seam: an engine with no listener and no account
+dials a host instead of the edge — the same pinned certificate, the same
+bearer, the same rooms (`EdgeConfig::paired_host`). The string comes from
+`ZERON_DIRECT_HOST`, or from the host book the app keeps for that device
+(`<data dir>/direct-hosts.json`, mode 0600): a list of the hosts it paired
+with and which one is active.
+
+| Setting | Meaning |
+| --- | --- |
+| `ZERON_DIRECT_HOST=<string>` | Dial this `crosspond-sync://…` host. Unset, the book's active host is dialed, and with no book the engine is offline. |
+| `ZERON_DIRECT_HOSTS_FILE=<path>` | Keep the book here instead of `<data dir>/direct-hosts.json`. |
+
+The app writes that book; nothing else should. Its RPC surface, all answered
+over this device's own IPC only (a row can dial a host, so a peer never reads
+one, and no row carries a pairing string back):
+
+- `ListDirectHosts` → `{hosts: [{id, name, address, platform?, active, seenAt?}], active?, applies}`
+  — `applies` is false when this engine dials an edge instead (an account, or
+  its own listener), so a screen can say a switch waits rather than looking done
+- `AddDirectHost {pairing, name?, platform?}` — parsed first, then read once
+  through its own pin: a host that answers gets `seenAt` now; one that is
+  asleep is still stored
+- `ActivateDirectHost {id}` — the one the next start dials
+- `RemoveDirectHost {id}`
+- `ValidateDirectPairing {pairing}` → `{host, port, name, url, reachable, problem?}`,
+  read through the string's own pin, so a certificate that is not the one the
+  string names is `reachable: false`
+- `ScanDirectHosts` → `{hosts: [{name, host, port, platform, url}], provider}`,
+  the tailnet's Crosspond hosts (`provider: "none"` when there is no tailnet)
+
+Switching hosts restarts the engine: it dials the active host as it starts, so
+a switch is one `engine.restart` after `ActivateDirectHost`.
+
+The app side of both ends lives in Settings → Devices: **Pairing** (the host's
+asks, its devices, and a Revoke behind a confirm), **Direct sync** (the
+pairing string, as before), and **Computers you work with** (the paired hosts
+with Switch and Forget, a tailnet Scan, and the paste sheet). The sidebar's
+foot names this computer by the same machine name its device row does, never
+`"Local"` (issue #436 §4).

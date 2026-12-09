@@ -38,6 +38,8 @@ fn host_config(dir: &std::path::Path, direct: Option<DirectServeConfig>) -> Engi
         org_id: None,
         workos_client_id: None,
         direct,
+        direct_host: None,
+        direct_hosts_file: None,
     }
 }
 
@@ -729,4 +731,192 @@ async fn without_a_listener_the_answer_is_off() {
     assert!(answer.get("pairing").is_none(), "{answer}");
     assert_eq!(answer["loopback"], json!(false), "{answer}");
     runtime.shutdown().await;
+}
+
+/// Issue #436 §3, over the app's own RPC surface: this device keeps the hosts
+/// it paired with, switches between them, and forgets one — and a pairing
+/// string is never handed back by a listing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_keeps_its_hosts_switches_and_forgets_one() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let server = host.direct_server().expect("direct listener runs");
+    let first = server.pairing("127.0.0.1").to_string();
+    let first_port = server.port();
+
+    // A second host, for a second row: its own data dir, its own listener.
+    let second_dir = tempfile::tempdir().unwrap();
+    let second_config = host_config(
+        second_dir.path(),
+        Some(zeron_engine::DirectServeConfig::new(0)
+            .with_bind(zeron_engine::DirectBind::Loopback)),
+    );
+    let second_auth = Engine::build_auth(&second_config).await;
+    let second_profile =
+        Engine::resolve_profile(&second_config, &second_auth, WorkspaceScope::Local)
+            .expect("a local profile");
+    let second_host_runtime = Engine::assemble_runtime(&second_config, second_auth, second_profile)
+        .await
+        .expect("the second host assembles");
+    let second_server = second_host_runtime
+        .direct_server()
+        .expect("the second listener runs");
+    let second = second_server.pairing("127.0.0.1").to_string();
+    let second_name = second_server.device_name().to_owned();
+
+    // The viewer: its own engine, no listener, its own hosts book.
+    let viewer_dir = tempfile::tempdir().unwrap();
+    let config = host_config(viewer_dir.path(), None);
+    let auth = Engine::build_auth(&config).await;
+    let profile =
+        Engine::resolve_profile(&config, &auth, WorkspaceScope::Local).expect("a local profile");
+    let viewer = Engine::assemble_runtime(&config, auth, profile)
+        .await
+        .expect("the viewer assembles");
+    let rpc = zeron_rpc::memory_client(viewer.core().rpc_service());
+
+    let empty = match rpc
+        .call(zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+    {
+        Ok(value) => value,
+        Err(error) => panic!("ListDirectHosts: {error}"),
+    };
+    assert_eq!(empty["hosts"], json!([]));
+
+    let added = rpc
+        .call(
+            zeron_rpc::methods::ADD_DIRECT_HOST,
+            json!({ "pairing": first, "name": "Mac Studio", "platform": "macos" }),
+        )
+        .await
+        .expect("AddDirectHost");
+    assert_eq!(added["name"], "Mac Studio");
+    assert_eq!(added["address"], format!("127.0.0.1:{first_port}"));
+    assert_eq!(added["active"], json!(true), "the first host is the one worked with");
+    assert!(
+        added["seenAt"].as_u64().is_some(),
+        "the host answered, so its row says when it was reached: {added}"
+    );
+    assert!(
+        added.get("pairing").is_none() && added.get("token").is_none(),
+        "a row never hands the bearer back: {added}"
+    );
+    let first_id = added["id"].as_str().unwrap().to_owned();
+
+    let second_row = rpc
+        .call(
+            zeron_rpc::methods::ADD_DIRECT_HOST,
+            json!({ "pairing": second, "name": "MacBook Air", "platform": "macos" }),
+        )
+        .await
+        .expect("AddDirectHost again");
+    let second_id = second_row["id"].as_str().unwrap().to_owned();
+    assert_eq!(second_row["active"], json!(false), "the first host keeps the seat");
+
+    let listed = rpc
+        .call(zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("ListDirectHosts again");
+    assert_eq!(listed["hosts"].as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(listed["active"], json!(first_id));
+    for row in listed["hosts"].as_array().unwrap() {
+        assert!(row.get("pairing").is_none(), "no credential in a row: {row}");
+    }
+
+    // Switching: the other one is what the next connection dials.
+    rpc.call(
+        zeron_rpc::methods::ACTIVATE_DIRECT_HOST,
+        json!({ "id": second_id }),
+    )
+    .await
+    .expect("ActivateDirectHost");
+    let switched = rpc
+        .call(zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("ListDirectHosts after the switch");
+    assert_eq!(switched["active"], json!(second_id));
+
+    // Forgetting one takes its string with it and leaves the other.
+    rpc.call(
+        zeron_rpc::methods::REMOVE_DIRECT_HOST,
+        json!({ "id": first_id }),
+    )
+    .await
+    .expect("RemoveDirectHost");
+    let left = rpc
+        .call(zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("ListDirectHosts after the removal");
+    assert_eq!(left["hosts"].as_array().unwrap().len(), 1, "{left}");
+    assert_eq!(left["active"], json!(second_id));
+
+    // A string that is not a pairing is refused in words, not stored.
+    assert!(
+        rpc.call(
+            zeron_rpc::methods::ADD_DIRECT_HOST,
+            json!({ "pairing": "https://example.com" }),
+        )
+        .await
+        .is_err(),
+        "a non-pairing string must be refused"
+    );
+
+    // A pasted string with no `name=` still names the machine: the host's own
+    // `/healthz` says it (issue #436 §4).
+    let validated = rpc
+        .call(
+            zeron_rpc::methods::VALIDATE_DIRECT_PAIRING,
+            json!({ "pairing": second_server.pairing("127.0.0.1").to_string() }),
+        )
+        .await
+        .expect("ValidateDirectPairing");
+    assert_eq!(validated["reachable"], json!(true), "{validated}");
+    assert_eq!(
+        validated["name"],
+        json!(second_name),
+        "a string with no name= takes the machine name the host answers"
+    );
+
+    // The book is this device's alone: a peer asking through the relay is
+    // refused, because every row can dial a host.
+    assert!(zeron_rpc::peer_refused(
+        zeron_rpc::methods::LIST_DIRECT_HOSTS,
+        &json!({})
+    ));
+
+    viewer.shutdown().await;
+    second_host_runtime.shutdown().await;
+    host.shutdown().await;
+}
+
+/// Issue #436 §3's review question: a host's own engine does not dial its book
+/// (it serves), and it says so in the list, so a screen can say a switch waits
+/// instead of looking done. A viewer does dial it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_says_its_host_book_is_not_what_it_dials() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let listed = zeron_rpc::memory_client(host.rpc_service_with_direct())
+        .call(zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("ListDirectHosts on a host");
+    assert_eq!(listed["applies"], json!(false), "a host serves, it does not dial");
+
+    let viewer_dir = tempfile::tempdir().unwrap();
+    let config = host_config(viewer_dir.path(), None);
+    let auth = Engine::build_auth(&config).await;
+    let profile =
+        Engine::resolve_profile(&config, &auth, WorkspaceScope::Local).expect("a local profile");
+    let viewer = Engine::assemble_runtime(&config, auth, profile)
+        .await
+        .expect("the viewer assembles");
+    let listed = zeron_rpc::memory_client(viewer.core().rpc_service())
+        .call(zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("ListDirectHosts on a viewer");
+    assert_eq!(listed["applies"], json!(true), "a viewer dials its active host");
+
+    viewer.shutdown().await;
+    host.shutdown().await;
 }
