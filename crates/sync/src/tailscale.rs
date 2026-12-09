@@ -313,6 +313,16 @@ pub struct HostIdentity {
     /// Whether the listener takes per-device bearers (issue #436 §4).
     #[serde(default)]
     pub pairing: bool,
+    /// The listener's certificate pin (issue #436 phase 3): the SHA-256 of its
+    /// leaf certificate, exactly the `pin=` a pairing string carries.
+    ///
+    /// It is public by construction — every pairing string prints it, and a
+    /// pin is what a *client* checks, not a secret — so a phone that found a
+    /// host by a tailnet sweep can ask it to pair over a pinned connection
+    /// instead of trusting whatever answered the first time. An older host
+    /// says nothing here, and a device asks for a string instead.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fingerprint: String,
 }
 
 impl HostIdentity {
@@ -330,6 +340,7 @@ impl HostIdentity {
             "name": self.name,
             "port": self.port,
             "pairing": self.pairing,
+            "fingerprint": self.fingerprint,
         })
         .to_string()
         .into_bytes()
@@ -472,6 +483,7 @@ mod tests {
             name: "CRCRのMac Studio".into(),
             port: 47821,
             pairing: true,
+            fingerprint: "a".repeat(64),
         };
         let parsed = HostIdentity::from_json(&identity.to_json()).unwrap();
         assert_eq!(parsed, identity);
@@ -486,7 +498,30 @@ mod tests {
             name: String::new(),
             port: 0,
             pairing: false,
+            fingerprint: String::new(),
         }));
+    }
+
+    /// The pin is public — every pairing string prints it — and it is what
+    /// lets a device ask a discovered host to pair over a pinned connection
+    /// (issue #436 phase 3). A host that has none says so by omission.
+    #[test]
+    fn a_host_publishes_its_pin_and_an_older_one_omits_it() {
+        let identity = HostIdentity {
+            product: "crosspond".into(),
+            name: "studio".into(),
+            port: 47821,
+            pairing: true,
+            fingerprint: "ab".repeat(32),
+        };
+        let json = String::from_utf8(identity.to_json()).unwrap();
+        assert!(json.contains("\"fingerprint\""), "{json}");
+        let parsed = HostIdentity::from_json(json.as_bytes()).unwrap();
+        assert_eq!(parsed.fingerprint, identity.fingerprint);
+        assert!(!json.contains("token"), "a pin is not a bearer: {json}");
+        let old = HostIdentity::from_json(br#"{"product":"crosspond","pairing":true}"#)
+            .expect("an older host is still a host");
+        assert!(old.fingerprint.is_empty());
     }
 
     #[test]

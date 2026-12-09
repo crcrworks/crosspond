@@ -10335,6 +10335,106 @@ public func FfiConverterTypeDeviceView_lower(_ value: DeviceView) -> RustBuffer 
 }
 
 
+/**
+ * A host on the tailnet that answered as Crosspond, unpaired (issue #436).
+ * `fingerprint` is the pin its `/healthz` published: with it a device can ask
+ * to pair over a pinned connection instead of copying a string. `None` from
+ * an older host, which still pairs by string.
+ */
+public struct DiscoveredHost: Equatable, Hashable {
+    /**
+     * The host's machine name (what its own screen and its device row say).
+     */
+    public var name: String
+    /**
+     * The address to dial: MagicDNS when the tailnet has it, else its IP.
+     */
+    public var host: String
+    public var port: UInt16
+    /**
+     * `macOS` / `linux` / `windows` / …, when the daemon said.
+     */
+    public var platform: String?
+    /**
+     * `https://host:port`.
+     */
+    public var url: String
+    public var fingerprint: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The host's machine name (what its own screen and its device row say).
+         */name: String, 
+        /**
+         * The address to dial: MagicDNS when the tailnet has it, else its IP.
+         */host: String, port: UInt16, 
+        /**
+         * `macOS` / `linux` / `windows` / …, when the daemon said.
+         */platform: String?, 
+        /**
+         * `https://host:port`.
+         */url: String, fingerprint: String?) {
+        self.name = name
+        self.host = host
+        self.port = port
+        self.platform = platform
+        self.url = url
+        self.fingerprint = fingerprint
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DiscoveredHost: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDiscoveredHost: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DiscoveredHost {
+        return
+            try DiscoveredHost(
+                name: FfiConverterString.read(from: &buf), 
+                host: FfiConverterString.read(from: &buf), 
+                port: FfiConverterUInt16.read(from: &buf), 
+                platform: FfiConverterOptionString.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf), 
+                fingerprint: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DiscoveredHost, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.host, into: &buf)
+        FfiConverterUInt16.write(value.port, into: &buf)
+        FfiConverterOptionString.write(value.platform, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterOptionString.write(value.fingerprint, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDiscoveredHost_lift(_ buf: RustBuffer) throws -> DiscoveredHost {
+    return try FfiConverterTypeDiscoveredHost.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDiscoveredHost_lower(_ value: DiscoveredHost) -> RustBuffer {
+    return FfiConverterTypeDiscoveredHost.lower(value)
+}
+
+
 public struct FaceData: Equatable, Hashable {
     public var role: FaceRole
     public var bytes: Data
@@ -12174,6 +12274,11 @@ public struct PairedHost: Equatable, Hashable {
      * Lowercase hex SHA-256 of the host's certificate.
      */
     public var fingerprint: String
+    /**
+     * The host's machine name, when the pairing string carried one (issue
+     * #436 §4) — what the device list shows.
+     */
+    public var name: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -12183,12 +12288,17 @@ public struct PairedHost: Equatable, Hashable {
          */url: String, token: String, 
         /**
          * Lowercase hex SHA-256 of the host's certificate.
-         */fingerprint: String) {
+         */fingerprint: String, 
+        /**
+         * The host's machine name, when the pairing string carried one (issue
+         * #436 §4) — what the device list shows.
+         */name: String?) {
         self.host = host
         self.port = port
         self.url = url
         self.token = token
         self.fingerprint = fingerprint
+        self.name = name
     }
 
     
@@ -12211,7 +12321,8 @@ public struct FfiConverterTypePairedHost: FfiConverterRustBuffer {
                 port: FfiConverterUInt16.read(from: &buf), 
                 url: FfiConverterString.read(from: &buf), 
                 token: FfiConverterString.read(from: &buf), 
-                fingerprint: FfiConverterString.read(from: &buf)
+                fingerprint: FfiConverterString.read(from: &buf), 
+                name: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -12221,6 +12332,7 @@ public struct FfiConverterTypePairedHost: FfiConverterRustBuffer {
         FfiConverterString.write(value.url, into: &buf)
         FfiConverterString.write(value.token, into: &buf)
         FfiConverterString.write(value.fingerprint, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
     }
 }
 
@@ -18995,6 +19107,96 @@ public func FfiConverterTypeOrbPreset_lower(_ value: OrbPreset) -> RustBuffer {
 
 
 
+/**
+ * What a host answered to a pairing ask (issue #436 §3).
+ */
+
+public enum PairOutcome: Equatable, Hashable {
+    
+    /**
+     * A person at the host approved this device; `pairing` is what to keep
+     * (the host's address, its pin, and the bearer it minted).
+     */
+    case approved(deviceId: String, pairing: PairedHost
+    )
+    /**
+     * A person at the host refused, or the host is not taking askers.
+     */
+    case refused
+    /**
+     * Nobody answered in time. Nothing was minted; ask again.
+     */
+    case timedOut
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PairOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePairOutcome: FfiConverterRustBuffer {
+    typealias SwiftType = PairOutcome
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PairOutcome {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .approved(deviceId: try FfiConverterString.read(from: &buf), pairing: try FfiConverterTypePairedHost.read(from: &buf)
+        )
+        
+        case 2: return .refused
+        
+        case 3: return .timedOut
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PairOutcome, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .approved(deviceId,pairing):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(deviceId, into: &buf)
+            FfiConverterTypePairedHost.write(pairing, into: &buf)
+            
+        
+        case .refused:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .timedOut:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairOutcome_lift(_ buf: RustBuffer) throws -> PairOutcome {
+    return try FfiConverterTypePairOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairOutcome_lower(_ value: PairOutcome) -> RustBuffer {
+    return FfiConverterTypePairOutcome.lower(value)
+}
+
+
+
 
 public enum PendingKind: Equatable, Hashable {
     
@@ -22400,6 +22602,30 @@ fileprivate struct FfiConverterOptionTypeContextUsage: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeDiscoveredHost: FfiConverterRustBuffer {
+    typealias SwiftType = DiscoveredHost?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDiscoveredHost.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDiscoveredHost.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeFrameImage: FfiConverterRustBuffer {
     typealias SwiftType = FrameImage?
 
@@ -23321,6 +23547,31 @@ fileprivate struct FfiConverterSequenceTypeDeviceView: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeDeviceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDiscoveredHost: FfiConverterRustBuffer {
+    typealias SwiftType = [DiscoveredHost]
+
+    public static func write(_ value: [DiscoveredHost], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDiscoveredHost.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DiscoveredHost] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DiscoveredHost]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDiscoveredHost.read(from: &buf))
         }
         return seq
     }
@@ -24557,6 +24808,27 @@ public func authRefresh(edgeUrl: String, refreshToken: String, organizationId: S
         )
 }
 /**
+ * Sweep this device's tailnet for hosts that are not paired yet (issue #436
+ * §2). Listing only: pairing is still one decision at the host. Neither phone
+ * ships a Tailscale CLI, so this is empty on a real device — an empty sweep
+ * is the answer, not an error, and an address typed or pasted is the way in
+ * there. (A desktop build that does read the daemon uses one code path.)
+ */
+public func discoverHostsCore()async throws  -> [DiscoveredHost]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_discover_hosts_core(
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeDiscoveredHost.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+/**
  * Static harness catalog (the device-unreachable fallback).
  */
 public func fallbackHarnesses() -> [HarnessInfo]  {
@@ -24584,6 +24856,30 @@ public func harnessLabel(harness: String) -> String  {
         FfiConverterString.lower(harness),uniffiCallStatus
     )
 })
+}
+/**
+ * What the Crosspond host at `host:port` says it is, read unauthenticated
+ * from its `/healthz` (issue #436 §2): the machine name it shows on its own
+ * screen, the port it serves, and the pin its pairing strings carry. `None`
+ * when nothing Crosspond answers there (or an older host with no identity).
+ *
+ * The read trusts any certificate — there is no pin to check yet, that is
+ * what it is for — so what it returns is a *claim* until a pairing ask or a
+ * pasted string is checked against the pin it names.
+ */
+public func identifyDirectHost(host: String, port: UInt16)async throws  -> DiscoveredHost?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_identify_direct_host(FfiConverterString.lower(host),FfiConverterUInt16.lower(port)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeDiscoveredHost.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
 /**
  * A JWT's `exp` claim (epoch seconds).
@@ -24708,6 +25004,26 @@ public func relativeTimeLabel(atMs: Int64, nowMs: Int64) -> String  {
         FfiConverterInt64.lower(nowMs),uniffiCallStatus
     )
 })
+}
+/**
+ * Ask the host at `host:port` to pair this device, polling until a person at
+ * the host answers (issue #436 §3, ADR 0077). `fingerprint` is the host's
+ * pin — from a discovery row, or a pairing string. `name` is what the person
+ * at the host sees in Settings → Devices (`Wing's iPhone`).
+ */
+public func requestPairing(host: String, port: UInt16, fingerprint: String, name: String, platform: String?, hostName: String?)async throws  -> PairOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_request_pairing(FfiConverterString.lower(host),FfiConverterUInt16.lower(port),FfiConverterString.lower(fingerprint),FfiConverterString.lower(name),FfiConverterOptionString.lower(platform),FfiConverterOptionString.lower(hostName)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePairOutcome_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
 /**
  * WorkOS AuthKit authorize URL (start of the web-auth session).
@@ -24876,6 +25192,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_auth_refresh() != 53630) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_func_discover_hosts_core() != 55706) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_func_fallback_harnesses() != 7289) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24883,6 +25202,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_harness_label() != 26297) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_identify_direct_host() != 11294) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_jwt_expiry() != 29460) {
@@ -24916,6 +25238,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_relative_time_label() != 32740) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_func_request_pairing() != 52174) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_workos_authorize_url() != 35994) {

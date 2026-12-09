@@ -651,6 +651,7 @@ impl DirectServer {
         let pairing = Arc::new(PairingDesk::new(identity.take_tokens()));
         let device_name = identity.device_name.clone();
         let fingerprint = identity.fingerprint.clone();
+        let pin_for_identity = fingerprint.clone();
         let connections = Arc::new(Connections::default());
         {
             // One revoked device's live sockets end with the click, not at
@@ -664,6 +665,7 @@ impl DirectServer {
             let stop = stop.clone();
             let pairing_loop = pairing.clone();
             let name_loop = device_name.clone();
+            let pin_loop = pin_for_identity.clone();
             tokio::spawn(async move {
                 // One accept loop per bound address (the tailnet address and
                 // loopback share the port), each feeding the same queue: an
@@ -701,6 +703,7 @@ impl DirectServer {
                     let identity = IdentityInfo {
                         name: name_loop.clone(),
                         port: addr.port(),
+                        fingerprint: pin_loop.clone(),
                         source: peer.ip(),
                     };
                     let device_slot = Arc::new(std::sync::Mutex::new(None::<String>));
@@ -837,6 +840,7 @@ impl DirectServer {
             name: self.device_name.clone(),
             port: self.addr.port(),
             pairing: true,
+            fingerprint: self.fingerprint.clone(),
         }
     }
 
@@ -873,6 +877,10 @@ impl Drop for DirectServer {
 struct IdentityInfo {
     name: String,
     port: u16,
+    /// The pin `/healthz` publishes: public by construction (every pairing
+    /// string prints it), and what lets a device that only found this host
+    /// ask it to pair over a pinned connection (issue #436 phase 3).
+    fingerprint: String,
     /// The peer's address: the per-source cap on pairing asks is keyed by it.
     source: std::net::IpAddr,
 }
@@ -899,6 +907,7 @@ async fn serve_connection(
             name: identity.name,
             port: identity.port,
             pairing: true,
+            fingerprint: identity.fingerprint,
         };
         return http::respond(
             &mut stream,

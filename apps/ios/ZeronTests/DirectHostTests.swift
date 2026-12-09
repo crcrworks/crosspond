@@ -14,7 +14,8 @@ final class DirectHostTests: XCTestCase {
             port: port,
             url: "https://\(host):\(port)",
             token: String(repeating: "a", count: 64),
-            fingerprint: String(repeating: "b", count: 64)
+            fingerprint: String(repeating: "b", count: 64),
+            name: nil
         )
     }
 
@@ -28,11 +29,11 @@ final class DirectHostTests: XCTestCase {
     }
 
     func testANameIsItsFirstLabelAndAnAddressIsAllOfIt() {
-        XCTAssertEqual(DirectHost(paired()).name, "mac-studio")
-        XCTAssertEqual(DirectHost(paired("studio.local")).name, "studio")
+        XCTAssertEqual(DirectHost(paired()).shortHost, "mac-studio")
+        XCTAssertEqual(DirectHost(paired("studio.local")).shortHost, "studio")
         // An address has no label to shorten to.
-        XCTAssertEqual(DirectHost(paired("127.0.0.1")).name, "127.0.0.1")
-        XCTAssertEqual(DirectHost(paired("::1")).name, "::1")
+        XCTAssertEqual(DirectHost(paired("127.0.0.1")).shortHost, "127.0.0.1")
+        XCTAssertEqual(DirectHost(paired("::1")).shortHost, "::1")
         XCTAssertEqual(DirectHost(paired()).address, "mac-studio.tail1a2b.ts.net:47821")
     }
 
@@ -68,5 +69,99 @@ final class DirectHostTests: XCTestCase {
 
     private func connectivity(_ state: ConnectivityState, failure: String? = nil) -> Connectivity {
         Connectivity(state: state, retryAtMs: nil, lastFailure: failure, degradedChats: [])
+    }
+}
+
+/// The book a phone keeps (issue #436 §3, ADR 0082): several hosts, one in
+/// use, and the single-host item of ADR 0039 migrated rather than lost.
+final class DirectHostBookTests: XCTestCase {
+    private func host(_ name: String, _ host: String = "studio.tail.ts.net", port: UInt16 = 47821) -> DirectHost {
+        DirectHost(
+            PairedHost(
+                host: host,
+                port: port,
+                url: "https://\(host):\(port)",
+                token: String(repeating: "a", count: 64),
+                fingerprint: String(repeating: "b", count: 64),
+                name: name
+            )
+        )
+    }
+
+    func testANewBookWithOneHostMakesItTheOneInUse() {
+        var book = DirectHostBook()
+        book.upsert(host("Studio"))
+        XCTAssertEqual(book.hosts.count, 1)
+        XCTAssertEqual(book.active, "studio.tail.ts.net:47821")
+        XCTAssertEqual(book.activeHost?.displayName, "Studio")
+
+        let air = host("Air", "air.tail.ts.net")
+        book.upsert(air)
+        XCTAssertEqual(book.hosts.count, 2)
+        // The one in use does not move just because a second was added.
+        XCTAssertEqual(book.activeHost?.displayName, "Studio")
+        XCTAssertTrue(book.activate(air.id))
+        XCTAssertEqual(book.activeHost?.displayName, "Air")
+    }
+
+    func testTheSameAddressReplacesItsRowAndKeepsAReLearnedBearer() {
+        var book = DirectHostBook()
+        book.upsert(host("Studio"))
+        // Re-paired: a new bearer, the same address.
+        var again = host("Studio")
+        again.token = String(repeating: "c", count: 64)
+        book.upsert(again)
+        XCTAssertEqual(book.hosts.count, 1)
+        XCTAssertEqual(book.activeHost?.token, String(repeating: "c", count: 64))
+    }
+
+    func testTheNameLearnedFromAHealthAnswerFillsInLater() {
+        var book = DirectHostBook()
+        book.upsert(host("", "box.tail.ts.net"))
+        XCTAssertEqual(book.hosts[0].displayName, "box", "an unnamed host reads as its address")
+        book.describe("box.tail.ts.net:47821", name: "CRCR's Mac Studio", platform: "macos")
+        XCTAssertEqual(book.hosts[0].displayName, "CRCR's Mac Studio")
+        XCTAssertEqual(book.hosts[0].platform, "macos")
+    }
+
+    func testRemovingTheOneInUseHandsOverAndTheLastLeavesNothing() {
+        var book = DirectHostBook()
+        book.upsert(host("Studio"))
+        let air = host("Air", "air.tail.ts.net")
+        book.upsert(air)
+        _ = book.activate(air.id)
+        XCTAssertTrue(book.remove(air.id))
+        XCTAssertEqual(book.activeHost?.displayName, "Studio")
+        XCTAssertFalse(book.remove("nothing:1"))
+        XCTAssertTrue(book.remove("studio.tail.ts.net:47821"))
+        XCTAssertNil(book.activeHost)
+    }
+
+    /// ADR 0039's one-item book: its host is the list's first entry and the
+    /// active one, so an existing pairing survives the upgrade.
+    func testTheSingleHostItemOfBeforeIsTheBooksFirstActiveEntry() throws {
+        let dir = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+            .appendingPathComponent("direct-host-migration-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let legacy = dir.appendingPathComponent("legacy.json")
+        try JSONEncoder().encode(host("Studio")).write(to: legacy)
+        let decoded = try JSONDecoder().decode(DirectHost.self, from: Data(contentsOf: legacy))
+        var book = DirectHostBook()
+        book.upsert(decoded)
+        XCTAssertEqual(book.activeHost?.fingerprint, String(repeating: "b", count: 64))
+        XCTAssertEqual(book.hosts.count, 1)
+        try? FileManager.default.removeItem(at: dir)
+    }
+
+    func testAPairingStringRoundTripsThroughTheBook() throws {
+        let original = host("CRCR's Mac Studio")
+        let paired = try parsePairing(pairing: original.pairingString)
+        let read = DirectHost(paired)
+        XCTAssertEqual(read.host, original.host)
+        XCTAssertEqual(read.token, original.token)
+        XCTAssertEqual(read.name, "CRCR's Mac Studio")
+        // The name a person reads is the machine's, never "Local".
+        XCTAssertEqual(read.displayName, "CRCR's Mac Studio")
+        XCTAssertNotEqual(read.displayName, "Local")
     }
 }

@@ -65,6 +65,10 @@ class CredentialStore(context: Context) {
                 AuthTokens(json.getString("access"), json.getString("refresh")),
             )
             "dev" -> Credentials.Dev(json.getString("userId"), json.getString("orgId"))
+            // A paired host (ADR 0038): its bearer, static for the pairing's
+            // life. The host itself — address, pin, name — is the host
+            // book's (`DirectHostStore`), which is what a launch reads.
+            "direct" -> Credentials.Direct(json.getString("token"))
             else -> null
         }
     }
@@ -78,9 +82,10 @@ class CredentialStore(context: Context) {
                 .put("access", credentials.tokens.accessToken)
                 .put("refresh", credentials.tokens.refreshToken)
             is Credentials.Dev -> JSONObject().put("kind", "dev").put("userId", credentials.userId).put("orgId", credentials.orgId)
-            // A pairing is iOS's own Keychain item for now (ADR 0038);
-            // nothing here writes one.
-            is Credentials.Direct, is Credentials.Demo -> return
+            // A paired host's bearer: the same seal as an account's tokens,
+            // and the host list beside it in `DirectHostStore` (ADR 0081).
+            is Credentials.Direct -> JSONObject().put("kind", "direct").put("token", credentials.token)
+            is Credentials.Demo -> return
         }
         prefs.edit().putString("sealed", seal(json.toString())).remove("credentials").apply()
     }

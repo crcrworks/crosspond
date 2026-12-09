@@ -117,3 +117,5 @@ computer. Before the engine answers there is no row, and the foot says
   listing says a string back.
 - Not in this phase: the phone's own multi-host list (ADR 0039's single-host
   store is unchanged), Android's connect UI, and the removal of Auth.
+  (Phase 3, ADR 0082, is the phones' half: a host book on both, pairing by
+  approval over the pin `/healthz` publishes, and Android's connect screens.)

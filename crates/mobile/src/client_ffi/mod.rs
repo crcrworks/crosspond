@@ -844,6 +844,118 @@ pub async fn probe_paired_host(host: PairedHost) -> CoreResult<()> {
     zc::PairedHost::from(host).probe().await.map_err(Into::into)
 }
 
+/// A host on the tailnet that answered as Crosspond, unpaired (issue #436).
+/// `fingerprint` is the pin its `/healthz` published: with it a device can ask
+/// to pair over a pinned connection instead of copying a string. `None` from
+/// an older host, which still pairs by string.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DiscoveredHost {
+    /// The host's machine name (what its own screen and its device row say).
+    pub name: String,
+    /// The address to dial: MagicDNS when the tailnet has it, else its IP.
+    pub host: String,
+    pub port: u16,
+    /// `macOS` / `linux` / `windows` / …, when the daemon said.
+    pub platform: Option<String>,
+    /// `https://host:port`.
+    pub url: String,
+    pub fingerprint: Option<String>,
+}
+
+impl From<zc::DiscoveredHost> for DiscoveredHost {
+    fn from(h: zc::DiscoveredHost) -> Self {
+        Self {
+            name: h.name,
+            host: h.host,
+            port: h.port,
+            platform: h.platform,
+            url: h.url,
+            fingerprint: h.fingerprint,
+        }
+    }
+}
+
+/// Sweep this device's tailnet for hosts that are not paired yet (issue #436
+/// §2). Listing only: pairing is still one decision at the host. Neither phone
+/// ships a Tailscale CLI, so this is empty on a real device — an empty sweep
+/// is the answer, not an error, and an address typed or pasted is the way in
+/// there. (A desktop build that does read the daemon uses one code path.)
+#[uniffi::export]
+pub async fn discover_hosts_core() -> CoreResult<Vec<DiscoveredHost>> {
+    let hosts = zc::runtime::run(async { Ok(zeron_client::discovery::discover_hosts().await) })
+        .await
+        .map_err(|error| CoreError::Internal { message: error.to_string() })?;
+    Ok(hosts.into_iter().map(Into::into).collect())
+}
+
+/// What the Crosspond host at `host:port` says it is, read unauthenticated
+/// from its `/healthz` (issue #436 §2): the machine name it shows on its own
+/// screen, the port it serves, and the pin its pairing strings carry. `None`
+/// when nothing Crosspond answers there (or an older host with no identity).
+///
+/// The read trusts any certificate — there is no pin to check yet, that is
+/// what it is for — so what it returns is a *claim* until a pairing ask or a
+/// pasted string is checked against the pin it names.
+#[uniffi::export]
+pub async fn identify_direct_host(host: String, port: u16) -> CoreResult<Option<DiscoveredHost>> {
+    let identity = zeron_client::discovery::identify_host(&host, port)
+        .await
+        .map_err(CoreError::from)?;
+    Ok(identity.map(|identity| DiscoveredHost {
+        name: identity.name,
+        host: host.clone(),
+        port: if identity.port == 0 { port } else { identity.port },
+        platform: None,
+        url: format!("https://{host}:{port}"),
+        fingerprint: Some(identity.fingerprint.to_ascii_lowercase())
+            .filter(|pin| pin.len() == 64),
+    }))
+}
+
+/// What a host answered to a pairing ask (issue #436 §3).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PairOutcome {
+    /// A person at the host approved this device; `pairing` is what to keep
+    /// (the host's address, its pin, and the bearer it minted).
+    Approved { device_id: String, pairing: PairedHost },
+    /// A person at the host refused, or the host is not taking askers.
+    Refused,
+    /// Nobody answered in time. Nothing was minted; ask again.
+    TimedOut,
+}
+
+/// Ask the host at `host:port` to pair this device, polling until a person at
+/// the host answers (issue #436 §3, ADR 0077). `fingerprint` is the host's
+/// pin — from a discovery row, or a pairing string. `name` is what the person
+/// at the host sees in Settings → Devices (`Wing's iPhone`).
+#[uniffi::export]
+pub async fn request_pairing(
+    host: String,
+    port: u16,
+    fingerprint: String,
+    name: String,
+    platform: Option<String>,
+    host_name: Option<String>,
+) -> CoreResult<PairOutcome> {
+    let asked = zc::request_pairing(&host, port, &fingerprint, &name, platform.as_deref())
+        .await
+        .map_err(CoreError::from)?;
+    Ok(match &asked {
+        zc::PairAsk::Approved { device_id, .. } => {
+            let pairing = asked.paired(&host, port, &fingerprint, host_name.as_deref());
+            match pairing {
+                Some(pairing) => PairOutcome::Approved {
+                    device_id: device_id.clone(),
+                    pairing: pairing.into(),
+                },
+                None => PairOutcome::TimedOut,
+            }
+        }
+        zc::PairAsk::Refused => PairOutcome::Refused,
+        zc::PairAsk::TimedOut => PairOutcome::TimedOut,
+    })
+}
+
 /// Exchange an authorization code for an (unscoped) token pair.
 #[uniffi::export]
 pub async fn auth_exchange_code(edge_url: String, code: String) -> CoreResult<AuthExchange> {

@@ -120,6 +120,8 @@ one the sessions list, the composer and the grace windows already use.
   exists for rigs and is never persisted; only an explicit Pair writes the item.
 - Android compiles against the new enum (`Credentials.Direct` branches in
   `CredentialStore`/`AppModel`) but has no pairing UI yet — this slice is iOS.
+  (Phase 3, ADR 0082: Android stores `Credentials.Direct` and has the same
+  connect screens, and both phones keep several hosts — one active at a time.)
 - A paired phone cannot sign in to an account without unpairing first; switching
   between an account and a host on one install is deferred with the multi-host
   question.
