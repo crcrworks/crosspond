@@ -553,15 +553,6 @@ fn still_being_made(machine: &serde_json::Value) -> bool {
         || machine["runtime"]["state"].as_str() == Some("downloading")
 }
 
-/// Whether a `DesktopStatus` is a machine whose **runtime is still being
-/// fetched** (issue #474): the runtime it reports is `downloading`. That is the
-/// only reason the pane claims a first-use download — a row that is merely
-/// `provisioning` is an ordinary VM start (a boot, a restart after a stop), and
-/// its copy is "starting the machine", not "fetching the runtime".
-fn provisioning(machine: &serde_json::Value) -> bool {
-    machine["runtime"]["state"].as_str() == Some("downloading")
-}
-
 /// How long the pane waits between asking about a machine whose runtime is
 /// being fetched (issue #474), and how many times it asks before giving up on
 /// the fetch ever finishing. The download is ~46 MB: at this pace the pane
@@ -989,59 +980,40 @@ mod tests {
     }
 
     #[test]
-    fn a_status_is_provisioning_only_while_its_runtime_is_being_fetched() {
-        // Issue #474's review: the pane has to tell "no machine" apart from
-        // "a machine whose runtime is being fetched", or it sits on a blank
-        // `none` for the whole download.
-        assert!(provisioning(&json!({
+    fn a_status_is_still_being_made_only_until_the_machine_is_ready() {
+        // Issue #474: the viewer follows a machine that is still being made —
+        // a first-use runtime fetch or an ordinary boot — and stops once the
+        // row is ready. Which *copy* the pane shows is the panel's rule, on
+        // the same runtime state (`zgx test ui "an ordinary start says it is
+        // starting"`), so there is one predicate here, not two.
+        // A first-use fetch: the row is provisioning and no bytes are done.
+        assert!(still_being_made(&json!({
             "owner": "task-a", "state": "provisioning",
             "runtime": { "state": "downloading", "received": 12 }
         })));
-        assert!(provisioning(&json!({
-            "owner": "task-a", "state": "ready",
-            "runtime": { "state": "downloading" }
-        })));
-        assert!(!provisioning(&json!({
-            "owner": "task-a", "state": "ready",
-            "runtime": { "state": "ready" }
-        })));
-        // An ordinary VM start is `provisioning` with a ready runtime: that is
-        // "starting the machine", never a first-use download (issue #474's
-        // review: this used to claim one on every start of every task).
-        assert!(!provisioning(&json!({
+        // An ordinary boot (a restart, a second task): the runtime is there.
+        assert!(still_being_made(&json!({
             "owner": "task-a", "state": "provisioning",
             "runtime": { "state": "ready", "path": "/data/runtime/smolvm-1.40.4/smolvm" }
         })));
-        // ...but it *is* a machine still being made, which is what the viewer
-        // follows and the pane says "Starting the machine" for.
-        assert!(still_being_made(&json!({
-            "owner": "task-a", "state": "provisioning",
-            "runtime": { "state": "ready" }
-        })));
-        assert!(still_being_made(&json!({
-            "owner": "task-a", "state": "provisioning",
-            "runtime": { "state": "downloading" }
-        })));
+        // The fetch landed while the row was still provisioning: still being
+        // made, and the pane has flipped to "starting the machine".
         assert!(still_being_made(&json!({
             "owner": "task-a", "state": "ready",
             "runtime": { "state": "downloading" }
         })));
+        // Ready: the viewer mints its ticket and watches the display.
         assert!(!still_being_made(&json!({
             "owner": "task-a", "state": "ready",
             "runtime": { "state": "ready" }
         })));
         assert!(!still_being_made(&serde_json::Value::Null));
+        // A failure is not "still being made": the pane says why instead of
+        // following a fetch that is over.
         assert!(!still_being_made(&json!({
             "owner": "task-a", "state": "error",
             "reason": "no network",
             "runtime": { "state": "failed" }
-        })));
-        assert!(!provisioning(&serde_json::Value::Null));
-        // A failed fetch is not "provisioning": the pane says why instead of
-        // following a download that is over.
-        assert!(!provisioning(&json!({
-            "owner": "task-a", "state": "error",
-            "runtime": { "state": "failed", "reason": "no network" }
         })));
     }
 
