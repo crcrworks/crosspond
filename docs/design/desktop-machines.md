@@ -79,8 +79,11 @@ filesystem into one gzipped layer **there**, and downloads the layer to
 assemble the `docker save` archive on the host (smolvm 1.40.4 has no `machine
 files export`, and its own `machine files archive` fails on a whole rootfs). It
 prints where the archive went and boots it once as a check. Interrupting it
-with Ctrl-C or `SIGTERM` exits at once (130/143) and deletes the build machine
-on the way out; `DEBUG_KEEP=1` leaves that machine behind for inspection.
+with Ctrl-C or `SIGTERM` exits (130/143) and deletes the build machine on the
+way out; the exit comes at the next point the script runs its own code, so it
+is immediate while waiting for `apk` or after that, and waits for the
+foreground `tar`/`gzip` in the guest to finish first (a few tens of seconds)
+in the packing step. `DEBUG_KEEP=1` leaves that machine behind for inspection.
 
 What the build run writes is not the image's: `/etc/hosts`, `/etc/resolv.conf`,
 `/etc/hostname` and the package cache belong to the boot, not the floor, so
