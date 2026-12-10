@@ -921,6 +921,32 @@ ui.command {
 -- The oldest chat of that branch written in now (issue #259): a chat's place
 -- is when it last moved, so an existing one takes the top where a chat made
 -- now would stand, the rows around it moving down.
+-- A tall bot tree for the narrow-sidebar scroll regression: one bot with
+-- forty additional chats, enough to extend past the viewport while leaving
+-- the normal Chats section visible below it.
+ui.command {
+	id = "fixture.bot_many_chats",
+	title = "Fixture: one bot with forty chats",
+	run = function()
+		model.bots = {
+			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
+		}
+		for i = 0, 40 do
+			local id = if i == 0 then "bot-umi" else `bot-umi-{i}`
+			local c = find(id)
+			if not c then
+				c = { id = id, project = "atlas", device = "mac", agent = "claude" }
+				table.insert(model.chats, c)
+			end
+			c.title = if i == 0 then "Umi's conversation" else `Umi chat {i}`
+			c.bot = "umi"
+			c.bot_kind = "chat"
+			c.updated = NOW - i * 60
+			c.created = NOW - i * 60
+		end
+		publish()
+	end,
+}
 ui.command {
 	id = "fixture.bot_chat_order_moved",
 	title = "Fixture: the oldest of a bot's chats moved now",
