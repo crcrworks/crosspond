@@ -328,6 +328,10 @@ local MIN_W, MAX_W = 242, 400
 -- A regular session row: two lines (the title's 17, a gap, the detail's 14)
 -- inside a compact row's top and bottom inset.
 local TALL = 46
+-- What the bots' viewport leaves the Chat list below it: a section title's
+-- height, and no more, while that list is folded or nearly empty; and the
+-- least it keeps when the list is full, so the bots take the rest either way.
+local CHAT_LEAST, CHAT_MOST = 64, 160
 -- A section's title (Pinned, yours, the groups'): a short row over its
 -- sessions.
 local TITLE = 24
@@ -5229,6 +5233,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- (ds/motion `content`), as the panel's does.)
 	local body_el: any = nil
 	local body_ref = ui.ref()
+	-- (The Chat list's region: the bots' viewport leaves it its share, read
+	-- from where it ends rather than from its top, which the bots' own height
+	-- moves.)
+	local chats_ref = ui.ref()
 	if not is_island then
 		local folded_was = collapsed:peek()
 		ui.effect(function()
@@ -5278,6 +5286,37 @@ fn layer(input:LayerInput)->vec4<f32> {
 		end
 		-- (A computed: the rows follow the list as it changes in place.)
 		local bot_list = ui.computed(listed_bots)
+		local bots_scroll_ref = ui.ref()
+		local bots_list_ref = ui.ref()
+		-- (The most the bots' viewport may take: all the room down to the Chat
+	-- section's foot, less what that list needs. #sidebar grows to that foot
+	-- however the space is split, so its foot stays put while its top follows
+	-- the bots; only the foot is read.)
+		local function bots_most(): number
+			local h = body_ref.height
+			local below_h = chats_ref.height
+			local view = bots_scroll_ref:peek()
+			local below = chats_ref:peek()
+			if view and view.y and below and below.y and below_h and below_h > 0 then
+				local room = below.y + below_h - view.y
+				local reserve = math.clamp(list_total, CHAT_LEAST, CHAT_MOST)
+				return math.max(0, math.floor(room - reserve))
+			end
+			-- (The first frame, before either is measured: the old share, so
+			-- nothing jumps as they settle.)
+			if h and h > 0 then
+				return math.max(96, math.floor(h * 0.45))
+			end
+			return 240
+		end
+		local function bots_height(): number
+			local limit = bots_most()
+			local content = bots_list_ref.height
+			if content and content > 0 then
+				return math.min(math.ceil(content), limit)
+			end
+			return limit
+		end
 		local function bot_row(b: any): Node
 			local function cur(): any
 				-- (Followed: the row's state moves as the bot's conversation does.
@@ -5359,16 +5398,12 @@ fn layer(input:LayerInput)->vec4<f32> {
 				return #bot_list:get() > 0 and bots_open:get()
 			end, ui.scroll {
 				id = "sidebar-bots-scroll",
+				ref = bots_scroll_ref,
 				w_full = true,
+				h = bots_height,
 				shrink = 1,
 				min_h = 0,
-				max_h = function(): number
-					local h = body_ref.height
-					if h and h > 0 then
-						return math.max(96, math.floor(h * 0.45))
-					end
-					return 240
-				end,
+				max_h = bots_most,
 				-- (Deep enough that a row at either edge reads as continuing past
 				-- it, not cut: each band grows only as far as content runs past
 				-- that edge (`fade_overflow`), so an end with nothing beyond it
@@ -5376,6 +5411,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				fade = { 26, 26 },
 				fade_overflow = true,
 				ui.column {
+					ref = bots_list_ref,
 					w_full = true,
 					shrink = 0,
 					gap = "$zeron.list.gap",
@@ -5398,6 +5434,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- sessions, in order, under them.)
 	table.insert(body, ui.column {
 		id = if is_island then nil else "sidebar",
+		ref = if is_island then nil else chats_ref,
 		provide = { sessions = order },
 		w_full = true,
 		grow = 1,
