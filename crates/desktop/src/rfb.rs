@@ -127,9 +127,11 @@ impl RfbClient {
     /// Connect and complete the handshake (protocol version, security type
     /// `None`, the server's pixel format, the desktop name).
     pub fn connect(addr: impl ToSocketAddrs) -> io::Result<Self> {
-        // A bare `TcpStream::connect` has no bound. A listener that is no
-        // longer accepting (smolvm serves one RFB viewer, and a probe can get
-        // behind it) would then hold a start past every deadline above it.
+        // A bare `TcpStream::connect` has no bound, and later reads can keep
+        // resetting a per-read timeout while a message makes slow progress.
+        // This bounds the connect; the supervisor bounds the whole attempt
+        // (connect + handshake + one frame), which is what catches a display
+        // that never finishes a frame.
         let mut last = None;
         let mut stream = None;
         for candidate in addr.to_socket_addrs()? {
