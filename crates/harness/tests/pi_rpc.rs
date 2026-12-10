@@ -212,6 +212,44 @@ async fn unrestorable_session_starts_fresh_with_a_visible_notice() {
 }
 
 #[tokio::test]
+async fn an_unrestorable_session_sends_the_hosts_recovery_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, tx, _) = controls();
+    drop(tx);
+    // What the engine hands a resumed run so a fresh fallback keeps the bot
+    // and the conversation it lost (issue #509).
+    let recovery = "You are Ada.\n---\n\n[earlier transcript]\n\nhello".to_owned();
+    c.turn.set_recovery_prompt(Some(recovery.clone()));
+    let mut req = request(dir.path(), "hello");
+    req.resume = Some("missing-session".into());
+    let events: Vec<_> = tokio::time::timeout(
+        Duration::from_secs(5),
+        harness()
+            .with_session_store(dir.path().join("index"))
+            .run(req, c)
+            .await
+            .unwrap()
+            .map(Result::unwrap)
+            .collect(),
+    )
+    .await
+    .unwrap();
+    let text: String = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, format!("reply:{recovery}"));
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Error { message }
+            if message.contains("with prior conversation history"))),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
 async fn steers_confirm_on_consumption_and_interrupt_is_terminal_once() {
     let dir = tempfile::tempdir().unwrap();
     let (c, tx, token) = controls();

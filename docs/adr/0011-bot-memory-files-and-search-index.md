@@ -7,6 +7,9 @@
 - Amended by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md) —
   memory gains a third owner (the subbot) with the same file-and-index shape;
   the parent bot's own memory is untouched (issue #239).
+- Amended by: [0083](0083-a-bots-prompt-is-paid-for-once-per-session.md) — the
+  prompt no longer lists the topic files beside `MEMORY.md`; the index the bot
+  writes is the one listing (issue #509).
 
 ## Context
 
@@ -84,11 +87,11 @@ and would put the bot's knowledge somewhere the person cannot see it.
    `MemorySearch` is on the agent allow-list and forwardable to the device that
    runs the bot's turns — it grants nothing the agent did not already have.
 
-5. **The prompt says all of it.** `BotStore::assemble` lists the bot's topic
-   files (names only, never bodies) under `## Memory`, and the `MEMORY.md`
-   template states the division: this file is the index, `memory/` is the body,
-   progress/task ids/commit hashes belong in threads and git. A bot with no
-   topics is told its folder is empty rather than that nothing matched.
+5. **The prompt says all of it.** `BotStore::assemble` reads `MEMORY.md` under
+   `## Your memory`; the `MEMORY.md` template states the division: this file is
+   the index, `memory/` is the body, progress/task ids/commit hashes belong in
+   threads and git. The `## Memory` section names the folder and how to search
+   it, never a second listing of the topic files (ADR 0083, issue #509).
 
 ## Consequences
 

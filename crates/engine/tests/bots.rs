@@ -721,6 +721,44 @@ async fn a_workers_prompt_keeps_the_knowledge_and_drops_the_rules() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_prompt_is_sent_once_not_again_on_a_resumed_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Always name the pond.").await;
+
+    rig.send(&chat, "first").await;
+    let first = rig.last_prompt();
+    assert!(first.contains("You are Ada, a Crosspond bot."), "{first}");
+    assert!(first.contains("Always name the pond."), "{first}");
+    assert!(first.ends_with("first"), "{first}");
+
+    // The recorder answered with a session id, so the second turn resumes it:
+    // the prompt is already in that session's history and must not be paid for
+    // again (issue #509).
+    rig.send(&chat, "second").await;
+    assert!(
+        rig.last_run().resume.is_some(),
+        "the second turn did not resume the first session"
+    );
+    assert_eq!(rig.last_prompt(), "second");
+
+    // A changed prompt is not in the session yet: the next resumed turn gets
+    // it, so editing memory or instructions still reaches a live conversation.
+    rig.rpc(
+        methods::SET_BOT_INSTRUCTIONS,
+        json!({ "botId": "ada", "text": "Always name the pond and the river." }),
+    )
+    .await
+    .expect("setBotInstructions");
+    rig.send(&chat, "third").await;
+    let third = rig.last_prompt();
+    assert!(third.contains("You are Ada, a Crosspond bot."), "{third}");
+    assert!(third.contains("Always name the pond and the river."), "{third}");
+    assert!(third.ends_with("third"), "{third}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_without_a_bot_gets_no_bot_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());

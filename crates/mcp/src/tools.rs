@@ -235,10 +235,10 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
     };
     let mut tools = catalog();
     delegation::adapt(&mut tools, delegation);
-    // A harness that drops a declaration it finds too large (Antigravity,
-    // issue #107) is handed the compact form of the same tools: after the
-    // delegation adaptation, so the declaration it would have dropped is the
-    // one measured — and describing that adapted schema, not the default one.
+    // An oversized declaration is handed over compactly, for every harness
+    // (issue #509; Antigravity also drops one it finds too large, issue #107):
+    // after the delegation adaptation, so the declaration measured describes
+    // the adapted schema, not the default one.
     declarations::adapt(&mut tools, origin.harness, delegation);
     let mut tools: Vec<ToolDef> = tools
         .into_iter()

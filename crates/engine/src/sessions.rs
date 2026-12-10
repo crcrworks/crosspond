@@ -367,6 +367,13 @@ struct Inner {
     /// (zeron kept the same pair on `chats.harness_session_id`). An empty
     /// session id is the "do not resume" tombstone after a rejected resume.
     harness_sessions: Mutex<HashMap<String, HarnessSessionRef>>,
+    /// Per chat: the fingerprint of the bot prompt its provider session was
+    /// last sent. A resumed session already holds that prompt, so an unchanged
+    /// one is not sent again; a changed one (a memory edit, new instructions,
+    /// another project) is, because the session's copy is stale (issue #509).
+    /// In-memory only: after a restart the first resumed turn sends the prompt
+    /// once, which is one extra copy rather than a missing one.
+    bot_prompts: Mutex<HashMap<String, u64>>,
     /// Per chat: session ids the provider said it no longer has. Never
     /// resumed again from any source — the per-provider record a switched
     /// chat keeps would otherwise hand the dead id straight back — until a
@@ -596,6 +603,7 @@ impl SessionsEngine {
                 activity_task: Mutex::new(None),
                 last_requests: Mutex::new(HashMap::new()),
                 harness_sessions: Mutex::new(HashMap::new()),
+                bot_prompts: Mutex::new(HashMap::new()),
                 rejected_resumes: Mutex::new(HashMap::new()),
                 fresh_start_notices: Mutex::new(std::collections::HashSet::new()),
                 titles: OnceLock::new(),
@@ -5079,6 +5087,26 @@ fn tools_are_stale(seen: &[String], offered: &[String]) -> bool {
     seen != offered
 }
 
+/// Put the bot's assembled prompt ahead of the words a run sends, the way a
+/// fresh provider session reads it. A resumed session already holds that first
+/// turn, so it is not sent again (issue #509); an empty prompt (an archived
+/// bot) leaves the words alone.
+fn with_bot_prompt(bot_prompt: Option<&str>, words: &str) -> String {
+    match bot_prompt.filter(|prompt| !prompt.trim().is_empty()) {
+        Some(prompt) => format!("{prompt}\n---\n\n{words}"),
+        None => words.to_owned(),
+    }
+}
+
+/// A stable-within-this-process fingerprint of a bot's assembled prompt. The
+/// map it is compared through is in memory, so this never crosses a restart.
+fn bot_prompt_fingerprint(prompt: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    prompt.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Format `entries` within [`HISTORY_REPLAY_CHARS`] (newest messages win) in
 /// front of `prompt`, or `None` if `entries` carry no replayable text/tools.
 fn format_history_prompt(
@@ -5924,6 +5952,14 @@ async fn drive_run(
     let device_id = inner.device_id.clone();
     // Captured for post-run auto-titling (the request moves into the harness).
     let harness_id = harness.id();
+    // A bot's prompt is assembled once for this turn. A fresh provider session
+    // starts with it; a resumed one already holds it from the turn that created
+    // it (issue #509), so re-sending it would put a second copy in the context
+    // on every turn. The recovery prompt below carries it when a resumed
+    // session turns out to be unrestorable and starts fresh instead.
+    let bot_prompt = inner
+        .doc_host()
+        .and_then(|host| host.bot_prompt(&chat_id));
     let user_prompt = request.prompt.clone();
     let run_cwd = request.cwd.clone();
     let resumed_session = request.resume.clone();
@@ -6106,14 +6142,25 @@ async fn drive_run(
     }
     // If a resumed provider session is lost or corrupted on disk, give the
     // driver the prior transcript to replay into the fresh fallback session so
-    // the conversation continues with context instead of starting blank.
-    if !resume_state.idle && request.resume.is_some() && !carried_history {
-        controls.turn.set_recovery_prompt(inner.recovery_history_prompt(
-            &doc,
-            harness_id,
-            &request.prompt,
-            Some(&resume_state.user_message_id),
-        ));
+    // the conversation continues with context instead of starting blank. The
+    // fresh session is the first in that conversation, so it gets the bot's
+    // prompt too — the resumed run itself did not re-send it (issue #509).
+    if !resume_state.idle && request.resume.is_some() {
+        let recovery = if carried_history {
+            // The prompt already holds the history this session was meant to
+            // resume with; it is what a fresh fallback should replay.
+            Some(request.prompt.clone())
+        } else {
+            inner.recovery_history_prompt(
+                &doc,
+                harness_id,
+                &request.prompt,
+                Some(&resume_state.user_message_id),
+            )
+        };
+        controls.turn.set_recovery_prompt(
+            recovery.map(|prompt| with_bot_prompt(bot_prompt.as_deref(), &prompt)),
+        );
     }
     // Antigravity connects a session's MCP servers once, when the session is
     // created: `session/resume` reattaches the conversation without listing
@@ -6344,10 +6391,20 @@ async fn drive_run(
                 // backend translates protocol; it does not decide who the agent
                 // is), and never into the transcript — the doc keeps what was
                 // actually said.
-                if let Some(host) = inner.doc_host()
-                    && let Some(prompt) = host.bot_prompt(&chat_id)
-                {
-                    wire_request.prompt = format!("{prompt}\n---\n\n{}", wire_request.prompt);
+                //
+                // A fresh provider session gets it, and a resumed one only when
+                // the prompt changed since its session was sent it (issue #509):
+                // an unchanged prompt is already in that session, and sending
+                // it again puts the whole thing in every later turn's input.
+                // Memory and instructions are read every turn, so an edit is a
+                // changed prompt and does reach the session.
+                if let Some(prompt) = bot_prompt.as_deref() {
+                    let fingerprint = bot_prompt_fingerprint(prompt);
+                    let sent = lock(&inner.bot_prompts).get(&chat_id).copied();
+                    if wire_request.resume.is_none() || sent != Some(fingerprint) {
+                        wire_request.prompt = with_bot_prompt(Some(prompt), &wire_request.prompt);
+                        lock(&inner.bot_prompts).insert(chat_id.clone(), fingerprint);
+                    }
                 }
                 // What this prompt answers (issue #64): the harness reads the
                 // target's speaker, words and stable id as their own block,
@@ -8152,6 +8209,18 @@ async fn drive_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_prompt_rides_ahead_of_the_words_once() {
+        assert_eq!(
+            with_bot_prompt(Some("You are Ada."), "hello"),
+            "You are Ada.\n---\n\nhello"
+        );
+        // No prompt (a person's chat, an archived bot, a chat with no bot) is
+        // no block at all.
+        assert_eq!(with_bot_prompt(None, "hello"), "hello");
+        assert_eq!(with_bot_prompt(Some("  \n"), "hello"), "hello");
+    }
 
     /// Issue #282: the chat row alone says whose conversation it is, so a bot
     /// row the doc has not caught up on cannot take a bot's own tools away

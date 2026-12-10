@@ -16,10 +16,11 @@
 //! - Progress, task ids and commit hashes belong in threads and git, not in
 //!   `MEMORY.md`; the memory file holds durable knowledge.
 //!
-//! `MEMORY.md` is the *index*, not the store (issue 28). The whole file goes
-//! into every turn's prompt, so it stays small — decisions and why, the
-//! person's preferences, where things live, lessons and gotchas — and the
-//! knowledge bodies live in `memory/` beside it, one topic per file, which the
+//! `MEMORY.md` is the *index*, not the store (issue 28). It is read every turn
+//! and sent to the session when it changed (ADR 0083), so it stays small —
+//! decisions and why, the person's preferences, where things live, lessons and
+//! gotchas — and the knowledge bodies live in `memory/` beside it, one topic
+//! per file, which the
 //! bot reads, writes and greps like any other file. The engine's only stake in
 //! that folder is the search index over it ([`crate::bot_memory`]), a
 //! disposable derivative the bot reaches through `memory_search`.
@@ -989,40 +990,27 @@ impl BotStore {
         (out, problems)
     }
 
-    /// One home file for the prompt: empty when it is absent, and recorded in
-    /// `problems` when it exists but cannot be read.
-    /// The `## Memory` section: the index files this run can search, and — for
-    /// an `own` subbot shared across bots — where knowledge about one bot's
-    /// sites goes, so it does not travel with the subbot.
+    /// The `## Memory` section: where the body files live, and — for an `own`
+    /// subbot shared across bots — where knowledge about one bot's sites goes,
+    /// so it does not travel with the subbot.
+    ///
+    /// The topic names are not listed here. `MEMORY.md` is the index read just
+    /// above, and a bot keeps it listing what each file holds; repeating that
+    /// list from the folder was a second copy of the same names in every turn's
+    /// prompt (issue #509). The folder is still named, so a bot knows where to
+    /// write and what `memory_search` ranks.
     fn memory_section(&self, out: &mut String, source: &MemorySource) {
-        let topics = topics_of(&source.home.join(MEMORY_DIR));
         let memory_path = source.home.join(MEMORY_FILE);
-        if topics.is_empty() {
-            out.push_str(&format!(
-                "\n## Memory\n\n\
-                 Knowledge that outlives this turn goes in the `memory/` folder beside \
-                 `{memory_path}`: one topic per file, plain markdown, written with your \
-                 ordinary file tools. `memory_search` finds a topic by its words; \
-                 `{memory_path}` stays the short index (decisions, preferences, where \
-                 things live, lessons) and never the knowledge itself. Empty for now.\n",
-                memory_path = memory_path.display(),
-            ));
-        } else {
-            let mut listing = String::new();
-            for topic in &topics {
-                listing.push_str(&format!("- `{topic}`\n"));
-            }
-            out.push_str(&format!(
-                "\n## Memory\n\n\
-                 `{memory_path}` is the index of what you know, not the knowledge: it is read \
-                 in full every turn, so it stays short. The bodies live in `memory/` beside it, \
-                 one topic per file (sub-folders are fine):\n\n{listing}\n\
-                 Read one with your file tools when you need the whole thing, or call \
-                 `memory_search` to find the topic a question is about; keep `{memory_path}` \
-                 listing what each file holds, and write new knowledge as a new topic file.\n",
-                memory_path = memory_path.display(),
-            ));
-        }
+        out.push_str(&format!(
+            "\n## Memory\n\n\
+             `{memory_path}` is the index of what you know, not the knowledge: it is read \
+             in full every turn, so it stays short. The bodies live in `memory/` beside it, \
+             one topic per file (sub-folders are fine). Read one with your file tools when \
+             you need the whole thing, or call `memory_search` to find the topic a question \
+             is about; keep `{memory_path}` listing what each file holds, and write new \
+             knowledge as a new topic file.\n",
+            memory_path = memory_path.display(),
+        ));
         if let Some(scope) = &source.site_scope {
             out.push_str(&format!(
                 "\nWhat you learn about how one bot's sites, repositories and people work is \
@@ -1034,6 +1022,8 @@ impl BotStore {
         }
     }
 
+    /// One home file for the prompt: empty when it is absent, and recorded in
+    /// `problems` when it exists but cannot be read.
     fn section(&self, bot: &Bot, name: &str, problems: &mut Vec<PathBuf>) -> String {
         let home = self.home(&bot.id);
         self.section_in(&home, name, problems)
@@ -1143,17 +1133,6 @@ baseline you must build comes from a throwaway worktree (`git worktree add \
 by itself, quoted, and that bot answers the person from it. So end with what \
 changed or what you found, not with a plan — and do not message the bot to \
 report, it hears from you when your turn ends."
-}
-
-/// The topic files a bot's `memory/` folder holds, relative and `/`-separated,
-/// in path order — at any depth, since the index walks the folder the same way
-/// (`crate::bot_memory::topics_under`): what the prompt lists is what
-/// `memory_search` can find.
-pub fn topics_of(dir: &Path) -> Vec<String> {
-    crate::bot_memory::topics_under(dir)
-        .into_iter()
-        .map(|topic| topic.path)
-        .collect()
 }
 
 /// What [`BotStore::ensure_home`] writes for a home file that has none yet.
@@ -1381,17 +1360,19 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_lists_the_memory_topics_it_can_search() {
+    fn the_prompt_leaves_the_topic_index_to_memory_md() {
         let dir = tempfile::tempdir().unwrap();
         let store = BotStore::new(dir.path());
         let home = store.ensure_home("ada").unwrap();
         let bot = bot_of("ada");
-        // Nothing written yet: the prompt says the folder is empty rather than
-        // pretending there is nothing to search.
+        // The folder is always named, empty or not: it is where the bodies go
+        // and what `memory_search` ranks.
         let empty = store.prompt(&bot, true).unwrap();
         assert!(empty.contains("## Memory"), "{empty}");
-        assert!(empty.contains("Empty for now"), "{empty}");
+        assert!(empty.contains(MEMORY_DIR), "{empty}");
+        assert!(empty.contains("memory_search"), "{empty}");
 
+        std::fs::write(home.join(MEMORY_FILE), "# Memory\n\n- pond: the water\n").unwrap();
         std::fs::write(
             home.join(MEMORY_DIR).join("pond.md"),
             "the pond is at 51.5N",
@@ -1402,28 +1383,24 @@ mod tests {
             "the gate runs Tuesdays",
         )
         .unwrap();
-        // A nested topic is a topic: the index finds it, so the prompt names it
-        // (issue 32 — it used to stop at the top level and the bot never heard
-        // of a file `memory_search` could return).
         std::fs::create_dir_all(home.join(MEMORY_DIR).join("projects")).unwrap();
         std::fs::write(
             home.join(MEMORY_DIR).join("projects/gateway.md"),
             "the gateway is a pond",
         )
         .unwrap();
-        // Hidden entries are not memory, in the prompt or in the index.
-        std::fs::write(home.join(MEMORY_DIR).join(".pond.md.swp"), "bin").unwrap();
         let prompt = store.prompt(&bot, true).unwrap();
-        assert!(prompt.contains("- `deploys.md`"), "{prompt}");
-        assert!(prompt.contains("- `pond.md`"), "{prompt}");
-        assert!(prompt.contains("- `projects/gateway.md`"), "{prompt}");
-        assert!(!prompt.contains("swp"), "{prompt}");
+        // The index the bot writes is read once, above. The folder is not
+        // walked for a second listing (issue #509): a topic the index does
+        // not name is not put in the prompt behind the bot's back.
+        assert!(prompt.contains("- pond: the water"), "{prompt}");
+        assert!(!prompt.contains("- `pond.md`"), "{prompt}");
+        assert!(!prompt.contains("deploys.md"), "{prompt}");
+        assert!(!prompt.contains("projects/gateway.md"), "{prompt}");
         assert!(
             !prompt.contains("the pond is at 51.5N"),
             "the bodies stay out of the prompt: it is the index, not the store"
         );
-        assert!(prompt.contains("memory_search"), "{prompt}");
-        assert!(prompt.contains(MEMORY_DIR), "{prompt}");
     }
 
     #[test]

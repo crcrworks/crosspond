@@ -1,7 +1,9 @@
 # 0029 — A declaration the harness will keep
 
 Date: 2026-12-01
-Status: accepted
+Status: accepted; amended by [0083](0083-a-bots-prompt-is-paid-for-once-per-session.md)
+— the compact form is now the default for every named harness (issue #509),
+not Antigravity's alone.
 
 ## Context
 
@@ -94,10 +96,11 @@ compact form, and only that harness.**
 - **Fewer tools for Antigravity** — dropping the seven other oversized tools
   loses features the person asked for, and the issue's own evidence shows the
   harness keeps a large-enough declaration: the fix is the size, not the count.
-- **Trimming the full descriptions for everyone** — Claude Code and the rest
-  read those descriptions and their examples well; the full text is worth its
-  words where it is kept. Compaction is an adaptation, not a new default, and a
-  test pins the other harnesses to the full text.
+- **Trimming the full descriptions for everyone** — rejected at the time
+  because Claude Code and the rest read those descriptions and their examples
+  well. ADR 0083 revisits it: every request pays for the words, so the compact
+  form is now the default for every named harness, and only an unnamed server
+  keeps the full text.
 - **Shrinking the schemas themselves** (merging knobs, moving arguments into a
   blob) — that changes the call a model must make, which is a breaking change
   for every harness and every recipe, to fix a reader that only cares about

@@ -44,8 +44,11 @@
 //! and the tools that list what it acts on). Nothing about the call itself
 //! changes: the handlers and their validation are untouched.
 //!
-//! Only harnesses seen dropping declarations get the compact form. Every
-//! other runtime is handed the full text, which is worth its words.
+//! Every named harness is handed the compact form of a declaration over the budget:
+//! the full reference is worth its words only where it is not paid on every
+//! request, and a bot conversation pays for the whole surface each turn (issue
+//! #509). Antigravity additionally has its whole surface fitted, because it
+//! silently drops declarations until the sum fits (issue #282).
 
 use serde_json::Value;
 
@@ -54,9 +57,11 @@ use zeron_proto::HarnessId;
 use super::ToolDef;
 use crate::zeron::Delegation;
 
-/// The most bytes one declaration may take on a harness that drops oversized
-/// ones: the name, the description, and the serialized input schema, the same
-/// measure the evidence above uses.
+/// The most bytes one declaration may take before every harness is handed its
+/// compact form: the name, the description, and the serialized input schema,
+/// the same measure the evidence above uses. The line began as Antigravity's
+/// per-declaration budget (issue #107); it now also decides what every runtime
+/// pays for a declaration (issue #509).
 ///
 /// The limit has moved as the surface grew, which is why this budget is read
 /// from the newest record rather than the oldest: issue #107 lost the
@@ -74,7 +79,7 @@ use crate::zeron::Delegation;
 /// that now keeps the whole surface under the harness's line. This budget stays
 /// where the #174 evidence put it, deciding which declarations get the compact
 /// text first; the surface budget decides how many.
-pub(super) const DROPPED_DECLARATION_BUDGET: usize = 1536;
+pub(super) const COMPACT_DECLARATION_BUDGET: usize = 1536;
 
 /// The most bytes the *whole* surface may take on a harness that sheds
 /// declarations (issue #282).
@@ -122,8 +127,13 @@ pub(super) fn declaration_bytes(tool: &ToolDef) -> usize {
     .map_or(0, |declaration| declaration.len())
 }
 
-/// Hand each tool to a harness that drops oversized declarations in a form it
-/// will keep: over budget only, and never the tools that already fit.
+/// Hand each oversized declaration to any harness in a form that costs less:
+/// over budget only, and never the tools that already fit.
+///
+/// Antigravity drops a declaration it cannot carry, so its compact form must
+/// also fit the per-declaration budget. Other runtimes would keep an oversized
+/// declaration, but every request pays for its words, so the compact form is
+/// theirs too.
 ///
 /// `delegation` is the shape the tools were adapted to (as [`offered`] decided
 /// it), because a delegating parent is offered a different `create_chat` /
@@ -134,15 +144,18 @@ pub(super) fn adapt(
     harness: Option<HarnessId>,
     delegation: Delegation,
 ) {
-    if !drops_oversized_declarations(harness) {
+    // No harness name (a human running `zeron mcp`): there is no per-request
+    // model bill to trim, so the full reference is what they get.
+    let Some(harness) = harness else {
         return;
-    }
+    };
+    let must_fit = drops_oversized_declarations(Some(harness));
     for tool in tools.iter_mut() {
-        if declaration_bytes(tool) <= DROPPED_DECLARATION_BUDGET {
+        if declaration_bytes(tool) <= COMPACT_DECLARATION_BUDGET {
             continue;
         }
         let mut compacted = compact(tool, delegation);
-        if declaration_bytes(&compacted) > DROPPED_DECLARATION_BUDGET {
+        if must_fit && declaration_bytes(&compacted) > COMPACT_DECLARATION_BUDGET {
             // Nothing left to say briefly: the fields keep their names, types
             // and choices, and the tool's own replies say what it needs.
             strip_descriptions(&mut compacted.input_schema);
@@ -863,7 +876,7 @@ mod tests {
             for (bytes, name) in sizes(origin) {
                 if only_the_settings_bot.contains(name) {
                     assert!(
-                        bytes <= DROPPED_DECLARATION_BUDGET,
+                        bytes <= COMPACT_DECLARATION_BUDGET,
                         "{name} is {bytes} bytes in a {shape}"
                     );
                 }
@@ -880,8 +893,8 @@ mod tests {
         for (shape, origin) in origins() {
             for (bytes, name) in sizes(&origin) {
                 assert!(
-                    bytes <= DROPPED_DECLARATION_BUDGET,
-                    "`{name}` is {bytes} bytes in a {shape}: over the {DROPPED_DECLARATION_BUDGET}-byte \
+                    bytes <= COMPACT_DECLARATION_BUDGET,
+                    "`{name}` is {bytes} bytes in a {shape}: over the {COMPACT_DECLARATION_BUDGET}-byte \
                      budget Antigravity drops declarations at (issue #107). Give it a compact \
                      description or shorter property descriptions in `compact_description` / \
                      `compact_property`."
@@ -946,7 +959,7 @@ mod tests {
                 .find(|tool| tool.name == name)
                 .unwrap_or_else(|| panic!("{name} is not offered"));
             assert!(
-                declaration_bytes(tool) <= DROPPED_DECLARATION_BUDGET,
+                declaration_bytes(tool) <= COMPACT_DECLARATION_BUDGET,
                 "{name} is {} bytes",
                 declaration_bytes(tool)
             );
@@ -962,23 +975,43 @@ mod tests {
         assert_eq!(automation.input_schema["required"], json!(["action"]));
     }
 
-    /// A harness that was not seen dropping declarations is handed the full
-    /// text: the compact form is an adaptation, not a new default.
+    /// Every named harness is handed the compact form of an oversized
+    /// declaration, not only Antigravity (issue #509): all of them pay for the
+    /// words on every request. A server launched with no harness name still
+    /// gets the full reference.
     #[test]
-    fn other_harnesses_keep_the_full_declarations() {
-        let mut claude = bot_origin(Some(HarnessId::ClaudeCode));
-        claude.harness = Some(HarnessId::ClaudeCode);
+    fn every_named_harness_gets_the_compact_declarations() {
         let full = offered(&bot_origin(None));
-        let claude = offered(&claude);
-        assert_eq!(
-            full.iter().map(|tool| declaration_bytes(tool)).collect::<Vec<_>>(),
-            claude.iter().map(|tool| declaration_bytes(tool)).collect::<Vec<_>>()
-        );
         let visual = full.iter().find(|tool| tool.name == SHOW_VISUAL).unwrap();
         assert!(
             visual.description.len() > 4000,
-            "the full show_visual reference is what every other harness reads"
+            "the full show_visual reference is what an unnamed server reads"
         );
+        for harness in [
+            HarnessId::ClaudeCode,
+            HarnessId::Codex,
+            HarnessId::Pi,
+            HarnessId::Antigravity,
+        ] {
+            let offered = offered(&bot_origin(Some(harness)));
+            assert_eq!(offered.len(), full.len(), "{harness:?}: tool set changed");
+            for (before, after) in full.iter().zip(offered.iter()) {
+                if declaration_bytes(before) <= COMPACT_DECLARATION_BUDGET {
+                    continue;
+                }
+                assert!(
+                    declaration_bytes(after) <= COMPACT_DECLARATION_BUDGET,
+                    "{harness:?}: {} is {} bytes, still over the budget",
+                    after.name,
+                    declaration_bytes(after)
+                );
+            }
+            let after = offered.iter().find(|tool| tool.name == SHOW_VISUAL).unwrap();
+            assert!(
+                after.description.len() < visual.description.len(),
+                "{harness:?}: show_visual kept its full text"
+            );
+        }
     }
 
     /// Compaction by words alone is enough for every tool that needs it, in
@@ -991,11 +1024,11 @@ mod tests {
             let mut full = origin.clone();
             full.harness = None;
             for tool in offered(&full) {
-                if declaration_bytes(&tool) <= DROPPED_DECLARATION_BUDGET {
+                if declaration_bytes(&tool) <= COMPACT_DECLARATION_BUDGET {
                     continue;
                 }
                 let compacted = compact(&tool, origin.delegation);
-                if declaration_bytes(&compacted) > DROPPED_DECLARATION_BUDGET {
+                if declaration_bytes(&compacted) > COMPACT_DECLARATION_BUDGET {
                     over.push(format!(
                         "{shape}: {} is {} bytes",
                         tool.name,
@@ -1168,7 +1201,7 @@ mod tests {
             let mut full = compacted.clone();
             full.harness = None;
             for (before, after) in offered(&full).iter().zip(offered(compacted).iter()) {
-                if declaration_bytes(before) <= DROPPED_DECLARATION_BUDGET {
+                if declaration_bytes(before) <= COMPACT_DECLARATION_BUDGET {
                     continue;
                 }
                 let own = property_names(&after.input_schema);
@@ -1313,12 +1346,18 @@ mod tests {
         // `adapt` alone, not `offered`: fitting the *sum* of the surface to the
         // harness's budget is a second pass (issue #282) that may still take a
         // fitting tool's property descriptions, which this test is not about.
-        let mut compact = full.clone();
-        adapt(&mut compact, Some(HarnessId::Antigravity), Delegation::Off);
-        for (before, after) in full.iter().zip(compact.iter()) {
-            if declaration_bytes(before) <= DROPPED_DECLARATION_BUDGET {
-                assert_eq!(before.description, after.description, "{}", before.name);
-                assert_eq!(before.input_schema, after.input_schema, "{}", before.name);
+        for harness in [
+            HarnessId::Antigravity,
+            HarnessId::ClaudeCode,
+            HarnessId::Pi,
+        ] {
+            let mut compact = full.clone();
+            adapt(&mut compact, Some(harness), Delegation::Off);
+            for (before, after) in full.iter().zip(compact.iter()) {
+                if declaration_bytes(before) <= COMPACT_DECLARATION_BUDGET {
+                    assert_eq!(before.description, after.description, "{}", before.name);
+                    assert_eq!(before.input_schema, after.input_schema, "{}", before.name);
+                }
             }
         }
     }
