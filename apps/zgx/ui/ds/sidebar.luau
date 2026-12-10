@@ -5405,10 +5405,12 @@ fn layer(input:LayerInput)->vec4<f32> {
 				min_h = 0,
 				max_h = bots_most,
 				-- (Deep enough that a row at either edge reads as continuing past
-				-- it, not cut: each band grows only as far as content runs past
-				-- that edge (`fade_overflow`), so an end with nothing beyond it
-				-- stays clear.)
-				fade = { 26, 26 },
+				-- it, not cut: nearly two rows (30 pt each, plus the 2 pt list
+				-- gap), so the band covers the last row's words, not only the
+				-- space between rows. Each band grows only as far as content runs
+				-- past that edge (`fade_overflow`), so an end with nothing beyond
+				-- it stays clear.)
+				fade = { 56, 56 },
 				fade_overflow = true,
 				ui.column {
 					ref = bots_list_ref,
