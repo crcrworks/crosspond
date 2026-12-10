@@ -367,7 +367,7 @@ async fn a_synced_profile_still_opens_its_own_store() {
         dir.path().join("orgs/legacy-org/legacy-user")
     );
     let core = assemble(historical);
-    assert!(core.workspace.chat("legacy-space").expect("read").is_some());
+    assert!(core.workspace.space("legacy-space").expect("read").is_some());
     shutdown(core).await;
 }
 

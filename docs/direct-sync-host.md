@@ -91,23 +91,11 @@ read first:
 | Enrolled Cloud machine (`runner.json`) | `Synced` | Served, beside its own rooms |
 | Explicit dev bearer (`ZERON_EDGE_TOKEN`) | `Development` | Served |
 
-A local profile (the default for a host that never signs in) serves the same
-rooms a signed-in one does: direct sync does not need an account. The stores it
-serves are `{data dir}/profiles/local/`; the identity is
-`{data dir}/local-profile.json`.
-
-Signing in is optional for a host, and so is choosing a workspace: assembly
-never waits for either ([ADR 0042](adr/0042-the-runtime-assembles-without-an-account.md)),
-so a host serves the local profile whether it has no saved session at all or a
-saved session whose account never picked an organization. The local profile is
-the case unless the account has an organization chosen and the
-`keep-chats-local` marker is absent — Settings → "Keep chats on this device"
-writes `{data dir}/keep-chats-local` and restarts the engine.
-
 There is no account to sign into and no organization to choose (ADR 0083): a
-host serves its local profile, `{data dir}/profiles/local/`, and that is the
-whole story. `ZERON_EDGE_TOKEN` still selects `Development` for a rig, and an
-enrolled Cloud machine is `Synced` for its own org.
+host serves its local profile, `{data dir}/profiles/local/` (its identity is
+`{data dir}/local-profile.json`), and that is the whole story. `ZERON_EDGE_TOKEN`
+still selects `Development` for a rig, and an enrolled Cloud machine is `Synced`
+for its own org.
 
 A `session.json` left by a build that had accounts is ignored, never hand-edited
 into a scope: `zeron logout` (with the engine stopped) removes one.

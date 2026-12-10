@@ -1337,9 +1337,18 @@ impl EngineCore {
         // releases the next queued row. Freeze first so quitting never starts
         // recovered work while the engine is being torn down.
         self.doc_host.pause_all_queues();
-        // Decided here from the scope at the stop, so every way an engine goes
-        // down (headless, background, in-process) agrees.
-        if forgoes_revival(self.workspace_scope) {
+        // Decided here, from the auth state at the stop, so every way an engine
+        // goes down (headless, background, in-process) agrees.
+        let auth_state = self
+            .auth
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .map(|auth| auth.state());
+        if forgoes_revival(
+            self.workspace_scope,
+            auth_state.as_ref(),
+        ) {
             self.sessions.forgo_revival();
         }
         self.sessions.shutdown().await;
@@ -2325,12 +2334,12 @@ const STORE_DAMAGED_EXIT: i32 = 70;
 
 /// Whether a stopping engine's cut-off turns stay ended rather than revive on
 /// the next boot ([`EngineCore::shutdown`] asks): a synced engine whose
-/// account is signed out by the time it stops, whichever stop reached it
-/// first — the auth watcher, or the app's StopEngine right after its SignOut.
-/// Sign-out is the user ending the session, like a Stop. A local engine is
-/// signed out as a matter of course.
-pub(crate) fn forgoes_revival(scope: WorkspaceScope) -> bool {
-    scope == WorkspaceScope::Synced
+/// identity is gone by the time it stops — a Cloud runner the edge has
+/// rejected. A runner still signed in revives its cut-off turns as it always
+/// has (docs/design/cloud-device.md, "A killed turn"), and a local engine is
+/// not synced at all.
+pub(crate) fn forgoes_revival(scope: WorkspaceScope, auth: Option<&AuthState>) -> bool {
+    scope == WorkspaceScope::Synced && matches!(auth, Some(AuthState::SignedOut))
 }
 
 async fn wait_for_signed_out(state: &mut tokio::sync::watch::Receiver<AuthState>) {
@@ -2788,9 +2797,25 @@ mod revival_tests {
 
     #[test]
     fn only_a_synced_engine_forgoes_revival() {
-        assert!(forgoes_revival(WorkspaceScope::Synced));
+        let user = crate::AuthUser {
+            id: "u".into(),
+            email: "u@example.com".into(),
+            name: None,
+        };
+        let signed_in = AuthState::SignedIn {
+            user,
+            org_id: Some("o".into()),
+        };
+        // A Cloud runner still signed in revives its cut-off turns.
+        assert!(!forgoes_revival(WorkspaceScope::Synced, Some(&signed_in)));
+        // One whose identity is gone does not.
+        assert!(forgoes_revival(
+            WorkspaceScope::Synced,
+            Some(&AuthState::SignedOut)
+        ));
+        assert!(!forgoes_revival(WorkspaceScope::Synced, None));
         for scope in [WorkspaceScope::Local, WorkspaceScope::Development] {
-            assert!(!forgoes_revival(scope));
+            assert!(!forgoes_revival(scope, Some(&AuthState::SignedOut)));
         }
     }
 }

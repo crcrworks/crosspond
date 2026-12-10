@@ -44,11 +44,9 @@
 //!                                 chats: for comparing against the shipping
 //!                                 app; never sign out from it)
 //!
-//! A signed-out engine opens a local workspace and keeps it; signing in
-//! takes a new one (the shipping app's sync switch). So once the engine's
-//! session is signed in while its workspace is still local, it is stopped
-//! and started again ([`needs_restart`]); a synced engine stops by itself on
-//! sign-out and is started again, signed out.
+//! An engine opens the workspace its profile captured and keeps it: there is
+//! no account to switch it (ADR 0083), so nothing restarts it but the app's
+//! own StopEngine and a newer bundle.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -401,20 +399,6 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether the engine has to start again to follow its session: set up (an
-/// organization chosen) while its workspace is still the local one it opened
-/// without one, unless this device keeps its chats local; or synced while it now
-/// keeps them local. Signed in and still choosing an organization is not set up:
-/// the local profile is what such a session captures, so it stays (ADR 0042).
-pub fn needs_restart(scope: Option<&str>, set_up: bool, keep_local: bool) -> bool {
-    set_up
-        && match scope {
-            Some("local") => !keep_local,
-            Some("synced") => keep_local,
-            _ => false,
-        }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,36 +411,6 @@ mod tests {
             exe,
             edge,
         )
-    }
-
-    #[test]
-    fn a_set_up_session_on_a_local_workspace_restarts() {
-        assert!(needs_restart(Some("local"), true, false));
-        assert!(!needs_restart(Some("local"), false, false));
-        assert!(!needs_restart(Some("synced"), true, false));
-        assert!(!needs_restart(Some("development"), true, false));
-        assert!(!needs_restart(None, true, false));
-    }
-
-    #[test]
-    fn a_session_still_choosing_an_organization_keeps_the_local_engine() {
-        // Signed in without an organization: not set up, so the local profile
-        // it captured is the one that stays (restarting would capture `Local`
-        // again and stop the engine in a loop).
-        assert!(!needs_restart(Some("local"), false, false));
-        assert!(!needs_restart(Some("local"), false, true));
-    }
-
-    #[test]
-    fn keeping_chats_local_holds_a_set_up_engine_local() {
-        // Set up and kept local: the local workspace stays.
-        assert!(!needs_restart(Some("local"), true, true));
-        // Kept local after it synced: back to the local workspace.
-        assert!(needs_restart(Some("synced"), true, true));
-        // Signed out, it changes nothing.
-        assert!(!needs_restart(Some("local"), false, true));
-        assert!(!needs_restart(Some("development"), true, true));
-        assert!(!needs_restart(None, true, true));
     }
 
     /// A development build never touches the production engine: its port,
