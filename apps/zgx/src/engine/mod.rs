@@ -79,13 +79,6 @@ pub struct Engine {
     config: Result<Config, manager::Refusal>,
     /// The connection, while there is one.
     rpc: RefCell<Option<Rpc>>,
-    /// Its engine's workspace (`local`, `synced`, `development`), once asked.
-    scope: RefCell<Option<String>>,
-    /// Whether its session is set up (an organization chosen), as the account
-    /// last heard: only then does its workspace follow the account.
-    set_up: Cell<bool>,
-    /// A restart asked of this connection's engine (once each).
-    restarting: Cell<bool>,
     listeners: RefCell<Vec<Listener>>,
     /// An engine has answered in this run.
     answered: Cell<bool>,
@@ -153,8 +146,7 @@ impl Drop for Supervising {
 
 impl Engine {
     fn new() -> Self {
-        let account = crate::auth::endpoint();
-        let config = Config::from_env(&account.edge, &account.client, account.port);
+        let config = Config::from_env(crate::about::production_edge());
         match &config {
             Ok(config) => eprintln!("zeron-zgx: engine: {}", config.describe()),
             Err(why) => eprintln!("zeron-zgx: engine: refused ({why}); nothing that needs it works"),
@@ -162,9 +154,6 @@ impl Engine {
         Self {
             config,
             rpc: RefCell::default(),
-            scope: RefCell::default(),
-            set_up: Cell::new(false),
-            restarting: Cell::new(false),
             listeners: RefCell::default(),
             answered: Cell::new(false),
             down_since: Cell::new(Instant::now()),
@@ -299,56 +288,6 @@ impl Engine {
         rpc.call(method, params).await
     }
 
-    /// What the account heard of the session: set up (an organization chosen)
-    /// or not. The engine starts again if its workspace no longer follows that
-    /// (see [`manager::needs_restart`]); signed in and still choosing one does
-    /// not, since the local profile is the one it captured (ADR 0042).
-    pub fn session(&self, set_up: bool) {
-        self.set_up.set(set_up);
-        self.follow_session();
-    }
-
-    /// Whether this device keeps its chats local while signed in.
-    pub fn keeps_chats_local(&self) -> bool {
-        self.data_dir().is_some_and(|dir| zeron_proto::keeps_chats_local(&dir))
-    }
-
-    /// Keep this device's chats local while signed in, or sync them again:
-    /// saved for the engine's next start, and the engine started again now
-    /// if its workspace no longer follows (see [`manager::needs_restart`]).
-    pub fn keep_chats_local(&self, on: bool) -> Result<(), String> {
-        let dir = self.data_dir().ok_or("offline")?;
-        zeron_proto::set_keep_chats_local(&dir, on).map_err(|error| error.to_string())?;
-        self.follow_session();
-        Ok(())
-    }
-
-    fn follow_session(&self) {
-        let scope = self.scope.borrow().clone();
-        let keep_local = self.keeps_chats_local();
-        if self.restarting.get() || !manager::needs_restart(scope.as_deref(), self.set_up.get(), keep_local) {
-            return;
-        }
-        let Some(rpc) = self.rpc.borrow().clone() else {
-            return;
-        };
-        self.restarting.set(true);
-        if keep_local {
-            eprintln!("zeron-zgx: engine: chats kept on this device; starting it again on the local workspace");
-        } else {
-            eprintln!("zeron-zgx: engine: signed in on a local workspace; starting it again to sync");
-        }
-        self.spawn(async move {
-            // It answers, then stops; the connection ends and a new engine
-            // is started in its place.
-            if let Err(error) = rpc.call("StopEngine", json!({})).await
-                && error != "closed"
-            {
-                eprintln!("zeron-zgx: engine: didn't stop: {error}");
-            }
-        });
-    }
-
     async fn supervise(self: Rc<Self>) {
         let _supervising = Supervising(self.clone());
         let Ok(config) = &self.config else {
@@ -381,17 +320,6 @@ impl Engine {
                     self.answered.set(true);
                     eprintln!("zeron-zgx: engine: connected");
                     *self.rpc.borrow_mut() = Some(rpc.clone());
-                    self.scope.borrow_mut().take();
-                    self.restarting.set(false);
-                    // Which workspace it opened: whether a session change
-                    // needs it started again.
-                    let (me, info) = (self.clone(), rpc.clone());
-                    self.spawn(async move {
-                        if let Ok(answer) = info.call("EngineInfo", json!({})).await {
-                            *me.scope.borrow_mut() = answer["workspaceScope"].as_str().map(Into::into);
-                            me.follow_session();
-                        }
-                    });
                     let listeners = self.listeners.borrow().clone();
                     for listener in listeners {
                         listener(&rpc);

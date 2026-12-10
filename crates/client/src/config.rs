@@ -1,17 +1,18 @@
-//! Construction inputs: where the edge is, who this device is, and how it
-//! authenticates. Token *persistence* stays on the platform (Keychain /
-//! Keystore): the client takes tokens in and reports rotations through
-//! [`crate::ClientEvent::AuthRefreshed`].
+//! Construction inputs: where the host is, who this device is, and how it
+//! authenticates. A bearer is either a paired host's (fixed for the pairing)
+//! or a dev one (fixed for the launch): nothing rotates, and nothing is kept
+//! on a server (ADR 0083).
 
 use std::path::PathBuf;
 
 /// Static per-install configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientConfig {
-    /// Edge base URL, e.g. `https://edge.zeron.sh` (no trailing slash needed).
+    /// The host's base URL, e.g. `crosspond-sync://host:port`'
+    /// `https://host:port` (no trailing slash needed).
     pub edge_url: String,
     /// Writable directory for registry/doc snapshots and caches. Scoped by the
-    /// platform to the signed-in identity (sign-out wipes it).
+    /// platform to the host it dials (unpairing wipes it).
     pub data_dir: PathBuf,
     /// This device's stable id (`ios-xxxxxxxx`) — stamped on every command
     /// and queue row this device writes.
@@ -88,26 +89,9 @@ pub struct DirectLink {
     pub fingerprint: String,
 }
 
-/// WorkOS access/refresh pair. Refresh tokens are SINGLE-USE (rotated per
-/// refresh) — the client single-flights every refresh and hands the rotated
-/// pair back through [`crate::ClientEvent::AuthRefreshed`].
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthTokens {
-    pub access_token: String,
-    pub refresh_token: String,
-}
-
-/// How this client authenticates against the edge.
+/// How this client authenticates against its host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Credentials {
-    /// WorkOS session scoped to `org_id` (the token carries the `org_id`
-    /// claim the registry room requires).
-    WorkOs {
-        user_id: String,
-        org_id: String,
-        tokens: AuthTokens,
-    },
     /// `AUTH_MODE=dev` edge: the bearer is `userId@orgId`.
     Dev { user_id: String, org_id: String },
     /// A paired host (ADR 0038): the bearer its pairing string carried.
@@ -125,7 +109,7 @@ impl Credentials {
 
     pub fn org_id(&self) -> &str {
         match self {
-            Credentials::WorkOs { org_id, .. } | Credentials::Dev { org_id, .. } => org_id,
+            Credentials::Dev { org_id, .. } => org_id,
             Credentials::Direct { .. } => crate::config::DIRECT_ORG,
             Credentials::Demo(_) => "demo",
         }
@@ -133,7 +117,7 @@ impl Credentials {
 
     pub fn user_id(&self) -> &str {
         match self {
-            Credentials::WorkOs { user_id, .. } | Credentials::Dev { user_id, .. } => user_id,
+            Credentials::Dev { user_id, .. } => user_id,
             Credentials::Direct { .. } => crate::config::DIRECT_ORG,
             Credentials::Demo(_) => "demo",
         }

@@ -248,8 +248,9 @@ spaces (device+folder pairs, git checkout/repository identity), the chat index
 
 Profile scoping (`crates/engine/src/profile.rs`): `WorkspaceScope` is fixed at
 startup — `Local` (no online transport ever, `profiles/local/`), `Synced` or
-`Development` (`orgs/{orgId}/{userId}/`). Sign-in/out never re-points an open
-store; it restarts the engine into the new scope. Device-scoped state (device id,
+`Development` (`orgs/{orgId}/{userId}/`). Nothing re-points an open store at
+runtime: a different scope is a different engine start (ADR 0083 — there is no
+account to sign in or out of). Device-scoped state (device id,
 repos, worktrees, agent credentials, plugins/templates) lives above both.
 
 ### Restart and recovery

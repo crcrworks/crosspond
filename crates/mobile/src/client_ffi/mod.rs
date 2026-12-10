@@ -124,11 +124,6 @@ impl CoreClient {
         self.client.shutdown();
     }
 
-    /// The platform restored/re-signed a newer WorkOS pair.
-    pub fn update_tokens(&self, tokens: AuthTokens) {
-        self.client.update_tokens(tokens.into());
-    }
-
     // ── workspace reads ────────────────────────────────────────────────────
 
     /// Current workspace revision (cheap; compare before pulling).
@@ -809,24 +804,6 @@ pub fn auth_production_edge_url() -> String {
     zc::auth::PRODUCTION_EDGE_URL.to_owned()
 }
 
-/// OAuth callback scheme (`zeron`).
-#[uniffi::export]
-pub fn auth_callback_scheme() -> String {
-    zc::auth::CALLBACK_SCHEME.to_owned()
-}
-
-/// WorkOS AuthKit authorize URL (start of the web-auth session).
-#[uniffi::export]
-pub fn workos_authorize_url(state: String) -> String {
-    zc::auth::workos_authorize_url(&state)
-}
-
-/// `code`/`state` (or the provider error) of a `zeron://callback?…` URL.
-#[uniffi::export]
-pub fn parse_auth_callback(url: String) -> Option<AuthCallback> {
-    zc::auth::parse_auth_callback(&url).map(Into::into)
-}
-
 /// The pairing string a host prints (`crosspond-sync://host:port?token=…&pin=…`)
 /// taken apart, or an `InvalidArgument` naming what is wrong with it.
 #[uniffi::export]
@@ -954,40 +931,6 @@ pub async fn request_pairing(
         zc::PairAsk::Refused => PairOutcome::Refused,
         zc::PairAsk::TimedOut => PairOutcome::TimedOut,
     })
-}
-
-/// Exchange an authorization code for an (unscoped) token pair.
-#[uniffi::export]
-pub async fn auth_exchange_code(edge_url: String, code: String) -> CoreResult<AuthExchange> {
-    let exchange = zc::auth::exchange_code(&edge_url, &code).await?;
-    Ok(AuthExchange {
-        user: exchange.user.into(),
-        tokens: exchange.tokens.into(),
-    })
-}
-
-/// Organizations the (unscoped) access token's user belongs to.
-#[uniffi::export]
-pub async fn auth_list_orgs(edge_url: String, access_token: String) -> CoreResult<Vec<AuthOrg>> {
-    Ok(zc::auth::list_orgs(&edge_url, &access_token)
-        .await?
-        .into_iter()
-        .map(Into::into)
-        .collect())
-}
-
-/// Rotate the pair; `organization_id` scopes the access token to an org.
-#[uniffi::export]
-pub async fn auth_refresh(
-    edge_url: String,
-    refresh_token: String,
-    organization_id: Option<String>,
-) -> CoreResult<AuthTokens> {
-    Ok(
-        zc::auth::refresh(&edge_url, &refresh_token, organization_id.as_deref())
-            .await?
-            .into(),
-    )
 }
 
 /// A JWT's `exp` claim (epoch seconds).

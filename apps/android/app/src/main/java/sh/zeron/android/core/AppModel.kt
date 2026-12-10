@@ -27,8 +27,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import uniffi.zeron_core.AuthCallback
-import uniffi.zeron_core.AuthOrg
 import uniffi.zeron_core.ChatConfig
 import uniffi.zeron_core.ClientEvent
 import uniffi.zeron_core.ClientListener
@@ -48,18 +46,13 @@ import uniffi.zeron_core.StreamSpeed
 import uniffi.zeron_core.TranscriptScale
 import uniffi.zeron_core.WorkspaceSnapshot
 import uniffi.zeron_core.WorktreeSpec
-import uniffi.zeron_core.authExchangeCode
-import uniffi.zeron_core.authListOrgs
 import uniffi.zeron_core.authProductionEdgeUrl
-import uniffi.zeron_core.authRefresh
 import uniffi.zeron_core.DiscoveredHost
 import uniffi.zeron_core.PairOutcome
 import uniffi.zeron_core.PairedHost
 import uniffi.zeron_core.parsePairing
 import uniffi.zeron_core.probePairedHost
 import uniffi.zeron_core.requestPairing
-import uniffi.zeron_core.parseAuthCallback
-import uniffi.zeron_core.workosAuthorizeUrl
 import java.io.File
 import java.util.UUID
 
@@ -139,10 +132,6 @@ class AppModel(private val app: Application) {
     /** Chat ids whose session or composer changed. */
     private val _sessionEvents = MutableSharedFlow<String>(extraBufferCapacity = 256)
     val sessionEvents: SharedFlow<String> = _sessionEvents
-
-    /** Organizations to pick from mid sign-in (more than one). */
-    val orgChoice = MutableStateFlow<Pair<List<AuthOrg>, CompletableDeferred<AuthOrg?>>?>(null)
-    val signInError = MutableStateFlow<String?>(null)
 
     /** App-wide snackbars ("Archived · Undo", open failures) shown by the shell. */
     val toasts = MutableSharedFlow<Toast>(extraBufferCapacity = 8)
@@ -231,9 +220,6 @@ class AppModel(private val app: Application) {
     val isDemo: Boolean get() = _client.value?.isDemo() == true
     private var refreshScheduled = false
     /** The pending sign-in's OAuth `state` (persisted: the process may die while the browser is up). */
-    private var authState: String?
-        get() = settings.getString("authState", null)
-        set(value) = settings.edit().putString("authState", value).apply()
 
     private val listener = object : ClientListener {
         override fun onEvent(event: ClientEvent) {
@@ -260,28 +246,25 @@ class AppModel(private val app: Application) {
         if (options.voicePreview && voice.preview() && options.voiceStage) voice.requestStage()
         if (options.voiceSelfTest) voice.selfTest()
         _hostBook.value = directHosts.load()
-        // A paired host outranks both an account and the launch-argument demo
-        // path: the person chose this host, and its link is the whole
-        // workspace (iOS AppModel.init takes the same order). The book is the
-        // only source a direct client is opened from — `stored()` is an
-        // account, never a bearer on its own (BootTarget, and review finding
-        // 1: a `Credentials.Direct` without a host opened a non-direct shell
-        // against the production edge).
+        // A paired host outranks the launch-argument demo path: the person
+        // chose this host, and its link is the whole workspace (iOS
+        // AppModel.init takes the same order). The book is the only source a
+        // direct client is opened from (BootTarget, and review finding 1: a
+        // `Credentials.Direct` without a host opened a non-direct shell
+        // against the production edge). There is no account to prefer any
+        // more (ADR 0083).
         val host = directHosts.active()
-        val stored = credentials.stored()
         when (
             val target = BootTarget.choose(
                 dev = options.dev,
                 demo = options.demo,
                 routeDemo = options.route != null,
                 hostId = host?.id,
-                hasAccount = stored != null,
             )
         ) {
             is BootTarget.Dev -> start(Credentials.Dev(target.userId, target.orgId))
             BootTarget.Demo -> start(Credentials.Demo(demoOptions()))
             is BootTarget.Host -> startHost(host!!)
-            BootTarget.Account -> start(stored!!)
             BootTarget.None -> Unit
         }
         // Relative times ("4m") and staleness age without events.
@@ -307,10 +290,9 @@ class AppModel(private val app: Application) {
 
     private val coreDir get() = File(app.filesDir, "core")
 
-    /** Local docs belong to one identity: another account starts empty. */
+    /** Local docs belong to one identity: another starts empty. */
     private fun claimCoreDir(credentials: Credentials) {
         val owner = when (credentials) {
-            is Credentials.WorkOs -> "${credentials.userId}/${credentials.orgId}"
             is Credentials.Dev -> "${credentials.userId}/${credentials.orgId}"
             // A pairing's store is `core/direct/<host:port>` (startHost), not
             // the shared directory: one host's rows must not be another's.
@@ -342,15 +324,13 @@ class AppModel(private val app: Application) {
         )
         return try {
             val client = CoreClient(config, credentials, listener)
-            // Only real accounts and pairings persist; dev bearers come from
-            // launch args and would be rejected by the production edge.
-            if (credentials is Credentials.WorkOs || credentials is Credentials.Direct) this.credentials.store(credentials)
+            // Only a pairing persists; dev bearers come from launch args.
+            if (credentials is Credentials.Direct) this.credentials.store(credentials)
             _client.value = client
             client.setNetworkOnline(networkPath.online)
             refreshWorkspace()
             client.preloadSessions()
             cloud.refresh()
-            backfillProfile()
             true
         } catch (e: Exception) {
             Log.e("Zeron", "core start failed", e)
@@ -537,77 +517,12 @@ class AppModel(private val app: Application) {
     private fun deviceName(): String =
         Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL
 
-    // ── sign-in ────────────────────────────────────────────────────────────
+    // ── leaving ────────────────────────────────────────────────────────────
 
-    /** The WorkOS authorize URL to open in a Custom Tab. */
-    fun beginSignIn(): String {
-        val state = UUID.randomUUID().toString()
-        authState = state
-        return workosAuthorizeUrl(state)
-    }
-
-    /** `zeron://callback?code=…`: code → tokens → org → client. */
-    fun handleCallback(url: String) {
-        when (val cb = parseAuthCallback(url)) {
-            is AuthCallback.Code -> {
-                // Only the sign-in this app started (a forged callback could sign in as someone else).
-                if (authState == null || cb.state != authState) {
-                    signInError.value = "Sign-in was interrupted. Try again."
-                    return
-                }
-                authState = null
-                scope.launch { signIn(cb.code) }
-            }
-            is AuthCallback.Error -> signInError.value = cb.description ?: cb.error
-            null -> Unit
-        }
-    }
-
-    private suspend fun signIn(code: String) {
-        try {
-            val exchange = authExchangeCode(edgeUrl, code)
-            val orgs = authListOrgs(edgeUrl, exchange.tokens.accessToken)
-            if (orgs.isEmpty()) {
-                signInError.value = "This account isn't in an organization yet."
-                return
-            }
-            val org = if (orgs.size == 1) orgs[0] else {
-                val choice = CompletableDeferred<AuthOrg?>()
-                orgChoice.value = orgs to choice
-                choice.await().also { orgChoice.value = null } ?: return
-            }
-            val tokens = authRefresh(edgeUrl, exchange.tokens.refreshToken, org.organizationId)
-            val user = exchange.user
-            val name = listOfNotNull(user.firstName, user.lastName).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
-            credentials.profile = CredentialStore.Profile(name.ifEmpty { null }, user.email, org.name)
-            if (!start(Credentials.WorkOs(user.id, org.organizationId, tokens))) {
-                signInError.value = "Couldn't open your workspace. Try signing in again."
-            }
-        } catch (e: Exception) {
-            signInError.value = e.message ?: "Sign-in failed"
-        }
-    }
-
-    /** Logins from before profiles were saved: recover the org name. */
-    private fun backfillProfile() {
-        val stored = credentials.stored() as? Credentials.WorkOs ?: return
-        if (credentials.profile.orgName != null) return
-        scope.launch {
-            val orgs = runCatching { authListOrgs(edgeUrl, stored.tokens.accessToken) }.getOrNull() ?: return@launch
-            val org = orgs.firstOrNull { it.organizationId == stored.orgId } ?: return@launch
-            credentials.profile = credentials.profile.copy(orgName = org.name)
-            refreshWorkspace()
-        }
-    }
-
-    /** The user signing out: this device forgets the account's local docs. */
+    /** Leave the demo: it keeps nothing between runs. */
     fun signOut() = signOutLocally(forget = true)
 
-    /**
-     * Drop the client. Only a sign-out the user asked for deletes the store:
-     * an expired session keeps it (the outbox may hold unsent messages), and
-     * the `.owner` marker still keeps a different account out of it.
-     */
+    /** Drop the client and everything that rode on it. */
     private fun signOutLocally(forget: Boolean) {
         voice.stop()
         val wasDemo = isDemo
@@ -624,7 +539,7 @@ class AppModel(private val app: Application) {
             if (forget) coreDir.deleteRecursively()
         }
         _directHost.value = null
-        // Nothing of the account stays in memory (or seeds the next one's new session).
+        // Nothing of the last one stays in memory (or seeds the next new session).
         lastDraft = NewSessionDraft()
         newSessionText = ""
         newSessionImages = emptyList()
@@ -634,20 +549,18 @@ class AppModel(private val app: Application) {
         get() = when {
             isDemo -> "Demo"
             _directHost.value != null -> _directHost.value!!.displayName
-            _client.value == null -> "Signed out"
-            else -> credentials.profile.let { it.name ?: it.email ?: "Signed in" }
+            _client.value == null -> "Not connected"
+            else -> "This phone"
         }
 
     val accountDetail: String
         get() = when {
             isDemo -> "Offline demo workspace"
             _directHost.value != null -> "Direct host · ${_directHost.value!!.id}"
-            else -> credentials.profile.let { p ->
-                listOfNotNull(if (p.name != null) p.email else null, p.orgName).joinToString(" · ").ifEmpty { "Zeron account" }
-            }
+            else -> "Pair a computer in Settings → Devices"
         }
 
-    /** This client is on a paired host rather than an account (ADR 0038). */
+    /** This client is on a paired host rather than a demo (ADR 0038). */
     val isDirect: Boolean get() = _directHost.value != null
 
     // ── events ─────────────────────────────────────────────────────────────
@@ -658,8 +571,6 @@ class AppModel(private val app: Application) {
             is ClientEvent.SessionChanged -> _sessionEvents.tryEmit(event.chatId)
             is ClientEvent.ComposerChanged -> _sessionEvents.tryEmit(event.chatId)
             is ClientEvent.ConnectivityChanged -> _connectivity.value = event.connectivity
-            is ClientEvent.AuthRefreshed -> credentials.updateTokens(event.tokens)
-            is ClientEvent.AuthExpired -> signOutLocally(forget = false)
         }
     }
 

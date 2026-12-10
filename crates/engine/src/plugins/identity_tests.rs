@@ -488,23 +488,6 @@ async fn r13_a_key_revoked_elsewhere_stops_counting_within_the_ttl() {
 
 // ── Staging pass (Nov 3): registration, start-up checks, own key revoked ──
 
-/// A sign-in's ticket is gone once the app restarts the engine: the key is
-/// registered with it while the sign-in isn't announced yet (`account()`
-/// still says nobody), and a signing needing it registers again.
-#[tokio::test]
-async fn r13_the_key_registers_with_a_fresh_ticket_before_sign_in_is_announced() {
-    let f = fixture();
-    let fake = Arc::new(FakeDirectory::default());
-    f.plugins.set_directory(fake.clone());
-    f.plugins.set_account(|| None);
-    *lock(&f.plugins.inner.step_up) = Some(Arc::new(|| Some("ticket-1".to_string())));
-    f.plugins.register_key_as("user-1").await;
-    let key = signing::load_key(&f.data).unwrap().public();
-    assert_eq!(fake.registered.lock().unwrap().clone(), vec![key.clone()]);
-    assert_eq!(fake.step_ups.lock().unwrap().clone(), vec![Some("ticket-1".to_string())]);
-    assert!(keys::Registration::load(&f.data).covers(&key, "user-1"));
-}
-
 /// Keys added on other devices were found only on a sign-in change, never
 /// at start; the very first look also found nothing by design.
 #[tokio::test]
@@ -607,8 +590,11 @@ async fn r13_this_devices_key_revoked_elsewhere_stops_being_yours() {
     let notice = list["key_notices"].as_array().unwrap().iter().find(|n| n["kind"] == "own_key_revoked").cloned().expect("a host notice");
     assert!(notice["words"].as_str().unwrap().contains("signing key was revoked from another device"));
     assert!(banners.lock().unwrap().iter().any(|n| n.contains("signing key was revoked from another device")));
-    // Not registered with the new key when the edge wants a fresh sign-in.
-    fake.register_answers.lock().unwrap().push(Err(keys::RegisterError::StepUp));
+    // Not registered with the new key when the edge refuses it.
+    fake.register_answers
+        .lock()
+        .unwrap()
+        .push(Err(keys::RegisterError::Other("no".into())));
     let _ = std::fs::remove_file(f.data.join(keys::REGISTRATION_FILE));
     shim::register(&f.plugins).await;
     let status = call(&f.plugins, methods::PLUGIN_SIGNING_KEY, serde_json::json!({})).await.unwrap();

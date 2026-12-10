@@ -91,9 +91,9 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /** First run, in the desktop's steps (iOS `OnboardingViewController.Step`). */
 private enum class OnboardingStep(val label: String) {
-    Appearance("appearance"), Sync("sync"), Github("github"), Agents("agents"), Notifications("notifications"), Done("done");
+    Appearance("appearance"), Github("github"), Agents("agents"), Notifications("notifications"), Done("done");
 
-    /** "2 of 5" (Done has no number). */
+    /** "2 of 4" (Done has no number). */
     val number: Int? get() = if (this == Done) null else ordinal + 1
     val previous: OnboardingStep? get() = entries.getOrNull(ordinal - 1)
     val next: OnboardingStep get() = entries.getOrNull(ordinal + 1) ?: Done
@@ -108,14 +108,14 @@ private fun onboardingPrefs(context: Context) = context.getSharedPreferences("on
 
 private fun onboardedKey(model: AppModel): String? = runCatching { model.client.value?.userId() }.getOrNull()?.let { "onboarded:$it" }
 
-/** First run after signing in: this account hasn't been through onboarding on this device (never the demo). */
+/** First run on this phone's host: it hasn't been through onboarding on this device (never the demo). */
 fun shouldShowOnboarding(context: Context, model: AppModel): Boolean {
     if (model.client.value == null || model.isDemo) return false
     val key = onboardedKey(model) ?: return false
     return !onboardingPrefs(context).getBoolean(key, false)
 }
 
-/** Onboarding is done for the signed-in account. */
+/** Onboarding is done for this device's workspace. */
 fun markOnboardingSeen(context: Context, model: AppModel) {
     val key = onboardedKey(model) ?: return
     onboardingPrefs(context).edit().putBoolean(key, true).apply()
@@ -130,10 +130,11 @@ private fun join(names: List<String>): String = when (names.size) {
 
 /**
  * First run (iOS `OnboardingViewController`): make it yours (a look and a
- * new-chat wallpaper), sync, connect GitHub, your agents, notifications,
- * then "You're all set". Opens on GitHub after signing in (or on `step`);
- * everything can be changed later in Settings. `onFinish(true)` asks for the
- * new-session page.
+ * new-chat wallpaper), connect GitHub for a Cloud machine, your agents,
+ * notifications, then "You're all set". Opens on the look (or on `step`);
+ * everything can be changed later in Settings. There is no sign-in (ADR
+ * 0083): the workspace is the host this phone paired with.
+ * `onFinish(true)` asks for the new-session page.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -141,7 +142,7 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
     val context = LocalContext.current
     val view = LocalView.current
     val cloud = model.cloud
-    var current by rememberSaveable { mutableStateOf(OnboardingStep.named(step) ?: OnboardingStep.Github) }
+    var current by rememberSaveable { mutableStateOf(OnboardingStep.named(step) ?: OnboardingStep.Appearance) }
     var github by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (model.client.value != null) cloud.refresh() }
     // The edge has answered that this account has no Cloud: its step (GitHub) and lines are left out.
@@ -151,7 +152,7 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
     fun go(to: OnboardingStep) {
         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
         current = if (to == OnboardingStep.Github && cloudWithheld) {
-            if (current.ordinal > to.ordinal) OnboardingStep.Sync else OnboardingStep.Agents
+            if (current.ordinal > to.ordinal) OnboardingStep.Appearance else OnboardingStep.Agents
         } else {
             to
         }
@@ -196,7 +197,6 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 6.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
                     when (page) {
                         OnboardingStep.Appearance -> AppearancePage(model)
-                        OnboardingStep.Sync -> SyncPage(model)
                         OnboardingStep.Github -> GithubPage(model) { github = true }
                         OnboardingStep.Agents -> AgentsPage(model, cloudWithheld)
                         OnboardingStep.Notifications -> NotificationsPage()
@@ -212,8 +212,7 @@ fun OnboardingScreen(model: AppModel, step: String?, onFinish: (startSession: Bo
                     }
                     Spacer(Modifier.weight(1f))
                     when (current) {
-                        OnboardingStep.Appearance -> Forward("Continue") { go(OnboardingStep.Sync) }
-                        OnboardingStep.Sync -> Forward("Continue") { go(OnboardingStep.Github) }
+                        OnboardingStep.Appearance -> Forward("Continue") { go(OnboardingStep.Github) }
                         OnboardingStep.Github -> if (cloud.githubConnected) {
                             Forward("Continue") { go(OnboardingStep.Agents) }
                         } else {
@@ -406,24 +405,6 @@ private fun AppearancePage(model: AppModel) {
 }
 
 @Composable
-private fun SyncPage(model: AppModel) {
-    Heading("Sync your work", "Log in to keep your chats, projects and settings in step everywhere you use Zeron.")
-    InfoRows(
-        listOf(
-            Triple(ZIcons.Phone, "On every device", "Pick up a chat on your phone or another computer, right where you left it."),
-            Triple(ZIcons.Laptop, "Run agents anywhere", "Start work on any of your machines from whichever one you're at."),
-            Triple(ZIcons.Cloud, "Zeron Cloud", "Hand chats to cloud machines that keep going while your computer sleeps."),
-        ),
-    )
-    val email = model.credentials.profile.email
-    Text(
-        email?.let { "Signed in as $it" } ?: "You're signed in",
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-}
-
-@Composable
 private fun GithubPage(model: AppModel, onConnect: () -> Unit) {
     val cloud = model.cloud
     Heading(
@@ -582,7 +563,6 @@ private fun DonePage(model: AppModel, cloudWithheld: Boolean, finish: (Boolean) 
     }
     val lines = buildList {
         add("Appearance" to if (wallpaper.set) "$style · Wallpaper" else style)
-        add("Sync" to (model.credentials.profile.email?.let { "Signed in as $it" } ?: "Signed in"))
         if (!cloudWithheld) {
             val agents = CloudStore.agents.filter { cloud.activeAccount(it) != null }.map { it.name }
             add("GitHub" to if (cloud.githubConnected) "Connected" else "Not yet · Settings → Cloud")

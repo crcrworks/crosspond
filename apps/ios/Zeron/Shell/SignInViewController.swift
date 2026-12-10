@@ -1,20 +1,12 @@
-import AuthenticationServices
 import UIKit
 
 enum Endpoints {
     static let edgeURL = URL(string: "https://edge.zeron.sh")!
-    static var workosClientId: String {
-        #if DEBUG
-        if let id = debugOverride("-workos", key: "debugWorkosClientId") { return id }
-        #endif
-        return "client_01KWD0EAKZKD50YCQJNYSRE4BY"
-    }
-    static let callbackScheme = "zeron"
 
     #if DEBUG
-    /// A launch argument that sticks: `-edge <url>` / `-workos <client>` point
-    /// the app at another stack (staging) and are remembered, so reopening it
-    /// from the home screen stays there. `-edge prod` goes back.
+    /// A launch argument that sticks: `-edge <url>` points the app at another
+    /// stack (staging) and is remembered, so reopening it from the home
+    /// screen stays there. `-edge prod` goes back.
     static func debugOverride(_ flag: String, key: String) -> String? {
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: flag), i + 1 < args.count {
@@ -30,17 +22,6 @@ enum Endpoints {
     }
     #endif
 
-    static func authorizeURL(state: String) -> URL {
-        var c = URLComponents(string: "https://api.workos.com/user_management/authorize")!
-        c.queryItems = [
-            URLQueryItem(name: "response_type", value: "code"),
-            URLQueryItem(name: "client_id", value: workosClientId),
-            URLQueryItem(name: "redirect_uri", value: "\(callbackScheme)://callback"),
-            URLQueryItem(name: "provider", value: "authkit"),
-            URLQueryItem(name: "state", value: state),
-        ]
-        return c.url!
-    }
 }
 
 /// Signed out: the welcome page, as on the desktop — the mark, a line, and
@@ -82,16 +63,17 @@ final class SignInViewController: UIViewController {
         tagline.textColor = Palette.secondary
         tagline.textAlignment = .center
         tagline.numberOfLines = 0
-        let start = CloudUI.primaryButton("Get started") { [weak self] in self?.getStarted() }
-        start.accessibilityIdentifier = "sign-in"
-        // A host this person runs themselves (ADR 0038): no account, no edge —
-        // paste what the host prints and the phone dials it directly.
-        let host = CloudUI.plainButton("Connect to a Host") { [weak self] in
+        let start = CloudUI.primaryButton("Connect to a Host") { [weak self] in
             guard let self else { return }
             DirectHostPairingController.present(from: self, app: app)
         }
-        host.accessibilityIdentifier = "pair-host"
-        let bottom = UIStackView(arrangedSubviews: [host, start])
+        start.accessibilityIdentifier = "sign-in"
+        // A host this person runs themselves (ADR 0038): no account, no edge —
+        // paste or approve what the host prints and the phone dials it
+        // directly. It is the only way in now (ADR 0083).
+        let demo = CloudUI.plainButton("Explore the demo") { [weak self] in self?.startDemo() }
+        demo.accessibilityIdentifier = "pair-host"
+        let bottom = UIStackView(arrangedSubviews: [demo, start])
         bottom.axis = .vertical
         bottom.spacing = 8
         bottom.alignment = .fill
@@ -118,67 +100,7 @@ final class SignInViewController: UIViewController {
         ])
     }
 
-    private func getStarted() {
-        // The look is this phone's: picked once, then straight to logging in.
-        let seen = UserDefaults.standard.bool(forKey: OnboardingViewController.appearanceSeenKey)
-        let onboarding = OnboardingViewController(app: app, step: seen ? .sync : .appearance)
-        onboarding.modalTransitionStyle = .crossDissolve
-        present(onboarding, animated: true)
-    }
-}
-
-/// Sign in with WorkOS (system web auth sheet), then pick an organization
-/// when there are several.
-@MainActor
-final class WorkOSSignIn: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private var session: ASWebAuthenticationSession?
-    private weak var host: UIViewController?
-
-    /// Signs in; returns why it didn't (nil on success or cancel).
-    func run(app: AppModel, from host: UIViewController) async -> String? {
-        self.host = host
-        let state = UUID().uuidString
-        let url: URL? = await withCheckedContinuation { cont in
-            let s = ASWebAuthenticationSession(url: Endpoints.authorizeURL(state: state), callback: .customScheme(Endpoints.callbackScheme)) { url, error in
-                if let error = error as? ASWebAuthenticationSessionError, error.code == .canceledLogin {
-                    return cont.resume(returning: nil)
-                }
-                cont.resume(returning: url ?? URL(string: "zeron://callback?failed=1"))
-            }
-            s.presentationContextProvider = self
-            s.prefersEphemeralWebBrowserSession = false
-            session = s
-            if !s.start() { cont.resume(returning: nil) }
-        }
-        session = nil
-        guard let url else { return nil }
-        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-              let code = items.first(where: { $0.name == "code" })?.value,
-              items.first(where: { $0.name == "state" })?.value == state
-        else { return "Sign-in didn't complete. Try again." }
-        do {
-            try await app.signIn(code: code) { [weak self] orgs in await self?.pickOrg(orgs) }
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-
-    /// Several organizations: let the user pick (nil = cancelled).
-    private func pickOrg(_ orgs: [AuthOrg]) async -> AuthOrg? {
-        guard let host else { return nil }
-        return await withCheckedContinuation { cont in
-            let sheet = UIAlertController(title: "Choose an organization", message: nil, preferredStyle: .actionSheet)
-            for org in orgs {
-                sheet.addAction(UIAlertAction(title: org.name, style: .default) { _ in cont.resume(returning: org) })
-            }
-            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in cont.resume(returning: nil) })
-            sheet.popoverPresentationController?.sourceView = host.view
-            host.present(sheet, animated: true)
-        }
-    }
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        host?.view.window ?? ASPresentationAnchor()
+    private func startDemo() {
+        app.startDemo()
     }
 }

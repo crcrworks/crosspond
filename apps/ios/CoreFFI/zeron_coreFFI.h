@@ -828,11 +828,6 @@ void uniffi_zeron_mobile_fn_method_coreclient_unpin_session(uint64_t ptr, RustBu
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_unregister_push_target(uint64_t ptr
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_UPDATE_TOKENS
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_UPDATE_TOKENS
-void uniffi_zeron_mobile_fn_method_coreclient_update_tokens(uint64_t ptr, RustBuffer tokens, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_UPLOAD_ATTACHMENT
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_CORECLIENT_UPLOAD_ATTACHMENT
 uint64_t uniffi_zeron_mobile_fn_method_coreclient_upload_attachment(uint64_t ptr, RustBuffer device_id, RustBuffer name, RustBuffer data, RustBuffer progress
@@ -1744,31 +1739,10 @@ RustBuffer uniffi_zeron_mobile_fn_func_core_version(RustCallStatus *_Nonnull out
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AUTH_CALLBACK_SCHEME
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AUTH_CALLBACK_SCHEME
-RustBuffer uniffi_zeron_mobile_fn_func_auth_callback_scheme(RustCallStatus *_Nonnull out_status
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AUTH_EXCHANGE_CODE
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AUTH_EXCHANGE_CODE
-uint64_t uniffi_zeron_mobile_fn_func_auth_exchange_code(RustBuffer edge_url, RustBuffer code
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AUTH_LIST_ORGS
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AUTH_LIST_ORGS
-uint64_t uniffi_zeron_mobile_fn_func_auth_list_orgs(RustBuffer edge_url, RustBuffer access_token
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AUTH_PRODUCTION_EDGE_URL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AUTH_PRODUCTION_EDGE_URL
 RustBuffer uniffi_zeron_mobile_fn_func_auth_production_edge_url(RustCallStatus *_Nonnull out_status
     
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AUTH_REFRESH
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AUTH_REFRESH
-uint64_t uniffi_zeron_mobile_fn_func_auth_refresh(RustBuffer edge_url, RustBuffer refresh_token, RustBuffer organization_id
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_DISCOVER_HOSTS_CORE
@@ -1814,11 +1788,6 @@ uint64_t uniffi_zeron_mobile_fn_func_max_attachment_bytes(RustCallStatus *_Nonnu
 RustBuffer uniffi_zeron_mobile_fn_func_model_label(RustBuffer harness, RustBuffer model, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PARSE_AUTH_CALLBACK
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PARSE_AUTH_CALLBACK
-RustBuffer uniffi_zeron_mobile_fn_func_parse_auth_callback(RustBuffer url, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PARSE_PAIRING
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_PARSE_PAIRING
 RustBuffer uniffi_zeron_mobile_fn_func_parse_pairing(RustBuffer pairing, RustCallStatus *_Nonnull out_status
@@ -1858,11 +1827,6 @@ RustBuffer uniffi_zeron_mobile_fn_func_relative_time_label(int64_t at_ms, int64_
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_REQUEST_PAIRING
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_REQUEST_PAIRING
 uint64_t uniffi_zeron_mobile_fn_func_request_pairing(RustBuffer host, uint16_t port, RustBuffer fingerprint, RustBuffer name, RustBuffer platform, RustBuffer host_name
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_WORKOS_AUTHORIZE_URL
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_WORKOS_AUTHORIZE_URL
-RustBuffer uniffi_zeron_mobile_fn_func_workos_authorize_url(RustBuffer state, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_FUNC_AGENT_LOGIN_RULES
@@ -2179,33 +2143,9 @@ uint16_t uniffi_zeron_mobile_checksum_func_core_version(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AUTH_CALLBACK_SCHEME
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AUTH_CALLBACK_SCHEME
-uint16_t uniffi_zeron_mobile_checksum_func_auth_callback_scheme(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AUTH_EXCHANGE_CODE
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AUTH_EXCHANGE_CODE
-uint16_t uniffi_zeron_mobile_checksum_func_auth_exchange_code(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AUTH_LIST_ORGS
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AUTH_LIST_ORGS
-uint16_t uniffi_zeron_mobile_checksum_func_auth_list_orgs(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AUTH_PRODUCTION_EDGE_URL
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AUTH_PRODUCTION_EDGE_URL
 uint16_t uniffi_zeron_mobile_checksum_func_auth_production_edge_url(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AUTH_REFRESH
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_AUTH_REFRESH
-uint16_t uniffi_zeron_mobile_checksum_func_auth_refresh(void
     
 );
 #endif
@@ -2257,12 +2197,6 @@ uint16_t uniffi_zeron_mobile_checksum_func_model_label(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PARSE_AUTH_CALLBACK
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PARSE_AUTH_CALLBACK
-uint16_t uniffi_zeron_mobile_checksum_func_parse_auth_callback(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PARSE_PAIRING
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_PARSE_PAIRING
 uint16_t uniffi_zeron_mobile_checksum_func_parse_pairing(void
@@ -2308,12 +2242,6 @@ uint16_t uniffi_zeron_mobile_checksum_func_relative_time_label(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_REQUEST_PAIRING
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_REQUEST_PAIRING
 uint16_t uniffi_zeron_mobile_checksum_func_request_pairing(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_WORKOS_AUTHORIZE_URL
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_FUNC_WORKOS_AUTHORIZE_URL
-uint16_t uniffi_zeron_mobile_checksum_func_workos_authorize_url(void
     
 );
 #endif
@@ -2824,12 +2752,6 @@ uint16_t uniffi_zeron_mobile_checksum_method_coreclient_unpin_session(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_UNREGISTER_PUSH_TARGET
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_UNREGISTER_PUSH_TARGET
 uint16_t uniffi_zeron_mobile_checksum_method_coreclient_unregister_push_target(void
-    
-);
-#endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_UPDATE_TOKENS
-#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_CORECLIENT_UPDATE_TOKENS
-uint16_t uniffi_zeron_mobile_checksum_method_coreclient_update_tokens(void
     
 );
 #endif

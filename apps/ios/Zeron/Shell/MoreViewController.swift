@@ -275,10 +275,6 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             Row(id: "groupByProject", title: "Group by Project", subtitle: app.activityOn ? "Not while Activity is on" : "Sessions outside your sections, under their project", symbol: "square.stack.3d.up", accessory: .toggle(app.groupByProject), disabled: app.activityOn),
             Row(id: "archived", title: "Archived Sessions", symbol: "archivebox"),
         ])
-        if !app.isDirect {
-            s.appendSections([" "])
-            s.appendItems([Row(id: "signout", title: "Sign Out", symbol: "rectangle.portrait.and.arrow.right", accessory: .none, destructive: true)])
-        }
         dataSource.apply(s, animatingDifferences: false)
     }
 
@@ -358,12 +354,6 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
                 guard let self, let host = self.app.directHost else { return }
                 Task { @MainActor in await self.app.removeHost(host.id) }
             })
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-            alert.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
-            present(alert, animated: true)
-        case "signout":
-            let alert = UIAlertController(title: "Sign out?", message: "Local drafts stay on this device.", preferredStyle: .actionSheet)
-            alert.addAction(UIAlertAction(title: "Sign Out", style: .destructive) { [weak self] _ in self?.app.signOut() })
             alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
             alert.popoverPresentationController?.sourceView = collectionView.cellForItem(at: path)
             present(alert, animated: true)

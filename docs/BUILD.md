@@ -65,7 +65,7 @@ Notes:
 - The engine alone does **not** need Zig. Only `apps/zgx` does (and only on
   macOS, where the Ghostty renderer is on).
 - Nothing here needs an account, a network share, or a `.env`. Sessions stay
-  local; signing in is optional and only enables multi-device sync.
+  local; another machine is reached by pairing with it (ADR 0083).
 - `block v0.1.6`'s future-incompat warning is known noise upstream.
 
 ## 3. Build the engine (root workspace)
@@ -109,8 +109,9 @@ cargo build --release --locked -p zeron --bin zeron    # the `zeron` CLI
 ```
 
 `zeron headless` runs the engine only (a server/VPS), `zeron status`,
-`zeron daemon start|stop|restart|status` manage it, `zeron login`/`logout` switch
-the workspace profile. The CLI is what the release bundles ship beside the shell.
+`zeron daemon start|stop|restart|status` manage it. (`zeron login` says there is
+nothing to sign in to; `zeron logout` removes a `session.json` an older build
+left behind.) The CLI is what the release bundles ship beside the shell.
 
 ### Data directories (first run)
 

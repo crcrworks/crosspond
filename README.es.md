@@ -33,17 +33,9 @@ zeron update      # actualizar a la última versión
 zeron daemon start|stop|restart|status
 ```
 
-## Sincronización entre dispositivos (opcional)
+## Trabajar entre máquinas
 
-Inicia sesión para lanzar un agente en un dispositivo y seguirlo o controlarlo desde otro:
-
-```bash
-zeron daemon stop
-zeron login        # o: zeron logout para volver al modo solo local
-zeron daemon start
-```
-
-Los dispositivos con sesión iniciada en la misma cuenta pueden leer y escribir los archivos del espacio de trabajo de los demás, así que inicia sesión solo en dispositivos de confianza. Las sesiones locales existentes nunca se suben.
+Para lanzar un agente en una máquina y seguirlo o controlarlo desde otra, empareja las dos: **Ajustes → Devices** en el escritorio muestra la cadena de emparejamiento (o, en la misma tailnet, aparece y se aprueba una vez en el host), y **Connect to a computer** en el teléfono la recibe. El enlace es el certificado de esa máquina, fijado al emparejar, y su propio bearer: no hay cuenta ni servidor en medio, así que empareja solo máquinas de confianza. Al desemparejar se olvida el enlace y la copia de este dispositivo; el host conserva sus datos.
 
 ## Patrocinadores
 

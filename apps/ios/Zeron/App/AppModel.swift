@@ -126,8 +126,6 @@ final class AppModel {
     /// real change re-pairs direct connections.
     private var pathShape: String?
 
-    var onSignedIn: (() -> Void)?
-    var onSignOut: (() -> Void)?
     /// A host was paired or unpaired: the root swaps between the welcome page
     /// and the shell.
     var onPairingChanged: (() -> Void)?
@@ -286,6 +284,12 @@ final class AppModel {
         }
     }
 
+    /// The offline demo, from the welcome page (and the UI tests).
+    @MainActor func startDemo() {
+        start(.demo(options: Self.demoOptions()))
+        onPairingChanged?()
+    }
+
     static func demoOptions() -> DemoOptions {
         let args = ProcessInfo.processInfo.arguments
         let scale: TranscriptScale = args.contains("-huge") ? .huge : args.contains("-big") ? .big : .normal
@@ -309,7 +313,7 @@ final class AppModel {
     private static func claimCoreDir(for credentials: Credentials) {
         let owner: String
         switch credentials {
-        case let .workOs(userId, orgId, _), let .dev(userId, orgId): owner = "\(userId)/\(orgId)"
+        case let .dev(userId, orgId): owner = "\(userId)/\(orgId)"
         // A pairing keeps its own `core/direct/<host:port>` (see
         // `start(host:)`), so this path never claims a store for one.
         case .direct, .demo: return
@@ -363,9 +367,6 @@ final class AppModel {
         )
         do {
             client = try CoreClient(config: config, credentials: credentials, listener: bridge)
-            // Only real accounts persist; dev bearers come from launch args
-            // (and would be rejected by the production edge next launch).
-            if case .workOs = credentials { Credentials.store(credentials) }
             started()
             return true
         } catch {
@@ -451,22 +452,6 @@ final class AppModel {
         let id = "ios-" + UUID().uuidString.lowercased().prefix(8)
         UserDefaults.standard.set(id, forKey: "deviceId")
         return id
-    }
-
-    /// WorkOS code → tokens → org (the first, or the only one) → client.
-    func signIn(code: String, chooseOrg: @escaping ([AuthOrg]) async -> AuthOrg?) async throws {
-        let edge = Self.edgeURL
-        let exchange = try await authExchangeCode(edgeUrl: edge, code: code)
-        let orgs = try await authListOrgs(edgeUrl: edge, accessToken: exchange.tokens.accessToken)
-        guard !orgs.isEmpty else { throw CoreError.Auth(message: "This account isn't in an organization yet.") }
-        guard let org = orgs.count == 1 ? orgs[0] : await chooseOrg(orgs) else { return }
-        let tokens = try await authRefresh(edgeUrl: edge, refreshToken: exchange.tokens.refreshToken, organizationId: org.organizationId)
-        let user = exchange.user
-        let name = [user.firstName, user.lastName].compactMap { $0?.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
-        AccountProfile(name: name.nonEmpty, email: user.email, orgName: org.name).save()
-        let started = await MainActor.run { start(.workOs(userId: exchange.user.id, orgId: org.organizationId, tokens: tokens)) }
-        guard started else { throw CoreError.Auth(message: "Couldn't open your workspace. Try signing in again.") }
-        await MainActor.run { onSignedIn?() }
     }
 
     /// Pair with a host by the string it prints: prove the pin and the token
@@ -627,34 +612,6 @@ final class AppModel {
         onPairingChanged?()
     }
 
-    /// The user signing out: this device forgets the account's local docs.
-    @MainActor func signOut() {
-        voice.stop()
-        forgetOnSignOut = true
-        onSignOut?()
-    }
-
-    /// Set only by a sign-out the user asked for. An expired session keeps its
-    /// store (the outbox may hold unsent messages); the `.owner` marker still
-    /// keeps a different account out of it.
-    private var forgetOnSignOut = false
-
-    @MainActor func signOutLocally() {
-        voice.stop()
-        terminals.signOut()
-        endDeliveryBackgroundTask()
-        lastDeliveryActivity = .distantPast
-        client?.shutdown()
-        client = nil
-        Credentials.clearStored()
-        AccountProfile.clear()
-        clock?.invalidate()
-        if forgetOnSignOut { try? FileManager.default.removeItem(at: Self.coreDir) }
-        cloud.reset()
-        forgetOnSignOut = false
-        forgetWorkspace()
-    }
-
     /// Nothing of the last identity stays in memory.
     private func forgetWorkspace() {
         frontPage = FrontPage()
@@ -774,10 +731,6 @@ final class AppModel {
         case let .connectivityChanged(c):
             connectivity = c
             observers.values.forEach { $0() }
-        case let .authRefreshed(tokens):
-            Credentials.updateTokens(tokens)
-        case .authExpired:
-            onSignOut?()
         }
     }
 
@@ -1340,37 +1293,22 @@ final class AppModel {
 
     // MARK: New session
 
-    /// Who's signed in, by name (never the WorkOS user / org ids).
+    /// This phone's own name for the workspace it shows: the host it dials, or
+    /// the demo. There is no account (ADR 0083).
     var accountName: String {
         if isDemo { return "Demo" }
         if let host = directHost { return host.displayName }
-        guard client != nil else { return "Signed out" }
-        let p = AccountProfile.load()
-        return p.name ?? p.email ?? "Signed in"
+        return client != nil ? "This phone" : "Not connected"
     }
 
     var accountDetail: String {
         if isDemo { return "Offline demo workspace" }
         if let host = directHost { return "Direct host · \(host.address)" }
-        let p = AccountProfile.load()
-        return [p.name != nil ? p.email : nil, p.orgName].compactMap { $0 }.joined(separator: " · ").nonEmpty ?? "Zeron account"
+        return "Pair a computer in Settings → Devices"
     }
 
-    /// Logins from before profiles were saved: recover the org name (the
-    /// user's name comes back at the next sign-in).
-    private func backfillProfile() {
-        guard case let .workOs(_, orgId, tokens)? = Credentials.stored(), AccountProfile.load().orgName == nil else { return }
-        let edge = Self.edgeURL
-        Task { @MainActor [weak self] in
-            guard let orgs = try? await authListOrgs(edgeUrl: edge, accessToken: tokens.accessToken),
-                  let org = orgs.first(where: { $0.organizationId == orgId })
-            else { return }
-            var p = AccountProfile.load()
-            p.orgName = org.name
-            p.save()
-            self?.observers.values.forEach { $0() }
-        }
-    }
+    /// Nothing to backfill: there was an account only in builds before 0083.
+    private func backfillProfile() {}
 
     @MainActor var projectOptions: [ProjectOption] {
         // A Cloud project runs only on Cloud: hidden when this account isn't
@@ -1555,9 +1493,6 @@ extension Credentials {
               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: String]
         else { return nil }
         switch dict["kind"] {
-        case "workos":
-            guard let u = dict["userId"], let o = dict["orgId"], let a = dict["access"], let r = dict["refresh"] else { return nil }
-            return .workOs(userId: u, orgId: o, tokens: AuthTokens(accessToken: a, refreshToken: r))
         case "dev":
             guard let u = dict["userId"], let o = dict["orgId"] else { return nil }
             return .dev(userId: u, orgId: o)
@@ -1569,8 +1504,6 @@ extension Credentials {
     static func store(_ c: Credentials) {
         var dict: [String: String] = [:]
         switch c {
-        case let .workOs(userId, orgId, tokens):
-            dict = ["kind": "workos", "userId": userId, "orgId": orgId, "access": tokens.accessToken, "refresh": tokens.refreshToken]
         case let .dev(userId, orgId):
             dict = ["kind": "dev", "userId": userId, "orgId": orgId]
         case .direct, .demo:
@@ -1581,11 +1514,6 @@ extension Credentials {
         if let data = try? JSONSerialization.data(withJSONObject: dict) {
             Keychain.save(data, service: service, account: account)
         }
-    }
-
-    static func updateTokens(_ tokens: AuthTokens) {
-        guard case let .workOs(userId, orgId, _) = stored() else { return }
-        store(.workOs(userId: userId, orgId: orgId, tokens: tokens))
     }
 
     static func clearStored() {
@@ -1625,29 +1553,6 @@ enum Keychain {
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(q as CFDictionary)
-    }
-}
-
-/// Display identity of the signed-in account (Keychain, next to the
-/// credentials): the client itself only knows ids.
-struct AccountProfile: Codable {
-    var name: String?
-    var email: String?
-    var orgName: String?
-
-    private static let service = "sh.zeron.ios"
-    private static let account = "profile"
-
-    static func load() -> AccountProfile {
-        Keychain.load(service: service, account: account).flatMap { try? JSONDecoder().decode(AccountProfile.self, from: $0) } ?? AccountProfile()
-    }
-
-    func save() {
-        if let data = try? JSONEncoder().encode(self) { Keychain.save(data, service: Self.service, account: Self.account) }
-    }
-
-    static func clear() {
-        Keychain.delete(service: service, account: account)
     }
 }
 

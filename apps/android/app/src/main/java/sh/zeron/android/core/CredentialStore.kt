@@ -10,7 +10,6 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
-import uniffi.zeron_core.AuthTokens
 import uniffi.zeron_core.Credentials
 
 /**
@@ -19,12 +18,10 @@ import uniffi.zeron_core.Credentials
  * Android Keystore key (the iOS Keychain's counterpart): the key never
  * leaves the keystore, so a copied preferences file can't be replayed.
  *
- * **An account and a pairing keep their own slots** (`sealed` / `direct`).
- * One slot for both meant pairing with a host threw away a signed-in
- * account's tokens — and the next launch then opened a `Direct` client with
- * no host behind it. They are two ways in (ADR 0038), and one must not
- * overwrite the other; which one a launch takes is the host book's call
- * (`AppModel.boot`), not the store's.
+ * **A pairing keeps its own slot** (`direct`). The account slot (`sealed`) is
+ * left in place for a build that had accounts, so an upgrade does not lose
+ * anything: nothing reads it any more (ADR 0083). Which host a launch takes
+ * is the host book's call (`AppModel.boot`), not the store's.
  */
 class CredentialStore(context: Context) {
     private val prefs = context.getSharedPreferences("credentials", Context.MODE_PRIVATE)
@@ -65,18 +62,15 @@ class CredentialStore(context: Context) {
         return legacy
     }
 
-    /** The signed-in account (never a pairing: that is [direct]'s slot). */
+    /** A credential left in the account slot by a build that had accounts
+     * (never a pairing: that is [direct]'s slot). Nothing opens a client from
+     * it any more. */
     fun stored(): Credentials? =
         storedJson(SLOT_ACCOUNT)?.let { parse(it) }?.takeIf { it !is Credentials.Direct }
 
     private fun parse(text: String): Credentials? {
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return null
         return when (json.optString("kind")) {
-            "workos" -> Credentials.WorkOs(
-                json.getString("userId"),
-                json.getString("orgId"),
-                AuthTokens(json.getString("access"), json.getString("refresh")),
-            )
             "dev" -> Credentials.Dev(json.getString("userId"), json.getString("orgId"))
             // A paired host (ADR 0038): its bearer, static for the pairing's
             // life. The host itself — address, pin, name — is the host
@@ -94,12 +88,6 @@ class CredentialStore(context: Context) {
             return
         }
         val json = when (credentials) {
-            is Credentials.WorkOs -> JSONObject()
-                .put("kind", "workos")
-                .put("userId", credentials.userId)
-                .put("orgId", credentials.orgId)
-                .put("access", credentials.tokens.accessToken)
-                .put("refresh", credentials.tokens.refreshToken)
             is Credentials.Dev -> JSONObject().put("kind", "dev").put("userId", credentials.userId).put("orgId", credentials.orgId)
             is Credentials.Direct, is Credentials.Demo -> return
         }
@@ -109,11 +97,6 @@ class CredentialStore(context: Context) {
     /** Forget the pairing's bearer (the last host is gone). The account stays. */
     fun clearDirect() {
         prefs.edit().remove(SLOT_DIRECT).apply()
-    }
-
-    fun updateTokens(tokens: AuthTokens) {
-        val current = stored() as? Credentials.WorkOs ?: return
-        store(Credentials.WorkOs(current.userId, current.orgId, tokens))
     }
 
     /**

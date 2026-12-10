@@ -363,11 +363,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Where a launch opens (`opening`). Asking for `intro` still plays it.
     if matches!(screen, Screen::Intro) && !asked_for_intro {
-        let session = auth::session_exists();
-        match opening(session, session && finished_setup_before(), welcomed(), onboarded()) {
+        // No account decides where a launch opens any more (ADR 0083): setup
+        // is finished here already, or the intro runs and leads into it.
+        match opening(finished_setup_before(), welcomed(), onboarded()) {
             Opening::Intro => {}
             Opening::Welcome => WELCOME.store(true, std::sync::atomic::Ordering::Relaxed),
-            Opening::Setup => screen = Screen::Onboarding,
             Opening::Main => screen = Screen::Main,
         }
     }
@@ -694,35 +694,29 @@ fn finished_setup_before() -> bool {
 enum Opening {
     /// The intro, then setup from its start.
     Intro,
-    /// The intro, then their username and card only (`welcome_due`).
+    /// The intro, then a short welcome (the first launch of this interface by
+    /// someone who finished setup in Crosspond.app before).
     Welcome,
-    /// Setup at once, where sign-in leads (src/auth.rs).
-    Setup,
     /// The main window.
     Main,
 }
 
-/// Where a launch opens: signed in on an earlier run, no intro, setup at once
-/// (the first launch of this interface by someone who finished setup before
-/// is the exception: the intro, then their username and card, once), or the
-/// main window once setup was finished on this computer. Setup finished
-/// without an account opens the main window too: it works without one
-/// (screens/shell), and only the session was asked here before, so whoever
-/// went on without signing in saw the intro and setup on every launch.
-fn opening(session: bool, finished_before: bool, welcomed: bool, onboarded: bool) -> Opening {
-    if session && welcome_due(finished_before, welcomed) {
+/// Where a launch opens: the intro, then setup from its start, or the main
+/// window once setup was finished on this computer. There is no session to
+/// consult any more (ADR 0083): a machine is its own, and setup is the only
+/// thing that decides.
+fn opening(finished_before: bool, welcomed: bool, onboarded: bool) -> Opening {
+    if welcome_due(finished_before, welcomed) {
         Opening::Welcome
     } else if onboarded {
         Opening::Main
-    } else if session {
-        Opening::Setup
     } else {
         Opening::Intro
     }
 }
 
-/// Whether someone signed in gets the welcome: they'd finished setup before and
-/// haven't seen it. (Mid-way through their first setup, they carry on with that.)
+/// Whether someone who finished setup in Crosspond.app before gets a short
+/// welcome: they'd finished there and haven't seen it here.
 fn welcome_due(finished_before: bool, welcomed: bool) -> bool {
     finished_before && !welcomed
 }
@@ -782,11 +776,12 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     if let Ok(step) = std::env::var("ZERON_ZGX_STEP") {
         host.shared("onboarding.start", step.as_str());
     }
-    // Their username and card only (`welcome_due`).
+    // The short welcome of someone who finished setup in Crosspond.app
+    // before (`welcome_due`): the look, then on.
     if WELCOME.load(std::sync::atomic::Ordering::Relaxed) {
         host.shared("onboarding.welcome", true);
     }
-    // Every page again, whatever the account and this Mac have finished.
+    // Every page again, whatever this Mac has finished.
     if std::env::var_os("ZERON_ZGX_REPLAY").is_some() {
         host.shared("onboarding.replay", true);
     }
@@ -904,10 +899,10 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
     mermaid::install(&host);
     // A slider's detents tapped under the trackpad (src/haptics.rs).
     haptics::install(&host);
-    // The engine's account (src/auth.rs), this Mac's agents (src/agents.rs)
-    // and GitHub for Cloud (src/github.rs): every window but the intro's.
+    // This Mac's agents (src/agents.rs) and GitHub for Cloud (src/github.rs):
+    // every window but the intro's. (There is no account to install:
+    // src/auth.rs is only the browser-page helper now.)
     if entry != "intro.luau" {
-        auth::install(cx, &host);
         agents::install(&host);
         mcp::install(&host);
         acp_registry::install(cx, &host);
@@ -1535,17 +1530,21 @@ mod welcome_tests {
         assert!(!super::welcome_due(false, false));
     }
 
-    /// Setup finished without an account opens the main window on the next
-    /// launch, as it does signed in; the intro is for whoever hasn't finished it.
+    /// Setup finished opens the main window on the next launch; the intro is
+    /// for whoever hasn't finished it. There is no session to weigh any more
+    /// (ADR 0083): where a launch opens is this computer's own state.
     #[test]
-    fn setup_finished_without_an_account_opens_the_main_window() {
+    fn finishing_setup_opens_the_main_window() {
         use super::{Opening, opening};
-        // (session, finished before, welcomed, onboarded here)
-        assert_eq!(opening(false, false, false, true), Opening::Main);
-        assert_eq!(opening(false, false, false, false), Opening::Intro);
-        assert_eq!(opening(true, false, false, true), Opening::Main);
-        assert_eq!(opening(true, false, false, false), Opening::Setup);
-        assert_eq!(opening(true, true, false, true), Opening::Welcome);
-        assert_eq!(opening(true, true, true, true), Opening::Main);
+        // (finished setup before, welcomed, onboarded here). A welcome only
+        // happens for someone who finished setup before and hasn't seen it, so
+        // a first launch never meets one.
+        assert_eq!(opening(true, false, true), Opening::Welcome);
+        assert_eq!(opening(true, true, true), Opening::Main);
+        assert_eq!(opening(false, false, true), Opening::Main);
+        assert_eq!(opening(true, true, false), Opening::Intro);
+        // Mid-way through a first setup, no welcome either.
+        assert_eq!(opening(false, false, false), Opening::Intro);
+        assert_eq!(opening(false, true, false), Opening::Intro);
     }
 }
