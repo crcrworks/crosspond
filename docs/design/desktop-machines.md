@@ -257,7 +257,13 @@ The first frame is the slow one: the compositor presents on its first damage.
 
 The panel's `desktop` tab shows the machine a conversation's task owns —
 never one it names, so "one machine per task" is true of the UI as it is of
-the agent — and lets the person take the pointer and keyboard.
+the agent — and lets the person take the pointer and keyboard. A thread's
+lane (issue #515) has a **Desktop** action in its read-only footer: it opens
+the same tab for the thread's chat, so the engine resolves that thread's task
+(or the thread itself) rather than the conversation the panel belongs to.
+The tab is reused per chat and never starts a machine; a thread with no
+machine opens the same "No GUI machine yet" page as a conversation without
+one.
 
 - **The stream**: the app asks `DesktopTicket` for the chat (the engine
   resolves the task), then follows `WatchDesktop` on that ticket. Each item is

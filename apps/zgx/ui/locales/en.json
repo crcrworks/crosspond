@@ -4080,7 +4080,8 @@
     },
     "desktop": {
       "none_title": "No GUI machine yet",
-      "none_body": "This task has not started its Linux GUI machine. It starts one itself the first time it needs a desktop — nothing here starts one for it.",
+      "none_body": "This task or thread has not started its Linux GUI machine. It starts one itself the first time it needs a desktop — nothing here starts one for it.",
+      "open": "Desktop",
       "stopped_title": "The GUI machine was stopped",
       "stopped_body": "Its desktop went with it, and so did anything that was signed in. The agent starts a new one when it next needs a desktop.",
       "operate": "Operate",

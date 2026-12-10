@@ -85,6 +85,48 @@ test("a subagent opens as a tab to read, with no composer", function()
 	expect(app:has(".subagent-tab >> role:textbox")).to_be(false)
 end)
 
+test("a thread's lane opens its own desktop, never its parent's machine", function()
+	-- Issue #515: a bot thread can start a GUI machine, but its lane had no way
+	-- to its live Desktop view — opening Desktop in the parent conversation
+	-- showed the parent's (or none). The lane's footer action opens the tab
+	-- for the thread's chat, so the engine resolves that thread's task.
+	local app = open()
+	app:command("subbot_lane")
+	app:frames(30)
+	expect(app:has("#lane-tab1 >> #thread-desktop-sub-rev")).to_be(true)
+	app:click("#lane-tab1 >> #thread-desktop-sub-rev")
+	app:frames(30)
+	expect(app:has('role:tab "Desktop"')).to_be(true)
+	expect(app:state("test_desktop_calls")).to_contain("open:sub-rev")
+	expect(app:state("test_desktop_calls")).never.to_contain("open:chat-1")
+	-- No machine yet: the tab says so rather than pretending, and the lane's
+	-- action opened one tab for this chat.
+	expect(app:has('"No GUI machine yet"')).to_be(true)
+	expect(app:count('#panel-strip >> role:tab "Desktop"')).to_be(1)
+	-- Opened again from the lane: the same tab, not a second one (the reuse
+	-- branch of `Panel.open_desktop`).
+	app:click('#panel-strip >> role:tab "Review · review · the pond fix"')
+	app:frames(10)
+	app:click("#lane-tab1 >> #thread-desktop-sub-rev")
+	app:frames(10)
+	expect(app:count('#panel-strip >> role:tab "Desktop"')).to_be(1)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a thread's connected machine draws in its own desktop tab", function()
+	local app = open()
+	app:command("subbot_lane")
+	app:frames(30)
+	app:command("thread_machine")
+	app:click("#lane-tab1 >> #thread-desktop-sub-rev")
+	app:frames(30)
+	expect(app:state("test_desktop_calls")).to_contain("open:sub-rev")
+	expect(app:state("test_desktop_calls")).never.to_contain("open:chat-1")
+	expect(app:has('"Connected"')).to_be(true)
+	expect(app:has('role:switch "Operate"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a collaboration thread in a lane names every member, never \"A bot\"", function()
 	local app = open()
 	app:command("collab_thread")
@@ -119,7 +161,9 @@ test("a lane of a thread running as a subbot names it, has a read-only footer an
 	expect(app:has('.subagent-tab >> #thread-footer-model-sub-rev >> "Opus 5.5"')).to_be(true)
 	expect(app:has('.subagent-tab >> #thread-footer-model-sub-rev >> "High"')).to_be(true)
 	expect(app:has('.subagent-tab >> #thread-footer-context-sub-rev')).to_be(true)
-	-- Footer contents are display-only, not focusable controls.
+	-- The footer's details are display-only; its one action is Desktop
+	-- (issue #515).
+	expect(app:has('.subagent-tab >> #thread-desktop-sub-rev')).to_be(true)
 	expect(app:has('.subagent-tab >> role:button "Access"')).to_be(false)
 	expect(app:has('.subagent-tab >> role:button "Branch"')).to_be(false)
 	expect(app:has('.subagent-tab >> role:button "Model"')).to_be(false)
