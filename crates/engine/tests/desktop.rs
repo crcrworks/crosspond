@@ -410,6 +410,56 @@ async fn start(core: &EngineCore, owner: &str, is_task: bool) {
 }
 
 #[tokio::test]
+async fn a_start_that_never_presents_a_display_fails_with_an_actionable_row() {
+    // Issue #512: the MCP call waited out the bridge's 660 s while the row
+    // stayed `provisioning`. A machine that starts but opens no display must
+    // become an error row, with the runtime's own words, inside the engine's
+    // own bound.
+    let fake = Fake::new();
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let helper = fake.dir.path().join("zeron-atspi-helper");
+    std::fs::write(&helper, b"helper").unwrap();
+    core.desktops.install_shipped_helper(Some(&helper)).unwrap();
+    let port = (5902..5940)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a low free port");
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = fake.dir.path().join("smolvm").display().to_string();
+    settings.vnc_base_port = port;
+    core.desktops.set_settings(settings).await.unwrap();
+    core.desktops.set_launch_timeouts(
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(1),
+    );
+    let client = memory_client(core.rpc_service());
+    let started = std::time::Instant::now();
+    let said = client
+        .call(
+            methods::DESKTOP,
+            json!({ "action": "start", "chatId": "chat-t" }),
+        )
+        .await
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+    assert!(said.contains("no frame appeared"), "{said}");
+    let status = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-t" }))
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "error", "{status}");
+    assert!(
+        status["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("no frame appeared")),
+        "the row keeps what the pane shows: {status}"
+    );
+}
+
+#[tokio::test]
 async fn a_chat_cannot_reach_another_tasks_machine_by_naming_it() {
     let fake = Fake::new();
     let (core, _dir) = engine_with(&fake).await;

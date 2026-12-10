@@ -145,6 +145,9 @@ already are. Nothing of smolvm is in a Crosspond artifact, and
 | "…is not the pinned release (sha256 …)" | the archive on the way in was not upstream's | nothing was installed; check the network or a proxy |
 | "GUI machines have no smolvm 1.40.4 runtime for this host …" | macOS Intel or Windows | no GUI machine on that host |
 | "couldn't run <your path> …" | the `smolvm` you configured is not a program | fix the path, or clear it to use the fetched runtime |
+| "machine start did not finish within …" | the runtime accepted the machine but never returned from starting it (a wedged pull or a stale `smolvm` state) | the row keeps this reason; `desktop start` again retries, and the engine log names the stage it reached |
+| "the machine started but no frame appeared … Its workload said: …" | the VM is up but its workload died before a compositor presented a frame (most often `/bin/sh: can't open '/run/crosspond/start.sh'` from an older partial helper mount) | the start repairs the mount's script and `VERSION` itself; if the log names something else, read `smolvm machine logs --name crosspond-…` |
+| "the display refused a read / sent no frame" after a machine was ready | the guest's compositor stopped; the VM itself is still there | `desktop stop` and start it again; a screenshot says this within its own bound instead of hanging |
 
 The runtime is also asked for on its own, without a machine:
 `DesktopRuntime {fetch?: bool}` answers `{version, state, path?, reason?,
@@ -199,6 +202,14 @@ last lookup before the download, and an explicit `smolvm` beats everything.
   overrides; a development build finds `crates/desktop/helper/dist`). Nothing is
   copied by hand, so a clean install can start a machine on the first call. A
   build with no helper says so and names `scripts/desktop/build-helper.sh`.
+  Every start also rewrites the mount's `start.sh` and `VERSION`: an older or
+  interrupted install can leave the binary without them, and without that
+  repair the machine boots to a workload that immediately cannot open its
+  start script (issue #512).
+- **Bounded stages**: `machine create`, `machine start` and the wait for a first
+  frame each have their own deadline, and a failed display wait reports what
+  the workload last said instead of leaving the row `provisioning` until the
+  MCP bridge gives up.
 - **Where the runtime comes from** (issue #474): an explicit `smolvm`, else
   `{data dir}/runtime/smolvm-<version>` (fetched, pinned, checksum-verified,
   installed once), else a `smolvm` on `PATH`, else a first-use download. The

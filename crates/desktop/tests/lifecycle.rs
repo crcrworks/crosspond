@@ -453,6 +453,127 @@ async fn a_machine_without_the_helper_is_refused_by_name() {
 }
 
 #[tokio::test]
+async fn a_helper_without_its_start_script_is_completed_before_the_boot() {
+    let fake = Fake::new();
+    // The state a stale install was found in (issue #512): the binary is
+    // there, but the script the machine's workload runs is not. The guest
+    // then dies with `/bin/sh: can't open start.sh`, and the only symptom was
+    // a machine that stayed provisioning.
+    let supervisor = supervisor(&fake).await;
+    let helper = supervisor.helper_path();
+    assert!(helper.exists());
+    assert!(!helper.with_file_name("start.sh").exists());
+    assert!(!helper.with_file_name("VERSION").exists());
+    supervisor.ensure("task-a", true).await.unwrap();
+    assert!(helper.with_file_name("start.sh").exists());
+    assert_eq!(
+        std::fs::read_to_string(helper.with_file_name("VERSION")).unwrap(),
+        supervisor.helper_version()
+    );
+    let calls = fake.calls();
+    assert!(calls.contains("machine start"), "{calls}");
+}
+
+#[tokio::test]
+async fn a_wedged_machine_start_is_bounded_and_leaves_an_error_row() {
+    let fake = Fake::new();
+    let script = fake.dir.path().join("wedged");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+case "$1 $2" in
+  "machine create") echo created ;;
+  "machine start") sleep 30 ;;
+  *) echo done ;;
+esac
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let supervisor = supervisor(&fake).await;
+    let mut settings = supervisor.settings().await;
+    settings.smolvm = script.display().to_string();
+    supervisor.set_settings(settings).await.unwrap();
+    supervisor.set_launch_timeouts(
+        Duration::from_secs(5),
+        Duration::from_secs(1),
+        Duration::from_secs(1),
+    );
+    let started = std::time::Instant::now();
+    let err = supervisor
+        .ensure("task-a", true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(started.elapsed() < Duration::from_secs(5), "{started:?}");
+    assert!(
+        err.contains("machine start did not finish within 1 s"),
+        "{err}"
+    );
+    let rows = supervisor.list().await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].state, State::Error);
+    assert!(
+        rows[0]
+            .reason
+            .as_deref()
+            .is_some_and(|why| why.contains("within 1 s"))
+    );
+}
+
+#[tokio::test]
+async fn a_machine_that_never_presents_a_frame_fails_with_its_workload_log() {
+    let fake = Fake::new();
+    // A machine that starts but opens no display: its workload is said to have
+    // printed something, and the error must carry it rather than only "still
+    // provisioning".
+    let script = fake.dir.path().join("silent");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+case "$1 $2" in
+  "machine create") echo created ;;
+  "machine start") echo started ;;
+  "machine logs") echo "/bin/sh: can't open '/run/crosspond/start.sh'" ;;
+  "machine status") echo "Machine 'x': running" ;;
+  *) echo done ;;
+esac
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A low, non-ephemeral port: another test's fake display asks the OS for
+    // an ephemeral one, and must not land on the port this test expects to be
+    // silent.
+    let port = (5902..5940)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a low free port");
+    let supervisor = supervisor(&fake).await;
+    supervisor.with_display_probe();
+    let mut settings = supervisor.settings().await;
+    settings.smolvm = script.display().to_string();
+    settings.vnc_base_port = port;
+    supervisor.set_settings(settings).await.unwrap();
+    supervisor.set_launch_timeouts(
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        Duration::from_secs(1),
+    );
+    let err = supervisor
+        .ensure("task-a", true)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no frame appeared"), "{err}");
+    assert!(
+        err.contains("can't open '/run/crosspond/start.sh'"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn a_failed_boot_is_reported_and_not_retried_as_ready() {
     let fake = Fake::new();
     // A smolvm that fails: the image is not there.
