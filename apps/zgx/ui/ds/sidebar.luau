@@ -5369,7 +5369,11 @@ fn layer(input:LayerInput)->vec4<f32> {
 					end
 					return 240
 				end,
-				fade = { 8, 8 },
+				-- (Deep enough that a row at either edge reads as continuing past
+				-- it, not cut: each band grows only as far as content runs past
+				-- that edge (`fade_overflow`), so an end with nothing beyond it
+				-- stays clear.)
+				fade = { 26, 26 },
 				fade_overflow = true,
 				ui.column {
 					w_full = true,
