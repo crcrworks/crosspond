@@ -1,18 +1,17 @@
 import UIKit
 
-/// First run, in the desktop's steps: make it yours (a look and a new-chat
-/// wallpaper), sync (log in), connect GitHub, your agents (Settings →
-/// Providers itself, with its device switcher), then notifications — the
-/// phone's own — and "You're all set". The first two run signed out from the
-/// welcome page; the rest pick up after logging in. Everything can be
-/// changed later in Settings.
+/// First run: make it yours (a look and a new-chat wallpaper), your agents
+/// (Settings → Providers itself, with its device switcher), then
+/// notifications — the phone's own — and "You're all set". There is no
+/// sign-in and no account to connect (ADR 0083): this phone's workspace is
+/// the host it paired with. Everything can be changed later in Settings.
 final class OnboardingViewController: UIViewController {
     enum Step: Int, CaseIterable {
-        case appearance, sync, github, agents, notifications, done
+        case appearance, agents, notifications, done
 
-        /// "2 of 5" (Done has no number).
+        /// "2 of 3" (Done has no number).
         var number: Int? { self == .done ? nil : rawValue + 1 }
-        static let total = 5
+        static let total = 3
 
         var previous: Step? { Step(rawValue: rawValue - 1) }
         var next: Step { Step(rawValue: rawValue + 1) ?? .done }
@@ -27,10 +26,6 @@ final class OnboardingViewController: UIViewController {
 
     private let app: AppModel
     private var step: Step
-    private let workos = WorkOSSignIn()
-    private var loggingIn = false
-    private var loginError: String?
-    private var cloudToken: AnyObject?
     private var wallpaperObserver: NSObjectProtocol?
     /// Called when the flow ends; `startSession` asks for the new-session page.
     var onFinish: ((_ startSession: Bool) -> Void)?
@@ -44,9 +39,9 @@ final class OnboardingViewController: UIViewController {
     /// A host was paired or unpaired: the welcome page and the shell trade
     /// places (and nothing of the old one is left underneath).
     static func shouldShow(for app: AppModel) -> Bool {
-        // A paired host has no account to set up (no sign-in, no GitHub
-        // connection on this phone's account).
-        guard let client = app.client, !app.isDemo, !app.isDirect else { return false }
+        // A paired host is what this phone's setup is about; the demo has
+        // nothing to set up.
+        guard let client = app.client, !app.isDemo else { return false }
         return !UserDefaults.standard.bool(forKey: key(client))
     }
 
@@ -59,7 +54,7 @@ final class OnboardingViewController: UIViewController {
         "onboarded:\(client.userId())"
     }
 
-    init(app: AppModel, step: Step = .github) {
+    init(app: AppModel, step: Step = .appearance) {
         self.app = app
         self.step = step
         super.init(nibName: nil, bundle: nil)
@@ -70,12 +65,6 @@ final class OnboardingViewController: UIViewController {
 
     deinit { wallpaperObserver.map(NotificationCenter.default.removeObserver) }
 
-    @MainActor private var cloud: CloudStore { app.cloud }
-
-    /// The edge has answered that this account has no Cloud: its steps
-    /// (GitHub) and lines (Cloud agents) are left out. Unknown counts as
-    /// offered until the status arrives.
-    @MainActor private var cloudWithheld: Bool { cloud.info != nil && !cloud.available }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -118,10 +107,6 @@ final class OnboardingViewController: UIViewController {
             footer.trailingAnchor.constraint(equalTo: page.trailingAnchor),
             footer.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -12),
         ])
-        if app.isSignedIn {
-            cloudToken = cloud.observe { [weak self] in self?.refresh() }
-            cloud.refresh()
-        }
         wallpaperObserver = NotificationCenter.default.addObserver(forName: WallpaperStore.didChange, object: nil, queue: .main) { [weak self] _ in
             if self?.step == .appearance { self?.render(animated: false) }
         }
@@ -134,8 +119,6 @@ final class OnboardingViewController: UIViewController {
     private var refresher: (() -> Void)?
 
     private func refresh() {
-        // The status arrived while on a Cloud-only step: move past it.
-        if step == .github, cloudWithheld { return go(.agents) }
         refresher?()
         renderFooter()
     }
@@ -147,14 +130,11 @@ final class OnboardingViewController: UIViewController {
     }
 
     private func render(animated: Bool) {
-        if step == .github, cloudWithheld { step = .agents }
         refresher = nil
         renderProgress()
         let content: UIView
         switch step {
         case .appearance: content = scrolling(appearancePage())
-        case .sync: content = scrolling(syncPage())
-        case .github: content = scrolling(githubPage())
         case .agents: content = agentsPage()
         case .notifications: content = scrolling(notificationsPage())
         case .done: content = scrolling(donePage())
@@ -221,32 +201,16 @@ final class OnboardingViewController: UIViewController {
             return
         }
         footer.isHidden = false
-        if var previous = step.previous {
-            if previous == .github, cloudWithheld { previous = .sync }
+        if let previous = step.previous {
             footer.addArrangedSubview(ghost("Back") { [weak self] in self?.go(previous) })
-        } else if !app.isSignedIn {
+        } else {
             // Back to the welcome page.
             footer.addArrangedSubview(ghost("Back") { [weak self] in self?.dismiss(animated: true) })
         }
         footer.addArrangedSubview(UIView())
         switch step {
         case .appearance:
-            footer.addArrangedSubview(primary("Continue") { [weak self] in self?.go(.sync) })
-        case .sync:
-            if app.isSignedIn {
-                footer.addArrangedSubview(primary("Continue") { [weak self] in self?.go(.github) })
-            } else {
-                let login = primary(loggingIn ? "Logging in…" : "Log in") { [weak self] in self?.logIn() }
-                login.isEnabled = !loggingIn
-                login.accessibilityIdentifier = "onboarding-log-in"
-                footer.addArrangedSubview(login)
-            }
-        case .github:
-            if cloud.githubConnected {
-                footer.addArrangedSubview(primary("Continue") { [weak self] in self?.go(.agents) })
-            } else {
-                footer.addArrangedSubview(ghost("Skip for now") { [weak self] in self?.go(.agents) })
-            }
+            footer.addArrangedSubview(primary("Continue") { [weak self] in self?.go(.agents) })
         case .agents:
             footer.addArrangedSubview(primary("Continue") { [weak self] in self?.go(.notifications) })
         case .notifications:
@@ -316,49 +280,6 @@ final class OnboardingViewController: UIViewController {
             group("Color scheme", scheme),
             group("New chat wallpaper", wallpaperGroup),
         ])
-    }
-
-    private func syncPage() -> UIView {
-        let header = heading("Sync your work", "Log in to keep your chats, projects and settings in step everywhere you use Zeron.")
-        let rows = [
-            ("iphone.and.arrow.forward", "On every device", "Pick up a chat on your phone or another computer, right where you left it."),
-            ("laptopcomputer", "Run agents anywhere", "Start work on any of your machines from whichever one you're at."),
-            ("cloud", "Zeron Cloud", "Hand chats to cloud machines that keep going while your computer sleeps."),
-        ].map { symbol, title, detail in
-            CloudRow(tile: CloudUI.tile(image: CloudUI.symbol(symbol, 17)), title: title, detail: detail)
-        }
-        let status = UILabel()
-        status.font = Fonts.ui(.sans, 14)
-        status.numberOfLines = 0
-        if app.isSignedIn {
-            status.text = AccountProfile.load().email.map { "Signed in as \($0)" } ?? "You're signed in"
-            status.textColor = Palette.secondary
-        } else if let loginError {
-            status.text = loginError
-            status.textColor = Palette.danger
-        }
-        return stack([header, CloudCard(rows: rows), status])
-    }
-
-    private func githubPage() -> UIView {
-        let header = heading("Connect GitHub", "Cloud agents work in your repositories on machines of their own. Connect GitHub so they can clone and push — or skip and do it later in Settings → Cloud.")
-        let row = CloudRow(tile: CloudUI.tile(image: CloudUI.githubMark), title: "GitHub", detail: nil)
-        row.accessibilityIdentifier = "onboarding-github"
-        refresher = { [weak self, weak row] in
-            guard let self, let row else { return }
-            if self.cloud.githubConnected {
-                row.titleLabel.text = self.cloud.githubAccount.map { "@\($0)" } ?? "GitHub"
-                let n = self.cloud.repos?.count ?? 0
-                row.detailLabel.text = n == 1 ? "1 repository" : "\(n) repositories"
-                row.setAccessory(CloudRow.check())
-            } else {
-                row.titleLabel.text = "GitHub"
-                row.detailLabel.text = "Clone and push from Cloud"
-                row.setAccessory(CloudRow.rowButton("Connect") { [weak self] in self?.connectGitHub() })
-            }
-        }
-        refresher?()
-        return stack([header, CloudCard(rows: [row])])
     }
 
     /// Settings → Providers itself under the heading: its device switcher,
@@ -442,7 +363,7 @@ final class OnboardingViewController: UIViewController {
         ])
         let header = CloudUI.header(
             "You're all set",
-            cloudWithheld ? "Pick a project and start a session on any of your computers." : "Pick a project and start a session — on any of your computers, or on Cloud.",
+            "Pick a project and start a session on the computer you paired with.",
             alignment: .center
         )
         let summary = UIStackView()
@@ -454,17 +375,9 @@ final class OnboardingViewController: UIViewController {
             guard let self, let summary else { return }
             summary.arrangedSubviews.forEach { $0.removeFromSuperview() }
             let style = ["System", "Light", "Dark"][min(2, max(0, UserDefaults.standard.integer(forKey: "appearance")))]
-            let agents = CloudStore.agents.filter { self.cloud.activeAccount($0) != nil }.map(\.name)
-            var lines = [
+            let lines = [
                 ("Appearance", WallpaperStore.isSet ? "\(style) · Wallpaper" : style),
-                ("Sync", AccountProfile.load().email.map { "Signed in as \($0)" } ?? "Signed in"),
             ]
-            if !self.cloudWithheld {
-                lines += [
-                    ("GitHub", self.cloud.githubConnected ? "Connected" : "Not yet · Settings → Cloud"),
-                    ("Cloud agents", agents.isEmpty ? "Not yet · Settings → Providers" : Self.join(agents)),
-                ]
-            }
             for (ix, (label, value)) in lines.enumerated() {
                 if ix > 0 {
                     let line = UIView()
@@ -616,24 +529,6 @@ final class OnboardingViewController: UIViewController {
     }
 
     // MARK: Actions
-
-    private func logIn() {
-        guard !loggingIn else { return }
-        loggingIn = true
-        loginError = nil
-        renderFooter()
-        Task { @MainActor in
-            let error = await self.workos.run(app: self.app, from: self)
-            // Signed in, the shell takes over and this page goes with it.
-            self.loggingIn = false
-            self.loginError = error
-            if self.view.window != nil { self.render(animated: false) }
-        }
-    }
-
-    private func connectGitHub() {
-        present(GitHubConnectViewController.sheet(app: app) { [weak self] _ in self?.refresh() }, animated: true)
-    }
 
     private func finish(startSession: Bool) {
         Self.markDone(for: app)

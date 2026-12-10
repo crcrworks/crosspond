@@ -194,8 +194,14 @@ local leaving = false
 require("@ds").setup()
 local onboarding = require("@screens/onboarding")
 local onboarding_state = require("@screens/onboarding/state")
--- Sign-in, setup's first screen: where its card stands.
-local signin = require("@screens/onboarding/signin")
+-- Where the card stood, in the setup window's terms: the right-hand column
+-- the reveal opens out of. (Setup's sign-in card wall is gone with the
+-- account — ADR 0083 — so the geometry lives here, where the intro uses it.)
+local CARD = { zoom = 0.72, over = 10, column_start = 84 }
+local function card_of(w: number): { x: number, y: number, w: number, h: number }
+	local cw, ch = 300 * CARD.zoom, 420 * CARD.zoom
+	return { x = w + CARD.over - cw, y = CARD.column_start, w = cw, h = ch }
+end
 require("@screens/onboarding/actions").appearance(onboarding_state.appearance:peek())
 -- Setup's window: its size (the host's), its corner radius (once it has
 -- opened), and the overlay's size it is centred in.
@@ -208,7 +214,7 @@ local onboarding_radius = ui.shared("onboarding.radius", 0)
 -- scene, as the way in comes (`prepare`).
 local prepares_hidden = ui.shared("onboarding.prepare_hidden", false):peek() == true
 -- When the way in was taken: what the copy's card wall and the window's
--- reckon their drift from (screens/onboarding/signin), so they drift as one.
+-- reckon their drift from (the card geometry above), so they drift as one.
 local onboarding_epoch = ui.shared("onboarding.epoch", 0)
 local vw, vh = 0, 0
 local scenery = ui.ref()
@@ -553,7 +559,7 @@ local function leave()
 	local to = target()
 	-- Where the characters open: the middle of what shows of the card
 	-- (it runs past the window's right edge), from the screen's middle.
-	local card = signin.card(to.w)
+	local card = card_of(to.w)
 	local ox = (card.x + to.w) / 2 - to.w / 2
 	local oy = card.y + card.h / 2 - to.h / 2
 	local full = decode.full(ox, oy, to.w, to.h)

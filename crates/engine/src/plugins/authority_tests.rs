@@ -336,7 +336,6 @@ async fn the_agent_token_cannot_allow_over_ipc() {
         (methods::SIGN_PLUGIN, json!({ "id": "evil" })),
         (methods::DECIDE_TEMPLATE, json!({ "pending": "x", "allow": true, "hash": "h" })),
         (methods::UPDATE_PLUGIN, json!({ "id": "evil" })),
-        (methods::ACCESS_TOKEN, json!({})),
     ] {
         assert!(agent.call(method, params).await.is_err(), "the agent token reached {method}");
     }

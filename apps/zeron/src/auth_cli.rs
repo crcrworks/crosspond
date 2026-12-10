@@ -1,57 +1,41 @@
-//! `zeron login` / `zeron logout` / `zeron status` — the standalone auth surface.
+//! `zeron login` / `zeron logout` / `zeron status` — the standalone account surface.
 //!
-//! Sign-in used to live only inside `zeron headless`, coupling authentication to
-//! the long-running daemon. These commands work on the persisted session
-//! (`{data_dir}/session.json`) and exit, so a service-managed `zeron headless`
-//! only ever *loads* credentials. While an engine is running it owns the session
-//! (WorkOS refresh tokens are single-use and rotate on every refresh), so login
-//! and logout take the same data-dir lock the engine holds and refuse politely
-//! when it is busy.
-
-use std::io::IsTerminal;
+//! There is no account any more (ADR 0083, issue #436 phase 4): `login` and
+//! `logout` stay as commands so a script or a habit of typing them gets an
+//! answer instead of a "no such subcommand", and say what replaced them. `status`
+//! reports what a new engine would do — this machine's own workspace, or a Cloud
+//! runner's enrolled identity — and whether an engine is running.
 
 use zeron_engine::{AuthState, Engine, EngineConfig, InstanceLock, WorkspaceScope};
 
 #[derive(Debug, PartialEq, Eq)]
-struct AccountStatus {
+struct MachineStatus {
     mode: &'static str,
     auth: String,
     healthy: bool,
 }
 
-fn account_status(scope: WorkspaceScope, auth: &AuthState) -> AccountStatus {
+fn machine_status(scope: WorkspaceScope, auth: &AuthState) -> MachineStatus {
     match scope {
-        WorkspaceScope::Local => match auth {
-            AuthState::SignedOut => AccountStatus {
-                mode: "local only",
-                auth: "signed out (optional in local-only mode)".into(),
-                healthy: true,
-            },
-            AuthState::NeedsOrganization { user } => AccountStatus {
-                mode: "local only",
-                auth: format!(
-                    "signed in as {}; finish workspace setup to enable sync",
-                    user.email
-                ),
-                healthy: true,
-            },
-            AuthState::SignedIn { user, .. } => AccountStatus {
-                mode: "local only",
-                auth: format!("signed in as {}; sync is ready after restart", user.email),
-                healthy: true,
-            },
+        // The local profile is the whole story for a machine nobody signed in
+        // to: it opens its own workspace, and its bearer is its own
+        // (`ZERON_DIRECT_SYNC`, a paired host, or a dev `ZERON_EDGE_TOKEN`).
+        WorkspaceScope::Local => MachineStatus {
+            mode: "local",
+            auth: "this machine (no account)".into(),
+            healthy: true,
         },
-        WorkspaceScope::Development => AccountStatus {
+        WorkspaceScope::Development => MachineStatus {
             mode: "development",
-            auth: "dev mode (bearer = user id)".into(),
+            auth: "dev bearer".into(),
             healthy: true,
         },
         WorkspaceScope::Synced => match auth {
-            AuthState::SignedIn { user, org_id } => AccountStatus {
+            AuthState::SignedIn { user, org_id } => MachineStatus {
                 mode: "synced",
                 auth: format!(
-                    "signed in as {}{}",
-                    user.email,
+                    "Cloud device {}{}",
+                    user.id,
                     org_id
                         .as_ref()
                         .map(|org| format!(" (workspace {org})"))
@@ -59,25 +43,16 @@ fn account_status(scope: WorkspaceScope, auth: &AuthState) -> AccountStatus {
                 ),
                 healthy: true,
             },
-            AuthState::NeedsOrganization { user } => AccountStatus {
+            AuthState::SignedOut => MachineStatus {
                 mode: "synced",
-                auth: format!(
-                    "signed in as {} but no workspace selected — run `zeron login`",
-                    user.email
-                ),
-                healthy: false,
-            },
-            AuthState::SignedOut => AccountStatus {
-                mode: "synced",
-                auth: "saved session is no longer valid — run `zeron login`".into(),
+                auth: "its enrolled key no longer authenticates — re-enroll the Cloud device".into(),
                 healthy: false,
             },
         },
     }
 }
 
-/// `zeron login`: authenticate via the paste-code flow (and workspace
-/// onboarding), persist `session.json`, and exit.
+/// `zeron login`: there is nothing to sign in to. Says what replaced it.
 pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
     std::fs::create_dir_all(&config.data_dir)?;
     let _lock = engine_lock(&config, "sign in")?;
@@ -89,96 +64,40 @@ pub async fn login(config: EngineConfig) -> anyhow::Result<()> {
         );
         return Ok(());
     }
-    if !auth.workos_enabled() {
-        println!("Auth is in dev mode (no WorkOS client id) — there is nothing to sign in to.");
-        return Ok(());
-    }
-    if let AuthState::SignedIn { user, org_id } = auth.state() {
-        println!(
-            "Already signed in as {}{}.",
-            user.email,
-            org_id
-                .map(|org| format!(" (workspace {org})"))
-                .unwrap_or_default()
-        );
-        println!("Run `zeron logout` first to switch accounts.");
-        println!("The next engine start will use the synced workspace.");
-        return Ok(());
-    }
-    if !std::io::stdin().is_terminal() {
-        anyhow::bail!("zeron login needs an interactive terminal");
-    }
-    zeron_engine::terminal_sign_in(&auth).await?;
-    match auth.state() {
-        AuthState::SignedIn { user, org_id } => {
-            println!(
-                "\nSigned in as {}{}.",
-                user.email,
-                org_id
-                    .map(|org| format!(" (workspace {org})"))
-                    .unwrap_or_default()
-            );
-            println!(
-                "Sync is ready. Start or restart Crosspond to open the synced workspace; existing local sessions will stay local."
-            );
-        }
-        // terminal_sign_in only returns Ok once signed in; keep an honest fallback.
-        _ => println!("Sign-in did not complete."),
-    }
+    println!("Crosspond has no accounts, so there is nothing to sign in to.");
+    println!(
+        "A machine opens its own workspace. To work with another one, pair it in \
+         Settings → Devices (`crosspond-sync://…`), or run this engine with \
+         ZERON_DIRECT_SYNC=1 to serve its rooms."
+    );
     Ok(())
 }
 
-/// `zeron logout`: remove the persisted session.
+/// `zeron logout`: forget a session left over from a build that had accounts.
 pub async fn logout(config: EngineConfig) -> anyhow::Result<()> {
     std::fs::create_dir_all(&config.data_dir)?;
     let _lock = engine_lock(&config, "sign out")?;
-    let auth = Engine::build_auth(&config).await;
-    if let Some(runner) = auth.runner_identity() {
+    let session = config.data_dir.join("session.json");
+    if session.is_file() {
+        std::fs::remove_file(&session)?;
         println!(
-            "This is a Cloud device ({}) — it has no session to sign out of. Delete it from Settings → Cloud on another device instead.",
-            runner.device_id()
+            "Removed the account session left over from an earlier build ({}).",
+            session.display()
         );
-        return Ok(());
     }
-    if !auth.workos_enabled() {
-        // Dev mode has no live session, but clear any stale session.json from a
-        // previous WorkOS-mode run so the next real run starts signed out.
-        auth.sign_out();
-        println!("Auth is in dev mode — cleared any stale saved session.");
-        println!("The next engine start will remain in development mode.");
-        return Ok(());
-    }
-    match auth.state() {
-        AuthState::SignedOut => {
-            // Also remove malformed or stale files that could not be loaded.
-            auth.sign_out();
-            println!("No valid saved session; cleared any stale session file.");
-        }
-        state => {
-            let email = state
-                .user()
-                .map(|u| u.email.clone())
-                .unwrap_or_else(|| "<unknown>".into());
-            auth.sign_out();
-            println!(
-                "Signed out {email} — removed {}.",
-                config.data_dir.join("session.json").display()
-            );
-        }
-    }
-    println!("The next engine start will use the local-only workspace.");
+    println!("There is no account to sign out of: this machine opens its own workspace.");
     Ok(())
 }
 
-/// `zeron status`: report the fixed scope a new engine would select, optional
-/// auth, and engine liveness. Local-only is a healthy signed-out state.
+/// `zeron status`: report the fixed scope a new engine would select, what its
+/// bearer is, and engine liveness.
 pub async fn status(config: EngineConfig) -> anyhow::Result<()> {
     let auth = Engine::build_auth(&config).await;
     let next_scope = Engine::initial_workspace_scope(&auth);
     let scope = live_engine_scope(config.ipc_port, &config.data_dir)
         .await
         .unwrap_or(next_scope);
-    let account = account_status(scope, &auth.state());
+    let machine = machine_status(scope, &auth.state());
     println!("Data dir: {}", config.data_dir.display());
     println!("Edge:     {}", config.edge_url);
     if let Some(runner) = auth.runner_identity() {
@@ -189,8 +108,11 @@ pub async fn status(config: EngineConfig) -> anyhow::Result<()> {
             runner.user_id()
         );
     }
-    println!("Mode:     {}", account.mode);
-    println!("Auth:     {}", account.auth);
+    println!("Mode:     {}", machine.mode);
+    println!("Auth:     {}", machine.auth);
+    if let Some(sync) = direct_sync_line(&config.data_dir) {
+        println!("Direct:   {sync}");
+    }
     match InstanceLock::holder(&config.data_dir) {
         Some(pid) => println!("Engine:   running (pid {pid})"),
         None => println!("Engine:   not running"),
@@ -206,10 +128,27 @@ pub async fn status(config: EngineConfig) -> anyhow::Result<()> {
         },
         config.ipc_port
     );
-    if !account.healthy {
+    if !machine.healthy {
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// Whether this machine serves direct sync, and to what: read from the file the
+/// listener leaves behind, never from the service (which may not be running).
+fn direct_sync_line(data_dir: &std::path::Path) -> Option<String> {
+    let raw = std::fs::read_to_string(data_dir.join("direct").join("pairing.txt")).ok()?;
+    let pairing = zeron_sync::direct::Pairing::parse(raw.trim()).ok()?;
+    let devices = zeron_sync::direct::DeviceTokens::load(
+        data_dir,
+        &zeron_sync::device_name::local_device_name("cli"),
+    )
+    .map(|tokens| tokens.devices().len())
+    .unwrap_or(0);
+    Some(format!(
+        "serving at {} ({devices} paired device(s))",
+        pairing.base_url()
+    ))
 }
 
 /// Prefer the immutable scope of a live runtime. Falling back to the next-boot
@@ -229,9 +168,8 @@ async fn live_engine_scope(ipc_port: u16, data_dir: &std::path::Path) -> Option<
 }
 
 /// The same exclusive data-dir lock the engine holds for its lifetime: taken for
-/// the whole login/logout mutation so we never rotate or delete a session out
-/// from under a running engine (whose in-memory copy would fight back — the next
-/// token refresh re-persists it).
+/// the whole login/logout mutation so we never delete a session out from under a
+/// running engine.
 fn engine_lock(config: &EngineConfig, verb: &str) -> anyhow::Result<InstanceLock> {
     InstanceLock::acquire(&config.data_dir).map_err(|err| {
         anyhow::anyhow!(
@@ -254,7 +192,6 @@ mod tests {
             ipc_port: 0,
             default_harness: HarnessId::Mock,
             org_id: None,
-            workos_client_id: Some("client_test".into()),
             direct: None,
             direct_host: None,
             direct_hosts_file: None,
@@ -262,29 +199,25 @@ mod tests {
     }
 
     #[test]
-    fn signed_out_local_status_is_healthy() {
-        let status = account_status(WorkspaceScope::Local, &AuthState::SignedOut);
-        assert_eq!(status.mode, "local only");
-        assert_eq!(status.auth, "signed out (optional in local-only mode)");
+    fn a_local_machine_is_healthy_without_an_account() {
+        let status = machine_status(WorkspaceScope::Local, &AuthState::SignedOut);
+        assert_eq!(status.mode, "local");
+        assert_eq!(status.auth, "this machine (no account)");
         assert!(status.healthy);
     }
 
     #[test]
-    fn synced_status_still_requires_a_complete_account() {
+    fn a_synced_machine_must_still_carry_its_identity() {
         let user = AuthUser {
             id: "user-1".into(),
             email: "user@example.com".into(),
             name: None,
         };
         assert!(
-            !account_status(
-                WorkspaceScope::Synced,
-                &AuthState::NeedsOrganization { user: user.clone() },
-            )
-            .healthy
+            !machine_status(WorkspaceScope::Synced, &AuthState::SignedOut).healthy
         );
         assert!(
-            account_status(
+            machine_status(
                 WorkspaceScope::Synced,
                 &AuthState::SignedIn {
                     user,
@@ -310,7 +243,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn logout_makes_the_next_engine_start_local() {
+    async fn logout_removes_a_session_an_older_build_left() {
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());
         let session = dir.path().join("session.json");
@@ -319,11 +252,6 @@ mod tests {
             r#"{"refreshToken":"refresh-1","user":{"id":"user-1","email":"user@example.com"},"orgId":"org-1"}"#,
         )
         .unwrap();
-        let before = Engine::build_auth(&config).await;
-        assert_eq!(
-            Engine::initial_workspace_scope(&before),
-            WorkspaceScope::Synced
-        );
 
         logout(config.clone()).await.unwrap();
 

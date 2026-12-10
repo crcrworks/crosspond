@@ -21,18 +21,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             router.openSession(chatId)
             return true
         }
-        app.onSignedIn = { [weak self] in
-            self?.showRoot(animated: true)
-            self?.shellShown()
-            // Straight on from the sign-in steps: no sheet sliding up.
-            self?.showOnboardingIfNeeded(animated: false)
-        }
-        app.onSignOut = { [weak self] in
-            guard let self else { return }
-            push.signingOut(client: self.app.client)
-            self.app.signOutLocally()
-            self.showRoot(animated: true)
-        }
         app.onPairingChanged = { [weak self] in
             guard let self else { return }
             push.signingOut(client: self.app.client)
@@ -111,16 +99,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
-    /// First run after signing in (or `-onboarding <step>`: appearance, sync,
-    /// github, agents, notifications, done): the steps after logging in, over
-    /// the shell.
+    /// First run on a paired host (or `-onboarding <step>`: appearance,
+    /// agents, notifications, done), over the shell. There is no sign-in and
+    /// no account to set up (ADR 0083).
     @MainActor private func showOnboardingIfNeeded(animated: Bool = true) {
         let args = ProcessInfo.processInfo.arguments
         let forced = args.firstIndex(of: "-onboarding")
         guard app.isSignedIn, forced != nil || OnboardingViewController.shouldShow(for: app) else { return }
-        var step = OnboardingViewController.Step.github
+        var step = OnboardingViewController.Step.appearance
         if let i = forced, i + 1 < args.count {
-            step = OnboardingViewController.Step(name: args[i + 1]) ?? .github
+            step = OnboardingViewController.Step(name: args[i + 1]) ?? .appearance
         }
         let onboarding = OnboardingViewController(app: app, step: step)
         onboarding.onFinish = { [weak self] startSession in

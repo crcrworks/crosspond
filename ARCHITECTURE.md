@@ -33,7 +33,7 @@ zgx UI (Rust + Luau) ─ localhost IPC ─ engine A ══ DeviceRoom DO relay �
 - **Engine (`crates/engine`, binary `zeron-engine`):** pure Rust daemon that runs coding agents, owns auth, terminals, repos/worktrees, checkout-diff sync, local previews, plugin verification/services, MCP tools, and Loro doc hosting. Fully functional headless.
 - **Desktop UI (`apps/zgx`, packaged as `zeron`):** zgx viewport rendering engine state over local WebSocket IPC (`127.0.0.1`). Does not link the engine. Organized around **spaces** (device + folder pairs, grouped by git repository identity in the sidebar) with multi-pane split chats (up to 6 side-by-side in the default **Zeron v3** template, or single-page in **Zeron v2**), a session companion panel (files, git changes, terminals, browser, previews), customizable templates, signed plugins, and data-only themes.
 - **Mobile clients (`apps/ios`, `apps/android`):** peer devices over the edge DOs built on one shared Rust mobile core (`crates/mobile`, UniFFI). No agent runs on the phone; Rust handles sync, markdown/text layout, virtualization, and terminal emulation while Swift (UIKit) and Kotlin (Jetpack Compose) paint and handle gestures.
-- **Edge (`edge/`):** TypeScript Cloudflare Worker + `ChatRoom` DO (per chat, `chat2` row protocol; legacy `SessionRoom` DO remains deployed only for pre-cutover clients) + `DeviceRoom` DO (per device) + per-user `RegistryRoom` DO + `PreviewRoom` DO + R2 attachments + WorkOS JWKS/OAuth auth (`/auth/*`). No Postgres, Hono server, or WebRTC signaling stack.
+- **Edge (`edge/`):** TypeScript Cloudflare Worker + `ChatRoom` DO (per chat, `chat2` row protocol; legacy `SessionRoom` DO remains deployed only for pre-cutover clients) + `DeviceRoom` DO (per device) + per-user `RegistryRoom` DO + `PreviewRoom` DO + R2 attachments. No Postgres, Hono server, or WebRTC signaling stack. Crosspond has no accounts (ADR 0083): only a Cloud machine's enrolled key reaches these rooms from a shipped client, and a paired host serves the same rooms itself (ADR 0038).
 - **Cloud (`docs/design/cloud-device.md`):** a checkout option — a session in any project whose GitHub repository the Zeron GitHub App reaches can run on its own hosted sandbox, with Cloud's own providers — an ordinary headless engine provisioned per session by the edge's `CloudAccount` DO + Workflows behind a provider-neutral sandbox interface, sleeping when idle, authenticated with its own device key (runner tokens scoped to that one session's device), and fed provider credentials by the separate service-binding-only `zeron-vault` Worker (`edge/vault/`, one Durable Object per account serializes refreshes, so parallel sessions never race a refresh token).
 
 ### Headed / headless
@@ -49,22 +49,23 @@ Packaged releases ship the ZGX app binary (`zeron`) alongside the engine helper 
 
 Authentication and workspace selection are deliberately separate state machines:
 
-- `AuthState` is live credential state: `SignedOut`, `NeedsOrganization`, or `SignedIn`. It may change after login, refresh, revocation, or logout.
+- `AuthState` is live credential state. There is no account (ADR 0083): a local engine is `SignedOut`, and a Cloud machine is `SignedIn` with its enrolled identity.
 - `WorkspaceScope` is the immutable storage and transport boundary captured once at engine startup: `Local`, `Synced`, or explicit `Development`.
 
 The engine never re-resolves an open store because `AuthState` changed. This prevents a sign-in, token refresh, or revocation from silently swapping databases or attaching online transports to a runtime that started local-only.
 
 | Startup condition | `WorkspaceScope` | Online transports |
 | --- | --- | --- |
-| WorkOS enabled, no parseable saved `session.json` | `Local` | Disabled |
-| Saved session with an organization chosen, chats not kept local | `Synced` | Enabled when a bearer is available |
-| Saved session without an organization chosen yet, or chats kept local (`keep-chats-local`) | `Local` | Disabled |
-| WorkOS disabled without a dev bearer | `Development` | Disabled |
-| Explicit non-empty dev bearer | `Development` | Enabled |
+| No account, no dev bearer (every install) | `Local` | Disabled |
+| Enrolled Cloud machine (`runner.json`) | `Synced` | Enabled with its own bearer |
+| Explicit non-empty dev bearer (`ZERON_EDGE_TOKEN`) | `Development` | Enabled |
 
-`zeron login` and `zeron logout` operate on `session.json` while the engine is stopped. Login selects `Synced` for the next start; logout selects `Local` for the next start. The UI may update live authentication status, and restarts the managed engine once to transition between local and synced scopes.
+A `session.json` left by a build that had accounts is ignored, never migrated
+(ADR 0083). `zeron login` says there is nothing to sign in to; `zeron logout`
+removes that leftover file; `zeron status` reports the scope a new engine would
+select.
 
-Every captured scope resolves a profile, and nothing about the account gates assembly (ADR 0042): a saved session with no organization chosen is the local profile, so the engine opens a runtime — and, when configured, the direct-sync listener beside it — and says so (`engine profile resolved workspace_scope=…`, then `engine core assembled`). Choosing a workspace later restarts the managed engine into `Synced`; an open store is never swapped. `Engine::assemble_runtime` is where the direct-sync listener and every store begin. Running an engine as a direct-sync host — environment variables, the profile it needs, and how to check one — is [docs/direct-sync-host.md](docs/direct-sync-host.md).
+Every captured scope resolves a profile, and nothing about an account gates assembly (ADR 0042): a local engine opens a runtime — and, when configured, the direct-sync listener beside it — and says so (`engine profile resolved workspace_scope=…`, then `engine core assembled`). An open store is never swapped. `Engine::assemble_runtime` is where the direct-sync listener and every store begin. Running an engine as a direct-sync host — environment variables, the profile it needs, and how to check one — is [docs/direct-sync-host.md](docs/direct-sync-host.md).
 
 The resolved profile selects the session snapshots, registry snapshot, run journals, and attachment cache that may contain workspace data:
 
@@ -1673,7 +1674,7 @@ Engine async runtime is **tokio** throughout:
 - **Repos, worktrees & diffs:** `git` subprocess operations, managed worktrees under `~/.zeron/worktrees`, filesystem watchers (`notify`) + periodic repair, bounded checkout diffs (3 MiB cap, sha256) published to workspace registry summaries and diff sidecars, workspace search via `fff-search`.
 - **Terminals (`crates/engine/src/terminals/`):** `portable-pty` sessions (1 MB replay buffer, detach ≠ close, Job Objects on Windows), plus direct WebRTC peer-to-peer links (`zeron-term-link`) for remote terminals with seamless relay fallback and numbered/acknowledged input.
 - **Plugin host & MCP server:** Ed25519 signature verification, snapshot staging, headless plugin services (`service.luau`), guardrails (`zeron-plugin-guard`), and Zeron's MCP server (`crates/mcp`) exposing chat, device, plugin, template, theme, visual, and command tools to agents. The surface is filtered per identity (`zeron_mcp::offered`) and, for a harness that drops an oversized declaration instead of surfacing it, compacted to a per-declaration budget — same tools, same schemas, fewer words (ADR 0029).
-- **Agent accounts & auth:** multi-account credential-slot management, usage/rate-limit probes, OAuth flows, WorkOS auth through edge `/auth/*` routes (loopback callback headed, paste-code headless).
+- **Agent accounts:** multi-account credential-slot management, usage/rate-limit probes, and OAuth flows per harness. (There is no Crosspond account: ADR 0083. The engine's auth is a Cloud machine's enrolled key and a dev bearer.)
 - **Local previews (`crates/preview`):** automatic discovery of local dev servers and tunnelled preview sharing via `PreviewRoom` DO.
 
 ## 7. Edge (`edge/`)
@@ -1684,7 +1685,7 @@ TypeScript Cloudflare Worker + Durable Objects + R2:
 - **`DeviceRoom` DO** (per device): byte-pipe virtual sockets (`{s,k,to,from}` frames) for relay-forwarded RPCs and terminal fallback, single host socket with supersede, durable wake nudges, sidecar slots.
 - **`RegistryRoom` DO** (per user): private `/registry/{orgId}/ws` → `reg1/{orgId}/{userId}` row sync and ephemeral device presence.
 - **`PreviewRoom` DO** and **Cloud (`CloudAccount` DO + Workflows + `edge/vault/` `zeron-vault`):** preview tunnelling and hosted per-session Cloud sandboxes with serialized credential refresh.
-- **Auth & profile (`/auth/*`, R2):** WorkOS JWKS verification, OAuth code exchange/refresh, organizations, member cards, and avatars.
+- **Auth (`/auth/*`):** the Worker's routes remain upstream's and are no longer called by a Crosspond client (ADR 0083). A Cloud machine authenticates with its enrolled key (`/runner/*`).
 - **Hibernation hygiene:** no idle timers (flush timer only while dirty) and WebSocket auto-response ping/pong.
 
 ## 8. Deliberate design decisions

@@ -40,8 +40,6 @@ local settings = require("@app/screens/shell/settings")
 local route = require("@app/screens/shell/route")
 local boundary = require("@app/screens/shell/boundary")
 local sessions = require("@account/sessions")
-local auth = require("@account/auth")
-local store = require("@app/screens/settings/store")
 local PrivateText = require("@ds/private_text")
 local state = require("@app/screens/plugins/state")
 local page = require("@app/screens/plugins/page")
@@ -118,20 +116,12 @@ ui.effect(function()
 		put(out.page_session, id)
 	end
 end)
--- You, as far as Crosspond knows you yet: the account's, then Settings'
--- profile and username once they've loaded.
+-- You, as far as a plugin may see you: this machine, with nothing of an
+-- account in it (ADR 0083). A plugin that wanted your name, username or
+-- email gets none of them, and `zeron.profile_id` is this device's.
 ui.effect(function()
-	local user: any = auth.user:get()
-	local me: any = store.me:get() or {}
-	local id = if user then user.id else nil
-	put(out.profile, {
-		id = id or ui.null,
-		name = me.name or (if user then user.first_name else nil) or ui.null,
-		username = store.username:get() or ui.null,
-		email = me.email or (if user then user.email else nil) or ui.null,
-	})
-	if out.profile_id:peek() ~= id then
-		put(out.profile_id, id)
+	if out.profile:peek() == nil or next(out.profile:peek() :: any) == nil then
+		put(out.profile, { id = "local", name = ui.null, username = ui.null, email = ui.null })
 	end
 end)
 ui.effect(function()

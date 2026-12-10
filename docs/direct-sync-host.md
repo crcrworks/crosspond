@@ -87,11 +87,9 @@ read first:
 
 | Startup condition | `WorkspaceScope` | Direct sync |
 | --- | --- | --- |
-| WorkOS enabled, no saved `session.json` | `Local` | Served |
-| Saved `session.json`, chats kept on this device (`keep-chats-local`) | `Local` | Served |
-| Saved `session.json` **and** an organization chosen | `Synced` | Served, beside the account's rooms |
-| Saved `session.json` with **no organization chosen** | `Local` | Served |
-| WorkOS disabled (development build) | `Development` | Served |
+| No account, no dev bearer (every install) | `Local` | Served |
+| Enrolled Cloud machine (`runner.json`) | `Synced` | Served, beside its own rooms |
+| Explicit dev bearer (`ZERON_EDGE_TOKEN`) | `Development` | Served |
 
 A local profile (the default for a host that never signs in) serves the same
 rooms a signed-in one does: direct sync does not need an account. The stores it
@@ -106,14 +104,13 @@ the case unless the account has an organization chosen and the
 `keep-chats-local` marker is absent — Settings → "Keep chats on this device"
 writes `{data dir}/keep-chats-local` and restarts the engine.
 
-When the account is signed in and an organization is chosen later, the app
-restarts the engine into the synced workspace: its chats move to
-`{data dir}/orgs/<org>/<user>/`, and chats made while it was local stay in the
-local profile. A host that never signs in never sees that transition.
+There is no account to sign into and no organization to choose (ADR 0083): a
+host serves its local profile, `{data dir}/profiles/local/`, and that is the
+whole story. `ZERON_EDGE_TOKEN` still selects `Development` for a rig, and an
+enrolled Cloud machine is `Synced` for its own org.
 
-Do not hand-edit `session.json` on a production data directory to force a scope:
-sign in / out (`zeron login`, `zeron logout`, with the engine stopped) or use the
-setting.
+A `session.json` left by a build that had accounts is ignored, never hand-edited
+into a scope: `zeron logout` (with the engine stopped) removes one.
 
 ## 3. "The port answers, but nothing assembles"
 
@@ -134,11 +131,8 @@ instead of waiting:
 ERROR zeron_engine: engine assembly failed error=…
 ```
 
-`zeron headless` behaves the same: it serves the local profile even when
-`session.json` names an account that has not chosen a workspace, instead of
-prompting for sign-in and exiting (what it did before ADR 0042). Sign in
-(`zeron login`, with the engine stopped) only when the host should serve the
-account's synced workspace instead.
+`zeron headless` behaves the same: it serves the local profile, and never
+prompts for sign-in (which no longer exists; what it did before ADR 0042).
 
 ## 4. Checking a host
 

@@ -52,9 +52,6 @@ pub enum RegisterError {
     Revoked,
     /// 409 `key_taken`: someone else's.
     Taken,
-    /// 403 `step_up_required`: a new key needs a fresh sign-in. Not
-    /// retried until the next one.
-    StepUp,
     Other(String),
 }
 
@@ -78,8 +75,7 @@ pub struct KeyRow {
 #[async_trait]
 pub trait KeyDirectory: Send + Sync + 'static {
     async fn lookup(&self, key: &str) -> Result<Lookup, String>;
-    /// `step_up`: the ticket of the sign-in just made, which a new key needs.
-    async fn register(&self, key: &str, device_id: &str, proof: &str, step_up: Option<&str>) -> Result<(), RegisterError>;
+    async fn register(&self, key: &str, device_id: &str, proof: &str) -> Result<(), RegisterError>;
     /// Revoke one of the signed-in account's keys (done when it's revoked
     /// already, or isn't the account's).
     async fn revoke(&self, key: &str) -> Result<(), String>;
@@ -146,7 +142,7 @@ impl KeyDirectory for EdgeDirectory {
         }
     }
 
-    async fn register(&self, key: &str, device_id: &str, proof: &str, step_up: Option<&str>) -> Result<(), RegisterError> {
+    async fn register(&self, key: &str, device_id: &str, proof: &str) -> Result<(), RegisterError> {
         let token = self
             .token
             .token()
@@ -156,10 +152,7 @@ impl KeyDirectory for EdgeDirectory {
             .http
             .post(format!("{}/plugin-keys", self.url))
             .bearer_auth(token)
-            .json(&match step_up {
-                Some(ticket) => serde_json::json!({ "key": key, "deviceId": device_id, "proof": proof, "stepUp": ticket }),
-                None => serde_json::json!({ "key": key, "deviceId": device_id, "proof": proof }),
-            })
+            .json(&serde_json::json!({ "key": key, "deviceId": device_id, "proof": proof }))
             .send()
             .await
             .map_err(|e| RegisterError::Other(e.to_string()))?;
@@ -175,7 +168,6 @@ impl KeyDirectory for EdgeDirectory {
         Err(match (status, code) {
             (409, "key_revoked") => RegisterError::Revoked,
             (409, _) => RegisterError::Taken,
-            (403, "step_up_required") => RegisterError::StepUp,
             _ => RegisterError::Other(format!("plugin-keys register: HTTP {status} {code}")),
         })
     }
@@ -471,8 +463,7 @@ pub async fn retire_key(data_dir: &Path, directory: Option<&dyn KeyDirectory>, a
     let _ = std::fs::remove_file(data_dir.join(REGISTRATION_FILE));
 }
 
-/// Register this device's key for `account` unless it already is (`step_up`:
-/// the ticket of the sign-in just made, which a new key needs). When the
+/// Register this device's key for `account` unless it already is. When the
 /// edge says it's revoked, or someone else's, a fresh key replaces it: the
 /// old one revoked first where it's still live on another account we were
 /// signed in as (owed until that account signs in). Returns whether the
@@ -482,7 +473,6 @@ pub async fn ensure_registered(
     directory: &dyn KeyDirectory,
     device_id: &str,
     account: &str,
-    step_up: Option<&str>,
 ) -> Result<bool, String> {
     let mut key = super::signing::load_or_create_key(data_dir)?;
     let registration = Registration::load(data_dir);
@@ -492,7 +482,7 @@ pub async fn ensure_registered(
     let mut rotated = false;
     for _ in 0..2 {
         match directory
-            .register(&key.public(), device_id, &key.proof(), step_up)
+            .register(&key.public(), device_id, &key.proof())
             .await
         {
             Ok(()) => {
@@ -578,8 +568,6 @@ pub(crate) mod tests {
         pub unreachable: std::sync::atomic::AtomicBool,
         pub register_answers: Mutex<Vec<Result<(), RegisterError>>>,
         pub registered: Mutex<Vec<String>>,
-        /// The step-up ticket each registration carried.
-        pub step_ups: Mutex<Vec<Option<String>>>,
         pub revoked: Mutex<Vec<String>>,
         pub rows: Mutex<Vec<KeyRow>>,
         pub now: std::sync::atomic::AtomicI64,
@@ -610,10 +598,8 @@ pub(crate) mod tests {
             key: &str,
             _device: &str,
             _proof: &str,
-            step_up: Option<&str>,
         ) -> Result<(), RegisterError> {
             self.registered.lock().unwrap().push(key.to_owned());
-            self.step_ups.lock().unwrap().push(step_up.map(str::to_owned));
             let mut answers = self.register_answers.lock().unwrap();
             if answers.is_empty() {
                 Ok(())
@@ -736,7 +722,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let fake = FakeDirectory::default();
         assert!(
-            !ensure_registered(dir.path(), &fake, "dev1", "u1", Some("ticket"))
+            !ensure_registered(dir.path(), &fake, "dev1", "u1")
                 .await
                 .unwrap()
         );
@@ -744,9 +730,8 @@ pub(crate) mod tests {
             .unwrap()
             .public();
         assert_eq!(fake.registered.lock().unwrap().clone(), vec![first.clone()]);
-        assert_eq!(fake.step_ups.lock().unwrap().clone(), vec![Some("ticket".to_string())]);
         // Again: nothing to do.
-        ensure_registered(dir.path(), &fake, "dev1", "u1", None)
+        ensure_registered(dir.path(), &fake, "dev1", "u1")
             .await
             .unwrap();
         assert_eq!(fake.registered.lock().unwrap().len(), 1);
@@ -756,7 +741,7 @@ pub(crate) mod tests {
             .unwrap()
             .push(Err(RegisterError::Revoked));
         assert!(
-            ensure_registered(dir.path(), &fake, "dev1", "u2", Some("t2"))
+            ensure_registered(dir.path(), &fake, "dev1", "u2")
                 .await
                 .unwrap()
         );
@@ -782,14 +767,18 @@ pub(crate) mod tests {
             .unwrap()
             .push(Err(RegisterError::Other("down".into())));
         assert!(
-            ensure_registered(dir.path(), &fake, "dev1", "u3", None)
+            ensure_registered(dir.path(), &fake, "dev1", "u3")
                 .await
                 .is_err()
         );
         assert!(!Registration::load(dir.path()).covers(&second, "u3"));
-        // A new key without a fresh sign-in: refused, and nothing rotated.
-        fake.register_answers.lock().unwrap().push(Err(RegisterError::StepUp));
-        assert!(ensure_registered(dir.path(), &fake, "dev1", "u3", None).await.is_err());
+        // Refused (the edge says no, for a reason of its own): nothing
+        // rotated, and the key that was asked for is the one that stays.
+        fake.register_answers
+            .lock()
+            .unwrap()
+            .push(Err(RegisterError::Other("no".into())));
+        assert!(ensure_registered(dir.path(), &fake, "dev1", "u3").await.is_err());
         assert_eq!(super::super::signing::load_key(dir.path()).unwrap().public(), second);
     }
 
@@ -799,12 +788,12 @@ pub(crate) mod tests {
     async fn plugins_key_retired_on_rotation_and_sign_out() {
         let dir = tempfile::tempdir().unwrap();
         let fake = FakeDirectory::default();
-        ensure_registered(dir.path(), &fake, "dev1", "u1", Some("t")).await.unwrap();
+        ensure_registered(dir.path(), &fake, "dev1", "u1").await.unwrap();
         let first = super::super::signing::load_key(dir.path()).unwrap().public();
         // Signed in as another account, the key is u1's: rotated, and the
         // old one owed a revoke on u1.
         fake.register_answers.lock().unwrap().push(Err(RegisterError::Taken));
-        ensure_registered(dir.path(), &fake, "dev1", "u2", Some("t")).await.unwrap();
+        ensure_registered(dir.path(), &fake, "dev1", "u2").await.unwrap();
         assert_eq!(owed_revokes(dir.path()), vec![OwedRevoke { key: first.clone(), account: "u1".into() }]);
         settle_revokes(dir.path(), &fake, "u2").await;
         assert!(fake.revoked.lock().unwrap().is_empty(), "only u1 can revoke it");
@@ -818,7 +807,7 @@ pub(crate) mod tests {
         assert!(super::super::signing::load_key(dir.path()).is_none());
         assert_eq!(Registration::load(dir.path()), Registration::default());
         // Offline at sign-out: deleted all the same, revoked at the next sign-in.
-        ensure_registered(dir.path(), &fake, "dev1", "u2", Some("t")).await.unwrap();
+        ensure_registered(dir.path(), &fake, "dev1", "u2").await.unwrap();
         let third = super::super::signing::load_key(dir.path()).unwrap().public();
         fake.unreachable.store(true, std::sync::atomic::Ordering::SeqCst);
         retire_key(dir.path(), Some(&fake), Some("u2")).await;
