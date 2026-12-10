@@ -1,7 +1,10 @@
 # 0055 — A surface fits what the harness keeps
 
 Status: accepted (issue #282). Supersedes the reading of ADR 0029 that a
-per-declaration size is what Antigravity holds to.
+per-declaration size is what Antigravity holds to. Amended by
+[0083](0083-a-bots-prompt-is-paid-for-once-per-session.md): the per-declaration
+budget now compacts oversized declarations for every named harness (issue
+#509); the whole-surface fitting below remains Antigravity's.
 
 ## Context
 

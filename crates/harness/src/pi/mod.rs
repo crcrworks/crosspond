@@ -444,6 +444,7 @@ impl Harness for PiHarness {
         let mut request = request;
         let store = sessions::Store::new(self.session_store.clone(), self.agent_dir.clone());
         let mut lost_context = None;
+        let mut unrestorable = None;
         let args = match &request.resume {
             Some(id) => match store.resume_args(id, Path::new(&request.cwd)) {
                 Ok(args) => args,
@@ -451,16 +452,28 @@ impl Harness for PiHarness {
                 // reopened starts fresh with a visible notice. Failing instead
                 // would strand the chat: the engine resumes the same id forever.
                 Err(error) => {
-                    lost_context = Some(format!(
-                        "Pi could not restore session {id}; starting a new session without the previous context: {error}"
-                    ));
+                    unrestorable = Some((id.clone(), error.to_string()));
                     vec![]
                 }
             },
             None => vec![],
         };
-        if lost_context.is_some() {
+        if let Some((id, error)) = unrestorable {
             request.resume = None;
+            // A resumed run does not carry the bot's prompt or the earlier
+            // conversation; a fresh fallback gets the engine's recovery prompt,
+            // which holds both (issue #509).
+            lost_context = Some(match controls.turn.take_recovery_prompt() {
+                Some(recovery) => {
+                    request.prompt = recovery;
+                    format!(
+                        "Pi could not restore session {id}; started a new session with prior conversation history: {error}"
+                    )
+                }
+                None => format!(
+                    "Pi could not restore session {id}; starting a new session without the previous context: {error}"
+                ),
+            });
         }
         let mut args = args;
         if request.zeron_mcp_only {
