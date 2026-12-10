@@ -1,15 +1,17 @@
--- A desktop tab: a task's Linux GUI machine, live, with an explicit takeover
--- for the person (issue #442).
+-- A desktop tab: a task's (or a thread's) Linux GUI machine, live, with an
+-- explicit takeover for the person (issue #442).
 --
--- The tab follows the machine the session's task owns (never one it names:
--- `chat` is the conversation's, and the engine resolves the task from it), and
--- draws the incremental stream the host follows (`src/desktop_viewer.rs`) as
--- a picture. It never starts a machine: an agent starts one on its first
--- `desktop` call, and a person's only verb over its lifetime is Stop.
+-- The tab follows the machine the session's task owns (never one it names),
+-- or, when its tab was opened from a thread's lane (issue #515), that
+-- thread's: `tab.chat` names the chat, and the engine resolves the task (or
+-- the thread itself) from it. It draws the incremental stream the host
+-- follows (`src/desktop_viewer.rs`) as a picture. It never starts a machine:
+-- an agent starts one on its first `desktop` call, and a person's only verb
+-- over its lifetime is Stop.
 --
 -- # The states
 --
---   none        the task has no machine yet ("it has not started")
+--   none        the task or thread has no machine yet ("it has not started")
 --   connecting  a display ticket is minted and the stream is opening
 --   connected   frames are arriving
 --   expired     the ticket aged out (2 minutes): "get the screen again"
@@ -70,7 +72,7 @@ function M.stage(tab: string): string
 	return if m and type(m.stage) == "string" then m.stage else ""
 end
 
--- Where the session's chat is: the conversation itself (the engine resolves
+-- Where a session's chat is: the conversation itself (the engine resolves
 -- the task from it).
 local function chat_of(session: any): string?
 	if type(session) == "string" then
@@ -90,9 +92,14 @@ M.Desktop = ui.component(function(props: Props): Node
 		return state.find(key, id)
 	end
 
-	-- The chat this tab's machine belongs to: the session's, as the files pane
-	-- and the terminal read it.
+	-- The chat this tab's machine belongs to: its own when a thread's lane
+	-- opened it (the engine resolves that thread's task, or the thread
+	-- itself), else the session's, as the files pane and the terminal read it.
 	local chat = ui.computed(function(): string?
+		local t = tab()
+		if t and type(t.chat) == "string" and t.chat ~= "" then
+			return t.chat
+		end
 		local now = props.session
 		if now ~= nil then
 			local r = if type(now) == "table" and now.get then now:get() else now

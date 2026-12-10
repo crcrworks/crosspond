@@ -74,7 +74,16 @@ end
 -- docked composer's footer keeps (`Dock.FOOTER` tall, `Dock.GAP` above the
 -- page's foot), and has no surface of its own either: the conversation runs
 -- under it, fading out through that band (the transcript's `foot`).
-local ThreadFooter = ui.component(function(props: { chat: string, view: any }): Node
+--
+-- Its one action is Desktop (issue #515): a thread that runs a GUI machine
+-- needs a way in, and the footer is where the thread's own context already
+-- is. The rest of it stays display-only, and opening the tab starts nothing.
+local ThreadFooter = ui.component(function(props: {
+	chat: string,
+	view: any,
+	on_desktop: (() -> ())?,
+	can_desktop: (() -> boolean)?,
+}): Node
 	local session = props.view.session
 	local function fixed(): any
 		local s = session:get()
@@ -236,6 +245,28 @@ local ThreadFooter = ui.component(function(props: { chat: string, view: any }): 
 				items = "center",
 				aria_hidden = true,
 				ContextUsage.Ring { fraction = context_fraction },
+			}),
+			-- (The one action: a thread that owns a GUI machine. It opens the
+			-- pane for this thread's chat; the pane never starts a machine.)
+			ui.show(props.can_desktop or function(): boolean
+				return props.on_desktop ~= nil
+			end, ds.Button {
+				id = `thread-desktop-{props.chat}`,
+				size = "xs",
+				tone = "ghost",
+				shrink = 0,
+				on_click = function()
+					if props.on_desktop then
+						props.on_desktop()
+					end
+				end,
+				Icon { name = "monitor", size = 12 },
+				ui.text {
+					function(): string
+						return ui.t("panel.desktop.open"):get()
+					end,
+					text_size = "$font.size.sm",
+				},
 			}),
 		},
 	}
@@ -1356,6 +1387,17 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		local s = route.session:peek()
 		return if s then s.id else nil
 	end
+	-- A thread's GUI machine (issue #515): its lane opens the Desktop tab for
+	-- the thread's own chat, so the engine resolves that thread's task (or the
+	-- thread itself). The panel's `open_desktop` reuses a tab already showing
+	-- it; nothing here starts a machine.
+	local function open_thread_desktop()
+		local panel: any = boundary.load("@app/screens/panel")
+		local home = home_session()
+		if panel and panel.open_desktop and home then
+			(panel.open_desktop :: any)(home, chat)
+		end
+	end
 	local function open_link(target: string)
 		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if other then
@@ -1539,7 +1581,15 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			relative = true,
 			transcript,
 			find.Bar(),
-			ThreadFooter { chat = chat, view = view },
+			ThreadFooter {
+				chat = chat,
+				view = view,
+				on_desktop = open_thread_desktop,
+				can_desktop = function(): boolean
+					local s = view.session:get()
+					return s ~= nil and s.bot_thread == true
+				end,
+			},
 		}
 	end
 	return ui.column {
