@@ -103,6 +103,13 @@ test("a thread's lane opens its own desktop, never its parent's machine", functi
 	-- action opened one tab for this chat.
 	expect(app:has('"No GUI machine yet"')).to_be(true)
 	expect(app:count('#panel-strip >> role:tab "Desktop"')).to_be(1)
+	-- Opened again from the lane: the same tab, not a second one (the reuse
+	-- branch of `Panel.open_desktop`).
+	app:click('#panel-strip >> role:tab "Review · review · the pond fix"')
+	app:frames(10)
+	app:click("#lane-tab1 >> #thread-desktop-sub-rev")
+	app:frames(10)
+	expect(app:count('#panel-strip >> role:tab "Desktop"')).to_be(1)
 	expect(app:error()).to_be(nil)
 end)
 
