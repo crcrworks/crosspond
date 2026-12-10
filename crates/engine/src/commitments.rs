@@ -415,17 +415,14 @@ impl Supervisor {
     /// person can see it — but a conversation waiting on the person is live
     /// activity, so nothing new is queued over it.
     fn owner_is_live(&self, row: &Commitment, live: &HashSet<String>) -> bool {
-        if let Some(chat) = self
-            .workspace
-            .bot(&row.bot_id)
-            .ok()
-            .flatten()
-            .and_then(|bot| bot.conversation_chat_id)
-            && live.contains(&chat)
-        {
-            return true;
-        }
         row.chat_ids().iter().any(|chat| live.contains(*chat))
+            || self
+                .workspace
+                .bot(&row.bot_id)
+                .ok()
+                .flatten()
+                .map(|bot| zeron_proto::workroom_chat_id(&bot.id))
+                .is_some_and(|chat| live.contains(&chat))
     }
 
     /// Whether the turn the last wake queued is still on the queue (queued, or
@@ -460,10 +457,30 @@ impl Supervisor {
         if bot.is_archived() {
             return false;
         }
-        let Some(chat_id) = bot.conversation_chat_id.clone() else {
-            tracing::warn!(commitment = %row.id, bot = %row.bot_id,
-                "the commitment's owner has no conversation to wake");
-            return false;
+        // Where the obligation is raised (issue #425's Phase 3): the chat it
+        // was raised in while that chat is still here and open, else the bot's
+        // workroom — its own transcript for unattended work, never a
+        // conversation the person talks in. A bot has no default conversation
+        // for the wake to fall back to.
+        let chat_id = match row.source_chat_id.clone() {
+            Some(chat_id)
+                if self
+                    .workspace
+                    .chat(&chat_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|chat| !chat.archived) =>
+            {
+                chat_id
+            }
+            _ => match crate::bots::workroom_chat(&self.workspace, &bot) {
+                Ok(chat_id) => chat_id,
+                Err(error) => {
+                    tracing::warn!(commitment = %row.id, bot = %row.bot_id, %error,
+                        "the commitment's workroom couldn't be made");
+                    return false;
+                }
+            },
         };
         let body = owed_body(row, now);
         let turn = turns.enqueue(NewTurn::plain(

@@ -5,7 +5,9 @@
   implemented: `crates/engine/src/bot_dashboards.rs`, `GetBotDashboard` /
   `ListBotDashboards` / `WatchBotDashboard`, `crates/visual`'s
   `Visual::load_page`, `apps/zgx/src/dashboards.rs`, `screens/bot/page`,
-  `account/dashboards`, `ui/tests/bot_dashboard_page.test.luau`)
+  `account/dashboards`, `ui/tests/bot_dashboard_page.test.luau`. Phase 3 —
+  the main conversation's role retired — implemented; see
+  [ADR 0082](0082-a-bot-has-no-main-conversation.md))
 - Date: 2026-12-07
 - Issue: [#425](https://github.com/crcrworks/crosspond/issues/425) (Phase 1 of
   its rollout; Phase 2 — a bot's own `dashboard.luau` — and Phase 3 — removing

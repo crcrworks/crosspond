@@ -38,7 +38,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeron_proto::automation::{
-    Automation, AutomationRun, AutomationRunStatus, AutomationStatus, ExecutionThread, TriggerKind,
+    Automation, AutomationRun, AutomationRunStatus, AutomationStatus, TriggerKind,
     WhenMissed,
 };
 use zeron_proto::TurnLabel;
@@ -917,10 +917,14 @@ impl Supervisor {
         if row.trigger.kind() != TriggerKind::Once || row.next_due_at.is_some() {
             return;
         }
-        // The card the ADR promises: a one-shot ends as "ran" in the
-        // conversation, posted before the row goes (the card carries the row's
-        // id and its last state).
-        post_card_changed(&self.doc_host, &self.workspace, &row, "ran");
+        // The card the ADR promises, for an automation that surfaces in a
+        // chat: a one-shot ends as "ran" there, posted before the row goes (the
+        // card carries the row's id and its last state). One recorded on the
+        // Bot Dashboard (issue #425's Phase 3) has its run ledger for that, and
+        // no chat of the person's is written into.
+        if row.surface == zeron_proto::AutomationSurface::Chat {
+            post_card_changed(&self.doc_host, &self.workspace, &row, "ran");
+        }
         self.automations.remove(&row.id);
         tracing::info!(automation = %row.id, bot = %row.bot_id,
             "a one-shot automation ran and removed itself");
@@ -1105,9 +1109,14 @@ impl Supervisor {
         }
     }
 
-    /// Hand one written run over: a child thread (the default) or the bot's own
-    /// conversation. Marked started *before* the hand-over, so a crash in the
-    /// window is decided at the next boot from the transcript.
+    /// Hand one written run over: a turn on the bot's durable queue, in the
+    /// chat the run belongs to. Marked started *before* the hand-over, so a
+    /// crash in the window is decided at the next boot from the transcript.
+    ///
+    /// A run never needs the bot to have a conversation (issue #425's Phase 3):
+    /// it runs where the automation's surface says — the chat that made it, or
+    /// the bot's workroom — and its evidence is the run ledger the Bot
+    /// Dashboard reads.
     async fn start_run(&self, run: &AutomationRun) -> Fired {
         let Some(row) = self.automations.get(&run.automation_id) else {
             // Its automation went: nothing to wake, and nobody to report to.
@@ -1118,54 +1127,10 @@ impl Supervisor {
             );
             return Fired::Gone;
         };
-        match row.thread {
-            ExecutionThread::Child => self.start_child(&row, run).await,
-            ExecutionThread::Main => self.start_turn(&row, run).await,
-        }
+        self.start_turn(&row, run).await
     }
 
-    /// A child thread of the bot's conversation: its own work, and its result
-    /// comes back as a `[result for …]` turn (ADR 0006).
-    async fn start_child(&self, row: &Automation, run: &AutomationRun) -> Fired {
-        if self.doc_host.bot_threads().is_none() {
-            tracing::warn!(automation = %row.id, "the bot thread store is not wired here");
-            return Fired::Busy;
-        }
-        let body = run.reason.clone();
-        let title = format!("{} — {}", row.name, run.due_at.map_or_else(
-            || "now".to_string(),
-            |at| at.format("%Y-%m-%d %H:%M").to_string(),
-        ));
-        let spawned = match crate::bot_thread_spawn::spawn_thread(
-            &self.workspace,
-            &self.doc_host,
-            &self.sessions,
-            &row.bot_id,
-            &run.chat_id,
-            &body,
-            Some(&title),
-            // An automation's thread runs what its bot runs: the standing
-            // wiring names a prompt, not a model of its own.
-            None,
-        ) {
-            Ok(thread) => thread,
-            Err(error) => {
-                tracing::warn!(automation = %row.id, bot = %row.bot_id, %error,
-                    "an automation's thread could not be started; it will be tried again");
-                return Fired::Busy;
-            }
-        };
-        self.automations.update_run(&run.id, |run| {
-            run.status = AutomationRunStatus::Running;
-            run.started_at = Some(Utc::now());
-            run.thread_id = Some(spawned.thread_id.clone());
-            run.thread_chat_id = Some(spawned.child_chat_id.clone());
-        });
-        Fired::Fired
-    }
-
-    /// The bot's own conversation: a turn on the durable queue, labelled with
-    /// the automation's name.
+    /// A turn on the bot's durable queue, labelled with the automation's name.
     async fn start_turn(&self, row: &Automation, run: &AutomationRun) -> Fired {
         let Some(turns) = self.doc_host.bot_turns() else {
             tracing::warn!(automation = %row.id, "the bot turn queue is not wired here");
@@ -1219,28 +1184,25 @@ pub fn post_card(
 }
 
 /// Repost an automation's card with a new state (`automation`, `paused`,
-/// `ran`), in the conversation it was made in — what a pause from the card or
-/// the sidebar says. The conversation keeps a truthful record of a row the
-/// person changed, and it is that conversation's row that changes (issue #268);
-/// a row with no anchor, or whose chat is gone, falls back to the bot's own
-/// conversation.
+/// `ran`), in the chat that made it — what a pause from the card or the sidebar
+/// says. The chat keeps a truthful record of a row the person changed, and it
+/// is that chat's row that changes (issue #268).
+///
+/// An automation with no chat (made from the Bot Dashboard), or whose chat is
+/// gone, has no card anywhere: its row is the Dashboard's, and nothing else
+/// carries the change (issue #425's Phase 3).
 pub fn post_card_changed(
     doc_host: &DocHost,
     workspace: &WorkspaceHost,
     row: &Automation,
     card: &str,
 ) {
-    let chat_id = match row.chat_id.clone() {
-        Some(chat_id) if matches!(workspace.chat(&chat_id), Ok(Some(_))) => chat_id,
-        _ => match workspace
-            .bot(&row.bot_id)
-            .ok()
-            .flatten()
-            .and_then(|bot| bot.conversation_chat_id)
-        {
-            Some(chat_id) => chat_id,
-            None => return,
-        },
+    let Some(chat_id) = row
+        .chat_id
+        .clone()
+        .filter(|chat_id| matches!(workspace.chat(chat_id), Ok(Some(_))))
+    else {
+        return;
     };
     post_card_in(doc_host, &chat_id, row, card);
 }
@@ -1312,13 +1274,19 @@ pub fn card_entry(
     }
 }
 
-/// The bot a row's runs wake, and the conversation they report into: a run
-/// handed to a bot that is gone, archived, or hosted elsewhere would wait for
-/// nothing.
+/// The bot a row's runs wake, and the chat the run belongs to: a run handed to
+/// a bot that is gone, archived, or hosted elsewhere would wait for nothing.
 ///
-/// `Ok(None)` is "it can no longer fire" (the drop rules the turn queue
-/// applies to a chat the person closed); `Err` is a read that failed, which is
-/// retried rather than dropped.
+/// The chat is the one the automation was made in *when it asked to be surfaced
+/// there* (issue #425's Phase 3) and that chat is still alive here; otherwise
+/// it is the bot's workroom, where the run is recorded for the Bot Dashboard
+/// and no conversation moves. A row written before the split (`thread: main`)
+/// reads as a chat surface it kept, and one whose chat is gone falls back to
+/// the workroom rather than refusing to fire.
+///
+/// `Ok(None)` is "it can no longer fire" (the drop rules the turn queue applies
+/// to a chat the person closed); `Err` is a read that failed, which is retried
+/// rather than dropped.
 fn answering_chat(
     workspace: &WorkspaceHost,
     device_id: &str,
@@ -1341,12 +1309,12 @@ fn answering_chat(
             "an automation's bot is archived: it fires nothing");
         return Ok(None);
     }
-    // The conversation it was made in is where it works (issue #268): its runs
-    // report there, and a child thread is that chat's. A chat that is gone,
-    // archived, on another device, or no longer a chat of this bot hands the
-    // run back to the bot's own conversation — the rule a row made before the
-    // anchor had, so such a row fires where it always did.
-    if let Some(anchor) = row.chat_id.clone()
+    // Surfaced in the chat that made it (issue #268): its runs report there, so
+    // the person reads the work where it belongs. A chat that is gone,
+    // archived, on another device, or no longer a chat of this bot is not a
+    // place to surface anything, and the run goes to the workroom instead.
+    if row.surface == zeron_proto::AutomationSurface::Chat
+        && let Some(anchor) = row.chat_id.clone()
         && let Ok(Some(chat)) = workspace.chat(&anchor)
         && chat.is_bot_user_chat_of(&bot)
         && chat.device_id == device_id
@@ -1354,36 +1322,16 @@ fn answering_chat(
     {
         return Ok(Some((bot, anchor)));
     }
-    let Some(chat_id) = bot.conversation_chat_id.clone() else {
-        tracing::info!(automation = %row.id, bot = %bot.id,
-            "an automation's bot has no conversation to answer in");
-        return Ok(None);
-    };
-    let chat = match workspace.chat(&chat_id) {
-        Ok(Some(chat)) => chat,
-        Ok(None) => {
-            tracing::info!(automation = %row.id, chat = %chat_id,
-                "an automation's conversation is gone");
-            return Ok(None);
-        }
+    // The bot's own workroom, made on first use: machinery's transcript, never
+    // a conversation the person has with the bot.
+    let chat_id = match crate::bots::workroom_chat(workspace, &bot) {
+        Ok(chat_id) => chat_id,
         Err(error) => {
-            tracing::warn!(automation = %row.id, %error,
-                "an automation's conversation couldn't be read");
+            tracing::warn!(automation = %row.id, bot = %bot.id, %error,
+                "an automation's workroom couldn't be made");
             return Err(error.to_string());
         }
     };
-    if chat.device_id != device_id {
-        tracing::info!(automation = %row.id, chat = %chat_id, device = %chat.device_id,
-            "an automation's conversation moved to another device");
-        return Ok(None);
-    }
-    if chat.archived {
-        // The person put the conversation away: waking it would answer a
-        // conversation they closed (the turn queue's rule too).
-        tracing::info!(automation = %row.id, chat = %chat_id,
-            "an automation's conversation is archived: it fires nothing");
-        return Ok(None);
-    }
     Ok(Some((bot, chat_id)))
 }
 
@@ -1483,7 +1431,7 @@ mod tests {
                 timezone: "Asia/Tokyo".into(),
             },
             when_missed,
-            thread: ExecutionThread::Child,
+            surface: zeron_proto::AutomationSurface::Dashboard,
             keep_running: false,
             model: None,
             reasoning: None,

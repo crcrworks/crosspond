@@ -12,11 +12,10 @@
 -- different things, and the cards the Dashboard adds are the pane's own
 -- cards (screens/panel/bot_sections) at the page's width.
 --
--- Phase 1 of issue #425 leaves the engine's routing alone: the main
--- conversation still receives what it receives today, and the Dashboard
--- lists it as one chat among the others, marked as the bot's main
--- conversation, with the row's own way into it. Nothing breaks, and the
--- conversation is no longer the identity of the bot's row.
+-- A bot has no main conversation (issue #425's Phase 3): every chat here was
+-- made deliberately, and nothing routes work into one of them by default. What
+-- its automations, obligations and mentions run in is the bot's workroom,
+-- recorded by the engine and read on this page rather than in a chat.
 
 local ds = require("@ds")
 local Icon = require("@ds/icon")
@@ -152,40 +151,6 @@ local function header(id: string): Node
 				color = "$text.tertiary",
 			},
 		},
-		-- (Its main conversation, one link: the legacy chat Phase 1 keeps
-		-- reachable until Phase 3 removes its role — issue #425.)
-		ui.show(function(): boolean
-			local b = row()
-			return b ~= nil and b.conversation ~= nil and b.conversation ~= ""
-		end, function(): Node
-			return ui.button {
-				id = "bot-dashboard-main-chat",
-				class = "bot-dashboard-main-chat",
-				h = 26,
-				px = "$space.2",
-				items = "center",
-				gap = "$space.1",
-				rounded = "$radius.md",
-				bg = "$zeron.settings.tint",
-				hover = { bg = "$hover" },
-				focus = control.ring,
-				cursor = "pointer",
-				label = locale.s("bot_dashboard.open_main"),
-				on_click = function()
-					local b = row()
-					local chat = if b then b.conversation else nil
-					if chat then
-						open_chat(chat)
-					end
-				end,
-				ui.div { color = "$text.tertiary", Icon { name = "chat-round-line", size = 12 } },
-				ui.text {
-					locale.t("bot_dashboard.main_chat"),
-					text_size = SUB,
-					color = "$text.secondary",
-				},
-			}
-		end),
 		IconButton {
 			id = "bot-dashboard-gear",
 			icon = "settings",
@@ -274,10 +239,6 @@ local function default_home(id: string): Node
 		},
 		sections.Conversations {
 			bot = bot,
-			main = function(): string?
-				local b = sections.live_bot(id)
-				return if b then b.conversation else nil
-			end,
 			opening = function(id: string, _title: string)
 				open_chat(id)
 			end,
@@ -364,7 +325,6 @@ local function page_data(id: string): any
 		table.insert(chats, {
 			id = c.id,
 			title = c.title or "",
-			main = c.id == b.conversation,
 			unread = c.unread or 0,
 			updated = c.updated or 0,
 		})
@@ -422,7 +382,6 @@ local function page_data(id: string): any
 			handle = b.handle,
 			device = b.device,
 			here = b.here,
-			conversation = b.conversation,
 			projects = projects,
 		},
 		chats = chats,

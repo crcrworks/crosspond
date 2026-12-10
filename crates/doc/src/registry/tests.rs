@@ -3785,7 +3785,6 @@ fn bot_row(id: &str, device: &str) -> Bot {
             model: None,
             reasoning: None,
         },
-        conversation_chat_id: None,
         projects: Vec::new(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
@@ -3795,6 +3794,37 @@ fn bot_row(id: &str, device: &str) -> Bot {
         updated_at: None,
         archived_at: None,
     }
+}
+
+/// Issue #425's Phase 3: the chat a bot row still names as its main
+/// conversation is demoted once — archived, kept as one of the bot's chats,
+/// and the column cleared — so a second boot migrates nothing and no history is
+/// lost.
+#[test]
+fn a_saved_main_conversation_is_demoted_once_into_an_ordinary_chat() {
+    let mut doc = RegistryDoc::new("dev");
+    doc.upsert_bot(&bot_row("ada", "dev")).unwrap();
+    doc.upsert_chat(&chat("chat-ada", "dev")).unwrap();
+    // (A row saved before #425's Phase 3 still carries the column; a `Bot`
+    // cannot write it any more, so the legacy field is set as one.)
+    doc.write(
+        KIND_BOTS,
+        "ada",
+        OpKind::Update,
+        fields([("conversationChatId", json!("chat-ada"))]),
+    );
+    assert_eq!(
+        doc.legacy_bot_conversation("ada").unwrap().as_deref(),
+        Some("chat-ada")
+    );
+
+    assert_eq!(doc.migrate_bot_conversations().unwrap(), 1);
+    let chat = doc.chat("chat-ada").unwrap().unwrap();
+    assert!(chat.archived, "the chat moves to the Archived shelf, kept whole");
+    assert_eq!(chat.bot_chat_kind, Some(zeron_proto::BotChatKind::Chat));
+    assert!(doc.legacy_bot_conversation("ada").unwrap().is_none());
+    // Once: a second boot has nothing left to demote.
+    assert_eq!(doc.migrate_bot_conversations().unwrap(), 0);
 }
 
 fn link(space_id: &str, role: Option<&str>) -> zeron_proto::BotProject {

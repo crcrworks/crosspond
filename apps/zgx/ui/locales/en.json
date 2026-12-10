@@ -4105,7 +4105,6 @@
   "bot_dashboard": {
     "conversations": "Conversations",
     "conversations_empty": "No conversation yet — start one with the + above.",
-    "main_conversation": "Main conversation",
     "open_chat": "Open {title}",
     "new_chat": "New chat",
     "threads": "Threads",
@@ -4114,8 +4113,6 @@
     "tasks_empty": "No task yet.",
     "automations": "Automations",
     "automations_empty": "No automations yet.",
-    "main_chat": "Main chat",
-    "open_main": "Open the main conversation",
     "show_board": "Board",
     "show_list": "List",
     "column_empty": "Nothing here.",

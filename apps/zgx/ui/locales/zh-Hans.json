@@ -4135,7 +4135,6 @@
   "bot_dashboard": {
     "conversations": "对话",
     "conversations_empty": "还没有对话 —— 用上面的 + 开始一个。",
-    "main_conversation": "主对话",
     "open_chat": "打开 {title}",
     "new_chat": "新对话",
     "threads": "会话",
@@ -4144,8 +4143,6 @@
     "tasks_empty": "还没有任务。",
     "automations": "自动化",
     "automations_empty": "还没有自动化。",
-    "main_chat": "主对话",
-    "open_main": "打开主对话",
     "show_board": "看板",
     "show_list": "列表",
     "column_empty": "这里没有内容。",

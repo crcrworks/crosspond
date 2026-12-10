@@ -437,12 +437,12 @@ pub fn effective_binding(binding: &BotBinding, default: Option<&BotBinding>) -> 
     }
 }
 
-/// The chat config a bot's conversation runs with: the bot's binding, and no
+/// The chat config a chat of a bot's runs with: the bot's binding, and no
 /// other pinned choices.
 ///
-/// One place, because two paths write it — `CreateBot` marking a conversation
-/// that already exists, and `create_chat_hosted` marking one a client makes
-/// after the bot's row — and the row must hold the same thing either way.
+/// One place, because every path that makes a bot's chat writes it — a
+/// `NewBotChat`, the settings bot's first chat, a bot opening one for itself
+/// (`NewBotConversation`) — and each of those rows must hold the same thing.
 pub fn conversation_config(binding: &BotBinding) -> ChatConfig {
     ChatConfig {
         harness: binding.harness,
@@ -455,8 +455,8 @@ pub fn conversation_config(binding: &BotBinding) -> ChatConfig {
     }
 }
 
-/// The bot whose *user-facing* chat `chat_id` is, when it is one: the bot's
-/// main conversation, or an additional chat the person made under it.
+/// The bot whose *user-facing* chat `chat_id` is, when it is one (a chat made
+/// with `NewBotChat`, `NewBotConversation` or the settings bot's own).
 ///
 /// An execution thread the bot started is not one: it carries the bot's id so
 /// that it runs as the bot, but it is not where the person talks to it, holds
@@ -470,8 +470,39 @@ pub fn user_chat_bot(
 ) -> Option<Bot> {
     let chat = workspace.chat(chat_id).ok().flatten()?;
     let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
-    chat.is_bot_user_chat(bot.conversation_chat_id.as_deref())
-        .then_some(bot)
+    chat.is_bot_user_chat().then_some(bot)
+}
+
+/// The chat a bot's background work runs in (issue #425's Phase 3): the
+/// bot's workroom, made on first use and never listed as a conversation.
+///
+/// It is the address a wake has when nothing more specific owns it — an
+/// automation's run with no chat to report to, a `[owed]` obligation raised in
+/// a chat that is gone — and it is *not* a default the person's chats share: a
+/// turn that has a chat of its own (the one that made the automation, the one
+/// that raised the obligation, the one a mention came from) runs there. One per
+/// bot, so unattended work never makes a second chat per run.
+pub fn workroom_chat(
+    workspace: &crate::workspace_host::WorkspaceHost,
+    bot: &Bot,
+) -> Result<String, crate::EngineError> {
+    let chat_id = zeron_proto::workroom_chat_id(&bot.id);
+    if workspace.chat(&chat_id)?.is_some() {
+        return Ok(chat_id);
+    }
+    workspace.create_chat_hosted(
+        &chat_id,
+        None,
+        Some(&bot.device_id),
+        Some(&bot.device_id),
+        Some(conversation_config(&bot.backend)),
+        Some(BotStore::home_cwd(&bot.id)),
+        None,
+        None,
+    )?;
+    workspace.set_chat_bot_as(&chat_id, &bot.id, zeron_proto::BotChatKind::Thread)?;
+    workspace.rename_chat(&chat_id, &format!("{} (workroom)", bot.name))?;
+    Ok(chat_id)
 }
 
 /// The home directories of the bots this device runs.
@@ -1228,7 +1259,6 @@ mod tests {
                 model: None,
                 reasoning: None,
             },
-            conversation_chat_id: None,
             projects: Vec::new(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),

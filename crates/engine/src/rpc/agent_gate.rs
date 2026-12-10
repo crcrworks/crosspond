@@ -1573,7 +1573,14 @@ mod tests {
             .unwrap_or_default()
             .into_iter()
             .find(|b| b.id == settings)
-            .and_then(|b| b.conversation_chat_id)
+            .and_then(|b| {
+                core.workspace
+                    .read_chats()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|chat| chat.is_bot_user_chat_of(&b))
+                    .map(|chat| chat.id)
+            })
             .expect("the settings bot ships with a conversation");
         for named in [Some("ada"), Some("bob"), None] {
             let params = match named {

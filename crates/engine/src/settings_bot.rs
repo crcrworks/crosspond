@@ -483,13 +483,12 @@ pub fn ensure(
         model: None,
         reasoning: None,
     };
-    let mut bot = Bot {
+    let bot = Bot {
         id: ID.to_string(),
         name: NAME.to_string(),
         device_id: device_id.to_string(),
         home: Some(home.to_string_lossy().into_owned()),
         backend: binding.clone(),
-        conversation_chat_id: None,
         projects: Vec::new(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),
@@ -499,14 +498,12 @@ pub fn ensure(
         updated_at: None,
         archived_at: None,
     };
-    // Its conversation: an ordinary chat on this device, carrying the bot's id,
-    // configured with its binding, named after it, working in its home — the
-    // same shape `OpenBotConversation` makes, so opening it later is
-    // idempotent. The row is written first and names the chat, which is what
-    // `create_chat_hosted` reads to apply the marker, the binding and the home
-    // cwd while it makes the chat.
+    // Its first chat: an ordinary chat on this device, carrying the bot's id,
+    // configured with its binding, named after it, working in its home. A bot
+    // has no stored conversation (issue #425's Phase 3) — this is the chat the
+    // person is greeted in, and `OpenBotConversation` opens it because it is
+    // the newest one, not because the row names it.
     let chat_id = crate::new_id();
-    bot.conversation_chat_id = Some(chat_id.clone());
     workspace.upsert_bot(&bot)?;
     workspace.create_chat_hosted(
         &chat_id,
@@ -518,6 +515,7 @@ pub fn ensure(
         None,
         None,
     )?;
+    workspace.set_chat_bot_as(&chat_id, ID, zeron_proto::BotChatKind::Chat)?;
     workspace.rename_chat(&chat_id, NAME)?;
     Ok(true)
 }
@@ -553,10 +551,22 @@ fn repair_seeded_binding(
     if bot.updated_at.is_some() || bot.backend.model.is_some() || bot.backend.reasoning.is_some() {
         return Ok(());
     }
-    let conversation = bot.conversation_chat_id.as_deref().map(|chat_id| {
-        let config = workspace.chat_config(chat_id);
-        (chat_id, config)
-    });
+    // (The bot's chats, not a stored main conversation: issue #425's Phase 3
+    // retired that pointer, so the seed's own chat is the newest one it has.)
+    let conversation = workspace
+        .read_chats()
+        .ok()
+        .and_then(|chats| {
+            chats
+                .into_iter()
+                .filter(|chat| chat.is_bot_user_chat_of(bot))
+                .max_by_key(|chat| chat.last_message_at.or(Some(chat.created_at)))
+                .map(|chat| chat.id)
+        })
+        .map(|chat_id| {
+            let config = workspace.chat_config(&chat_id);
+            (chat_id, config)
+        });
     let untouched = conversation.as_ref().is_none_or(|(_, config)| {
         config.as_ref().is_none_or(|config| {
             config.harness == bot.backend.harness
@@ -579,7 +589,7 @@ fn repair_seeded_binding(
     workspace.set_bot_backend(ID, &binding)?;
     if let Some((chat_id, Some(mut config))) = conversation {
         config.harness = harness;
-        workspace.set_chat_config(chat_id, &config)?;
+        workspace.set_chat_config(&chat_id, &config)?;
     }
     tracing::info!(
         from = bot.backend.harness.as_str(),

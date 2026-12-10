@@ -192,7 +192,7 @@ pub fn folded_status(run: &AutomationRun) -> AutomationRunStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zeron_proto::automation::{EventFilter, ExecutionThread, WhenMissed};
+    use zeron_proto::automation::{EventFilter, WhenMissed};
 
     fn row(filters: Vec<EventFilter>, source: Option<&str>) -> Automation {
         let now = Utc::now();
@@ -207,7 +207,7 @@ mod tests {
                 filters,
             },
             when_missed: WhenMissed::Skip,
-            thread: ExecutionThread::Child,
+            surface: zeron_proto::AutomationSurface::Dashboard,
             keep_running: false,
             model: None,
             reasoning: None,

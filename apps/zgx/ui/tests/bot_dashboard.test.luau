@@ -2,9 +2,9 @@
 -- `/bot/:id` — the bot's operational home, not a chat — and that page shows
 -- its conversations (each openable, with a `+` that makes one more), the
 -- threads it started, its tasks (as a list, or a Kanban board grouped by
--- status), its automations, and its settings. Its main conversation survives
--- as one chat among the others, with the header's own link to it, so nothing
--- breaks before Phase 3 removes its role.
+-- status), its automations, and its settings. A bot has no main conversation
+-- (issue #425's Phase 3): every chat it has was made deliberately, and the
+-- page lists them all the same way.
 --
 -- On ui/shell_fixture.luau (`fixture.bot_chats`: Umi's row with "Wiki
 -- articles" under it, beside Sora's; `fixture.bot_work`: Umi's threads, its
@@ -46,11 +46,11 @@ end)
 
 test("the Dashboard lists the bot's conversations, and each opens that chat", function()
 	local app = dashboard(open())
-	-- (Its main conversation and the chat made under it, newest first: the
-	-- same rule the sidebar's branch reads them by.)
+	-- (Both chats the bot has, newest first: the same rule the sidebar's
+	-- branch reads them by, and neither marked as a main conversation.)
 	expect(app:has("#bot-dashboard-chat-bot-umi")).to_be(true)
 	expect(app:has("#bot-dashboard-chat-bot-umi-2")).to_be(true)
-	expect(app:has('#bot-dashboard-chat-bot-umi >> ~"Main conversation"')).to_be(true)
+	expect(app:has('#bot-dashboard-chat-bot-umi >> ~"Main conversation"')).to_be(false)
 	expect(app:has('#bot-dashboard-chat-bot-umi-2 >> ~"2"')).to_be(true)
 	-- (A click opens that chat's own route, and its row is picked out as any
 	-- session's is.)
@@ -62,12 +62,12 @@ test("the Dashboard lists the bot's conversations, and each opens that chat", fu
 	expect(app:error()).to_be(nil)
 end)
 
-test("the main conversation stays reachable from the Dashboard's own link", function()
+test("there is no main-conversation link: the bot has no such conversation", function()
 	local app = dashboard(open())
-	-- (Phase 1 keeps it: the bot still receives what the engine sends its
-	-- main conversation, and the Dashboard reaches it in one click.)
-	expect(app:has("#bot-dashboard-main-chat")).to_be(true)
-	app:click("#bot-dashboard-main-chat")
+	-- (Issue #425's Phase 3 removes the role the header link reached: a chat
+	-- is opened from its own row, like any other.)
+	expect(app:has("#bot-dashboard-main-chat")).to_be(false)
+	app:click("#bot-dashboard-chat-bot-umi")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi")
 	expect(app:state("shell_selected")).to_be("bot-umi")
@@ -268,29 +268,27 @@ end)
 
 test("the Dashboard's `+` keeps the sidebar's rule: one empty chat, however often it is pressed", function()
 	local app = dashboard(open())
+	-- (Umi's own conversation has nothing said in it yet, so the `+` opens it:
+	-- no chat is exempt as a main one since issue #425's Phase 3.)
 	app:click("#bot-dashboard-new-chat")
 	app:frames(30)
-	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
-	expect(app:state("calls")).to_contain("new_bot_chat:umi")
-	-- (Back to the Dashboard, and pressed again: the chat the first press made
-	-- has nothing said in it yet, so it is opened rather than a second one
-	-- made — issue #212, the same rule the sidebar's `+` keeps.)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi")
+	-- (Once that chat has a message it counts as used, and a press makes one
+	-- more — then the press after that opens the chat it just made, issue
+	-- #212: one empty chat, however often `+` is pressed.)
+	app:command("fixture.bot_chat_used")
+	app:frames(20)
 	app:command("router.back")
 	app:frames(30)
 	expect(app:state("shell_route_path")).to_be("/bot/umi")
 	app:click("#bot-dashboard-new-chat")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
-	local n, at = 0, 1
-	while true do
-		local found = (app:state("calls") :: string):find("new_bot_chat:umi", at, true)
-		if not found then
-			break
-		end
-		n += 1
-		at = found + 1
-	end
-	expect(n).to_be(1)
+	app:command("router.back")
+	app:frames(30)
+	app:click("#bot-dashboard-new-chat")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
 	expect(app:has("#bot-dashboard-chat-bot-umi-new-2")).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
@@ -313,20 +311,20 @@ test("the Dashboard's `+` and the sidebar's make one chat between them", functio
 	expect(app:error()).to_be(nil)
 end)
 
-test("the main conversation leads the list, laid lowest in time or not", function()
+test("no chat leads the list: they are ordered by when they last moved", function()
 	local app = open()
 	app:command("fixture.bot_chat_order")
 	app:frames(30)
 	app:click('#shell-sidebar >> role:button "Umi"')
 	app:frames(30)
-	-- (The chat the bot still receives the engine's work in during Phase 1 is
-	-- the first row whatever it last did: not buried under a newer chat.)
+	-- (Issue #425's Phase 3: no chat is the bot's default any more, so the
+	-- list is the recency order every other list of chats uses.)
 	local rows = app:tree("#bot-dashboard-conversations-card")
 	local main = rows:find('button "Open Umi\'s conversation"', 1, true) or 0
 	local first_chat = rows:find('button "Open Q&A', 1, true) or 0
 	expect(main > 0).to_be(true)
 	expect(first_chat > 0).to_be(true)
-	expect(main < first_chat).to_be(true)
-	expect(app:has('#bot-dashboard-chat-bot-umi >> ~"Main conversation"')).to_be(true)
+	expect(first_chat < main).to_be(true)
+	expect(app:has('#bot-dashboard-chat-bot-umi >> ~"Main conversation"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)

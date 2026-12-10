@@ -1322,11 +1322,13 @@ M.Panel = ui.component(function(props: Props): Node
 	-- runs, its project's actions, what can open here (each with its key,
 	-- heard wherever the keyboard is but in a text field: `M.home_key`), and
 	-- its side chats and subagents.
-	-- The bot whose conversation `chat` is, when it is one's.
+	-- The bot whose conversation `chat` is, when it is one's. (A chat says
+	-- whose it is — issue #425's Phase 3 retired the bot's main conversation,
+	-- so nothing here matches against one.)
 	local function bot_of(chat: string): string?
-		for _, b in session_store.bots:get() do
-			if b.conversation == chat then
-				return b.id
+		for _, c in session_store.now:get().chats or {} do
+			if c.id == chat and (c :: any).bot ~= nil and (c :: any).bot_kind == "chat" then
+				return (c :: any).bot
 			end
 		end
 		return nil

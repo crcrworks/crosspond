@@ -324,9 +324,7 @@ fn waiting_for_title(chat: &Chat, bot: Option<&Bot>) -> bool {
         return false; // a real name landed, and it stays
     }
     bot.is_some_and(|bot| {
-        chat.is_bot_user_chat_of(bot)
-            && bot.conversation_chat_id.as_deref() != Some(chat.id.as_str())
-            && is_placeholder_title(title, &bot.name)
+        chat.is_bot_user_chat_of(bot) && is_placeholder_title(title, &bot.name)
     })
 }
 

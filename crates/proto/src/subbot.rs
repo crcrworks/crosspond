@@ -482,7 +482,6 @@ mod tests {
                 model: Some("mock-1".into()),
                 reasoning: None,
             },
-            conversation_chat_id: None,
             projects: Vec::new(),
             skills: vec!["rust".into()],
             mcp_servers: vec!["github".into()],

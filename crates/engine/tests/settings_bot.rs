@@ -160,13 +160,40 @@ impl Rig {
     }
 
     fn settings_chat(&self) -> String {
-        self.core
+        let bot = self
+            .core
             .workspace
             .bot(settings_bot::ID)
             .expect("the registry reads")
-            .expect("the settings bot is here")
-            .conversation_chat_id
+            .expect("the settings bot is here");
+        self.core
+            .workspace
+            .read_chats()
+            .expect("the chats read")
+            .into_iter()
+            .find(|chat| chat.is_bot_user_chat_of(&bot))
             .expect("it has a conversation")
+            .id
+    }
+
+    /// The newest chat of `bot_id`'s: a bot has no stored conversation since
+    /// issue #425's Phase 3, and a call that makes one names it in the chat.
+    fn bot_chat(&self, bot_id: &str) -> String {
+        let bot = self
+            .core
+            .workspace
+            .bot(bot_id)
+            .expect("the registry reads")
+            .expect("the bot is here");
+        self.core
+            .workspace
+            .read_chats()
+            .expect("the chats read")
+            .into_iter()
+            .filter(|chat| chat.is_bot_user_chat_of(&bot))
+            .max_by_key(|chat| chat.last_message_at.or(Some(chat.created_at)))
+            .expect("it has a conversation")
+            .id
     }
 
     async fn wait_for_prompt(&self, needle: &str) -> String {
@@ -303,7 +330,7 @@ async fn a_fresh_profile_seeds_settings_onto_a_harness_the_device_has() {
     assert_eq!(settings.backend.model, None, "still no pinned model");
 
     // Its conversation runs the same harness: that is what a turn reads.
-    let chat_id = settings.conversation_chat_id.clone().expect("it has a conversation");
+    let chat_id = rig.settings_chat();
     let chat = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
     let config = chat.config.expect("the seed configured the chat");
     assert_eq!(config.harness, HarnessId::Pi);
@@ -331,7 +358,7 @@ async fn a_seeded_settings_bot_on_an_absent_harness_is_repaired_when_one_appears
     assert_eq!(settings.backend.harness, HarnessId::Pi);
     assert_eq!(settings.backend.model, None);
     assert!(settings.updated_at.is_some(), "the repair is a write like any other");
-    let chat_id = settings.conversation_chat_id.clone().unwrap();
+    let chat_id = rig.settings_chat();
     let chat = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
     let config = chat.config.expect("the chat is configured");
     assert_eq!(config.harness, HarnessId::Pi);
@@ -425,7 +452,7 @@ async fn the_settings_bot_makes_a_bot_and_it_appears_at_once() {
     assert_eq!(made["backend"]["model"], json!("mock-1"));
     assert_ne!(made["id"], json!("settings"));
     let new_id = made["id"].as_str().unwrap().to_string();
-    let new_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let new_chat = rig.bot_chat(made["id"].as_str().expect("the bot id"));
 
     // It is in the sidebar's list at once (no restart), with its home, its
     // instructions from the purpose, and its own conversation.
@@ -448,7 +475,7 @@ async fn the_settings_bot_makes_a_bot_and_it_appears_at_once() {
         Some(zeron_proto::BotChatKind::Chat),
         "NewBot's conversation is the bot's user-facing chat"
     );
-    assert!(chat.is_bot_user_chat(ada.conversation_chat_id.as_deref()));
+    assert!(chat.is_bot_user_chat());
     assert_eq!(
         chat.config.as_ref().and_then(|config| config.model.clone()),
         Some("mock-1".to_string())
@@ -560,7 +587,7 @@ async fn only_the_settings_conversation_makes_bots() {
         )
         .await
         .expect("newBot");
-    let ada_chat = ada["conversationChatId"].as_str().unwrap().to_string();
+    let ada_chat = rig.bot_chat(ada["id"].as_str().expect("the bot id"));
     rig.rpc(
         methods::MUTATE,
         json!({
@@ -709,8 +736,8 @@ async fn the_settings_bot_reads_and_changes_a_binding() {
         .expect("setBotBinding");
     assert_eq!(changed["backend"]["model"], json!("mock-narrow"));
     // And its conversation follows at once.
-    let chat_id = ada["conversationChatId"].as_str().unwrap();
-    let chat = rig.core.workspace.chat(chat_id).unwrap().unwrap();
+    let chat_id = rig.bot_chat(ada["id"].as_str().expect("the bot id"));
+    let chat = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
     assert_eq!(
         chat.config.and_then(|config| config.model).as_deref(),
         Some("mock-narrow")
@@ -930,7 +957,7 @@ async fn the_settings_bot_attaches_a_shared_skill_per_bot_and_nobody_else_may() 
         )
         .await
         .expect("newBot");
-    let bea_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let bea_chat = rig.bot_chat(made["id"].as_str().expect("the bot id"));
     let refused = rig
         .as_agent(
             &bea_chat,
@@ -971,7 +998,7 @@ async fn the_settings_conversation_configures_subbots_it_made_for_another_bot() 
         .await
         .expect("newBot");
     let builder = made["id"].as_str().unwrap().to_string();
-    let builder_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let builder_chat = rig.bot_chat(made["id"].as_str().expect("the bot id"));
 
     let subbot = rig
         .as_agent(
@@ -1149,7 +1176,7 @@ async fn a_bot_that_registers_a_project_is_linked_to_it() {
         )
         .await
         .expect("newBot");
-    let ada_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let ada_chat = rig.bot_chat(made["id"].as_str().expect("the bot id"));
     let pond = dir.path().join("pond");
     std::fs::create_dir_all(&pond).unwrap();
     rig.as_agent(
