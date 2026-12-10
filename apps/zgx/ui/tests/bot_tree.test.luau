@@ -179,6 +179,17 @@ test("a tall bot tree scrolls to its last chat without displacing Chats", functi
 	expect(app:error()).to_be(nil)
 end)
 
+test("a tall bot tree expands past half the sidebar when Chats needs little room", function()
+	local app = many_bot_chats()
+	app:resize(1200, 900)
+	app:frames(30)
+	local scroll = box(app, "#sidebar-bots-scroll")
+	-- With Chats short, Bots claims the spare height down to Chats' reserve
+	-- (>450pt vs the old 45% cap of ~383pt).
+	expect(scroll.h > 450).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a bot's chats stand newest first, wherever they sit in the engine's list", function()
 	local app = ordered()
 	-- (The engine lists a bot's chats as they were made — Q&A 2, Q&A 3, Q&A 6 —
