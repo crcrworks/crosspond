@@ -367,13 +367,15 @@ struct Inner {
     /// (zeron kept the same pair on `chats.harness_session_id`). An empty
     /// session id is the "do not resume" tombstone after a rejected resume.
     harness_sessions: Mutex<HashMap<String, HarnessSessionRef>>,
-    /// Per chat: the fingerprint of the bot prompt its provider session was
-    /// last sent. A resumed session already holds that prompt, so an unchanged
-    /// one is not sent again; a changed one (a memory edit, new instructions,
-    /// another project) is, because the session's copy is stale (issue #509).
-    /// In-memory only: after a restart the first resumed turn sends the prompt
-    /// once, which is one extra copy rather than a missing one.
-    bot_prompts: Mutex<HashMap<String, u64>>,
+    /// Per chat and harness: the fingerprint of the bot prompt that harness's
+    /// provider session was last sent. A resumed session already holds that
+    /// prompt, so an unchanged one is not sent again; a changed one (a memory
+    /// edit, new instructions, another project) is, because the session's copy
+    /// is stale (issue #509). Keyed by harness as well as chat because a chat
+    /// can switch provider and switch back to a session that froze an older
+    /// prompt. In-memory only: after a restart the first resumed turn sends the
+    /// prompt once, which is one extra copy rather than a missing one.
+    bot_prompts: Mutex<HashMap<(String, HarnessId), u64>>,
     /// Per chat: session ids the provider said it no longer has. Never
     /// resumed again from any source — the per-provider record a switched
     /// chat keeps would otherwise hand the dead id straight back — until a
@@ -6393,18 +6395,27 @@ async fn drive_run(
                 // actually said.
                 //
                 // A fresh provider session gets it, and a resumed one only when
-                // the prompt changed since its session was sent it (issue #509):
-                // an unchanged prompt is already in that session, and sending
-                // it again puts the whole thing in every later turn's input.
-                // Memory and instructions are read every turn, so an edit is a
-                // changed prompt and does reach the session.
+                // the prompt changed since that harness's session was sent it
+                // (issue #509): an unchanged prompt is already in that session,
+                // and sending it again puts the whole thing in every later
+                // turn's input. Keyed by harness too, so a chat that switches
+                // provider and back does not let the other provider's run mask
+                // a changed prompt on the session being resumed. Memory and
+                // instructions are read every turn, so an edit is a changed
+                // prompt and does reach the session.
+                let prompt_key = (chat_id.clone(), harness_id);
                 if let Some(prompt) = bot_prompt.as_deref() {
                     let fingerprint = bot_prompt_fingerprint(prompt);
-                    let sent = lock(&inner.bot_prompts).get(&chat_id).copied();
+                    let sent = lock(&inner.bot_prompts).get(&prompt_key).copied();
                     if wire_request.resume.is_none() || sent != Some(fingerprint) {
                         wire_request.prompt = with_bot_prompt(Some(prompt), &wire_request.prompt);
-                        lock(&inner.bot_prompts).insert(chat_id.clone(), fingerprint);
+                        lock(&inner.bot_prompts).insert(prompt_key, fingerprint);
                     }
+                } else {
+                    // An archived bot sends no prompt. Forget what the session
+                    // was sent, so unarchiving an unchanged prompt still
+                    // reaches a session created while it stepped aside.
+                    lock(&inner.bot_prompts).remove(&prompt_key);
                 }
                 // What this prompt answers (issue #64): the harness reads the
                 // target's speaker, words and stable id as their own block,

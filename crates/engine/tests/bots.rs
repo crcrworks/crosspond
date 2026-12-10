@@ -23,6 +23,7 @@ use zeron_rpc::{RpcService, methods};
 
 /// Records every prompt it is asked to run, and answers at once.
 struct Recorder {
+    id: HarnessId,
     prompts: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<RunRequest>>>,
 }
@@ -30,7 +31,7 @@ struct Recorder {
 #[async_trait]
 impl Harness for Recorder {
     fn id(&self) -> HarnessId {
-        HarnessId::Mock
+        self.id
     }
     fn display_name(&self) -> &str {
         "Recorder"
@@ -95,6 +96,7 @@ struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<RunRequest>>>,
+    codex_prompts: Arc<Mutex<Vec<String>>>,
     data_dir: std::path::PathBuf,
 }
 
@@ -112,9 +114,18 @@ impl Rig {
         let requests = previous
             .map(|rig| rig.requests.clone())
             .unwrap_or_default();
+        let codex_prompts = previous
+            .map(|rig| rig.codex_prompts.clone())
+            .unwrap_or_default();
         let registry = HarnessRegistry::new();
         registry.register(Arc::new(Recorder {
+            id: HarnessId::Mock,
             prompts: prompts.clone(),
+            requests: requests.clone(),
+        }));
+        registry.register(Arc::new(Recorder {
+            id: HarnessId::Codex,
+            prompts: codex_prompts.clone(),
             requests: requests.clone(),
         }));
         let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
@@ -124,6 +135,7 @@ impl Rig {
             core,
             prompts,
             requests,
+            codex_prompts,
             data_dir: dir.to_path_buf(),
         }
     }
@@ -211,6 +223,7 @@ impl Rig {
                 .lock()
                 .unwrap()
                 .iter()
+                .chain(self.codex_prompts.lock().unwrap().iter())
                 .any(|prompt| prompt.ends_with(text));
             if idle && ran {
                 return;
@@ -225,6 +238,15 @@ impl Rig {
 
     fn last_prompt(&self) -> String {
         self.prompts.lock().unwrap().last().cloned().unwrap_or_default()
+    }
+
+    fn last_codex_prompt(&self) -> String {
+        self.codex_prompts
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The request the last turn actually ran with (what the harness saw).
@@ -759,6 +781,66 @@ async fn a_bot_prompt_is_sent_once_not_again_on_a_resumed_session() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_edited_while_on_another_provider_reaches_the_resumed_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Always name the pond.").await;
+
+    rig.send(&chat, "first").await;
+    assert!(rig.last_prompt().contains("Always name the pond."));
+
+    // The edit happens while the chat runs on another provider, whose fresh
+    // session is the one that gets the new prompt.
+    rig.rpc(
+        methods::SET_BOT_INSTRUCTIONS,
+        json!({ "botId": "ada", "text": "Always name the pond and the river." }),
+    )
+    .await
+    .expect("setBotInstructions");
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "setChatConfig",
+            "chatId": chat,
+            "config": { "harness": "codex", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("setChatConfig codex");
+    rig.send(&chat, "second").await;
+    assert!(
+        rig.last_codex_prompt().contains("and the river"),
+        "{}",
+        rig.last_codex_prompt()
+    );
+
+    // Switching back resumes the mock session created before the edit. Its
+    // prompt is stale, and the other provider's fingerprint must not hide that.
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "setChatConfig",
+            "chatId": chat,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("setChatConfig mock");
+    rig.send(&chat, "third").await;
+    assert!(
+        rig.last_run().resume.is_some(),
+        "the switch back did not resume the mock session"
+    );
+    let third = rig.last_prompt();
+    assert!(
+        third.contains("Always name the pond and the river."),
+        "the resumed session never saw the edited prompt: {third}"
+    );
+    assert!(third.ends_with("third"), "{third}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_without_a_bot_gets_no_bot_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
@@ -816,6 +898,10 @@ async fn an_archived_bot_steps_aside_and_comes_back() {
     let rig = Rig::new(dir.path());
     let chat = rig.bot_with_instructions("ada", "Always name the pond.").await;
 
+    // A turn before archiving records the prompt this chat's session was sent.
+    rig.send(&chat, "before archiving").await;
+    assert!(rig.last_prompt().contains("Always name the pond."));
+
     rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": true }))
         .await
         .unwrap();
@@ -831,7 +917,10 @@ async fn an_archived_bot_steps_aside_and_comes_back() {
         .unwrap();
     rig.send(&chat, "after unarchiving").await;
     let prompt = rig.last_prompt();
-    assert!(prompt.starts_with("You are Ada, a Crosspond bot."));
+    assert!(
+        prompt.starts_with("You are Ada, a Crosspond bot."),
+        "an unchanged prompt is still sent to a session that stepped aside: {prompt}"
+    );
     assert!(prompt.contains("Always name the pond."));
     rig.core.shutdown().await;
 }

@@ -28,13 +28,18 @@ tool text: the compact declarations existed, but only Antigravity used them.
 
 1. **A fresh provider session gets the bot prompt; a resumed one gets it only
    when it changed.** `sessions::drive_run` fingerprints the assembled prompt
-   per chat. A new session is sent it; a resumed one is sent it only when the
-   fingerprint differs from the last prompt that chat's session was given. Pi's
-   resumed JSONL and ACP's restored session already contain the unchanged
-   prompt, while a memory edit or a new instruction set is a changed prompt and
-   still reaches the next turn. The fingerprint is in memory, so a restart
-   sends the prompt once more rather than risking a session without it. The
-   prompt never enters the transcript, so the doc keeps only what was said.
+   per chat and harness. A new session is sent it; a resumed one is sent it only
+   when the fingerprint differs from the last prompt that harness's session was
+   given. The harness is part of the key because a chat can switch provider and
+   switch back: the session resumed then froze an older prompt, and the other
+   provider's run must not mask the change. Pi's resumed JSONL and ACP's
+   restored session already contain the unchanged prompt, while a memory edit
+   or a new instruction set is a changed prompt and still reaches the next
+   turn. An archived bot sends no prompt and forgets its fingerprint, so
+   unarchiving reaches a session created while it stepped aside. The
+   fingerprint is in memory, so a restart sends the prompt once more rather
+   than risking a session without it. The prompt never enters the transcript,
+   so the doc keeps only what was said.
 
 2. **A fallback to a fresh session gets it back.** When a resumed session is
    lost or corrupt, the engine's recovery prompt now carries the bot prompt
