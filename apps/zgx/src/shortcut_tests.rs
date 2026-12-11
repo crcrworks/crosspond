@@ -477,16 +477,17 @@ fn the_next_chat_shortcuts_step_a_bots_chats_too() {
     let mut w = mount();
     assert!(w.app.host.run_command("fixture.bot_chats"), "the fixture's bot chats");
     w.app.frames(30);
-    // (Umi's chat is the sidebar's first chat row; the list's own follow.)
-    let order = ["bot-umi-2", "a1", "a2", "a3", "b1", "b2"];
+    // (The bots' chats are the sidebar's first rows — every chat of a bot's is
+    // a row since issue #425's Phase 3 — and the list's own follow.)
+    let order = ["bot-sora", "bot-umi", "bot-umi-2", "a1", "a2", "a3", "b1", "b2"];
     assert_eq!(w.press("ctrl+tab").as_deref(), Some("shell.next_session"));
-    assert_eq!(w.route(), "/session/bot-umi-2", "from a new chat, ⌃Tab opens the first chat, the bot's");
+    assert_eq!(w.route(), "/session/bot-sora", "from a new chat, ⌃Tab opens the first chat, a bot's");
     for id in &order[1..] {
         w.press("ctrl+tab");
         assert_eq!(w.route(), format!("/session/{id}"));
     }
     w.press("ctrl+tab");
-    assert_eq!(w.route(), "/session/bot-umi-2", "past the last, round to the bot's chat");
+    assert_eq!(w.route(), "/session/bot-sora", "past the last, round to the first chat");
     w.press("ctrl+shift+tab");
     assert_eq!(w.route(), "/session/b2", "before the first, round to the last");
     // ⌘1–9 are the list's: ⌘1 is the first row of the Chat section's, not
