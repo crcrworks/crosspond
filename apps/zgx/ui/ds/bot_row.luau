@@ -1,10 +1,13 @@
 --!strict
--- A bot's row in the sidebar: who it is, how it stands, and how many of
--- its threads run. The bots sit at the top of the sidebar, above the
--- person's sessions (ADR 0009): one row each, drawn as a session's row
--- is — its avatar placeholder in the leading slot, its name, its corner —
--- with how many of its messages wait unread and the background mark that
--- counts its running threads. What state it is in is its corner's glyph
+-- A bot's row in the sidebar: who it is, and how it stands. The bots sit at
+-- the top of the sidebar, above the person's sessions (ADR 0009): one row
+-- each, drawn as a session's row is — its avatar placeholder in the leading
+-- slot, its name, its corner — with how many of its messages wait unread.
+-- Its running threads are not counted here (issue #545): every chat of the
+-- bot is a row under it (issue #425's Phase 3), the count is the
+-- conversation's that runs the threads, and the row carrying it is that
+-- chat's — the bot's row saying it as well said one number twice. What
+-- state it is in is its corner's glyph
 -- alone (issue #249): the word beside it said what the glyph already showed, twice over, and took the
 -- width the name needs.
 --
@@ -15,9 +18,9 @@
 -- directly after it said the same bot again — the name a person was given
 -- and the handle it was made from — and took the width the name needs. What
 -- the row gives way with is its name alone: it fades as the row narrows,
--- before any trailing indicator (where it runs, its state, its running
--- threads, its corner) gives up a point, so nothing trailing ever draws
--- over it.
+-- before any trailing indicator (where it runs, its state, its unread
+-- count, its corner) gives up a point, so nothing trailing ever draws over
+-- it.
 --
 --   BotRow { bot = fn, selected = fn?, on_click = fn?, compact = bool?,
 --            on_new_chat = fn? }
@@ -58,14 +61,14 @@
 -- nor a count moves the `+` (issue #222).
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here?, status?,
--- unread?, subagents? }`. `status` is the conversation's own state as the
--- sidebar already knows it ("working", "waiting", "input", "approval",
--- "failed", "done": the engine's own reading, never a clock of this row's),
+-- unread? }`. `status` is the conversation's own state as the sidebar
+-- already knows it ("working", "waiting", "input", "approval", "failed",
+-- "done": the engine's own reading, never a clock of this row's), and
 -- `unread` is how many of its conversation's messages the person has not
--- read, and `subagents` is how many threads of its conversation run now (its
--- subagents and its working side chats, the count beside an activity row's
--- background mark: issue #24). A bot with no conversation, or one on a
--- device that is not here, shows what it knows and nothing more.
+-- read. A bot with no conversation, or one on a device that is not here,
+-- shows what it knows and nothing more. Neither carries its running threads
+-- (issue #545): no `subagents` is read here, because the chat row under it
+-- already says that count (`Chat.subagents`, below).
 
 local Avatar = require("@self/avatar")
 local ContextMenu = require("@self/context_menu")
@@ -107,9 +110,6 @@ export type Bot = {
 	-- (How many of its conversation's messages the person has not read: the
 	-- numeral its row says beside its state.)
 	unread: number?,
-	-- (Its conversation's threads running now: its subagents and its working
-	-- side chats. Its row's background mark says so, with the count beside it.)
-	subagents: number?,
 }
 
 export type Props = {
@@ -165,8 +165,8 @@ export type BranchProps = {
 -- showed the ring forever, issue #161). It is the row's one word on its
 -- state (issue #249: the text pill beside it said the same thing again).
 -- Not its context: the ring read as noise in a row already dense with the
--- bot's name, handle, state and running threads (issue #59), so the bot's
--- context shows only where context has a surface of its own.
+-- bot's name, handle and state (issue #59), so the bot's context shows only
+-- where context has a surface of its own.
 --
 -- The corner is the slot a sidebar row keeps for its end, held whether or not
 -- there is a state: the ring's own 14 points, the first of the marks at the
@@ -260,8 +260,8 @@ function M.BotRow(props: Props): Node
 			-- is cut, before any of the marks after it gives up a point.)
 			SessionRow.label(name, strong),
 			-- (The row's free width, between the name and what trails it:
-			-- the running threads and the corner keep the row's far edge,
-			-- so where they are never moves the name.)
+			-- where it runs, its unread count and the corner keep the row's far
+			-- edge, so where they are never moves the name.)
 			ui.div { grow = 1, min_w = 0 },
 			-- (What trails its name, held at its own width: the row
 			-- narrows the name before it takes any of these, so none of
@@ -298,18 +298,15 @@ function M.BotRow(props: Props): Node
 					SessionRow.unread(function(): number
 						return bot().unread or 0
 					end),
-					-- (How many of its conversation's threads run now, where an
-					-- activity row's ring stands: what a bot's row could not say
-					-- while its conversation was the only row carrying it, issue
-					-- #24.)
-					SessionRow.subagents(function(): number
-						return bot().subagents or 0
-					end),
+					-- (No count of its running threads: the chat under it that runs
+					-- them says it, and the bot's row saying it too said one number
+					-- twice — issue #545. What the row keeps is its own standing:
+					-- where it runs, its unread count and its corner.)
 				},
 				-- (One more chat with it: the control that makes one, issue
 				-- #180. The row's last box, always, after every mark the row
-				-- says itself — its running threads, its unread count, its
-				-- corner's glyph — so where the `+` stands never depends on
+				-- says itself — its unread count, its corner's glyph — so where
+				-- the `+` stands never depends on
 				-- which of those are showing (issue #249): its box ends at the
 				-- line's trailing pad, where a chat's state ends too, the one
 				-- inset every mark of a row's end shares (issue #222).)
@@ -443,9 +440,10 @@ function M.BotBranch(props: BranchProps): Node
 					SessionRow.unread(function(): number
 						return current(c).unread or 0
 					end),
-					-- (How many of its threads run now, as the bot's own row says it:
-					-- the background mark and its count, between the unread count
-					-- and the corner (issue #233).)
+					-- (How many of its threads run now: the background mark and its
+					-- count, between the unread count and the corner (issue #233).
+					-- The count is the chat's own — the bot's row above carries none
+					-- (issue #545): it is this conversation that runs them.)
 					SessionRow.subagents(function(): number
 						return current(c).subagents or 0
 					end),

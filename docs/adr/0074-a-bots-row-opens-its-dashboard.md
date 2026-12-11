@@ -242,3 +242,13 @@ then removes the main conversation's role in a later phase.
 - A page's data is a copy per render: a Dashboard with many chats and tasks
   hands over what the page reads, and nothing the page does writes any of it
   back.
+
+## Amendment (issue #545): the bot's row counts no threads of its own
+
+Phase 3 makes every chat of a bot a row under it, so the count the row copied
+from its newest chat (item 14 above) was drawn twice a few points apart — the
+bot's row and the chat row under it saying the same number, which reads as two
+pieces of work. The bot's row keeps the state and the unread count it speaks
+for and drops the running-thread count: the count is the conversation's that
+runs the threads, so the row that carries it is that chat's (`ds/bot_row`'s
+chat row, `SessionRow.subagents`), never the bot's as well.
