@@ -28,6 +28,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use zeron_proto::authority::fields_authority;
 use zeron_proto::{
     Bot, BotBinding, BotProject, Chat, ChatConfig, Device, MAX_SIDEBAR_PINS, Session,
     SidebarPreferences, Space,
@@ -192,6 +193,16 @@ impl RowOp {
             .and_then(|c| c.get(field))
             .map_or(self.hlc.as_str(), String::as_str)
     }
+}
+
+/// A write addressed to a row this replica does not own: kept for the host
+/// to forward to its authority, never applied here (ADR 0084 §2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RefusedRowWrite {
+    /// The device that owns the row (empty only for a write to a replica with
+    /// no attributable row, which is refused rather than forwarded).
+    pub authority: String,
+    pub op: RowOp,
 }
 
 /// Apply one op to a row — the 1:1 mirror of `applyOp` in
@@ -515,6 +526,20 @@ pub struct RegistryDoc {
     /// Bumped on every mutation (local or applied) — the engine host converts
     /// this into watch-channel publishes and snapshot debounces.
     generation: u64,
+    /// Pull-only peer registry: every local write is refused and every server
+    /// frame replaces rows without ever seeding one back (ADR 0084 §2).
+    replica: bool,
+    /// Devices whose rows this replica may read but never write: the paired
+    /// peers in the host book. A write to one of their rows is captured for
+    /// the host to forward (`RefusedRowWrite`) instead of applied here.
+    peer_authorities: HashSet<String>,
+    /// Rows this doc reads from a paired peer's replica: their authority,
+    /// keyed by (kind, id). They are not rows of this doc — the read fan-out
+    /// serves them from the replica — but a setter must still know the row
+    /// exists and who owns it, so its patch is forwarded rather than dropped.
+    foreign_authorities: HashMap<(String, String), String>,
+    /// Writes refused by the authority guard since the last host mutation.
+    refused_writes: Vec<RefusedRowWrite>,
     /// Parsed typed lists, kept up to date row by row (see `row_cache`).
     cache: std::sync::Mutex<row_cache::RowCache>,
     /// Authoritative rows changed since the last save; `None` after a change
@@ -535,6 +560,10 @@ impl RegistryDoc {
             pending: Vec::new(),
             local_only: false,
             local_writes: false,
+            replica: false,
+            peer_authorities: HashSet::new(),
+            foreign_authorities: HashMap::new(),
+            refused_writes: Vec::new(),
             generation: 0,
             cache: std::sync::Mutex::new(row_cache::RowCache::default()),
             unsaved: Some(HashSet::new()),
@@ -655,6 +684,153 @@ impl RegistryDoc {
                 .collect();
             self.enqueue_ops(seed);
         }
+    }
+
+    /// A new pull-only peer registry for `device_id`'s replica (ADR 0084 §2).
+    pub fn replica(device_id: impl Into<String>) -> Self {
+        let mut doc = Self::new(device_id);
+        doc.set_replica(true);
+        doc
+    }
+
+    /// Make this doc a pull-only peer registry (ADR 0084 §2): it never seeds
+    /// a server, its pending queue is always empty, and every local write is
+    /// refused. Call before a transport attaches.
+    pub fn set_replica(&mut self, replica: bool) {
+        self.replica = replica;
+        if replica {
+            if !self.pending.is_empty() {
+                let pending = std::mem::take(&mut self.pending);
+                self.touch_ops(pending.iter().flat_map(|b| &b.ops));
+                self.generation += 1;
+            }
+            self.local_only = false;
+        }
+    }
+
+    pub fn is_replica(&self) -> bool {
+        self.replica
+    }
+
+    /// The paired peers whose rows this local replica may read but not write.
+    /// Replacing the set does not touch rows already applied.
+    pub fn set_peer_authorities(&mut self, devices: impl IntoIterator<Item = String>) {
+        self.peer_authorities = devices.into_iter().collect();
+    }
+
+    pub fn peer_authorities(&self) -> &HashSet<String> {
+        &self.peer_authorities
+    }
+
+    /// Replace the index of rows served by paired peers' replicas. It only
+    /// answers existence and authority; the rows themselves stay in the
+    /// replica and are never copied into this doc.
+    pub fn set_foreign_authorities(
+        &mut self,
+        rows: impl IntoIterator<Item = (String, String, String)>,
+    ) {
+        self.foreign_authorities = rows
+            .into_iter()
+            .map(|(kind, id, authority)| ((kind, id), authority))
+            .collect();
+    }
+
+    /// The authority of a row that lives in a paired peer's replica, when
+    /// this doc's local table does not hold it.
+    pub fn foreign_authority(&self, kind: &str, id: &str) -> Option<&str> {
+        self.foreign_authorities
+            .get(&(kind.to_owned(), id.to_owned()))
+            .map(String::as_str)
+    }
+
+    /// Every row this doc holds, with the device that owns it (for a peer's
+    /// replica index). Rows with no authority are left out.
+    pub fn authority_index(&self) -> Vec<(String, String, String)> {
+        self.authoritative
+            .values()
+            .flat_map(|rows| rows.values())
+            .filter_map(|row| {
+                fields_authority(&row.kind, &row.fields)
+                    .map(|authority| (row.kind.clone(), row.id.clone(), authority.to_owned()))
+            })
+            .collect()
+    }
+
+    /// One row's fields as this doc currently shows it (tombstones included:
+    /// a deleted row has none).
+    pub fn row_fields(&self, kind: &str, id: &str) -> Option<BTreeMap<String, Value>> {
+        self.overlay_row_or_tombstone(kind, id)
+            .filter(|row| !row.deleted)
+            .map(|row| row.fields)
+    }
+
+    /// Apply a row write a peer forwarded to its owner (ADR 0084 §2). The
+    /// owner stamps it with its own clock; the caller has already checked
+    /// that this device is the row's authority.
+    pub fn apply_peer_write(
+        &mut self,
+        kind: &str,
+        id: &str,
+        set: BTreeMap<String, Value>,
+        delete: bool,
+    ) -> Result<(), DocError> {
+        if delete {
+            self.delete_row_ops(&[(kind, id)]);
+        } else {
+            self.write(kind, id, OpKind::Upsert, set);
+        }
+        Ok(())
+    }
+
+    /// Writes the authority guard refused since the last call: the host
+    /// forwards them to the device each row belongs to.
+    pub fn take_refused_writes(&mut self) -> Vec<RefusedRowWrite> {
+        std::mem::take(&mut self.refused_writes)
+    }
+
+    /// Whether a local write to this row would be refused (a replica, or a
+    /// row owned by a paired peer). A caller that needs the answer *before*
+    /// writing can ask; [`Self::enqueue_ops`] is the enforcement.
+    pub fn write_refused(&self, kind: &str, id: &str) -> Option<String> {
+        if self.replica {
+            return Some(String::new());
+        }
+        let authority = self
+            .authoritative
+            .get(kind)
+            .and_then(|rows| rows.get(id))
+            .and_then(|row| fields_authority(kind, &row.fields))
+            .or_else(|| {
+                self.foreign_authorities
+                    .get(&(kind.to_owned(), id.to_owned()))
+                    .map(String::as_str)
+            });
+        authority
+            .filter(|authority| {
+                *authority != self.device_id && self.peer_authorities.contains(*authority)
+            })
+            .map(str::to_owned)
+    }
+
+    fn authority_for_op(&self, op: &RowOp) -> Option<String> {
+        let existing = self
+            .authoritative
+            .get(&op.kind)
+            .and_then(|rows| rows.get(&op.id))
+            .and_then(|row| fields_authority(&op.kind, &row.fields));
+        existing
+            .map(str::to_owned)
+            .or_else(|| {
+                self.foreign_authorities
+                    .get(&(op.kind.clone(), op.id.clone()))
+                    .cloned()
+            })
+            .or_else(|| {
+                op.set
+                    .as_ref()
+                    .and_then(|set| fields_authority(&op.kind, set))
+                    .map(str::to_owned)
+            })
     }
 
     /// Apply one op straight to the authoritative row — the same step the
@@ -855,6 +1031,31 @@ impl RegistryDoc {
         rows: Vec<RegistryRow>,
     ) -> StateOutcome {
         self.generation += 1;
+        if self.replica {
+            // A replica only ever mirrors its server. A full state replaces
+            // the rows; it never re-seeds rows the server does not have, and
+            // a server whose cursor moved backwards is simply re-read.
+            if !full {
+                for row in rows {
+                    self.put_authoritative(row);
+                }
+                self.server_seq = seq;
+                self.gc_floor = gc_floor;
+                return StateOutcome::Delta;
+            }
+            let mut incoming: HashMap<String, HashMap<String, RegistryRow>> = HashMap::new();
+            for row in rows {
+                incoming
+                    .entry(row.kind.clone())
+                    .or_default()
+                    .insert(row.id.clone(), row);
+            }
+            self.authoritative = incoming;
+            self.touch_everything();
+            self.server_seq = seq;
+            self.gc_floor = gc_floor;
+            return StateOutcome::Replaced;
+        }
         if !full {
             for row in rows {
                 self.put_authoritative(row);
@@ -1002,6 +1203,32 @@ impl RegistryDoc {
     }
 
     fn enqueue_ops(&mut self, mut ops: Vec<RowOp>) {
+        if ops.is_empty() {
+            return;
+        }
+        // One writer per row (ADR 0084 §2). A replica never originates a
+        // row; a local replica captures a write to a paired peer's row so the
+        // host can forward it, rather than applying it under the wrong owner.
+        let mut refused = Vec::new();
+        ops.retain(|op| {
+            let authority = self.authority_for_op(op);
+            let foreign = self.replica
+                || authority.as_deref().is_some_and(|authority| {
+                    authority != self.device_id && self.peer_authorities.contains(authority)
+                });
+            if foreign {
+                refused.push(RefusedRowWrite {
+                    authority: authority.unwrap_or_default(),
+                    op: op.clone(),
+                });
+                false
+            } else {
+                true
+            }
+        });
+        if !refused.is_empty() {
+            self.refused_writes.extend(refused);
+        }
         if ops.is_empty() {
             return;
         }
@@ -1381,6 +1608,9 @@ impl RegistryDoc {
 
     fn row_exists(&self, kind: &str, id: &str) -> bool {
         self.overlay_row(kind, id).is_some()
+            || self
+                .foreign_authorities
+                .contains_key(&(kind.to_owned(), id.to_owned()))
     }
 
     // ── typed API (the WorkspaceDoc surface) ────────────────────────────────

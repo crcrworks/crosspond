@@ -7,6 +7,7 @@ pub mod agent;
 pub mod agent_messages;
 pub mod annotation;
 pub mod attachment_mentions;
+pub mod authority;
 pub mod automation;
 pub mod bot_chat;
 pub mod bot_inbox;
@@ -46,6 +47,7 @@ pub mod workflow;
 pub mod workspace;
 
 pub use agent::*;
+pub use authority::*;
 pub use automation::{
     Automation, AutomationRun, AutomationRunStatus, AutomationStatus, EventFilter, ExecutionThread,
     MISSED_GRACE_MINUTES, Trigger, TriggerKind, WhenMissed,

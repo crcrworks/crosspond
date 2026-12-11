@@ -70,6 +70,7 @@ mod device_stats;
 mod direct_hosts_rpc;
 mod remote_plugins;
 mod reply_expectations;
+mod rows;
 mod settings_bot;
 mod subbots;
 mod tasks;
@@ -4392,6 +4393,7 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "outcome": outcome }))
             }
+            methods::APPLY_ROW_WRITE => self.apply_row_write(params),
             methods::FORK_SIDE_CHAT => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]

@@ -335,3 +335,282 @@ fn the_peer_method_list_and_capability_names_are_gated() {
         &json!({})
     ));
 }
+
+// ── S2: read-only peer registries, one writer per row ───────────────────────
+
+async fn wait_for(mut ready: impl FnMut() -> bool, what: &str) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if ready() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+async fn create_bot(engine: &EngineRuntime, id: &str, name: &str) {
+    let rpc = zeron_rpc::memory_client(engine.core().rpc_service());
+    rpc.call(
+        zeron_rpc::methods::CREATE_BOT,
+        json!({
+            "botId": id,
+            "name": name,
+            "backend": { "harness": "mock" },
+        }),
+    )
+    .await
+    .expect("create the bot row");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_bot_row_is_readable_and_never_written_here() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    create_bot(&b, "peer-bot", "Peer Bot").await;
+
+    let b_id = b.core().device_id.clone();
+    wait_for(
+        || {
+            a.core()
+                .workspace
+                .bot("peer-bot")
+                .ok()
+                .flatten()
+                .is_some_and(|bot| bot.device_id == b_id)
+        },
+        "A to read B's bot row through the peer replica",
+    )
+    .await;
+
+    // The row is B's: a write from A is forwarded to B, never applied in A's
+    // local registry. B's own row changes, and A's replica follows it.
+    assert!(
+        a.core()
+            .workspace
+            .rename_bot("peer-bot", "Renamed on A")
+            .expect("the foreign write is forwarded"),
+    );
+    assert_eq!(
+        b.core().workspace.bot("peer-bot").unwrap().unwrap().name,
+        "Renamed on A",
+        "the owner applied the forwarded write"
+    );
+    wait_for(
+        || {
+            a.core()
+                .workspace
+                .bot("peer-bot")
+                .ok()
+                .flatten()
+                .is_some_and(|bot| bot.name == "Renamed on A")
+        },
+        "A's replica to receive B's changed row",
+    )
+    .await;
+
+    // A peer may not write a row this device does not own, even when asked
+    // directly on the ApplyRowWrite seam.
+    let refused = a
+        .core()
+        .workspace
+        .apply_peer_row_write(
+            "bots",
+            "peer-bot",
+            std::collections::BTreeMap::from([("name".to_string(), json!("not A's"))]),
+            false,
+        )
+        .expect_err("B's bot row does not belong to A");
+    assert!(
+        refused.to_string().contains("device-b"),
+        "the refusal names the owner: {refused}"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_foreign_write_is_forwarded_to_its_owner() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    create_bot(&b, "bot-on-b", "On B").await;
+    wait_for(
+        || a.core().workspace.bot("bot-on-b").ok().flatten().is_some(),
+        "the peer row to arrive",
+    )
+    .await;
+
+    // `ApplyRowWrite` is the road, and the owner applies the patch under its
+    // own clock: A's BTreeMap patch is not merged into A's local doc.
+    let answered = call_peer(
+        &a,
+        &b.core().device_id,
+        zeron_rpc::methods::APPLY_ROW_WRITE,
+        json!({
+            "kind": "bots",
+            "id": "bot-on-b",
+            "set": { "name": "Written by its owner" },
+        }),
+    )
+    .await
+    .expect("the owner accepts a write to its own row");
+    assert_eq!(answered["ok"], json!(true));
+    assert_eq!(
+        b.core().workspace.bot("bot-on-b").unwrap().unwrap().name,
+        "Written by its owner"
+    );
+
+    // The same call naming A's row on B is refused: B is not A's authority.
+    let refused = call_peer(
+        &a,
+        &b.core().device_id,
+        zeron_rpc::methods::APPLY_ROW_WRITE,
+        json!({
+            "kind": "devices",
+            "id": "device-a",
+            "set": { "name": "renamed from B" },
+        }),
+    )
+    .await;
+    assert!(
+        refused.is_err(),
+        "B cannot write A's device row: {refused:?}"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_that_is_offline_reads_as_stale_not_as_an_error() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    create_bot(&b, "offline-bot", "Offline").await;
+    wait_for(
+        || {
+            a.core()
+                .workspace
+                .bot("offline-bot")
+                .ok()
+                .flatten()
+                .is_some()
+        },
+        "the peer row to arrive before B goes away",
+    )
+    .await;
+
+    b.shutdown().await;
+    a.core()
+        .peer_links()
+        .unwrap()
+        .invalidate(&b.core().device_id);
+
+    // The last snapshot still answers, and the read is not an error.
+    assert_eq!(
+        a.core()
+            .workspace
+            .bot("offline-bot")
+            .expect("an offline peer reads from its last snapshot")
+            .expect("its rows are still there")
+            .name,
+        "Offline"
+    );
+    assert!(
+        a.core()
+            .workspace
+            .read_bots()
+            .unwrap()
+            .iter()
+            .any(|bot| bot.id == "offline-bot"),
+        "the stale row is in the list read too"
+    );
+
+    // A write is refused by name, and does not queue for later.
+    let refused = a
+        .core()
+        .workspace
+        .rename_bot("offline-bot", "too late")
+        .expect_err("an offline owner cannot be written");
+    assert!(
+        refused.to_string().contains("device-b"),
+        "the refusal names the machine: {refused}"
+    );
+
+    a.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_registry_replica_keeps_its_cursor_and_rows_across_a_restart() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    create_bot(&b, "restart-bot", "Survives").await;
+    wait_for(
+        || {
+            a.core()
+                .workspace
+                .bot("restart-bot")
+                .ok()
+                .flatten()
+                .is_some()
+        },
+        "the peer row to arrive",
+    )
+    .await;
+    let cursor = {
+        let peers = a
+            .core()
+            .workspace
+            .peer_registries()
+            .expect("peer registries");
+        let replica = peers.replica(&b.core().device_id).expect("B's replica");
+        let cursor = replica.lock().unwrap().cursor();
+        assert!(cursor > 0, "B's replica applied a server state");
+        cursor
+    };
+    // The save follows the applied frame in the same task; give it the
+    // snapshot write's moment before closing the store.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    b.shutdown().await;
+    a.shutdown().await;
+    drop(a);
+
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let peers = a
+        .core()
+        .workspace
+        .peer_registries()
+        .expect("peer registries");
+    peers.refresh();
+    let replica = peers.replica("device-b").expect("the saved replica");
+    {
+        let replica = replica.lock().unwrap();
+        assert_eq!(replica.cursor(), cursor, "the saved cursor came back");
+        assert!(replica.is_replica(), "a peer registry stays pull-only");
+    }
+    let bot = a.core().workspace.bot("restart-bot").unwrap().unwrap();
+    assert_eq!(bot.name, "Survives");
+    assert_eq!(bot.device_id, "device-b");
+    assert_eq!(
+        peers.replica("device-b").unwrap().lock().unwrap().cursor(),
+        cursor,
+        "offline reads do not move the cursor backwards"
+    );
+
+    a.shutdown().await;
+}
