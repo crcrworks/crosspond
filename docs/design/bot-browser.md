@@ -94,6 +94,39 @@ in the wire and the tool for a host that can take one (a future page drawn into
 the window), so a caller's `screenshot` fails as a statement rather than an
 unknown verb.
 
+## The skill a bot reads
+
+The declaration says what the tool is and what it refuses; how to work it — the
+loop, the recovery, the steps a bot must hand back — is a skill, the same way
+the workflow procedure is. Adding it to the declaration had made the tool's
+text a manual, and a declaration is what a harness has to carry whole.
+
+The skill ships as `crates/engine/skills/browser/SKILL.md` and is seeded into
+`<bot home>/.agents/skills/browser/SKILL.md` (`crates/engine/src/bundled_skills.rs`):
+on home creation, by the boot walk over existing homes, and before each turn.
+That folder is the cross-agent convention every adapter already discovers, so a
+harness that injects skill descriptions into its prompt (Pi, Claude Code, Codex)
+finds it with no new mechanism. The body carries
+`<!-- zeron-skill: browser … -->`: a later engine refreshes a copy it wrote
+(the shipped words must match the shipped tool), and an unmarked skill of the
+same name — a person's, a bot's — is never touched. Unlike the `development`
+pair, the file comes back when deleted: it is engine text about an engine tool,
+not a procedure the person was given.
+
+Discovery alone is not enough. A thread that runs in a project checkout reads
+that checkout's skills, not the bot's home (ADR 0023), and the browser is
+offered in threads — exactly the runs that may be in a checkout. So a thread,
+a subbot's thread and a collaboration thread are told the file's absolute path
+in the prompt (`bots.rs`, `browser_skill_note`), which their file tools can
+read from any working folder. That one line is progressive disclosure: the
+whole skill is read when the work is a page, never in every turn.
+
+A copy in this repository's own `.agents/skills` was rejected: it reaches only
+bots working in this checkout, which is the opposite of what a shipped tool
+needs. A device-wide shared skill would have been a second definition to keep
+in step, and the shared library is the person's to attach, not the engine's to
+fill.
+
 ## Watching a bot's page
 
 The person sees the page itself, not a picture of it (issue #535). The panel's

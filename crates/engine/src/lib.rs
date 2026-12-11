@@ -48,6 +48,7 @@ pub mod bot_thread_spawn;
 pub mod bot_threads;
 pub mod bot_turns;
 pub mod bots;
+pub mod bundled_skills;
 mod change_request_store;
 pub mod change_requests;
 mod chat2_checkpoint;
@@ -584,13 +585,18 @@ impl EngineCore {
         // that, and a deleted pair stays deleted (issue #80).
         {
             let store = bots::BotStore::new(data_dir);
-            let seeded = workflows::seed_development_for_bots(
-                &store,
-                &workspace.read_bots().unwrap_or_default(),
-                &workspace.read_subbots().unwrap_or_default(),
-            );
+            let bots = workspace.read_bots().unwrap_or_default();
+            let subbots = workspace.read_subbots().unwrap_or_default();
+            let seeded = workflows::seed_development_for_bots(&store, &bots, &subbots);
             if !seeded.is_empty() {
                 tracing::info!(homes = ?seeded, "seeded `development` into existing bot homes");
+            }
+            // The skills the engine ships for its own tools reach a home the
+            // same way: a bot's life is mostly reads, so only this walk sees a
+            // home that was made before the skill existed.
+            let seeded = bundled_skills::seed_for_bots(&store, &bots, &subbots);
+            if !seeded.is_empty() {
+                tracing::info!(homes = ?seeded, "seeded bundled skills into existing bot homes");
             }
         }
         let plugins = plugins::Plugins::new(data_dir, &device_id);
