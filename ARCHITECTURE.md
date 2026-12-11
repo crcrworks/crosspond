@@ -172,7 +172,8 @@ leaves; an overdue one only gets older (the bot is raised with `[owed]`).
 
 ### A bot's chats: identity, conversations, work (ADR 0037)
 A bot is an identity; the chats it owns are conversational contexts; the chats it starts are workrooms. `Chat.botChatKind` says which a bot-owned chat is — `"chat"` for one the person talks to it in (the main conversation `Bot.conversationChatId` names, and any made under it), `"thread"` for a worker `SpawnBotThread` started. Absent, every row written before the field reads as the rule it replaces: the main conversation is a chat, any other chat of the bot is a thread, so an upgrade rewrites nothing and moves no transcript. `Chat::is_bot_user_chat(main_conversation)` / `is_bot_user_chat_of(bot)` is that rule's one reading, and the sessions, the bot's prompt, the model default gate, the warm start's home folder and the RPCs all ask it instead of comparing ids. `NewBotChat {botId, title?, chatId?}` makes one more (the sidebar's `+` — which first opens an additional chat of the bot that has nothing said in it yet, ADR 0045), on the bot's device, with the bot's configuration and home folder, marked a chat from its first row; its name is the engine's placeholder (the bot's name and the chat's number, `titleAuto`) until the chat's first turn names it from that turn's words, through the same titler as any chat — an empty chat keeps the placeholder, and a person's rename clears the mark and always wins (ADR 0049). A chat renamed to empty is no name, not a name of nothing: a bot's additional chat takes its placeholder back — the number it was made with, recorded on the chat's row when it was made (`Chat.botChatNumber`), so clearing an older chat cannot take the newest chat's number — while any other chat is left untitled for its next turn to name (ADR 0053); `SetBotBinding` writes every user-facing chat of the bot, because the binding is the bot's. Each chat runs the bot's whole identity — prompt, memory, skills, MCP servers, instructions and binding — in its own transcript, session and turn ordering, with memory shared because memory is the bot's. Routing follows the chat the work was asked in: a question is recorded against the bot with the `sender_chat_id` it was asked in, an answer lands in that chat while it is still a live chat of the bot, and a thread's `[result for …]` turn goes to the chat that started it; the main conversation is the fallback and the default address for automations, notifications and work with no more specific origin. The sidebar draws a bot's additional chats under the bot's row — its main
-conversation is that row itself, so it is no row under it (ADR 0045) — and
+conversation is listed on the bot's Dashboard instead, so it is no row under
+it (ADR 0045, amended by ADR 0074) — and
 keeps them all out of the person's own list (`SessionRow.is_bot_user_chat`);
 threads are execution internals and are no row of the sidebar at all (ADR 0043)
 — a thread's work is read in the chat that started it, through the chat's
@@ -341,17 +342,22 @@ before it); recovery after compaction is the commitments layer's job, and
 `dream` consolidation is the safety net for what was never written.
 
 ### The bots' place in the sidebar
-The bots are rows at the top of the one left sidebar (ADR 0009), not a surface
-of their own: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a
-session row's frame with the bot's avatar placeholder, its `@handle`, its
+The bots are rows at the top of the one left sidebar (ADR 0009), and a row is
+the bot: `ds.Sidebar` takes `bots` (`ui/ds/bot_row.luau`), each row a session
+row's frame with the bot's avatar placeholder, its `@handle`, its
 **conversation's** state at its corner (the chat row's own `status`, so nothing
 is polled; the corner's glyph alone says it, its name and tooltip for a reader
 that cannot see the glyph, issue #249,
 ADR 0051) and the mark of its running threads (the background's layered glyph
-and count, ADR 0053); a click opens
-that conversation (`OpenBotConversation`, through the app's `sessions.open_bot`),
-and the rail shows none. The rows sit on the sidebar tree's one indent step and
-one baseline (ADR 0044): a chat hangs a step in from its bot, its glyph and
+and count, ADR 0053). A click opens the bot's **Dashboard** at `/bot/:id`
+(`route.open_bot`, `ui/screens/bot/dashboard.luau`, ADR 0074) — its
+conversations, threads, tasks, automations and settings — not one of its chats:
+a chat is opened from a conversation row there, and the bot's main conversation
+is one of those rows. Only the `+` makes a chat (`NewBotChat`, sharing its
+empty-chat rule with the Dashboard's), and the rail shows no bots.
+
+The rows sit on the sidebar tree's one indent step and one baseline
+(ADR 0044): a chat hangs a step in from its bot, its glyph and
 words where a session row's under a project stand, and every row's words, its
 unread count and its state icon cross the row's own middle. What a row has to
 say at its end ends at one inset too: the words carry the line's trailing pad
@@ -369,8 +375,9 @@ pointer stay put (ADR 0050). A chat waiting on the threads under it wears the ba
 mark — the layered glyph in the background's hue, its running threads counted
 beside it — where its own turn keeps the working ring (ADR 0053).
 The bot's main
-conversation is the row itself — a click opens it — so only the additional
-chats made with `+` hang under it (ADR 0045). A bot with no additional chat is
+conversation is not one of them — a click opens the bot's Dashboard, where it
+is listed first — so only the additional chats made with `+` hang under it
+(ADR 0045, amended by ADR 0074). A bot with no additional chat is
 its row alone — no branch, no line and no empty state under it. A bot's chats
 are drawn newest first — by when one last moved, the id as the tiebreak, the
 order the phone's bot rows settled for the same branch (ADR 0033's #227

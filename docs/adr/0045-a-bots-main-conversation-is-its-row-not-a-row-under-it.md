@@ -3,6 +3,10 @@
 - Status: accepted
 - Date: 2026-12-03
 - Issue: #220
+- Amended by: [0074](0074-a-bots-row-opens-its-dashboard.md) — the row opens
+  the bot's Dashboard at `/bot/:id`, not the main conversation; decision 1's
+  substance (a bot's main conversation is never a row under the bot) stands,
+  and its reason is now that the Dashboard lists every chat of the bot.
 - Revises: [ADR 0043](0043-the-sidebar-tree-is-chats-and-a-thread-is-never-a-row.md)
   decision 1 (the main conversation is a row of the tree), and
   [ADR 0044](0044-the-sidebars-tree-sits-on-one-grid-and-plus-opens-the-empty-chat.md)

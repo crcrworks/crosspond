@@ -33,8 +33,9 @@
 --
 -- `BotBranch` is the row and what hangs under it: the additional chats the
 -- person talks to the bot in (issue #180: a bot is an identity, a chat is a
--- conversation the person has with it). The bot's main conversation is the
--- row itself — clicking the bot's row opens it — so it is never a row here
+-- conversation the person has with it). A click on the bot's row opens its
+-- Dashboard (`/bot/:id`, ADR 0074), where every chat of it — its main
+-- conversation first — is listed, so no chat of the bot's is a row here
 -- (issue #220): a bot with no additional chat is its row alone, and only the
 -- chats its `+` makes hang under it. Its `+` makes one more chat
 -- (`on_new_chat`); a chat row opens that chat. Threads are execution internals
