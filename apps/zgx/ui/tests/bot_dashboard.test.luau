@@ -205,6 +205,23 @@ test("a bot with no conversation still reads its skills from a chat it has", fun
 	expect(app:error()).to_be(nil)
 end)
 
+test("a legacy conversation with no kind is still a chat the bot has", function()
+	local app = open()
+	-- (A row written before `botChatKind`: its chat carries the bot's id and no
+	-- kind, and the bot row names it. The skills read must find it — the same
+	-- no-kind fallback the chat lists use — or Phase 3 breaks legacy bots.)
+	app:command("fixture.bot_with_legacy_conversation")
+	app:frames(30)
+	app:click(`{SIDE} >> role:button "Umi"`)
+	app:frames(30)
+	app:click("#bot-dashboard-gear")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-settings")).to_be(true)
+	expect(app:state("fixture_skills_target")).to_be("bot-umi")
+	expect(app:has('~"wiki-reading"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("another bot's row opens that bot's Dashboard, and the history steps back", function()
 	local app = open()
 	app:click(`{SIDE} >> role:button "Sora"`)

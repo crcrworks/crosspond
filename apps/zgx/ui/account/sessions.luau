@@ -441,11 +441,14 @@ function M.descendants(id: string?): { Child }
 end
 
 -- A chat `bot` actually has, for a read that needs one: a chat the person talks
--- to it in (the most recently moved one), else its background chat when this
--- device has brought it, else "". A bot may have no `conversation` at all since
--- issue #425's Phase 3 — `CreateBot` makes none and `OpenBotConversation`
--- refuses — so keying such a read on that legacy field reads the wrong chat
--- (or none).
+-- to it in (the most recently moved one), else the chat its row still names as
+-- its legacy conversation, else its background chat when this device has
+-- brought it, else "". A bot may have no `conversation` at all since issue
+-- #425's Phase 3 — `CreateBot` makes none and `OpenBotConversation` refuses —
+-- so keying such a read on that field alone reads the wrong chat (or none);
+-- but a row written before `botKind` existed still has only that chat, and it
+-- must keep working (the same no-kind fallback `Chat::is_bot_user_chat` and
+-- `bot_sections.is_person_chat` use).
 function M.chat_for_bot(bot: string?): string
 	if bot == nil or bot == "" then
 		return ""
@@ -465,6 +468,24 @@ function M.chat_for_bot(bot: string?): string
 	end
 	if best ~= "" then
 		return best
+	end
+	-- (A legacy conversation: the chat the bot row names, whatever its kind —
+	-- a row from before `botChatKind` carries none, and it is the only chat
+	-- such a bot has.)
+	local legacy: string? = nil
+	for _, b in now.bots or {} do
+		if b.id == bot then
+			legacy = b.conversation
+		end
+	end
+	if legacy ~= nil and legacy ~= "" then
+		for _, list in { now.chats or {}, now.archived or {} } do
+			for _, c in list do
+				if c.id == legacy then
+					return legacy :: string
+				end
+			end
+		end
 	end
 	local inbox = `bot-inbox-{bot}`
 	for _, list in { now.chats or {}, now.archived or {} } do

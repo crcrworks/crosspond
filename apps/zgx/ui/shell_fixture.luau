@@ -995,6 +995,21 @@ local automations_followed = ui.state("fixture_automations_followed", "" :: stri
 -- What the settings' skills read targeted (the chat), so a test can see it is
 -- one of the bot's own rather than the legacy conversation id.
 local skills_target = ui.state("fixture_skills_target", "" :: string)
+-- The settings' skills read, which needs a chat: record what it targeted and
+-- answer as the host does. A bot's skills read must target a chat the bot
+-- actually has — a kind-marked one, its legacy conversation, or its background
+-- chat — never "".
+local function stub_skills_read()
+	local info = require("@app/screens/panel/bot_info")
+	info.invocations = function(_harness: string, chat: string)
+		skills_target:set(chat)
+		return { after = function(_, ok: any)
+			if ok then
+				ok({ rows = { { kind = "skill", name = "wiki-reading" } } })
+			end
+		end }
+	end
+end
 ui.command {
 	id = "fixture.bot_without_conversation",
 	title = "Fixture: a bot made with no chat, as Phase 3 leaves it",
@@ -1015,18 +1030,31 @@ ui.command {
 				{ id = "a9", bot = bot, name = "Nightly without a chat", trigger = "Every day at 09:00", status = "active", paused = false, keepRunning = false, next = at + 3600, lastAt = 0 },
 			})
 		end
-		-- (The settings' skills read, which needs a chat: record what it
-		-- targeted and answer as the host does. A bot with no legacy
-		-- conversation must still target one of its own chats.)
-		local info = require("@app/screens/panel/bot_info")
-		info.invocations = function(_harness: string, chat: string)
-			skills_target:set(chat)
-			return { after = function(_, ok: any)
-				if ok then
-					ok({ rows = { { kind = "skill", name = "wiki-reading" } } })
-				end
-			end }
+		stub_skills_read()
+		publish()
+	end,
+}
+-- A bot written before `botChatKind` existed (issue #425's Phase 3, review
+-- round 3): its row names its conversation and the chat carries no kind, which
+-- the rest of the UI keeps working. Its skills read must find that chat.
+ui.command {
+	id = "fixture.bot_with_legacy_conversation",
+	title = "Fixture: a bot whose only chat is its pre-kind conversation",
+	run = function()
+		for _, b in model.bots do
+			if b.id == "umi" then
+				b.conversation = "bot-umi"
+				b.backend = { harness = "claude-code", model = "opus-4.5" }
+			end
 		end
+		-- (Rows from before kinds: no chat of Umi's carries one, so the only
+		-- chat it "has" is the conversation its row names.)
+		for _, c in model.chats do
+			if (c :: any).bot == "umi" then
+				c.bot_kind = nil
+			end
+		end
+		stub_skills_read()
 		publish()
 	end,
 }
