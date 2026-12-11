@@ -1623,13 +1623,9 @@ async fn a_crash_between_the_claim_and_the_run_is_completed_by_boot_recovery() {
         "boot recovery to write the accepted receipt",
     )
     .await;
-    // The target's registry room sequence lives only as long as its engine, so
-    // the cursor this parent saved can be ahead of the rows the restarted room
-    // seeded. Drop the replica and let it re-read the room.
-    if let Some(peers) = a.core().workspace.peer_registries() {
-        peers.forget("device-b");
-        peers.refresh();
-    }
+    // Nothing is done to the replica by hand: the room names its new instance,
+    // and the replica asks for full state because the old cursor no longer
+    // orders the restarted room (S6, unaided receipt replication).
     let identity = b
         .core()
         .repos
@@ -1797,10 +1793,6 @@ async fn a_crash_between_the_run_and_the_receipt_does_not_run_the_brief_twice() 
         "recovery to write the receipt it owed",
     )
     .await;
-    if let Some(peers) = a.core().workspace.peer_registries() {
-        peers.forget("device-b");
-        peers.refresh();
-    }
     tokio::time::sleep(Duration::from_secs(2)).await;
     wait_for_peer_sync(
         || user_briefs(&b, &child, S4_BRIEF) == 1,
@@ -1903,6 +1895,9 @@ fn walkdir(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 /// it stands in. Registered over the mock by id, after assembly.
 struct Recorder {
     requests: std::sync::Arc<std::sync::Mutex<Vec<zeron_proto::RunRequest>>>,
+    /// When set, a turn waits for a permit before it answers: the parent
+    /// restart test holds a remote turn open while it moves A.
+    gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
 }
 
 #[async_trait::async_trait]
@@ -1948,6 +1943,10 @@ impl zeron_harness::Harness for Recorder {
         zeron_harness::HarnessError,
     > {
         self.requests.lock().expect("lock").push(request);
+        if let Some(gate) = &self.gate {
+            let permit = gate.acquire().await.expect("a gate permit");
+            drop(permit);
+        }
         let events = vec![
             Ok(zeron_proto::AgentEvent::TextDelta {
                 text: "the remote thread's answer".into(),
@@ -1966,6 +1965,24 @@ impl zeron_harness::Harness for Recorder {
 fn record_runs(
     engine: &EngineRuntime,
 ) -> std::sync::Arc<std::sync::Mutex<Vec<zeron_proto::RunRequest>>> {
+    record_runs_with_gate(engine, None)
+}
+
+fn record_gated_runs(
+    engine: &EngineRuntime,
+) -> (
+    std::sync::Arc<std::sync::Mutex<Vec<zeron_proto::RunRequest>>>,
+    std::sync::Arc<tokio::sync::Semaphore>,
+) {
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+    let requests = record_runs_with_gate(engine, Some(gate.clone()));
+    (requests, gate)
+}
+
+fn record_runs_with_gate(
+    engine: &EngineRuntime,
+    gate: Option<std::sync::Arc<tokio::sync::Semaphore>>,
+) -> std::sync::Arc<std::sync::Mutex<Vec<zeron_proto::RunRequest>>> {
     let requests: std::sync::Arc<std::sync::Mutex<Vec<zeron_proto::RunRequest>>> =
         std::sync::Arc::default();
     engine
@@ -1973,8 +1990,35 @@ fn record_runs(
         .registry
         .register(std::sync::Arc::new(Recorder {
             requests: requests.clone(),
+            gate,
         }));
     requests
+}
+
+/// The supervisor's own clock, shortened to the test's: the machinery is the
+/// same, only the wait between looks is not five seconds.
+fn fast_threads(engine: &EngineRuntime) {
+    if let Some(threads) = engine.core().doc_host.bot_threads() {
+        threads.set_timing(zeron_engine::bot_threads::Timing {
+            tick: Duration::from_millis(100),
+            retry: Duration::from_millis(20),
+        });
+    }
+    if let Some(turns) = engine.core().doc_host.bot_turns() {
+        turns.set_timing(zeron_engine::bot_turns::Timing {
+            tick: Duration::from_millis(100),
+            retry: Duration::from_millis(20),
+        });
+    }
+}
+
+/// The bot's `[result for …]` turns in its own conversation: one per report.
+fn result_turns(engine: &EngineRuntime, chat: &str) -> usize {
+    entries(engine, chat)
+        .iter()
+        .filter(|entry| entry.role == zeron_doc::MessageRole::User)
+        .filter(|entry| has_text(std::slice::from_ref(entry), "[result for"))
+        .count()
 }
 
 /// B's thread-scoped home for a spawn (`{data}/bots/<owner>/spawns/<id>`).
@@ -2457,6 +2501,477 @@ async fn a_subbot_whose_home_is_here_bundles_to_the_target() {
     wait_for_peer_sync(
         || user_briefs(&b, &child, S4_BRIEF) == 1,
         "the target to run the subbot's brief",
+    )
+    .await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// S6 — supervision across the mesh
+// ---------------------------------------------------------------------------
+
+/// A settles once even when it was restarted while the remote turn was still
+/// running: the thread row and intent are on disk, and the session row that
+/// says the turn ended arrives over the replica when A comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_parent_restart_mid_thread_still_reports_once() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+    fast_threads(&a);
+    fast_threads(&b);
+    let (b_runs, gate) = record_gated_runs(&b);
+
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect("the spawn is accepted");
+    let spawn_id = spawned["spawnId"].as_str().unwrap().to_string();
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let message_id = spawned["messageId"].as_str().unwrap().to_string();
+    wait_for_peer_sync(
+        || b_runs.lock().expect("runs").len() == 1,
+        "the target's one run to start",
+    )
+    .await;
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a)
+                .iter()
+                .any(|thread| thread.spawn_id.as_deref() == Some(spawn_id.as_str()))
+                && a.core()
+                    .workspace
+                    .read_sessions()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|session| {
+                        session.chat_id == child
+                            && session.device_id == "device-b"
+                            && session.status == zeron_proto::SessionStatus::Working
+                    })
+        },
+        "A to hold the thread and the target's running session row",
+    )
+    .await;
+
+    // A goes away mid-turn; B finishes while A is down. Its receipt and
+    // session rows are durable, so A's next boot has everything it needs.
+    let port = a.direct_server().unwrap().port();
+    a.direct_server().unwrap().drop_connections();
+    a.shutdown().await;
+    drop(a);
+    gate.add_permits(1);
+    wait_for_peer_sync(
+        || {
+            b.core()
+                .workspace
+                .read_sessions()
+                .unwrap_or_default()
+                .iter()
+                .any(|session| {
+                    session.chat_id == child
+                        && session.device_id == "device-b"
+                        && session.status == zeron_proto::SessionStatus::Idle
+                })
+        },
+        "the gated turn to end while the parent is down",
+    )
+    .await;
+
+    let a = assemble(a_dir.path(), "device-a", port).await;
+    fast_threads(&a);
+    wait_for_peer_sync(
+        || result_turns(&a, S4_CONVERSATION) == 1,
+        "A to report the finished thread once after its restart",
+    )
+    .await;
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a).iter().any(|thread| {
+                thread.spawn_id.as_deref() == Some(spawn_id.as_str())
+                    && thread.status.is_settled()
+                    && thread.result_turn_id.is_some()
+            })
+        },
+        "the restarted parent's settled row",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        result_turns(&a, S4_CONVERSATION),
+        1,
+        "a restart reports the one result once"
+    );
+    assert_eq!(
+        b_runs.lock().expect("runs").len(),
+        1,
+        "the restart never replays the brief"
+    );
+    let entry = a
+        .core()
+        .doc_host
+        .spawn_intents()
+        .unwrap()
+        .get(&spawn_id)
+        .expect("the intent survived the restart");
+    assert_eq!(
+        entry.status,
+        zeron_proto::spawn::SpawnIntentStatus::Accepted
+    );
+    assert_eq!(entry.intent.message_id, message_id);
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A follow-up into a remote thread's chat is an ordinary command: it reopens
+/// the settled row under its own message id, and its answer comes back once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_follow_up_on_a_remote_thread_reopens_it_and_reports_once() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+    fast_threads(&a);
+    fast_threads(&b);
+    let b_runs = record_runs(&b);
+
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect("the spawn is accepted");
+    let spawn_id = spawned["spawnId"].as_str().unwrap().to_string();
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a).iter().any(|thread| {
+                thread.spawn_id.as_deref() == Some(spawn_id.as_str())
+                    && thread.status == zeron_proto::bot_thread::BotThreadStatus::Completed
+                    && thread.result_turn_id.is_some()
+            }) && result_turns(&a, S4_CONVERSATION) == 1
+        },
+        "the first turn to settle and report",
+    )
+    .await;
+    let first = thread_rows(&a)
+        .into_iter()
+        .find(|thread| thread.spawn_id.as_deref() == Some(spawn_id.as_str()))
+        .expect("the thread row");
+    let first_result = first.result_turn_id.clone().expect("the first report");
+
+    const FOLLOW_UP: &str = "now check the parser edge cases";
+    const FOLLOW_ID: &str = "follow-up-1";
+    a.core()
+        .doc_host
+        .queue_command(&child, run_request(FOLLOW_UP, FOLLOW_ID))
+        .expect("the follow-up command");
+    // The command plane reopens the parent's row under the message the send
+    // wrote, before the target has even drained it.
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a).iter().any(|thread| {
+                thread.spawn_id.as_deref() == Some(spawn_id.as_str())
+                    && thread.message_id == FOLLOW_ID
+                    && thread.continued
+                    && !thread.status.is_settled()
+            })
+        },
+        "the follow-up to reopen the thread row",
+    )
+    .await;
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a).iter().any(|thread| {
+                thread.spawn_id.as_deref() == Some(spawn_id.as_str())
+                    && thread.status == zeron_proto::bot_thread::BotThreadStatus::Completed
+                    && thread
+                        .result_turn_id
+                        .as_deref()
+                        .is_some_and(|turn| turn != first_result)
+            }) && result_turns(&a, S4_CONVERSATION) == 2
+        },
+        "the follow-up's one report",
+    )
+    .await;
+    assert_eq!(
+        b_runs
+            .lock()
+            .expect("runs")
+            .iter()
+            .filter(|request| request.prompt.contains(FOLLOW_UP))
+            .count(),
+        1,
+        "the follow-up runs once on the target"
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(
+        result_turns(&a, S4_CONVERSATION),
+        2,
+        "one report for the brief and one for the follow-up"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A target that goes quiet mid-turn leaves the thread open: its session row
+/// is the only witness, and a missing row is not a verdict. Nothing starts a
+/// second thread or a second run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_target_that_goes_quiet_leaves_the_thread_open_and_never_respawns_it() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+    fast_threads(&a);
+    fast_threads(&b);
+    let (b_runs, _gate) = record_gated_runs(&b);
+
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect("the spawn is accepted");
+    let spawn_id = spawned["spawnId"].as_str().unwrap().to_string();
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    wait_for_peer_sync(
+        || b_runs.lock().expect("runs").len() == 1,
+        "the target's one run to start and then hang",
+    )
+    .await;
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a)
+                .iter()
+                .any(|thread| thread.spawn_id.as_deref() == Some(spawn_id.as_str()))
+                && a.core()
+                    .workspace
+                    .read_sessions()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|session| {
+                        session.chat_id == child
+                            && session.device_id == "device-b"
+                            && session.status == zeron_proto::SessionStatus::Working
+                    })
+        },
+        "A to see the target running",
+    )
+    .await;
+    let chat_count = b
+        .core()
+        .workspace
+        .read_chats()
+        .unwrap()
+        .iter()
+        .filter(|chat| chat.parent_chat_id.as_deref() == Some(S4_CONVERSATION))
+        .count();
+    let run_count = run_message_ids(&b, &child).len();
+    assert_eq!(run_count, 1, "one durable driver on the target");
+
+    // The target disappears without ever answering.
+    b.direct_server().unwrap().drop_connections();
+    b.shutdown().await;
+    drop(b);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let row = thread_rows(&a)
+        .into_iter()
+        .find(|thread| thread.spawn_id.as_deref() == Some(spawn_id.as_str()))
+        .expect("the thread is still there");
+    assert!(
+        !row.status.is_settled(),
+        "a quiet target is not a verdict: {:?}",
+        row.status
+    );
+    assert!(row.result_turn_id.is_none());
+    assert_eq!(thread_rows(&a).len(), 1, "no second thread row was made");
+    let intents = a.core().doc_host.spawn_intents().expect("intents");
+    assert_eq!(intents.all().len(), 1, "no automatic retry intent");
+    assert_eq!(
+        intents.get(&spawn_id).unwrap().status,
+        zeron_proto::spawn::SpawnIntentStatus::Accepted
+    );
+    assert_eq!(
+        result_turns(&a, S4_CONVERSATION),
+        0,
+        "nothing is reported before the turn ends"
+    );
+    assert_eq!(
+        b_runs.lock().expect("runs").len(),
+        1,
+        "the parent never replays the brief"
+    );
+    assert_eq!(chat_count, 1, "the target made exactly its one child chat");
+    assert_eq!(run_count, 1, "and never queued a second run");
+
+    a.shutdown().await;
+}
+
+/// A pending intent counts against the bot's open-thread cap: a spawn whose
+/// receipt has not come back is still an open thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pending_intent_counts_against_the_bots_open_thread_cap() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+    rpc(
+        &a,
+        zeron_rpc::methods::SET_BOT_THREAD_LIMITS,
+        json!({ "botId": S4_BOT, "openPerBot": 1 }),
+    )
+    .await
+    .expect("the bot's cap is one");
+
+    zeron_engine::spawns::set_spawn_failpoint_next("afterClaim");
+    let _ = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("the lost reply leaves the intent pending");
+    zeron_engine::spawns::clear_spawn_failpoints();
+
+    let intents = a.core().doc_host.spawn_intents().expect("intents");
+    assert_eq!(intents.all().len(), 1);
+    assert_eq!(
+        intents.all()[0].status,
+        zeron_proto::spawn::SpawnIntentStatus::Pending
+    );
+    assert_eq!(intents.pending_of_bot(S4_BOT), 1);
+
+    let refused = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": "a second, while the first is in flight", "device": "device-b" }),
+    )
+    .await
+    .expect_err("an in-flight intent holds the one open slot");
+    assert!(
+        refused.contains("already has 1 threads running") && refused.contains("limit is 1"),
+        "the refusal counts the pending intent and names the number: {refused}"
+    );
+    assert_eq!(
+        intents.all().len(),
+        1,
+        "a refused admission writes no second intent"
+    );
+    assert!(
+        !b.core()
+            .workspace
+            .read_chats()
+            .unwrap_or_default()
+            .iter()
+            .any(|chat| chat.parent_chat_id.as_deref() == Some(S4_CONVERSATION)),
+        "the refused second spawn started nothing"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// A receipt that arrives after the parent reported the intent expired is
+/// still an accepted run: the target says it is durable, so the parent adopts
+/// it rather than orphaning it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_accepted_receipt_is_adopted_after_the_intent_expired() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+    fast_threads(&a);
+    fast_threads(&b);
+
+    // A first spawn supplies the intent's real shape (binding, bundle, parent).
+    let first = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect("the first spawn");
+    let intents = a.core().doc_host.spawn_intents().expect("intents");
+    let mut late = intents
+        .get(first["spawnId"].as_str().unwrap())
+        .expect("the first intent")
+        .intent;
+    late.spawn_id = "spawn-expired-then-accepted".into();
+    late.message_id = "message-expired-then-accepted".into();
+    late.brief = "a late accepted run".into();
+    late.first_message = late.brief.clone();
+    late.created_at = chrono::Utc::now();
+    late.deadline = chrono::Utc::now() + chrono::Duration::seconds(30);
+    intents.insert(late.clone());
+    intents.mark_expired(&late.spawn_id);
+    assert_eq!(
+        intents.get(&late.spawn_id).unwrap().status,
+        zeron_proto::spawn::SpawnIntentStatus::Expired
+    );
+
+    let receipt = call_peer(
+        &a,
+        &b.core().device_id,
+        zeron_rpc::methods::ACCEPT_SPAWN_INTENT,
+        json!({ "intent": late, "bundle": compose_for(&a, S4_BOT) }),
+    )
+    .await
+    .expect("the target accepts the intent");
+    assert_eq!(receipt["accepted"], json!(true));
+    assert_eq!(
+        receipt["childChatId"],
+        json!(format!("thread-{}", late.spawn_id))
+    );
+
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a)
+                .iter()
+                .any(|thread| thread.spawn_id.as_deref() == Some(late.spawn_id.as_str()))
+        },
+        "the parent to adopt the late accepted receipt",
+    )
+    .await;
+    assert_eq!(
+        intents.get(&late.spawn_id).unwrap().status,
+        zeron_proto::spawn::SpawnIntentStatus::Accepted,
+        "an expired intent goes to accepted when its late receipt says the run was durable"
+    );
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a).iter().any(|thread| {
+                thread.spawn_id.as_deref() == Some(late.spawn_id.as_str())
+                    && thread.status.is_settled()
+            })
+        },
+        "the adopted run to finish and settle",
     )
     .await;
 

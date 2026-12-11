@@ -481,6 +481,11 @@ struct PersistedState {
     resync_epoch: u32,
     device_id: String,
     server_seq: u64,
+    /// The server instance this cursor belongs to. Additive — snapshots and
+    /// servers from before the field read as `None`, and a change means the
+    /// server restarted and its sequence can no longer be compared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_instance: Option<String>,
     gc_floor: u64,
     clock: HlcClock,
     /// See [`RegistryDoc::local_writes`]. Additive — older snapshots default
@@ -500,6 +505,8 @@ struct PersistedDelta {
     v: u32,
     resync_epoch: u32,
     server_seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_instance: Option<String>,
     gc_floor: u64,
     clock: HlcClock,
     local_writes: bool,
@@ -514,6 +521,10 @@ pub struct RegistryDoc {
     /// kind → id → row (server truth).
     authoritative: HashMap<String, HashMap<String, RegistryRow>>,
     server_seq: u64,
+    /// The server instance the cursor was read from (ADR 0084: a direct
+    /// room's sequence lives only as long as its engine). A different
+    /// instance is a restart, and the cursor cannot order rows across it.
+    server_instance: Option<String>,
     gc_floor: u64,
     clock: HlcClock,
     pending: Vec<PendingBatch>,
@@ -558,6 +569,7 @@ impl RegistryDoc {
             device_id: device_id.into(),
             authoritative: HashMap::new(),
             server_seq: 0,
+            server_instance: None,
             gc_floor: 0,
             clock: HlcClock::default(),
             pending: Vec::new(),
@@ -633,6 +645,22 @@ impl RegistryDoc {
     /// Sync cursor: the last server seq this replica has fully applied.
     pub fn cursor(&self) -> u64 {
         self.server_seq
+    }
+
+    /// The server instance the cursor belongs to, when the server names one.
+    pub fn server_instance(&self) -> Option<&str> {
+        self.server_instance.as_deref()
+    }
+
+    /// The server answered from a new instance (it restarted): keep the fact
+    /// and force the next hello to ask for full state, because the old cursor
+    /// says nothing about a sequence that started over.
+    pub fn note_server_instance(&mut self, instance: Option<&str>) {
+        if instance.is_none() {
+            return;
+        }
+        self.server_instance = instance.map(str::to_owned);
+        self.server_seq = u64::MAX;
     }
 
     /// Monotonic local change counter (any mutation bumps it).
@@ -860,6 +888,7 @@ impl RegistryDoc {
             resync_epoch: CURRENT_RESYNC_EPOCH,
             device_id: self.device_id.clone(),
             server_seq: self.server_seq,
+            server_instance: self.server_instance.clone(),
             gc_floor: self.gc_floor,
             clock: self.clock.clone(),
             local_writes: self.local_writes,
@@ -887,6 +916,7 @@ impl RegistryDoc {
             v: 1,
             resync_epoch: CURRENT_RESYNC_EPOCH,
             server_seq: self.server_seq,
+            server_instance: self.server_instance.clone(),
             gc_floor: self.gc_floor,
             clock: self.clock.clone(),
             local_writes: self.local_writes,
@@ -959,6 +989,7 @@ impl RegistryDoc {
         } else {
             delta.server_seq
         };
+        self.server_instance = delta.server_instance;
         self.gc_floor = delta.gc_floor;
         self.clock = delta.clock;
         self.local_writes = delta.local_writes;
@@ -995,6 +1026,7 @@ impl RegistryDoc {
         } else {
             doc.server_seq = state.server_seq;
         }
+        doc.server_instance = state.server_instance;
         doc.gc_floor = state.gc_floor;
         doc.clock = state.clock;
         doc.local_writes = state.local_writes;
