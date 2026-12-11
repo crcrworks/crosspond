@@ -4349,6 +4349,7 @@ impl Inner {
         let store = lock(&self.bots).clone()?;
         let bot = self.capability_bot(chat_id)?;
         self.seed_development(&store, &bot);
+        self.seed_bundled_skills(&store, &bot);
         let library = crate::bot_skills::SkillLibrary::beside(&store);
         match crate::bot_skills::sync(&store, &library, &bot) {
             Ok(outcome) => {
@@ -4388,6 +4389,27 @@ impl Inner {
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(bot = %bot.id, %error, "workflows: could not seed `development`")
+            }
+        }
+    }
+
+    /// The skills the engine ships ([`crate::bundled_skills`]) into the home a
+    /// run of `bot` stands in. Beside [`Self::seed_development`] on purpose:
+    /// both are engine-owned text a home has to hold before a turn reads it,
+    /// and a thread in a project checkout reads even less of it by discovery
+    /// alone — the bot prompt names the file where the tool is offered.
+    fn seed_bundled_skills(&self, store: &crate::bots::BotStore, bot: &zeron_proto::Bot) {
+        let home = store.home(&bot.id);
+        if !home.is_dir() {
+            return;
+        }
+        match crate::bundled_skills::seed(&home) {
+            Ok(outcome) if !outcome.is_empty() => {
+                tracing::info!(bot = %bot.id, skills = ?outcome.written, "bundled skills: seeded into an existing home")
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(bot = %bot.id, %error, "bundled skills: could not seed")
             }
         }
     }

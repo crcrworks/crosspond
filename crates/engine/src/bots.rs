@@ -564,6 +564,12 @@ impl BotStore {
         if let Err(error) = crate::workflows::seed_development(home) {
             tracing::warn!(home = %home.display(), %error, "workflows: could not seed `development`");
         }
+        // The skills the engine ships for its own tools (the browser, for one).
+        // Written where every harness already looks; never fatal, like the
+        // workflow seed beside it.
+        if let Err(error) = crate::bundled_skills::seed(home) {
+            tracing::warn!(home = %home.display(), %error, "bundled skills: could not seed");
+        }
         Ok(())
     }
 
@@ -578,6 +584,9 @@ impl BotStore {
         }
         if let Err(error) = crate::workflows::seed_development(&home) {
             tracing::warn!(home = %home.display(), %error, "workflows: could not seed `development`");
+        }
+        if let Err(error) = crate::bundled_skills::seed(&home) {
+            tracing::warn!(home = %home.display(), %error, "bundled skills: could not seed");
         }
         Ok(home)
     }
@@ -923,6 +932,14 @@ impl BotStore {
         // once is named here, because the harness's own shell tool blocks and
         // says nothing about a background mode.
         out.push_str(&format!("\n{LONG_RUNNING_COMMANDS}\n"));
+        // The browser is offered exactly where a bot's threads and rooms run,
+        // and its skill says how to use it well. Named by path rather than
+        // left to harness discovery: a thread in a project checkout reads that
+        // checkout's skills, not the bot's home (ADR 0023), and the skill is
+        // seeded into the home the run's identity owns.
+        if !main_conversation {
+            out.push_str(&format!("\n{}\n", browser_skill_note(&home)));
+        }
         // Where else it may work (design 3.6's linked project workspaces): the
         // bot chooses where a piece of work belongs, so the checkouts it can
         // name have to be in front of it, with what it is to each.
@@ -1142,6 +1159,29 @@ changed or what you found, not with a plan — and do not message the bot to \
 report, it hears from you when your turn ends."
 }
 
+/// What a thread (or a room, or a subbot's thread) is told about the browser
+/// skill the engine ships ([`crate::bundled_skills`]).
+///
+/// The tool is offered only in those situations — a bot's own conversation
+/// coordinates work instead of doing it — so the note is owed only there. It
+/// names the file by absolute path because harness discovery does not
+/// necessarily reach the bot's home from a project checkout, while the file
+/// tool reaches the path from anywhere; the tool's description stays the
+/// contract, and the skill is the loop around it.
+pub fn browser_skill_note(home: &Path) -> String {
+    format!(
+        "## The browser\n\n\
+         When the work is a page and `browser` is offered, read the skill that ships with it \
+         before the first call: `{}`. It is the loop (snapshot, then act by ref), how a stale \
+         ref is recovered, and which steps are the person's; the tool's own description remains \
+         the contract.",
+        home.join(crate::bot_skills::SKILLS_DIR)
+            .join("browser")
+            .join(crate::bot_skills::SKILL_FILE)
+            .display()
+    )
+}
+
 /// What [`BotStore::ensure_home`] writes for a home file that has none yet.
 fn template_of(name: &str) -> &'static str {
     match name {
@@ -1256,6 +1296,41 @@ mod tests {
         );
         let worker = store.prompt(&bot, false).unwrap();
         assert!(!worker.contains("## Other bots"), "{worker}");
+    }
+
+    /// The browser is offered in a thread, a subbot's thread and a
+    /// collaboration thread — and not in the bot's own conversation. The skill
+    /// that says how to use it is named where it is owed, by the absolute path
+    /// a project checkout can read too.
+    #[test]
+    fn a_thread_is_told_where_the_browser_skill_is_and_the_conversation_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let bot = bot_of("ada");
+        let home = store.ensure_home("ada").unwrap();
+        let skill = home
+            .join(crate::bot_skills::SKILLS_DIR)
+            .join("browser")
+            .join(crate::bot_skills::SKILL_FILE);
+        assert!(
+            skill.is_file(),
+            "making a home seeds the browser skill: {}",
+            skill.display()
+        );
+
+        let conversation = store.prompt(&bot, true).unwrap();
+        assert!(
+            !conversation.contains("## The browser"),
+            "the tool is not offered there: {conversation}"
+        );
+        let thread = store.prompt(&bot, false).unwrap();
+        assert!(thread.contains("## The browser"), "{thread}");
+        assert!(
+            thread.contains(skill.to_str().unwrap()),
+            "the path is the one a thread can read: {thread}"
+        );
+        let room = store.prompt_in_collaboration(&bot, &[]).0;
+        assert!(room.contains("## The browser"), "{room}");
     }
 
     #[test]
