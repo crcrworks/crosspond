@@ -13,7 +13,7 @@ impl DocHost {
     /// [`SYNC_PASS_SPACING`] apart, so a job a delivery can't settle (a
     /// store read failing) retries at that pace rather than spinning.
     pub(super) fn spawn_remote_wake_delivery(&self) {
-        if self.inner.config.edge.is_none() {
+        if self.inner.config.edge.is_none() && self.inner.peer_links.get().is_none() {
             return;
         }
         let weak = Arc::downgrade(&self.inner);
@@ -53,7 +53,8 @@ impl DocHost {
                 // chat behind the cursor (its delivery yielded) is owed too.
                 let mut wrapped = after.is_empty();
                 while host.workspace().is_some()
-                    && host.inner.config.edge.is_some()
+                    && (host.inner.config.edge.is_some()
+                        || host.inner.peer_links.get().is_some())
                     && !host.inner.edge_disconnected.load(Ordering::Acquire)
                     && active.len() < 8
                 {
@@ -130,9 +131,7 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
         let Ok(Some(version)) = host.inner.store.sync_job_version(chat, "remote-wake") else {
             return;
         };
-        let Some(edge) = host.inner.config.edge.clone() else {
-            return;
-        };
+        let edge = host.inner.config.edge.clone();
         if host.inner.edge_disconnected.load(Ordering::Acquire) {
             return;
         }
@@ -154,46 +153,90 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
             continue;
         };
         let rows_flushed = host.inner.store.has_pending_chat_updates(chat).ok() == Some(false);
-        let sent = async {
-            let bearer = edge.bearer().await?;
-            let url = format!("{}/device/{target}/nudge", edge.url.trim_end_matches('/'));
-            host.inner
-                .http
-                .post(url)
-                .bearer_auth(bearer)
-                .json(&serde_json::json!({ "chatId": chat }))
-                .timeout(std::time::Duration::from_secs(10))
-                .send()
-                .await
-                .map_err(|err| EngineError::Other(describe_http_error(err)))
-        }
-        .await;
-        let accepted = match sent {
-            Ok(response) if response.status().is_success() => {
-                awaiting_credits = false;
-                true
+        // A paired peer hosts the chat's chat2 room itself: the wake is one
+        // RPC over that pinned link, and the command rows follow through the
+        // room. The edge's `/device/{target}/nudge` route does not exist on a
+        // direct listener, so using it for a peer would leave the host asleep
+        // while its room holds unread rows.
+        let peer = host
+            .inner
+            .peer_links
+            .get()
+            .filter(|links| links.has_peer(&target))
+            .cloned();
+        let accepted = if let Some(peers) = peer {
+            let sent = async {
+                let client = peers
+                    .client(&target)
+                    .await
+                    .map_err(|err| EngineError::Other(err.to_string()))?;
+                client
+                    .call(
+                        zeron_rpc::methods::NUDGE_CHAT,
+                        serde_json::json!({ "chatId": chat }),
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(|err| EngineError::Other(err.to_string()))
             }
-            // Another owner's device (403) or a chat id its room refuses
-            // (400): no retry can change that, so the wake is settled.
-            // Unclaimed (404: not connected yet) and 5xx retry.
-            Ok(response) if matches!(response.status().as_u16(), 400 | 403) => {
-                tracing::warn!(%chat, device = %target, status = response.status().as_u16(), "remote host wake refused; not retrying");
-                true
-            }
-            Ok(response) if response.status().as_u16() == 402 => {
-                if !awaiting_credits {
-                    tracing::warn!(%chat, device = %target, "Cloud wake refused: out of credits; retrying once credits are added");
+            .await;
+            match sent {
+                Ok(()) => {
+                    awaiting_credits = false;
+                    true
                 }
-                awaiting_credits = true;
-                false
+                Err(err) => {
+                    peers.invalidate(&target);
+                    tracing::debug!(%chat, device = %target, %err,
+                        "peer chat wake retrying");
+                    false
+                }
             }
-            Ok(response) => {
-                tracing::debug!(%chat, device = %target, status = response.status().as_u16(), "remote host wake retrying");
-                false
+        } else {
+            let Some(edge) = edge else {
+                return;
+            };
+            let sent = async {
+                let bearer = edge.bearer().await?;
+                let url = format!("{}/device/{target}/nudge", edge.url.trim_end_matches('/'));
+                host.inner
+                    .http
+                    .post(url)
+                    .bearer_auth(bearer)
+                    .json(&serde_json::json!({ "chatId": chat }))
+                    .timeout(std::time::Duration::from_secs(10))
+                    .send()
+                    .await
+                    .map_err(|err| EngineError::Other(describe_http_error(err)))
             }
-            Err(err) => {
-                tracing::debug!(%chat, device = %target, %err, "remote host wake retrying");
-                false
+            .await;
+            match sent {
+                Ok(response) if response.status().is_success() => {
+                    awaiting_credits = false;
+                    true
+                }
+                // Another owner's device (403) or a chat id its room refuses
+                // (400): no retry can change that, so the wake is settled.
+                // Unclaimed (404: not connected yet) and 5xx retry.
+                Ok(response) if matches!(response.status().as_u16(), 400 | 403) => {
+                    tracing::warn!(%chat, device = %target, status = response.status().as_u16(), "remote host wake refused; not retrying");
+                    true
+                }
+                Ok(response) if response.status().as_u16() == 402 => {
+                    if !awaiting_credits {
+                        tracing::warn!(%chat, device = %target, "Cloud wake refused: out of credits; retrying once credits are added");
+                    }
+                    awaiting_credits = true;
+                    false
+                }
+                Ok(response) => {
+                    tracing::debug!(%chat, device = %target, status = response.status().as_u16(), "remote host wake retrying");
+                    false
+                }
+                Err(err) => {
+                    tracing::debug!(%chat, device = %target, %err, "remote host wake retrying");
+                    false
+                }
             }
         };
         if rows_flushed

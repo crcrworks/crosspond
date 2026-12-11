@@ -1358,8 +1358,13 @@ impl WorkspaceHost {
 
     /// Writer discipline: the chat's host is its row's `deviceId`. Unknown chats
     /// are claimable — the first run command claims them via [`Self::claim_chat`].
+    ///
+    /// The row is read through [`Self::chat`], not the local registry alone: a
+    /// chat hosted on a paired peer lives in that peer's read-only replica
+    /// here, and treating "not in my own doc" as "no row, so I may claim it"
+    /// made this engine claim a peer-hosted chat's row and run its commands.
     pub fn is_host(&self, chat_id: &str) -> bool {
-        match self.read(|doc| doc.chat(chat_id)) {
+        match self.chat(chat_id) {
             Ok(Some(chat)) => chat.device_id == self.inner.config.device_id,
             Ok(None) => true,
             Err(err) => {

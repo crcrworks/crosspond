@@ -121,6 +121,10 @@ pub mod methods {
     /// executing, so the doc row arriving later dedupes to a no-op —
     /// exactly-once by construction. Params `{chatId, entry}`.
     pub const RELAY_COMMAND: &str = "RelayCommand";
+    /// Peer nudge: a sender asks the chat's host to open its own chat2 room
+    /// now, so rows this sender pushed there are drained. Params `{chatId}`;
+    /// the command itself still travels as chat2 rows, never as this call.
+    pub const NUDGE_CHAT: &str = "NudgeChat";
     /// A parent engine hands a spawn intent and its bounded bundle to the
     /// target engine, which accepts it idempotently (ADR 0084 §3; slice S4).
     pub const ACCEPT_SPAWN_INTENT: &str = "AcceptSpawnIntent";
@@ -1716,6 +1720,9 @@ pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
             | methods::APPLY_ROW_WRITE
             // The peer delivery fallback for a chat2 host that has no room.
             | methods::RELAY_COMMAND
+            // A peer-hosted chat's host wakes its own chat2 room to drain
+            // rows the sender pushed there.
+            | methods::NUDGE_CHAT
     )
 }
 

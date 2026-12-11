@@ -4393,6 +4393,13 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({ "outcome": outcome }))
             }
+            methods::NUDGE_CHAT => {
+                let p: ChatParams = parse_params(params)?;
+                self.doc_host
+                    .enqueue_wakeup(&p.chat_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({}))
+            }
             methods::APPLY_ROW_WRITE => self.apply_row_write(params),
             methods::FORK_SIDE_CHAT => {
                 #[derive(Deserialize)]

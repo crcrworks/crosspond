@@ -326,6 +326,10 @@ fn the_peer_method_list_and_capability_names_are_gated() {
         zeron_rpc::methods::APPLY_ROW_WRITE,
         &json!({})
     ));
+    assert!(zeron_rpc::peer_allowed(
+        zeron_rpc::methods::NUDGE_CHAT,
+        &json!({})
+    ));
     assert!(!zeron_rpc::peer_allowed(
         zeron_rpc::methods::GET_DIRECT_SYNC,
         &json!({})
@@ -785,6 +789,27 @@ async fn a_command_written_here_runs_once_on_the_peer_that_hosts_the_chat() {
         "B to drain the command written on A",
     )
     .await;
+    // A read the row through its peer replica, so it never takes ownership
+    // and never runs the command itself. A "claim what my own doc lacks"
+    // check made this flip intermittently and the host then never saw it.
+    assert!(
+        !a.core()
+            .doc_host
+            .store()
+            .is_processed(&command)
+            .unwrap_or(false),
+        "the command ran on A instead of the chat's host"
+    );
+    assert_eq!(
+        a.core()
+            .workspace
+            .chat(CHAT)
+            .unwrap()
+            .unwrap()
+            .device_id,
+        "device-b",
+        "A keeps reading the chat as B's after the turn"
+    );
     assert_eq!(
         command_ids(&b, CHAT)
             .into_iter()
