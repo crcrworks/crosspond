@@ -33,10 +33,11 @@ A ◀── peer link (B dialed A, bearer A minted) ── B   registry read onl
 - **Rows have one writer.** The table is in ADR 0084 §2. Replicas are
   pull-only; a foreign write is forwarded (`ApplyRowWrite`) to the owner.
 - **A remote spawn is intent + accept.** A writes `spawn-intents.json`, then
-  one RPC `AcceptSpawnIntent {intent, bundle}`. B persists the intent, claims
-  the spawn id, makes the chat and the thread home, **queues the one `Run`**,
-  and only then writes the `spawnReceipts` row and answers: an accepted
-  receipt always means the brief is durable in the child chat. A writes
+  one RPC `AcceptSpawnIntent {intent, bundle}`. B persists the intent **and
+  the bundle payload**, claims the spawn id, applies the identity copy, makes
+  the chat, **queues the one `Run`**, and only then writes the `spawnReceipts`
+  row and answers: an accepted receipt always means the brief is durable in
+  the child chat, with the bot's identity already on disk. A writes
   `BotThread` from the receipt.
 - **The brief is B's.** A never sends it into the child chat; a mesh thread is
   marked so the supervisor only watches. Follow-ups (ADR 0071) are normal
@@ -233,27 +234,33 @@ or a refusal, with no row written in the target's name by the parent.
   would have been sent. The target-mismatched project/subbot refusals keep
   their wording.
 - `crates/engine/src/spawns.rs` (new): the target's durable accept state under
-  `{store root}/spawns/<spawnId>/` — `intent.json` (atomic write), `claim`
-  (`create_new`) — and `recover()`: for every claim without a receipt row,
-  replay the accept steps in the fixed order (chat → queue → receipt), or
-  write an `expired` refusal when the queue does not exist and the deadline
-  has passed. `recover()` runs at assembly **before** the command drain.
-  Every step is idempotent: `create_chat_hosted` returns OK for an existing
-  row, the queue step skips an entry with the intent's `message_id` already in
-  the chat doc, and the receipt row is keyed by `spawnId`. A claim whose
-  receipt exists is complete and is never replayed; a duplicate RPC resumes a
-  claim without one and returns the stored receipt when there is one. Recovery
-  and the RPC handler serialize on one in-process lock per `spawnId`, so a
-  duplicate arriving while recovery is replaying waits rather than racing it.
+  `{store root}/spawns/<spawnId>/` — `intent.json`, `bundle.json` (the whole
+  `SpawnBundle`, file bytes and hashes, not only its manifest; both atomic
+  writes before the claim), `claim` (`create_new`) — and `recover()`: for
+  every claim without a receipt row, replay the accept steps in the fixed
+  order (**identity → chat → queue → receipt**), or write an `expired` refusal
+  when the queue does not exist and the deadline has passed. `recover()` runs
+  at assembly **before** the command drain. A bundle that is missing or fails
+  its hashes is a `refused` receipt, never a replay that starts the run
+  without the bot's identity. Every step is idempotent: applying the copy
+  re-verifies and overwrites the same paths, `create_chat_hosted` returns OK
+  for an existing row, the queue step skips an entry with the intent's
+  `message_id` already in the chat doc, and the receipt row is keyed by
+  `spawnId`. A claim whose receipt exists is complete and is never replayed; a
+  duplicate RPC resumes a claim without one and returns the stored receipt
+  when there is one. Recovery and the RPC handler serialize on one in-process
+  lock per `spawnId`, so a duplicate arriving while recovery is replaying
+  waits rather than racing it.
 - `crates/engine/src/rpc/spawn.rs` (new): the target's
-  `AcceptSpawnIntent` handler — persist the intent, claim, derive `chat_id =
-  thread-<spawnId>`, create the chat row (target authority), materialize the
-  identity (S5), queue the one `Run` with the intent's `message_id`, write the
-  receipt row, answer the receipt. The order is the ADR's and recovery
-  replays it; it is never reordered to write the receipt before the run. A
+  `AcceptSpawnIntent` handler — persist the intent and the bundle payload,
+  claim, derive `chat_id = thread-<spawnId>`, apply the identity copy (S5),
+  create the chat row (target authority), queue the one `Run` with the
+  intent's `message_id`, write the receipt row, answer the receipt. The order
+  is the ADR's and recovery replays it; it is never reordered to write the
+  receipt before the run, and identity is applied before the run exists. A
   `#[doc(hidden)]` test hook (e.g. `set_spawn_failpoint`) lets the mesh spike
-  stop the handler after the claim or after the queue, so the crash windows
-  are exercised rather than argued.
+  stop the handler after the claim, after the identity, or after the queue, so
+  the crash windows are exercised rather than argued.
 - `crates/engine/src/bot_threads.rs`: the supervisor's `send` path is skipped
   for a row with `spawn_id`; `sent_at` comes from the receipt; settle and
   report are unchanged (they already read the replicated session row and the
@@ -280,7 +287,11 @@ the home.
   `workflows/*.yaml|*.md`), regular files only, no symlink escaping the home,
   the explicit limits, and a manifest of `{path, sha256, bytes}`. Over-limit
   is a named refusal, not a truncation. `apply(spawn_dir, bundle)` verifies
-  every hash before writing.
+  every hash before writing, and is the same function the RPC and
+  `spawns::recover()` call — the target persists the payload before it claims
+  (S4), so a replay applies the bytes it received, not a parent that may be
+  gone. A payload that is missing or does not verify is a refusal receipt,
+  never a run on a partial identity.
 - `crates/engine/src/spawn_identity.rs` (new, or a small store beside it):
   `spawns/<spawnId>/identity.json` holding the intent's bot/subbot row
   snapshot (the absolute `home` on the parent is recorded but never used),
@@ -317,10 +328,11 @@ survives restarts on either side.
   command; assert it reopens the row and the result comes back once.
 - Boot: A restarts mid-thread → its intents and thread rows are on disk; the
   reconcile pass adopts/continues. B restarts mid-accept → `spawns::recover()`
-  runs before the drain and completes the claim (chat → queue → receipt) or
-  writes the expired refusal; B restarts mid-turn → its own boot recovery
-  aborts the dead run and the session row says so; A settles from that row,
-  or stays open while the row is stale (ADR 0030's rule).
+  runs before the drain and completes the claim (identity → chat → queue →
+  receipt) from the persisted intent and bundle, or writes the expired
+  refusal; B restarts mid-turn → its own boot recovery aborts the dead run and
+  the session row says so; A settles from that row, or stays open while the
+  row is stale (ADR 0030's rule).
 
 **Done when.** `a_parent_restart_mid_thread_still_reports_once`,
 `a_follow_up_on_a_remote_thread_reopens_it_and_reports_once`,
@@ -395,19 +407,23 @@ No phone, no account, no tailnet.
    result arrives once. Proves the durable-intent half of §3 and that
    recovery is adoption, not a second spawn.
 6. `a_crash_between_the_claim_and_the_run_is_completed_by_boot_recovery`.
-   Set the target failpoint after the claim, deliver the intent, then drop and
-   re-assemble B's runtime on the same data dir. Assert before recovery: one
-   claim, no chat, no run, no receipt, and A still pending. After recovery:
-   one chat, the brief queued once, an accepted receipt replicated, A adopts a
-   `BotThread`, and one result turn lands. Repeating the delivery returns the
-   same receipt and runs nothing again. Proves §3.5's order and replay rule
-   for the window the review named.
+   Set the target failpoint after the claim (before the identity is applied),
+   deliver the intent, then drop and re-assemble B's runtime on the same data
+   dir. Assert before recovery: one claim, no identity copy, no chat, no run,
+   no receipt, and A still pending. After recovery: the
+   `{data}/bots/<botId>/spawns/<spawnId>/` copy exists with the allow-listed
+   files and `BOTS.md`/`MEMORY.md`, the queued brief carries the home-copy
+   note, one chat, the brief queued once, an accepted receipt replicated, A
+   adopts a `BotThread`, and one result turn lands. Repeating the delivery
+   returns the same receipt and runs nothing again. Proves §3.5's order and
+   replay rule, including the identity half, for the window the review
+   named.
 7. `a_crash_between_the_run_and_the_receipt_does_not_run_the_brief_twice`.
    Set the failpoint after the queue, restart B the same way. Assert: one chat,
-   one queued command, no receipt before recovery; after recovery one accepted
-   receipt, the brief still runs exactly once, and A reports once. Proves the
-   receipt is a completion marker written after the durable driver, not a
-   promise.
+   the identity copy already present, one queued command, no receipt before
+   recovery; after recovery one accepted receipt, the brief still runs exactly
+   once, and A reports once. Proves the receipt is a completion marker written
+   after the identity and the durable driver, not a promise.
 
 **After the gate.** Two more cases belong to S6 and can land with it: a parent
 restart mid-thread (row + intent on disk, B keeps running, A settles once) and
@@ -475,15 +491,18 @@ host queued the brief".
 The target keeps, under its store root:
 
 ```
-{store root}/spawns/<spawnId>/intent.json   the intent + bundle manifest (atomic write)
+{store root}/spawns/<spawnId>/intent.json   the intent (atomic write)
+{store root}/spawns/<spawnId>/bundle.json   the whole SpawnBundle: file bytes + hashes (atomic write)
 {store root}/spawns/<spawnId>/claim         create_new; "this accept started"
 {data}/bots/<botId>/spawns/<spawnId>/       the thread-scoped identity copy (S5)
 ```
 
 There is no `done` file: the `spawnReceipts` row is the completion marker. A
 claim without a receipt is an accept to replay at assembly (before the command
-drain); a claim with one is complete. Replay order is chat → queue → receipt,
-and each step checks its own pre-state, so the two crash windows in §2 close.
+drain); a claim with one is complete. Replay order is identity → chat → queue
+→ receipt, and each step checks its own pre-state, so the two crash windows in
+§2 close. `bundle.json` is written before the claim precisely so the identity
+replay never needs the parent.
 
 ## 4. Migration and compatibility
 

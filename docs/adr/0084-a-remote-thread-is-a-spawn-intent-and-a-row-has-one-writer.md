@@ -204,35 +204,47 @@ written in someone else's name:
 5. **The target accepts idempotently, and queues the brief before it says so.**
    The order is fixed, and every step is idempotent so a crash anywhere can be
    replayed:
-   a. **Persist the intent** (`spawns/<spawnId>/intent.json`, an atomic write).
+   a. **Persist the intent and the bundle payload** (`spawns/<spawnId>/intent.json`
+      and `spawns/<spawnId>/bundle.json`, each an atomic write, before the
+      claim). The payload is the whole `SpawnBundle`, file bytes and hashes
+      included — not only its manifest — because recovery has to be able to
+      apply the same identity the RPC carried. A rebuild from the parent is not
+      an option: the target may be replaying while the parent is gone, and the
+      thread must run the identity it was born with.
    b. **Claim the spawn** (`spawns/<spawnId>/claim`, created with
       `create_new`), and derive the child chat's id from it
       (`thread-<spawnId>`), so a duplicate cannot make a second chat, session
       or run. An existing claim is resumed, never re-created.
-   c. **Materialize the thread home and create the child chat row** (target
-      authority: `device_id` = target, `parentChatId` = the bot's
-      conversation, `botId`, `subbotId`, space/cwd;
-      `create_chat_hosted` already returns OK for an existing row).
-   d. **Queue the one `Run`** (the intent's `messageId`) into the child chat's
+   c. **Apply the identity copy** from the persisted bundle into the thread home
+      (`{data}/bots/<botId>/spawns/<spawnId>/`), verifying every file's hash
+      and the manifest's limits before anything runs. A bundle that does not
+      verify is a refusal (a `refused` receipt naming the bad file), never a
+      run with a partial identity.
+   d. **Create the child chat row** (target authority: `device_id` = target,
+      `parentChatId` = the bot's conversation, `botId`, `subbotId`,
+      space/cwd; `create_chat_hosted` already returns OK for an existing row).
+   e. **Queue the one `Run`** (the intent's `messageId`) into the child chat's
       doc. This is the durable driver of the work: the command entry is in the
       doc's store and is re-drained on the next open, as any pending command
       is. Queueing checks for an existing entry with that id first, so a replay
       does not append a second one; the processed ledger then makes execution
       of a duplicate a no-op.
-   e. **Write the `spawnReceipts` row** (target authority) — `accepted` with
+   f. **Write the `spawnReceipts` row** (target authority) — `accepted` with
       the child's id and the home path, or `refused`/`expired` with the reason.
-      The receipt is written only after the run is durable, so an accepted
-      receipt is a statement that the brief will run, not a promise to queue
-      it later.
-   f. The claim is complete once its receipt exists; there is no separate
+      The receipt is written only after the identity is applied and the run is
+      durable, so an accepted receipt is a statement that the brief will run
+      as that bot, not a promise to queue it later.
+   g. The claim is complete once its receipt exists; there is no separate
       "done" state to lose.
 
    **Recovery is replay, and it runs before the command drain.** At assembly,
    every `spawns/*/claim` without a receipt row is completed in the order
-   above. If the queued command is already in the child chat's doc, the replay
-   writes the accepted receipt and does not queue again — even if the
-   intent's deadline has passed, because the run is already durable and a
-   refusal at that point would be a lie. If it is not queued and the deadline
+   above — identity, chat, queue, receipt — from the persisted intent and
+   bundle. An unreadable or unverifiable bundle is a refusal receipt, not a
+   run without its identity. If the queued command is already in the child
+   chat's doc, the replay writes the accepted receipt and does not queue
+   again — even if the intent's deadline has passed, because the run is
+   already durable and a refusal at that point would be a lie. If it is not queued and the deadline
    has passed, the replay writes an `expired` refusal (no run) instead. A
    duplicate delivery of a claim whose receipt exists returns the stored
    receipt unchanged; a duplicate whose receipt does not exist resumes the
@@ -315,9 +327,11 @@ a **read-only identity bundle**:
   that leave the home.
 - **Materialized as a thread-scoped copy** —
   `{data}/bots/<botId>/spawns/<spawnId>/` (or the subbot's), never the bot's
-  canonical home on the target. The intent's row snapshot and this copy are
-  what the run reads; the target's replica of the bot row is for display and
-  live reads, not for starting the work. The prompt says what that is: this
+  canonical home on the target, applied from the bundle the target persisted
+  before it claimed the spawn (so recovery applies the same bytes, not a
+  parent that may be gone). The intent's row snapshot and this copy are what
+  the run reads; the target's replica of the bot row is for display and live
+  reads, not for starting the work. The prompt says what that is: this
   thread is on `<device name>`, its home is a copy taken at spawn, and what it
   writes here does not reach the bot's home — durable findings belong in the
   final report.
