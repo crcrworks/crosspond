@@ -10,6 +10,7 @@
 //! answers as itself, a wrong token or pin never gets a method through, and
 //! a local-only method is refused to a peer.
 
+use futures::StreamExt as _;
 use serde_json::json;
 use std::time::Duration;
 use zeron_engine::direct_hosts_book::{HostBook, PairedHostRecord};
@@ -194,7 +195,10 @@ async fn a_peer_call_crosses_pinned_direct_links() {
     )
     .await
     .expect("the revoked peer's dial terminates");
-    assert!(redial.is_err(), "a revoked bearer cannot re-dial: {redial:?}");
+    assert!(
+        redial.is_err(),
+        "a revoked bearer cannot re-dial: {redial:?}"
+    );
 
     a.shutdown().await;
     b.shutdown().await;
@@ -711,7 +715,13 @@ async fn create_chat_on(engine: &EngineRuntime, chat: &str) {
     engine
         .core()
         .workspace
-        .create_chat(chat, None, Some(&device), Some(chat_config()), Some("/tmp".into()))
+        .create_chat(
+            chat,
+            None,
+            Some(&device),
+            Some(chat_config()),
+            Some("/tmp".into()),
+        )
         .expect("create the chat on its host");
 }
 
@@ -801,12 +811,7 @@ async fn a_command_written_here_runs_once_on_the_peer_that_hosts_the_chat() {
         "the command ran on A instead of the chat's host"
     );
     assert_eq!(
-        a.core()
-            .workspace
-            .chat(CHAT)
-            .unwrap()
-            .unwrap()
-            .device_id,
+        a.core().workspace.chat(CHAT).unwrap().unwrap().device_id,
         "device-b",
         "A keeps reading the chat as B's after the turn"
     );
@@ -897,9 +902,14 @@ async fn the_peer_transcript_arrives_after_a_forced_socket_drop_without_duplicat
     let total = ids.len();
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(total, ids.len(), "a row arrived twice across the reconnect: {ids:?}");
+    assert_eq!(
+        total,
+        ids.len(),
+        "a row arrived twice across the reconnect: {ids:?}"
+    );
     assert!(
-        peer.iter().any(|entry| entry.role == zeron_doc::MessageRole::Assistant),
+        peer.iter()
+            .any(|entry| entry.role == zeron_doc::MessageRole::Assistant),
         "B's answer ran and reached A"
     );
 
@@ -964,6 +974,21 @@ async fn s4_bot(engine: &EngineRuntime) {
 
 fn bot_home(engine: &EngineRuntime, bot_id: &str) -> std::path::PathBuf {
     engine.core().repos.data_dir().join("bots").join(bot_id)
+}
+
+/// The identity bundle a spawn from `engine` would send for `bot_id` (S5): the
+/// same composition the RPC does, so a duplicate delivery carries the real
+/// payload rather than a hand-built one.
+fn compose_for(engine: &EngineRuntime, bot_id: &str) -> zeron_proto::spawn::SpawnBundle {
+    let bot = engine
+        .core()
+        .workspace
+        .bot(bot_id)
+        .expect("read bots")
+        .expect("the bot row");
+    let library = zeron_engine::bot_skills::SkillLibrary::new(engine.core().repos.data_dir());
+    zeron_engine::spawn_bundle::compose(&bot, &bot_home(engine, bot_id), &library)
+        .expect("the bundle")
 }
 
 fn thread_rows(engine: &EngineRuntime) -> Vec<zeron_proto::bot_thread::BotThread> {
@@ -1175,7 +1200,9 @@ async fn a_remote_spawn_cannot_inherit_a_project_that_lives_here() {
         "the refusal names the project: {refused}"
     );
     assert!(
-        thread_rows(&a).iter().all(|row| row.device_id != "device-b"),
+        thread_rows(&a)
+            .iter()
+            .all(|row| row.device_id != "device-b"),
         "a refused remote placement writes no thread row"
     );
 
@@ -1282,7 +1309,7 @@ async fn a_duplicate_intent_returns_the_same_receipt() {
         .get(&spawn_id)
         .expect("the parent's intent")
         .intent;
-    let bundle = zeron_engine::spawns::compose_bundle(&bot_home(&a, S4_BOT)).expect("the bundle");
+    let bundle = compose_for(&a, S4_BOT);
     let first = call_peer(
         &a,
         &b.core().device_id,
@@ -1664,7 +1691,7 @@ async fn a_crash_between_the_claim_and_the_run_is_completed_by_boot_recovery() {
         .get(&spawn_id)
         .unwrap()
         .intent;
-    let bundle = zeron_engine::spawns::compose_bundle(&bot_home(&a, S4_BOT)).unwrap();
+    let bundle = compose_for(&a, S4_BOT);
     let again = call_peer(
         &a,
         &b.core().device_id,
@@ -1865,4 +1892,436 @@ fn walkdir(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
         }
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// S5 — the spawn bundle and the thread-scoped identity
+// ---------------------------------------------------------------------------
+
+/// A harness that records what a run was handed, so the mesh test can read the
+/// thread's copy the way its run does: the prompt it was given and the folder
+/// it stands in. Registered over the mock by id, after assembly.
+struct Recorder {
+    requests: std::sync::Arc<std::sync::Mutex<Vec<zeron_proto::RunRequest>>>,
+}
+
+#[async_trait::async_trait]
+impl zeron_harness::Harness for Recorder {
+    fn id(&self) -> HarnessId {
+        HarnessId::Mock
+    }
+    fn display_name(&self) -> &str {
+        "Recorder"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> zeron_proto::SteeringMode {
+        zeron_proto::SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[zeron_proto::ReasoningLevel] {
+        &[zeron_proto::ReasoningLevel::Medium]
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    async fn models(&self) -> Result<Vec<zeron_proto::Model>, zeron_harness::HarnessError> {
+        Ok(vec![zeron_proto::Model {
+            default: true,
+            id: "mock-1".into(),
+            label: "Mock 1".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![zeron_proto::ReasoningLevel::Medium],
+            options: vec![],
+        }])
+    }
+    async fn run(
+        &self,
+        request: zeron_proto::RunRequest,
+        _controls: zeron_harness::RunControls,
+    ) -> Result<
+        futures::stream::BoxStream<
+            'static,
+            Result<zeron_proto::AgentEvent, zeron_harness::HarnessError>,
+        >,
+        zeron_harness::HarnessError,
+    > {
+        self.requests.lock().expect("lock").push(request);
+        let events = vec![
+            Ok(zeron_proto::AgentEvent::TextDelta {
+                text: "the remote thread's answer".into(),
+            }),
+            Ok(zeron_proto::AgentEvent::Done {
+                status: zeron_proto::DoneStatus::Completed,
+                result: None,
+                error: None,
+                session_id: Some("mesh-thread".into()),
+            }),
+        ];
+        Ok(futures::stream::iter(events).boxed())
+    }
+}
+
+fn record_runs(
+    engine: &EngineRuntime,
+) -> std::sync::Arc<std::sync::Mutex<Vec<zeron_proto::RunRequest>>> {
+    let requests: std::sync::Arc<std::sync::Mutex<Vec<zeron_proto::RunRequest>>> =
+        std::sync::Arc::default();
+    engine
+        .core()
+        .registry
+        .register(std::sync::Arc::new(Recorder {
+            requests: requests.clone(),
+        }));
+    requests
+}
+
+/// B's thread-scoped home for a spawn (`{data}/bots/<owner>/spawns/<id>`).
+fn thread_copy(engine: &EngineRuntime, bot_id: &str, spawn_id: &str) -> std::path::PathBuf {
+    bot_home(engine, bot_id).join("spawns").join(spawn_id)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bundle_over_the_limit_is_refused_by_name() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    // One file over the per-file limit: the refusal names it and the number.
+    std::fs::write(
+        bot_home(&a, S4_BOT).join("memory").join("huge.md"),
+        vec![b'x'; 600 * 1024],
+    )
+    .unwrap();
+    let error = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("an over-limit file is refused");
+    assert!(
+        error.contains("huge.md") && error.contains("512"),
+        "the refusal names the file and the limit: {error}"
+    );
+
+    // And the whole bundle over 4 MiB is refused too, not truncated: nine
+    // 500 KiB files are 4.4 MiB.
+    std::fs::remove_file(bot_home(&a, S4_BOT).join("memory").join("huge.md")).unwrap();
+    for index in 0..9 {
+        std::fs::write(
+            bot_home(&a, S4_BOT)
+                .join("memory")
+                .join(format!("bulk-{index}.md")),
+            vec![b'x'; 500 * 1024],
+        )
+        .unwrap();
+    }
+    let error = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("an over-limit bundle is refused");
+    assert!(
+        error.contains("4 MiB"),
+        "the refusal names the bundle limit: {error}"
+    );
+
+    // Nothing was claimed on either side: the parent wrote no intent, and the
+    // target made no chat.
+    assert_eq!(
+        a.core()
+            .doc_host
+            .spawn_intents()
+            .map(|intents| intents.pending_of_bot(S4_BOT))
+            .unwrap_or_default(),
+        0,
+        "a refused bundle writes no intent"
+    );
+    assert!(
+        !b.core()
+            .workspace
+            .read_chats()
+            .unwrap_or_default()
+            .iter()
+            .any(|chat| chat.parent_chat_id.as_deref() == Some(S4_CONVERSATION)),
+        "the target made no chat"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_allow_listed_files_travel() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    let home = bot_home(&a, S4_BOT);
+    std::fs::create_dir_all(home.join("workflows")).unwrap();
+    std::fs::create_dir_all(home.join(".agents/skills/mine")).unwrap();
+    std::fs::create_dir_all(home.join("assets")).unwrap();
+    std::fs::write(home.join(".env"), "TOKEN=shh").unwrap();
+    std::fs::write(home.join("assets").join("huge.bin"), vec![9u8; 700 * 1024]).unwrap();
+    std::fs::write(
+        home.join("workflows").join("development.yaml"),
+        "id: development\n",
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(".agents/skills/mine").join("SKILL.md"),
+        "---\nname: mine\ndescription: private\n---\n\nprivate words\n",
+    )
+    .unwrap();
+    // An attached shared skill: the definition lives in this device's library,
+    // and only its content may travel.
+    let library = a.core().repos.data_dir().join("skills").join("review");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(
+        library.join("SKILL.md"),
+        "---\nname: review\ndescription: shared\n---\n\nshared review words\n",
+    )
+    .unwrap();
+    rpc(
+        &a,
+        zeron_rpc::methods::SET_BOT_SKILLS,
+        json!({ "botId": S4_BOT, "skills": ["review"] }),
+    )
+    .await
+    .expect("attach the shared skill");
+
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect("the spawn is accepted");
+    let spawn_id = spawned["spawnId"].as_str().unwrap().to_string();
+    wait_for_peer_sync(
+        || thread_copy(&b, S4_BOT, &spawn_id).join("BOTS.md").is_file(),
+        "the identity copy on the target",
+    )
+    .await;
+    let copy = thread_copy(&b, S4_BOT, &spawn_id);
+
+    assert!(copy.join("BOTS.md").is_file());
+    assert!(copy.join("MEMORY.md").is_file());
+    assert!(copy.join("memory/parser.md").is_file());
+    assert!(copy.join("workflows/development.yaml").is_file());
+    assert!(copy.join(".agents/skills/mine/SKILL.md").is_file());
+    // The shared definition travelled by content, as a real file rather than a
+    // link into a library this machine does not have.
+    let shared = copy.join(".agents/skills/review/SKILL.md");
+    assert!(shared.is_file(), "the attached shared skill travelled");
+    assert!(
+        !std::fs::symlink_metadata(&shared).unwrap().is_symlink(),
+        "a shared skill is materialized, not linked"
+    );
+    assert!(
+        std::fs::read_to_string(&shared)
+            .unwrap()
+            .contains("shared review words")
+    );
+    // The allow-list held: a secret and a binary stayed behind.
+    assert!(!copy.join(".env").exists(), "a .env does not travel");
+    assert!(
+        !walkdir(&copy).iter().any(|path| path.ends_with("huge.bin")),
+        "a binary outside the allow-list does not travel"
+    );
+    assert!(!copy.join("assets").exists());
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remote_thread_reads_its_copy_and_its_memory_write_never_reaches_the_bots_home() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    let requests = record_runs(&b);
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect("the spawn is accepted");
+    let spawn_id = spawned["spawnId"].as_str().unwrap().to_string();
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    wait_for_peer_sync(
+        || {
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|request| request.prompt.contains(S4_BRIEF))
+        },
+        "the target to run the brief",
+    )
+    .await;
+
+    let copy = thread_copy(&b, S4_BOT, &spawn_id);
+    let request = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|request| request.prompt.contains(S4_BRIEF))
+        .cloned()
+        .expect("the thread's run");
+    // The run stands in the copy, and its prompt is the copied identity.
+    assert_eq!(request.cwd, copy.to_string_lossy());
+    assert!(
+        request.prompt.contains("the parser lives in parser/"),
+        "the copied MEMORY.md is the run's memory: {}",
+        request.prompt
+    );
+    assert!(
+        request
+            .prompt
+            .contains(&copy.join("BOTS.md").to_string_lossy().into_owned()),
+        "the prompt names the copy as the home: {}",
+        request.prompt
+    );
+    // The brief says where it runs and that the copy is not the bot's home.
+    assert!(
+        user_briefs(&b, &child, S4_BRIEF) == 1 && {
+            let notes = entries(&b, &child);
+            notes.iter().any(|entry| {
+                entry.parts.iter().any(|part| {
+                    matches!(
+                        part,
+                        zeron_doc::MessagePart::Text { text, .. }
+                            if text.contains("home is a copy taken at spawn")
+                                && text.contains("device-b")
+                    )
+                })
+            })
+        },
+        "the brief carries the target's own note"
+    );
+    // What the thread writes stays in the copy: `MEMORY.md` there is its own,
+    // and the bot's home on A is untouched.
+    let before = std::fs::read_to_string(bot_home(&a, S4_BOT).join("MEMORY.md")).unwrap();
+    std::fs::write(copy.join("MEMORY.md"), "- learned on the build machine\n").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(bot_home(&a, S4_BOT).join("MEMORY.md")).unwrap(),
+        before,
+        "a memory write in the copy never reaches the bot's home"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_mcp_server_is_named_not_dropped_silently() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    // A server this device holds and attaches to the bot; B has none of it.
+    let listed = rpc(
+        &a,
+        zeron_rpc::methods::UPSERT_MCP_SERVER,
+        json!({
+            "name": "linear_work",
+            "transport": "stdio",
+            "command": "/bin/cat",
+            "args": [],
+        }),
+    )
+    .await
+    .expect("upsertMcpServer");
+    let id = listed["servers"]
+        .as_array()
+        .expect("servers")
+        .iter()
+        .find(|server| server["name"] == json!("linear_work"))
+        .and_then(|server| server["id"].as_str())
+        .expect("the server it just wrote")
+        .to_string();
+    rpc(
+        &a,
+        zeron_rpc::methods::SET_BOT_MCP_SERVERS,
+        json!({ "botId": S4_BOT, "mcpServers": [id] }),
+    )
+    .await
+    .expect("attach the server");
+
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect("the spawn is accepted without its server");
+    let spawn_id = spawned["spawnId"].as_str().unwrap().to_string();
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+
+    // The receipt says so, by name, rather than the run discovering it.
+    wait_for_peer_sync(
+        || {
+            b.core()
+                .workspace
+                .spawn_receipt(&spawn_id)
+                .ok()
+                .flatten()
+                .is_some_and(|receipt| receipt.problems.iter().any(|problem| problem.contains(&id)))
+        },
+        "the target's receipt to name the missing server",
+    )
+    .await;
+    let receipt = b
+        .core()
+        .workspace
+        .spawn_receipt(&spawn_id)
+        .unwrap()
+        .expect("the receipt");
+    assert!(receipt.accepted);
+    assert_eq!(
+        receipt.problems,
+        vec![format!("the MCP server `{id}` is not on `device-b`")]
+    );
+
+    // And the thread's brief says the same, so its run reads it and reports.
+    wait_for_peer_sync(
+        || {
+            entries(&b, &child).iter().any(|entry| {
+                entry.parts.iter().any(|part| {
+                    matches!(
+                        part,
+                        zeron_doc::MessagePart::Text { text, .. } if text.contains(&id)
+                    )
+                })
+            })
+        },
+        "the brief to name the missing server",
+    )
+    .await;
+
+    a.shutdown().await;
+    b.shutdown().await;
 }

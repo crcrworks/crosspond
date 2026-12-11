@@ -107,6 +107,8 @@ pub mod settings_bot;
 pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
+pub mod spawn_bundle;
+pub mod spawn_identity;
 pub mod spawns;
 pub mod subbots;
 pub mod tasks;
@@ -663,6 +665,9 @@ impl EngineCore {
         let mcp_servers =
             mcp_servers::McpServers::new(&profile, data_dir, &device_id, edge.as_ref());
         sessions.set_mcp_servers(mcp_servers.clone());
+        // A remote accept names the MCP servers this device does not have
+        // (ADR 0084 §5): the spawn store reads this device's own set.
+        spawns.set_mcp_servers(mcp_servers.clone());
         sessions.set_doc_host(doc_host.clone());
         // The workflow ledger is wired before boot recovery: a turn revived
         // there asks the run it walks where it works (issue #297), and the

@@ -666,6 +666,7 @@ impl BotStore {
                 &[],
                 None,
                 None,
+                None,
             )
             .0)
     }
@@ -684,6 +685,7 @@ impl BotStore {
             &[],
             None,
             None,
+            None,
         )
     }
 
@@ -698,12 +700,41 @@ impl BotStore {
         projects: &[LinkedProject],
         workspace: Option<&LinkedProject>,
     ) -> (String, Vec<PathBuf>) {
+        self.prompt_as_subbot_in(None, bot, subbot, parent, projects, workspace)
+    }
+
+    /// [`Self::prompt_as_subbot`] read from a home other than the subbot's on
+    /// this device: a mesh thread's bounded copy (ADR 0084 §5). The memory
+    /// policy is the subbot's, but the folder it reads is the copy.
+    pub fn prompt_as_subbot_in_home(
+        &self,
+        home: &Path,
+        bot: &Bot,
+        subbot: &Subbot,
+        parent: &Bot,
+        projects: &[LinkedProject],
+        workspace: Option<&LinkedProject>,
+    ) -> (String, Vec<PathBuf>) {
+        self.prompt_as_subbot_in(Some(home), bot, subbot, parent, projects, workspace)
+    }
+
+    fn prompt_as_subbot_in(
+        &self,
+        home: Option<&Path>,
+        bot: &Bot,
+        subbot: &Subbot,
+        parent: &Bot,
+        projects: &[LinkedProject],
+        workspace: Option<&LinkedProject>,
+    ) -> (String, Vec<PathBuf>) {
         // Memory is the subbot's policy, not its folder's (ADR 0046, amendment
         // 2026-12-03): `inherit` reads and writes the parent bot's, `own` its
         // own home — with what it learns about one bot's sites filed under that
         // bot when it is shared — and `off` reads nothing at all.
         let memory = subbot.memory_owner_id(parent).map(|owner| MemorySource {
-            home: self.home(owner),
+            home: home
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.home(owner)),
             site_scope: subbot.scopes_memory_by_bot().then(|| parent.id.clone()),
         });
         if bot.is_archived() {
@@ -716,6 +747,7 @@ impl BotStore {
             workspace,
             memory.as_ref(),
             None,
+            home,
         )
     }
 
@@ -729,7 +761,7 @@ impl BotStore {
         bot: &Bot,
         projects: &[LinkedProject],
     ) -> (String, Vec<PathBuf>) {
-        self.prompt_for(bot, Situation::Collaboration, projects, None, None)
+        self.prompt_for(bot, Situation::Collaboration, projects, None, None, None)
     }
 
     /// The same prompt, with the projects this bot may work in resolved for
@@ -768,6 +800,28 @@ impl BotStore {
             projects,
             workspace,
             subbots,
+            None,
+        )
+    }
+
+    /// [`Self::prompt_with_links_and_subbots`] read from a home other than the
+    /// bot's on this device: a mesh thread's bounded copy (ADR 0084 §5).
+    pub fn prompt_with_links_and_subbots_in_home(
+        &self,
+        home: &Path,
+        bot: &Bot,
+        main_conversation: bool,
+        projects: &[LinkedProject],
+        workspace: Option<&LinkedProject>,
+        subbots: Option<&[Subbot]>,
+    ) -> (String, Vec<PathBuf>) {
+        self.prompt_for(
+            bot,
+            Situation::of_conversation(main_conversation),
+            projects,
+            workspace,
+            subbots,
+            Some(home),
         )
     }
 
@@ -778,16 +832,27 @@ impl BotStore {
         projects: &[LinkedProject],
         workspace: Option<&LinkedProject>,
         subbots: Option<&[Subbot]>,
+        home: Option<&Path>,
     ) -> (String, Vec<PathBuf>) {
         if bot.is_archived() {
             return (String::new(), Vec::new());
         }
         // A bot's own turns remember with itself: one home, one memory.
         let memory = MemorySource {
-            home: self.home(&bot.id),
+            home: home
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.home(&bot.id)),
             site_scope: None,
         };
-        self.assemble(bot, situation, projects, workspace, Some(&memory), subbots)
+        self.assemble(
+            bot,
+            situation,
+            projects,
+            workspace,
+            Some(&memory),
+            subbots,
+            home,
+        )
     }
 
     fn assemble(
@@ -798,6 +863,7 @@ impl BotStore {
         workspace: Option<&LinkedProject>,
         memory_source: Option<&MemorySource>,
         subbots: Option<&[Subbot]>,
+        home_override: Option<&Path>,
     ) -> (String, Vec<PathBuf>) {
         let main_conversation = situation == Situation::Conversation;
         let name = bot.name.trim();
@@ -806,7 +872,9 @@ impl BotStore {
         } else {
             name
         };
-        let home = self.home(&bot.id);
+        let home = home_override
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| self.home(&bot.id));
         let mut problems: Vec<PathBuf> = Vec::new();
         let memory = match memory_source {
             Some(source) => self.section_in(&source.home, MEMORY_FILE, &mut problems),
@@ -880,7 +948,7 @@ impl BotStore {
             out.push_str(&format!("\n{}\n", thread_brief_note()));
         }
         if main_conversation || matches!(situation, Situation::Collaboration | Situation::Subbot) {
-            let instructions = self.section(bot, INSTRUCTIONS_FILE, &mut problems);
+            let instructions = self.section_in(&home, INSTRUCTIONS_FILE, &mut problems);
             if !instructions.trim().is_empty() {
                 out.push_str(&format!(
                     "\n## Your instructions\n\n{}\n",
@@ -1044,13 +1112,6 @@ impl BotStore {
                 scope = scope,
             ));
         }
-    }
-
-    /// One home file for the prompt: empty when it is absent, and recorded in
-    /// `problems` when it exists but cannot be read.
-    fn section(&self, bot: &Bot, name: &str, problems: &mut Vec<PathBuf>) -> String {
-        let home = self.home(&bot.id);
-        self.section_in(&home, name, problems)
     }
 
     /// The same file, read out of `home` — the bot's own, or a subbot's (or a

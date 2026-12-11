@@ -1223,6 +1223,13 @@ impl EngineRpc {
         if let Some(calling) = super::bot_threads::calling_chat() {
             match self.doc_host.run_memory(&calling) {
                 Some(crate::doc_host::RunMemory::Folder(owner)) => p.bot_id = Some(owner),
+                Some(crate::doc_host::RunMemory::SpawnCopy(home)) => {
+                    return Err(RpcError::Failed(format!(
+                        "this thread's memory is a copy taken at spawn ({}): read its `MEMORY.md` \
+                         and `memory/` files directly; nothing written there reaches the bot's home",
+                        home.display()
+                    )));
+                }
                 Some(crate::doc_host::RunMemory::Off(name)) => {
                     return Err(keeps_no_memory(&name));
                 }
