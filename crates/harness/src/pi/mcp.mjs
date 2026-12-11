@@ -31,19 +31,35 @@ export function toolCallTimeoutMessage(params, bound) {
 
 export default function (pi) {
   const config = JSON.parse(process.env.ZERON_PI_MCP);
-  let child, lines, nextId = 0;
+  let child, lines, nextId = 0, connecting, stopped = false;
   const pending = new Map();
   function fail(error) {
     for (const request of [...pending.values()]) request.reject(error);
   }
-  function close() {
-    fail(new Error("Zeron MCP connection closed"));
-    lines?.close();
-    child?.kill();
+  /// The child is gone: stop pointing at it, fail what it owed, and let the
+  /// next call start a fresh one. Guarded by identity so a late exit from an
+  /// old child can never clear the connection that replaced it.
+  function forget(owned, error) {
+    if (child !== owned) return;
     child = undefined;
+    lines?.close();
+    lines = undefined;
+    owned.kill();
+    fail(error);
   }
-  function rpc(method, params, signal) {
-    if (!child?.stdin.writable) return Promise.reject(new Error("Zeron MCP is not connected"));
+  function close() {
+    const owned = child;
+    child = undefined;
+    connecting = undefined;
+    lines?.close();
+    lines = undefined;
+    fail(new Error("Zeron MCP connection closed"));
+    owned?.kill();
+  }
+  /// Send on one child without connecting: `connect` uses this for its own
+  /// handshake, and `rpc` only after the connection is ready.
+  function send(target, method, params, signal) {
+    if (!target?.stdin?.writable) return Promise.reject(new Error("Zeron MCP is not connected"));
     if (signal?.aborted) return Promise.reject(new Error("Zeron MCP request cancelled"));
     return new Promise((resolve, reject) => {
       const id = ++nextId;
@@ -53,7 +69,7 @@ export default function (pi) {
         pending.delete(id);
       };
       const abort = () => {
-        child?.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "notifications/cancelled", params: {requestId: id}}) + "\n");
+        target.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "notifications/cancelled", params: {requestId: id}}) + "\n");
         cleanup();
         reject(new Error("Zeron MCP request cancelled"));
       };
@@ -71,33 +87,66 @@ export default function (pi) {
         reject: error => { cleanup(); reject(error); },
       });
       signal?.addEventListener("abort", abort, {once: true});
-      child.stdin.write(JSON.stringify({jsonrpc: "2.0", id, method, params}) + "\n", error => {
+      target.stdin.write(JSON.stringify({jsonrpc: "2.0", id, method, params}) + "\n", error => {
         if (error) pending.get(id)?.reject(error);
       });
     });
   }
+  /// Spawn and initialize one server, memoised: `session_start` and every
+  /// later call share the attempt, so concurrent calls await one handshake.
+  /// A failed attempt is forgotten, not cached, and the next call tries again.
+  function connect() {
+    if (stopped) return Promise.reject(new Error("Zeron MCP is not connected"));
+    if (connecting) return connecting;
+    if (child?.stdin.writable) return Promise.resolve();
+    const attempt = (async () => {
+      let owned;
+      try {
+        owned = spawn(config.command, config.args, {
+          env: {...process.env, ...config.env}, stdio: ["pipe", "pipe", "inherit"],
+        });
+        child = owned;
+        const broken = error => forget(owned, error);
+        owned.on("error", broken);
+        owned.on("exit", () => broken(new Error("Zeron MCP server exited")));
+        owned.stdin.on("error", broken);
+        lines = createInterface({input: owned.stdout});
+        lines.on("line", line => {
+          if (child !== owned) return;
+          let message;
+          try { message = JSON.parse(line); } catch { return; }
+          const request = pending.get(message.id);
+          if (!request) return;
+          if (message.error) request.reject(new Error(message.error.message));
+          else request.resolve(message.result);
+        });
+        await send(owned, "initialize", {protocolVersion: "2024-11-05", capabilities: {}, clientInfo: {name: "zeron-pi", version: "1"}});
+        if (child !== owned) throw new Error("Zeron MCP connection closed");
+        owned.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "notifications/initialized"}) + "\n");
+      } catch (error) {
+        if (owned) forget(owned, error);
+        throw error;
+      }
+    })();
+    connecting = attempt;
+    attempt.then(
+      () => { if (connecting === attempt) connecting = undefined; },
+      () => { if (connecting === attempt) connecting = undefined; },
+    );
+    return attempt;
+  }
+  /// A call heals a dead connection: the next one after a child dies starts a
+  /// fresh child rather than failing this chat forever.
+  async function rpc(method, params, signal) {
+    if (signal?.aborted) return Promise.reject(new Error("Zeron MCP request cancelled"));
+    await connect();
+    return send(child, method, params, signal);
+  }
   pi.on("session_start", async () => {
+    stopped = false;
     close();
-    child = spawn(config.command, config.args, {
-      env: {...process.env, ...config.env}, stdio: ["pipe", "pipe", "inherit"],
-    });
-    const owned = child;
-    const failed = error => { if (child === owned) fail(error); };
-    child.on("error", failed);
-    child.on("exit", () => failed(new Error("Zeron MCP server exited")));
-    child.stdin.on("error", failed);
-    lines = createInterface({input: child.stdout});
-    lines.on("line", line => {
-      let message;
-      try { message = JSON.parse(line); } catch { return; }
-      const request = pending.get(message.id);
-      if (!request) return;
-      if (message.error) request.reject(new Error(message.error.message));
-      else request.resolve(message.result);
-    });
     try {
-      await rpc("initialize", {protocolVersion: "2024-11-05", capabilities: {}, clientInfo: {name: "zeron-pi", version: "1"}});
-      child.stdin.write(JSON.stringify({jsonrpc: "2.0", method: "notifications/initialized"}) + "\n");
+      await connect();
       const {tools} = await rpc("tools/list", {});
       for (const tool of tools) {
         pi.registerTool({
@@ -115,6 +164,12 @@ export default function (pi) {
       throw error;
     }
   });
-  pi.on("session_shutdown", close);
-  process.once("exit", close);
+  pi.on("session_shutdown", () => {
+    stopped = true;
+    close();
+  });
+  process.once("exit", () => {
+    stopped = true;
+    close();
+  });
 }

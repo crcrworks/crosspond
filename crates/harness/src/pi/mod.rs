@@ -1356,6 +1356,76 @@ mod tests {
 }
 
 #[cfg(test)]
+mod mcp_runtime_tests {
+    use super::PiHarness;
+    use crate::Harness;
+    use zeron_proto::{McpServer, RunRequest, SandboxLevel};
+
+    fn server(name: &str, command: &str) -> McpServer {
+        McpServer {
+            name: name.into(),
+            command: command.into(),
+            args: vec!["mcp".into()],
+            env: Default::default(),
+            http: None,
+        }
+    }
+
+    fn request() -> RunRequest {
+        RunRequest {
+            reply_to: None,
+            prompt: String::new(),
+            harness: Some(zeron_proto::HarnessId::Pi),
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: "/work".into(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            auto_approve: false,
+            access: Default::default(),
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            resume: None,
+            attachments: vec![],
+            worktree: None,
+            mcp: None,
+            extra_mcp: vec![],
+            env: Default::default(),
+        }
+    }
+
+    /// MCP servers are fixed when Pi launches, so a change to Crosspond's
+    /// server, a plugin's native server, or "only Crosspond's" needs a fresh
+    /// process rather than being silently ignored by a parked session (#557).
+    #[test]
+    fn a_changed_mcp_launch_replaces_the_runtime() {
+        let harness = PiHarness::new();
+        let live = request();
+        assert!(harness.same_runtime(&live, &live));
+
+        let mut next = live.clone();
+        next.mcp = Some(server("zeron", "/opt/zeron"));
+        assert!(!harness.same_runtime(&live, &next), "Crosspond's server");
+        assert!(harness.same_runtime(&next, &next));
+        let mut respelled = next.clone();
+        respelled.mcp = Some(server("zeron", "/opt/other"));
+        assert!(!harness.same_runtime(&next, &respelled), "its command");
+
+        let mut plugin = next.clone();
+        plugin.extra_mcp = vec![server("plugin-focus", "/plugins/focus")];
+        assert!(!harness.same_runtime(&next, &plugin), "a plugin server");
+        let mut removed = plugin.clone();
+        removed.extra_mcp.clear();
+        assert!(!harness.same_runtime(&plugin, &removed));
+
+        let mut only = live.clone();
+        only.zeron_mcp_only = true;
+        assert!(!harness.same_runtime(&live, &only), "only Crosspond's");
+    }
+}
+
+#[cfg(test)]
 mod zeron_mcp_only_tests {
     use super::no_mcp_arg;
 

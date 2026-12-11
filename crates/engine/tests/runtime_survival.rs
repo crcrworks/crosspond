@@ -1045,3 +1045,55 @@ async fn the_idle_reaper_spares_a_runtime_holding_background_work() {
     .await;
     rig.core.sessions.shutdown().await;
 }
+
+/// The supported per-chat restart (`RestartSession`): the operator's way to
+/// retire a chat's launch-fixed runtime — MCP servers included (issue #557) —
+/// without killing anything by pid, and without touching another chat.
+#[tokio::test]
+async fn restart_session_rpc_tears_down_only_that_chat() {
+    const OTHER: &str = "chat-runtime-survival-other";
+    let rig = rig();
+    rig.core
+        .sessions
+        .dispatch(CHAT, HarnessId::Mock, request("hold: first"), None)
+        .await
+        .unwrap();
+    rig.core
+        .sessions
+        .dispatch(OTHER, HarnessId::Mock, request("hold: other"), None)
+        .await
+        .unwrap();
+    wait_for(
+        || rig.ledger.prompts.lock().unwrap().len() >= 2,
+        "both chats to run",
+    )
+    .await;
+    assert!(rig.core.sessions.has_run(CHAT));
+    assert!(rig.core.sessions.has_run(OTHER));
+
+    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    let reply = client
+        .call("RestartSession", serde_json::json!({ "chatId": CHAT }))
+        .await
+        .expect("RestartSession");
+    assert_eq!(reply["restarted"], true);
+    assert!(
+        !rig.core.sessions.has_run(CHAT),
+        "that chat's runtime is gone"
+    );
+    assert!(
+        rig.core.sessions.has_run(OTHER),
+        "another chat's runtime stays"
+    );
+    assert_eq!(rig.ledger.kills.load(Ordering::SeqCst), 1);
+
+    // The next message starts a fresh process.
+    rig.core
+        .sessions
+        .dispatch(CHAT, HarnessId::Mock, request("after the restart"), None)
+        .await
+        .unwrap();
+    settle(&rig, 3).await;
+    assert_eq!(rig.ledger.spawns.load(Ordering::SeqCst), 3);
+    rig.core.sessions.shutdown().await;
+}

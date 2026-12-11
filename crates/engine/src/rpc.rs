@@ -3075,6 +3075,9 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_SKILLS
             | methods::LIST_COMMANDS
             | methods::QUEUE_COMMAND
+            // A chat's live runtime is on its host device; restarting it must
+            // reach the process the chat actually uses.
+            | methods::RESTART_SESSION
             | methods::TAKE_PROJECT_ACTION_SETUP
             | methods::WATCH_DOC_MESSAGES
             // The queue lives on the chat doc, and only its host may send from
@@ -4378,6 +4381,15 @@ impl RpcService for EngineRpc {
                 let p: ChatParams = parse_params(params)?;
                 self.sessions.warm_stop(&p.chat_id).await;
                 RpcReply::value(&serde_json::json!({}))
+            }
+            methods::RESTART_SESSION => {
+                let p: ChatParams = parse_params(params)?;
+                let restarted = self
+                    .sessions
+                    .terminate(&p.chat_id)
+                    .await
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "restarted": restarted }))
             }
             methods::TAKE_PROJECT_ACTION_SETUP => {
                 let p: TakeProjectActionSetupParams = parse_params(params)?;
@@ -7970,6 +7982,8 @@ mod tests {
         assert!(forwardable(methods::RENAME_AGENT_ACCOUNT));
         assert!(!zeron_rpc::local_only(methods::RENAME_AGENT_ACCOUNT));
         assert!(forwardable(methods::QUEUE_COMMAND));
+        assert!(forwardable(methods::RESTART_SESSION));
+        assert!(!is_stream_method(methods::RESTART_SESSION));
         assert!(forwardable(methods::SEARCH_FILES));
         assert!(forwardable(methods::SEARCH_GIT_HISTORY));
         assert!(forwardable(methods::FETCH_ALL));

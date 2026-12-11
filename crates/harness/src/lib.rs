@@ -399,6 +399,11 @@ pub trait Harness: Send + Sync {
             && live.cwd == next.cwd
             && live.access == next.access
             && live.plan == next.plan
+            // MCP servers are fixed when the agent launches. A parked runtime
+            // cannot learn a changed list, so it must be replaced (issue #557).
+            && live.mcp == next.mcp
+            && live.extra_mcp == next.extra_mcp
+            && live.zeron_mcp_only == next.zeron_mcp_only
     }
     /// The [`AccessMode`]s this driver honors, least to most trusting. A
     /// request for any other runs with full access (the composer offers
