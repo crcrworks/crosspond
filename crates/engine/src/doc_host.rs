@@ -2457,11 +2457,13 @@ impl DocHost {
         }
         // Nobody's own conversation: the collaboration section below is what
         // tells it how to work here, so the main-conversation instructions
-        // (create_thread, mail) stay out. A bot may own several chats the
-        // person talks to it in (issue #180), and each of them is one: its
-        // main conversation and the additional ones alike.
+        // (create_thread, mail) stay out. Every chat the bot runs as itself in
+        // is one (issue #180, issue #425 Phase 3): the chats the person talks
+        // to it in, and its background chat, where scheduled work, mail,
+        // mentions and thread results run — those are just as much the bot
+        // acting, so they get the same instructions.
         let main_conversation =
-            collaboration.is_none() && chat.is_bot_user_chat(bot.conversation_chat_id.as_deref());
+            collaboration.is_none() && chat.is_bot_own_chat(bot.conversation_chat_id.as_deref());
         // The projects the bot may work in, resolved from their rows: the bot's
         // row holds ids, the prompt prints names and folders. A project whose
         // row is gone costs its line, not the prompt.
@@ -7383,8 +7385,10 @@ impl DocHost {
         let Ok(Some(bot)) = workspace.bot(bot_id) else {
             return;
         };
-        // A chat the person talks to the bot in follows the bot's binding and
-        // the shared bot default (issue #180). A thread it spawned is not that:
+        // A chat the bot runs as itself in — one the person talks to it in, or
+        // its background chat (issue #425, Phase 3) — follows the bot's binding
+        // and the shared bot default (issue #180). A thread it spawned is not
+        // that:
         // it runs the model configuration of the subbot it was started as —
         // resolved the same way, so a thread whose chat row pinned no model
         // (one born before its subbot had one, or from a chat whose binding
@@ -7393,7 +7397,7 @@ impl DocHost {
         let default = self
             .model_registry()
             .and_then(|registry| registry.bot_default());
-        let binding = if chat.is_bot_user_chat(bot.conversation_chat_id.as_deref()) {
+        let binding = if chat.is_bot_own_chat(bot.conversation_chat_id.as_deref()) {
             if crate::bots::pins_model(&bot.backend) {
                 return;
             }

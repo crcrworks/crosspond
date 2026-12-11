@@ -10,12 +10,14 @@
 //!
 //! "The bot whose conversation is calling" is the engine's own reading, the
 //! same one a run's identity uses ([`crate::sessions`]'s
-//! `bot_of_conversation`): the chat must *be* `bot.conversation_chat_id`, not
-//! merely carry the bot's id. A child
-//! thread carries it too (that is how it gets the bot's identity and memory),
-//! and a child starting a grandchild would be a different model from the one
-//! this feature is — so a child chat, a side chat and an archived bot's chat
-//! are all refused by name, in both methods.
+//! `bot_of_conversation`): the chat must be one the bot runs as itself in — a
+//! chat the person talks to it in, or its background chat (issue #425, Phase
+//! 3) — not merely carry the bot's id, and nothing here needs
+//! `Bot::conversation_chat_id`. A child thread carries the bot's id too (that
+//! is how it gets the bot's identity and memory), and a child starting a
+//! grandchild would be a different model from the one this feature is — so a
+//! child chat, a side chat and an archived bot's chat are all refused by name,
+//! in both methods.
 //!
 //! That division is ADR 0006 §4's: the *engine* writes the row, sends the brief
 //! and closes the loop with a `[result for …]` turn (the model only asks), and
@@ -270,16 +272,21 @@ impl EngineRpc {
                 bot.id
             )));
         }
-        // The bot's conversation, where the result goes and whose folder the
-        // thread inherits.
-        let parent_chat_id = match parent_chat_id.or_else(|| bot.conversation_chat_id.clone()) {
+        // The chat the result goes to and whose folder the thread inherits: the
+        // one the caller named, else the bot's background chat (issue #425,
+        // Phase 3) — a thread is work the bot started on its own account, and
+        // starting one must never open a chat the person reads.
+        let parent_chat_id = match parent_chat_id {
             Some(chat_id) => chat_id,
-            None => {
-                return Err(RpcError::Failed(format!(
-                "bot {} has no conversation to report to — open it first (OpenBotConversation)",
-                bot.id
-                )));
-            }
+            None => match crate::bot_inbox::address(&self.workspace, &bot) {
+                Ok(chat_id) => chat_id,
+                Err(error) => {
+                    return Err(RpcError::Failed(format!(
+                        "bot {} has no chat to report to: {error}",
+                        bot.id
+                    )));
+                }
+            },
         };
         let parent = self
             .workspace
@@ -817,10 +824,11 @@ impl EngineRpc {
                 "bot {} is archived: it starts no threads",
                 bot.id
             ))),
-            Some(bot) if chat.is_bot_user_chat(bot.conversation_chat_id.as_deref()) => Ok(bot.id),
+            Some(bot) if chat.is_bot_own_chat(bot.conversation_chat_id.as_deref()) => Ok(bot.id),
             Some(bot) => Err(RpcError::Failed(format!(
-                "chat {chat_id} is not {}'s conversation: a thread starts work from a chat the \
-                 person talks to the bot in, and a child thread cannot start one",
+                "chat {chat_id} is not {}'s own chat: a thread starts work from a chat the bot \
+                 runs as itself (one the person talks to it in, or its background chat), and a \
+                 child thread cannot start one",
                 bot.id
             ))),
             None => Err(RpcError::Failed(format!(

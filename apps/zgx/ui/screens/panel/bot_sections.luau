@@ -332,10 +332,11 @@ function M.live_bot(id: string?): sessions.Bot?
 end
 
 -- The chat a `+` on a bot opens (issue #212): the newest of the chats it
--- made that has nothing said in it yet, nil when there is none to reuse. Its
--- main conversation never counts: the main chat is not one `+` opens (issue
--- #220). One implementation for the sidebar's `+` and the Dashboard's, so
--- pressing either twice in a row makes one chat, not two.
+-- made that has nothing said in it yet, nil when there is none to reuse. One
+-- implementation for the sidebar's `+` and the Dashboard's, so pressing either
+-- twice in a row makes one chat, not two. Since issue #425's Phase 3 there is
+-- no main conversation to leave out: `chats_of` lists only the ones the person
+-- talks to the bot in, and an empty one of those is exactly what `+` reuses.
 function M.empty_chat(b: sessions.Bot?): sessions.Chat?
 	if b == nil then
 		return nil
@@ -343,7 +344,7 @@ function M.empty_chat(b: sessions.Bot?): sessions.Chat?
 	local newest: sessions.Chat? = nil
 	local newest_at = -1
 	for _, c in M.chats_of(b) do
-		if c.id ~= b.conversation and c.empty == true then
+		if c.empty == true then
 			local at = c.created or 0
 			if newest == nil or at > newest_at then
 				newest, newest_at = c, at
@@ -353,10 +354,25 @@ function M.empty_chat(b: sessions.Bot?): sessions.Chat?
 	return newest
 end
 
--- The bot's chats the person talks to it in (`Chat::is_bot_user_chat_of`):
--- its main conversation first, then the chats it made, each newest first by
--- when it last moved (the id as the tiebreak) — the rule the sidebar's branch
--- reads them by (issue #259), reused here so the Dashboard and the tree agree.
+-- Whether a chat row is one the person talks to the bot in: the engine's
+-- `bot_kind = "chat"`, or — for a row written before a bot could own more than
+-- one chat — the chat the bot row still names as its old conversation. Never a
+-- thread (`"thread"`) and never the background chat (`"background"`, issue
+-- #425's Phase 3), which takes no row and is read here only through the
+-- automations and threads it holds.
+local function is_person_chat(c: sessions.Chat, b: sessions.Bot): boolean
+	local kind = (c :: any).bot_kind
+	if kind == "chat" then
+		return true
+	end
+	return kind == nil and b.conversation ~= nil and c.id == b.conversation
+end
+
+-- The bot's chats the person talks to it in: each newest first by when it last
+-- moved (the id as the tiebreak) — the rule the sidebar's branch reads them by
+-- (issue #259), reused here so the Dashboard and the tree agree. There is no
+-- main conversation among them (issue #425's Phase 3): the row is the bot, and
+-- what its own chats are is said by each chat's kind.
 function M.chats_of(b: sessions.Bot): { sessions.Chat }
 	local now = sessions.now:get()
 	local out: { sessions.Chat } = {}
@@ -368,22 +384,13 @@ function M.chats_of(b: sessions.Bot): { sessions.Chat }
 		end
 	end
 	for _, c in now.chats or {} do
-		if (c :: any).bot == b.id and (c :: any).bot_kind == "chat" then
+		if (c :: any).bot == b.id and is_person_chat(c, b) then
 			add(c)
 		end
 	end
-	for _, c in now.chats or {} do
-		if c.id == b.conversation then
+	for _, c in now.archived or {} do
+		if (c :: any).bot == b.id and is_person_chat(c, b) then
 			add(c)
-			break
-		end
-	end
-	if b.conversation then
-		for _, c in now.archived or {} do
-			if c.id == b.conversation then
-				add(c)
-				break
-			end
 		end
 	end
 	table.sort(out, function(a: sessions.Chat, bchat: sessions.Chat): boolean
@@ -394,41 +401,28 @@ function M.chats_of(b: sessions.Bot): { sessions.Chat }
 		end
 		return au > bu
 	end)
-	-- (The main conversation leads, whatever it last did: it is the chat the
-	-- bot still receives the engine's work in during Phase 1, so it must not
-	-- be buried under a newer chat — issue #425. (The list is re-made rather
-	-- than moved in place: it is the sort's own table, and taking the whole
-	-- value back through the runtimes for one move is what `lint` warns of.)
-	local main: sessions.Chat? = nil
-	local rest: { sessions.Chat } = {}
-	for _, c in out do
-		if c.id == b.conversation and main == nil then
-			main = c
-		else
-			table.insert(rest, c)
-		end
-	end
-	if main == nil then
-		return out
-	end
-	table.insert(rest, 1, main)
-	return rest
+	return out
 end
 
--- The chats a bot's work is read from: its conversations, plus its main
--- conversation even when it is not listed (an archived one, or a bot whose
--- row names a chat this device has not brought).
+-- The chats a bot's work is read from: its conversations, plus its background
+-- chat when this device has brought it (issue #425's Phase 3 — an automation
+-- that runs there, or a thread it started, is still the bot's work and is
+-- listed on its Dashboard).
 function M.scope_of(b: sessions.Bot): { string }
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
+	local inbox = `bot-inbox-{b.id}`
 	for _, c in M.chats_of(b) do
 		if not seen[c.id] then
 			seen[c.id] = true
 			table.insert(out, c.id)
 		end
 	end
-	if b.conversation and not seen[b.conversation] then
-		table.insert(out, b.conversation)
+	for _, c in sessions.now:get().chats or {} do
+		if c.id == inbox and not seen[c.id] then
+			seen[c.id] = true
+			table.insert(out, c.id)
+		end
 	end
 	return out
 end
@@ -444,9 +438,6 @@ end
 export type ConversationsProps = {
 	bot: () -> sessions.Bot?,
 	opening: (id: string, title: string) -> (),
-	-- Its main conversation, marked as such (issue #425's Phase 1 keeps it
-	-- reachable until its role goes).
-	main: (() -> string?)?,
 }
 
 -- The bot's conversations: one row each, with its unread count and state.
@@ -464,10 +455,6 @@ function M.Conversations(props: ConversationsProps): Node
 			return #listed:get() == 0
 		end, M.padded(M.nothing("bot-dashboard-conversations-empty", locale.s("bot_dashboard.conversations_empty")))),
 		ui.each(listed, function(c: sessions.Chat): Node
-			local function is_main(): boolean
-				local main = if props.main then props.main() else nil
-				return main ~= nil and c.id == main
-			end
 			return ui.button {
 				id = `bot-dashboard-chat-{c.id}`,
 				class = "bot-dashboard-chat",
@@ -510,13 +497,6 @@ function M.Conversations(props: ConversationsProps): Node
 					ui.row {
 						gap = "$zeron.space.tight",
 						items = "center",
-						ui.show(is_main, function(): Node
-							return ui.text {
-								locale.t("bot_dashboard.main_conversation"),
-								text_size = SUB,
-								color = "$text.tertiary",
-							}
-						end),
 						ui.text {
 							function(): string
 								return status.ago(status.since(c.updated or 0))

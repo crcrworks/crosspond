@@ -37,12 +37,16 @@ to act said nothing at all.
    person, else the bot's own conversation, opened if needed). It is validated
    on creation: a conversation of that bot, on this device.
 2. **Runs work there.** The engine resolves a firing row's conversation as its
-   anchor when that chat is still a bot chat of the bot, on this device and not
-   archived; otherwise the bot's own conversation, which is the rule a row made
-   before the anchor had.
+   anchor when that chat is still a chat the bot runs as itself in, on this
+   device and not archived; otherwise the bot's **background chat**
+   ([ADR 0074](0074-a-bots-row-opens-its-dashboard.md)'s Phase 3), which is
+   where a row made before the anchor existed fires now. A run never opens a
+   chat the person reads, and the bot's old main conversation is no longer a
+   fallback.
 3. **Changes are said there.** A pause, a resume, a delete and a one-shot's
-   "ran" card are written to the anchor chat, and to the bot's own conversation
-   only when the anchor is gone.
+   "ran" card are written to the anchor chat. A row with no anchor, or whose
+   chat is gone, posts nowhere: its state is the ledger's and the Dashboard's
+   (ADR 0074, Phase 3), not a card in a chat the row has nothing to do with.
 4. **One automation, one card.** The card's entry id is the automation's alone
    (`automation-card-<row>`), and a state change rewrites that entry's
    `automationCard` part in place (`SessionDoc::set_automation_card`). A card

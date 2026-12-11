@@ -355,7 +355,14 @@ async fn a_bot_makes_a_one_shot_and_it_fires_once() {
     });
     let (card_id, card_kind, trigger) = card.expect("an automation card in the conversation");
     assert_eq!(card_id, id);
-    assert_eq!(card_kind, "automation");
+    // (The one-shot this test makes may already have settled its own "ran"
+    // card by the time this read happens — a one-shot fires at once and
+    // deletes itself — so either state of its one row is right: what the row
+    // is, not which instant it was read at.)
+    assert!(
+        card_kind == "automation" || card_kind == "ran",
+        "one card, in one of its states: {card_kind}"
+    );
     assert!(trigger.contains("once on"), "{trigger}");
 
     // A one-shot removes itself once its run came back, and its run says so.
@@ -1151,7 +1158,9 @@ async fn the_gates_refuse_by_name() {
             json!({
                 "name": "reminder",
                 "prompt": "Remind the person.",
-                "trigger": { "kind": "once", "at": soon() },
+                // A recurring slot far away: this test is about who may act on
+                // the row, and a one-shot would delete itself while it ran.
+                "trigger": { "kind": "recurring", "cron": "0 7 * * *", "timezone": "UTC" },
                 "thread": "main",
             }),
         )

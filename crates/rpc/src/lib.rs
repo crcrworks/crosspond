@@ -372,14 +372,21 @@ pub mod methods {
     /// write the bot's home file, so its next turn starts from it.
     pub const SET_BOT_INSTRUCTIONS: &str = "SetBotInstructions";
     pub const SET_BOT_MEMORY: &str = "SetBotMemory";
-    /// `OpenBotConversation {botId}` → `{chatId, created}`: the bot's one
-    /// persistent conversation, made on first open.
+    /// `OpenBotConversation {botId}` → `{chatId, created}`: a chat of the
+    /// bot's the person can open. **Legacy** since issue #425's Phase 3: it
+    /// makes nothing. It answers the chat the bot row already names as its
+    /// conversation while that chat is live, and refuses by name when the bot
+    /// has none — `created` is always false. A bot's scheduled work, mail,
+    /// mentions, commitments and thread results no longer need it: they run in
+    /// its one background chat (`bot-inbox-<botId>`), which takes no sidebar
+    /// row.
     pub const OPEN_BOT_CONVERSATION: &str = "OpenBotConversation";
     /// `NewBotChat {botId, title?, chatId?}` → `{chatId}`: one more
     /// user-facing chat of a bot (issue #180). The chat runs the bot's own
-    /// identity and keeps its own transcript, session and turn order; the
-    /// bot's main conversation stays `conversationChatId`, the default address
-    /// for automations, notifications and unattributed work.
+    /// identity and keeps its own transcript, session and turn order. It is
+    /// the person's deliberate way to a chat — since issue #425's Phase 3 there
+    /// is no "main conversation" it has to relate to, and
+    /// `conversationChatId` is legacy metadata.
     ///
     /// Refused by name: an unknown bot, an archived one. Idempotent only when
     /// the caller names `chatId` (a retried call returns that chat) —
@@ -2193,6 +2200,30 @@ mod tests {
         ] {
             assert!(!agent_allowed(method), "{method}");
         }
+    }
+
+    #[test]
+    fn opening_a_bots_conversation_is_a_legacy_lookup_not_a_creation() {
+        // Issue #425's Phase 3: the method stays for older clients, but it is
+        // a lookup — the chat the bot row already names — and never a chat
+        // made on the person's behalf. It is not an agent verb, so a bot
+        // cannot use it to open anything either.
+        assert!(
+            !agent_allowed(methods::OPEN_BOT_CONVERSATION),
+            "opening a conversation is the app's, not an agent's"
+        );
+        assert_eq!(
+            methods::OPEN_BOT_CONVERSATION,
+            "OpenBotConversation",
+            "the wire name older clients send is unchanged"
+        );
+        // The app's deliberate `+` (and a bot's own bounded conversation) are
+        // the ways a chat is made, and neither is the legacy call.
+        assert_ne!(methods::NEW_BOT_CHAT, methods::OPEN_BOT_CONVERSATION);
+        assert_ne!(
+            methods::NEW_BOT_CONVERSATION,
+            methods::OPEN_BOT_CONVERSATION
+        );
     }
 
     #[test]

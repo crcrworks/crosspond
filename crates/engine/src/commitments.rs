@@ -408,21 +408,15 @@ impl Supervisor {
             .collect()
     }
 
-    /// Whether a live chat is already closing this obligation: the bot's own
-    /// conversation (where the wake would land) or one of the chats it names.
+    /// Whether a live chat is already closing this obligation: the bot's
+    /// background chat (where the wake would land — issue #425, Phase 3) or one
+    /// of the chats it names.
     ///
     /// `waitingUser` is still an open obligation — the watchdog raises it so the
     /// person can see it — but a conversation waiting on the person is live
     /// activity, so nothing new is queued over it.
     fn owner_is_live(&self, row: &Commitment, live: &HashSet<String>) -> bool {
-        if let Some(chat) = self
-            .workspace
-            .bot(&row.bot_id)
-            .ok()
-            .flatten()
-            .and_then(|bot| bot.conversation_chat_id)
-            && live.contains(&chat)
-        {
+        if live.contains(&crate::bot_inbox::chat_id(&row.bot_id)) {
             return true;
         }
         row.chat_ids().iter().any(|chat| live.contains(*chat))
@@ -460,10 +454,29 @@ impl Supervisor {
         if bot.is_archived() {
             return false;
         }
-        let Some(chat_id) = bot.conversation_chat_id.clone() else {
-            tracing::warn!(commitment = %row.id, bot = %row.bot_id,
-                "the commitment's owner has no conversation to wake");
-            return false;
+        // Where the wake lands: the chat the obligation was raised in when the
+        // person can read it there (a commitment made in a conversation is
+        // answered in that conversation), else a chat they already read the
+        // bot in, else the bot's background chat (issue #425, Phase 3). None of
+        // those is opened to hold the wake; one bot has one background chat
+        // however many commitments it owes.
+        let source = row.source_chat_id.clone().filter(|chat_id| {
+            self.workspace
+                .chat(chat_id)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| !chat.archived && chat.is_bot_own_chat_of(&bot))
+        });
+        let chat_id = match source {
+            Some(chat_id) => chat_id,
+            None => match crate::bot_inbox::address(&self.workspace, &bot) {
+                Ok(chat_id) => chat_id,
+                Err(error) => {
+                    tracing::warn!(commitment = %row.id, bot = %bot.id, %error,
+                        "the commitment's chat could not be found");
+                    return false;
+                }
+            },
         };
         let body = owed_body(row, now);
         let turn = turns.enqueue(NewTurn::plain(

@@ -965,7 +965,9 @@ async fn a_bot_starts_as_many_threads_in_a_turn_as_its_open_cap_allows() {
 /// between turns, so the run that takes the next message is the same live run
 /// — and the turn is the message that opened it, not the prompt it answered
 /// last turn. Reading the run's answered prompt instead charged the new turn
-/// the one before it, refusing its first thread at the fan-out limit.
+/// the one before it, which is what this test nails: the next turn's thread
+/// names the *new* turn as its parent (issue #453 replaced the per-turn cap
+/// this once also proved, with the bot's open-thread cap).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_user_message_starts_a_new_turn_for_the_thread_limit() {
     let dir = tempfile::tempdir().unwrap();
@@ -982,9 +984,11 @@ async fn a_new_user_message_starts_a_new_turn_for_the_thread_limit() {
         rig.ran().iter().any(|prompt| prompt.ends_with("opening"))
     })
     .await;
-    // Its whole cohort: what one turn may start, all of it.
+    // Some of its threads, all of them the first turn's (issue #453 bounds a
+    // bot by what it has open, not by a turn, so any small count does here).
+    const FIRST_TURN_THREADS: usize = 3;
     rig.core.doc_host.hold_work();
-    for n in 0..zeron_proto::bot_thread::FANOUT_PER_TURN {
+    for n in 0..FIRST_TURN_THREADS {
         let spawned = rig.spawn("ada", &format!("task {n}")).await;
         assert_eq!(spawned["parentTurnId"], first.as_str(), "{spawned}");
     }
@@ -1006,7 +1010,7 @@ async fn a_new_user_message_starts_a_new_turn_for_the_thread_limit() {
     );
 
     // The person's next message joins that warm run. Its turn is this message,
-    // so it starts a cohort of its own: the fourth thread is admitted.
+    // so the thread it starts names it.
     let second = rig
         .core
         .doc_host
@@ -1038,10 +1042,7 @@ async fn a_new_user_message_starts_a_new_turn_for_the_thread_limit() {
         second.as_str(),
         "the new turn, not the one before it: {spawned}"
     );
-    assert_eq!(
-        rig.threads(&chat_id).await.len(),
-        zeron_proto::bot_thread::FANOUT_PER_TURN + 1
-    );
+    assert_eq!(rig.threads(&chat_id).await.len(), FIRST_TURN_THREADS + 1);
     rig.core.shutdown().await;
 }
 
@@ -1541,7 +1542,7 @@ async fn a_child_thread_starts_no_grandchild() {
         )
         .await
         .expect_err("a child starts nothing");
-    assert!(refused.contains("is not ada's conversation"), "{refused}");
+    assert!(refused.contains("is not ada's own chat"), "{refused}");
     assert!(
         refused.contains("child thread cannot start one"),
         "{refused}"
@@ -1550,7 +1551,7 @@ async fn a_child_thread_starts_no_grandchild() {
         .as_agent(&child, methods::LIST_BOT_THREADS, json!({}))
         .await
         .expect_err("a child reads nothing");
-    assert!(listed.contains("is not ada's conversation"), "{listed}");
+    assert!(listed.contains("is not ada's own chat"), "{listed}");
 
     assert_eq!(
         rig.threads(&chat_id).await.len(),

@@ -1221,26 +1221,25 @@ pub fn post_card(
 /// Repost an automation's card with a new state (`automation`, `paused`,
 /// `ran`), in the conversation it was made in — what a pause from the card or
 /// the sidebar says. The conversation keeps a truthful record of a row the
-/// person changed, and it is that conversation's row that changes (issue #268);
-/// a row with no anchor, or whose chat is gone, falls back to the bot's own
-/// conversation.
+/// person changed, and it is that conversation's row that changes (issue #268).
+///
+/// A row with no anchor, or whose chat is gone (issue #425, Phase 3), posts
+/// nowhere: an automation made by a bot working in its background chat has no
+/// transcript a person reads, and falling back to the bot's old main
+/// conversation would put a card in a chat the row has nothing to do with. The
+/// row's own state on the Dashboard and the ledger's runs are the record there.
 pub fn post_card_changed(
     doc_host: &DocHost,
     workspace: &WorkspaceHost,
     row: &Automation,
     card: &str,
 ) {
-    let chat_id = match row.chat_id.clone() {
-        Some(chat_id) if matches!(workspace.chat(&chat_id), Ok(Some(_))) => chat_id,
-        _ => match workspace
-            .bot(&row.bot_id)
-            .ok()
-            .flatten()
-            .and_then(|bot| bot.conversation_chat_id)
-        {
-            Some(chat_id) => chat_id,
-            None => return,
-        },
+    let Some(chat_id) = row
+        .chat_id
+        .clone()
+        .filter(|chat_id| matches!(workspace.chat(chat_id), Ok(Some(_))))
+    else {
+        return;
     };
     post_card_in(doc_host, &chat_id, row, card);
 }
@@ -1312,9 +1311,14 @@ pub fn card_entry(
     }
 }
 
-/// The bot a row's runs wake, and the conversation they report into: a run
-/// handed to a bot that is gone, archived, or hosted elsewhere would wait for
-/// nothing.
+/// The bot a row's runs wake, and the chat they report into: a run handed to a
+/// bot that is gone, archived, or hosted elsewhere would wait for nothing.
+///
+/// The chat is the one the automation was made in when that is still one of the
+/// bot's own chats on this device (issue #268); otherwise the bot's background
+/// chat (issue #425, Phase 3), which takes no sidebar row — so an automation
+/// made from the Dashboard, or by a bot working in the background, never grows
+/// a transcript and never needs a "main conversation" to exist.
 ///
 /// `Ok(None)` is "it can no longer fire" (the drop rules the turn queue
 /// applies to a chat the person closed); `Err` is a read that failed, which is
@@ -1343,21 +1347,28 @@ fn answering_chat(
     }
     // The conversation it was made in is where it works (issue #268): its runs
     // report there, and a child thread is that chat's. A chat that is gone,
-    // archived, on another device, or no longer a chat of this bot hands the
-    // run back to the bot's own conversation — the rule a row made before the
-    // anchor had, so such a row fires where it always did.
+    // archived, on another device, or no longer a chat of this bot falls through
+    // to the background chat below.
     if let Some(anchor) = row.chat_id.clone()
         && let Ok(Some(chat)) = workspace.chat(&anchor)
-        && chat.is_bot_user_chat_of(&bot)
+        && chat.is_bot_own_chat_of(&bot)
         && chat.device_id == device_id
         && !chat.archived
     {
         return Ok(Some((bot, anchor)));
     }
-    let Some(chat_id) = bot.conversation_chat_id.clone() else {
-        tracing::info!(automation = %row.id, bot = %bot.id,
-            "an automation's bot has no conversation to answer in");
-        return Ok(None);
+    // Nothing more specific to report to (issue #425, Phase 3): the bot's
+    // background chat, made here if this bot has never needed one. It is not a
+    // chat the person reads, so a run reports through the ledger and the
+    // Dashboard rather than adding a transcript — and one bot, one such chat,
+    // however many automations it holds.
+    let chat_id = match crate::bot_inbox::ensure(workspace, &bot, None) {
+        Ok(chat_id) => chat_id,
+        Err(error) => {
+            tracing::warn!(automation = %row.id, bot = %bot.id, %error,
+                "an automation's background chat could not be made");
+            return Err(error.to_string());
+        }
     };
     let chat = match workspace.chat(&chat_id) {
         Ok(Some(chat)) => chat,

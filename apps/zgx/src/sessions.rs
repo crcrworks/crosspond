@@ -1185,9 +1185,11 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let a = a.clone();
         async move { a.fork(args).await }
     });
-    // A bot's conversation, made if it has none yet (`OpenBotConversation`):
-    // the sidebar's row for the bot opens it. The engine answers
-    // `{chatId, created}`; the scripts get the id, which is all they open.
+    // The chat a bot row still names (`OpenBotConversation`): nothing opens it
+    // implicitly any more — a bot's row opens its Dashboard (issue #425) — so
+    // this answers, for a caller that still asks, the legacy conversation it
+    // always did and never makes one (the engine refuses a bot with none).
+    // Kept beside `sessions.new_bot_chat` so an older page's link keeps working.
     host.async_action("sessions.open_bot", move |args| async move {
         let params = json!({ "botId": args.field("id").map(text).unwrap_or_default() });
         let answer = engine::get().call("OpenBotConversation", params).await?;

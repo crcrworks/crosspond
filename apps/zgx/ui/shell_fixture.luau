@@ -669,11 +669,13 @@ ui.command {
 	end,
 }
 -- A bot with two chats, each with a thread it started (issue #180): the
--- sidebar's tree — the bot's row, and the chat made under it (the main
--- conversation is the row itself: issue #220). The threads are seeded as the
--- engine has them and appear under no row at all (issue #211: chats only).
--- Umi's main conversation has nothing said in it yet, and `+` still makes an
--- additional chat rather than opening it (issue #220).
+-- sidebar's tree — the bot's row, and its chats under it. Since issue #425's
+-- Phase 3 there is no main conversation: both `bot-umi` and `bot-umi-2` are
+-- chats the person talks to Umi in, neither leads by rule, and a third chat —
+-- the bot's background one (`bot_kind = "background"`) — takes no row at all.
+-- The threads are seeded as the engine has them and appear under no row
+-- (issue #211: chats only). Neither of Umi's chats is empty, because `+`
+-- reuses any empty one of them, not only a "main" one (issue #212).
 ui.command {
 	id = "fixture.bot_chats",
 	title = "Fixture: a bot with two chats, each with a thread",
@@ -683,16 +685,19 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			{ id = "bot-sora", title = "Sora's conversation", status = "working", running_subagents = 1 },
-			-- (Its main conversation: the bot's own row, never a row under it,
-			-- so its `empty` is not a chat `+` opens (issue #220). It carries
-			-- the engine's kind for a main conversation — `bot_kind = "chat"`
-			-- — so the tree's id guard is what keeps it out of the chats, not
-			-- the kind test.)
-			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input", empty = true },
+			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working", running_subagents = 1 },
+			-- (A chat the person talks to Umi in: its own transcript, and no
+			-- "main" mark — the row is the bot, the chats hang under it.)
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input" },
 			-- (A second chat the person talks to Umi in: its own transcript,
 			-- its own unread count, without being Sora's or the list's.)
 			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
+			-- (Its background chat (issue #425's Phase 3): the engine's
+			-- scheduler, mail, mentions and thread results run here. It carries
+			-- the bot's id and the engine's `background` kind, and it takes no
+			-- sidebar row, no Dashboard conversation and no `+` — only the
+			-- threads and automations it holds are read, on the Dashboard.)
+			{ id = "bot-inbox-umi", title = "Background", bot = "umi", bot_kind = "background", status = "working" },
 		}
 		for _, c in chats do
 			if not find(c.id) then
@@ -707,6 +712,9 @@ ui.command {
 		local threads = {
 			{ id = "bot-sora-t1", parent = "bot-sora", title = "Audit the parser", device = "mac", updated = NOW - 30, created = NOW - HOUR, agent = "claude", bot = "sora", bot_kind = "thread", status = "working" },
 			{ id = "bot-umi-2-t1", parent = "bot-umi-2", title = "Ingest the wiki", device = "mac", updated = NOW - 20, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread" },
+			-- (A thread an automation started in the background chat: the bot's
+			-- work, listed on its Dashboard, under no chat row.)
+			{ id = "bot-umi-bg-t1", parent = "bot-inbox-umi", title = "Morning report", device = "mac", updated = NOW - 10, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread", status = "done" },
 		}
 		-- (A thread is a chat too — the engine keeps it as one, `parentChatId`
 		-- and all — so opening it from the chat that started it finds it. It is
@@ -866,9 +874,9 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			-- (A main conversation, as the engine writes it: a chat of its bot
-			-- by kind, so only the row's own id keeps it out of the chats
-			-- (issue #220).)
+			-- (A chat the person talks to the bot in: issue #425's Phase 3
+			-- lists every one of them under the bot's row — there is no main
+			-- conversation for the row itself to stand for.)
 			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working" },
 			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input" },
 			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },

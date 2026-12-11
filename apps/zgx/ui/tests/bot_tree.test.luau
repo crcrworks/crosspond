@@ -1,16 +1,17 @@
--- A bot's chats under its row, as a tree (issue #180): the bot's own row and
--- the additional chats made under it — chats only, never a thread of theirs
--- (issue #211: a thread is an execution internal, read in the chat that
--- started it), and never the bot's main conversation, which is the row itself
--- (issue #220). The `+` on a bot's row makes one more chat and opens it, or
--- opens the chat that already has nothing said in it (issue #212: `+` cannot
--- be spammed into empty chats; the main conversation does not count, issue
--- #220). On the shell in ui/shell_fixture.luau, whose `fixture.bot_chats`
--- gives Umi a second chat and seeds threads under both bots, and whose
--- `fixture.bot_tree_shapes` gives a bot with no chat this device has, one with
--- only its main conversation and one with several chats (issue #212), and
--- whose `fixture.bot_chat_order` gives a bot chats in the order the engine
--- lists them, tied moves and all (issue #259).
+-- A bot's chats under its row, as a tree (issues #180, #425): the bot's own
+-- row and every chat the person talks to it in — chats only, never a thread
+-- of theirs (issue #211: a thread is an execution internal, read in the chat
+-- that started it), and never the bot's background chat, which takes no row
+-- (issue #425's Phase 3). Since Phase 3 no chat is "the main one": the row is
+-- the bot and a click on it opens its Dashboard, and all the person's chats
+-- with it hang under the row. The `+` on a bot's row makes one more chat and
+-- opens it, or opens a chat that already has nothing said in it (issue #212:
+-- `+` cannot be spammed into empty chats). On the shell in
+-- ui/shell_fixture.luau, whose `fixture.bot_chats` gives Umi two chats and
+-- seeds threads under both bots, and whose `fixture.bot_tree_shapes` gives a
+-- bot with no chat this device has, one with a single chat and one with
+-- several (issue #212), and whose `fixture.bot_chat_order` gives a bot chats
+-- in the order the engine lists them, tied moves and all (issue #259).
 
 local SIDE = "#shell-sidebar"
 
@@ -121,16 +122,20 @@ local function times(calls: string, word: string): number
 	end
 end
 
-test("a bot's row carries its additional chats, and no thread is a row of the tree", function()
+test("a bot's row carries its chats, and no thread is a row of the tree", function()
 	local app = open()
-	-- (The bot's row and the chat made under it: its main conversation is the
-	-- row itself, never a row of its own, and never a chat of the person's
-	-- beside them; never a thread of either. Threads are execution internals
-	-- (issue #211), so neither the ones the fixture seeds under these chats nor
-	-- the person's list holds a row of one.)
-	expect(labels(app)).to_contain("Sora,New chat with this bot,Umi,New chat with this bot,Wiki articles")
-	expect(row(app, "Umi's conversation")).to_be(nil)
-	expect(row(app, "Sora's conversation")).to_be(nil)
+	-- (The bot's row and the chats under it — every one the person talks to
+	-- the bot in, with no "main" among them (issue #425's Phase 3); never a
+	-- thread of either. Threads are execution internals (issue #211), so
+	-- neither the ones the fixture seeds under these chats nor the person's
+	-- list holds a row of one, and the bot's background chat takes no row.)
+	expect(labels(app)).to_contain(
+		"Sora,New chat with this bot,Sora's conversation,Umi,New chat with this bot,Umi's conversation,Wiki articles"
+	)
+	expect(row(app, "Umi's conversation") ~= nil).to_be(true)
+	expect(row(app, "Sora's conversation") ~= nil).to_be(true)
+	expect(row(app, "Background")).to_be(nil)
+	expect(app:has("#bot-chat-bot-inbox-umi")).to_be(false)
 	expect(row(app, "Wiki articles") ~= nil).to_be(true)
 	-- (A chat of a bot's is not a row of the person's own list beside the bot:
 	-- written once, under the bot.)
@@ -196,25 +201,24 @@ test("a bot's additional chat row reads the title the engine gave it", function(
 	expect(app:error()).to_be(nil)
 end)
 
-test("a bot's main conversation is not a child row, and the bot's row opens its Dashboard", function()
+test("every chat the person has with a bot hangs under it, and the bot's row opens its Dashboard", function()
 	local app = open()
-	-- (The main conversation is a chat among the bot's others, so it has no
-	-- row of its own under the bot: only the chats `+` made hang there
-	-- (issue #220).)
-	expect(app:has("#bot-chat-bot-umi")).to_be(false)
-	expect(app:has("#bot-chat-bot-umi-line")).to_be(false)
-	expect(app:has("#bot-chat-bot-sora")).to_be(false)
-	-- (The row opens the bot's Dashboard, not a chat (issue #425): the bot is
-	-- the row, and its conversations are under it.)
+	-- (Issue #425's Phase 3 removes the role that kept one chat on the row
+	-- itself: the row is the bot, its Dashboard is what a click opens, and all
+	-- the chats the person talks to it in are rows under it — with no "main"
+	-- one singled out.)
+	expect(app:has("#bot-chat-bot-umi")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-line")).to_be(true)
+	expect(app:has("#bot-chat-bot-sora")).to_be(true)
 	app:click(SIDE .. ' >> role:button "Umi"')
 	app:frames(30)
 	expect(app:state("shell_route_path")).to_be("/bot/umi")
 	expect(app:state("fixture_open_chat")).to_be("")
 	expect(app:state("shell_selected")).to_be(nil)
-	-- (Its main conversation is still reachable, from the Dashboard's own
-	-- link — Phase 1 keeps it until Phase 3 removes its role.)
-	expect(app:has("#bot-dashboard-main-chat")).to_be(true)
-	app:click("#bot-dashboard-main-chat")
+	-- (And there is no main-conversation link to reach: the Dashboard lists
+	-- the same chats, each opened from its own row.)
+	expect(app:has("#bot-dashboard-main-chat")).to_be(false)
+	app:click("#bot-dashboard-chat-bot-umi")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi")
 	expect(app:state("shell_selected")).to_be("bot-umi")
@@ -266,8 +270,8 @@ test("a bot's chats stand on the tree's one indent grid, where a project's sessi
 	local app = shapes()
 	-- (One step in from the bot's row: a chat's glyph and words stand at the
 	-- same offsets a session row's under a project do, at every depth the
-	-- tree is read at (issue #212) — bots with no chat this device has, only
-	-- their main conversation, and several chats (issue #220).)
+	-- tree is read at (issue #212) — bots with no chat this device has, one
+	-- chat and several (issue #425's Phase 3).)
 	local session = row(app, "Fix the build")
 	expect(session ~= nil).to_be(true)
 	local want = (session :: Row).lead
@@ -451,7 +455,11 @@ test("a bot's running threads end at its `+`, not on its empty corner slot", fun
 	app:command("fixture.sora_threads")
 	app:frames(30)
 	local plus = box(app, "#bot-new-chat-sora")
-	local count = box(app, '#bot-branch-sora >> "3 subagents running"')
+	-- (The bot's own row, not the chat row under it: issue #425's Phase 3 puts
+	-- every chat of the bot under the row, and the count belongs to the chat
+	-- whose threads those are. The bot's row says the same of the newest chat
+	-- it speaks for, as a single-chat bot always did.)
+	local count = box(app, '#bot-branch-sora >> role:button "Sora" >> "3 subagents running"')
 	local corner = box(app, "#bot-corner-sora")
 	expect(plus.x + plus.w).to_be(row.x + row.w - 8)
 	-- (The count's box meets the `+`'s box: the one small gap between them
@@ -462,7 +470,7 @@ test("a bot's running threads end at its `+`, not on its empty corner slot", fun
 	-- not the count, not the `+`.)
 	app:command("fixture.sora_resting_threads")
 	app:frames(30)
-	expect(box(app, '#bot-branch-sora >> "3 subagents running"').x).to_be(count.x)
+	expect(box(app, '#bot-branch-sora >> role:button "Sora" >> "3 subagents running"').x).to_be(count.x)
 	expect(box(app, "#bot-new-chat-sora").x).to_be(plus.x)
 	expect(box(app, "#bot-corner-sora").w).to_be(14)
 	-- (Its unread count is a mark of the row too: it ends at the `+` as the
@@ -600,33 +608,31 @@ test("a bot's row says its state by its glyph alone, and its `+` is its last mar
 	expect(app:error()).to_be(nil)
 end)
 
-test("a bot with no additional chat is its row alone: no branch under it and no empty state", function()
+test("a bot with no chat is its row alone: no branch under it and no empty state", function()
 	local app = shapes()
 	-- (Nova's conversation is on another device and has not arrived: the
 	-- sidebar has its row — one row tall, its `+` beside it — and nothing
 	-- under it, neither a chat row nor a line where one would hang, nor an
-	-- empty state standing for the chats it has not got. Sora's main
-	-- conversation is here, and it is the row itself: its main chat hangs
-	-- under no row either (issue #220), so Sora draws alone too.)
+	-- empty state standing for the chats it has not got. Sora has one chat,
+	-- and it hangs under its row like any other (issue #425's Phase 3).)
 	expect(box(app, "#bot-branch-nova").h).to_be(30)
 	expect(app:count("#bot-branch-nova >> .bot-chat-row")).to_be(0)
 	expect(app:has("#bot-chat-bot-nova")).to_be(false)
 	expect(app:has("#bot-chat-bot-nova-line")).to_be(false)
 	expect(app:has("#bot-new-chat-nova")).to_be(true)
-	expect(box(app, "#bot-branch-sora").h).to_be(30)
-	expect(app:count("#bot-branch-sora >> .bot-chat-row")).to_be(0)
-	expect(app:has("#bot-chat-bot-sora")).to_be(false)
+	expect(box(app, "#bot-branch-sora").h).to_be(60)
+	expect(app:count("#bot-branch-sora >> .bot-chat-row")).to_be(1)
+	expect(app:has("#bot-chat-bot-sora")).to_be(true)
 	-- (The bot beside it, with chats of its own, draws them: the empty branch
 	-- is not a closed one.)
-	expect(app:count("#bot-branch-umi >> .bot-chat-row")).to_be(2)
+	expect(app:count("#bot-branch-umi >> .bot-chat-row")).to_be(3)
 	expect(app:error()).to_be(nil)
 end)
 
 test("pressing `+` again opens the bot's empty chat instead of making another", function()
 	local app = open()
-	-- (Umi's main conversation has nothing said in it either, and it is not
-	-- what `+` opens: the main chat is the bot's row, and `+` makes an
-	-- additional chat (issue #220).)
+	-- (None of Umi's chats is empty, so `+` makes a fresh one rather than
+	-- reusing any of them (issue #212).)
 	app:click("#bot-new-chat-umi")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")

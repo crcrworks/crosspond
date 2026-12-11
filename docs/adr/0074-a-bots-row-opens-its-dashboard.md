@@ -5,7 +5,10 @@
   implemented: `crates/engine/src/bot_dashboards.rs`, `GetBotDashboard` /
   `ListBotDashboards` / `WatchBotDashboard`, `crates/visual`'s
   `Visual::load_page`, `apps/zgx/src/dashboards.rs`, `screens/bot/page`,
-  `account/dashboards`, `ui/tests/bot_dashboard_page.test.luau`)
+  `account/dashboards`, `ui/tests/bot_dashboard_page.test.luau`. Phase 3
+  implemented: `crates/proto/src/bot_inbox.rs`, `BotChatKind::Background`,
+  `crates/engine/src/bot_inbox.rs`, `crates/engine/tests/bot_background.rs`,
+  the Dashboard/sidebar changes below)
 - Date: 2026-12-07
 - Issue: [#425](https://github.com/crcrworks/crosspond/issues/425) (Phase 1 of
   its rollout; Phase 2 — a bot's own `dashboard.luau` — and Phase 3 — removing
@@ -142,10 +145,80 @@ then removes the main conversation's role in a later phase.
     named on its own Dashboard rather than trusted. Nothing is installed, signed
     or run outside the bot's own Dashboard.
 
+## Phase 3 — scheduled work runs in a background chat, and the main conversation is retired
+
+11. **A bot has one background chat, made lazily and never again.** Its id is a
+    function of the bot (`bot-inbox-<botId>`, `crates/proto/src/bot_inbox.rs`),
+    so it is *find or make* rather than something to remember: two racing
+    callers make one row, a deleted one is made again on the next wake, and a
+    bot with ten automations and a hundred wakes still holds exactly one. It is
+    a chat like any other — same runs, same turn queue, same transcript, same
+    tools — but it takes no sidebar row and is not a conversation the person
+    talks to the bot in: `Chat::is_bot_user_chat` answers false for it, it
+    counts against no chat cap, and it never hangs under the bot's row. A new
+    kind (`BotChatKind::Background`, wire `"background"`) says what it is; the
+    id prefix says it even when the row has not arrived yet. `Chat::is_top_level`
+    excludes it, and `Chat::is_bot_own_chat` includes it — it is the bot working
+    as itself (its home, memory, skills, MCP servers, mail, threads,
+    commitments), just not a place the person reads.
+
+12. **Nothing the person did not ask for makes a chat they read.** The engine's
+    unattended paths now resolve a chat in two ways, never by creating one:
+
+    - `bot_inbox::ensure` is *where scheduled work runs* — the background chat.
+      Automations (`thread = child` or `main`), a run with no anchor chat, and
+      the cards of a row whose chat is gone all use it. A run still records
+      `chat_id` and its child thread hangs under the background chat, so the
+      Dashboard's automations and threads show the work without a transcript
+      being added anywhere a person reads.
+    - `bot_inbox::address` is *where something addressed to the bot lands* —
+      the chat the person already reads the bot in (the legacy
+      `conversation_chat_id` while it is alive, else the newest chat of the
+      bot), and the background chat only when there is none. Mail from another
+      bot, mentions, `[owed]` commitments (preferring the chat the obligation
+      was raised in), reply expectations and a thread that names no chat all
+      use it. The method is a preference, not a requirement: a bot with no
+      `conversation_chat_id` answers exactly as one that has it.
+
+    The bound on proliferation is structural: automations and every other
+    unattended path create **zero** chats the person reads, and the one chat
+    they may create is per bot by construction. A chat a person reads is still
+    made only by a person's own action (`NewBotChat`, the Dashboard's `+`) or by
+    a bot at a person's word through `NewBotConversation`, which keeps its own
+    caps (`MAX_BOT_CHATS`, `CHATS_PER_DAY`, ADR 0076).
+
+13. **`OpenBotConversation` no longer creates anything.** The method is kept for
+    older clients: it answers the chat the bot row already names (if it is still
+    live), and refuses by name when the bot has none — "open one with
+    `NewBotChat`". It never mints a chat and never writes
+    `conversation_chat_id`. Existing main chats are untouched: they are ordinary
+    user-facing chats (`bot_kind = "chat"`), listed under the bot with the rest.
+    `Bot::conversation_chat_id` is legacy metadata: it is still read as a
+    preference when resolving where addressed work lands, and no longer decides
+    identity, routing, or whether a bot can be woken, mailed, mentioned or have
+    a thread.
+
+14. **The ZGX Dashboard and sidebar stop treating one chat as "the" chat.**
+    `bot_sections.chats_of` and the sidebar's bot branch list every chat with
+    `bot_kind = "chat"` (plus, for a legacy row with no kind, the one the bot row
+    still names), newest moved first; none leads by rule and none is marked
+    "Main conversation". The Dashboard's header loses its main-chat link
+    (`#bot-dashboard-main-chat`), its chat list loses the `main` mark and the
+    page data's `main` flag, and `sessions.open_bot` is documented as the
+    legacy lookup it is. The bot's row still speaks for the newest chat it has
+    (its state, unread count and running threads), as a single-chat bot always
+    did. The background chat appears in none of them; the Dashboard's Threads
+    list still shows the threads it holds, because those are the bot's work.
+
 ## Consequences
 
 - A bot with no conversation still has a working Dashboard (the page does not
   need `conversation_chat_id`), which is the shape Phase 3 needs.
+- A bot with no chat at all can be woken, mailed, mentioned, given an
+  automation, and can start a thread: the first of those makes its background
+  chat, and none makes a chat a person reads. That is what "scheduled work
+  cannot proliferate chats" means in practice — the one chat it can make is
+  per bot, hidden, and reused.
 - The settings opened over the Dashboard (`⌘,`) return to the Dashboard on the
   way back (`route.leave_settings`), as they return to the chat they were
   opened from.

@@ -91,21 +91,16 @@ impl EngineRpc {
             ));
         };
         let now = Utc::now();
-        // The conversation it is made in, resolved first: it is where the card
-        // lives and where its runs work (issue #268), so the row carries it
-        // rather than leaving the anchor to whichever call happens next.
-        let anchor = match p.chat_id.or_else(|| bot.conversation_chat_id.clone()) {
-            Some(chat_id) => Some(chat_id),
-            None => match self.open_bot_conversation(serde_json::json!({ "botId": bot.id }))? {
-                RpcReply::Value(value) => value
-                    .get("chatId")
-                    .and_then(|id| id.as_str())
-                    .map(str::to_string),
-                _ => None,
-            },
-        };
-        // A row's anchor is a conversation this bot can be woken in, on this
-        // device: a card in a chat that is not the bot's would say a run happened
+        // The chat it is made in, when one made it: it is where the card lives
+        // and where its runs work (issue #268), so the row carries it rather
+        // than leaving the anchor to whichever call happens next. No chat means
+        // an automation the Dashboard made, or one a bot set up in its
+        // background chat (issue #425, Phase 3): it has no card and no
+        // transcript, and its runs work in the bot's background chat — so
+        // nothing here opens a chat on the person's behalf.
+        let anchor = p.chat_id;
+        // A row's anchor is a chat this bot runs as itself in, on this device:
+        // a card in a chat that is not the bot's would say a run happened
         // somewhere it never will.
         if let Some(chat_id) = anchor.clone() {
             let chat = self
@@ -113,9 +108,9 @@ impl EngineRpc {
                 .chat(&chat_id)
                 .map_err(failed)?
                 .ok_or_else(|| RpcError::Failed(format!("no such chat: {chat_id}")))?;
-            if !chat.is_bot_user_chat_of(&bot) {
+            if !chat.is_bot_own_chat_of(&bot) {
                 return Err(RpcError::Failed(format!(
-                    "chat {chat_id} is not a conversation of bot {}",
+                    "chat {chat_id} is not a chat of bot {}",
                     bot.id
                 )));
             }

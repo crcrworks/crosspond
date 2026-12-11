@@ -1582,21 +1582,27 @@ impl WorkspaceHost {
         Ok(())
     }
 
-    /// Mark a chat as a bot's conversation (`botId` on the row). `false` when no
-    /// such row.
+    /// Mark a chat as a bot's own (`botId` on the row). `false` when no such
+    /// row.
     ///
     /// What the chat is to the bot goes with the marker, read from the bot row
-    /// *now*: a bot's main conversation is a user-facing chat, and every other
-    /// chat it owns is an execution thread it started. Call it once the row
-    /// names this chat — a caller that is writing both (a new bot, a bot's
-    /// conversation opened for the first time) says so outright with
-    /// [`Self::set_chat_bot_as`], and an additional user-facing chat does too.
+    /// *now*: a chat the bot runs as itself in is a user-facing chat (the kind
+    /// `conversation_chat_id` named before issue #425's Phase 3, and any chat
+    /// a person makes under it), its background chat is
+    /// [`BotChatKind::Background`], and every other chat it owns is an
+    /// execution thread it started. Call it once the row names this chat — a
+    /// caller that is writing both (a new bot, a bot's `+` chat) says so
+    /// outright with [`Self::set_chat_bot_as`].
     pub fn set_chat_bot(&self, chat_id: &str, bot_id: &str) -> Result<bool, EngineError> {
-        let kind = match self.bot(bot_id)? {
-            Some(bot) if bot.conversation_chat_id.as_deref() == Some(chat_id) => {
-                zeron_proto::BotChatKind::Chat
+        let kind = if zeron_proto::bot_inbox::is_bot_inbox_chat(chat_id) {
+            zeron_proto::BotChatKind::Background
+        } else {
+            match self.bot(bot_id)? {
+                Some(bot) if bot.conversation_chat_id.as_deref() == Some(chat_id) => {
+                    zeron_proto::BotChatKind::Chat
+                }
+                _ => zeron_proto::BotChatKind::Thread,
             }
-            _ => zeron_proto::BotChatKind::Thread,
         };
         self.set_chat_bot_as(chat_id, bot_id, kind)
     }

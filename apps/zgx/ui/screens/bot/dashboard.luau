@@ -12,11 +12,11 @@
 -- different things, and the cards the Dashboard adds are the pane's own
 -- cards (screens/panel/bot_sections) at the page's width.
 --
--- Phase 1 of issue #425 leaves the engine's routing alone: the main
--- conversation still receives what it receives today, and the Dashboard
--- lists it as one chat among the others, marked as the bot's main
--- conversation, with the row's own way into it. Nothing breaks, and the
--- conversation is no longer the identity of the bot's row.
+-- Phase 3 of issue #425 retires the "main conversation": a bot's scheduled
+-- work, mail, mentions, commitments and thread results run in its one
+-- background chat, which takes no row and is not listed here as something to
+-- talk in. What the list shows is the chats the person talks to the bot in,
+-- each opened from its own row, and `+` is the only way a new one is made.
 
 local ds = require("@ds")
 local Icon = require("@ds/icon")
@@ -152,40 +152,10 @@ local function header(id: string): Node
 				color = "$text.tertiary",
 			},
 		},
-		-- (Its main conversation, one link: the legacy chat Phase 1 keeps
-		-- reachable until Phase 3 removes its role — issue #425.)
-		ui.show(function(): boolean
-			local b = row()
-			return b ~= nil and b.conversation ~= nil and b.conversation ~= ""
-		end, function(): Node
-			return ui.button {
-				id = "bot-dashboard-main-chat",
-				class = "bot-dashboard-main-chat",
-				h = 26,
-				px = "$space.2",
-				items = "center",
-				gap = "$space.1",
-				rounded = "$radius.md",
-				bg = "$zeron.settings.tint",
-				hover = { bg = "$hover" },
-				focus = control.ring,
-				cursor = "pointer",
-				label = locale.s("bot_dashboard.open_main"),
-				on_click = function()
-					local b = row()
-					local chat = if b then b.conversation else nil
-					if chat then
-						open_chat(chat)
-					end
-				end,
-				ui.div { color = "$text.tertiary", Icon { name = "chat-round-line", size = 12 } },
-				ui.text {
-					locale.t("bot_dashboard.main_chat"),
-					text_size = SUB,
-					color = "$text.secondary",
-				},
-			}
-		end),
+		-- (`+` above is the only way a chat is opened from here: since issue
+		-- #425's Phase 3 there is no main conversation to link to, and the
+		-- bot's own chats are the list below — every one the person talks to it
+		-- in, with no "main" among them.)
 		IconButton {
 			id = "bot-dashboard-gear",
 			icon = "settings",
@@ -274,10 +244,6 @@ local function default_home(id: string): Node
 		},
 		sections.Conversations {
 			bot = bot,
-			main = function(): string?
-				local b = sections.live_bot(id)
-				return if b then b.conversation else nil
-			end,
 			opening = function(id: string, _title: string)
 				open_chat(id)
 			end,
@@ -364,7 +330,6 @@ local function page_data(id: string): any
 		table.insert(chats, {
 			id = c.id,
 			title = c.title or "",
-			main = c.id == b.conversation,
 			unread = c.unread or 0,
 			updated = c.updated or 0,
 		})
