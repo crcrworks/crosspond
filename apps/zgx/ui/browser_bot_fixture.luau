@@ -45,12 +45,22 @@ end)
 -- The host's own actions, stood in for: a test reads what the page told the
 -- host (`test_bot_host`).
 local host_said = ui.state("test_bot_host", "")
+-- Where a changed page's navigation went, when the event named it
+-- (issue #534): `web:url`.
+local function changed_detail(arg: any): string
+	local url = if type(arg.url) == "string" then arg.url else ""
+	if url == "" then
+		return tostring(arg.web)
+	end
+	return `{arg.web}:{url}`
+end
+
 api.host_call = function(name: string, arg: any)
 	local what = if name == "browser.changed" then "changed"
 		elseif name == "browser.takeover" then "takeover"
 		elseif name == "browser.shown" then "shown"
 		else name
-	local detail = if name == "browser.changed" then `{arg.web}`
+	local detail = if name == "browser.changed" then changed_detail(arg)
 		elseif name == "browser.takeover" then `{arg.web}:{tostring(arg.on)}`
 		elseif name == "browser.shown" then `{arg.web}:{tostring(arg.shown)}`
 		else tostring(arg)
@@ -208,7 +218,7 @@ ui.effect(function()
 	local name, rest = string.match(what, "^([^:]+):(.*)$")
 	local web, tail = string.match(rest or "", "^([^:]*):?(.*)$")
 	if name == "changed" then
-		Bot.changed(web)
+		Bot.changed(web, tail)
 	elseif name == "takeover" then
 		Bot.taken_over(web, tail == "true")
 	elseif name == "shown" then

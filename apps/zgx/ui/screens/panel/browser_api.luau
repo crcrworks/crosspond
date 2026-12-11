@@ -19,8 +19,9 @@
 --                                 never opens or starts one
 --   api.allowed(url)            an http(s) address with a host and no credentials
 --   api.host_of(url)            its host, for a title with none
---   api.changed(web)            the page navigated, or its DOM moved on: the
---                               host retires the refs it handed out
+--   api.changed(web, url)       the page navigated, or its DOM moved on: the
+--                               host retires the refs it handed out, and reads
+--                               where it went from `url`
 --   api.taken_over(web, on)     the person has the page, or lets it go
 --   api.shown(web, on)          the tab shows in the panel, or was switched
 --                               away from (the host's `browser.*` actions,
@@ -196,10 +197,12 @@ function M.host_call(name: string, arg: any)
 end
 
 -- The host's own (src/browser.rs): a bot's page's refs, and who may act on
--- it.
-function M.changed(web: string)
+-- it. Where the navigation went goes with it, so the host reads the tab's
+-- address from the event rather than from a page state that may still be a
+-- frame behind (issue #534).
+function M.changed(web: string, url: string?)
 	if web ~= "" then
-		M.host_call("browser.changed", { web = web })
+		M.host_call("browser.changed", { web = web, url = url or "" })
 	end
 end
 

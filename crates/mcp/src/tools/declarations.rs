@@ -353,7 +353,7 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         super::browser::BROWSER => {
             "Crosspond's own browser tabs, for work a shell cannot do: a page that needs a click, a form, \
              or reading. `list` shows this chat's tabs; `open` makes one at a `url`; `snapshot` reads a tab \
-             as a bounded tree of nodes with refs (`e12`); `click`, `fill`, `press`, `scroll` act on a ref; \
+             as a bounded tree of nodes with refs (`e12@3`); `click`, `fill`, `press`, `scroll` act on a ref; \
              `navigate`, `back`, `forward`, `reload` move it; `wait` waits for text, a ref, or the page to \
              settle. Take a new snapshot after the page moves: an old ref is refused as stale. A password, \
              a payment or a confirmation is the person's. No JavaScript."

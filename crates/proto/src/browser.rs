@@ -125,7 +125,10 @@ pub struct TabInfo {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Node {
-    /// The ref (`e12`), valid until the page changes.
+    /// The ref (`e12@3`: the page's `e12` in this snapshot's generation),
+    /// valid until the page changes. A page starts its numbering over after a
+    /// navigation, so a ref of an older generation names no node, even when
+    /// the page hands out the same number again.
     pub reference: String,
     /// The ARIA role (`button`, `textbox`, `link`), else the element's name.
     pub role: String,

@@ -30,8 +30,9 @@
 --   Bot.host()                     the window's mount for a tab no panel shows
 --   Bot.make(owner, web, url)      a tab's page, made by the panel's factory
 --   Bot.follow(web, page)          the panel's own page, where the host reads it
---   Bot.changed(web)               the page navigated, or its DOM moved on:
---                                  the refs the host handed out are stale
+--   Bot.changed(web, url)          the page navigated, or its DOM moved on:
+--                                  the refs the host handed out are stale,
+--                                  and the tab is at `url`
 --   Bot.taken_over(web, on)        the person has the page, or lets it go
 --   Bot.shown(web, on)             the tab shows in the panel, or was
 --                                  switched away from
@@ -376,9 +377,10 @@ end
 
 -- The page navigated, or a script of the page's own swapped its DOM: every
 -- ref the host handed out is of the page that was, so it is told to retire
--- them (`browser.changed`, `apps/zgx/src/browser.rs`).
-function M.changed(web_id: string)
-	(require :: any)("@app/screens/panel/browser_api").changed(web_id)
+-- them (`browser.changed`, `apps/zgx/src/browser.rs`). `url` is where the
+-- navigation went, when the event says.
+function M.changed(web_id: string, url: string?)
+	(require :: any)("@app/screens/panel/browser_api").changed(web_id, url)
 end
 
 -- The person has the page, or lets it go: their hands are on it, so a bot's
