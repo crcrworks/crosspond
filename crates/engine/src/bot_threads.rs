@@ -382,6 +382,57 @@ impl Supervisor {
                 self.settle(&thread, BotThreadStatus::Cancelled);
                 continue;
             }
+            // A message that never ran must not read as running. A send whose
+            // command resolved as rejected/expired has nothing that will start
+            // it — a worktree that could not be cut, an attachment that never
+            // arrived — so the child stayed empty while its chip turned
+            // (issue #536). Say why in the child's transcript, then settle the
+            // thread so the bot hears back. A live turn owns the chat
+            // regardless (a follow-up sent over the dead brief).
+            if thread.is_open() && !self.sessions.turn_in_flight(&thread.child_chat_id) {
+                let command = self.brief_command(thread);
+                let standing = brief_standing(command.as_ref());
+                let (note, settled) = match &standing {
+                    BriefStanding::Dead(resolution) => {
+                        let why = resolution
+                            .clone()
+                            .filter(|why| !why.trim().is_empty())
+                            .unwrap_or_else(|| match command.as_ref().map(|c| c.status) {
+                                Some(zeron_doc::SessionCommandStatus::Expired) => {
+                                    "it waited too long to start".to_owned()
+                                }
+                                _ => "the engine could not start it".to_owned(),
+                            });
+                        (
+                            format!("This thread's message never ran: {why}"),
+                            BotThreadStatus::Failed,
+                        )
+                    }
+                    BriefStanding::Cancelled => (
+                        "This thread's message was stopped before it ran.".to_owned(),
+                        BotThreadStatus::Cancelled,
+                    ),
+                    BriefStanding::None | BriefStanding::Pending | BriefStanding::Ran => {
+                        (String::new(), BotThreadStatus::Running)
+                    }
+                };
+                if settled != BotThreadStatus::Running {
+                    tracing::warn!(thread = %thread.thread_id, chat = %thread.child_chat_id,
+                        %note, ?standing,
+                        "a thread's message never ran; settling the thread");
+                    if let Err(err) = self.doc_host.note_turn_failure(
+                        &thread.child_chat_id,
+                        &thread.message_id,
+                        &note,
+                    ) {
+                        tracing::warn!(thread = %thread.thread_id, error = %err,
+                            "noting a thread's dead brief failed");
+                    }
+                    backoff.remove(&thread.thread_id);
+                    self.settle(thread, settled);
+                    continue;
+                }
+            }
             // The first message: sent once, by this task, and never again once
             // the child's transcript holds it (its id is the row's). A thread
             // that was continued after it settled (issue #409) is never sent
@@ -497,23 +548,36 @@ impl Supervisor {
         claim_is_live(thread.sent_at, Utc::now())
     }
 
-    /// Whether the child's doc already carries the thread's brief as a queued
-    /// command: the durable record a send leaves on this device whatever device
-    /// hosts the chat (the command plane's writes are local, and the host's
-    /// execution is gated on the chat row, not on who queued it).
-    fn send_queued(&self, thread: &BotThread) -> bool {
+    /// The `Run` command that carried `thread`'s message, as the child's
+    /// ledger last left it — the brief, or the follow-up that reopened a
+    /// settled row (issue #409). `None`: no command ever carried that message.
+    fn brief_command(&self, thread: &BotThread) -> Option<zeron_doc::SessionCommandEntry> {
         use zeron_doc::SessionCommandPayload;
         self.doc_host
             .open(&thread.child_chat_id)
             .ok()
             .and_then(|handle| handle.doc().read_commands().ok())
-            .is_some_and(|commands| {
-                commands.iter().any(|command| {
+            .and_then(|commands| {
+                commands.into_iter().rev().find(|command| {
                     matches!(&command.payload,
                         SessionCommandPayload::Run { message_id, .. }
                             if *message_id == thread.message_id)
                 })
             })
+    }
+
+    /// Whether the child's doc already carries the thread's brief as a queued
+    /// command: the durable record a send leaves on this device whatever device
+    /// hosts the chat (the command plane's writes are local, and the host's
+    /// execution is gated on the chat row, not on who queued it).
+    ///
+    /// Only a `Pending` command is still on its way
+    /// ([`brief_standing`]); one already resolved is not a send in flight.
+    fn send_queued(&self, thread: &BotThread) -> bool {
+        matches!(
+            brief_standing(self.brief_command(thread).as_ref()),
+            BriefStanding::Pending
+        )
     }
 
     /// Start the child's turn with the brief. A chat with a turn in flight is
@@ -747,6 +811,40 @@ fn brief_started(thread: &BotThread, was_sent: bool) -> bool {
     thread.is_open() && (thread.continued || was_sent)
 }
 
+/// What the command carrying a thread's message says about the turn it asked
+/// for. The ledger is the only record of a send that never reached the child's
+/// transcript, so it is what tells "still on its way" from "nothing will ever
+/// start this" (issue #536).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum BriefStanding {
+    /// No command carried the message: never sent.
+    None,
+    /// A queued command no drain has executed yet: the send may still start it.
+    Pending,
+    /// Resolved without running it (rejected, expired, superseded): nothing
+    /// will start the turn. Carries the reason the engine recorded, if any.
+    Dead(Option<String>),
+    /// Stopped before it ran: the person's Stop, not a failure.
+    Cancelled,
+    /// It ran; the transcript and the session row speak for the turn now.
+    Ran,
+}
+
+fn brief_standing(command: Option<&zeron_doc::SessionCommandEntry>) -> BriefStanding {
+    use zeron_doc::SessionCommandStatus;
+    let Some(command) = command else {
+        return BriefStanding::None;
+    };
+    match command.status {
+        SessionCommandStatus::Pending => BriefStanding::Pending,
+        SessionCommandStatus::Rejected
+        | SessionCommandStatus::Expired
+        | SessionCommandStatus::Superseded => BriefStanding::Dead(command.resolution.clone()),
+        SessionCommandStatus::Cancelled => BriefStanding::Cancelled,
+        SessionCommandStatus::Applied => BriefStanding::Ran,
+    }
+}
+
 /// What a child's session row says of its thread. `None`: nothing to go by (no
 /// row yet, or one whose device went quiet), so it stands as it was.
 ///
@@ -968,6 +1066,69 @@ mod tests {
         assert_eq!(
             status_of(&thread, Some(&idle), now, true),
             Some(BotThreadStatus::Completed)
+        );
+    }
+
+    fn command(
+        status: zeron_doc::SessionCommandStatus,
+        resolution: Option<&str>,
+    ) -> zeron_doc::SessionCommandEntry {
+        serde_json::from_value(serde_json::json!({
+            "id": "c-1",
+            "payload": {
+                "kind": "run",
+                "messageId": "m-1",
+                "request": {
+                    "prompt": "fix the failing test",
+                    "model": null,
+                    "reasoning": null,
+                    "cwd": "/tmp",
+                    "sandbox": "workspace-write",
+                    "resume": null,
+                },
+            },
+            "issuedBy": "dev",
+            "issuedAt": 0,
+            "status": status,
+            "resolution": resolution,
+        }))
+        .expect("a command row")
+    }
+
+    #[test]
+    fn a_resolved_send_is_never_read_as_still_on_its_way() {
+        use zeron_doc::SessionCommandStatus as S;
+        assert_eq!(brief_standing(None), BriefStanding::None);
+        assert_eq!(
+            brief_standing(Some(&command(S::Pending, None))),
+            BriefStanding::Pending
+        );
+        // It ran: the transcript and session row speak for the turn.
+        assert_eq!(
+            brief_standing(Some(&command(S::Applied, None))),
+            BriefStanding::Ran
+        );
+        // Issue #536: a worktree that could not be cut left this behind, and
+        // reading it as "still queued" kept the thread running over an empty
+        // chat until a person intervened.
+        assert_eq!(
+            brief_standing(Some(&command(
+                S::Rejected,
+                Some("git: fatal: invalid reference: HEAD")
+            ))),
+            BriefStanding::Dead(Some("git: fatal: invalid reference: HEAD".into()))
+        );
+        assert_eq!(
+            brief_standing(Some(&command(S::Expired, None))),
+            BriefStanding::Dead(None)
+        );
+        assert_eq!(
+            brief_standing(Some(&command(S::Superseded, None))),
+            BriefStanding::Dead(None)
+        );
+        assert_eq!(
+            brief_standing(Some(&command(S::Cancelled, None))),
+            BriefStanding::Cancelled
         );
     }
 

@@ -1452,6 +1452,216 @@ async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
     rig.core.shutdown().await;
 }
 
+/// A repository with no commits has an unborn `HEAD`, so it cannot cut a
+/// worktree (`git: fatal: invalid reference: HEAD`). That is no reason to lose
+/// a bot thread's first message: the run works in the project's own folder and
+/// the child answers, rather than the thread turning over an empty chat
+/// (issue #536).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_in_a_repository_without_commits_still_runs() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada").await;
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("git runs")
+    };
+    let init = git(&["init", "-b", "main"]);
+    assert!(
+        init.status.success(),
+        "git init: {}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    // Nothing committed: `HEAD` names no commit, and no worktree can be cut.
+    assert!(!git(&["rev-parse", "--verify", "HEAD"]).status.success());
+
+    let project_path = project.to_string_lossy().into_owned();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace",
+            "spaceId": "pond-space",
+            "deviceId": rig.core.device_id,
+            "path": project_path.clone(),
+            "name": "pond",
+            "gitDetected": true,
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "pond" }),
+    )
+    .await
+    .expect("link the project");
+    // Worktrees under the rig, so the test touches no `~/.zeron`.
+    rig.rpc(
+        methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": dir.path().join("worktrees") }),
+    )
+    .await
+    .expect("choose the worktree directory");
+
+    let spawned = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "fix the parser", "project": "pond" }),
+        )
+        .await
+        .expect("spawn in the project");
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+
+    rig.wait_for("the thread ran", |rig| {
+        // The child's own prompt carries the thread note; the bot's result
+        // turn carries the title, not this.
+        rig.ran()
+            .iter()
+            .any(|prompt| prompt.contains("This is a thread a bot started."))
+    })
+    .await;
+    // It worked in the project's own folder, since no worktree could be cut.
+    let row = rig
+        .core
+        .workspace
+        .chat(&child)
+        .unwrap()
+        .expect("the child chat");
+    assert_eq!(row.cwd.as_deref(), Some(project_path.as_str()));
+    // And the thread settles on its answer instead of turning forever.
+    rig.wait_for("the thread settled", |rig| {
+        rig.core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&child))
+            .is_some_and(|thread| thread.status.is_settled())
+    })
+    .await;
+    rig.core.shutdown().await;
+}
+
+/// A thread whose message is resolved without ever running it — here a Run for
+/// a harness this engine has no driver for, rejected before the turn writes
+/// itself into the chat — must not read "running" over an empty child. It settles
+/// failed, the reason lands in the child's transcript, and the bot is told
+/// (issue #536).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_whose_send_cannot_start_settles_failed_and_says_why() {
+    use zeron_doc::SessionCommandPayload;
+    use zeron_proto::bot_thread::BotThread;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let parent = rig.bot("ada").await;
+    let child = "child-1".to_string();
+    rig.create_chat(&child).await;
+
+    // A harness the rig never registered: the drain resolves the Run rejected
+    // before the turn writes its user message (the dead brief of issue #536).
+    let request = serde_json::from_value(json!({
+        "prompt": "fix the parser",
+        "model": null,
+        "reasoning": null,
+        "cwd": dir.path().to_string_lossy(),
+        "sandbox": "workspace-write",
+        "harness": "codex",
+        "resume": null,
+    }))
+    .expect("a run request");
+    rig.core
+        .doc_host
+        .queue_command(
+            &child,
+            SessionCommandPayload::Run {
+                request,
+                message_id: "m-1".into(),
+            },
+        )
+        .expect("queue the brief");
+    let command_status = |rig: &Rig| {
+        rig.core
+            .doc_host
+            .open(&child)
+            .ok()
+            .and_then(|handle| handle.doc().read_commands().ok())
+            .and_then(|commands| commands.first().map(|c| c.status))
+    };
+    rig.wait_for("the send is rejected", |rig| {
+        command_status(rig) == Some(zeron_doc::SessionCommandStatus::Rejected)
+    })
+    .await;
+
+    // The thread row spawn would have written, its brief claimed sent.
+    let now = chrono::Utc::now();
+    rig.core
+        .doc_host
+        .bot_threads()
+        .expect("the thread store")
+        .insert(BotThread {
+            thread_id: "t-1".into(),
+            bot_id: "ada".into(),
+            parent_chat_id: parent,
+            parent_turn_id: "turn-1".into(),
+            chip_chat_id: None,
+            chip_turn_id: None,
+            child_chat_id: child.clone(),
+            device_id: rig.core.device_id.clone(),
+            title: "the parser".into(),
+            brief: "fix the parser".into(),
+            harness: HarnessId::Mock,
+            model: None,
+            reasoning: None,
+            workspace: None,
+            subbot_id: None,
+            status: BotThreadStatus::Running,
+            message_id: "m-1".into(),
+            continued: false,
+            sent_at: Some(now),
+            created_at: now,
+            updated_at: now,
+            settled_at: None,
+            result_turn_id: None,
+        });
+
+    rig.wait_for("the thread settles", |rig| {
+        rig.core
+            .doc_host
+            .bot_threads()
+            .and_then(|threads| threads.of_child(&child))
+            .is_some_and(|thread| thread.status == BotThreadStatus::Failed)
+    })
+    .await;
+    // The child says why instead of showing an empty chat.
+    let notes: Vec<String> = rig
+        .core
+        .doc_host
+        .open(&child)
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap()
+        .iter()
+        .flat_map(|entry| entry.parts.iter())
+        .filter_map(|part| match part {
+            zeron_doc::MessagePart::Error { message, .. } => Some(message.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notes.iter().any(|note| note.contains("never ran")),
+        "the child's transcript says why: {notes:?}"
+    );
+    rig.core.shutdown().await;
+}
+
 /// What a linked-project spawn refuses, by name: a project the bot no longer
 /// has a row for, one that fits two of its links, and one whose folder is on a
 /// device the thread does not run on. Nothing is written by any of them.
