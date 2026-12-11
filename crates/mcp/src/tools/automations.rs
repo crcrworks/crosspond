@@ -8,10 +8,12 @@
 //! delivery are the same for all three.
 //!
 //! Nothing here is the engine's: the tool asks (`CreateAutomation` and friends),
-//! the engine validates the trigger, writes the row, posts the card and fires
-//! it. The id is never sent for `create` — the engine takes the bot from the
-//! calling conversation, exactly as `create_thread` does, so a run cannot make
-//! another bot's wirings.
+//! the engine validates the trigger, writes the row and fires it. A run is
+//! recorded on the Bot Dashboard by default; an automation that asks to
+//! `surface` in its chat also gets its card there (issue #425's Phase 3). The
+//! id is never sent for `create` — the engine takes the bot from the calling
+//! conversation, exactly as `create_thread` does, so a run cannot make another
+//! bot's wirings.
 //!
 //! The prompt discipline is the point of the words in these replies: an
 //! automation's prompt is written **as a goal for one's future self**, not as a
@@ -55,8 +57,11 @@ pub(super) struct AutomationArgs {
     filters: Option<Vec<Value>>,
     /// `skip` | `catch_up`.
     when_missed: Option<String>,
-    /// `child` (default) | `main`.
-    thread: Option<String>,
+    /// `dashboard` (default, read on the Bot Dashboard) | `chat` (read in the
+    /// chat that made it). `thread` is what the engine called this before
+    /// issue #425's Phase 3; a bot that still sends it keeps the behaviour it
+    /// asked for (`child` → background, `main` → the chat).
+    surface: Option<String>,
     keep_running: Option<bool>,
     /// How many runs `automation_runs` returns.
     limit: Option<usize>,
@@ -134,7 +139,7 @@ impl Tools {
             "prompt": prompt,
             "trigger": trigger,
             "whenMissed": args.when_missed.clone().unwrap_or_else(|| default_when_missed(kind).to_string()),
-            "thread": args.thread.clone().unwrap_or_else(|| "child".to_string()),
+            "surface": args.surface.clone().unwrap_or_else(|| "dashboard".to_string()),
             "keepRunning": args.keep_running.unwrap_or(false),
         });
         // (No `botId`, no `chatId`: the engine pins both to the bot whose
@@ -145,7 +150,7 @@ impl Tools {
             .await?;
         Ok(json!({
             "automation": row,
-            "note": "Made. It fires on its own from now on, and I wake you in this conversation. Its prompt is what your future self will read, so keep it a goal, not a script.",
+            "note": "Made. It fires on its own from now on: the run is recorded on the Bot Dashboard (surface `dashboard`, the default) rather than posted into a conversation; `surface: chat` surfaces it in the chat that made it instead. Its prompt is what your future self will read, so keep it a goal, not a script.",
         }))
     }
 

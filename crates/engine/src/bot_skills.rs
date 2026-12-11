@@ -338,7 +338,6 @@ mod tests {
                 model: None,
                 reasoning: None,
             },
-            conversation_chat_id: None,
             projects: Vec::new(),
             skills: skills.iter().map(|id| (*id).to_owned()).collect(),
             mcp_servers: Vec::new(),

@@ -457,6 +457,19 @@ impl WorkspaceHost {
         if lifted > 0 {
             tracing::info!(lifted, "lifted saved role bindings into the account's list");
         }
+        // A workspace saved before issue #425's Phase 3 names each bot's main
+        // conversation. It becomes an ordinary archived chat of that bot — its
+        // history kept, reachable from the bot's Dashboard and the Archived
+        // shelf — and the bot stops naming it. Once, then nothing to do.
+        match doc.migrate_bot_conversations() {
+            Ok(0) => {}
+            Ok(demoted) => {
+                tracing::info!(demoted, "demoted saved bot conversations into ordinary chats");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a saved bot conversation could not be demoted");
+            }
+        }
         let state = doc.read_all()?;
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
@@ -848,13 +861,6 @@ impl WorkspaceHost {
         Ok(self.read(|doc| doc.chat(chat_id))?)
     }
 
-    /// The bot whose row names `chat_id` as its main conversation, when one
-    /// does: `CreateBot` may name a chat a client makes afterwards, so the bot
-    /// row can stand before the chat's. `None` once that bot row is gone.
-    pub fn bot_naming_conversation(&self, chat_id: &str) -> Result<Option<Bot>, EngineError> {
-        Ok(self.read(|doc| doc.bot_for_conversation(chat_id))?)
-    }
-
     /// Whether `chat_id`'s parent is unknown here yet: this host claimed its
     /// row for a command that arrived first ([`Self::claim_chat`]), and its
     /// `createChat` hasn't landed ([`RegistryDoc::chat_parent_recorded`]).
@@ -913,9 +919,6 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_bot_backend(bot_id, binding))?)
     }
 
-    pub fn set_bot_conversation(&self, bot_id: &str, chat_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_conversation(bot_id, chat_id))?)
-    }
 
     /// The projects a bot may work in, written whole (`LinkBotProject` /
     /// `UnlinkBotProject`): last writer wins, so two devices editing the list
@@ -1247,18 +1250,6 @@ impl WorkspaceHost {
             return Ok(());
         }
         let now = Utc::now();
-        // A bot's conversation runs in its home even when its row is not here
-        // yet: the claim is the first row, so it has to carry both the folder
-        // the conversation will keep (the client's `createChat` only confirms
-        // it) and the bot's marker, which is where its identity is read from
-        // (its `botId`, its home, its MCP surface) — a row without it would be
-        // an ordinary chat's.
-        if let Some(bot) = self.read(|doc| doc.bot_for_conversation(chat_id))? {
-            let cwd = crate::bots::BotStore::home_cwd(&bot.id);
-            self.mutate(|doc| doc.claim_chat(chat_id, Some(&cwd), None, Some(&bot.id), now));
-            lock(&self.inner.claimed).insert(chat_id.to_owned());
-            return Ok(());
-        }
         let (cwd, space_id) = match cwd {
             Some(cwd) if projectless::is_projectless_cwd(Some(cwd)) => {
                 (Some(new_projectless_cwd(chat_id, Some(cwd), now)), None)
@@ -1485,57 +1476,21 @@ impl WorkspaceHost {
             }
         };
         let created_at = Utc::now();
-        // A bot may already name this chat as its conversation: `CreateBot`
-        // lands the row, a client makes the chat afterwards. The marker (and
-        // the bot's binding, unless the caller chose its own) is applied here,
-        // because nothing re-applies it later — without it the conversation
-        // would run as an ordinary chat with no identity, no `BOTS.md` and no
-        // `MEMORY.md`.
-        // The bot row is the source of truth for its conversation's backend, so
-        // the bot's binding wins over whatever the caller asked for — the same
-        // thing `CreateBot` and `SetBotBinding` do to a conversation that
-        // already exists.
-        let claimed_by = self.read(|doc| doc.bot_for_conversation(chat_id))?;
-        let cwd = match (&space, &claimed_by) {
-            (Some(space), _) => cwd.unwrap_or_else(|| space.path.clone()),
-            // A bot's conversation works in the bot's home, not in a scratch
-            // folder (design 3.6: the home is the bot's one permanent place, so
-            // what it makes in a direct conversation must not land in a dated
-            // folder nobody opens again). The home is named home-relative and
-            // made by the run, exactly like a scratch folder. Only the
-            // conversation: a child thread carries the same `botId` but is no
-            // second place work is handed out of, and inherits the parent's cwd
-            // like any other child.
-            (None, Some(bot)) => crate::bots::BotStore::home_cwd(&bot.id),
-            (None, None) if projectless::is_projectless_cwd(cwd.as_deref()) => {
+        // (A bot has no default conversation since issue #425's Phase 3: a
+        // client that makes a bot's chat passes the bot's id and folder like
+        // any other chat's, and `NewBotChat` applies the marker itself.)
+        let cwd = match (&space, ()) {
+            (Some(space), ()) => cwd.unwrap_or_else(|| space.path.clone()),
+            (None, ()) if projectless::is_projectless_cwd(cwd.as_deref()) => {
                 if self.hosts_scratch_folders(&host_device)? {
                     new_projectless_cwd(chat_id, cwd.as_deref(), created_at)
                 } else {
                     "~".to_string()
                 }
             }
-            (None, None) => cwd.unwrap_or_default(),
+            (None, ()) => cwd.unwrap_or_default(),
         };
         let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
-        // A bot's chat (its conversation, or a thread a spawn marks right
-        // after) is born with what its turns actually run: its binding,
-        // resolved through the device's shared bot default when the binding
-        // pins no model ([`crate::bots::effective_binding`]). Writing the raw
-        // binding left the row's model empty while every turn ran the default,
-        // and every reader of the row — the composer, a thread born from the
-        // chat, the thread ledger — showed `model: null` (issue #85's missing
-        // half).
-        let config = match &claimed_by {
-            Some(bot) => {
-                let default = self.inner.bot_model_default.lock().ok().and_then(|store| {
-                    store.as_ref().and_then(|store| store.get())
-                });
-                let binding = crate::bots::effective_binding(&bot.backend, default.as_ref());
-                Some(crate::bots::conversation_config(&binding))
-            }
-            None => config,
-        };
-        let bot_id = claimed_by.as_ref().map(|bot| bot.id.clone());
         self.mutate(|doc| {
             doc.upsert_chat(&Chat {
                 id: chat_id.to_string(),
@@ -1564,12 +1519,12 @@ impl WorkspaceHost {
                 child_kind: child_kind.filter(|_| parent.is_some()),
                 parent_chat_id: parent,
                 sleep: None,
-                bot_id: bot_id.clone(),
-                // (A chat made for a bot's main conversation is a
-                // user-facing chat of it; every other bot-owned chat is
-                // marked by `set_chat_bot_as` when the bot is recorded on
-                // it.)
-                bot_chat_kind: claimed_by.as_ref().map(|_| zeron_proto::BotChatKind::Chat),
+                // (A chat a bot owns is marked by `set_chat_bot_as` when the
+                // bot is recorded on it — a bot's chats are all made
+                // deliberately since #425's Phase 3, so nothing here guesses
+                // one.)
+                bot_id: None,
+                bot_chat_kind: None,
                 subbot_id: None,
                 title_auto: None,
                 bot_chat_number: None,
@@ -1579,23 +1534,15 @@ impl WorkspaceHost {
         Ok(())
     }
 
-    /// Mark a chat as a bot's conversation (`botId` on the row). `false` when no
-    /// such row.
+    /// Mark a chat as a bot's own. `false` when no such row.
     ///
-    /// What the chat is to the bot goes with the marker, read from the bot row
-    /// *now*: a bot's main conversation is a user-facing chat, and every other
-    /// chat it owns is an execution thread it started. Call it once the row
-    /// names this chat — a caller that is writing both (a new bot, a bot's
-    /// conversation opened for the first time) says so outright with
-    /// [`Self::set_chat_bot_as`], and an additional user-facing chat does too.
+    /// A bot has no default conversation (issue #425's Phase 3), so the row it
+    /// marks is treated as an *execution thread* of that bot unless the caller
+    /// says otherwise: every user-facing chat is made by `NewBotChat`/
+    /// `NewBotConversation`, which say [`BotChatKind::Chat`] outright through
+    /// [`Self::set_chat_bot_as`].
     pub fn set_chat_bot(&self, chat_id: &str, bot_id: &str) -> Result<bool, EngineError> {
-        let kind = match self.bot(bot_id)? {
-            Some(bot) if bot.conversation_chat_id.as_deref() == Some(chat_id) => {
-                zeron_proto::BotChatKind::Chat
-            }
-            _ => zeron_proto::BotChatKind::Thread,
-        };
-        self.set_chat_bot_as(chat_id, bot_id, kind)
+        self.set_chat_bot_as(chat_id, bot_id, zeron_proto::BotChatKind::Thread)
     }
 
     /// [`set_chat_bot`](Self::set_chat_bot) with the kind said outright: a

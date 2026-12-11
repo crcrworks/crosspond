@@ -128,9 +128,10 @@ pub struct SessionRow {
     /// ([`Chat::bot_id`]). `None` on every chat a person started, and on rows
     /// written before bots existed (they read as the person's own).
     pub bot_id: Option<String>,
-    /// This row is that bot's one main conversation
-    /// (`Bot::conversation_chat_id` — the default address for automations,
-    /// notifications and work that names no chat).
+    /// This row is the chat a person would open for that bot — its newest
+    /// conversation here. Nothing stores it as a default (issue #425's Phase
+    /// 3): the bot has no main conversation, and this is the row the sidebar
+    /// shows its state beside.
     pub is_bot_conversation: bool,
     /// This row is one of the chats the person talks to the bot in: its main
     /// conversation, or another chat made under it ([`zeron_proto::BotChatKind`],
@@ -230,8 +231,9 @@ pub struct BotView {
     /// Absolute path of the home on `device_id`; `None` on a row whose home has
     /// not been made on this device yet.
     pub home: Option<String>,
-    /// The bot's one persistent conversation (a chat carrying its id as
-    /// `bot_id`); `None` until it has been made.
+    /// A chat of the bot's to open — the newest one here, derived from the
+    /// chats rather than stored (issue #425's Phase 3 removed the bot's
+    /// default conversation). `None` until the bot has a chat.
     pub conversation_chat_id: Option<String>,
     /// Wire harness id it runs on (`claude-code`).
     pub harness: String,
@@ -253,7 +255,9 @@ impl BotView {
             handle: zeron_proto::bot_mention::handle_of(&bot.name, &bot.id),
             device_id: bot.device_id.clone(),
             home: bot.home.clone(),
-            conversation_chat_id: bot.conversation_chat_id.clone(),
+            // (Filled from the chats by `derive`, not read from the row: a bot
+            // has no stored conversation.)
+            conversation_chat_id: None,
             harness: serde_json::to_value(bot.backend.harness)
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned))
@@ -354,9 +358,8 @@ impl WorkspaceSnapshot {
     /// chats are read from, so a chat put away is found there rather than
     /// lost (its `archived` flag says which it is). Empty for an unknown bot.
     pub fn bot_conversations(&self, bot_id: &str) -> Vec<Arc<SessionRow>> {
-        let main = self
-            .bot(bot_id)
-            .and_then(|b| b.conversation_chat_id.clone());
+        // In the order they were made: a bot has no main conversation to lead
+        // the list with (issue #425's Phase 3), and no chat is singled out.
         let mut chats: Vec<Arc<SessionRow>> = self
             .sessions
             .values()
@@ -364,9 +367,8 @@ impl WorkspaceSnapshot {
             .cloned()
             .collect();
         chats.sort_by(|a, b| {
-            (main.as_deref() != Some(a.id.as_str()))
-                .cmp(&(main.as_deref() != Some(b.id.as_str())))
-                .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+            a.created_at_ms
+                .cmp(&b.created_at_ms)
                 .then_with(|| a.id.cmp(&b.id))
         });
         chats
@@ -595,9 +597,34 @@ struct RowContext<'a> {
     section_of: HashMap<&'a str, &'a str>,
     /// Chats a delegated child of which asks the person something.
     asking_under: HashSet<&'a str>,
-    /// Each bot's conversation chat id, by bot id: what tells a bot's own
-    /// conversation from a thread it started (both carry `bot_id`).
+    /// The chat a person would open for each bot, by bot id: its newest
+    /// conversation here. What marks the row a bot's own is the chat's kind
+    /// (`Chat::is_bot_user_chat`); this is only the one the sidebar shows.
     bot_conversations: HashMap<&'a str, &'a str>,
+}
+
+/// The chat a person would open for each bot: its newest user-facing chat, by
+/// bot id. Derived from the chats because a bot has no stored conversation
+/// (issue #425's Phase 3).
+fn newest_bot_chats(state: &WorkspaceState) -> HashMap<&str, &str> {
+    let mut out: HashMap<&str, (&str, chrono::DateTime<chrono::Utc>)> = HashMap::new();
+    for chat in &state.chats {
+        if chat.archived || !chat.is_bot_user_chat() {
+            continue;
+        }
+        let Some(bot_id) = chat.bot_id.as_deref() else {
+            continue;
+        };
+        let moved = chat.last_message_at.unwrap_or(chat.created_at);
+        let key = chat.id.as_str();
+        match out.get(bot_id) {
+            Some((_, seen)) if *seen >= moved => {}
+            _ => {
+                out.insert(bot_id, (key, moved));
+            }
+        }
+    }
+    out.into_iter().map(|(bot, (chat, _))| (bot, chat)).collect()
 }
 
 /// One thing a chat waits on: a child chat's agent, its device where that's
@@ -640,15 +667,13 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
     };
     let is_bot_conversation = chat.bot_id.as_deref().is_some_and(|bot_id| {
         rc.bot_conversations
-            .get(chat.id.as_str())
-            .is_some_and(|at| *at == bot_id)
+            .get(bot_id)
+            .is_some_and(|newest| *newest == chat.id.as_str())
     });
-    // A chat the person talks to the bot in (issue #180): the bot's main
-    // conversation, or another chat made under it. Everything else carrying the
-    // bot's id is a thread it started — including rows written before the kind
-    // existed, which only a main conversation could be one of.
-    let is_bot_user_chat = is_bot_conversation
-        || (chat.bot_id.is_some() && chat.bot_chat_kind == Some(zeron_proto::BotChatKind::Chat));
+    // A chat the person talks to the bot in (issue #180): a chat of the bot's,
+    // not a thread it started. The chat row alone says so since issue #425's
+    // Phase 3 (there is no main conversation to consult).
+    let is_bot_user_chat = chat.is_bot_user_chat();
     let waits_on_process = indicator == ChatIndicator::Waiting
         && zeron_proto::view::waiting(session, cx.now)
             .is_some_and(|w| w.on.iter().any(|on| on.kind == WaitingKind::Process));
@@ -794,15 +819,7 @@ pub(crate) fn derive(
         pinned: pinned_order.iter().map(String::as_str).collect(),
         section_of,
         asking_under: HashSet::new(),
-        bot_conversations: state
-            .bots
-            .iter()
-            .filter_map(|bot| {
-                bot.conversation_chat_id
-                    .as_deref()
-                    .map(|chat_id| (chat_id, bot.id.as_str()))
-            })
-            .collect(),
+        bot_conversations: newest_bot_chats(state),
     };
     let rc = RowContext {
         asking_under: state
@@ -997,7 +1014,17 @@ pub(crate) fn derive(
             .cmp(&b.created_at)
             .then_with(|| a.id.cmp(&b.id))
     });
-    let bots: Vec<BotView> = bots.iter().map(|bot| BotView::from_bot(bot)).collect();
+    let newest = newest_bot_chats(state);
+    let bots: Vec<BotView> = bots
+        .iter()
+        .map(|bot| {
+            let mut view = BotView::from_bot(bot);
+            view.conversation_chat_id = newest
+                .get(bot.id.as_str())
+                .map(|chat_id| chat_id.to_string());
+            view
+        })
+        .collect();
 
     let mut snapshot = WorkspaceSnapshot {
         revision: 0,
@@ -1154,25 +1181,28 @@ mod tests {
         assert_eq!(bots, [("old", "retired"), ("ada", "ada-lovelace")]);
         let ada = snapshot.bot("ada").unwrap();
         assert_eq!(ada.home.as_deref(), Some("/Users/wing/bots/ada"));
-        assert_eq!(ada.conversation_chat_id.as_deref(), Some("chat-ada"));
+        // (A bot has no stored conversation since issue #425's Phase 3: the
+        // field is derived, and the chat it names is the newest one it has —
+        // the second chat moved last.)
+        assert_eq!(ada.conversation_chat_id.as_deref(), Some("chat-ada-2"));
         assert_eq!(ada.harness, "claude-code");
         assert_eq!(ada.model.as_deref(), Some("opus-4"));
         assert_eq!(ada.reasoning.as_deref(), Some("high"));
         assert!(!ada.archived);
         assert!(snapshot.bot("old").unwrap().archived, "archivedAt reads as archived");
 
+        // (Both are chats of the bot's, and neither is a main conversation:
+        // the one the bot's row speaks for is simply the newest.)
         let conversation = snapshot.session("chat-ada").unwrap();
         assert_eq!(conversation.bot_id.as_deref(), Some("ada"));
-        assert!(conversation.is_bot_conversation);
         assert!(conversation.is_bot_user_chat);
+        assert!(!conversation.is_bot_conversation);
         assert!(!conversation.is_bot_child_thread);
 
-        // A second chat of the same bot is a user-facing chat, not a thread —
-        // and it is not the main conversation.
         let second = snapshot.session("chat-ada-2").unwrap();
         assert_eq!(second.bot_id.as_deref(), Some("ada"));
         assert!(second.is_bot_user_chat);
-        assert!(!second.is_bot_conversation);
+        assert!(second.is_bot_conversation, "the newest chat is the row's");
         assert!(!second.is_bot_child_thread);
 
         let thread = snapshot.session("chat-work").unwrap();
@@ -1185,9 +1215,9 @@ mod tests {
         assert_eq!(mine.bot_id, None);
         assert!(!mine.is_bot_conversation && !mine.is_bot_child_thread);
 
-        // The Dashboard's conversations: the main conversation first, then the
-        // chats made after it in the order they were made, and never a thread
-        // the bot started (issue #496).
+        // The Dashboard's conversations: the chats made under the bot in the
+        // order they were made (a bot has no main conversation to lead with,
+        // issue #425's Phase 3), and never a thread it started (issue #496).
         let conversations: Vec<String> = snapshot
             .bot_conversations("ada")
             .iter()

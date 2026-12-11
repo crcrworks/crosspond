@@ -191,7 +191,9 @@ pub mod methods {
     /// change. The content they point at (`BOTS.md` / `MEMORY.md`) is plain
     /// markdown on the owning device, read and written by the `Bot*` calls.
     pub const WATCH_BOTS: &str = "WatchBots";
-    /// `CreateBot {botId, name, backend, conversationChatId?}` → the bot row:
+    /// `CreateBot {botId, name, backend, conversationChatId?}` → the bot row
+    /// (a bot has no default conversation: a `conversationChatId` an older
+    /// client sends is made as one ordinary chat of its own):
     /// makes its home directory (`BOTS.md`, `MEMORY.md`) and, when named, makes
     /// that chat the bot's conversation — whether the chat exists already or is
     /// created afterwards (`createChat` and `OpenBotConversation` both apply
@@ -372,14 +374,17 @@ pub mod methods {
     /// write the bot's home file, so its next turn starts from it.
     pub const SET_BOT_INSTRUCTIONS: &str = "SetBotInstructions";
     pub const SET_BOT_MEMORY: &str = "SetBotMemory";
-    /// `OpenBotConversation {botId}` → `{chatId, created}`: the bot's one
-    /// persistent conversation, made on first open.
+    /// `OpenBotConversation {botId}` → `{chatId, created}`: a chat of the
+    /// bot's to open — its most recently moved one, made (as `NewBotChat`
+    /// makes one) when it has none. A bot has no stored conversation since
+    /// issue #425's Phase 3, so nothing routes work here by default.
     pub const OPEN_BOT_CONVERSATION: &str = "OpenBotConversation";
     /// `NewBotChat {botId, title?, chatId?}` → `{chatId}`: one more
     /// user-facing chat of a bot (issue #180). The chat runs the bot's own
-    /// identity and keeps its own transcript, session and turn order; the
-    /// bot's main conversation stays `conversationChatId`, the default address
-    /// for automations, notifications and unattributed work.
+    /// identity and keeps its own transcript, session and turn order. It is
+    /// not a default address for anything (issue #425's Phase 3 retired the
+    /// bot's one main conversation): automations, notifications and unattributed
+    /// work name the chat they run in.
     ///
     /// Refused by name: an unknown bot, an archived one. Idempotent only when
     /// the caller names `chatId` (a retried call returns that chat) —

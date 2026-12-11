@@ -587,12 +587,28 @@ impl Supervisor {
                     "a thread wait outlived its thread; not raised in the owner's conversation");
                 return false;
             }
-            None => match bot.conversation_chat_id.clone() {
-                Some(chat_id) => chat_id,
-                None => {
-                    tracing::warn!(expectation = %row.id, bot = %row.sender_bot_id,
-                        "the wait's owner has no conversation to wake");
-                    return false;
+            // The chat that asked (issue #425's Phase 3): a wait is raised
+            // where the ask came from, and a bot has no main conversation to
+            // fall back to. A chat that is gone hands the wake to the bot's
+            // workroom — never to a conversation it does not own.
+            None => {
+                let live = row.sender_chat_id.clone();
+                match self
+                    .workspace
+                    .chat(&live)
+                    .ok()
+                    .flatten()
+                    .filter(|chat| !chat.archived)
+                {
+                    Some(_) => live,
+                    None => match crate::bots::workroom_chat(&self.workspace, &bot) {
+                        Ok(chat_id) => chat_id,
+                        Err(error) => {
+                            tracing::warn!(expectation = %row.id, bot = %row.sender_bot_id, %error,
+                                "the wait's workroom couldn't be made");
+                            return false;
+                        }
+                    },
                 }
             },
         };

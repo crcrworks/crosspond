@@ -138,9 +138,11 @@ test("a bot's row carries its additional chats, and no thread is a row of the tr
 	-- beside them; never a thread of either. Threads are execution internals
 	-- (issue #211), so neither the ones the fixture seeds under these chats nor
 	-- the person's list holds a row of one.)
-	expect(labels(app)).to_contain("Sora,New chat with this bot,Umi,New chat with this bot,Wiki articles")
-	expect(row(app, "Umi's conversation")).to_be(nil)
-	expect(row(app, "Sora's conversation")).to_be(nil)
+	-- (Every chat of a bot's hangs under its row since issue #425's Phase 3:
+	-- no chat is the bot's row any more.)
+	expect(labels(app)).to_contain("Sora,New chat with this bot,Sora's conversation,Umi,New chat with this bot,Umi's conversation,Wiki articles")
+	expect(row(app, "Umi's conversation") ~= nil).to_be(true)
+	expect(row(app, "Sora's conversation") ~= nil).to_be(true)
 	expect(row(app, "Wiki articles") ~= nil).to_be(true)
 	-- (A chat of a bot's is not a row of the person's own list beside the bot:
 	-- written once, under the bot.)
@@ -238,14 +240,13 @@ test("a bot's additional chat row reads the title the engine gave it", function(
 	expect(app:error()).to_be(nil)
 end)
 
-test("a bot's main conversation is not a child row, and the bot's row opens its Dashboard", function()
+test("every chat of a bot hangs under its row, and the row opens its Dashboard", function()
 	local app = open()
-	-- (The main conversation is a chat among the bot's others, so it has no
-	-- row of its own under the bot: only the chats `+` made hang there
-	-- (issue #220).)
-	expect(app:has("#bot-chat-bot-umi")).to_be(false)
-	expect(app:has("#bot-chat-bot-umi-line")).to_be(false)
-	expect(app:has("#bot-chat-bot-sora")).to_be(false)
+	-- (A bot has no main conversation since issue #425's Phase 3: the chat it
+	-- used to keep off the tree is an ordinary chat now, and the branch draws
+	-- it like the others.)
+	expect(app:has("#bot-chat-bot-umi")).to_be(true)
+	expect(app:has("#bot-chat-bot-sora")).to_be(true)
 	-- (The row opens the bot's Dashboard, not a chat (issue #425): the bot is
 	-- the row, and its conversations are under it.)
 	app:click(SIDE .. ' >> role:button "Umi"')
@@ -253,10 +254,10 @@ test("a bot's main conversation is not a child row, and the bot's row opens its 
 	expect(app:state("shell_route_path")).to_be("/bot/umi")
 	expect(app:state("fixture_open_chat")).to_be("")
 	expect(app:state("shell_selected")).to_be(nil)
-	-- (Its main conversation is still reachable, from the Dashboard's own
-	-- link — Phase 1 keeps it until Phase 3 removes its role.)
-	expect(app:has("#bot-dashboard-main-chat")).to_be(true)
-	app:click("#bot-dashboard-main-chat")
+	-- (No chat is the bot's default any more, so the header has no link to
+	-- one: a chat is opened from its own row.)
+	expect(app:has("#bot-dashboard-main-chat")).to_be(false)
+	app:click("#bot-dashboard-chat-bot-umi")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi")
 	expect(app:state("shell_selected")).to_be("bot-umi")
@@ -274,10 +275,19 @@ test("a chat of a bot opens that chat", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("the `+` on a bot's row makes one more chat of it, and opens it", function()
+test("the `+` on a bot's row opens its empty chat, and makes one when none is empty", function()
 	local app = open()
-	-- (The chat it makes is the bot's: a conversation of its own, listed under
-	-- the bot as soon as the engine has it.)
+	-- (Umi's own conversation has nothing said in it yet, and since issue
+	-- #425's Phase 3 no chat is the bot's row: `+` opens the empty chat it
+	-- already has rather than making a second (issue #212).)
+	app:click("#bot-new-chat-umi")
+	app:frames(30)
+	expect(tostring(app:state("calls")):find("new_bot_chat:umi", 1, true) == nil).to_be(true)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi")
+	-- (Once that chat has a message it counts as used, and `+` makes one more
+	-- chat of the bot's, listed under its row as soon as the engine has it.)
+	app:command("fixture.bot_chat_used")
+	app:frames(20)
 	app:click("#bot-new-chat-umi")
 	app:frames(30)
 	expect(app:state("calls")).to_contain("new_bot_chat:umi")
@@ -487,13 +497,13 @@ end)
 -- `+`'s own box, at rest and at work, and the slot is still held inside it.
 test("a bot's running threads end at its `+`, not on its empty corner slot", function()
 	local app = open()
-	local row = box(app, '#bot-branch-sora >> role:button "Sora"')
+	local row = box(app, '#bot-branch-sora >> [1]')
 	-- (Sora at work, counting three threads: its state's slot, then the
 	-- count, then the `+` that ends the row.)
 	app:command("fixture.sora_threads")
 	app:frames(30)
 	local plus = box(app, "#bot-new-chat-sora")
-	local count = box(app, '#bot-branch-sora >> "3 subagents running"')
+	local count = box(app, '#bot-branch-sora >> [1] >> "3 subagents running"')
 	local corner = box(app, "#bot-corner-sora")
 	expect(plus.x + plus.w).to_be(row.x + row.w - 8)
 	-- (The count's box meets the `+`'s box: the one small gap between them
@@ -504,7 +514,7 @@ test("a bot's running threads end at its `+`, not on its empty corner slot", fun
 	-- not the count, not the `+`.)
 	app:command("fixture.sora_resting_threads")
 	app:frames(30)
-	expect(box(app, '#bot-branch-sora >> "3 subagents running"').x).to_be(count.x)
+	expect(box(app, '#bot-branch-sora >> [1] >> "3 subagents running"').x).to_be(count.x)
 	expect(box(app, "#bot-new-chat-sora").x).to_be(plus.x)
 	expect(box(app, "#bot-corner-sora").w).to_be(14)
 	-- (Its unread count is a mark of the row too: it ends at the `+` as the
@@ -647,50 +657,56 @@ test("a bot with no additional chat is its row alone: no branch under it and no 
 	-- (Nova's conversation is on another device and has not arrived: the
 	-- sidebar has its row — one row tall, its `+` beside it — and nothing
 	-- under it, neither a chat row nor a line where one would hang, nor an
-	-- empty state standing for the chats it has not got. Sora's main
-	-- conversation is here, and it is the row itself: its main chat hangs
-	-- under no row either (issue #220), so Sora draws alone too.)
+	-- empty state standing for the chats it has not got. Sora's conversation
+	-- is here, and since issue #425's Phase 3 it hangs under Sora's row like
+	-- any other chat.)
 	expect(box(app, "#bot-branch-nova").h).to_be(30)
 	expect(app:count("#bot-branch-nova >> .bot-chat-row")).to_be(0)
 	expect(app:has("#bot-chat-bot-nova")).to_be(false)
 	expect(app:has("#bot-chat-bot-nova-line")).to_be(false)
 	expect(app:has("#bot-new-chat-nova")).to_be(true)
-	expect(box(app, "#bot-branch-sora").h).to_be(30)
-	expect(app:count("#bot-branch-sora >> .bot-chat-row")).to_be(0)
-	expect(app:has("#bot-chat-bot-sora")).to_be(false)
+	expect(app:count("#bot-branch-sora >> .bot-chat-row")).to_be(1)
+	expect(app:has("#bot-chat-bot-sora")).to_be(true)
 	-- (The bot beside it, with chats of its own, draws them: the empty branch
 	-- is not a closed one.)
-	expect(app:count("#bot-branch-umi >> .bot-chat-row")).to_be(2)
+	expect(app:count("#bot-branch-umi >> .bot-chat-row")).to_be(3)
 	expect(app:error()).to_be(nil)
 end)
 
 test("pressing `+` again opens the bot's empty chat instead of making another", function()
 	local app = open()
-	-- (Umi's main conversation has nothing said in it either, and it is not
-	-- what `+` opens: the main chat is the bot's row, and `+` makes an
-	-- additional chat (issue #220).)
+	-- (The first press opens the empty chat Umi already had — no chat is
+	-- exempt as a main one since issue #425's Phase 3 — and a second press
+	-- opens that same chat.)
 	app:click("#bot-new-chat-umi")
 	app:frames(30)
-	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	expect(app:state("fixture_open_chat")).to_be("bot-umi")
 	-- (The chat the first press made has nothing said in it yet: the second
 	-- press opens it rather than making a second — one empty chat, however
 	-- often `+` is pressed.)
 	app:click("#bot-new-chat-umi")
 	app:frames(30)
-	expect(times(app:state("calls"), "new_bot_chat:umi")).to_be(1)
-	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
-	expect(app:has("#bot-chat-bot-umi-new-1")).to_be(true)
-	expect(app:has("#bot-chat-bot-umi-new-2")).to_be(false)
+	expect(times(app:state("calls"), "new_bot_chat:umi")).to_be(0)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi")
 	expect(app:error()).to_be(nil)
 end)
 
 test("a chat with a message counts as used: `+` then makes a fresh one", function()
 	local app = open()
+	-- (The empty chat Umi already has: `+` opens it, no chat being a main one
+	-- to be exempt since issue #425's Phase 3.)
 	app:click("#bot-new-chat-umi")
 	app:frames(20)
-	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	expect(app:state("fixture_open_chat")).to_be("bot-umi")
 	-- (A message in it: it is a chat the person has used, so the next `+` must
 	-- make another rather than reopen this one (issue #212).)
+	app:command("fixture.bot_chat_used")
+	app:frames(20)
+	app:click("#bot-new-chat-umi")
+	app:frames(30)
+	expect(times(app:state("calls"), "new_bot_chat:umi")).to_be(1)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	-- (And that one, used too, gives way to the next: never a second empty.)
 	app:command("fixture.bot_chat_used")
 	app:frames(20)
 	app:click("#bot-new-chat-umi")

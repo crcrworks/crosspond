@@ -168,20 +168,18 @@ impl EngineRpc {
                     bot.id
                 )));
             }
-            let chat_id = bot.conversation_chat_id.clone().ok_or_else(|| {
-                refused(format!("bot {} has no conversation yet", bot.id))
-            })?;
+            // A member takes its turns in the collaboration thread itself, so
+            // it needs no conversation of its own (issue #425's Phase 3): what
+            // is checked is that its turns are deliverable here.
             let chat = self
                 .workspace
-                .chat(&chat_id)
+                .read_chats()
                 .map_err(|error| RpcError::Failed(error.to_string()))?
-                .ok_or_else(|| refused(format!("bot {}'s conversation is missing", bot.id)))?;
-            if chat.archived {
-                return Err(refused(format!(
-                    "bot {}'s conversation is archived: it takes no turns",
-                    bot.id
-                )));
-            }
+                .into_iter()
+                .filter(|chat| !chat.archived && chat.is_bot_user_chat_of(&bot))
+                .max_by_key(|chat| chat.last_message_at.or(Some(chat.created_at)))
+                .or_else(|| self.workspace.chat(&zeron_proto::workroom_chat_id(&bot.id)).ok().flatten())
+                .ok_or_else(|| refused(format!("bot {} has nowhere to take turns", bot.id)))?;
             if chat.device_id != self.doc_host.device_id() {
                 return Err(refused(format!(
                     "bot {} runs on {} — its turns are not delivered here",

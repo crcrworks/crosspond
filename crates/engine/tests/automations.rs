@@ -306,7 +306,7 @@ async fn a_bot_makes_a_one_shot_and_it_fires_once() {
                 "prompt": "Remind the person to water the plants.",
                 "trigger": { "kind": "once", "at": soon() },
                 "whenMissed": "catchUp",
-                "thread": "main",
+                "surface": "chat",
             }),
         )
         .await
@@ -420,6 +420,10 @@ async fn each_automation_keeps_one_card_and_each_change_moves_it() {
                         "timezone": "Asia/Tokyo",
                     },
                     "keepRunning": true,
+                    // (Cards are for an automation that surfaces in a chat:
+                    // issue #425's Phase 3 makes the Bot Dashboard the default
+                    // record.)
+                    "surface": "chat",
                 }),
             )
             .await
@@ -545,6 +549,7 @@ async fn an_automation_stays_in_the_chat_that_made_it() {
                 "prompt": "Say what changed today.",
                 "trigger": { "kind": "recurring", "cron": "0 19 * * *", "timezone": "UTC" },
                 "keepRunning": true,
+                "surface": "chat",
             }),
         )
         .await
@@ -596,7 +601,7 @@ async fn an_automation_stays_in_the_chat_that_made_it() {
                 "name": "look at the plants",
                 "prompt": "Say what the plants need.",
                 "trigger": { "kind": "once", "at": soon() },
-                "thread": "main",
+                "surface": "chat",
                 "keepRunning": true,
             }),
         )
@@ -721,7 +726,7 @@ async fn a_missed_slot_follows_its_policy() {
             timezone: "UTC".into(),
         },
         when_missed: zeron_proto::WhenMissed::Skip,
-        thread: zeron_proto::ExecutionThread::Main,
+        surface: zeron_proto::AutomationSurface::Chat,
         keep_running: true,
         model: None,
         reasoning: None,
@@ -821,7 +826,7 @@ async fn a_restart_settles_open_runs_before_anything_fires() {
                 timezone: "UTC".into(),
             },
             when_missed: zeron_proto::WhenMissed::Skip,
-            thread: zeron_proto::ExecutionThread::Main,
+            surface: zeron_proto::AutomationSurface::Chat,
             keep_running: true,
             model: None,
             reasoning: None,
@@ -971,7 +976,7 @@ async fn an_event_fires_once_and_folds_into_the_run_working() {
                     "source": "ci",
                     "filters": [{ "field": "subject", "contains": "fail" }]
                 },
-                "thread": "main",
+                "surface": "chat",
             }),
         )
         .await
@@ -1101,7 +1106,7 @@ async fn the_gates_refuse_by_name() {
                 "name": "reminder",
                 "prompt": "Remind the person.",
                 "trigger": { "kind": "once", "at": in_a_moment },
-                "thread": "main",
+                "surface": "chat",
             }),
         )
         .await
@@ -1152,7 +1157,7 @@ async fn the_gates_refuse_by_name() {
                 "name": "reminder",
                 "prompt": "Remind the person.",
                 "trigger": { "kind": "once", "at": soon() },
-                "thread": "main",
+                "surface": "chat",
             }),
         )
         .await
@@ -1241,7 +1246,7 @@ async fn the_away_guard_holds_automations_and_a_message_lets_them_go() {
                 "name": "held report",
                 "prompt": "Report.",
                 "trigger": { "kind": "once", "at": soon() },
-                "thread": "main",
+                "surface": "chat",
             }),
         )
         .await
@@ -1255,7 +1260,7 @@ async fn the_away_guard_holds_automations_and_a_message_lets_them_go() {
                 "name": "kept report",
                 "prompt": "Report anyway.",
                 "trigger": { "kind": "once", "at": soon() },
-                "thread": "main",
+                "surface": "chat",
                 "keepRunning": true,
             }),
         )
@@ -1282,5 +1287,63 @@ async fn the_away_guard_holds_automations_and_a_message_lets_them_go() {
         rig.ran_containing("[automation: held report]") == 1
     })
     .await;
+    rig.core.shutdown().await;
+}
+
+/// Issue #425's Phase 3: an automation runs in the background by default — in
+/// the bot's workroom, recorded on its run ledger — and no chat receives a card.
+/// The bot has no main conversation to fall back to, and the automation was
+/// made from one of its chats: without `surface: chat`, nothing is posted
+/// there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_background_automation_runs_in_the_workroom_and_moves_no_chat() {
+    let rig = Rig::new(tempfile::tempdir().unwrap());
+    let chat_id = rig.bot("ada").await;
+
+    let made = rig
+        .as_agent(
+            &chat_id,
+            methods::CREATE_AUTOMATION,
+            json!({
+                "name": "nightly sweep",
+                "prompt": "Say what changed.",
+                "trigger": { "kind": "once", "at": soon() },
+                "whenMissed": "catchUp",
+            }),
+        )
+        .await
+        .expect("createAutomation with no surface");
+    let id = made["id"].as_str().expect("an id").to_string();
+    assert_eq!(made["surface"], "dashboard", "the background is the default");
+    assert_eq!(made["chatId"], chat_id, "the chat it was made in is recorded");
+
+    rig.wait_for("the background run settled", |rig| {
+        futures::executor::block_on(rig.runs(&id))
+            .first()
+            .and_then(|run| run["status"].as_str())
+            == Some("completed")
+    })
+    .await;
+
+    let runs = rig.runs(&id).await;
+    assert_eq!(runs.len(), 1);
+    let ran_in = runs[0]["chatId"].as_str().expect("the chat it ran in");
+    assert_eq!(
+        ran_in,
+        zeron_proto::workroom_chat_id("ada"),
+        "the run works in the bot's workroom, not in a conversation"
+    );
+    assert_eq!(
+        rig.cards(&chat_id),
+        vec![],
+        "nothing is posted into the chat that made it"
+    );
+    assert!(
+        rig.core.workspace
+            .chat(&zeron_proto::workroom_chat_id("ada"))
+            .expect("the workroom reads")
+            .is_some(),
+        "the workroom exists after the run"
+    );
     rig.core.shutdown().await;
 }

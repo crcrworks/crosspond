@@ -467,7 +467,13 @@ pub const SETTINGS_BOT_ID: &str = "settings";
 pub const SETTINGS_BOT_NAME: &str = "Settings";
 
 /// A persistent bot: an identity in the engine that outlives the window, owns
-/// one home directory of plain markdown and one main conversation.
+/// one home directory of plain markdown.
+///
+/// A bot has no default conversation (issue #425's Phase 3): the chats a person
+/// talks to it in are rows of their own, made deliberately, and nothing wakes a
+/// bot "in its conversation" without naming one. What the row keeps is the
+/// identity — home, binding, skills, MCP servers, projects — which every one of
+/// its chats runs under.
 ///
 /// The row lives in the workspace registry beside chats and spaces (it syncs
 /// for free, and survives a restart with them); its *content* — `BOTS.md`
@@ -489,11 +495,6 @@ pub struct Bot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<String>,
     pub backend: BotBinding,
-    /// The bot's one persistent main conversation (a chat with this bot's id
-    /// as `Chat::bot_id`). Made with the bot; absent only on a row whose
-    /// conversation has not been created yet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_chat_id: Option<String>,
     /// The projects this bot may work in (design 3.6's linked project
     /// workspaces): the checkouts a thread it starts can be given instead of
     /// the home. Written whole (`set_bot_projects`), so two devices editing
@@ -682,16 +683,15 @@ where
 ///
 /// A bot owns one identity — its home, its memory, its skills, its MCP
 /// servers and its backend — and any number of *user-facing chats*: separate
-/// conversational contexts that all run as that bot. Its main conversation
-/// (`Bot::conversation_chat_id`) is the first of them and the default address
-/// for work that did not come from a more specific chat. An execution thread
-/// it started ([`Chat::parent_chat_id`]) is not a chat the person talks to:
-/// it belongs to the chat or task that needed the work.
+/// conversational contexts that all run as that bot, none of them a default
+/// (issue #425's Phase 3). An execution thread it started
+/// ([`Chat::parent_chat_id`]) is not a chat the person talks to: it belongs to
+/// the chat or task that needed the work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BotChatKind {
-    /// A user-facing conversation with the bot: its main conversation, or
-    /// another chat the person made under it.
+    /// A user-facing conversation with the bot, made deliberately by the
+    /// person or by the bot itself (`NewBotChat`, `NewBotConversation`).
     Chat,
     /// An execution thread the bot started (ADR 0006): a worker, nested
     /// under the chat or task that owns it rather than listed beside the
@@ -731,9 +731,12 @@ where
 
 impl Chat {
     /// A session the user sees in chat lists: neither another chat's worker
-    /// (`parent_chat_id`) nor a hidden voice orchestrator.
+    /// (`parent_chat_id`), a hidden voice orchestrator, nor a bot's workroom
+    /// (its background work's chat, issue #425's Phase 3).
     pub fn is_top_level(&self) -> bool {
-        self.parent_chat_id.is_none() && !crate::voice::is_orchestrator_chat(&self.id)
+        self.parent_chat_id.is_none()
+            && !crate::voice::is_orchestrator_chat(&self.id)
+            && !crate::bot_chat::is_workroom_chat(&self.id)
     }
 
     /// True when this chat syncs over the chat2 dumb relay.
@@ -744,27 +747,27 @@ impl Chat {
     /// Whether this chat is a user-facing conversation of the bot it belongs
     /// to, rather than an execution thread that bot started.
     ///
-    /// `main_conversation` is the bot's `conversation_chat_id` when the
-    /// caller has the bot row at hand. Rows written before a bot could own
-    /// several chats carry no kind, and read as they always did: the main
-    /// conversation is a chat, every other bot-owned chat is a thread. A
-    /// chat with no `bot_id` is nobody's conversation — the person's own.
-    pub fn is_bot_user_chat(&self, main_conversation: Option<&str>) -> bool {
+    /// The chat's own row answers it (issue #425's Phase 3 retired the bot's
+    /// one main conversation): its `botChatKind` says which it is, and a row
+    /// written before the kind existed reads as it always did — a bot-owned
+    /// chat with no parent was the bot's conversation, and one with a parent is
+    /// a thread it started. A chat with no `bot_id` is nobody's conversation —
+    /// the person's own.
+    pub fn is_bot_user_chat(&self) -> bool {
         if self.bot_id.is_none() {
             return false;
         }
         match self.bot_chat_kind {
             Some(BotChatKind::Chat) => true,
             Some(BotChatKind::Thread) => false,
-            None => main_conversation == Some(self.id.as_str()),
+            None => self.parent_chat_id.is_none(),
         }
     }
 
-    /// The bot this chat is a user-facing conversation of, with the bot row
-    /// consulted (its archived state is not checked here).
+    /// The bot this chat is a user-facing conversation of (its archived state
+    /// is not checked here).
     pub fn is_bot_user_chat_of(&self, bot: &Bot) -> bool {
-        self.bot_id.as_deref() == Some(bot.id.as_str())
-            && self.is_bot_user_chat(bot.conversation_chat_id.as_deref())
+        self.bot_id.as_deref() == Some(bot.id.as_str()) && self.is_bot_user_chat()
     }
 }
 
@@ -2476,8 +2479,9 @@ mod tests {
 
     /// Issue #180: a bot's chat says whether it is a conversation of the bot
     /// or an execution thread; rows written before that field read as they did
-    /// (the main conversation a chat, every other bot-owned chat a thread), and
-    /// a kind from a newer peer costs nothing.
+    /// (a bot-owned chat with no parent was its conversation, and one a chat
+    /// parented is a thread), and a kind from a newer peer costs nothing. A bot
+    /// has no main conversation to consult since issue #425's Phase 3.
     #[test]
     fn a_bots_chat_kind_reads_leniently_and_legacy_rows_read_as_they_did() {
         let chat = |value: serde_json::Value| -> Chat { serde_json::from_value(value).unwrap() };
@@ -2496,16 +2500,19 @@ mod tests {
 
         let legacy = chat(row(serde_json::json!({})));
         assert_eq!(legacy.bot_chat_kind, None);
-        assert!(!legacy.is_bot_user_chat(None));
-        assert!(!legacy.is_bot_user_chat(Some("chat-main")));
         assert!(
-            legacy.is_bot_user_chat(Some("chat-2")),
-            "the main conversation is a chat"
+            legacy.is_bot_user_chat(),
+            "a bot-owned chat with no parent was its conversation"
+        );
+        let legacy_thread = chat(row(serde_json::json!({"parentChatId": "chat-main"})));
+        assert!(
+            !legacy_thread.is_bot_user_chat(),
+            "a bot-owned chat a chat parented is a thread it started"
         );
 
         let second = chat(row(serde_json::json!({"botChatKind": "chat"})));
         assert_eq!(second.bot_chat_kind, Some(BotChatKind::Chat));
-        assert!(second.is_bot_user_chat(Some("chat-main")));
+        assert!(second.is_bot_user_chat());
         assert_eq!(
             serde_json::to_value(&second).unwrap()["botChatKind"],
             "chat"
@@ -2513,10 +2520,7 @@ mod tests {
 
         let thread = chat(row(serde_json::json!({"botChatKind": "thread"})));
         assert_eq!(thread.bot_chat_kind, Some(BotChatKind::Thread));
-        assert!(
-            !thread.is_bot_user_chat(Some("chat-2")),
-            "a thread is not the main conversation"
-        );
+        assert!(!thread.is_bot_user_chat(), "a thread is not a conversation");
 
         let newer = chat(row(serde_json::json!({"botChatKind": "workroom"})));
         assert_eq!(

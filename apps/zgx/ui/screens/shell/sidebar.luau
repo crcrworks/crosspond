@@ -480,12 +480,11 @@ end)
 -- it knows.
 --
 -- A bot may own more than one chat the person talks to it in (issue #180):
--- its main conversation, then any made under it, each with its own state. The
--- main conversation is the bot's row itself — clicking the row opens it — so
--- it is never a row under the row (issue #220); only the chats made with `+`
--- hang there. Threads are execution internals, not a row of this tree or of
--- the person's list anywhere (issue #211); what one does is read in the chat
--- that started it.
+-- every chat made under it hangs there, each with its own state. A bot has no
+-- main conversation (issue #425's Phase 3): clicking its row opens the
+-- Dashboard (`route.open_bot`), and no chat is the bot's address. Threads are
+-- execution internals, not a row of this tree or of the person's list anywhere
+-- (issue #211); what one does is read in the chat that started it.
 --
 -- Every such chat is the bot's row's, so the lists of chats leave them out
 -- (`bot_chats` below): one bot, its chats under it.
@@ -534,34 +533,32 @@ local bots = ui.computed(function(): { any }
 				empty = c.empty == true,
 			}
 		end
-		-- (Its main conversation: the row itself, not a row under it — the
-		-- click on the bot's row opens it (issue #220).)
-		local main: any = nil
-		for _, c in now.chats do
-			if c.id == b.conversation then
-				main = entry(c)
-			end
-		end
-		-- (Then the chats made under it, in the list's own order: only those
-		-- hang under the bot's row. A bot-owned chat is user-facing by its
-		-- kind; with no kind — a row written before a bot could have more than
-		-- one chat — only its main conversation is, and that is read above.
-		-- Reading "not thread" as a chat here would list a legacy thread.)
+		-- (The chats made under it, in the list's own order: every user-facing
+		-- chat hangs under the bot's row. A bot has no main conversation (issue
+		-- #425's Phase 3), so none is singled out: the row's own state is what
+		-- its chats add up to, and the click on the row opens the Dashboard.)
 		local seen: { [string]: boolean } = {}
 		for _, c in now.chats do
-			if c.bot == b.id and c.bot_kind == "chat" and c.id ~= b.conversation and not seen[c.id] then
+			if c.bot == b.id and c.bot_kind == "chat" and not seen[c.id] then
 				seen[c.id] = true
 				table.insert(row.chats, entry(c))
 			end
 		end
-		-- (The row itself speaks for the main conversation, as it did when a
-		-- bot had only that one: its state, its unread count and its threads
-		-- running.)
-		if main then
-			row.status = main.status
-			row.title = main.title
-			row.subagents = main.subagents
-			row.unread = main.unread
+		-- (The row's own state: its newest chat's — the chat `sessions.bots`
+		-- derived as the one a person would open for it, since a bot has no
+		-- stored conversation (issue #425's Phase 3). It is listed under the
+		-- row like any other chat.)
+		local newest: any = nil
+		for _, c in now.chats do
+			if c.id == b.conversation then
+				newest = entry(c)
+			end
+		end
+		if newest then
+			row.status = newest.status
+			row.title = newest.title
+			row.subagents = newest.subagents
+			row.unread = newest.unread
 		end
 		table.insert(out, row)
 	end
@@ -691,11 +688,6 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	-- since issue #180. A thread it started is under no row of the sidebar at
 	-- all (issue #211), whichever bot owns it.)
 	local bot_chats: { [string]: boolean } = {}
-	for _, b in now.bots or {} do
-		if b.conversation then
-			bot_chats[b.conversation] = true
-		end
-	end
 	for _, c in now.chats do
 		if c.bot then
 			bot_chats[c.id] = true

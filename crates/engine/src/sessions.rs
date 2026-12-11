@@ -3781,14 +3781,15 @@ impl Inner {
 /// same `botId` and is not one of its conversations.
 fn own_conversation_bot(
     bot_id: &str,
-    chat_id: &str,
     kind: Option<zeron_proto::BotChatKind>,
-    main_conversation: Option<&str>,
+    parent_chat_id: Option<&str>,
 ) -> Option<String> {
     match kind {
         Some(zeron_proto::BotChatKind::Chat) => Some(bot_id.to_owned()),
         Some(zeron_proto::BotChatKind::Thread) => None,
-        None => (main_conversation == Some(chat_id)).then(|| bot_id.to_owned()),
+        // (A row written before the kind existed: a bot-owned chat with no
+        // parent was its conversation, and one with a parent a thread.)
+        None => parent_chat_id.is_none().then(|| bot_id.to_owned()),
     }
 }
 
@@ -3806,17 +3807,6 @@ fn own_conversation_bot(
     fn bot_of_conversation(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
         let workspace = self.workspace()?;
         let bot = crate::bots::user_chat_bot(&workspace, chat_id)?;
-        (!bot.is_archived()).then_some(bot)
-    }
-
-    /// The bot a chat belongs to — its conversation, or a thread it started
-    /// (the thread row carries the bot's id): the wider question, and only for
-    /// where a task's workflow is offered. The bot's own authority stays with
-    /// [`Self::bot_of_conversation`].
-    fn bot_of_chat(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
-        let workspace = self.workspace()?;
-        let chat = workspace.chat(chat_id).ok().flatten()?;
-        let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
         (!bot.is_archived()).then_some(bot)
     }
 
@@ -3844,22 +3834,16 @@ fn own_conversation_bot(
     }
 
     /// The bot whose own conversation `chat_id` is, decided from the chat row
-    /// first (issue #282): the row carries the bot's id and the kind of chat,
-    /// which is what "a bot's own conversation" is. Only a row old enough to
-    /// predate `botChatKind` needs the bot row to say which chat is its main
-    /// one, and only a row that is not the bot's main conversation can be a
-    /// thread the bot started — which holds a voice, not the bot's own
-    /// authority.
+    /// (issue #282): the row carries the bot's id and the kind of chat, which
+    /// is what "a bot's own conversation" is. A row old enough to predate
+    /// `botChatKind` is a thread when a chat parented it, and the person's
+    /// conversation otherwise; a bot has no main conversation to consult
+    /// (issue #425's Phase 3).
     fn bot_id_of_own_conversation(&self, chat_id: &str) -> Option<String> {
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
         let bot_id = self.bot_id_of_chat(chat_id)?;
-        let main = workspace
-            .bot(&bot_id)
-            .ok()
-            .flatten()
-            .and_then(|bot| bot.conversation_chat_id);
-        Self::own_conversation_bot(&bot_id, chat_id, chat.bot_chat_kind, main.as_deref())
+        Self::own_conversation_bot(&bot_id, chat.bot_chat_kind, chat.parent_chat_id.as_deref())
     }
 
     /// The run whose reviewer thread `chat_id` is, when it is one (ADR 0046
@@ -8239,14 +8223,15 @@ mod tests {
     #[test]
     fn a_chat_row_alone_says_whose_conversation_it_is() {
         use zeron_proto::BotChatKind;
-        let own = |kind, main: Option<&str>| {
-            super::Inner::own_conversation_bot("ada", "chat-1", kind, main)
+        let own = |kind, parent: Option<&str>| {
+            super::Inner::own_conversation_bot("ada", kind, parent)
         };
         assert_eq!(own(Some(BotChatKind::Chat), None).as_deref(), Some("ada"));
         assert_eq!(own(Some(BotChatKind::Thread), Some("chat-1")), None);
-        // A row from before `botChatKind`: only the bot's main conversation.
-        assert_eq!(own(None, Some("chat-1")).as_deref(), Some("ada"));
-        assert_eq!(own(None, None), None);
+        // A row from before `botChatKind`: a bot-owned chat with no parent was
+        // its conversation, and one a chat parented is a thread it started.
+        assert_eq!(own(None, None).as_deref(), Some("ada"));
+        assert_eq!(own(None, Some("chat-1")), None);
     }
 
     fn session_at(status: SessionStatus, updated_at: chrono::DateTime<Utc>) -> Session {

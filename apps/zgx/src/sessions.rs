@@ -1742,12 +1742,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         ("bot", words(&row["botId"])),
                         ("name", words(&row["name"])),
                         // What the run is asked to do, and how it is armed and
-                        // run: the detail the list's row opens onto (its
-                        // trigger in words, its next slot, the thread its work
-                        // happens in, and what a missed slot does).
+                        // read: the detail the list's row opens onto (its
+                        // trigger in words, its next slot, where its runs are
+                        // read — issue #425's Phase 3 — and what a missed slot
+                        // does).
                         ("prompt", words(&row["prompt"])),
                         ("kind", words(&row["trigger"]["kind"])),
-                        ("thread", words(&row["thread"])),
+                        ("surface", words(&row["surface"])),
                         ("whenMissed", words(&row["whenMissed"])),
                         ("trigger", words(&row["triggerText"])),
                         ("status", words(&row["status"])),
@@ -2452,6 +2453,36 @@ impl Sessions {
     fn bots_value(&self) -> Value {
         let here = self.here.borrow().clone();
         let bots = self.bots.borrow();
+        // The newest chat of each bot, by bot id: what a person means by "the
+        // bot's conversation" now that none is stored (issue #425's Phase 3).
+        let chats = self.chats.borrow();
+        let mut newest: std::collections::HashMap<String, (String, String)> =
+            std::collections::HashMap::new();
+        for chat in chats.as_array().into_iter().flatten() {
+            let Some(bot) = chat["botId"].as_str() else {
+                continue;
+            };
+            if chat["botChatKind"].as_str() != Some("chat") || chat["archived"] == json!(true) {
+                continue;
+            }
+            let Some(id) = chat["id"].as_str() else {
+                continue;
+            };
+            // (RFC 3339 in UTC sorts as the string does; a missing time sorts
+            // first.)
+            let at = chat["lastMessageAt"]
+                .as_str()
+                .or_else(|| chat["createdAt"].as_str())
+                .unwrap_or_default()
+                .to_string();
+            match newest.get(bot) {
+                Some((_, seen)) if *seen >= at => {}
+                _ => {
+                    newest.insert(bot.to_string(), (id.to_string(), at));
+                }
+            }
+        }
+        let newest_of = |bot: &str| newest.get(bot).map(|(chat, _)| chat.clone());
         let rows: Vec<Value> = bots
             .as_array()
             .into_iter()
@@ -2461,6 +2492,7 @@ impl Sessions {
                 let id = b["id"].as_str().unwrap_or_default().to_owned();
                 let name = b["name"].as_str().unwrap_or_default().to_owned();
                 let device = b["deviceId"].as_str().unwrap_or_default().to_owned();
+                let newest_chat = newest_of(&id);
                 Value::record([
                     ("id", Value::from(id.as_str())),
                     ("name", Value::from(name.as_str())),
@@ -2476,9 +2508,13 @@ impl Sessions {
                         Value::Bool(here.as_deref() == Some(device.as_str())),
                     ),
                     (
+                        // A chat of the bot's to open — the newest one here.
+                        // (A bot has no stored conversation since issue #425's
+                        // Phase 3; this is the newest of its own chats, which
+                        // is what a person would mean by "its conversation".)
                         "conversation",
-                        b["conversationChatId"]
-                            .as_str()
+                        newest_chat
+                            .as_deref()
                             .map_or(Value::Nil, Value::from),
                     ),
                     // What the bot's turns run (`BotBinding`: its harness, and

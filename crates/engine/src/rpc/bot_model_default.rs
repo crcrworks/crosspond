@@ -62,6 +62,34 @@ impl EngineRpc {
             None => None,
         };
         let saved = self.bot_model_default()?.set(backend);
+        // Every unpinned bot chat's row is repointed at what its turns now
+        // resolve (issue #85): the reader of a row — the composer, a thread
+        // born from the chat — must not show a model the turn replaced. A chat
+        // that pinned one of its own is left alone. (A bot has no single
+        // conversation to repoint since issue #425's Phase 3, so this walks the
+        // chats.)
+        if let Ok(bots) = self.workspace.read_bots()
+            && let Ok(chats) = self.workspace.read_chats()
+        {
+            for bot in bots {
+                // (A bot that pins a model keeps it; only what the default
+                // reaches is repointed, in both directions — setting and
+                // clearing.)
+                if bot.backend.model.is_some() {
+                    continue;
+                }
+                let config = crate::bots::conversation_config(&self.conversation_binding_for(&bot));
+                for chat in chats
+                    .iter()
+                    .filter(|chat| chat.is_bot_user_chat_of(&bot) && !chat.archived)
+                {
+                    if self.sessions.turn_in_flight(&chat.id) {
+                        continue;
+                    }
+                    let _ = self.workspace.set_chat_config(&chat.id, &config);
+                }
+            }
+        }
         RpcReply::value(&serde_json::json!({ "backend": saved }))
     }
 }

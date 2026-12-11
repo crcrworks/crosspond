@@ -154,9 +154,10 @@ fn front_page_mirrors_the_desktop_sidebar() {
     assert_eq!(hits[0].session.id, "chat-ios-scroll");
 }
 
-/// The bots the home tree draws (issue #227): each names its main
-/// conversation, an additional chat is classified as one, and a thread it
-/// started is never a row.
+/// The bots the home tree draws (issue #227): each names a chat to open — its
+/// newest, derived since issue #425's Phase 3 retired the stored conversation —
+/// every chat of its is classified as one, and a thread it started is never a
+/// row.
 #[test]
 fn bots_carry_their_chats() {
     let (client, _dir) = demo(fast());
@@ -169,24 +170,26 @@ fn bots_carry_their_chats() {
     assert_eq!(
         bots,
         [
+            // (Each is the newest chat of its bot's here — a bot has no stored
+            // conversation since issue #425's Phase 3.)
             ("bot-hermes", Some("chat-hermes"), false),
-            ("bot-atlas", Some("chat-atlas"), false),
-            ("bot-veil", Some("chat-veil-bot"), false),
+            ("bot-atlas", Some("chat-atlas-sweep"), false),
+            ("bot-veil", Some("chat-veil-pinning"), false),
             ("bot-kepler", Some("chat-kepler"), false),
         ]
     );
 
-    // The main conversation is the bot's row: a user chat, but not a child.
+    // (Both chats of a bot's are user chats, and neither is a main
+    // conversation: the one the row speaks for is the newest.)
     let main = ws.session("chat-hermes").unwrap();
     assert_eq!(main.bot_id.as_deref(), Some("bot-hermes"));
-    assert!(main.is_bot_conversation);
     assert!(main.is_bot_user_chat);
     assert!(!main.is_bot_child_thread);
 
     // An additional chat the person talks to it in: a child row, not a chat.
     let extra = ws.session("chat-atlas-sweep").unwrap();
     assert_eq!(extra.bot_id.as_deref(), Some("bot-atlas"));
-    assert!(!extra.is_bot_conversation);
+    assert!(extra.is_bot_conversation, "the newest chat is the row's");
     assert!(extra.is_bot_user_chat);
     assert!(!extra.is_bot_child_thread);
     assert_eq!(extra.parent_chat_id.as_deref(), None);

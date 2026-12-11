@@ -1487,10 +1487,12 @@ impl RegistryDoc {
             ("deviceId", json!(bot.device_id)),
             ("home", opt_str(bot.home.as_deref())),
             ("backend", serde_json::to_value(&bot.backend)?),
-            (
-                "conversationChatId",
-                opt_str(bot.conversation_chat_id.as_deref()),
-            ),
+            // (A bot has no default conversation since #425's Phase 3. The
+            // column is cleared on any row that still carries one —
+            // `migrate_bot_conversations` — and never written again: an upsert
+            // of a row that kept a stale id would tell a peer a chat is the
+            // bot's address, which is the role this release removed.)
+            ("conversationChatId", serde_json::Value::Null),
             // Whole, empty lists included: an upsert re-asserts the row, so a
             // bot with no links must not keep an old peer's links alive.
             ("projects", serde_json::to_value(&bot.projects)?),
@@ -1526,14 +1528,65 @@ impl RegistryDoc {
         Ok(bots)
     }
 
-    /// The bot that names `chat_id` as its conversation, if one does — how a
-    /// chat created *after* its bot row finds out it is a bot's own (nothing
-    /// else re-applies that marker).
-    pub fn bot_for_conversation(&self, chat_id: &str) -> Result<Option<Bot>, DocError> {
-        Ok(self
-            .read_bots()?
+    /// The legacy `conversationChatId` a bot row still carries, if any: the
+    /// chat this bot used to name as its main conversation, which
+    /// `migrate_bot_conversations` demotes once (issue #425's Phase 3).
+    pub fn legacy_bot_conversation(&self, bot_id: &str) -> Result<Option<String>, DocError> {
+        Ok(self.overlay_row(KIND_BOTS, bot_id).and_then(|row| {
+            row.fields
+                .get("conversationChatId")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|chat| !chat.is_empty())
+                .map(str::to_string)
+        }))
+    }
+
+    /// Demote every bot's main conversation (issue #425's Phase 3): the chat
+    /// keeps its transcript and becomes an ordinary, archived chat of that bot
+    /// — never deleted — and the bot row stops naming it. Idempotent: a row
+    /// with no `conversationChatId` is left alone, and the column is cleared in
+    /// the same write, so a second boot migrates nothing. Returns how many bots
+    /// were demoted.
+    pub fn migrate_bot_conversations(&mut self) -> Result<usize, DocError> {
+        let mut bots: Vec<String> = self
+            .overlay_rows(KIND_BOTS)
             .into_iter()
-            .find(|bot| bot.conversation_chat_id.as_deref() == Some(chat_id)))
+            .map(|row| row.id)
+            .collect();
+        bots.sort();
+        let mut migrated = 0;
+        for bot_id in bots {
+            let Some(chat_id) = self.legacy_bot_conversation(&bot_id)? else {
+                continue;
+            };
+            // The chat stays a chat of the bot (its transcript is the person's
+            // history with it), now an ordinary one the person reaches from the
+            // bot's Dashboard or the Archived shelf. It is archived rather than
+            // left in the sidebar: it was never a chat the person made.
+            if self.row_exists(KIND_CHATS, &chat_id) {
+                self.write(
+                    KIND_CHATS,
+                    &chat_id,
+                    OpKind::Update,
+                    fields([
+                        ("archived", json!(true)),
+                        ("botChatKind", json!("chat")),
+                    ]),
+                );
+            }
+            self.write(
+                KIND_BOTS,
+                &bot_id,
+                OpKind::Update,
+                fields([
+                    ("conversationChatId", serde_json::Value::Null),
+                    ("updatedAt", json!(Self::now_ms())),
+                ]),
+            );
+            migrated += 1;
+        }
+        Ok(migrated)
     }
 
     /// LWW display name. `false` when no such row.
@@ -1568,22 +1621,6 @@ impl RegistryDoc {
         Ok(true)
     }
 
-    /// The bot's one conversation. `false` when no such row.
-    pub fn set_bot_conversation(&mut self, id: &str, chat_id: &str) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
-            return Ok(false);
-        }
-        self.write(
-            KIND_BOTS,
-            id,
-            OpKind::Update,
-            fields([
-                ("conversationChatId", json!(chat_id)),
-                ("updatedAt", json!(Self::now_ms())),
-            ]),
-        );
-        Ok(true)
-    }
 
     /// The projects a bot may work in, written whole (one list, LWW): linking
     /// and unlinking are the same write, so two devices editing at once end on

@@ -555,7 +555,7 @@ pub(crate) fn bots() -> Vec<Bot> {
     let bot = |id: &str,
                name: &str,
                device: &str,
-               conversation: &str,
+               _conversation: &str,
                harness: HarnessId,
                model: &str,
                ago: i64| Bot {
@@ -568,7 +568,6 @@ pub(crate) fn bots() -> Vec<Bot> {
             model: Some(model.into()),
             reasoning: Some(XHigh),
         },
-        conversation_chat_id: Some(conversation.into()),
         projects: Vec::new(),
         skills: Vec::new(),
         mcp_servers: Vec::new(),

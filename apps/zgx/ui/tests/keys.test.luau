@@ -84,11 +84,12 @@ test("⌃Tab steps a bot's chat too, and ⌃⇧Tab back, in the sidebar's own or
 	local app = open()
 	-- (Umi's chat is the sidebar's first chat row: its branch stands under
 	-- the Bots section, above the list's.)
-	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be("bot-umi-2,a1,a2,a3,b1,b2")
+	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be("bot-sora,bot-umi,bot-umi-2,a1,a2,a3,b1,b2")
 	app:command("shell.session_1")
 	expect(route(app)).to_be("/session/a1")
-	-- Forward, past the list's last, to the bot's chat.
-	for _, id in { "a2", "a3", "b1", "b2", "bot-umi-2" } do
+	-- Forward, past the list's last, to the bots' chats (every chat of a
+	-- bot's is a row since issue #425's Phase 3).
+	for _, id in { "a2", "a3", "b1", "b2", "bot-sora", "bot-umi", "bot-umi-2" } do
 		app:command("shell.next_session")
 		app:frames(20)
 		expect(route(app)).to_be(`/session/{id}`)
@@ -101,6 +102,12 @@ test("⌃Tab steps a bot's chat too, and ⌃⇧Tab back, in the sidebar's own or
 	app:command("shell.previous_session")
 	app:frames(20)
 	expect(route(app)).to_be("/session/bot-umi-2")
+	app:command("shell.previous_session")
+	app:frames(20)
+	expect(route(app)).to_be("/session/bot-umi")
+	app:command("shell.previous_session")
+	app:frames(20)
+	expect(route(app)).to_be("/session/bot-sora")
 	app:command("shell.previous_session")
 	app:frames(20)
 	expect(route(app)).to_be("/session/b2")
@@ -130,6 +137,6 @@ test("⌃Tab leaves a bot's chats be while the Bots section is folded", function
 	-- Opened again, it is back at the head of the step.
 	app:click('#sidebar-bots >> role:button "Bots 2"')
 	app:frames(40)
-	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be("bot-umi-2,a1,a2,a3,b1,b2")
+	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be("bot-sora,bot-umi,bot-umi-2,a1,a2,a3,b1,b2")
 	expect(app:error()).to_be_nil()
 end)

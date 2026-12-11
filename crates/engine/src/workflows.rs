@@ -4613,7 +4613,6 @@ mod tests {
                 model: None,
                 reasoning: None,
             },
-            conversation_chat_id: None,
             projects: Vec::new(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),

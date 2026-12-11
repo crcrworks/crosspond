@@ -98,19 +98,19 @@ test("a row opens onto the automation's own definition, read-only", function()
 	app:click("#automation-au1-toggle")
 	app:frames(30)
 	-- Open, the whole definition is checkable here: the goal it is asked to
-	-- do, the trigger in words, when it fires next, the thread the run works
-	-- in, and what a slot it was not awake for does.
+	-- do, the trigger in words, when it fires next, where its runs are read,
+	-- and what a slot it was not awake for does.
 	expect(app:has("#automation-au1-detail")).to_be(true)
 	expect(app:has([[~"Summarise what the project's threads did overnight, and say what needs me today."]])).to_be(true)
 	expect(app:has([[~"every day at 07:00 (Asia/Tokyo)"]])).to_be(true)
 	expect(app:has([[~"Next"]])).to_be(true)
-	expect(app:has([[~"Its own thread"]])).to_be(true)
+	expect(app:has([[~"The Bot Dashboard"]])).to_be(true)
 	expect(app:has([[~"Skip the slot"]])).to_be(true)
-	-- A one-shot in the bot's own conversation says where it runs, and what a
-	-- missed slot does, in its own words.
+	-- A one-shot that surfaces in the chat that made it says where it is read,
+	-- and what a missed slot does, in its own words.
 	app:click("#automation-au2-toggle")
 	app:frames(30)
-	expect(app:has([[~"The bot's conversation"]])).to_be(true)
+	expect(app:has([[~"The chat that made it"]])).to_be(true)
 	expect(app:has([[~"Catch up when it can"]])).to_be(true)
 	-- Closed again, the row is what it was.
 	app:click("#automation-au1-toggle")

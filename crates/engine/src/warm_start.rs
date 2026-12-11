@@ -208,16 +208,6 @@ impl SessionsEngine {
             self.warm_stop(chat_id).await;
             return Ok(WarmOutcome::Unsupported);
         }
-        // A bot's conversation, named by its row before the client makes the
-        // chat (`CreateBot`): everything that makes its runtime the bot's —
-        // the id its token speaks for, its home, its instructions and MCP
-        // servers — is read off that row. Nothing can be launched for the bot
-        // before it exists, and a runtime launched as an ordinary chat must
-        // never become the bot's.
-        if self.inner.bot_named_conversation(chat_id)?.is_some() {
-            self.warm_stop(chat_id).await;
-            return Ok(WarmOutcome::Unsupported);
-        }
         let harness = self.inner.registry.resolve(harness_id)?;
         if !harness.prewarms() || self.inner.registry.update_pending(harness_id) {
             self.warm_stop(chat_id).await;
@@ -536,18 +526,6 @@ impl Inner {
             || self
                 .workspace()
                 .is_some_and(|ws| ws.chat_deleted(chat_id) || !matches!(ws.chat(chat_id), Ok(None)))
-    }
-
-    /// The bot whose row names `chat_id` as its main conversation, when one
-    /// does — its row may be here before the chat's (`CreateBot`).
-    pub(super) fn bot_named_conversation(
-        &self,
-        chat_id: &str,
-    ) -> Result<Option<zeron_proto::Bot>, EngineError> {
-        match self.workspace() {
-            Some(workspace) => workspace.bot_naming_conversation(chat_id),
-            None => Ok(None),
-        }
     }
 
     /// The warm start for `chat_id`, taken by its first run once parked (a

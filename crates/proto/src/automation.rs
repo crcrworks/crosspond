@@ -42,18 +42,58 @@ pub enum WhenMissed {
     CatchUp,
 }
 
-/// Where a run's work happens.
+/// Where a run's work is read from (issue #425's Phase 3).
+///
+/// A run always executes in the background, as a turn of the bot's: the bot has
+/// no conversation that is its default address, so nothing here names one. What
+/// this chooses is whether that work is *surfaced* to the person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-pub enum ExecutionThread {
-    /// A child thread of the bot's conversation, by default: the work is its
-    /// own, and its result comes back as a `[result for …]` turn the bot
-    /// answers in its own voice (ADR 0006).
+pub enum AutomationSurface {
+    /// The default: the run is recorded on the Bot Dashboard (its status, its
+    /// thread and its result on the automation's run ledger) and no chat moves.
     #[default]
-    Child,
-    /// The bot's own conversation: for a run that needs the conversation's
-    /// context (a reminder, a follow-up on what was just discussed).
-    Main,
+    Dashboard,
+    /// Surfaced in the chat that made the automation: its card lives there and
+    /// its result is posted there, so the person reads the run in the chat the
+    /// work belongs to.
+    Chat,
+}
+
+impl AutomationSurface {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dashboard => "dashboard",
+            Self::Chat => "chat",
+        }
+    }
+
+    /// Read a surface a caller wrote, including the words this field carried
+    /// before it existed (`main` surfaced in the conversation, `child` ran as a
+    /// thread and reached no chat): a row written by an older build keeps the
+    /// behaviour it had.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_lowercase().as_str() {
+            "dashboard" | "background" | "child" => Some(Self::Dashboard),
+            "chat" | "main" | "conversation" => Some(Self::Chat),
+            _ => None,
+        }
+    }
+}
+
+/// Decode `surface` leniently, accepting the `thread` values it replaced: an
+/// unknown word (a newer peer's), or a non-string, reads as the default rather
+/// than refusing the row.
+pub fn lenient_surface<'de, D>(deserializer: D) -> Result<AutomationSurface, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(value
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .and_then(AutomationSurface::parse)
+        .unwrap_or_default())
 }
 
 /// One declarative filter over an event's fields. Every filter an automation
@@ -232,9 +272,11 @@ pub struct Automation {
     /// What the person calls it ("morning report"). Bot-facing only.
     pub name: String,
     /// The conversation it was made in — one of the bot's chats (issue #268).
-    /// Its card lives there and its runs work there; `None` is a row made
-    /// before that anchor existed, which works in the bot's main conversation,
-    /// and the fallback for a chat that is gone, archived or on another device.
+    /// Its card lives there, and with [`Surface::Chat`](AutomationSurface) its
+    /// runs report there; `None` is a row made before that anchor existed, or
+    /// one made from the Dashboard with no chat to belong to, and a chat that
+    /// is gone, archived or on another device is read the same way: nothing to
+    /// surface in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
     /// The goal, written for the bot's future self.
@@ -242,8 +284,11 @@ pub struct Automation {
     pub trigger: Trigger,
     #[serde(default)]
     pub when_missed: WhenMissed,
-    #[serde(default)]
-    pub thread: ExecutionThread,
+    /// Where the run is read from: the Bot Dashboard (the default), or the
+    /// chat that made it. `thread` is what this field was called while a bot
+    /// had a main conversation; a row written then reads as it behaved.
+    #[serde(default, alias = "thread", deserialize_with = "lenient_surface")]
+    pub surface: AutomationSurface,
     /// Fire even while the person is away (the away guard would hold it).
     #[serde(default)]
     pub keep_running: bool,
@@ -408,7 +453,7 @@ mod tests {
             prompt: "remind the person".into(),
             trigger: Trigger::Once { at, timezone: None },
             when_missed: WhenMissed::CatchUp,
-            thread: ExecutionThread::Main,
+            surface: AutomationSurface::Chat,
             keep_running: false,
             model: None,
             reasoning: None,

@@ -8,7 +8,7 @@
 --
 -- A row also opens onto the rest of its definition (issue #250), read-only:
 -- the prompt it is asked to do, the trigger in words, the moment it next
--- fires, the thread its work happens in, and what a slot it was not awake for
+-- fires, where its runs are read, and what a slot it was not awake for
 -- does. Everything that defines an automation is checkable here instead of
 -- asking the bot; editing stays where it was.
 --
@@ -52,12 +52,13 @@ local function next_word(row: AutomationStore.Row): string
 	})
 end
 
--- Where a run's work happens: a thread of its own, or the bot's conversation.
-local function thread_word(row: AutomationStore.Row): string
-	if row.thread == "main" then
-		return locale.s("automations.detail.thread_main")
+-- Where a run is read (issue #425's Phase 3): the Bot Dashboard by default, or
+-- the chat that made the automation (`Automation.surface`).
+local function surface_word(row: AutomationStore.Row): string
+	if row.surface == "chat" then
+		return locale.s("automations.detail.surface_chat")
 	end
-	return locale.s("automations.detail.thread_child")
+	return locale.s("automations.detail.surface_dashboard")
 end
 
 -- What a slot the engine was not awake for does.
@@ -124,7 +125,7 @@ local function detail(row: AutomationStore.Row): Node
 		fact(`automation-{row.id}-fires`, locale.s("automations.detail.fires"), row.trigger),
 		fact(`automation-{row.id}-next`, locale.s("automations.detail.next"), next_word(row)),
 		fact(`automation-{row.id}-last`, locale.s("automations.detail.last_run"), last_word(row)),
-		fact(`automation-{row.id}-thread`, locale.s("automations.detail.thread"), thread_word(row)),
+		fact(`automation-{row.id}-surface`, locale.s("automations.detail.surface"), surface_word(row)),
 		fact(`automation-{row.id}-missed`, locale.s("automations.detail.missed"), missed_word(row)),
 	}
 end

@@ -2479,7 +2479,7 @@ impl DocHost {
         // person talks to it in (issue #180), and each of them is one: its
         // main conversation and the additional ones alike.
         let main_conversation =
-            collaboration.is_none() && chat.is_bot_user_chat(bot.conversation_chat_id.as_deref());
+            collaboration.is_none() && chat.is_bot_user_chat();
         // The projects the bot may work in, resolved from their rows: the bot's
         // row holds ids, the prompt prints names and folders. A project whose
         // row is gone costs its line, not the prompt.
@@ -7411,7 +7411,7 @@ impl DocHost {
         let default = self
             .bot_model_default()
             .and_then(|store| store.get());
-        let binding = if chat.is_bot_user_chat(bot.conversation_chat_id.as_deref()) {
+        let binding = if chat.is_bot_user_chat() {
             if crate::bots::pins_model(&bot.backend) {
                 return;
             }

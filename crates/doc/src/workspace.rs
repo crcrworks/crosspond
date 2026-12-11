@@ -563,11 +563,10 @@ impl WorkspaceDoc {
             "backend",
             LoroValue::from(serde_json::to_value(&bot.backend)?),
         )?;
-        set_opt_str(
-            &row,
-            "conversationChatId",
-            bot.conversation_chat_id.as_deref(),
-        )?;
+        // A bot has no default conversation (issue #425's Phase 3): the
+        // legacy column is cleared, never written, so a peer cannot read a
+        // chat as its address.
+        set_opt_str(&row, "conversationChatId", None)?;
         row.insert("createdAt", bot.created_at.timestamp_millis())?;
         set_opt_ms(&row, "updatedAt", bot.updated_at)?;
         set_opt_ms(&row, "archivedAt", bot.archived_at)?;
@@ -879,7 +878,10 @@ pub(crate) struct RawBot {
     #[serde(default)]
     home: Option<String>,
     backend: zeron_proto::BotBinding,
+    /// The legacy main-conversation id (issue #425's Phase 3): read only by
+    /// the migration that demotes it, never applied to the `Bot` row.
     #[serde(default)]
+    #[allow(dead_code)]
     conversation_chat_id: Option<String>,
     /// Absent on rows written before the link existed (and on every row of a
     /// peer that does not know it): the bot works in its home.
@@ -921,7 +923,6 @@ impl From<RawBot> for Bot {
             device_id: raw.device_id.unwrap_or_default(),
             home: raw.home,
             backend: raw.backend,
-            conversation_chat_id: raw.conversation_chat_id,
             projects: raw.projects,
             skills: raw.skills,
             mcp_servers: raw.mcp_servers,

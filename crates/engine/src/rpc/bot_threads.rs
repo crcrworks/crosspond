@@ -10,7 +10,7 @@
 //!
 //! "The bot whose conversation is calling" is the engine's own reading, the
 //! same one a run's identity uses ([`crate::sessions`]'s
-//! `bot_of_conversation`): the chat must *be* `bot.conversation_chat_id`, not
+//! `bot_of_conversation`): the chat must *be* one of the bot's own chats, not
 //! merely carry the bot's id. A child
 //! thread carries it too (that is how it gets the bot's identity and memory),
 //! and a child starting a grandchild would be a different model from the one
@@ -270,15 +270,25 @@ impl EngineRpc {
                 bot.id
             )));
         }
-        // The bot's conversation, where the result goes and whose folder the
-        // thread inherits.
-        let parent_chat_id = match parent_chat_id.or_else(|| bot.conversation_chat_id.clone()) {
+        // The chat whose result turn the thread's comes back as, and whose
+        // folder it inherits: named outright (issue #425's Phase 3 — a bot has
+        // no main conversation to default to). The bot's newest chat is what a
+        // caller with none means, and its workroom is where a bot with no chat
+        // at all starts work.
+        let parent_chat_id = match parent_chat_id {
             Some(chat_id) => chat_id,
             None => {
-                return Err(RpcError::Failed(format!(
-                "bot {} has no conversation to report to — open it first (OpenBotConversation)",
-                bot.id
-                )));
+                let newest = self
+                    .workspace
+                    .read_chats()
+                    .map_err(failed)?
+                    .into_iter()
+                    .filter(|chat| !chat.archived && chat.is_bot_user_chat_of(&bot))
+                    .max_by_key(|chat| chat.last_message_at.or(Some(chat.created_at)));
+                match newest {
+                    Some(chat) => chat.id,
+                    None => crate::bots::workroom_chat(&self.workspace, &bot).map_err(failed)?,
+                }
             }
         };
         let parent = self
@@ -817,7 +827,7 @@ impl EngineRpc {
                 "bot {} is archived: it starts no threads",
                 bot.id
             ))),
-            Some(bot) if chat.is_bot_user_chat(bot.conversation_chat_id.as_deref()) => Ok(bot.id),
+            Some(bot) if chat.is_bot_user_chat() => Ok(bot.id),
             Some(bot) => Err(RpcError::Failed(format!(
                 "chat {chat_id} is not {}'s conversation: a thread starts work from a chat the \
                  person talks to the bot in, and a child thread cannot start one",

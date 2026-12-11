@@ -448,7 +448,7 @@ end
 local function generated_title(c: any): string
 	if c.bot then
 		for _, b in model.bots or {} do
-			if b.id == c.bot and b.conversation ~= c.id and (c.bot_kind or "chat") == "chat" then
+			if b.id == c.bot and (c.bot_kind or "chat") == "chat" then
 				local nth = 0
 				for _, o in model.chats or {} do
 					if o.bot == c.bot and (o.bot_kind or "chat") == "chat" then
@@ -621,8 +621,8 @@ ui.command {
 			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora", projects = { { spaceId = "atlas", linkedAt = "2026-01-02T03:04:05Z" } } },
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
-		table.insert(model.chats, { id = "bot-sora", title = "Sora's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude" })
-		table.insert(model.chats, { id = "bot-umi", title = "Umi's conversation", project = "atlas", device = "mac", status = "input", updated = NOW, created = NOW, agent = "claude" })
+		table.insert(model.chats, { id = "bot-sora", title = "Sora's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude", bot = "sora", bot_kind = "chat" })
+		table.insert(model.chats, { id = "bot-umi", title = "Umi's conversation", project = "atlas", device = "mac", status = "input", updated = NOW, created = NOW, agent = "claude", bot = "umi", bot_kind = "chat" })
 		publish()
 	end,
 }
@@ -650,9 +650,9 @@ ui.command {
 			{ id = "nimbus", name = "Nimbus Collective Archive Assistant", handle = "nimbus-collective", device = "mac", here = true, conversation = "bot-nimbus" },
 		}
 		local chats = {
-			{ id = "bot-sora", title = "Sora's conversation", status = "working", running_subagents = 2, working_side_chats = 1 },
+			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working", running_subagents = 2, working_side_chats = 1 },
 			-- (No state: an idle bot, with no badge and no count of threads.)
-			{ id = "bot-umi", title = "Umi's conversation" },
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat" },
 			{ id = "bot-nimbus", title = "Nimbus's conversation" },
 		}
 		for _, c in chats do
@@ -683,7 +683,7 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			{ id = "bot-sora", title = "Sora's conversation", status = "working", running_subagents = 1 },
+			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working", running_subagents = 1 },
 			-- (Its main conversation: the bot's own row, never a row under it,
 			-- so its `empty` is not a chat `+` opens (issue #220). It carries
 			-- the engine's kind for a main conversation — `bot_kind = "chat"`
@@ -901,7 +901,7 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat" },
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", updated = NOW - 5 * HOUR, created = NOW - 5 * HOUR },
 			{ id = "bot-umi-1", title = "Q&A 2", bot = "umi", bot_kind = "chat", updated = NOW - 3 * HOUR, created = NOW - 3 * HOUR },
 			{ id = "bot-umi-2", title = "Q&A 3", bot = "umi", bot_kind = "chat", updated = NOW - 2 * HOUR, created = NOW - 2 * HOUR },
 			{ id = "bot-umi-3", title = "Q&A 6", bot = "umi", bot_kind = "chat", updated = NOW - HOUR, created = NOW - HOUR },
@@ -914,6 +914,14 @@ ui.command {
 				c.agent = "claude"
 				table.insert(model.chats, c)
 			end
+		end
+		-- (The bot's own conversation moved long ago, so the recency order is
+		-- the Q&A chats': a bot has no main conversation to lead with since
+		-- issue #425's Phase 3, and the fixture that made it said "now".)
+		local own = find("bot-umi")
+		if own then
+			own.updated = NOW - 5 * HOUR
+			own.created = NOW - 5 * HOUR
 		end
 		publish()
 	end,
@@ -994,8 +1002,10 @@ ui.command {
 			title = "Umi 4",
 			project = "atlas",
 			device = "mac",
-			updated = NOW,
-			created = NOW,
+			-- (Made after the fixture's own chats: `+` opens the newest empty
+			-- one, so this is the one both surfaces mean.)
+			updated = NOW + 1,
+			created = NOW + 1,
 			agent = "claude",
 			bot = "umi",
 			bot_kind = "chat",

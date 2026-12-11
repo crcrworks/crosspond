@@ -168,7 +168,10 @@ impl Rig {
             )
             .await
             .expect("createBot");
-        assert_eq!(bot["conversationChatId"], json!(chat_id));
+        // (A bot has no stored conversation since issue #425's Phase 3: the
+        // chat the create names is made as one of its own, and the row says
+        // nothing about it.)
+        assert_eq!(bot["conversationChatId"], json!(null));
         self.rpc(
             methods::SET_BOT_INSTRUCTIONS,
             json!({ "botId": id, "text": instructions }),
@@ -449,8 +452,14 @@ async fn the_registry_home_files_and_conversation_survive_a_restart() {
         .find(|bot| bot.id == "ada")
         .expect("the bot the person made survived");
     assert_eq!(ada.name, "Ada");
-    assert_eq!(ada.conversation_chat_id.as_deref(), Some(chat.as_str()));
-    assert_eq!(ada.backend.harness, HarnessId::Mock);
+    // (A bot has no stored conversation since #425's Phase 3: the chat the
+    // client named is one of its own, and `OpenBotConversation` finds it as the
+    // newest one below.)
+    assert_eq!(
+        ada.backend.harness,
+        HarnessId::Mock,
+        "the binding survives a restart"
+    );
     let home = ada.home.clone().expect("the home is on the row");
     let instructions = std::fs::read_to_string(std::path::Path::new(&home).join("BOTS.md")).unwrap();
     assert_eq!(instructions, "Be terse.");
@@ -963,10 +972,9 @@ async fn a_retried_create_still_marks_the_conversation() {
         .await
         .unwrap();
     assert_eq!(retried["id"], json!("ada"));
-    // The bot's *own* record of its conversation is what makes its turns run as
-    // the bot: without it the chat reads as a thread the bot spawned
-    // (`MEMORY.md` but no `BOTS.md`) and a reopen mints a second chat.
-    assert_eq!(retried["conversationChatId"], json!("ada-chat"));
+    // (A bot has no stored conversation since issue #425's Phase 3: what makes
+    // its turns run as the bot is the chat's own row, which the retry repairs.)
+    assert_eq!(retried["conversationChatId"], json!(null));
     let row = rig.core.workspace.chat("ada-chat").unwrap().unwrap();
     assert_eq!(row.bot_id.as_deref(), Some("ada"));
     assert_eq!(
@@ -986,9 +994,9 @@ async fn a_retried_create_still_marks_the_conversation() {
     assert_eq!(opened["chatId"], json!("ada-chat"));
     assert_eq!(opened["created"], json!(false));
 
-    // A retry naming a *different* chat is refused rather than splitting the
-    // bot across two conversations.
-    let refused = rig
+    // A retry naming a *different* chat makes it as one more chat of the
+    // bot's: there is no single conversation to split (issue #425's Phase 3).
+    let other = rig
         .rpc(
             methods::CREATE_BOT,
             json!({
@@ -998,18 +1006,22 @@ async fn a_retried_create_still_marks_the_conversation() {
                 "conversationChatId": "other-chat",
             }),
         )
-        .await;
+        .await
+        .expect("a retry naming another chat");
+    assert_eq!(other["id"], json!("ada"));
+    let row = rig.core.workspace.chat("other-chat").unwrap().unwrap();
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
     assert!(
-        refused.as_ref().is_err_and(|error| error.contains("already has the conversation")),
-        "a second conversation is refused: {refused:?}"
+        row.is_bot_user_chat(),
+        "the named chat joins the bot as one of its chats"
     );
     rig.core.shutdown().await;
 }
 
-/// Issue #180 (review): a bot's main conversation is a *user-facing chat*,
-/// whichever of the two creation paths minted it. Both write the chat before
-/// the bot row names it as the conversation, so the kind has to be said
-/// outright — reading it back from the row then would stamp `thread` and the
+/// Issue #180 (review): a chat a bot is given at creation is a *user-facing
+/// chat*, whichever of the two creation paths minted it. A bot has no stored
+/// conversation since issue #425's Phase 3, so the kind is said outright —
+/// reading it back from a row that names nothing would stamp `thread` and the
 /// engine would stop accepting the chat as the bot's own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bot_made_without_a_conversation_opens_one_it_is_itself_in() {
@@ -1038,8 +1050,9 @@ async fn a_bot_made_without_a_conversation_opens_one_it_is_itself_in() {
         "the conversation a bot opens for itself is a chat, not a thread"
     );
     let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
-    assert_eq!(bot.conversation_chat_id.as_deref(), Some(chat_id.as_str()));
-    assert!(row.is_bot_user_chat(bot.conversation_chat_id.as_deref()));
+    // (A bot has no stored conversation since #425's Phase 3; the chat the
+    // call made is one of its own, by its row.)
+    assert!(row.is_bot_user_chat_of(&bot));
 
     // What the kind buys: the engine takes this chat as the bot's own — work
     // can start from it, and the thread nests under it rather than beside it.
@@ -1896,9 +1909,10 @@ async fn a_second_chat_of_a_bot_runs_as_the_bot_with_its_own_transcript() {
     let title = row.title.clone().unwrap_or_default();
     assert!(title.starts_with("Ada"), "{title:?}");
 
-    // The bot's main conversation did not move.
+    // (A bot has no main conversation to move: issue #425's Phase 3 retired
+    // it, and `main` is only another chat of the bot's here.)
     let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
-    assert_eq!(bot.conversation_chat_id.as_deref(), Some(main.as_str()));
+    assert!(rig.core.workspace.chat(&main).unwrap().unwrap().is_bot_user_chat_of(&bot));
 
     // A turn in the second chat is the bot's own: same identity, same voice.
     rig.send(&second, "what are you working on?").await;
@@ -2245,17 +2259,6 @@ async fn a_chat_renamed_to_empty_takes_its_generated_name_back() {
     );
     assert_eq!(row.id, second, "a title is not the chat's identity");
     assert_eq!(row.bot_id.as_deref(), Some("ada"));
-    assert_eq!(
-        rig.core
-            .workspace
-            .bot("ada")
-            .unwrap()
-            .unwrap()
-            .conversation_chat_id
-            .as_deref(),
-        Some("ada-chat"),
-        "the bot keeps its own conversation"
-    );
     let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
     assert!(
         rig.core
@@ -2331,9 +2334,10 @@ async fn a_thread_started_from_a_second_chat_nests_under_it() {
     );
     assert_ne!(row.parent_chat_id.as_deref(), Some(main.as_str()));
 
-    // It is not a second main conversation, and the bot still has one.
+    // (A bot has no main conversation to keep: issue #425's Phase 3 makes this
+    // thread one of its chats, not a second default.)
     let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
-    assert_eq!(bot.conversation_chat_id.as_deref(), Some(main.as_str()));
+    assert!(rig.core.workspace.chat(&main).unwrap().unwrap().is_bot_user_chat_of(&bot));
 
     rig.core.shutdown().await;
 }
@@ -2633,10 +2637,10 @@ async fn a_bot_opens_a_top_level_conversation_of_its_own() {
         Some("mock-1"),
         "it runs the bot's binding"
     );
-    // The bot's main conversation did not move, and the new chat is one of the
-    // bot's user-facing chats.
+    // (No main conversation to move — issue #425's Phase 3 — and the new chat
+    // is one of the bot's user-facing chats.)
     let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
-    assert_eq!(bot.conversation_chat_id.as_deref(), Some(main.as_str()));
+    assert!(rig.core.workspace.chat(&main).unwrap().unwrap().is_bot_user_chat_of(&bot));
     assert!(row.is_bot_user_chat_of(&bot));
 
     // A retry naming the chat it made returns that chat, not a second one, and

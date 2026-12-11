@@ -20,7 +20,7 @@
 //! automations already declared it.
 
 use chrono::Utc;
-use zeron_proto::automation::{Automation, ExecutionThread, Trigger, WhenMissed};
+use zeron_proto::automation::{Automation, AutomationSurface, Trigger, WhenMissed};
 use zeron_rpc::{RpcError, RpcReply};
 
 use super::EngineRpc;
@@ -39,8 +39,13 @@ impl EngineRpc {
             trigger: Trigger,
             #[serde(default)]
             when_missed: WhenMissed,
-            #[serde(default)]
-            thread: Option<ExecutionThread>,
+            /// Where a run's work is read: nowhere but the Bot Dashboard (the
+            /// default), or the chat that made it. `thread` is what callers
+            /// sent before issue #425's Phase 3 (`main` was the chat,
+            /// `child` a thread); both still name a surface, so an older
+            /// client keeps the behaviour it asked for.
+            #[serde(default, alias = "thread")]
+            surface: Option<String>,
             #[serde(default)]
             keep_running: bool,
             #[serde(default)]
@@ -91,19 +96,12 @@ impl EngineRpc {
             ));
         };
         let now = Utc::now();
-        // The conversation it is made in, resolved first: it is where the card
-        // lives and where its runs work (issue #268), so the row carries it
-        // rather than leaving the anchor to whichever call happens next.
-        let anchor = match p.chat_id.or_else(|| bot.conversation_chat_id.clone()) {
-            Some(chat_id) => Some(chat_id),
-            None => match self.open_bot_conversation(serde_json::json!({ "botId": bot.id }))? {
-                RpcReply::Value(value) => value
-                    .get("chatId")
-                    .and_then(|id| id.as_str())
-                    .map(str::to_string),
-                _ => None,
-            },
-        };
+        // The chat it is made in, when the caller names one: it is where the
+        // card lives and where a surfaced run reports (issue #268). Never a
+        // default — a bot has no main conversation (issue #425's Phase 3), so
+        // an automation made from the Dashboard has no chat at all and is read
+        // where it is listed.
+        let anchor = p.chat_id.clone();
         // A row's anchor is a conversation this bot can be woken in, on this
         // device: a card in a chat that is not the bot's would say a run happened
         // somewhere it never will.
@@ -126,6 +124,14 @@ impl EngineRpc {
                 )));
             }
         }
+        // The default is the background (issue #425's Phase 3): a run is
+        // recorded on the Bot Dashboard, and only an automation that asked to
+        // be surfaced is read in a chat.
+        let surface = p
+            .surface
+            .as_deref()
+            .and_then(AutomationSurface::parse)
+            .unwrap_or_default();
         let row = Automation {
             id: format!("automation-{}", crate::new_id()),
             bot_id: bot.id.clone(),
@@ -134,7 +140,7 @@ impl EngineRpc {
             chat_id: anchor,
             trigger: p.trigger,
             when_missed: p.when_missed,
-            thread: p.thread.unwrap_or_default(),
+            surface,
             keep_running: p.keep_running,
             model: p.model,
             reasoning: p.reasoning,
@@ -147,9 +153,13 @@ impl EngineRpc {
             updated_at: now,
         };
         let stored = store.insert(row, now).map_err(RpcError::Failed)?;
-        // The card, in the conversation that made it: the same row a pause or a
-        // delete acts on, so the card needs no second source of truth.
-        if let Some(card_chat) = stored.chat_id.clone() {
+        // The card, in the chat that made it — only for an automation that
+        // surfaces there (issue #425's Phase 3): a background row's record is
+        // the Bot Dashboard's own list, and a card nobody asked for would put
+        // every scheduled run into a conversation.
+        if stored.surface == AutomationSurface::Chat
+            && let Some(card_chat) = stored.chat_id.clone()
+        {
             crate::automations::post_card(
                 &self.doc_host,
                 &self.workspace,
@@ -457,11 +467,22 @@ impl EngineRpc {
             "status".into(),
             serde_json::to_value(status).unwrap_or_default(),
         );
-        // The conversation the row works in: its card, its runs and what a run
-        // reports back (issue #268). `None` is the bot's own conversation.
+        // The chat the row was made in: its card, and where a surfaced run
+        // reports (issue #268). `None` is an automation with no chat — made
+        // from the Bot Dashboard — whose runs are read there (issue #425's
+        // Phase 3).
         object.insert(
             "chatId".into(),
             row.chat_id.clone().map_or(serde_json::Value::Null, serde_json::Value::from),
+        );
+        object.insert(
+            "surface".into(),
+            serde_json::Value::from(row.surface.as_str()),
+        );
+        object.insert(
+            "runChatId".into(),
+            last.as_ref()
+                .map_or(serde_json::Value::Null, |run| serde_json::Value::from(run.chat_id.clone())),
         );
         object.insert("lastRun".into(), last.map_or(serde_json::Value::Null, |run| {
             serde_json::json!({

@@ -24,9 +24,31 @@
 //! A chat that names its own id is a retry, not a new chat, and is not counted
 //! again: the same idempotence `NewBotChat` has.
 
-/// How many user-facing chats one bot may hold at once, its main conversation
-/// included. Small on purpose: more than this and the bot's row is a list
-/// nobody reads (issue #425's "human management capacity").
+/// The id of a bot's **workroom**: the chat its background work runs in (issue
+/// #425's Phase 3) — an automation's run, a `[owed]` wake, a mention's turn.
+///
+/// It is not a conversation: nothing lists it in the sidebar, it is never a
+/// bot's default address (a caller names it), and its transcript is machinery's
+/// record of what the bot did unattended. One per bot, made on demand, so a bot
+/// with no chat of the person's still has somewhere to work, and a bot that has
+/// several does not get a second transcript of its own for machinery.
+pub const WORKROOM_CHAT_PREFIX: &str = "bot-workroom-";
+
+/// The workroom chat id of a bot: derived from the id, so every device agrees
+/// on it without a stored pointer.
+pub fn workroom_chat_id(bot_id: &str) -> String {
+    format!("{WORKROOM_CHAT_PREFIX}{bot_id}")
+}
+
+/// Whether `chat_id` is a bot's workroom (one of the engine's chats, never a
+/// conversation).
+pub fn is_workroom_chat(chat_id: &str) -> bool {
+    chat_id.starts_with(WORKROOM_CHAT_PREFIX)
+}
+
+/// How many user-facing chats one bot may hold at once. Small on purpose: more
+/// than this and the bot's row is a list nobody reads (issue #425's "human
+/// management capacity").
 pub const MAX_BOT_CHATS: usize = 12;
 
 /// How many top-level conversations one bot may open for itself in a rolling

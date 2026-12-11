@@ -46,11 +46,12 @@ pub mod workspace;
 
 pub use agent::*;
 pub use automation::{
-    Automation, AutomationRun, AutomationRunStatus, AutomationStatus, EventFilter, ExecutionThread,
-    MISSED_GRACE_MINUTES, Trigger, TriggerKind, WhenMissed,
+    Automation, AutomationRun, AutomationRunStatus, AutomationStatus, AutomationSurface,
+    EventFilter, MISSED_GRACE_MINUTES, Trigger, TriggerKind, WhenMissed,
 };
 pub use bot_chat::{
-    BotChatAdmission, CHATS_PER_DAY, CHATS_PER_DAY_WINDOW, MAX_BOT_CHATS, admit_bot_chat,
+    BotChatAdmission, CHATS_PER_DAY, CHATS_PER_DAY_WINDOW, MAX_BOT_CHATS, WORKROOM_CHAT_PREFIX,
+    admit_bot_chat, is_workroom_chat, workroom_chat_id,
 };
 pub use bot_thread::{
     BotThreadLimits, LimitRange, MAX_PER_TASK_RANGE, OPEN_PER_BOT_RANGE, ResolvedThreadLimits,
