@@ -10,8 +10,10 @@
 //! 2. `snapshot` — the page as a bounded tree of nodes, each with a short ref
 //!    (`e12@3`), its role, its name and the states that matter;
 //! 3. `click` / `fill` / `press` / `scroll` — by that ref, nothing else;
-//! 4. `snapshot` again when the page moved (a ref from before is refused as
-//!    stale, with the words to take a new one).
+//! 4. `snapshot` again when it helps, or `includeSnapshot` on the act that
+//!    moves the page: a ref belongs to its element, and survives a new
+//!    snapshot. Only a replaced document or a node that left the page makes
+//!    one stale, and the refusal says which.
 //!
 //! One tool with an `action`, like `desktop`, because a harness drops a
 //! declaration it finds too large (issues #107, #174) and because a page is a
@@ -34,7 +36,7 @@ use crate::jsonrpc::TOOL_IMAGES;
 
 pub(super) const BROWSER: &str = "browser";
 
-const DESCRIPTION: &str = "The browser tabs of Crosspond's own window (issue #472). `list` this chat's tabs; `open` one at `url`; `snapshot` a tab as a bounded tree of nodes with refs (`e12@3`), role, name and states; `click`, `fill`, `press`, `scroll` one of those refs; `navigate`, `back`, `forward`, `reload` the page; `wait` for text (`textAs`), a ref, or the page to settle; `screenshot` when the look is the question; `close` and `status`. Take a new snapshot after the page moves: an old ref is refused as stale, never guessed at. A password, a payment, a code or a confirmation is the person's. A tab belongs to the chat that opened it, and one the person takes over is theirs. No JavaScript.";
+const DESCRIPTION: &str = "The browser tabs of Crosspond's own window (issue #472). `list` this chat's tabs; `open` one at `url`; `snapshot` a tab as a bounded tree of nodes with refs (`e12@3`), role, name and states; `click`, `fill`, `press`, `scroll` one of those refs; `navigate`, `back`, `forward`, `reload` the page; `wait` for text (`textAs`), a ref, or the page to settle; `screenshot` when the look is the question; `close` and `status`. A ref belongs to its element: taking another snapshot keeps the refs of nodes still in the page, so an old ref is still good. An act reply's `changed` says the page may have moved; `includeSnapshot` returns a fresh snapshot in that same reply, so do not take one just to confirm an act. A ref is stale only when its document was replaced or its node left or changed: the error says which and names the live generation — take a new snapshot once and retry with its ref. A password, a payment, a code or a confirmation is the person's. A tab belongs to the chat that opened it, and one the person takes over is theirs. No JavaScript.";
 
 const INPUT_SCHEMA: &str = r#"{
   "type": "object",
@@ -55,7 +57,8 @@ const INPUT_SCHEMA: &str = r#"{
     "amount": { "type": "integer" },
     "timeoutMs": { "type": "integer" },
     "textAs": { "type": "string" },
-    "maxSide": { "type": "integer" }
+    "maxSide": { "type": "integer" },
+    "includeSnapshot": { "type": "boolean" }
   },
   "required": ["action"]
 }"#;
@@ -86,6 +89,7 @@ pub(super) struct BrowserArgs {
     timeout_ms: Option<u64>,
     text_as: Option<String>,
     max_side: Option<u32>,
+    include_snapshot: Option<bool>,
 }
 
 impl Tools {
@@ -115,6 +119,7 @@ impl Tools {
             timeout_ms: args.timeout_ms,
             text_as: args.text_as,
             max_side: args.max_side,
+            include_snapshot: args.include_snapshot,
         };
         // (The owner is the engine's: a chat is what the run's token named,
         // and a call that names no chat reaches no tab at all.)
@@ -165,7 +170,7 @@ fn reply_of(action: &str, reply: Value) -> Value {
         });
     }
     let mut out = json!({ "action": action });
-    for key in ["said", "tab", "tabs", "width", "height"] {
+    for key in ["said", "changed", "tab", "tabs", "width", "height"] {
         if let Some(value) = reply.get(key) {
             out[key] = value.clone();
         }
@@ -266,6 +271,23 @@ mod tests {
         assert!(tree.contains("e3 textbox \"Password\" (the person's)"), "{tree}");
         assert!(tree.contains("(cut: the page holds more than this)"), "{tree}");
         assert_eq!(answer["said"], "took a snapshot");
+    }
+
+    #[test]
+    fn an_acts_changed_and_fresh_snapshot_come_back_to_the_model() {
+        let snapshot = json!({
+            "tab": "tab-1",
+            "url": "https://example.com/",
+            "generation": 2,
+            "nodes": [{ "ref": "e2@2", "role": "button", "name": "Save", "depth": 1 }],
+            "truncated": false,
+        });
+        let answer = reply_of(
+            "click",
+            json!({ "said": "clicked e2@2", "changed": true, "snapshot": snapshot }),
+        );
+        assert_eq!(answer["changed"], true);
+        assert!(answer["tree"].as_str().unwrap().contains("e2@2 button \"Save\""));
     }
 
     #[test]

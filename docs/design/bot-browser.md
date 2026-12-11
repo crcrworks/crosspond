@@ -16,10 +16,15 @@ It acts by **ref**, never by JavaScript or coordinates:
 ```text
 browser { action: "open",   url: "https://example.com/settings", title: "Settings" }
 browser { action: "snapshot" }
-browser { action: "click",  ref: "e4" }      # the Save button the snapshot named
-browser { action: "snapshot" }               # the page moved: the refs did too
-browser { action: "fill",   ref: "e9", text: "cats" }
+browser { action: "click",  ref: "e4@1" }    # the Save button the snapshot named
+browser { action: "fill",   ref: "e9@1", text: "cats", includeSnapshot: true }
 ```
+
+A ref belongs to its element, not to one snapshot: taking another snapshot
+keeps the refs of nodes still in the page and issues numbers only for new
+ones. A successful act is its own confirmation (`changed` says the page may
+have moved); `includeSnapshot` brings the view back in the same reply instead
+of a second call.
 
 ## The pieces
 
@@ -43,15 +48,17 @@ browser { action: "fill",   ref: "e9", text: "cats" }
   two constants. Every argument a call carries is quoted into them as JSON.
 - **Bounded snapshots.** 400 nodes, 24 deep, 200 characters a name, and the
   reply says when it was cut.
-- **A ref dies with its page.** Every read and every act runs `script::BASE`
-  first (the refs' home and the page's `MutationObserver`), the snapshot carries
-  the page's own generation and an act carries it back; the page refuses one
-  whose generation moved. On the host's side a navigation or a DOM change
-  (`Registry::changed`, called by the panel's browser tab as its page
-  navigates, and `Bot.changed`), the person's take-over toggle
-  (`Bot.taken_over`), or a click that reports a change bumps the tab's
-  generation. A ref from before is refused, with the words to take a new
-  snapshot. A ref is never a selector.
+- **A ref belongs to its element.** Every read and every act runs
+  `script::BASE` first (the refs' home). A snapshot keeps the existing
+  element→ref pairing and renumbers only new nodes, so reading the page again
+  does not retire the refs the model holds; there is no `MutationObserver`
+  bumping on every DOM change. The page's generation is its document's, and a
+  navigation bumps the tab's (`Registry::changed`, called by the panel's
+  browser tab as its page navigates, and `Bot.changed`). A node that left the
+  page, or whose role/name changed, is refused when acted on. The stale error
+  names its cause and the live generation, and the recovery is one new
+  snapshot and one retry with its ref. A ref is never resolved as a selector,
+  and an ambiguous replacement is stale rather than a guess.
 - **One queue per tab.** Two calls on a page are one after the other; two pages
   are at the same time, because the door serves each connection on a thread of its
   own and the app takes a request per page, not one for the window (a `wait`'s
@@ -70,7 +77,11 @@ browser { action: "fill",   ref: "e9", text: "cats" }
 
 `snapshot` answers twice: the typed nodes, and a `tree` of lines — depth by
 indent, then `ref role "name" [states]`, with a sensitive node marked "(the
-person's)". The lines are what it reads; the refs are what it acts on.
+person's)". The lines are what it reads; the refs are what it acts on. An
+act's reply carries `changed`, and `includeSnapshot: true` asks for a fresh
+snapshot in the same reply, so a snapshot to confirm a click is not needed. A
+stale ref's refusal says whether its document was replaced or its node left or
+changed, and names the generation that is live.
 
 `list` is the chat's own tabs (`id`, address, title, whether a person took it
 over). A bot's tab is one of the app's pages (the panel's page factory makes it),

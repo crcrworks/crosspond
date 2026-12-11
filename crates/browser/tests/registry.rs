@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use zeron_browser::{Limits, Page, Pages, Registry};
-use zeron_proto::browser::{BrowserCall, BrowserError, Snapshot};
+use zeron_proto::browser::{BrowserCall, BrowserError, Snapshot, StaleCause};
 
 /// A page that is what a test says it is: its address, its loading state, the
 /// answers its scripts get, and how many times it was told what to do.
@@ -80,9 +80,6 @@ impl Page for FakePage {
         *self.url.borrow_mut() = url.to_owned();
         Ok(())
     }
-    fn id(&self) -> String {
-        "fake-page".into()
-    }
     fn reload(&self) -> Result<(), String> {
         self.told.borrow_mut().push("reload".into());
         Ok(())
@@ -100,7 +97,7 @@ impl Page for FakePage {
         self.most.fetch_max(running, Ordering::SeqCst);
             // (The refs' home is idempotent and quick: a test's page counts it
         // as `base`, not as work.)
-        let action = if script.contains("MutationObserver") {
+        let action = if script.contains("window.__zeronBrowser = state") {
             "base".to_owned()
         } else if script.contains("LIMIT = 400") {
             "snapshot".to_owned()
@@ -132,7 +129,10 @@ impl Page for FakePage {
             if armed != "null" {
                 let armed = armed.parse::<u64>().unwrap_or(u64::MAX);
                 if armed != *self.page_generation.lock().unwrap() {
-                    return Ok(r#"{"ok":false,"error":"refs went stale"}"#.to_owned());
+                    return Ok(format!(
+                        r#"{{"ok":false,"error":"refs went stale (the page loaded a new document)","stale":"document-changed","generation":{}}}"#,
+                        *self.page_generation.lock().unwrap()
+                    ));
                 }
             }
         }
@@ -163,7 +163,8 @@ impl Page for FakePage {
         Ok(("cG5n".into(), 800, 600))
     }
     fn id(&self) -> String {
-        self.web_id.borrow().clone()
+        let web_id = self.web_id.borrow().clone();
+        if web_id.is_empty() { "fake-page".into() } else { web_id }
     }
     fn close(&self) {
         self.told.borrow_mut().push("close".into());
@@ -303,7 +304,7 @@ async fn a_ref_acts_on_the_page_it_came_from_and_a_dom_swap_retires_it() {
     assert_eq!(page.told_by("evaluate:snapshot"), 1);
 
     let go = ref_of(&snapshot, "Go");
-    assert!(go.ends_with("@2"), "a ref names its generation: {go}");
+    assert!(go.ends_with("@1"), "a ref names its generation: {go}");
     let clicked = registry.call("chat-a", click(&go)).await.unwrap();
     assert_eq!(clicked.said.as_deref(), Some("click"));
     // The script got the ref as JSON, not as page text.
@@ -312,7 +313,7 @@ async fn a_ref_acts_on_the_page_it_came_from_and_a_dom_swap_retires_it() {
     // The page moved on (a navigation or a DOM swap): the old refs are gone.
     registry.changed("tab-1");
     let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
-    assert!(matches!(refused, BrowserError::StaleRef { ref reference } if reference == &go));
+    assert!(matches!(refused, BrowserError::StaleRef { ref reference, .. } if reference == &go));
     assert_eq!(page.told_by("evaluate:click"), 1);
 
     // A ref no snapshot made is not a selector to try.
@@ -324,7 +325,9 @@ async fn a_ref_acts_on_the_page_it_came_from_and_a_dom_swap_retires_it() {
 }
 
 #[tokio::test]
-async fn a_page_that_says_it_changed_retires_its_own_refs() {
+async fn a_page_that_says_it_changed_keeps_its_refs_and_says_changed() {
+    // (An act reply's `changed` is a look-at-it signal, not a retirement: a
+    // node still in the page keeps its ref.)
     let page = FakePage::answering(&two_nodes(1));
     page.acts.borrow_mut().insert(
         "click".into(),
@@ -339,9 +342,10 @@ async fn a_page_that_says_it_changed_retires_its_own_refs() {
         .snapshot
         .unwrap();
     let go = ref_of(&snapshot, "Go");
+    let first = registry.call("chat-a", click(&go)).await.unwrap();
+    assert!(first.changed, "the act's changed was not passed on");
     registry.call("chat-a", click(&go)).await.unwrap();
-    let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
-    assert!(matches!(refused, BrowserError::StaleRef { .. }));
+    assert_eq!(page.told_by("evaluate:click"), 2);
 }
 
 #[tokio::test]
@@ -356,11 +360,22 @@ async fn the_pages_own_swap_retires_a_ref_before_the_host_hears_of_it() {
         .snapshot
         .unwrap();
     let go = ref_of(&snapshot, "Go");
-    // (No `changed` from the host: the page's own observer saw the swap, and
-    // an act at a ref of the generation before it is refused as stale.)
+    // (No `changed` from the host: the page's own document moved, and an act
+    // at a ref of the generation before it is refused as stale, naming the
+    // live generation.)
     page.dom_moved();
     let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
-    assert!(matches!(refused, BrowserError::StaleRef { ref reference } if reference == &go));
+    assert!(
+        matches!(
+            refused,
+            BrowserError::StaleRef {
+                ref reference,
+                cause: StaleCause::DocumentChanged,
+                current_generation: 2,
+            } if reference == &go
+        ),
+        "{refused:?}"
+    );
 }
 
 #[tokio::test]
@@ -480,17 +495,16 @@ async fn a_taken_over_tab_is_the_persons_until_they_let_go() {
     // listing.
     assert!(registry.call("chat-a", on("tab-1", "status")).await.unwrap().tab.unwrap().taken_over);
     registry.release("tab-1");
-    // Let go: the refs are gone with the takeover, and the next snapshot's
-    // are the ones that act.
-    let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
-    assert!(matches!(refused, BrowserError::StaleRef { .. }));
+    // Let go: the page did not move, so the ref the person's use interrupted
+    // still names its node.
+    registry.call("chat-a", click(&go)).await.unwrap();
     let after = registry
         .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
         .await
         .unwrap()
         .snapshot
         .unwrap();
-    registry.call("chat-a", click(&ref_of(&after, "Search"))).await.unwrap();
+    assert_eq!(ref_of(&after, "Go"), go, "a release reissued a ref");
 }
 
 #[tokio::test]
@@ -672,4 +686,136 @@ async fn a_tab_says_where_the_page_went_after_it_moved() {
         .unwrap();
     let listed = registry.tabs("chat-a");
     assert_eq!(listed[0].url, "https://a.test/articles/3");
+}
+
+#[tokio::test]
+async fn a_snapshot_keeps_the_refs_of_nodes_still_in_the_page() {
+    // (A ref is its element's, not one snapshot's: reading the page again to
+    // check what happened must not kill every ref the model was holding.)
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let first = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let second = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let refs = |snapshot: &Snapshot| snapshot.nodes.iter().map(|node| node.reference.clone()).collect::<Vec<_>>();
+    assert_eq!(refs(&first), refs(&second), "a second snapshot reissued refs");
+    assert_eq!(first.generation, second.generation, "a snapshot advanced the generation");
+    // (The first snapshot's ref still acts after the second.)
+    registry.call("chat-a", click(&ref_of(&first, "Go"))).await.unwrap();
+    assert_eq!(page.told_by("evaluate:click"), 1);
+}
+
+#[tokio::test]
+async fn a_node_that_left_the_page_is_stale_and_the_live_generation_is_named() {
+    let page = FakePage::answering(&two_nodes(1));
+    page.acts.borrow_mut().insert(
+        "click".into(),
+        r#"{"ok":false,"error":"ref e2 left the page","stale":"node-gone","generation":1}"#.into(),
+    );
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let snapshot = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let go = ref_of(&snapshot, "Go");
+    let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            BrowserError::StaleRef {
+                ref reference,
+                cause: StaleCause::NodeRemoved,
+                current_generation: 1,
+            } if reference == &go
+        ),
+        "a node that left the page must be stale for that reason: {refused:?}"
+    );
+    assert!(refused.to_string().contains("generation is 1"), "{refused}");
+    // (Only that ref is gone; another still acts.)
+    page.acts.borrow_mut().remove("click");
+    registry.call("chat-a", click(&ref_of(&snapshot, "Search"))).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_replaced_document_stales_the_refs_and_bumps_the_live_generation() {
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let snapshot = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let go = ref_of(&snapshot, "Go");
+    // (A navigation the host did not hear about: the page's own document
+    // generation moved, and the act says which one is live.)
+    page.dom_moved();
+    let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            BrowserError::StaleRef {
+                ref reference,
+                cause: StaleCause::DocumentChanged,
+                current_generation: 2,
+            } if reference == &go
+        ),
+        "a replaced document must name the live generation: {refused:?}"
+    );
+    assert!(refused.to_string().contains("generation is 2"), "{refused}");
+    let after = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    assert_eq!(after.generation, 2);
+    assert!(after.nodes.iter().all(|node| node.reference.ends_with("@2")));
+}
+
+#[tokio::test]
+async fn an_act_can_answer_with_a_fresh_snapshot_and_changed() {
+    let page = FakePage::answering(&two_nodes(1));
+    page.acts.borrow_mut().insert(
+        "click".into(),
+        r#"{"ok":true,"changed":true,"said":"clicked e2"}"#.into(),
+    );
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let snapshot = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let go = ref_of(&snapshot, "Go");
+    let answered = registry
+        .call(
+            "chat-a",
+            BrowserCall {
+                action: "click".into(),
+                r#ref_id: Some(go.clone()),
+                include_snapshot: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(answered.changed, true);
+    let after = answered.snapshot.expect("includeSnapshot returned no snapshot");
+    assert_eq!(ref_of(&after, "Go"), go, "the fresh snapshot reissued the ref");
 }

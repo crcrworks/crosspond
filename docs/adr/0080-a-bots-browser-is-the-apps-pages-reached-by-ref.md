@@ -42,18 +42,23 @@ into them as JSON. `Snapshot` is at most 400 nodes, 24 deep, names clipped to
 200 characters, each node carrying a ref (`e12`), its role, its name and a
 handful of states.
 
-**Three, a ref is the snapshot's, and it dies.** Every read and every act runs
-`script::BASE` first, which gives the page its refs' home
-(`window.__zeronBrowser`) and the `MutationObserver` that bumps its generation
-on a DOM swap. A snapshot carries the page's own generation; an act carries it
-back, and the page refuses one whose generation has moved. On the host's side a
-navigation or a DOM change (`Registry::changed`, which the panel's browser tab
-calls as its page navigates, and `browser_bot.luau` exposes as `Bot.changed`),
-a person's takeover (`Bot.taken_over` → `browser.takeover`, called from the
-panel's take-over toggle), or a click the page reports as changing it bumps
-the tab's generation: a ref of an older one is `StaleRef`, whose words say to
-take a new snapshot. A ref is never resolved as a selector, so a model cannot
-name an element it was not handed.
+**Three, a ref is its element's, and it dies with the element.** Every read
+and every act runs `script::BASE` first, which gives the page its refs' home
+(`window.__zeronBrowser`). A snapshot keeps the element→ref pairing: a node
+still in the page keeps the ref it had, and only a new node gets the next
+number. Reading the page again therefore does not retire a ref, and there is
+no `MutationObserver` bumping a generation on every child added. The page's
+generation is the document's: a replaced document (`document` itself changed)
+bumps it, a snapshot carries it, and an act carries it back. On the host's side
+a navigation (`Registry::changed`, which the panel's browser tab calls as its
+page navigates, and `browser_bot.luau` exposes as `Bot.changed`) bumps the
+tab's generation. A node that leaves the page, or whose role or name is no
+longer what the snapshot read, is refused when it is acted on. Both are
+`StaleRef`, with the cause (document replaced / node removed / node changed)
+and the live generation in its words; a node that left retires only its own
+ref. A ref is never resolved as a selector or by a role/name match, so a model
+cannot name an element it was not handed and an ambiguous replacement is
+stale rather than a guess.
 
 **Four, one queue per tab.** A call holds its tab's queue while it runs; another
 tab's call takes its own and goes ahead. Two calls on one page never interleave
@@ -64,7 +69,10 @@ pages are two pages, at the wire and in the app. Measured: two 300 ms calls
 took 614 ms when the door answered one at a time (~310 ms now), and two pages
 holding their scripts open run at 2 at once in the app's drain (1 before). A
 `wait`'s polls name no ref, so they are armed `null` (unarmed) and never
-refused on a page's generation.
+refused on a page's generation. An act can ask for a fresh snapshot in its own
+reply (`includeSnapshot`), and its `changed` says the page may have moved:
+success is confirmed from that reply, not by taking a snapshot merely to
+check.
 
 **Five, a person's field stays the person's.** A node that asks for a password,
 a payment, a one-time code or a confirmation is marked sensitive in the
