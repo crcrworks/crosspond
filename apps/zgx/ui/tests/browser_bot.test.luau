@@ -161,6 +161,55 @@ test("browser bot: two pages' scripts run at the same time", function()
 	end)).to_be(true)
 end)
 
+test("browser bot: a page no panel tab shows is mounted in the window", function()
+	local app = panel()
+	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
+	-- (zgx queues a page's commands until one of its views is in a window, and
+	-- a bot works in chats the panel is not showing: the page must be mounted
+	-- by the window itself, or its first snapshot waits for an answer that
+	-- cannot come — issue #492.)
+	expect(app:has("#browser-bot-host-bot-1")).to_be(true)
+	-- (A tab the panel shows is the panel's to mount: two views of one page
+	-- would fight over it.)
+	app:set_state("test_bot_action", "shown:bot-1:true")
+	expect(eventually(app, function()
+		return not app:has("#browser-bot-host-bot-1")
+	end)).to_be(true)
+	-- (Switched away from: back in the window's mount.)
+	app:set_state("test_bot_action", "shown:bot-1:false")
+	expect(eventually(app, function()
+		return app:has("#browser-bot-host-bot-1")
+	end)).to_be(true)
+end)
+
+test("browser bot: a page whose script never answers frees its turn", function()
+	local app = panel()
+	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
+	-- (The page holds every script open: the callback that would free the
+	-- page's turn never comes. Without a deadline the page stays busy for
+	-- good, and every request after this one waits on it forever.)
+	app:set_state("test_bot_hold", { ["bot-1"] = true })
+	ask(app, { id = "h1", web = "bot-1", op = "eval", arg = "(() => 1)()" })
+	expect(eventually(app, function()
+		return (app:state("test_bot_running") or {})["bot-1"] ~= nil
+	end)).to_be(true)
+	expect(answer(app, "h1")).to_be_nil()
+	-- (The deadline answers for it, in words the bot reads.)
+	expect(eventually(app, function()
+		return answer(app, "h1") ~= nil
+	end, 25000)).to_be(true)
+	local said = answer(app, "h1")
+	expect(said.ok).to_be(false)
+	expect(said.error).to_contain("did not answer")
+	-- (And the page is free: the next request runs.)
+	app:set_state("test_bot_hold", {})
+	ask(app, { id = "h2", web = "bot-1", op = "eval", arg = "LIMIT = 400" })
+	expect(eventually(app, function()
+		return answer(app, "h2") ~= nil
+	end)).to_be(true)
+	expect(answer(app, "h2").ok).to_be(true)
+end)
+
 test("browser bot: closing a page lets its controller go", function()
 	local app = panel()
 	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
