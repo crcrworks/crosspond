@@ -90,7 +90,13 @@ struct HarnessSessionRef {
 #[derive(Clone)]
 struct RuntimeConfig {
     harness_id: HarnessId,
+    /// The client's launch settings, before `drive_run` stamps host values.
+    /// Routing compares like with like here; the stamped copy is
+    /// [`Self::launched`].
     request: RunRequest,
+    /// What the process actually launched with, after `drive_run` stamped the
+    /// host's MCP servers and other launch-fixed values.
+    launched: RunRequest,
     /// The host's MCP configuration at launch. `request.mcp`/`extra_mcp` are
     /// filled in by `drive_run`, after the handle is registered, so the
     /// request alone cannot tell a parked runtime what it launched with.
@@ -118,6 +124,7 @@ impl RuntimeConfig {
         Self {
             harness_id,
             request: request.clone(),
+            launched: request.clone(),
             mcp,
             harness,
         }
@@ -4328,14 +4335,14 @@ impl Inner {
 
     /// The request a run actually launched with, once `drive_run` stamped the
     /// host's MCP servers and grant onto it. `RuntimeConfig` keeps this copy
-    /// so a reader (and a later route) sees what the process was launched
-    /// with, not the client request that preceded the stamp.
+    /// beside the client request so a reader sees what the process launched
+    /// with without routing a later turn against host-stamped fields.
     fn note_launched_request(&self, chat_id: &str, run_id: &str, request: &RunRequest) {
         if let Some(handle) = lock(&self.runs)
             .get_mut(chat_id)
             .filter(|handle| handle.run_id == run_id)
         {
-            handle.runtime_config.request = request.clone();
+            handle.runtime_config.launched = request.clone();
         }
     }
 
@@ -9256,6 +9263,64 @@ mod tests {
         attached.attached.push("linear".into());
         assert!(!config.can_route(HarnessId::Grok, &initial, &attached));
         assert_eq!(config.route(HarnessId::Grok, &initial, &attached), None);
+    }
+
+    /// Recording the host-stamped launch request must not change how routing
+    /// reads the client's launch settings: a driver that adopts a model switch
+    /// in place still does, and an unchanged Codex configuration still routes
+    /// into the live app-server thread.
+    #[test]
+    fn a_stamped_launch_record_does_not_replace_an_in_place_reconfiguration() {
+        let server = zeron_proto::McpServer {
+            name: "linear".into(),
+            command: "/bin/cat".into(),
+            args: vec![],
+            env: Default::default(),
+            http: None,
+        };
+        let mcp = McpRuntimeConfig {
+            attached: vec!["linear".into()],
+            extra: vec![server.clone()],
+        };
+        let mut initial = request();
+        initial.model = Some("muse-a".into());
+        let mut config = RuntimeConfig::new(
+            HarnessId::Muse,
+            &initial,
+            mcp.clone(),
+            Arc::new(zeron_harness::MuseHarness::new()),
+        );
+        let mut launched = initial.clone();
+        launched.mcp = Some(server.clone());
+        launched.extra_mcp = vec![server];
+        config.launched = launched;
+        let mut next = initial.clone();
+        next.model = Some("muse-b".into());
+        assert_eq!(
+            config.route(HarnessId::Muse, &next, &mcp),
+            Some(true),
+            "Muse still adopts a model switch in place"
+        );
+
+        let bare = McpRuntimeConfig::default();
+        let mut before = request();
+        before.model = Some("gpt-5".into());
+        let mut config = RuntimeConfig::new(
+            HarnessId::Codex,
+            &before,
+            bare.clone(),
+            Arc::new(zeron_harness::CodexHarness::new()),
+        );
+        let mut launched = before.clone();
+        launched.code_mode = true;
+        config.launched = launched;
+        let mut next = before.clone();
+        next.prompt = "second".into();
+        assert_eq!(
+            config.route(HarnessId::Codex, &next, &bare),
+            Some(false),
+            "an unchanged Codex configuration keeps its app-server thread"
+        );
     }
 
     #[test]
