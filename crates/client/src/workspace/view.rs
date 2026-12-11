@@ -358,9 +358,8 @@ impl WorkspaceSnapshot {
     /// chats are read from, so a chat put away is found there rather than
     /// lost (its `archived` flag says which it is). Empty for an unknown bot.
     pub fn bot_conversations(&self, bot_id: &str) -> Vec<Arc<SessionRow>> {
-        let main = self
-            .bot(bot_id)
-            .and_then(|b| b.conversation_chat_id.clone());
+        // In the order they were made: a bot has no main conversation to lead
+        // the list with (issue #425's Phase 3), and no chat is singled out.
         let mut chats: Vec<Arc<SessionRow>> = self
             .sessions
             .values()
@@ -368,9 +367,8 @@ impl WorkspaceSnapshot {
             .cloned()
             .collect();
         chats.sort_by(|a, b| {
-            (main.as_deref() != Some(a.id.as_str()))
-                .cmp(&(main.as_deref() != Some(b.id.as_str())))
-                .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+            a.created_at_ms
+                .cmp(&b.created_at_ms)
                 .then_with(|| a.id.cmp(&b.id))
         });
         chats
@@ -1217,9 +1215,9 @@ mod tests {
         assert_eq!(mine.bot_id, None);
         assert!(!mine.is_bot_conversation && !mine.is_bot_child_thread);
 
-        // The Dashboard's conversations: the main conversation first, then the
-        // chats made after it in the order they were made, and never a thread
-        // the bot started (issue #496).
+        // The Dashboard's conversations: the chats made under the bot in the
+        // order they were made (a bot has no main conversation to lead with,
+        // issue #425's Phase 3), and never a thread it started (issue #496).
         let conversations: Vec<String> = snapshot
             .bot_conversations("ada")
             .iter()
