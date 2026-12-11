@@ -184,6 +184,11 @@ fn new_projectless_cwd(
 /// show the account's one Cloud device instead).
 fn device_capabilities() -> Vec<String> {
     let mut capabilities = zeron_proto::capabilities::current();
+    // A hosting engine is a peer: another engine may pair with it and call
+    // its `/device/ws` surface (ADR 0084 §1). A phone runs no engine row of
+    // this kind, so it never advertises either capability.
+    capabilities.push(zeron_proto::capabilities::ENGINE_HOST.to_string());
+    capabilities.push(zeron_proto::capabilities::MESH_SPAWN_V1.to_string());
     if crate::runner::session().is_some() {
         capabilities.push(zeron_proto::CLOUD_SESSION_CAPABILITY.to_string());
     }

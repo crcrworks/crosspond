@@ -85,6 +85,7 @@ pub mod mcp_servers;
 mod model_catalogs;
 pub mod model_publish;
 pub mod orchestration;
+pub mod peer_links;
 mod plugin_agents;
 pub mod plugins;
 pub mod profile;
@@ -379,6 +380,9 @@ pub struct EngineCore {
     auth: std::sync::Mutex<Option<Auth>>,
     /// Peer link cache for `targetDeviceId` routing (attached when edge+auth are ready).
     links: std::sync::Mutex<Option<Arc<zeron_rpc::LinkCache>>>,
+    /// Pinned engine-to-engine links, keyed by the peer's device id: a peer
+    /// is an additional link beside this engine's edge (ADR 0084 §1).
+    peer_links: std::sync::Mutex<Option<Arc<peer_links::PeerLinks>>>,
     /// Release checker (attached by [`Engine::assemble_runtime`]) — the
     /// UpdateStatus stream + ApplyUpdate.
     updater: std::sync::Mutex<Option<zeron_update::Updater>>,
@@ -935,6 +939,7 @@ impl EngineCore {
             workspace_scope: profile.scope(),
             auth: std::sync::Mutex::new(None),
             links: std::sync::Mutex::new(None),
+            peer_links: std::sync::Mutex::new(None),
             updater: std::sync::Mutex::new(None),
             updater_wake: std::sync::Mutex::new(None),
             cloud: std::sync::Mutex::new(None),
@@ -1081,6 +1086,23 @@ impl EngineCore {
             .clone()
     }
 
+    /// Attach the pinned peer dialer. A peer is an additional link, not a
+    /// re-pointing of this engine's edge, so this is independent of
+    /// [`Self::set_links`].
+    pub fn set_peer_links(&self, links: Arc<peer_links::PeerLinks>) {
+        *self
+            .peer_links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(links);
+    }
+
+    pub fn peer_links(&self) -> Option<Arc<peer_links::PeerLinks>> {
+        self.peer_links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Attach the release checker (before building the RPC service).
     pub fn set_updater_wake(&self, handle: tokio::task::JoinHandle<()>) {
         *self
@@ -1109,6 +1131,17 @@ impl EngineCore {
         &self,
         device_id: &str,
     ) -> Result<Arc<zeron_rpc::RpcClient>, EngineError> {
+        // A peer in the host book is a pinned direct link; the edge relay is
+        // the fallback only when one exists, so a hosting engine can still
+        // reach an account device it has no peer pairing with.
+        if let Some(peer_links) = self.peer_links()
+            && peer_links.has_peer(device_id)
+        {
+            return peer_links
+                .client(device_id)
+                .await
+                .map_err(|e| EngineError::Other(e.to_string()));
+        }
         let links = self
             .links()
             .ok_or_else(|| EngineError::Other("peer links unavailable (offline)".into()))?;
@@ -1444,7 +1477,7 @@ async fn start_direct_listener(
     // device entry, the pairing string's `name=`, `/healthz` and every device
     // row all read it from here.
     let device_name = local_device_name(device_id);
-    let identity =
+    let mut identity =
         zeron_sync::direct::DirectIdentity::load_or_create_named(data_dir, &device_name).map_err(
             |e| {
                 anyhow::anyhow!(
@@ -1453,6 +1486,10 @@ async fn start_direct_listener(
                 )
             },
         )?;
+    // `/direct/self` answers this engine's own device id, which is what a
+    // peer's host book keys this machine by (ADR 0084 §1). The sync identity
+    // itself does not know an engine's id, so the engine stamps it here.
+    identity.device_id = device_id.to_owned();
     let addrs = config.bind_addrs();
     let binds: Vec<std::net::SocketAddr> = addrs
         .iter()
@@ -2144,6 +2181,36 @@ impl Engine {
         if !runner::is_cloud_platform() {
             core.start_desktops(config.data_dir.clone());
         }
+        // A hosting engine serves peer RPC over its own listener, through the
+        // same RelayGuard the edge relay uses (ADR 0084 §1). Installed after
+        // the core exists because the service does; until then the route
+        // answers 503.
+        if let Some((server, _)) = &direct {
+            let doc_host = core.doc_host.clone();
+            let on_nudge: zeron_rpc::NudgeHandler = Arc::new(move |chat_id: String| {
+                wake_trace::mark(wake_trace::Stage::Nudge);
+                match doc_host.enqueue_wakeup(&chat_id) {
+                    Ok(()) => true,
+                    Err(err) => {
+                        tracing::warn!(chat = %chat_id, %err, "nudge: durable admission failed; withholding ACK");
+                        false
+                    }
+                }
+            });
+            server.set_device_ws_handler(zeron_rpc::direct_peer_handler(
+                core.rpc_service(),
+                on_nudge,
+            ));
+        }
+        // A hosting engine reads the host book too: peers are additional
+        // links beside its edge, not a re-pointing of it (ADR 0084 §1).
+        core.set_peer_links(peer_links::PeerLinks::new(
+            direct_hosts_book::HostBook::path_for(
+                &config.data_dir,
+                config.direct_hosts_file.as_deref(),
+            ),
+            core.device_id.clone(),
+        ));
 
         let host_relay = edge.as_ref().filter(|_| edge_remote).map(|edge| {
             let mut link_config =

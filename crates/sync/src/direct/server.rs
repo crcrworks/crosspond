@@ -48,8 +48,10 @@
 //! device that keeps polling is provably there. An ask is approvable only while
 //! it is fresh ([`PAIR_ASK_FRESH`]).
 
+use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
@@ -58,7 +60,7 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
 use super::http::{self, Head, HttpReply, PrefixedStream};
-use super::pairing::{DirectIdentity, DeviceTokens, PairedDevice, Pairing};
+use super::pairing::{DeviceTokens, DirectIdentity, PairedDevice, Pairing};
 use super::rooms::{self, ChatRoom, DirectRooms, RegistryRoom};
 use crate::tailscale::HostIdentity;
 
@@ -106,12 +108,26 @@ pub const MAX_PENDING_ASKS: usize = 32;
 /// address is impossible, and the person's list still stays short.
 pub const MAX_PENDING_ASKS_PER_SOURCE: usize = 4;
 
+/// The socket an engine peer reaches over `wss /device/ws`.
+pub type PeerSocket =
+    tokio_tungstenite::WebSocketStream<http::PrefixedStream<TlsStream<tokio::net::TcpStream>>>;
+/// What serves one `/device/ws` socket: the device its bearer named, and the
+/// upgraded socket. The engine installs the RPC frame server here so this
+/// crate never depends on `zeron-rpc`.
+pub type DeviceWsHandler =
+    Arc<dyn Fn(PeerSocket, String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
 /// A running direct listener.
 pub struct DirectServer {
     addr: SocketAddr,
     fingerprint: String,
     /// This machine's name: `/healthz`'s identity and every device row.
     device_name: String,
+    /// This engine's own device id: `/direct/self`'s answer (ADR 0084 §1).
+    device_id: String,
+    /// The RPC frame server for `wss /device/ws`, installed by the engine
+    /// after its service exists ([`Self::set_device_ws_handler`]).
+    device_ws: Arc<std::sync::Mutex<Option<DeviceWsHandler>>>,
     /// The bearers this listener accepts, and the pairing requests waiting
     /// for a person ([`PairingDesk`] wraps both).
     pairing: Arc<PairingDesk>,
@@ -145,11 +161,16 @@ pub struct PairRequest {
 pub enum PairOutcome {
     /// A person approved it; the token is handed over once and never stored
     /// in the request list.
-    Approved { device: PairedDevice },
+    Approved {
+        device: PairedDevice,
+    },
     /// Nobody approved it in time (or the host is not taking askers). The
     /// secret is returned to this connection alone, and is how it comes back
     /// for the answer.
-    Pending { request: PairRequest, secret: String },
+    Pending {
+        request: PairRequest,
+        secret: String,
+    },
     Refused,
 }
 
@@ -170,6 +191,9 @@ struct PairingDesk {
 
 struct PendingRequest {
     request: PairRequest,
+    /// The asking engine's own device id, when it named one: the approved
+    /// bearer is attributed to that device, not to a minted random id.
+    device_id: Option<String>,
     /// A secret only the asking connection knows. The ask's answer carries
     /// it, so whoever posts the same device *name* afterwards cannot join
     /// this ask or collect its token (issue #436 review finding 1).
@@ -221,7 +245,9 @@ impl PairingDesk {
 
     /// The device a presented bearer names, if it is still paired.
     fn accept(&self, token: &str) -> Option<String> {
-        self.lock().device_for(token).map(|device| device.id.clone())
+        self.lock()
+            .device_for(token)
+            .map(|device| device.id.clone())
     }
 
     /// Whether a presented bearer is the host's own ([`DEFAULT_DEVICE_ID`]):
@@ -310,9 +336,7 @@ impl PairingDesk {
     fn approve(&self, id: &str) -> Option<PairedDevice> {
         let (name, platform) = {
             let mut pending = self.pending_lock();
-            let entry = pending
-                .iter_mut()
-                .find(|entry| entry.request.id == id)?;
+            let entry = pending.iter_mut().find(|entry| entry.request.id == id)?;
             // A second click on an ask already answered mints nothing new:
             // the bearer exists once, on its way to the asker.
             if let Some(device) = entry.granted.clone() {
@@ -328,15 +352,21 @@ impl PairingDesk {
             entry.refused = false;
             (entry.request.name.clone(), entry.request.platform.clone())
         };
+        let device_id = {
+            let pending = self.pending_lock();
+            pending
+                .iter()
+                .find(|entry| entry.request.id == id)
+                .and_then(|entry| entry.device_id.clone())
+        };
         // Minted, not adopted: the bearer reaches the host's device list only
         // when the asking connection takes it ([`Self::wait_for`]).
-        let device = self.lock().mint(&name, platform.as_deref());
+        let device = self
+            .lock()
+            .mint_with_id(&name, platform.as_deref(), device_id.as_deref());
         {
             let mut pending = self.pending_lock();
-            match pending
-                .iter_mut()
-                .find(|entry| entry.request.id == id)
-            {
+            match pending.iter_mut().find(|entry| entry.request.id == id) {
                 Some(entry) => entry.granted = Some(device.clone()),
                 None => {
                     // The asker left between the click and the mint: the
@@ -455,6 +485,21 @@ impl PairingDesk {
         resume: Option<(&str, &str)>,
         source: std::net::IpAddr,
     ) -> (PairOutcome, bool) {
+        self.ask_with_device(name, platform, None, resume, source)
+            .await
+    }
+
+    /// [`Self::ask`], carrying the asking engine's own device id (ADR 0084
+    /// §1). A phone omits it; an engine peer supplies it so the host
+    /// attributes its bearer to the device it actually is.
+    async fn ask_with_device(
+        &self,
+        name: &str,
+        platform: Option<&str>,
+        device_id: Option<&str>,
+        resume: Option<(&str, &str)>,
+        source: std::net::IpAddr,
+    ) -> (PairOutcome, bool) {
         let (id, secret) = match resume {
             Some((id, secret)) => {
                 // The device is back for its answer: hearing from it is what
@@ -471,10 +516,7 @@ impl PairingDesk {
                 (id.to_owned(), secret.to_owned())
             }
             None => {
-                if !self
-                    .accepting
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                {
+                if !self.accepting.load(std::sync::atomic::Ordering::Relaxed) {
                     return (PairOutcome::Refused, false);
                 }
                 let secret = new_secret();
@@ -495,6 +537,7 @@ impl PairingDesk {
                 }
                 pending.push(PendingRequest {
                     request,
+                    device_id: valid_asker_device_id(device_id),
                     secret: secret.clone(),
                     granted: None,
                     refused: false,
@@ -507,7 +550,23 @@ impl PairingDesk {
         };
         self.wait_for(&id, &secret).await
     }
+}
 
+/// An asking engine's own id, when it is one a host row can carry. `host`
+/// and `legacy` are this host's own rows, never a peer's.
+fn valid_asker_device_id(device_id: Option<&str>) -> Option<String> {
+    let id = device_id?.trim();
+    if id.is_empty()
+        || id.len() > 128
+        || id == crate::direct::pairing::DEFAULT_DEVICE_ID
+        || id == crate::direct::pairing::LEGACY_DEVICE_ID
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(id.to_owned())
 }
 
 fn new_secret() -> String {
@@ -619,10 +678,7 @@ impl DirectServer {
     /// one listener — issue #436 §3). Binding an address that is not up yet
     /// is skipped, not fatal, as long as at least one binds; `*:0` picks the
     /// port that every later address then reuses.
-    pub async fn start_many(
-        binds: &[SocketAddr],
-        identity: DirectIdentity,
-    ) -> io::Result<Self> {
+    pub async fn start_many(binds: &[SocketAddr], identity: DirectIdentity) -> io::Result<Self> {
         let mut identity = identity;
         let mut listeners = Vec::new();
         let mut port = binds.iter().map(|bind| bind.port()).find(|port| *port != 0);
@@ -648,9 +704,13 @@ impl DirectServer {
         );
         let rooms = Arc::new(DirectRooms::new());
         let stop = Arc::new(Notify::new());
+        let device_id_owned = identity.device_id.clone();
         let pairing = Arc::new(PairingDesk::new(identity.take_tokens()));
         let device_name = identity.device_name.clone();
         let fingerprint = identity.fingerprint.clone();
+        let device_ws: Arc<std::sync::Mutex<Option<DeviceWsHandler>>> =
+            Arc::new(std::sync::Mutex::new(None));
+        let device_ws_for_task = device_ws.clone();
         let pin_for_identity = fingerprint.clone();
         let connections = Arc::new(Connections::default());
         {
@@ -666,6 +726,8 @@ impl DirectServer {
             let pairing_loop = pairing.clone();
             let name_loop = device_name.clone();
             let pin_loop = pin_for_identity.clone();
+            let device_id_loop = device_id_owned.clone();
+            let device_ws_loop = device_ws_for_task.clone();
             tokio::spawn(async move {
                 // One accept loop per bound address (the tailnet address and
                 // loopback share the port), each feeding the same queue: an
@@ -700,24 +762,34 @@ impl DirectServer {
                     let tls = tls.clone();
                     let rooms = rooms.clone();
                     let pairing = pairing_loop.clone();
+                    let device_ws = device_ws_loop.clone();
                     let identity = IdentityInfo {
                         name: name_loop.clone(),
                         port: addr.port(),
                         fingerprint: pin_loop.clone(),
                         source: peer.ip(),
+                        device_id: device_id_loop.clone(),
                     };
                     let device_slot = Arc::new(std::sync::Mutex::new(None::<String>));
                     connections.spawn(device_slot.clone(), async move {
-                        let Ok(stream) = tokio::time::timeout(HANDSHAKE_DEADLINE, tls.accept(socket))
-                            .await
-                            .unwrap_or_else(|_| {
-                                Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake"))
-                            })
+                        let Ok(stream) =
+                            tokio::time::timeout(HANDSHAKE_DEADLINE, tls.accept(socket))
+                                .await
+                                .unwrap_or_else(|_| {
+                                    Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake"))
+                                })
                         else {
                             return;
                         };
-                        if let Err(err) =
-                            serve_connection(stream, rooms, pairing, identity, device_slot).await
+                        if let Err(err) = serve_connection(
+                            stream,
+                            rooms,
+                            pairing,
+                            identity,
+                            device_slot,
+                            device_ws,
+                        )
+                        .await
                         {
                             tracing::debug!(%peer, error = %err, "direct connection ended");
                         }
@@ -729,6 +801,8 @@ impl DirectServer {
             addr,
             fingerprint,
             device_name,
+            device_id: device_id_owned,
+            device_ws,
             pairing,
             rooms,
             stop,
@@ -773,6 +847,21 @@ impl DirectServer {
         &self.device_name
     }
 
+    /// This engine's own device id: what `/direct/self` answers and what a
+    /// peer's book keys this machine by (ADR 0084 §1).
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    /// Install the RPC frame server for `wss /device/ws`. The engine calls
+    /// this once its RPC service exists; before that the route answers 503.
+    pub fn set_device_ws_handler(&self, handler: DeviceWsHandler) {
+        *self
+            .device_ws
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handler);
+    }
+
     /// The host's own bearer (the `DEFAULT_DEVICE_ID` device): a self-client
     /// dials with it, and it is what `pairing()` carries.
     pub fn token(&self) -> String {
@@ -799,13 +888,52 @@ impl DirectServer {
     /// The listener's own loopback client cannot vary its address, so this is
     /// how a test shows the per-source rule: it goes through the same
     /// `PairingDesk::ask` the HTTP route calls.
-    pub async fn try_ask_from(
+    pub async fn try_ask_from(&self, name: &str, source: std::net::IpAddr) -> bool {
+        matches!(
+            self.pairing.ask(name, None, None, source).await.0,
+            PairOutcome::Pending { .. }
+        )
+    }
+
+    /// The test rig's one-call pairing (S0, ADR 0084 §1): ask as an engine
+    /// with its own device id, have the person approve it, and poll once so
+    /// the minted bearer is adopted. The real app separates these steps; a
+    /// loopback test cannot wait on a person's click.
+    pub async fn file_pairing_ask(&self, name: &str, device_id: &str) -> Option<PairedDevice> {
+        let source = "127.0.0.1".parse().ok()?;
+        let (outcome, _) = self
+            .pairing
+            .ask_with_device(
+                name,
+                Some(std::env::consts::OS),
+                Some(device_id),
+                None,
+                source,
+            )
+            .await;
+        let PairOutcome::Pending { request, secret } = outcome else {
+            return None;
+        };
+        self.pairing.approve(&request.id)?;
+        match self.pairing.wait_for(&request.id, &secret).await.0 {
+            PairOutcome::Approved { device } => Some(device),
+            _ => None,
+        }
+    }
+
+    /// [`Self::try_ask_from`] carrying the asking engine's own device id, as
+    /// the real `POST /direct/pair-requests` does (ADR 0084 §1).
+    pub async fn try_ask_from_device(
         &self,
         name: &str,
+        device_id: &str,
         source: std::net::IpAddr,
     ) -> bool {
         matches!(
-            self.pairing.ask(name, None, None, source).await.0,
+            self.pairing
+                .ask_with_device(name, None, Some(device_id), None, source)
+                .await
+                .0,
             PairOutcome::Pending { .. }
         )
     }
@@ -877,6 +1005,8 @@ impl Drop for DirectServer {
 struct IdentityInfo {
     name: String,
     port: u16,
+    /// The host engine's device id (`/direct/self`).
+    device_id: String,
     /// The pin `/healthz` publishes: public by construction (every pairing
     /// string prints it), and what lets a device that only found this host
     /// ask it to pair over a pinned connection (issue #436 phase 3).
@@ -891,6 +1021,7 @@ async fn serve_connection(
     pairing: Arc<PairingDesk>,
     identity: IdentityInfo,
     device: Arc<std::sync::Mutex<Option<String>>>,
+    device_ws: Arc<std::sync::Mutex<Option<DeviceWsHandler>>>,
 ) -> io::Result<()> {
     let mut buf = Vec::new();
     let Some(head) = http::read_head(&mut stream, &mut buf).await? else {
@@ -943,9 +1074,35 @@ async fn serve_connection(
     // request.
     *device
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(device_id);
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(device_id.clone());
+    // The host's own identity, authenticated: what a dialer learns once over
+    // the pinned link so its book can key this peer by device (ADR 0084 §1).
+    if head.method == "GET" && head.path() == "/direct/self" {
+        // The host's own bearer is the pairing string a viewer pastes. Its
+        // answer is the `host` row, not an engine id: that entry is a viewer
+        // pairing, never a peer (ADR 0084 §1). A bearer minted for an
+        // approved engine peer is that engine's id, and the answer is this
+        // host's own engine id.
+        let self_id = if device_id == crate::direct::pairing::DEFAULT_DEVICE_ID {
+            crate::direct::pairing::DEFAULT_DEVICE_ID
+        } else {
+            identity.device_id.as_str()
+        };
+        return http::respond(
+            &mut stream,
+            HttpReply::json(
+                200,
+                &serde_json::json!({
+                    "deviceId": self_id,
+                    "name": identity.name,
+                    "platform": std::env::consts::OS,
+                }),
+            ),
+        )
+        .await;
+    }
     if head.is_websocket_upgrade() {
-        return upgrade(stream, head, rooms).await;
+        return upgrade(stream, head, rooms, device_id, device_ws).await;
     }
     let body = read_request_body(&mut stream, &mut buf, &head).await?;
     let reply = route_http(&head, &body, &rooms);
@@ -992,11 +1149,14 @@ async fn route_pairing(
                 .filter(|name| !name.is_empty())
                 .unwrap_or("Unnamed device");
             let platform = parsed.get("platform").and_then(|value| value.as_str());
+            let asking_device = parsed.get("deviceId").and_then(|value| value.as_str());
             let resume = parsed
                 .get("requestId")
                 .and_then(|value| value.as_str())
                 .zip(parsed.get("requestSecret").and_then(|value| value.as_str()));
-            let (outcome, _answered) = pairing.ask(name, platform, resume, source).await;
+            let (outcome, _answered) = pairing
+                .ask_with_device(name, platform, asking_device, resume, source)
+                .await;
             match outcome {
                 PairOutcome::Approved { device } => HttpReply::json(
                     200,
@@ -1017,10 +1177,9 @@ async fn route_pairing(
                         "requestSecret": secret,
                     }),
                 ),
-                PairOutcome::Refused => HttpReply::json(
-                    403,
-                    &serde_json::json!({ "outcome": "refused" }),
-                ),
+                PairOutcome::Refused => {
+                    HttpReply::json(403, &serde_json::json!({ "outcome": "refused" }))
+                }
             }
         }
         // What this host lets a bearer see about itself. Only the bearer's
@@ -1061,12 +1220,31 @@ async fn upgrade(
     stream: TlsStream<tokio::net::TcpStream>,
     head: Head,
     rooms: Arc<DirectRooms>,
+    device_id: String,
+    device_ws: Arc<std::sync::Mutex<Option<DeviceWsHandler>>>,
 ) -> io::Result<()> {
     let path = head.path().to_owned();
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     let target = match segments.as_slice() {
         ["registry", _org, "ws"] => Target::Registry(rooms.registry()),
         ["chat2", chat, "ws"] => Target::Chat(rooms.chat(chat)),
+        ["device", "ws"] => {
+            let handler = device_ws
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            match handler {
+                Some(handler) => Target::Device(handler),
+                None => {
+                    let mut stream = stream;
+                    return http::respond(
+                        &mut stream,
+                        HttpReply::text(503, "this engine is not serving peer calls"),
+                    )
+                    .await;
+                }
+            }
+        }
         _ => {
             let mut stream = stream;
             return http::respond(&mut stream, HttpReply::text(404, "no such room")).await;
@@ -1086,6 +1264,7 @@ async fn upgrade(
     match target {
         Target::Registry(room) => rooms::serve_registry_ws(room, ws).await,
         Target::Chat(room) => rooms::serve_chat_ws(room, ws).await,
+        Target::Device(handler) => handler(ws, device_id).await,
     }
     Ok(())
 }
@@ -1093,6 +1272,7 @@ async fn upgrade(
 enum Target {
     Registry(Arc<RegistryRoom>),
     Chat(Arc<ChatRoom>),
+    Device(DeviceWsHandler),
 }
 
 /// The bearer a request carries, if any (`?token=`, else `authorization:
@@ -1122,13 +1302,15 @@ fn authorized_device(head: &Head, pairing: &PairingDesk) -> Option<String> {
     pairing.accept(found.trim())
 }
 
-
 fn route_http(head: &Head, body: &[u8], rooms: &DirectRooms) -> HttpReply {
     let path = head.path();
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     match (head.method.as_str(), segments.as_slice()) {
         ("GET", ["registry", _org, "rows"]) => {
-            let since = head.query("since").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let since = head
+                .query("since")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             let device = head.query("device");
             let beat = head.query("beat").as_deref() == Some("1");
             HttpReply::text(
@@ -1151,7 +1333,10 @@ fn route_http(head: &Head, body: &[u8], rooms: &DirectRooms) -> HttpReply {
         }
         ("POST", ["chat2", chat, "checkpoint"]) => {
             let room = rooms.chat(chat);
-            let seq = head.query("seqCovered").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let seq = head
+                .query("seqCovered")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             let staged = head.query("staged").and_then(|v| v.parse().ok());
             let frontier = head
                 .header("x-chat2-frontier")
@@ -1161,12 +1346,18 @@ fn route_http(head: &Head, body: &[u8], rooms: &DirectRooms) -> HttpReply {
         }
         ("POST", ["chat2", chat, "checkpoint-part"]) => {
             let room = rooms.chat(chat);
-            let offset = head.query("offset").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let offset = head
+                .query("offset")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             room.checkpoint_part(offset, body.to_vec())
         }
         ("GET", ["chat2", chat, "rows"]) => {
             let room = rooms.chat(chat);
-            let after = head.query("after").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let after = head
+                .query("after")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             let device = head.query("device");
             HttpReply::ok(room.rows_pull(after, device.as_deref()))
         }

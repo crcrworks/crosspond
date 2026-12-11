@@ -55,6 +55,14 @@ pub mod capabilities {
     /// A device set up later follows the account's others by it; advertised
     /// only while it's on, so not in [`CURRENT`].
     pub const ASYNC_DELEGATION_V1: &str = "async-delegation-v1";
+    /// This device runs a hosting engine that another engine may pair with
+    /// directly and call over `/device/ws` (ADR 0084 §1). A phone never has
+    /// it, and a device row without it is never a peer target.
+    pub const ENGINE_HOST: &str = "engine-host";
+    /// This engine accepts a remote spawn (`AcceptSpawnIntent`) and runs the
+    /// child thread itself (ADR 0084 §3). Additive: an older engine refuses
+    /// by name rather than receiving a brief it cannot run.
+    pub const MESH_SPAWN_V1: &str = "mesh-spawn-v1";
 
     pub const CURRENT: &[&str] = &[
         COMPOSER_REFERENCES_V1,

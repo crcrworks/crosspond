@@ -22,8 +22,8 @@ pub mod rooms;
 pub mod server;
 
 pub use pairing::{
-    DeviceTokens, DirectIdentity, PairedDevice, Pairing, fingerprint_hex, pinned_client_config,
-    pinned_http_client,
+    DeviceTokens, DirectIdentity, PairedDevice, Pairing, PinnedClientConfig, fingerprint_hex,
+    pinned_client_config, pinned_http_client,
 };
 pub use rooms::{ChatRoom, DirectRooms, RegistryRoom};
-pub use server::{DirectServer, PairRequest};
+pub use server::{DeviceWsHandler, DirectServer, PairRequest, PeerSocket};

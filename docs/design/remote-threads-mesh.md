@@ -2,7 +2,8 @@
 
 Status: plan for [#193](https://github.com/crcrworks/crosspond/issues/193), the
 design in [ADR 0084](../adr/0084-a-remote-thread-is-a-spawn-intent-and-a-row-has-one-writer.md).
-Nothing here is implemented yet except where a slice says otherwise.
+S0 (the two-engine rig) and S1 (`/device/ws`, `/direct/self`, the peer book and
+`PeerLinks`) have landed; S2–S7 are not implemented yet.
 
 This page is the implementation half: the slices in dependency order, the exact
 seams each one touches, and the two-engine test that decides whether the design

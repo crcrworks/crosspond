@@ -84,10 +84,23 @@ impl EngineRpc {
             .map(str::trim)
             .filter(|platform| !platform.is_empty())
             .map(str::to_owned);
-        let record = record_for(&pairing, name, platform, now_secs());
-        // One read through the string's own pin: what makes "last reached"
-        // mean something (a host that is asleep stays without one).
-        let reached = crate::direct_hosts::probe_pinned(&pairing).await;
+        // One authenticated read through the string's own pin: it proves the
+        // host is reachable *and* gives its engine device id, so this book can
+        // key a peer by the device a spawn names (ADR 0084 §1). An older host
+        // has no `/direct/self`; it still gets a row, just not a peer one.
+        let identity = crate::direct_hosts::direct_self(&pairing).await;
+        let reached = if identity.is_some() {
+            true
+        } else {
+            crate::direct_hosts::probe_pinned(&pairing).await
+        };
+        let mut record = record_for(&pairing, name, platform, now_secs());
+        if let Some(identity) = &identity {
+            record.device_id = Some(identity.device_id.clone());
+            if record.platform.is_none() {
+                record.platform = identity.platform.clone();
+            }
+        }
         let mut book = HostBook::open(self.host_book_path());
         book.upsert(record.clone())
             .map_err(|error| RpcError::Failed(error.to_string()))?;

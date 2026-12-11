@@ -40,6 +40,11 @@ pub struct PairedHostRecord {
     /// The OS the host runs (`macos`, `linux`, …) when it said.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// The host engine's own device id, learnt once over the pinned link from
+    /// `/direct/self`. A viewer that pasted the host's own string has `host`
+    /// here, and is not a peer (ADR 0084 §1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
     /// When it was added (Unix seconds).
     #[serde(default)]
     pub added_at: u64,
@@ -76,6 +81,8 @@ struct StoredHost {
     pairing: String,
     #[serde(default)]
     platform: Option<String>,
+    #[serde(default)]
+    device_id: Option<String>,
     #[serde(default)]
     added_at: u64,
     #[serde(default)]
@@ -118,6 +125,7 @@ impl HostBook {
                 address: host.address.clone(),
                 pairing: host.pairing.clone(),
                 platform: host.platform.clone(),
+                device_id: host.device_id.clone(),
                 added_at: host.added_at,
                 seen_at: host.seen_at,
             })
@@ -141,6 +149,21 @@ impl HostBook {
         self.active().map(|host| host.pairing)
     }
 
+    /// The pairing string for the peer whose engine device id is `device`.
+    /// `None` when no book entry learnt that id, and for an entry whose id is
+    /// this direct host's own `host` row: a pasted string is a viewer
+    /// pairing, not a peer (ADR 0084 §1).
+    pub fn peer_pairing(&self, device: &str) -> Option<String> {
+        let device = device.trim();
+        if device.is_empty() || device == zeron_sync::direct::pairing::DEFAULT_DEVICE_ID {
+            return None;
+        }
+        self.hosts()
+            .into_iter()
+            .find(|host| host.device_id.as_deref() == Some(device))
+            .map(|host| host.pairing)
+    }
+
     /// Add (or replace) a host by its address, and keep its row the one a
     /// screen already drew. A first host becomes the active one: a device
     /// with one host has nothing to choose.
@@ -160,6 +183,9 @@ impl HostBook {
                 if host.platform.is_some() {
                     existing.platform = host.platform;
                 }
+                if host.device_id.is_some() {
+                    existing.device_id = host.device_id;
+                }
             }
             None => {
                 let id = host.id.clone();
@@ -169,6 +195,7 @@ impl HostBook {
                     address: host.address,
                     pairing: host.pairing,
                     platform: host.platform,
+                    device_id: host.device_id,
                     added_at: host.added_at,
                     seen_at: host.seen_at,
                 });
@@ -262,6 +289,7 @@ pub fn record_for(
         address,
         pairing: pairing.to_string(),
         platform,
+        device_id: None,
         added_at: now,
         seen_at: None,
     }
@@ -317,6 +345,38 @@ mod tests {
         let again = book(dir.path());
         assert_eq!(again.active().unwrap().name, "Air");
         assert_eq!(again.hosts().len(), 2);
+    }
+
+    #[test]
+    fn a_peer_is_keyed_by_its_engine_device_id_and_a_pasted_host_string_is_not_a_peer() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = book(dir.path());
+        let mut peer = record_for(
+            &pairing("air.tail.ts.net", 47821),
+            Some("Air".into()),
+            None,
+            1,
+        );
+        peer.device_id = Some("device-air".into());
+        let peer_pairing = peer.pairing.clone();
+        hosts.upsert(peer).unwrap();
+        // The host's own bearer is what a viewer pastes: its answer is
+        // `host`, and that entry must never be dialed as a peer.
+        let mut viewer = record_for(
+            &pairing("studio.tail.ts.net", 47821),
+            Some("Studio".into()),
+            None,
+            1,
+        );
+        viewer.device_id = Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID.into());
+        hosts.upsert(viewer).unwrap();
+
+        assert_eq!(
+            hosts.peer_pairing("device-air").as_deref(),
+            Some(peer_pairing.as_str())
+        );
+        assert!(hosts.peer_pairing("host").is_none());
+        assert!(hosts.peer_pairing("device-unknown").is_none());
     }
 
     #[test]
