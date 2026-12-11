@@ -235,3 +235,15 @@ test("browser bot: closing a page lets its controller go", function()
 	expect(answer(app, "b3").ok).to_be(true)
 	expect(calls(app)).to_contain("close:bot-1")
 end)
+
+test("browser bot: a navigation's address goes to the host with the change", function()
+	local app = panel()
+	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })
+	-- (The page followed a link in itself: the panel's browser tab reports the
+	-- navigation with the event's address, so the host's tab says where the
+	-- page went rather than where it was opened — issue #534.)
+	app:set_state("test_bot_action", "changed:bot-1:https://a.test/articles/1")
+	expect(eventually(app, function()
+		return (app:state("test_bot_host") or ""):find("changed:bot-1:https://a.test/articles/1", 1, true) ~= nil
+	end)).to_be(true)
+end)

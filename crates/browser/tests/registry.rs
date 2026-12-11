@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use zeron_browser::{Limits, Page, Pages, Registry};
-use zeron_proto::browser::{BrowserCall, BrowserError};
+use zeron_proto::browser::{BrowserCall, BrowserError, Snapshot};
 
 /// A page that is what a test says it is: its address, its loading state, the
 /// answers its scripts get, and how many times it was told what to do.
@@ -76,6 +76,9 @@ impl Page for FakePage {
         self.told.borrow_mut().push(format!("navigate:{url}"));
         *self.url.borrow_mut() = url.to_owned();
         Ok(())
+    }
+    fn id(&self) -> String {
+        "fake-page".into()
     }
     fn reload(&self) -> Result<(), String> {
         self.told.borrow_mut().push("reload".into());
@@ -238,6 +241,25 @@ async fn a_tab_is_only_its_owners_and_a_name_grants_nothing() {
     assert!(!*page.closed.borrow());
 }
 
+/// The ref a snapshot gave the node named `name` (refs carry their snapshot's
+/// generation: `e2@3`).
+fn ref_of(snapshot: &Snapshot, name: &str) -> String {
+    snapshot
+        .nodes
+        .iter()
+        .find(|node| node.name == name)
+        .map(|node| node.reference.clone())
+        .unwrap_or_else(|| panic!("no node named `{name}` in {snapshot:?}"))
+}
+
+fn click(reference: &str) -> BrowserCall {
+    BrowserCall {
+        action: "click".into(),
+        r#ref_id: Some(reference.into()),
+        ..Default::default()
+    }
+}
+
 #[tokio::test]
 async fn a_ref_acts_on_the_page_it_came_from_and_a_dom_swap_retires_it() {
     let page = FakePage::answering(&two_nodes(1));
@@ -249,21 +271,17 @@ async fn a_ref_acts_on_the_page_it_came_from_and_a_dom_swap_retires_it() {
     assert_eq!(page.told_by("evaluate:base"), 1, "the refs' home is run before a snapshot");
     assert_eq!(page.told_by("evaluate:snapshot"), 1);
 
-    let clicked = registry
-        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
-        .await
-        .unwrap();
+    let go = ref_of(&snapshot, "Go");
+    assert!(go.ends_with("@2"), "a ref names its generation: {go}");
+    let clicked = registry.call("chat-a", click(&go)).await.unwrap();
     assert_eq!(clicked.said.as_deref(), Some("click"));
     // The script got the ref as JSON, not as page text.
     assert_eq!(page.told_by("evaluate:click"), 1);
 
     // The page moved on (a navigation or a DOM swap): the old refs are gone.
     registry.changed("tab-1");
-    let refused = registry
-        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
-        .await
-        .unwrap_err();
-    assert!(matches!(refused, BrowserError::StaleRef { ref reference } if reference == "e2"));
+    let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
+    assert!(matches!(refused, BrowserError::StaleRef { ref reference } if reference == &go));
     assert_eq!(page.told_by("evaluate:click"), 1);
 
     // A ref no snapshot made is not a selector to try.
@@ -283,15 +301,15 @@ async fn a_page_that_says_it_changed_retires_its_own_refs() {
     );
     let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
     registry.call("chat-a", open("https://a.test/")).await.unwrap();
-    registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
-    registry
-        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
+    let snapshot = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
         .await
+        .unwrap()
+        .snapshot
         .unwrap();
-    let refused = registry
-        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
-        .await
-        .unwrap_err();
+    let go = ref_of(&snapshot, "Go");
+    registry.call("chat-a", click(&go)).await.unwrap();
+    let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
     assert!(matches!(refused, BrowserError::StaleRef { .. }));
 }
 
@@ -300,15 +318,18 @@ async fn the_pages_own_swap_retires_a_ref_before_the_host_hears_of_it() {
     let page = FakePage::answering(&two_nodes(1));
     let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
     registry.call("chat-a", open("https://a.test/")).await.unwrap();
-    registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
+    let snapshot = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let go = ref_of(&snapshot, "Go");
     // (No `changed` from the host: the page's own observer saw the swap, and
     // an act at a ref of the generation before it is refused as stale.)
     page.dom_moved();
-    let refused = registry
-        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
-        .await
-        .unwrap_err();
-    assert!(matches!(refused, BrowserError::StaleRef { ref reference } if reference == "e2"));
+    let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
+    assert!(matches!(refused, BrowserError::StaleRef { ref reference } if reference == &go));
 }
 
 #[tokio::test]
@@ -327,9 +348,10 @@ async fn a_persons_field_takes_no_typing_and_carries_no_value() {
         .snapshot
         .unwrap();
     // What the snapshot holds is the field's name, never its value.
-    let password = snapshot.nodes.iter().find(|node| node.name == "Password").unwrap();
-    assert!(password.sensitive);
-    assert!(password.states.iter().any(|state| state == "password"));
+    let password = ref_of(&snapshot, "Password");
+    let password_node = snapshot.nodes.iter().find(|node| node.name == "Password").unwrap();
+    assert!(password_node.sensitive);
+    assert!(password_node.states.iter().any(|state| state == "password"));
     assert!(!snapshot.nodes.iter().any(|node| node.name.contains("hunter2")));
 
     let refused = registry
@@ -337,25 +359,26 @@ async fn a_persons_field_takes_no_typing_and_carries_no_value() {
             "chat-a",
             BrowserCall {
                 action: "fill".into(),
-                r#ref_id: Some("e3".into()),
+                r#ref_id: Some(password.clone()),
                 text: Some("hunter2".into()),
                 ..Default::default()
             },
         )
         .await
         .unwrap_err();
-    assert!(matches!(refused, BrowserError::Sensitive { ref reference, .. } if reference == "e3"));
+    assert!(matches!(refused, BrowserError::Sensitive { ref reference, .. } if reference == &password));
     assert!(refused.to_string().contains("person's to do"));
     // Nothing was typed: the page never saw the field.
     assert_eq!(page.told_by("evaluate:fill"), 0);
 
     // A plain field takes it.
+    let search = ref_of(&snapshot, "Search");
     registry
         .call(
             "chat-a",
             BrowserCall {
                 action: "fill".into(),
-                r#ref_id: Some("e1".into()),
+                r#ref_id: Some(search),
                 text: Some("cats".into()),
                 ..Default::default()
             },
@@ -412,12 +435,15 @@ async fn a_taken_over_tab_is_the_persons_until_they_let_go() {
     let page = FakePage::answering(&two_nodes(1));
     let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
     registry.call("chat-a", open("https://a.test/")).await.unwrap();
-    registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
-    registry.take_over("tab-1");
-    let refused = registry
-        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
+    let snapshot = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
         .await
-        .unwrap_err();
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let go = ref_of(&snapshot, "Go");
+    registry.take_over("tab-1");
+    let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
     assert!(matches!(refused, BrowserError::TakenOver { .. }));
     // Naming a tab still works (a caller may ask where it is), and so does
     // listing.
@@ -425,16 +451,15 @@ async fn a_taken_over_tab_is_the_persons_until_they_let_go() {
     registry.release("tab-1");
     // Let go: the refs are gone with the takeover, and the next snapshot's
     // are the ones that act.
-    let refused = registry
-        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e2".into()), ..Default::default() })
-        .await
-        .unwrap_err();
+    let refused = registry.call("chat-a", click(&go)).await.unwrap_err();
     assert!(matches!(refused, BrowserError::StaleRef { .. }));
-    registry.call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() }).await.unwrap();
-    registry
-        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some("e1".into()), ..Default::default() })
+    let after = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
         .await
+        .unwrap()
+        .snapshot
         .unwrap();
+    registry.call("chat-a", click(&ref_of(&after, "Search"))).await.unwrap();
 }
 
 #[tokio::test]
@@ -520,4 +545,100 @@ async fn wait_polls_unarmed_so_the_pages_generation_never_makes_it_stale() {
         .await
         .unwrap();
     assert!(waited.said.as_deref().unwrap_or_default().contains("`Done` appeared"));
+}
+
+#[tokio::test]
+async fn an_old_ref_is_stale_even_when_the_new_snapshot_reused_its_number() {
+    // (Issue #533: a ref is a snapshot's, not a number's. The page starts its
+    // numbering over after a navigation, so the new page's `e2` is another
+    // node than the old page's, and an old `e2` resolved to it and clicked.)
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    let first = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let old_ref = first.nodes[1].reference.clone();
+
+    // The page navigated (the host heard it) and a new snapshot was taken:
+    // the same numbers now name other nodes.
+    registry.changed("tab-1");
+    page.dom_moved();
+    let second = registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap()
+        .snapshot
+        .unwrap();
+    assert_ne!(second.nodes[1].reference, old_ref, "a ref carries its generation");
+
+    // The old ref is refused, not quietly acted on: the page never sees it.
+    let refused = registry
+        .call("chat-a", BrowserCall { action: "click".into(), r#ref_id: Some(old_ref), ..Default::default() })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, BrowserError::StaleRef { .. }),
+        "an old ref must be stale, not resolve to the new page's `e2`: {refused:?}"
+    );
+    assert_eq!(page.told_by("evaluate:click"), 0, "an old ref reached the page");
+
+    // The new snapshot's own ref is the one that acts.
+    registry
+        .call(
+            "chat-a",
+            BrowserCall {
+                action: "click".into(),
+                r#ref_id: Some(second.nodes[1].reference.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(page.told_by("evaluate:click"), 1);
+}
+
+#[tokio::test]
+async fn a_tab_says_where_the_page_went_after_it_moved() {
+    // (Issue #534: a link followed inside the page moves it with no call of
+    // this chat's, and the tab kept the address it was opened at.)
+    let page = FakePage::answering(&two_nodes(1));
+    let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+
+    // The page's own controller reports the navigation, as the panel's does
+    // (`apps/zgx/src/browser.rs`'s `page_changed`).
+    *page.url.borrow_mut() = "https://a.test/articles/1".into();
+    registry.changed("tab-1");
+
+    let listed = registry.tabs("chat-a");
+    assert_eq!(listed[0].url, "https://a.test/articles/1", "`list` says where the page is");
+    let status = registry.call("chat-a", on("tab-1", "status")).await.unwrap();
+    assert_eq!(
+        status.tab.unwrap().url,
+        "https://a.test/articles/1",
+        "`status` says where the page is"
+    );
+
+    // The navigation's own event carries the address, so the tab is right even
+    // where the host's published page state is a frame behind it.
+    registry.page_navigated("fake-page", "https://a.test/articles/2");
+    let listed = registry.tabs("chat-a");
+    assert_eq!(listed[0].url, "https://a.test/articles/2");
+
+    // A snapshot is the page's own latest word on where it is, too.
+    *page.url.borrow_mut() = "https://a.test/articles/3".into();
+    *page.snapshot.borrow_mut() = two_nodes(1).replace(
+        "\"url\":\"https://example.com/\"",
+        "\"url\":\"https://a.test/articles/3\"",
+    );
+    registry
+        .call("chat-a", BrowserCall { action: "snapshot".into(), ..Default::default() })
+        .await
+        .unwrap();
+    let listed = registry.tabs("chat-a");
+    assert_eq!(listed[0].url, "https://a.test/articles/3");
 }

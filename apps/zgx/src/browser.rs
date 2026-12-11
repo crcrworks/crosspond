@@ -220,9 +220,15 @@ pub fn registry() -> Option<Rc<Registry>> {
 }
 
 /// A page moved on (a navigation, a DOM swap the page's own observer saw):
-/// its snapshot's refs are retired.
-pub fn page_changed(web_id: &str) {
-    with(|host| host.registry.changed_page(web_id));
+/// its snapshot's refs are retired, and its address is where it went.
+pub fn page_changed(web_id: &str, url: &str) {
+    with(|host| {
+        if url.trim().is_empty() {
+            host.registry.changed_page(web_id);
+        } else {
+            host.registry.page_navigated(web_id, url);
+        }
+    });
 }
 
 /// A bot's tab is showing in the panel, or has been switched away from.
@@ -301,10 +307,12 @@ pub fn install(_cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
             Ok(value(&serde_json::to_value(reply).unwrap_or_default()))
         }
     });
-    // `browser.changed { web }`: the page navigated, or its DOM moved on.
+    // `browser.changed { web, url }`: the page navigated (with the address
+    // the navigation named), or its DOM moved on.
     host.action("browser.changed", |arg| {
         let web = arg.field("web").map(crate::auth::text).unwrap_or_default();
-        page_changed(&web);
+        let url = arg.field("url").map(crate::auth::text).unwrap_or_default();
+        page_changed(&web, &url);
     });
     // `browser.shown { web, shown }`: the tab is showing (or was switched
     // away from).

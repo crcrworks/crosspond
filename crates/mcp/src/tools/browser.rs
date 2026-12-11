@@ -8,7 +8,7 @@
 //!
 //! 1. `list` (or `open`) — the tabs the caller already has;
 //! 2. `snapshot` — the page as a bounded tree of nodes, each with a short ref
-//!    (`e12`), its role, its name and the states that matter;
+//!    (`e12@3`), its role, its name and the states that matter;
 //! 3. `click` / `fill` / `press` / `scroll` — by that ref, nothing else;
 //! 4. `snapshot` again when the page moved (a ref from before is refused as
 //!    stale, with the words to take a new one).
@@ -34,7 +34,7 @@ use crate::jsonrpc::TOOL_IMAGES;
 
 pub(super) const BROWSER: &str = "browser";
 
-const DESCRIPTION: &str = "The browser tabs of Crosspond's own window (issue #472). `list` this chat's tabs; `open` one at `url`; `snapshot` a tab as a bounded tree of nodes with refs (`e12`), role, name and states; `click`, `fill`, `press`, `scroll` one of those refs; `navigate`, `back`, `forward`, `reload` the page; `wait` for text (`textAs`), a ref, or the page to settle; `screenshot` when the look is the question; `close` and `status`. Take a new snapshot after the page moves: an old ref is refused as stale, never guessed at. A password, a payment, a code or a confirmation is the person's. A tab belongs to the chat that opened it, and one the person takes over is theirs. No JavaScript.";
+const DESCRIPTION: &str = "The browser tabs of Crosspond's own window (issue #472). `list` this chat's tabs; `open` one at `url`; `snapshot` a tab as a bounded tree of nodes with refs (`e12@3`), role, name and states; `click`, `fill`, `press`, `scroll` one of those refs; `navigate`, `back`, `forward`, `reload` the page; `wait` for text (`textAs`), a ref, or the page to settle; `screenshot` when the look is the question; `close` and `status`. Take a new snapshot after the page moves: an old ref is refused as stale, never guessed at. A password, a payment, a code or a confirmation is the person's. A tab belongs to the chat that opened it, and one the person takes over is theirs. No JavaScript.";
 
 const INPUT_SCHEMA: &str = r#"{
   "type": "object",

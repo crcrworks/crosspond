@@ -14,7 +14,10 @@
 //!
 //! **A ref outlives neither its page nor a change in it.** `close` drops the
 //! page and its refs; a change bumps the generation, so a ref of an older one
-//! is [`BrowserError::StaleRef`] rather than a wait for a node that moved.
+//! is [`BrowserError::StaleRef`] rather than a wait for a node that moved. A
+//! ref names its generation (`e12@3`): a page that starts its numbering over
+//! after a navigation hands out `e12` again, and the old `e12` must name no
+//! node at all (issue #533).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -57,6 +60,25 @@ struct Held {
     role: String,
     sensitive: bool,
     generation: u64,
+    /// The page's own ref (`e12`), which is what its script acts on: the ref
+    /// a caller holds carries the generation (`e12@3`) and never reaches the
+    /// page.
+    page_ref: String,
+}
+
+/// A ref as a caller reads it: the page's own (`e12`) and the generation it
+/// was handed out in (`e12@3`).
+fn ref_at(page_ref: &str, generation: u64) -> String {
+    format!("{page_ref}@{generation}")
+}
+
+/// The generation a ref names, when it is shaped like one of this registry's.
+fn generation_of(reference: &str) -> Option<u64> {
+    let (page_ref, generation) = reference.rsplit_once('@')?;
+    if page_ref.is_empty() || !page_ref.starts_with('e') {
+        return None;
+    }
+    generation.parse().ok()
 }
 
 struct Tab {
@@ -181,10 +203,33 @@ impl Registry {
     /// A tab whose page changed under a caller (a navigation, a DOM swap): its
     /// refs are retired, and the next call with one is told to take a new one.
     pub fn changed(&self, id: &str) {
+        self.moved(id, None);
+    }
+
+    /// A tab whose page navigated, with the address the navigation itself
+    /// named: the address is current even where the host's published page
+    /// state is a frame behind the event.
+    pub fn navigated(&self, id: &str, url: &str) {
+        self.moved(id, Some(url));
+    }
+
+    fn moved(&self, id: &str, url: Option<&str>) {
         // (The refs stay, one generation behind: a call naming one is told it
         // is stale, not that it never existed.)
         if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
             tab.generation += 1;
+            // (The page may have gone somewhere this chat never sent it: a
+            // link followed in the page itself. Its own controller reports
+            // that here, and the tab reads where it is rather than keeping
+            // the address it was last sent to — issue #534.)
+            let url = url
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| tab.page.url());
+            if !url.is_empty() {
+                tab.url = url;
+            }
         }
     }
 
@@ -439,22 +484,31 @@ impl Registry {
         tab.generation += 1;
         let generation = tab.generation;
         tab.page_generation = snapshot.page_generation;
-        tab.refs = snapshot
-            .nodes
-            .iter()
-            .map(|node| {
-                (
-                    node.reference.clone(),
-                    Held {
-                        name: node.name.clone(),
-                        role: node.role.clone(),
-                        sensitive: is_sensitive(node),
-                        generation,
-                    },
-                )
-            })
-            .collect();
+        // (A page's own latest word on where it is: a snapshot is read from
+        // the page, so its address is the page's, not the one this chat last
+        // sent it to — issue #534.)
+        if !snapshot.url.is_empty() {
+            tab.url = snapshot.url.clone();
+        }
+        tab.refs.clear();
         let mut snapshot = snapshot;
+        for node in &mut snapshot.nodes {
+            // (The caller's ref names this snapshot's generation: the page is
+            // free to reuse `e12` for another node, and an `e12` of an older
+            // generation must never name it — issue #533.)
+            let page_ref = std::mem::take(&mut node.reference);
+            node.reference = ref_at(&page_ref, generation);
+            tab.refs.insert(
+                node.reference.clone(),
+                Held {
+                    name: node.name.clone(),
+                    role: node.role.clone(),
+                    sensitive: is_sensitive(node),
+                    generation,
+                    page_ref,
+                },
+            );
+        }
         snapshot.generation = generation;
         Ok(snapshot)
     }
@@ -498,6 +552,13 @@ impl Registry {
             Some(_) => Err(BrowserError::StaleRef {
                 reference: reference.to_owned(),
             }),
+            // (A ref whose generation is not this one names no node, whether
+            // or not the page reused its number: it is stale, not unknown.)
+            None if generation_of(reference).is_some_and(|generation| generation != tab.generation) => {
+                Err(BrowserError::StaleRef {
+                    reference: reference.to_owned(),
+                })
+            }
             None => Err(BrowserError::UnknownRef {
                 reference: reference.to_owned(),
             }),
@@ -566,12 +627,21 @@ impl Registry {
         // a ref of a page that changed is stale even before the registry
         // hears of it.
         let page_generation = self.page_generation(id);
+        // (What the script acts on is the page's own ref, never the
+        // generation-qualified one a caller holds.)
+        let page_call = match &held {
+            Some(held) => BrowserCall {
+                ref_id: Some(held.page_ref.clone()),
+                ..call.clone()
+            },
+            None => call.clone(),
+        };
         let page = self.page(id)?;
         page.evaluate(BASE)
             .await
             .map_err(|why| BrowserError::Refused { why })?;
         let answer = page
-            .evaluate(&Self::act_script(call, Some(page_generation)))
+            .evaluate(&Self::act_script(&page_call, Some(page_generation)))
             .await
             .map_err(|why| BrowserError::Refused { why })?;
         let result: serde_json::Value =
@@ -606,6 +676,12 @@ impl Registry {
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| action.to_owned());
+        // (The page names its own ref (`e2`); the caller named the one its
+        // snapshot gave (`e2@3`), and the answer speaks the caller's words.)
+        let said = match (&held, reference.as_deref()) {
+            (Some(held), Some(reference)) => said.replace(&held.page_ref, reference),
+            _ => said,
+        };
         Ok(BrowserReply {
             action: action.to_owned(),
             tab: self.info(id),
@@ -630,6 +706,16 @@ impl Registry {
             .filter(|text| !text.is_empty())
             .map(str::to_owned);
         let reference = call.reference().map(str::to_owned);
+        // (A ref of an older generation can never appear: saying it is stale
+        // is a better answer than waiting out the clock. A ref this snapshot
+        // does not hold yet is still something to wait for.)
+        if let Some(reference) = &reference
+            && matches!(self.held(id, reference), Err(BrowserError::StaleRef { .. }))
+        {
+            return Err(BrowserError::StaleRef {
+                reference: reference.clone(),
+            });
+        }
         let mut polls = 0;
         let found;
         loop {
@@ -774,9 +860,16 @@ impl Registry {
     /// A tab whose *page* moved on (`bot-<owner>-<n>` is its page id): its
     /// refs retire.
     pub fn changed_page(&self, web_id: &str) {
-        let id = self.id_of_page(web_id);
-        if let Some(id) = id {
+        if let Some(id) = self.id_of_page(web_id) {
             self.changed(&id);
+        }
+    }
+
+    /// A page's navigation, as its own controller reported it: the refs
+    /// retire and the tab's address is the event's.
+    pub fn page_navigated(&self, web_id: &str, url: &str) {
+        if let Some(id) = self.id_of_page(web_id) {
+            self.navigated(&id, url);
         }
     }
 

@@ -1641,10 +1641,13 @@ Page = ui.component(function(props: Props): Node
 					find_icon()
 				end
 				-- (A bot's refs are of the page that was: a navigation retires
-				-- them, in the host's own words when one is used.)
+				-- them, in the host's own words when one is used. The event's
+				-- address goes with it, so the tab says where the page went —
+				-- issue #534.)
 				if type(e) == "table" and (e.kind == "started" or e.kind == "committed" or e.kind == "failed") then
 					local t0 = state.find(key, id)
-					Bot.changed(if t0 and t0.web then t0.web else `panel-browser-{id}`)
+					local went = if type(e.url) == "string" then e.url else ""
+					Bot.changed(if t0 and t0.web then t0.web else `panel-browser-{id}`, went)
 				end
 			end,
 			on_download = function(d: any)
