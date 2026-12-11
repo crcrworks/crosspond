@@ -12,6 +12,8 @@
 -- bot with no chat this device has, one with a single chat and one with
 -- several (issue #212), and whose `fixture.bot_chat_order` gives a bot chats
 -- in the order the engine lists them, tied moves and all (issue #259).
+-- `fixture.bot_many_chats` gives Umi forty additional chats to fill a narrow
+-- sidebar's scroll viewport.
 
 local SIDE = "#shell-sidebar"
 
@@ -40,6 +42,15 @@ local function ordered(): any
 	app:resize(1200, 1000)
 	app:frames(30)
 	app:command("fixture.bot_chat_order")
+	app:frames(30)
+	return app
+end
+
+local function many_bot_chats(): any
+	local app = mount("shell_fixture.luau")
+	app:resize(1200, 560)
+	app:frames(30)
+	app:command("fixture.bot_many_chats")
 	app:frames(30)
 	return app
 end
@@ -150,6 +161,38 @@ test("a bot's row carries its chats, and no thread is a row of the tree", functi
 	expect(app:has("#bot-thread-bot-umi-2-t1")).to_be(false)
 	expect(app:has("#bot-thread-bot-sora-t1")).to_be(false)
 	expect(app:has("#bot-new-chat-umi")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a tall bot tree scrolls to its last chat without displacing Chats", function()
+	local app = many_bot_chats()
+	local scroll = box(app, "#sidebar-bots-scroll")
+	local chats = box(app, '#sidebar-content >> role:button "Fix the build"')
+	local chats_before = chats.y
+	local last = box(app, "#bot-chat-bot-umi-40")
+	expect(scroll.h > 0).to_be(true)
+	expect(chats.y >= scroll.y + scroll.h).to_be(true)
+	expect(last.y + last.h > scroll.y + scroll.h).to_be(true)
+	-- Scrolling the actual viewport reaches the bottom row; the Chats section
+	-- stays in the same place instead of being pushed below the window.
+	app:scroll("#sidebar-bots-scroll", 10000)
+	app:frames(30)
+	local scrolled = box(app, "#bot-chat-bot-umi-40")
+	expect(scrolled.y + scrolled.h <= scroll.y + scroll.h).to_be(true)
+	expect(scrolled.y >= scroll.y).to_be(true)
+	expect(scrolled.y < last.y).to_be(true)
+	expect(box(app, '#sidebar-content >> role:button "Fix the build"').y).to_be(chats_before)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a tall bot tree expands past half the sidebar when Chats needs little room", function()
+	local app = many_bot_chats()
+	app:resize(1200, 900)
+	app:frames(30)
+	local scroll = box(app, "#sidebar-bots-scroll")
+	-- With Chats short, Bots claims the spare height down to Chats' reserve
+	-- (>450pt vs the old 45% cap of ~383pt).
+	expect(scroll.h > 450).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 

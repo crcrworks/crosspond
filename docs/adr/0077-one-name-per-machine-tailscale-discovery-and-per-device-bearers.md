@@ -181,3 +181,7 @@ requests}` (never a token: the list says who is in, not what they hold) and
 - Not in this phase (per #436's scope): the mobile device list and switching,
   the multi-host list in the desktop Devices screen, and removing Auth. The
   provider seam (`host:port` in, `from_pairing` out) is what those build on.
+- Phase 2 (the desktop interface) is [ADR 0081](0081-direct-sync-in-the-interface-a-host-book-a-tailnet-scan-and-one-machine-name.md):
+  the host's asks and devices in Settings → Devices, this device's host book
+  (`direct-hosts.json`) with a switch, the tailnet scan, and the machine name
+  in the sidebar's foot.

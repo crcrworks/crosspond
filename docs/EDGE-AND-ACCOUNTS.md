@@ -1,22 +1,25 @@
 # Edge and accounts in the Crosspond MVP
 
-Status: decided 2026-11-28 (issue #2, rebrand). Spec of record: `ARCHITECTURE.md`.
+Status: decided 2026-11-28 (issue #2, rebrand); Auth reversed 2026-12-10 (issue
+#436 phase 4, ADR 0083). Spec of record: `ARCHITECTURE.md`.
 
 ## Decision
 
-The hosted edge (`edge/`, Cloudflare Worker + Durable Objects), the WorkOS account
-machinery (`crates/engine/src/auth.rs`, `/auth/*`, `edge/vault/`), and Cloud sandboxes
-stay **compiled and functional** (option (a) in issue #2), with two qualifications:
+The hosted edge (`edge/`, Cloudflare Worker + Durable Objects), `edge/vault/`,
+and Cloud sandboxes stay **compiled and functional** (option (a) in issue #2),
+with two qualifications:
 
 1. **Nothing is required to use Crosspond.** A fresh install starts on the local
    profile (`WorkspaceScope::Local`), keeps every chat, space, and setting on this
-   device, and never opens an online transport. Onboarding offers *Skip for now*;
-   there is no login wall and no network call on the path to a working window.
-2. **Nothing is presented as a Crosspond service.** The account UI, the org/invite
-   steps, Cloud, Vault, and the verification of hosted plugins/templates keep
-   working and keep saying what they are — but the app no longer advertises an
-   account as the way to use Crosspond. The About page names Crosspond, and the
-   local-only story is what the README and onboarding lead with.
+   device, and never opens an online transport. There is no login wall and no
+   network call on the path to a working window.
+2. **Nothing is presented as a Crosspond service.** Cloud, Vault and hosted
+   plugin/template verification keep working where an engine has a Cloud
+   identity, and keep saying what they are — but no app advertises an account as
+   the way to use Crosspond. The About page names Crosspond, and the local-only
+   story is what the README and setup lead with.
+
+The WorkOS account is gone (the reversal below); the edge is not.
 
 We deliberately do **not** build self-hosting, and we do not delete the edge. The
 point of the decision is to remove confusion about what Crosspond is, not to ship a
@@ -47,42 +50,68 @@ holds the five fields, and a paired phone opens the shell with no account, no
 organization and no onboarding. Unpairing deletes this phone's copy of the pairing
 and its local store; the host's data is the host's.
 
-## Why not (b) compile out, or (c) feature-flag off
+## Reversal, 2026-12-10 (issue #436 phase 4): Auth is deleted
 
-- The sign-in path is also the multi-device sync path and the credential path for
-  hosted plugin/template verification. Compiling it out is a large, cross-crate
-  refactor of `crates/engine`, `crates/cli`, `apps/zgx`, and `edge/` with no user-
-  visible MVP benefit, and it would strand the iOS/Android clients and the headless
-  installer that share those transports.
-- A runtime feature flag already exists in substance: an empty
-  `ZERON_WORKOS_CLIENT_ID` (or a dev bearer) selects `WorkspaceScope::Development`
-  with no edge transports, and the local profile is the default whenever no
-  WorkOS session is saved. Adding a second flag would duplicate that state machine
-  (the `AuthState` / `WorkspaceScope` split documented in `ARCHITECTURE.md` §1).
-- Crosspond is a fork. Keeping the edge buildable keeps the fork mergeable against
-  upstream, which matters more than a smaller binary for the MVP era.
+The reasoning above held while the account was also the only multi-device
+path. ADR 0038 (the engine is the edge) and #436 phases 1–3 (discovery, one
+bearer per device, a host book on the desktop and both phones) removed that
+premise: a host this person paired with carries the same rooms over its own
+certificate and its own bearer, and every platform already pairs, lists and
+switches without an account.
 
-## What an account can still do, and what it cannot
+So **Auth is deleted** (ADR 0083), and this document's "compile it out is not
+worth it" is reversed for the account only:
 
-| Area | Local profile (default) | Signed in (optional) |
+- `crates/engine/src/auth.rs` keeps no session, no sign-in, no organization
+  and no account deletion. What is left is a Cloud runner's enrolled key (its
+  `/runner/token` — a provisioned machine, not a person signing in) and a
+  development bearer (`ZERON_EDGE_TOKEN`). A local engine answers `SignedOut`
+  and has no bearer.
+- `AuthStatus` stays; `SignIn`, `SignInHeadless`, `CompleteSignIn`,
+  `SignOut`, `AccessToken`, `StepUp`, `DeleteAccount`, `ListOrgs`,
+  `CreateOrg` and `SelectOrg` are gone, with the loopback callback server and
+  `session.json`. `ZERON_WORKOS_CLIENT_ID` and `ZERON_WORKOS_API_BASE` are no
+  longer read.
+- The client's `Credentials::WorkOs`, rotating token pair, code exchange and
+  organization listing are gone; `ClientEvent::{AuthRefreshed, AuthExpired}`
+  with them.
+- The account UI is gone from the desktop, iOS and Android: profile, card,
+  username, organizations, members, invitations, photos, account deletion and
+  sign out. Settings → Devices and the phones' host books are where
+  connections live.
+- Hosted plugin/template verification is wired only to a Cloud runner. A
+  local engine verifies a package against the key in its own manifest: the
+  signature still proves the files were not altered, this device's key reads
+  as `You`, and anyone else's is `Unknown` rather than looked up on an edge.
+
+**The edge itself is untouched.** `edge/`, the vault, the Cloud runner and
+Cloud's laptop client stay compiled, and a Cloud machine still enrolls with
+its key. What is gone is the person's account on top of them.
+
+## What is left, and what it can do
+
+| Area | A local machine (every install) | A Cloud machine (enrolled key) |
 | --- | --- | --- |
-| Chats, spaces, workspaces, diffs | On this device (SQLite + Loro) | Sync through the edge Durable Objects |
-| Agent runs, terminals, providers | Local engine | Local engine (`keep-chats-local` keeps chats on device while signed in) |
-| Plugins / templates | Local install, local verification | Verified against account keys registered on the edge |
-| Cloud sandboxes | Not offered | Offered when the edge can reach the repository |
-| Vault (MCP sign-ins) | On this device | Synced through the edge |
+| Chats, spaces, workspaces, diffs | On this device (SQLite + Loro) | Its own store, synced for its enrolled org |
+| Another machine's workspace | A host paired in Settings → Devices | — |
+| Agent runs, terminals, providers | Local engine | Local engine |
+| Plugins / templates | Local install, verified by the package's key | Same, with the edge key directory |
+| Cloud sandboxes | Not offered (no account to authorize them) | The sandbox itself |
+| Vault (MCP sign-ins) | On this device | Through the edge |
 
-Signed-out remains a first-class, fully functional state: `AuthState::SignedOut`
-plus `WorkspaceScope::Local` is the configuration every new install lands in, and
-`zeron login` / `zeron logout` only change which profile the *next* engine start
-captures.
+`AuthState::SignedOut` plus `WorkspaceScope::Local` is every install's state,
+and nothing can move it: `zeron login` says there is nothing to sign in to,
+and `zeron logout` removes a `session.json` an older build left behind.
+`ZERON_EDGE_TOKEN` selects `WorkspaceScope::Development` for a rig or an
+operator who wants this engine in the hosted edge's rooms — a credential, not
+an account.
 
 ## Fork and attribution
 
-Crosspond is a fork of Zeron (MIT, © 2026 Wing). The edge, the WorkOS client id, and
-the release feed still point at Zeron's hosted infrastructure, and those URLs are
-kept as upstream attribution rather than repointed at a Crosspond service that does
-not exist. Every MIT notice in `LICENSE`, `THIRD_PARTY_NOTICES.md`, and crate
+Crosspond is a fork of Zeron (MIT, © 2026 Wing). The edge and the release feed
+still point at Zeron's hosted infrastructure, and those URLs are kept as upstream
+attribution rather than repointed at a Crosspond service that does not exist.
+(The WorkOS client id went with the account; its URLs are not read anywhere now.) Every MIT notice in `LICENSE`, `THIRD_PARTY_NOTICES.md`, and crate
 headers stays in place; the shell rebrand (issue #2) changes names the user sees,
 not the licenses.
 
@@ -92,8 +121,7 @@ Renaming these would break compatibility or add untestable risk without changing
 what a user sees:
 
 - Rust crate and binary names (`zeron-engine`, `zeron-zgx`, `zeron`), and the
-  `ZERON_*` environment variables that select the data dir, IPC port, edge, and
-  WorkOS client.
+  `ZERON_*` environment variables that select the data dir, IPC port and edge.
 - The data directory `~/.zeron` and its profile layout, so an existing install
   keeps its chats.
 - Wire and document identifiers (`zeron-proto`, `zeron-doc`, Loro room ids).

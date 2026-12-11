@@ -5,16 +5,6 @@
 
 local state = require("@screens/onboarding/state")
 local actions = require("@screens/onboarding/actions")
-local api = require("@account/api")
-
--- Crosspond isn't here (a test host has no `account.*`): what setup tells it
--- goes nowhere.
-local function nowhere(): any
-	return { after = function() end }
-end
-api.onboarded = nowhere :: any
-api.choose_org = nowhere :: any
-
 local failures: { string } = {}
 local current = ""
 
@@ -58,23 +48,18 @@ local function test(name: string, body: () -> ())
 end
 
 type Run = {
-	path: string,
-	name_done: boolean?,
-	org_done: boolean?,
-	org_admin: boolean?,
 	passed: { string }?,
 }
 
--- A run, as `signed_in` (or `skip_sign_in`) leaves it once Crosspond answered.
+-- A run, as setup leaves it: the pages this Mac finished before it.
 local function run(r: Run): string
-	state.path:set(r.path :: any)
-	state.name_done:set(r.name_done == true)
-	state.org_done:set(r.org_done == true)
-	state.org_admin:set(r.org_admin == true)
-	state.claimed:set(false)
-	state.device_done:set({})
-	state.step:set("signin")
-	actions.start_run(r.passed or {})
+	local done: { [string]: boolean } = {}
+	for _, id in r.passed or {} do
+		done[id] = true
+	end
+	state.device_done:set(done)
+	state.step:set("appearance")
+	actions.start_run()
 	return state.step:peek()
 end
 
@@ -107,140 +92,49 @@ local function backward(from: string): { string }
 	return seen
 end
 
-test("a new account opens on the look and goes through every step", function()
-	expect(run { path = "signed_in" }).to_be("appearance")
-	expect(forward("appearance")).to_equal({ "appearance", "username", "card", "org", "invite", "github", "providers", "done" })
+test("setup opens on the look and goes through every step", function()
+	expect(run {}).to_be("appearance")
+	expect(forward("appearance")).to_equal({ "appearance", "github", "providers", "done" })
+	expect(backward("done")).to_equal({ "done", "providers", "github", "appearance" })
 end)
 
-test("a new account goes back past its username and organization, never to Sign in", function()
-	run { path = "signed_in" }
-	-- (Made in the run: what naming it leaves.)
-	actions.org_made("org_test", "Halcyon Labs")
-	expect(backward("done")).to_equal({ "done", "providers", "github", "invite", "card", "appearance" })
+test("a page finished before opens on the next one, and Continue still goes every step", function()
+	expect(run { passed = { "appearance" } }).to_be("github")
+	expect(forward("appearance")).to_equal({ "appearance", "github", "providers", "done" })
+	expect(backward("github")).to_equal({ "github", "appearance" })
 end)
 
-test("claiming a username goes to the card, making an organization to inviting", function()
-	run { path = "signed_in" }
-	state.step:set("username")
-	actions.claimed_username({} :: any)
-	expect(state.step:peek()).to_be("card")
-	state.step:set("org")
-	actions.org_made("org_test", "Halcyon Labs")
-	expect(state.step:peek()).to_be("invite")
+test("a page left forwards is finished on this Mac", function()
+	state.device_done:set({})
+	state.step:set("appearance")
 	actions.next()
-	expect(state.step:peek()).to_be("github")
-end)
-
-test("an account with a username and its own organization still invites", function()
-	expect(run { path = "signed_in", name_done = true, org_done = true, org_admin = true }).to_be("appearance")
-	expect(forward("appearance")).to_equal({ "appearance", "card", "invite", "github", "providers", "done" })
-	expect(backward("done")).to_equal({ "done", "providers", "github", "invite", "card", "appearance" })
-end)
-
-test("a member of someone else's organization passes over inviting", function()
-	run { path = "signed_in", name_done = true, org_done = true, org_admin = false }
-	expect(forward("card")).to_equal({ "card", "github", "providers", "done" })
-	expect(backward("github")).to_equal({ "github", "card", "appearance" })
-end)
-
-test("a returning account opens on its first page left, and Continue goes through every step from there", function()
-	-- (The card and inviting finished before: the user's case.)
-	local first = run {
-		path = "signed_in",
-		name_done = true,
-		org_done = true,
-		org_admin = true,
-		passed = { "appearance", "card", "invite" },
-	}
-	expect(first).to_be("github")
-	expect(backward("github")).to_equal({ "github", "invite", "card", "appearance" })
-	expect(forward("appearance")).to_equal({ "appearance", "card", "invite", "github", "providers", "done" })
-end)
-
-test("a page finished on this computer counts at the start too", function()
-	state.path:set("signed_in")
-	state.name_done:set(true)
-	state.org_done:set(true)
-	state.org_admin:set(true)
-	state.device_done:set({ appearance = true })
-	state.step:set("signin")
-	actions.start_run({})
-	expect(state.step:peek()).to_be("card")
-	expect(backward("card")).to_equal({ "card", "appearance" })
-end)
-
-test("the username turning out to be had moves on to the card", function()
-	run { path = "signed_in" }
-	state.step:set("username")
-	actions.has_username()
-	expect(state.step:peek()).to_be("card")
-end)
-
-test("the organization turning out to be had moves on by its role", function()
-	run { path = "signed_in", name_done = true }
-	state.step:set("org")
-	actions.work_in({ id = "o", organization_id = "o", name = "Halcyon Labs", role = "admin" })
+	expect(state.device_done:peek().appearance).to_be(true)
+	state.step:set("github")
 	actions.next()
-	expect(state.step:peek()).to_be("invite")
-	run { path = "signed_in", name_done = true }
-	state.step:set("org")
-	actions.work_in({ id = "o", organization_id = "o", name = "Halcyon Labs", role = "member" })
-	actions.next()
-	expect(state.step:peek()).to_be("github")
+	expect(state.device_done:peek().github).to_be(true)
 end)
 
-test("without an account: the look, the agents, done, and back to Sign in", function()
-	expect(run { path = "skipped" }).to_be("appearance")
-	expect(forward("appearance")).to_equal({ "appearance", "providers", "done" })
-	expect(backward("done")).to_equal({ "done", "providers", "appearance", "signin" })
-end)
-
-test("an account that finished every page opens on done, and Back still works", function()
-	local first = run {
-		path = "signed_in",
-		name_done = true,
-		org_done = true,
-		org_admin = true,
-		passed = { "appearance", "card", "invite", "github", "providers" },
-	}
-	expect(first).to_be("done")
-	expect(backward("done")).to_equal({ "done", "providers", "github", "invite", "card", "appearance" })
+test("every page finished opens on done, and Back still works", function()
+	expect(run { passed = { "appearance", "github", "providers" } }).to_be("done")
+	expect(backward("done")).to_equal({ "done", "providers", "github", "appearance" })
 end)
 
 test("the dots count every step and never move", function()
-	run { path = "signed_in" }
+	run {}
 	local _, all = state.position("appearance")
-	expect(all).to_be(8)
-	run { path = "signed_in", name_done = true, org_done = true, org_admin = false, passed = { "appearance", "card" } }
-	local n, count = state.position("github")
-	expect(count).to_be(8)
-	expect(n).to_be(6)
-	run { path = "skipped" }
-	local _, few = state.position("providers")
-	expect(few).to_be(3)
+	expect(all).to_be(3)
+	local n = state.position("providers")
+	expect(n).to_be(2)
 	local last = state.position("done")
 	expect(last).to_be(3)
 end)
 
-test("someone who already had Crosspond is welcomed with only their username and card", function()
+test("someone who already had Crosspond is welcomed with only the look", function()
 	state.welcome = true
-	-- No username yet, whatever else their account had finished.
-	expect(run { path = "signed_in", passed = { "appearance", "org", "invite", "github", "providers" } }).to_be("username")
-	expect(forward("username")).to_equal({ "username", "card", "done" })
-	-- (Back doesn't return to claiming a username, as in every run, nor to Sign in.)
-	expect(backward("card")).to_equal({ "card" })
-	local _, count = state.position("username")
-	expect(count).to_be(3)
-	-- Claiming one goes to the card.
-	state.step:set("username")
-	actions.claimed_username({} :: any)
-	expect(state.step:peek()).to_be("card")
-	-- A username had: its card.
-	expect(run { path = "signed_in", name_done = true }).to_be("card")
-	-- Both finished before: straight to the end.
-	expect(run { path = "signed_in", name_done = true, passed = { "card" } }).to_be("done")
-	-- Not signed in after all (a session gone): the usual way, for them.
-	expect(run { path = "skipped" }).to_be("appearance")
+	expect(run {}).to_be("appearance")
+	expect(forward("appearance")).to_equal({ "appearance", "done" })
+	local _, count = state.position("appearance")
+	expect(count).to_be(1)
 	state.welcome = false
 end)
 

@@ -85,6 +85,48 @@ test("a subagent opens as a tab to read, with no composer", function()
 	expect(app:has(".subagent-tab >> role:textbox")).to_be(false)
 end)
 
+test("a thread's lane opens its own desktop, never its parent's machine", function()
+	-- Issue #515: a bot thread can start a GUI machine, but its lane had no way
+	-- to its live Desktop view — opening Desktop in the parent conversation
+	-- showed the parent's (or none). The lane's footer action opens the tab
+	-- for the thread's chat, so the engine resolves that thread's task.
+	local app = open()
+	app:command("subbot_lane")
+	app:frames(30)
+	expect(app:has("#lane-tab1 >> #thread-desktop-sub-rev")).to_be(true)
+	app:click("#lane-tab1 >> #thread-desktop-sub-rev")
+	app:frames(30)
+	expect(app:has('role:tab "Desktop"')).to_be(true)
+	expect(app:state("test_desktop_calls")).to_contain("open:sub-rev")
+	expect(app:state("test_desktop_calls")).never.to_contain("open:chat-1")
+	-- No machine yet: the tab says so rather than pretending, and the lane's
+	-- action opened one tab for this chat.
+	expect(app:has('"No GUI machine yet"')).to_be(true)
+	expect(app:count('#panel-strip >> role:tab "Desktop"')).to_be(1)
+	-- Opened again from the lane: the same tab, not a second one (the reuse
+	-- branch of `Panel.open_desktop`).
+	app:click('#panel-strip >> role:tab "Review · review · the pond fix"')
+	app:frames(10)
+	app:click("#lane-tab1 >> #thread-desktop-sub-rev")
+	app:frames(10)
+	expect(app:count('#panel-strip >> role:tab "Desktop"')).to_be(1)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a thread's connected machine draws in its own desktop tab", function()
+	local app = open()
+	app:command("subbot_lane")
+	app:frames(30)
+	app:command("thread_machine")
+	app:click("#lane-tab1 >> #thread-desktop-sub-rev")
+	app:frames(30)
+	expect(app:state("test_desktop_calls")).to_contain("open:sub-rev")
+	expect(app:state("test_desktop_calls")).never.to_contain("open:chat-1")
+	expect(app:has('"Connected"')).to_be(true)
+	expect(app:has('role:switch "Operate"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a collaboration thread in a lane names every member, never \"A bot\"", function()
 	local app = open()
 	app:command("collab_thread")
@@ -119,13 +161,67 @@ test("a lane of a thread running as a subbot names it, has a read-only footer an
 	expect(app:has('.subagent-tab >> #thread-footer-model-sub-rev >> "Opus 5.5"')).to_be(true)
 	expect(app:has('.subagent-tab >> #thread-footer-model-sub-rev >> "High"')).to_be(true)
 	expect(app:has('.subagent-tab >> #thread-footer-context-sub-rev')).to_be(true)
-	-- Footer contents are display-only, not focusable controls.
+	-- The footer's details are display-only; its one action is Desktop
+	-- (issue #515).
+	expect(app:has('.subagent-tab >> #thread-desktop-sub-rev')).to_be(true)
 	expect(app:has('.subagent-tab >> role:button "Access"')).to_be(false)
 	expect(app:has('.subagent-tab >> role:button "Branch"')).to_be(false)
 	expect(app:has('.subagent-tab >> role:button "Model"')).to_be(false)
 	expect(app:has('.subagent-tab >> role:slider')).to_be(false)
 	expect(app:has('.subagent-tab >> role:switch')).to_be(false)
 	expect(app:has('.subagent-tab >> #thread-footer-context-sub-rev >> role:button')).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a thread's read-only footer keeps its own band: the conversation ends above it", function()
+	-- (Issue #478: the footer was drawn over the conversation and over the
+	-- jump-to-latest pill, both of which read straight through it. It keeps
+	-- the composer footer's band instead: 32 tall, 8 above the page's foot,
+	-- which the transcript's `foot` holds clear and fades out through.)
+	local app = open()
+	app:command("subbot_lane")
+	app:frames(30)
+	app:command("thread_long")
+	app:frames(40)
+	local function box(target: string): { number }?
+		for line in app:tree(target):gmatch("[^\n]+") do
+			local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
+			if x then
+				return { tonumber(x) :: number, tonumber(y) :: number, tonumber(w) :: number, tonumber(h) :: number }
+			end
+		end
+		return nil
+	end
+	local lane, footer = box("#lane-tab1"), box("#thread-footer-sub-rev")
+	expect(lane).never.to_be_nil()
+	expect(footer).never.to_be_nil()
+	assert(lane and footer)
+	-- Its band: the page's foot less the footer and the 8 under it.
+	expect(footer[2] + footer[4] + 8).to_be(lane[2] + lane[4])
+	-- The list runs behind it (fading out through the band), never past it.
+	local list = box("#transcript")
+	expect(list).never.to_be_nil()
+	assert(list)
+	expect(list[2] + list[4]).to_be(lane[2] + lane[4])
+	-- At its end, the conversation's last row rests above the footer: what
+	-- the footer says is never read through the words it covers.
+	local last = nil
+	for line in app:tree("#transcript[1]"):gmatch("[^\n]+") do
+		local _, y, _, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
+		if y and line:find('article "', 1, true) then
+			last = { tonumber(y) :: number, tonumber(h) :: number }
+		end
+	end
+	expect(last).never.to_be_nil()
+	assert(last)
+	expect(last[1] + last[2] <= footer[2]).to_be(true)
+	-- Scrolled up, the way back to the latest stands above the footer.
+	app:scroll("#transcript", -600)
+	app:frames(40)
+	local pill = box('.subagent-tab >> role:button "Jump to latest"')
+	expect(pill).never.to_be_nil()
+	assert(pill)
+	expect(pill[2] + pill[4] <= footer[2]).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 

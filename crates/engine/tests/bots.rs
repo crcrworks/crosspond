@@ -23,6 +23,7 @@ use zeron_rpc::{RpcService, methods};
 
 /// Records every prompt it is asked to run, and answers at once.
 struct Recorder {
+    id: HarnessId,
     prompts: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<RunRequest>>>,
 }
@@ -30,7 +31,7 @@ struct Recorder {
 #[async_trait]
 impl Harness for Recorder {
     fn id(&self) -> HarnessId {
-        HarnessId::Mock
+        self.id
     }
     fn display_name(&self) -> &str {
         "Recorder"
@@ -95,6 +96,7 @@ struct Rig {
     core: EngineCore,
     prompts: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<RunRequest>>>,
+    codex_prompts: Arc<Mutex<Vec<String>>>,
     data_dir: std::path::PathBuf,
 }
 
@@ -112,9 +114,18 @@ impl Rig {
         let requests = previous
             .map(|rig| rig.requests.clone())
             .unwrap_or_default();
+        let codex_prompts = previous
+            .map(|rig| rig.codex_prompts.clone())
+            .unwrap_or_default();
         let registry = HarnessRegistry::new();
         registry.register(Arc::new(Recorder {
+            id: HarnessId::Mock,
             prompts: prompts.clone(),
+            requests: requests.clone(),
+        }));
+        registry.register(Arc::new(Recorder {
+            id: HarnessId::Codex,
+            prompts: codex_prompts.clone(),
             requests: requests.clone(),
         }));
         let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
@@ -124,6 +135,7 @@ impl Rig {
             core,
             prompts,
             requests,
+            codex_prompts,
             data_dir: dir.to_path_buf(),
         }
     }
@@ -211,6 +223,7 @@ impl Rig {
                 .lock()
                 .unwrap()
                 .iter()
+                .chain(self.codex_prompts.lock().unwrap().iter())
                 .any(|prompt| prompt.ends_with(text));
             if idle && ran {
                 return;
@@ -225,6 +238,15 @@ impl Rig {
 
     fn last_prompt(&self) -> String {
         self.prompts.lock().unwrap().last().cloned().unwrap_or_default()
+    }
+
+    fn last_codex_prompt(&self) -> String {
+        self.codex_prompts
+            .lock()
+            .unwrap()
+            .last()
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The request the last turn actually ran with (what the harness saw).
@@ -721,6 +743,104 @@ async fn a_workers_prompt_keeps_the_knowledge_and_drops_the_rules() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_prompt_is_sent_once_not_again_on_a_resumed_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Always name the pond.").await;
+
+    rig.send(&chat, "first").await;
+    let first = rig.last_prompt();
+    assert!(first.contains("You are Ada, a Crosspond bot."), "{first}");
+    assert!(first.contains("Always name the pond."), "{first}");
+    assert!(first.ends_with("first"), "{first}");
+
+    // The recorder answered with a session id, so the second turn resumes it:
+    // the prompt is already in that session's history and must not be paid for
+    // again (issue #509).
+    rig.send(&chat, "second").await;
+    assert!(
+        rig.last_run().resume.is_some(),
+        "the second turn did not resume the first session"
+    );
+    assert_eq!(rig.last_prompt(), "second");
+
+    // A changed prompt is not in the session yet: the next resumed turn gets
+    // it, so editing memory or instructions still reaches a live conversation.
+    rig.rpc(
+        methods::SET_BOT_INSTRUCTIONS,
+        json!({ "botId": "ada", "text": "Always name the pond and the river." }),
+    )
+    .await
+    .expect("setBotInstructions");
+    rig.send(&chat, "third").await;
+    let third = rig.last_prompt();
+    assert!(third.contains("You are Ada, a Crosspond bot."), "{third}");
+    assert!(third.contains("Always name the pond and the river."), "{third}");
+    assert!(third.ends_with("third"), "{third}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_edited_while_on_another_provider_reaches_the_resumed_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Always name the pond.").await;
+
+    rig.send(&chat, "first").await;
+    assert!(rig.last_prompt().contains("Always name the pond."));
+
+    // The edit happens while the chat runs on another provider, whose fresh
+    // session is the one that gets the new prompt.
+    rig.rpc(
+        methods::SET_BOT_INSTRUCTIONS,
+        json!({ "botId": "ada", "text": "Always name the pond and the river." }),
+    )
+    .await
+    .expect("setBotInstructions");
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "setChatConfig",
+            "chatId": chat,
+            "config": { "harness": "codex", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("setChatConfig codex");
+    rig.send(&chat, "second").await;
+    assert!(
+        rig.last_codex_prompt().contains("and the river"),
+        "{}",
+        rig.last_codex_prompt()
+    );
+
+    // Switching back resumes the mock session created before the edit. Its
+    // prompt is stale, and the other provider's fingerprint must not hide that.
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "setChatConfig",
+            "chatId": chat,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("setChatConfig mock");
+    rig.send(&chat, "third").await;
+    assert!(
+        rig.last_run().resume.is_some(),
+        "the switch back did not resume the mock session"
+    );
+    let third = rig.last_prompt();
+    assert!(
+        third.contains("Always name the pond and the river."),
+        "the resumed session never saw the edited prompt: {third}"
+    );
+    assert!(third.ends_with("third"), "{third}");
+    rig.core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chat_without_a_bot_gets_no_bot_prompt() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
@@ -778,6 +898,10 @@ async fn an_archived_bot_steps_aside_and_comes_back() {
     let rig = Rig::new(dir.path());
     let chat = rig.bot_with_instructions("ada", "Always name the pond.").await;
 
+    // A turn before archiving records the prompt this chat's session was sent.
+    rig.send(&chat, "before archiving").await;
+    assert!(rig.last_prompt().contains("Always name the pond."));
+
     rig.rpc(methods::SET_BOT_ARCHIVED, json!({ "botId": "ada", "archived": true }))
         .await
         .unwrap();
@@ -793,7 +917,10 @@ async fn an_archived_bot_steps_aside_and_comes_back() {
         .unwrap();
     rig.send(&chat, "after unarchiving").await;
     let prompt = rig.last_prompt();
-    assert!(prompt.starts_with("You are Ada, a Crosspond bot."));
+    assert!(
+        prompt.starts_with("You are Ada, a Crosspond bot."),
+        "an unchanged prompt is still sent to a session that stepped aside: {prompt}"
+    );
     assert!(prompt.contains("Always name the pond."));
     rig.core.shutdown().await;
 }
@@ -1644,8 +1771,7 @@ async fn a_blank_pinned_model_pins_nothing_and_takes_the_default() {
 
 /// Issue #85: the bot default goes through the same catalog check a bot's own
 /// binding does (a model this device does not offer is refused by name), and
-/// it is a setting of its own — it writes no registry entry — that a restart
-/// reads back.
+/// it is a setting of its own that a restart reads back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_bot_default_is_checked_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
@@ -1671,16 +1797,6 @@ async fn the_bot_default_is_checked_and_survives_a_restart() {
     )
     .await
     .expect("setBotModelDefault");
-    // The two defaults are separate: a bot default is not a thread default.
-    let registry = rig
-        .rpc(methods::LIST_MODEL_REGISTRY, json!({}))
-        .await
-        .expect("listModelRegistry");
-    assert_eq!(
-        registry["entries"].as_array().map(Vec::len),
-        Some(0),
-        "the bot default writes no registry entry: {registry}"
-    );
 
     rig.core.shutdown().await;
     drop(rig);
@@ -1692,7 +1808,75 @@ async fn the_bot_default_is_checked_and_survives_a_restart() {
         .expect("getBotModelDefault after a restart");
     assert_eq!(read["backend"]["model"], "mock-1");
     assert_eq!(read["backend"]["reasoning"], "high");
+    // Issue #475: the setting has a file of its own now, and it is the only
+    // thing there.
+    let path = second
+        .core
+        .doc_host
+        .bot_model_default()
+        .expect("the store")
+        .path()
+        .to_path_buf();
+    assert_eq!(path.file_name().unwrap(), "bot-model-default.json");
     second.core.shutdown().await;
+}
+
+/// Issue #475: the shared bot default used to sit beside the Model catalog in
+/// `model-registry.json`. A profile from a build with the catalog keeps the
+/// default the person chose and loses nothing else — the catalog's own rows
+/// are dropped, and no bot's binding changes with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retired_registry_file_lends_its_bot_default_and_loses_its_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    // A store root from an older build, written before any engine opens it. (It
+    // is where this engine keeps its stores, asked of a live one first.)
+    let store_root = {
+        let rig = Rig::new(dir.path());
+        let root = rig
+            .core
+            .doc_host
+            .bot_model_default()
+            .expect("the store")
+            .path()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        rig.core.shutdown().await;
+        drop(rig);
+        std::fs::remove_file(root.join("bot-model-default.json")).ok();
+        root
+    };
+    std::fs::write(
+        store_root.join("model-registry.json"),
+        json!({
+            "entries": [
+                { "id": "one", "label": "review", "harness": "mock", "model": "mock-1" },
+                { "id": "two", "label": "implementation", "harness": "mock" },
+            ],
+            "botDefault": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rig = Rig::new(dir.path());
+    let read = rig
+        .rpc(methods::GET_BOT_MODEL_DEFAULT, json!({}))
+        .await
+        .expect("getBotModelDefault");
+    assert_eq!(read["backend"]["model"], "mock-narrow", "{read}");
+    assert_eq!(read["backend"]["reasoning"], "minimal", "{read}");
+    // The removed catalog has no door left on the IPC.
+    for method in [
+        "ListModelRegistry",
+        "SetModelRegistryEntry",
+        "DeleteModelRegistryEntry",
+    ] {
+        assert!(
+            rig.rpc(method, json!({})).await.is_err(),
+            "{method} is still on the IPC"
+        );
+    }
+    rig.core.shutdown().await;
 }
 
 /// Issue #180: a bot the person talks to in more than one chat. Each chat runs

@@ -58,7 +58,6 @@
 -- the host's place (`ask_*`: the host's calls alone, what's done with their
 -- answers staying as it is here).
 
-local auth = require("@account/auth")
 local locale = require("@ds/locale")
 local toast = require("@ds/toast")
 
@@ -170,9 +169,12 @@ function M.is_on(s: Status?): boolean
 	return s ~= nil and s.available and s.device ~= nil and s.state ~= "off" and s.state ~= "deleting"
 end
 
+-- Cloud is offered where a Cloud machine says it has one. There is no
+-- account any more (ADR 0083): the engine's answer is the whole of it, and a
+-- machine with no Cloud simply answers `available: false`.
 function M.offered(): boolean
 	local s = M.now:get().status
-	return auth.state:get() == "signed_in" and s ~= nil and s.available
+	return s ~= nil and s.available
 end
 
 function M.on(): boolean

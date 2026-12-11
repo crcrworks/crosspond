@@ -467,6 +467,43 @@ fn command_digits_jump_to_the_sidebars_sessions_in_order() {
     assert_eq!(w.route(), "/session/b2", "Atlas's idle sessions are out of reach");
 }
 
+/// ⌃Tab and ⌃⇧Tab go round every chat the sidebar draws, in the order it
+/// draws them: a bot's chats stand above the Chat section's, so the step
+/// starts there (issue #479). Folded, the bots' rows show nowhere and the
+/// step leaves them be. ⌘1–9 stay the list's own — a jump hint says ⌘1 is
+/// the first row of the list, and it is.
+#[test]
+fn the_next_chat_shortcuts_step_a_bots_chats_too() {
+    let mut w = mount();
+    assert!(w.app.host.run_command("fixture.bot_chats"), "the fixture's bot chats");
+    w.app.frames(30);
+    // (Umi's chat is the sidebar's first chat row; the list's own follow.)
+    let order = ["bot-umi-2", "a1", "a2", "a3", "b1", "b2"];
+    assert_eq!(w.press("ctrl+tab").as_deref(), Some("shell.next_session"));
+    assert_eq!(w.route(), "/session/bot-umi-2", "from a new chat, ⌃Tab opens the first chat, the bot's");
+    for id in &order[1..] {
+        w.press("ctrl+tab");
+        assert_eq!(w.route(), format!("/session/{id}"));
+    }
+    w.press("ctrl+tab");
+    assert_eq!(w.route(), "/session/bot-umi-2", "past the last, round to the bot's chat");
+    w.press("ctrl+shift+tab");
+    assert_eq!(w.route(), "/session/b2", "before the first, round to the last");
+    // ⌘1–9 are the list's: ⌘1 is the first row of the Chat section's, not
+    // the bot's chat above it (a jump hint would say otherwise).
+    w.press("cmd+1");
+    assert_eq!(w.route(), "/session/a1", "⌘1 is the list's first");
+    // Folded, the bots' rows show nowhere: the step goes by the list alone.
+    w.app.click("#sidebar-bots >> role:button \"Bots\"");
+    w.app.frames(40);
+    w.press("cmd+5");
+    assert_eq!(w.route(), "/session/b2");
+    w.press("ctrl+tab");
+    assert_eq!(w.route(), "/session/a1", "folded, the bot's chat is out of the step");
+    w.press("ctrl+shift+tab");
+    assert_eq!(w.route(), "/session/b2", "and back round the list's own");
+}
+
 /// ⌃Tab and ⌃⇧Tab go round the sidebar's sessions in its order, from a new
 /// chat to its first or last; ⌘⇧A archives the session open (and the
 /// window goes to a new chat), but not one whose agent is working.

@@ -44,8 +44,11 @@
 //! and the tools that list what it acts on). Nothing about the call itself
 //! changes: the handlers and their validation are untouched.
 //!
-//! Only harnesses seen dropping declarations get the compact form. Every
-//! other runtime is handed the full text, which is worth its words.
+//! Every named harness is handed the compact form of a declaration over the budget:
+//! the full reference is worth its words only where it is not paid on every
+//! request, and a bot conversation pays for the whole surface each turn (issue
+//! #509). Antigravity additionally has its whole surface fitted, because it
+//! silently drops declarations until the sum fits (issue #282).
 
 use serde_json::Value;
 
@@ -54,9 +57,11 @@ use zeron_proto::HarnessId;
 use super::ToolDef;
 use crate::zeron::Delegation;
 
-/// The most bytes one declaration may take on a harness that drops oversized
-/// ones: the name, the description, and the serialized input schema, the same
-/// measure the evidence above uses.
+/// The most bytes one declaration may take before every harness is handed its
+/// compact form: the name, the description, and the serialized input schema,
+/// the same measure the evidence above uses. The line began as Antigravity's
+/// per-declaration budget (issue #107); it now also decides what every runtime
+/// pays for a declaration (issue #509).
 ///
 /// The limit has moved as the surface grew, which is why this budget is read
 /// from the newest record rather than the oldest: issue #107 lost the
@@ -74,7 +79,7 @@ use crate::zeron::Delegation;
 /// that now keeps the whole surface under the harness's line. This budget stays
 /// where the #174 evidence put it, deciding which declarations get the compact
 /// text first; the surface budget decides how many.
-pub(super) const DROPPED_DECLARATION_BUDGET: usize = 1536;
+pub(super) const COMPACT_DECLARATION_BUDGET: usize = 1536;
 
 /// The most bytes the *whole* surface may take on a harness that sheds
 /// declarations (issue #282).
@@ -122,8 +127,13 @@ pub(super) fn declaration_bytes(tool: &ToolDef) -> usize {
     .map_or(0, |declaration| declaration.len())
 }
 
-/// Hand each tool to a harness that drops oversized declarations in a form it
-/// will keep: over budget only, and never the tools that already fit.
+/// Hand each oversized declaration to any harness in a form that costs less:
+/// over budget only, and never the tools that already fit.
+///
+/// Antigravity drops a declaration it cannot carry, so its compact form must
+/// also fit the per-declaration budget. Other runtimes would keep an oversized
+/// declaration, but every request pays for its words, so the compact form is
+/// theirs too.
 ///
 /// `delegation` is the shape the tools were adapted to (as [`offered`] decided
 /// it), because a delegating parent is offered a different `create_chat` /
@@ -134,15 +144,18 @@ pub(super) fn adapt(
     harness: Option<HarnessId>,
     delegation: Delegation,
 ) {
-    if !drops_oversized_declarations(harness) {
+    // No harness name (a human running `zeron mcp`): there is no per-request
+    // model bill to trim, so the full reference is what they get.
+    let Some(harness) = harness else {
         return;
-    }
+    };
+    let must_fit = drops_oversized_declarations(Some(harness));
     for tool in tools.iter_mut() {
-        if declaration_bytes(tool) <= DROPPED_DECLARATION_BUDGET {
+        if declaration_bytes(tool) <= COMPACT_DECLARATION_BUDGET {
             continue;
         }
         let mut compacted = compact(tool, delegation);
-        if declaration_bytes(&compacted) > DROPPED_DECLARATION_BUDGET {
+        if must_fit && declaration_bytes(&compacted) > COMPACT_DECLARATION_BUDGET {
             // Nothing left to say briefly: the fields keep their names, types
             // and choices, and the tool's own replies say what it needs.
             strip_descriptions(&mut compacted.input_schema);
@@ -272,13 +285,12 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              `automation`, a `create_thread`, a task, a decision — use that instead."
         }
         super::MESSAGE_BOT => {
-            "Write one loose note to another bot (`bot` / `botId` / `name`), in `text`. It lands \
-             in that bot's own conversation and returns at once: the answer comes later as a \
-             `[reply from …]` turn. Pass `reply` when answering one, `expects_reply` to ask for \
-             a durable answer, and `expectation_id` to close the exact wait named in a \
-             `[reply requested: …]` block. A question the person is involved in — even one that \
-             closes in its answer — belongs in a collaboration thread, as does work that takes more \
-             than one exchange: use `start_collaboration` instead."
+            "Write to one other bot in one of its chats (`bot` / `name`, `chat`), in `text`. A \
+             one-to-one delegation defaults to this, not a collaboration thread; a new `chat` id \
+             makes that chat. Returns at once: the answer comes later as a `[reply from …]` turn. \
+             Pass `reply` when answering, `expects_reply` to ask for a durable answer, and \
+             `expectation_id` to close the wait a `[reply requested: …]` block names. A thread \
+             (`start_collaboration`) is for several bots or the person following along."
         }
         super::NEW_BOT_CONVERSATION => {
             "Open one more top-level conversation of your own: a new chat the person talks to \
@@ -296,8 +308,8 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              Start it first: a line with no call behind it starts nothing. Then end your turn; \
              its result comes back as a `[result for …]` turn. Name a `project` when the work \
              belongs to a repository. What it runs is the `subbot` it runs as (leave it out for \
-             your `worker`, which is you): a subbot's model configuration picks from the device's \
-             model catalog, so name the subbot rather than a model."
+             your `worker`, which is you): a subbot carries its own model configuration, so \
+             name the subbot rather than a model."
         }
         super::START_TASK => {
             "Start one unit of work: a task — the container the person sees, which holds the thread \
@@ -337,6 +349,14 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              server, a watcher, a long build — pass `background: true`: it returns an `id` at once; \
              read its output with command_output and stop it with stop_command, and it stops when \
              this chat is archived or deleted. Only a chat with full access may use this."
+        }
+        super::browser::BROWSER => {
+            "Crosspond's own browser tabs, for work a shell cannot do: a page that needs a click, a form, \
+             or reading. `list` shows this chat's tabs; `open` makes one at a `url`; `snapshot` reads a tab \
+             as a bounded tree of nodes with refs (`e12`); `click`, `fill`, `press`, `scroll` act on a ref; \
+             `navigate`, `back`, `forward`, `reload` move it; `wait` waits for text, a ref, or the page to \
+             settle. Take a new snapshot after the page moves: an old ref is refused as stale. A password, \
+             a payment or a confirmation is the person's. No JavaScript."
         }
         super::desktop::DESKTOP => {
             "A Linux GUI machine for this task (or thread), for what a shell cannot do: a browser \
@@ -485,6 +505,10 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         // Every field's meaning is in the description and the enum is the
         // actions themselves: no schema prose to spend the budget on.
         (super::desktop::DESKTOP, _) => None,
+        // The browser's fields likewise: its description names them (a `ref`,
+        // a `key`, a `direction`, what `wait` waits for), so a schema line
+        // would spend the budget twice.
+        (super::browser::BROWSER, _) => None,
         (super::WORKFLOW_FANOUT, "readOnly") => Some("Default true: cannot edit what it checks."),
         (super::WORKFLOW_FANOUT, _) => None,
         (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => Some("`oauth` (default) or `none`."),
@@ -852,7 +876,7 @@ mod tests {
             for (bytes, name) in sizes(origin) {
                 if only_the_settings_bot.contains(name) {
                     assert!(
-                        bytes <= DROPPED_DECLARATION_BUDGET,
+                        bytes <= COMPACT_DECLARATION_BUDGET,
                         "{name} is {bytes} bytes in a {shape}"
                     );
                 }
@@ -869,8 +893,8 @@ mod tests {
         for (shape, origin) in origins() {
             for (bytes, name) in sizes(&origin) {
                 assert!(
-                    bytes <= DROPPED_DECLARATION_BUDGET,
-                    "`{name}` is {bytes} bytes in a {shape}: over the {DROPPED_DECLARATION_BUDGET}-byte \
+                    bytes <= COMPACT_DECLARATION_BUDGET,
+                    "`{name}` is {bytes} bytes in a {shape}: over the {COMPACT_DECLARATION_BUDGET}-byte \
                      budget Antigravity drops declarations at (issue #107). Give it a compact \
                      description or shorter property descriptions in `compact_description` / \
                      `compact_property`."
@@ -935,7 +959,7 @@ mod tests {
                 .find(|tool| tool.name == name)
                 .unwrap_or_else(|| panic!("{name} is not offered"));
             assert!(
-                declaration_bytes(tool) <= DROPPED_DECLARATION_BUDGET,
+                declaration_bytes(tool) <= COMPACT_DECLARATION_BUDGET,
                 "{name} is {} bytes",
                 declaration_bytes(tool)
             );
@@ -951,23 +975,43 @@ mod tests {
         assert_eq!(automation.input_schema["required"], json!(["action"]));
     }
 
-    /// A harness that was not seen dropping declarations is handed the full
-    /// text: the compact form is an adaptation, not a new default.
+    /// Every named harness is handed the compact form of an oversized
+    /// declaration, not only Antigravity (issue #509): all of them pay for the
+    /// words on every request. A server launched with no harness name still
+    /// gets the full reference.
     #[test]
-    fn other_harnesses_keep_the_full_declarations() {
-        let mut claude = bot_origin(Some(HarnessId::ClaudeCode));
-        claude.harness = Some(HarnessId::ClaudeCode);
+    fn every_named_harness_gets_the_compact_declarations() {
         let full = offered(&bot_origin(None));
-        let claude = offered(&claude);
-        assert_eq!(
-            full.iter().map(|tool| declaration_bytes(tool)).collect::<Vec<_>>(),
-            claude.iter().map(|tool| declaration_bytes(tool)).collect::<Vec<_>>()
-        );
         let visual = full.iter().find(|tool| tool.name == SHOW_VISUAL).unwrap();
         assert!(
             visual.description.len() > 4000,
-            "the full show_visual reference is what every other harness reads"
+            "the full show_visual reference is what an unnamed server reads"
         );
+        for harness in [
+            HarnessId::ClaudeCode,
+            HarnessId::Codex,
+            HarnessId::Pi,
+            HarnessId::Antigravity,
+        ] {
+            let offered = offered(&bot_origin(Some(harness)));
+            assert_eq!(offered.len(), full.len(), "{harness:?}: tool set changed");
+            for (before, after) in full.iter().zip(offered.iter()) {
+                if declaration_bytes(before) <= COMPACT_DECLARATION_BUDGET {
+                    continue;
+                }
+                assert!(
+                    declaration_bytes(after) <= COMPACT_DECLARATION_BUDGET,
+                    "{harness:?}: {} is {} bytes, still over the budget",
+                    after.name,
+                    declaration_bytes(after)
+                );
+            }
+            let after = offered.iter().find(|tool| tool.name == SHOW_VISUAL).unwrap();
+            assert!(
+                after.description.len() < visual.description.len(),
+                "{harness:?}: show_visual kept its full text"
+            );
+        }
     }
 
     /// Compaction by words alone is enough for every tool that needs it, in
@@ -980,11 +1024,11 @@ mod tests {
             let mut full = origin.clone();
             full.harness = None;
             for tool in offered(&full) {
-                if declaration_bytes(&tool) <= DROPPED_DECLARATION_BUDGET {
+                if declaration_bytes(&tool) <= COMPACT_DECLARATION_BUDGET {
                     continue;
                 }
                 let compacted = compact(&tool, origin.delegation);
-                if declaration_bytes(&compacted) > DROPPED_DECLARATION_BUDGET {
+                if declaration_bytes(&compacted) > COMPACT_DECLARATION_BUDGET {
                     over.push(format!(
                         "{shape}: {} is {} bytes",
                         tool.name,
@@ -1107,6 +1151,7 @@ mod tests {
             for tool in floor.iter_mut() {
                 strip_descriptions(&mut tool.input_schema);
             }
+
             assert_eq!(
                 total,
                 surface_bytes(&floor),
@@ -1118,16 +1163,12 @@ mod tests {
         }
         // (A delegated child's own surface reached 52,852 bytes with every
         // description gone and the budget moved to 53,200 for issue #390, so
-        // it fits now; the five below still cannot be brought under it with
-        // their declarations as they stand. Trimming them is the work this
-        // list records.)
-        let known = [
-            "settings bot conversation",
-            "settings bot as a delegating parent",
-            "review",
-            "child",
-            "delegating parent",
-        ];
+        // it fits now. The two below still cannot be brought under it with
+        // their declarations as they stand; trimming them is the work this
+        // list records. Issue #475 removed `model_entries` and
+        // `register_model`, which took the review, child and delegating-parent
+        // shapes under the budget.)
+        let known = ["settings bot conversation", "settings bot as a delegating parent"];
         assert_eq!(
             over, known,
             "these shapes cannot be brought under the {DROPPED_SURFACE_BUDGET}-byte surface budget \
@@ -1160,7 +1201,7 @@ mod tests {
             let mut full = compacted.clone();
             full.harness = None;
             for (before, after) in offered(&full).iter().zip(offered(compacted).iter()) {
-                if declaration_bytes(before) <= DROPPED_DECLARATION_BUDGET {
+                if declaration_bytes(before) <= COMPACT_DECLARATION_BUDGET {
                     continue;
                 }
                 let own = property_names(&after.input_schema);
@@ -1205,6 +1246,31 @@ mod tests {
         );
         // The text that actually ships there passes: it names `mode` and `wake`.
         assert!(borrowed_property_names(&create.description, &own, &known).is_empty());
+    }
+
+    /// Issue #470: the compact `message_bot` an Antigravity bot is handed must
+    /// say what the full one does — a one-to-one delegation is a chat of the
+    /// target bot, not a collaboration thread — and must not name `botId`, which
+    /// the trimmed schema no longer offers.
+    #[test]
+    fn the_compact_mail_description_matches_the_change() {
+        let text = compact_description(super::super::MESSAGE_BOT, Delegation::Off).unwrap();
+        assert!(
+            text.contains("one-to-one delegation defaults to this"),
+            "the compact text keeps the chat-first default: {text}"
+        );
+        assert!(
+            !text.contains("belongs in a collaboration thread"),
+            "the old default is gone: {text}"
+        );
+        assert!(!text.contains("botId"), "it does not name a property the schema dropped: {text}");
+        // And it names what the trimmed schema does offer.
+        let props = property_names(&offered(&bot_origin(Some(HarnessId::Antigravity)))
+            .into_iter()
+            .find(|tool| tool.name == super::super::MESSAGE_BOT)
+            .unwrap()
+            .input_schema);
+        assert!(props.contains(&"chat".to_owned()), "chat is offered: {props:?}");
     }
 
     /// Stripping descriptions is a last resort that removes prose only: a
@@ -1280,12 +1346,18 @@ mod tests {
         // `adapt` alone, not `offered`: fitting the *sum* of the surface to the
         // harness's budget is a second pass (issue #282) that may still take a
         // fitting tool's property descriptions, which this test is not about.
-        let mut compact = full.clone();
-        adapt(&mut compact, Some(HarnessId::Antigravity), Delegation::Off);
-        for (before, after) in full.iter().zip(compact.iter()) {
-            if declaration_bytes(before) <= DROPPED_DECLARATION_BUDGET {
-                assert_eq!(before.description, after.description, "{}", before.name);
-                assert_eq!(before.input_schema, after.input_schema, "{}", before.name);
+        for harness in [
+            HarnessId::Antigravity,
+            HarnessId::ClaudeCode,
+            HarnessId::Pi,
+        ] {
+            let mut compact = full.clone();
+            adapt(&mut compact, Some(harness), Delegation::Off);
+            for (before, after) in full.iter().zip(compact.iter()) {
+                if declaration_bytes(before) <= COMPACT_DECLARATION_BUDGET {
+                    assert_eq!(before.description, after.description, "{}", before.name);
+                    assert_eq!(before.input_schema, after.input_schema, "{}", before.name);
+                }
             }
         }
     }

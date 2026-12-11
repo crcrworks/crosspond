@@ -85,8 +85,8 @@ pub struct Origin {
     /// [`zeron_proto::McpServer::HARNESS_ENV`]): the runtime that reads the
     /// declarations, not the person's choice of agent. `None` when a human
     /// runs `zeron mcp` themselves. A harness that drops declarations it finds
-    /// oversized gets them compacted ([`crate::tools::offered`]); every other
-    /// one, and an unknown one, is handed the full text.
+    /// oversized gets them compacted ([`crate::tools::offered`]), whatever the
+    /// harness; a server launched without one is handed the full text.
     pub harness: Option<zeron_proto::HarnessId>,
 }
 

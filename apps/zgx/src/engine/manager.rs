@@ -44,11 +44,9 @@
 //!                                 chats: for comparing against the shipping
 //!                                 app; never sign out from it)
 //!
-//! A signed-out engine opens a local workspace and keeps it; signing in
-//! takes a new one (the shipping app's sync switch). So once the engine's
-//! session is signed in while its workspace is still local, it is stopped
-//! and started again ([`needs_restart`]); a synced engine stops by itself on
-//! sign-out and is started again, signed out.
+//! An engine opens the workspace its profile captured and keeps it: there is
+//! no account to switch it (ADR 0083), so nothing restarts it but the app's
+//! own StopEngine and a newer bundle.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -88,10 +86,10 @@ pub struct Config {
     bin: Option<PathBuf>,
     home: Option<PathBuf>,
     spawn: bool,
-    /// What the engine signs in against: `src/auth.rs`'s.
+    /// The edge this engine was told about (`ZERON_EDGE_URL`'s default). A
+    /// machine with no account opens its own workspace and never joins it;
+    /// a Cloud runner is enrolled against it. Kept for what reads it.
     edge: String,
-    client: String,
-    callback_port: u16,
     /// Crosspond.app's engine, managed as Crosspond.app manages it (the beta): its
     /// bundle's, started through crates/launch; it restarts into a newer
     /// bundle by itself.
@@ -140,13 +138,12 @@ pub fn started_build(config: &Config) -> Option<String> {
 }
 
 impl Config {
-    /// From the environment, for the account's edge, sign-in client and
-    /// callback port.
-    pub fn from_env(edge: &str, client: &str, callback_port: u16) -> Result<Self, Refusal> {
+    /// From the environment.
+    pub fn from_env(edge: &str) -> Result<Self, Refusal> {
         let var = |key: &str| std::env::var(key).ok().filter(|v: &String| !v.trim().is_empty());
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
         let exe = std::env::current_exe().ok();
-        Self::from_vars(var, &home, exe.as_deref(), edge, client, callback_port)
+        Self::from_vars(var, &home, exe.as_deref(), edge)
     }
 
     fn from_vars(
@@ -154,13 +151,11 @@ impl Config {
         home: &Path,
         exe: Option<&Path>,
         edge: &str,
-        client: &str,
-        callback_port: u16,
     ) -> Result<Self, Refusal> {
         if BETA {
-            Self::zeron_app(var, home, exe, edge, client, callback_port)
+            Self::zeron_app(var, home, exe, edge)
         } else {
-            Self::staging(var, home, edge, client, callback_port)
+            Self::staging(var, home, edge)
         }
     }
 
@@ -170,12 +165,10 @@ impl Config {
         home: &Path,
         exe: Option<&Path>,
         edge: &str,
-        client: &str,
-        callback_port: u16,
     ) -> Result<Self, Refusal> {
-        let production = crate::auth::production();
-        if (edge, client, callback_port) != (production.edge.as_str(), production.client.as_str(), production.port) {
-            return Err(format!("{edge} isn't production's edge and sign-in"));
+        let production = crate::about::production_edge();
+        if edge != production {
+            return Err(format!("{edge} isn't production's edge"));
         }
         let port = zeron_cli::ipc_port_from(var("ZERON_IPC_PORT").as_deref());
         let data_dir = zeron_cli::paths::resolve_data_dir(|key| match key {
@@ -195,8 +188,6 @@ impl Config {
             home: None,
             spawn: true,
             edge: edge.into(),
-            client: client.into(),
-            callback_port,
             managed: true,
         })
     }
@@ -206,8 +197,6 @@ impl Config {
         var: impl Fn(&str) -> Option<String>,
         home: &Path,
         edge: &str,
-        client: &str,
-        callback_port: u16,
     ) -> Result<Self, Refusal> {
         let port = match var("ZERON_ZGX_ENGINE_PORT") {
             Some(raw) => raw
@@ -239,8 +228,6 @@ impl Config {
             home: var("ZERON_ZGX_ENGINE_HOME").map(|dir| expand(&dir, home)),
             spawn: var("ZERON_ZGX_ENGINE_SPAWN").as_deref() != Some("0"),
             edge: edge.into(),
-            client: client.into(),
-            callback_port,
             managed: false,
         })
     }
@@ -348,7 +335,6 @@ fn launch(config: &Config) -> std::io::Result<()> {
             data_dir: config.data_dir.clone(),
             ipc_port: config.port,
             edge_url: config.edge.clone(),
-            workos_client_id: Some(config.client.clone()),
             edge_token: None,
             org_id: None,
         },
@@ -372,8 +358,6 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
         .env("ZERON_DATA_DIR", &config.data_dir)
         .env("ZERON_IPC_PORT", config.port.to_string())
         .env("ZERON_EDGE_URL", &config.edge)
-        .env("ZERON_WORKOS_CLIENT_ID", &config.client)
-        .env("ZERON_CALLBACK_PORT", config.callback_port.to_string())
         // Not the shipping app's: no app to open from a banner.
         .env_remove("ZERON_APP")
         // Nor a chat's (this app run from a Crosspond terminal): an engine that
@@ -415,65 +399,18 @@ fn spawn(config: &Config, bin: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Whether the engine has to start again to follow its session: set up (an
-/// organization chosen) while its workspace is still the local one it opened
-/// without one, unless this device keeps its chats local; or synced while it now
-/// keeps them local. Signed in and still choosing an organization is not set up:
-/// the local profile is what such a session captures, so it stays (ADR 0042).
-pub fn needs_restart(scope: Option<&str>, set_up: bool, keep_local: bool) -> bool {
-    set_up
-        && match scope {
-            Some("local") => !keep_local,
-            Some("synced") => keep_local,
-            _ => false,
-        }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn config_of(vars: &[(&str, &str)], home: &Path, exe: Option<&Path>, edge: &str) -> Result<Config, Refusal> {
         let vars: Vec<(String, String)> = vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        let prod = crate::auth::production();
         Config::from_vars(
             move |key| vars.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()),
             home,
             exe,
             edge,
-            &prod.client,
-            prod.port,
         )
-    }
-
-    #[test]
-    fn a_set_up_session_on_a_local_workspace_restarts() {
-        assert!(needs_restart(Some("local"), true, false));
-        assert!(!needs_restart(Some("local"), false, false));
-        assert!(!needs_restart(Some("synced"), true, false));
-        assert!(!needs_restart(Some("development"), true, false));
-        assert!(!needs_restart(None, true, false));
-    }
-
-    #[test]
-    fn a_session_still_choosing_an_organization_keeps_the_local_engine() {
-        // Signed in without an organization: not set up, so the local profile
-        // it captured is the one that stays (restarting would capture `Local`
-        // again and stop the engine in a loop).
-        assert!(!needs_restart(Some("local"), false, false));
-        assert!(!needs_restart(Some("local"), false, true));
-    }
-
-    #[test]
-    fn keeping_chats_local_holds_a_set_up_engine_local() {
-        // Set up and kept local: the local workspace stays.
-        assert!(!needs_restart(Some("local"), true, true));
-        // Kept local after it synced: back to the local workspace.
-        assert!(needs_restart(Some("synced"), true, true));
-        // Signed out, it changes nothing.
-        assert!(!needs_restart(Some("local"), false, true));
-        assert!(!needs_restart(Some("development"), true, true));
-        assert!(!needs_restart(None, true, true));
     }
 
     /// A development build never touches the production engine: its port,
@@ -514,19 +451,19 @@ mod tests {
         let exe = macos.join("zeron");
         std::fs::write(macos.join("Crosspond Engine"), "").unwrap();
         let home = Path::new("/Users/someone");
-        let prod = crate::auth::production();
-        let beta = config_of(&[], home, Some(&exe), &prod.edge).unwrap();
+        let prod = crate::about::production_edge();
+        let beta = config_of(&[], home, Some(&exe), prod).unwrap();
         assert_eq!((beta.port, beta.data_dir.clone()), (27654, home.join(".zeron")));
         assert_eq!(beta.startable(), Some(macos.join("Crosspond Engine").as_path()));
-        assert_eq!((beta.edge.as_str(), beta.client.as_str(), beta.callback_port), (prod.edge.as_str(), prod.client.as_str(), 27641));
+        assert_eq!(beta.edge.as_str(), prod);
         assert!(beta.follows_bundle());
         // As Crosspond.app: ZERON_DATA_DIR and ZERON_IPC_PORT move it; the
         // development variables don't.
-        let moved = config_of(&[("ZERON_DATA_DIR", "/tmp/z"), ("ZERON_IPC_PORT", "27700"), ("ZERON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), &prod.edge).unwrap();
+        let moved = config_of(&[("ZERON_DATA_DIR", "/tmp/z"), ("ZERON_IPC_PORT", "27700"), ("ZERON_ZGX_ENGINE_PORT", "1")], home, Some(&exe), prod).unwrap();
         assert_eq!((moved.port, moved.data_dir), (27700, PathBuf::from("/tmp/z")));
         // Never staging's engine, nor another edge.
-        assert!(config_of(&[("ZERON_IPC_PORT", "27871")], home, Some(&exe), &prod.edge).is_err());
-        assert!(config_of(&[("ZERON_DATA_DIR", "/Users/someone/.zeron-staging")], home, Some(&exe), &prod.edge).is_err());
+        assert!(config_of(&[("ZERON_IPC_PORT", "27871")], home, Some(&exe), prod).is_err());
+        assert!(config_of(&[("ZERON_DATA_DIR", "/Users/someone/.zeron-staging")], home, Some(&exe), prod).is_err());
         assert!(config_of(&[], home, Some(&exe), "https://staging.zeron.sh").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -549,8 +486,6 @@ mod tests {
             home: None,
             spawn: true,
             edge: String::new(),
-            client: String::new(),
-            callback_port: 0,
             managed: false,
         };
         std::fs::create_dir_all(&config.data_dir).unwrap();
@@ -575,8 +510,6 @@ mod tests {
             home: None,
             spawn: true,
             edge: String::new(),
-            client: String::new(),
-            callback_port: 0,
             managed: false,
         };
         let mut spawner = Spawner::new();

@@ -16,13 +16,9 @@
 --   projects.artwork(project, done)     its repository's own picture, as the
 --                                       shipping app finds it: `done` with a
 --                                       file here, or nil
---   projects.upload_icon(path, crop)    the square `crop` ({ x, y, side },
---                                       pixels) of a picture, kept by the
---                                       edge: a promise of its https URL
---   projects.forget_icon(url)           one of those, let go of (replaced)
---   projects.icon_file(url)             an uploaded picture's file here (a
---                                       promise; nil when it can't be had)
---   projects.picture_size(path)         a picture's { w, h }, to crop it
+-- A project's own picture is its repository's artwork. Uploading one to an
+-- account is gone with the account (ADR 0083): a chosen picture asks for the
+-- edge and gets `unavailable`, which the picker says.
 --
 -- `device` is a device's id.
 
@@ -72,17 +68,30 @@ function M.artwork(p: { id: string, device: string, path: string }, done: (src: 
 		done(nil)
 	end)
 end
-function M.upload_icon(path: string, crop: { x: number, y: number, side: number }): any
-	return ui.call("account.upload_image", { path = path, x = crop.x, y = crop.y, side = crop.side })
+-- An uploaded picture lived on the account's edge; there is none now, so a
+-- picker that asks for one is told plainly rather than left waiting.
+function M.upload_icon(_path: string, _crop: { x: number, y: number, side: number }): any
+	local p = {}
+	function p.after(_self: any, _ok: ((any) -> ())?, bad: ((any) -> ())?)
+		if bad then
+			bad({ message = "unavailable" })
+		end
+	end
+	return p
 end
-function M.forget_icon(url: string)
-	ui.call("account.delete_image", { url = url }):after(function() end, function() end)
-end
-function M.icon_file(url: string): any
-	return ui.call("account.photo_file", { url = url })
+function M.forget_icon(_url: string) end
+-- (An uploaded icon lived on the account's edge: there is none to read.)
+function M.icon_file(_url: string): any
+	local p = {}
+	function p.after(_self: any, ok: ((any) -> ())?)
+		if ok then
+			ok(nil)
+		end
+	end
+	return p
 end
 function M.picture_size(path: string): any
-	return ui.call("account.photo_size", { path = path })
+	return ui.call("files.picture_size", { path = path })
 end
 
 return M

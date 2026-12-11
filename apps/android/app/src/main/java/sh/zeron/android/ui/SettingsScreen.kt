@@ -62,6 +62,7 @@ fun SettingsScreen(
     onOpenProviders: () -> Unit = {},
     onOpenCloud: () -> Unit = {},
     onOpenBilling: () -> Unit = {},
+    onOpenHosts: () -> Unit = {},
 ) {
     val appearance by model.appearance.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
@@ -84,7 +85,7 @@ fun SettingsScreen(
         }
         item { ScreenHeader("Settings", null) }
         item {
-            // Account: a tonal hero card with a shaped monogram.
+            // This phone's workspace: a tonal hero card with a shaped monogram.
             Surface(
                 shape = RoundedCornerShape(32.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -106,7 +107,7 @@ fun SettingsScreen(
             }
         }
         // Agents and where they run, as the desktop groups them: Providers,
-        // then Cloud and Billing when this account is offered Cloud.
+        // then Cloud and Billing where a Cloud machine offers them.
         section("Agents")
         item {
             val cloud = model.cloud
@@ -164,6 +165,30 @@ fun SettingsScreen(
                     trailingContent = { Switch(appearance.dynamicColor, { model.setAppearance(appearance.copy(dynamicColor = it)) }) },
                 ) { Text("Wallpaper colors") }
             }
+        }
+        // The hosts this phone works with (issue #436 §3): with no account
+        // (ADR 0083), this is the way in — one machine's workspace at a time.
+        section("Hosts")
+        item {
+            val book by model.hostBook.collectAsState()
+            val active by model.directHost.collectAsState()
+            SegmentedListItem(
+                onClick = onOpenHosts,
+                shapes = segmentedShapes(0, 1),
+                colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
+                leadingContent = { IconTile(ZIcons.Laptop) },
+                supportingContent = {
+                    Text(
+                        when {
+                            active != null -> "Connected directly to ${active!!.displayName}"
+                            book.hosts.isNotEmpty() -> "${book.hosts.size} paired · switch to a host"
+                            else -> "Pair with a computer by its string, or find one on your network"
+                        },
+                    )
+                },
+                trailingContent = { ZIcon(ZIcons.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline) },
+                modifier = Modifier.padding(horizontal = 16.dp),
+            ) { Text(active?.displayName ?: "Hosts") }
         }
         section("Wallpaper")
         item { WallpaperSettings(model) }
@@ -262,11 +287,21 @@ fun SettingsScreen(
                     supportingContent = { Text("Zeron for Android · core ${coreVersion()}") },
                 ) { Text("Version") }
                 SegmentedListItem(
-                    onClick = { if (model.isDemo) model.signOut() else confirmSignOut = true },
+                    onClick = { if (model.isDemo || model.isDirect) confirmSignOut = true else confirmSignOut = true },
                     shapes = segmentedShapes(1, 2),
                     colors = ListItemDefaults.segmentedColors(containerColor = cardColor()),
                     leadingContent = { IconTile(ZIcons.Logout, MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer) },
-                ) { Text(if (model.isDemo) "Leave demo" else "Sign out", color = MaterialTheme.colorScheme.error) }
+                ) {
+                    // A paired phone signs out of its host (the last one gone
+                    // is the welcome page), as iOS's Unpair does.
+                    Text(
+                        when {
+                            model.isDemo -> "Leave demo"
+                            else -> "Disconnect"
+                        },
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
         }
     }
@@ -276,13 +311,18 @@ fun SettingsScreen(
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { confirmSignOut = false },
             icon = { ZIcon(ZIcons.Logout, null) },
-            title = { Text("Sign out?") },
-            text = { Text("Local drafts stay on this device.") },
+            title = { Text(if (model.isDemo) "Leave the demo?" else "Disconnect?") },
+            text = {
+                Text(
+                    if (model.isDemo) "Nothing is kept: the demo starts over next time."
+                    else "This phone forgets the pairing and its local copy. The host keeps its own sessions.",
+                )
+            },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     confirmSignOut = false
-                    model.signOut()
-                }) { Text("Sign out", color = MaterialTheme.colorScheme.error) }
+                    if (model.isDemo) model.signOut() else model.signOutDirect()
+                }) { Text(if (model.isDemo) "Leave" else "Disconnect", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { androidx.compose.material3.TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
         )

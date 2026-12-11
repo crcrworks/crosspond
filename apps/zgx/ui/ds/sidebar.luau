@@ -252,8 +252,13 @@ export type Props = {
 	-- it likes (the app: until it quits).
 	expanded: State<{ [string]: boolean }>?,
 	-- Written: the sessions its list shows, in its order (those folded away
-	-- left out), what ⌘1–9 and the next and previous session go by.
+	-- left out), what ⌘1–9 go by.
 	order: State<{ string }>?,
+	-- Whether the bots' section is open, kept by the caller as `folded` is:
+	-- folded, the rows under it show nowhere. The shell writes it when its
+	-- title is pressed, so it knows whether they are part of the chats a
+	-- step goes through (issue #479).
+	bots_open: State<boolean>?,
 	-- Whether the first nine of those wear their jump's keys (⌘1–⌘9) in
 	-- place of their corner: while ⌘ is held alone (the caller's to say).
 	jump_hints: (() -> boolean)?,
@@ -323,6 +328,10 @@ local MIN_W, MAX_W = 242, 400
 -- A regular session row: two lines (the title's 17, a gap, the detail's 14)
 -- inside a compact row's top and bottom inset.
 local TALL = 46
+-- What the bots' viewport leaves the Chat list below it: a section title's
+-- height, and no more, while that list is folded or nearly empty; and the
+-- least it keeps when the list is full, so the bots take the rest either way.
+local CHAT_LEAST, CHAT_MOST = 64, 160
 -- A section's title (Pinned, yours, the groups'): a short row over its
 -- sessions.
 local TITLE = 24
@@ -5223,6 +5232,11 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- it and uncovers it again: nothing in it moves, it only fades a little
 	-- (ds/motion `content`), as the panel's does.)
 	local body_el: any = nil
+	local body_ref = ui.ref()
+	-- (The Chat list's region: the bots' viewport leaves it its share, read
+	-- from where it ends rather than from its top, which the bots' own height
+	-- moves.)
+	local chats_ref = ui.ref()
 	if not is_island then
 		local folded_was = collapsed:peek()
 		ui.effect(function()
@@ -5238,6 +5252,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	end
 	local body: { [any]: any } = {
 		id = if is_island then nil else "sidebar-content",
+		ref = if is_island then nil else body_ref,
 		w = function(): number
 			return room()
 		end,
@@ -5260,7 +5275,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- its name, its state and its running threads, none of which an icon says.
 	if props.bots and not is_island then
 		local bots = props.bots
-		local bots_open = ui.use_state(true)
+		local bots_open: State<boolean> = props.bots_open or ui.use_state(true)
 		-- The list itself, as a plain table: read once, here, so that the rows
 		-- below never see the prop's own shape. The shell hands in a computed
 		-- (a state userdata, which a `for … in` over is an error, not a list),
@@ -5271,6 +5286,37 @@ fn layer(input:LayerInput)->vec4<f32> {
 		end
 		-- (A computed: the rows follow the list as it changes in place.)
 		local bot_list = ui.computed(listed_bots)
+		local bots_scroll_ref = ui.ref()
+		local bots_list_ref = ui.ref()
+		-- (The most the bots' viewport may take: all the room down to the Chat
+	-- section's foot, less what that list needs. #sidebar grows to that foot
+	-- however the space is split, so its foot stays put while its top follows
+	-- the bots; only the foot is read.)
+		local function bots_most(): number
+			local h = body_ref.height
+			local below_h = chats_ref.height
+			local view = bots_scroll_ref:peek()
+			local below = chats_ref:peek()
+			if view and view.y and below and below.y and below_h and below_h > 0 then
+				local room = below.y + below_h - view.y
+				local reserve = math.clamp(list_total, CHAT_LEAST, CHAT_MOST)
+				return math.max(0, math.floor(room - reserve))
+			end
+			-- (The first frame, before either is measured: the old share, so
+			-- nothing jumps as they settle.)
+			if h and h > 0 then
+				return math.max(96, math.floor(h * 0.45))
+			end
+			return 240
+		end
+		local function bots_height(): number
+			local limit = bots_most()
+			local content = bots_list_ref.height
+			if content and content > 0 then
+				return math.min(math.ceil(content), limit)
+			end
+			return limit
+		end
 		local function bot_row(b: any): Node
 			local function cur(): any
 				-- (Followed: the row's state moves as the bot's conversation does.
@@ -5331,7 +5377,8 @@ fn layer(input:LayerInput)->vec4<f32> {
 		table.insert(body, ui.column {
 			id = "sidebar-bots",
 			w_full = true,
-			shrink = 0,
+			shrink = 1,
+			min_h = 0,
 			gap = "$zeron.list.gap",
 			ui.show(function(): boolean
 				return #bot_list:get() > 0
@@ -5348,15 +5395,38 @@ fn layer(input:LayerInput)->vec4<f32> {
 				end,
 			}),
 			ui.show(function(): boolean
-				return bots_open:get()
-			end, ui.each(bot_list, bot_row, {
-				key = function(b: any): string
-					return b.id
-				end,
+				return #bot_list:get() > 0 and bots_open:get()
+			end, ui.scroll {
+				id = "sidebar-bots-scroll",
+				ref = bots_scroll_ref,
 				w_full = true,
-				gap = "$zeron.list.gap",
-				animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
-			})),
+				h = bots_height,
+				shrink = 1,
+				min_h = 0,
+				max_h = bots_most,
+				-- (Deep enough that a row at either edge reads as continuing past
+				-- it, not cut: nearly two rows (30 pt each, plus the 2 pt list
+				-- gap), so the band covers the last row's words, not only the
+				-- space between rows. Each band grows only as far as content runs
+				-- past that edge (`fade_overflow`), so an end with nothing beyond
+				-- it stays clear.)
+				fade = { 56, 56 },
+				fade_overflow = true,
+				ui.column {
+					ref = bots_list_ref,
+					w_full = true,
+					shrink = 0,
+					gap = "$zeron.list.gap",
+					ui.each(bot_list, bot_row, {
+						key = function(b: any): string
+							return b.id
+						end,
+						w_full = true,
+						gap = "$zeron.list.gap",
+						animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
+					}),
+				},
+			}),
 		})
 	end
 	if props.notice then
@@ -5366,6 +5436,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- sessions, in order, under them.)
 	table.insert(body, ui.column {
 		id = if is_island then nil else "sidebar",
+		ref = if is_island then nil else chats_ref,
 		provide = { sessions = order },
 		w_full = true,
 		grow = 1,
@@ -5400,6 +5471,10 @@ fn layer(input:LayerInput)->vec4<f32> {
 		table.insert(feet, ui.column {
 			-- You: out of plugins' reach.
 			hook = false,
+			-- Its own name, so a test (or an inspector) can tell the foot
+			-- from the list: `#sidebar` is the sessions, and the foot is the
+			-- account's, which may carry a word the list also uses.
+			id = "sidebar-foot",
 			w_full = true,
 			h = SLOT + PAD,
 			shrink = 0,

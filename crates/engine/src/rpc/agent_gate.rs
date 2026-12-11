@@ -230,9 +230,6 @@ impl EngineRpc {
         methods::RECORD_WORKFLOW_CHILD_OUTCOME,
         methods::JOIN_WORKFLOW_FAN_OUT,
         methods::ABANDON_WORKFLOW_FAN_OUT,
-        methods::LIST_MODEL_REGISTRY,
-        methods::SET_MODEL_REGISTRY_ENTRY,
-        methods::DELETE_MODEL_REGISTRY_ENTRY,
         methods::DESKTOP,
         methods::DESKTOP_STATUS,
         methods::DESKTOP_STOP,
@@ -386,6 +383,15 @@ impl EngineRpc {
                 ));
             };
             params["fromChatId"] = json!(chat);
+            return Ok(params);
+        }
+        // A browser tab is the calling chat's, whatever `chatId` the call
+        // carries: the engine takes the owner from the transport (issue #472),
+        // so a claim in the arguments cannot reach another chat's page.
+        if method == methods::BROWSER {
+            if let Some(chat) = chat {
+                params["chatId"] = json!(chat);
+            }
             return Ok(params);
         }
         // What an agent waits on is its own chat's to say, whatever it sends.

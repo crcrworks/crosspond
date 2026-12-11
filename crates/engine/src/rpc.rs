@@ -15,9 +15,9 @@
 //! - `EngineInfo` → `{deviceId, workspaceScope}` — this runtime's fixed identity
 //!   and data boundary (never forwarded)
 //! - `LocalDevice` → `{deviceId}` — legacy engine identity (never forwarded)
-//! - AuthRpc (feature-inventory §2): `AuthStatus` (stream), `SignIn`/`SignInHeadless` →
-//!   `{url}`, `CompleteSignIn {code}`, `SignOut`, `ListOrgs`, `CreateOrg {name}`,
-//!   `SelectOrg {organizationId}`
+//! - AuthRpc: `AuthStatus` (stream). The account's mutations (`SignIn`,
+//!   `SignOut`, `ListOrgs`, `AccessToken`, `StepUp`, `DeleteAccount`) are gone
+//!   with the account (ADR 0083).
 //! - Repos (§3.5): `ListRepos`, `AddRepo {path}`, `CloneRepo {url}`,
 //!   `CreateRepo {name}`, `ListBranches {repoPath}` (default branch first),
 //!   `ListFolders {path?}`, `CreateWorktree {repoPath, branch}`, `DeleteWorktree
@@ -62,16 +62,18 @@
 mod agent_gate;
 mod automations;
 mod bot_threads;
+mod bot_model_default;
 mod bots;
 mod collaborations;
 mod commitments;
 mod device_stats;
-mod model_registry;
+mod direct_hosts_rpc;
 mod remote_plugins;
 mod reply_expectations;
 mod settings_bot;
 mod subbots;
 mod tasks;
+pub(crate) mod browser;
 pub(crate) mod desktop;
 mod voice_chat;
 mod voice_remote;
@@ -1040,6 +1042,14 @@ pub struct EngineRpc {
     /// This runtime's direct listener, when it serves one: the devices it
     /// lets in and the pairing asks waiting for a person (issue #436 §4).
     direct: Option<std::sync::Arc<zeron_sync::direct::DirectServer>>,
+    /// This device's own files (issue #436 §3): its data dir, and the hosts
+    /// file when one was named for it.
+    settings_dir: std::path::PathBuf,
+    direct_hosts_file: Option<std::path::PathBuf>,
+    /// Whether this runtime is one that *works through* a host it paired
+    /// with — no listener of its own, no account edge — so the book's active
+    /// entry is what it dials (issue #436 §3).
+    viewer: bool,
     engine_info: EngineInfo,
 }
 
@@ -1111,6 +1121,9 @@ impl EngineRpc {
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
             bot_dashboards,
             direct: None,
+            settings_dir: Default::default(),
+            direct_hosts_file: None,
+            viewer: false,
             engine_info,
         }
     }
@@ -1127,6 +1140,28 @@ impl EngineRpc {
     /// The GUI machines, when this engine has a supervisor.
     pub(crate) fn desktops(&self) -> Option<&std::sync::Arc<zeron_desktop::Supervisor>> {
         self.desktops.as_ref()
+    }
+
+    /// Where this device keeps what is its own rather than a workspace's
+    /// (its data dir, and the hosts file if one was named).
+    #[must_use]
+    pub fn with_settings_dir(
+        mut self,
+        dir: std::path::PathBuf,
+        hosts_file: Option<std::path::PathBuf>,
+    ) -> Self {
+        self.settings_dir = dir;
+        self.direct_hosts_file = hosts_file;
+        self
+    }
+
+    /// Whether this runtime dials the hosts book rather than the edge: a
+    /// device with no listener and no account (`Engine::assemble_runtime`'s
+    /// own reading of the same two decisions).
+    #[must_use]
+    pub fn with_viewer(mut self, viewer: bool) -> Self {
+        self.viewer = viewer;
+        self
     }
 
     /// Attach this runtime's direct listener (the direct-device methods).
@@ -1187,7 +1222,7 @@ impl EngineRpc {
         self
     }
 
-    /// Attach the auth service (AuthStatus + AuthRpc mutations).
+    /// Attach the auth service (`AuthStatus`; a Cloud runner's identity).
     pub fn with_auth(mut self, auth: Auth) -> Self {
         self.auth = Some(auth);
         self
@@ -1256,14 +1291,15 @@ impl EngineRpc {
             return CloudClient::unavailable();
         };
         let org_id = match &self.auth {
-            Some(auth) if auth.workos_enabled() => match auth.state() {
+            // A Cloud runner: the organization its key enrolled for.
+            Some(auth) if auth.is_runner() => match auth.state() {
                 crate::auth::AuthState::SignedIn {
                     org_id: Some(org_id),
                     ..
                 } => org_id,
                 _ => return CloudClient::unavailable(),
             },
-            // Development bearer: the profile's org scopes every room.
+            // A dev bearer or a paired host: the profile's org scopes every room.
             _ => self.workspace.org_id().to_string(),
         };
         CloudClient::new(edge.url.clone(), org_id, edge.token.clone())
@@ -2988,6 +3024,11 @@ fn forwardable(method: &str) -> bool {
         methods::FORK_SIDE_CHAT
             | methods::LIST_DIRECT_DEVICES
             | methods::RESOLVE_DIRECT_DEVICE
+            // (Discovery and a pasted string are answered where the tailnet
+            // is, so another device may be asked. Its own host *book* is not
+            // forwardable: it is this device's, and `local_only`.)
+            | methods::SCAN_DIRECT_HOSTS
+            | methods::VALIDATE_DIRECT_PAIRING
             | methods::LIST_HARNESSES
             | methods::LIST_ACP_REGISTRY
             | methods::ADD_ACP_AGENT
@@ -3632,11 +3673,11 @@ async fn opening_doc_messages_stream(
         .boxed())
 }
 
-/// Authentication-only RPC surface used while the headed app is waiting for a
-/// production WorkOS session. Keeping this independent from [`EngineRpc`] lets
-/// the UI show its sign-in and organization gates before identity-scoped Loro
-/// stores are opened.
-#[derive(Clone)]
+/// The one auth method left: `AuthStatus`. A local engine answers
+/// `SignedOut` — there is no account to sign in to (ADR 0083) — and a Cloud
+/// runner answers its enrolled identity. Everything else the account used to
+/// answer (`SignIn`, `SignOut`, `ListOrgs`, `AccessToken`, `StepUp`,
+/// `DeleteAccount`) is gone with it.
 pub struct AuthRpc {
     auth: Auth,
 }
@@ -3647,144 +3688,15 @@ impl AuthRpc {
     }
 
     pub fn handles(method: &str) -> bool {
-        matches!(
-            method,
-            methods::AUTH_STATUS
-                | methods::SIGN_IN
-                | methods::SIGN_IN_HEADLESS
-                | methods::COMPLETE_SIGN_IN
-                | methods::SIGN_OUT
-                | methods::ACCESS_TOKEN
-                | methods::STEP_UP
-                | methods::DELETE_ACCOUNT
-                | methods::LIST_ORGS
-                | methods::CREATE_ORG
-                | methods::SELECT_ORG
-        )
+        method == methods::AUTH_STATUS
     }
 }
 
 #[async_trait]
 impl RpcService for AuthRpc {
-    async fn handle(&self, method: &str, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+    async fn handle(&self, method: &str, _params: serde_json::Value) -> Result<RpcReply, RpcError> {
         match method {
             methods::AUTH_STATUS => Ok(RpcReply::Stream(watch_stream(self.auth.watch_state()))),
-            methods::SIGN_IN => {
-                // `{screenHint?, fresh?}`; absent (the desktop app's `{}`),
-                // the hosted page opens as it always has.
-                let options: crate::auth::SignInOptions = if params.is_null() {
-                    Default::default()
-                } else {
-                    parse_params(params)?
-                };
-                let url = self
-                    .auth
-                    .start_sign_in_with(options)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "url": url }))
-            }
-            methods::ACCESS_TOKEN => {
-                // Local IPC only: the relay refuses it (`zeron_rpc::local_only`).
-                let (token, expires_at) = self
-                    .auth
-                    .access_token_with_expiry()
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "token": token, "expiresAt": expires_at }))
-            }
-            // Local IPC, the app's token only (agents and the relay are
-            // refused before here): a fresh interactive sign-in whose ticket
-            // stays in the engine, then the deletion it allows (R16).
-            methods::STEP_UP => {
-                let url = self
-                    .auth
-                    .start_step_up()
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "url": url }))
-            }
-            methods::DELETE_ACCOUNT => {
-                #[derive(Deserialize)]
-                struct P {
-                    confirm: String,
-                }
-                let p: P = parse_params(params)?;
-                // Answered, not failed: `{ok: true}`, or `{ok: false, error:
-                // <code>, message, organization?}` with a stable code
-                // ([`crate::auth::DeleteAccountError::code`]).
-                match self.auth.delete_account(&p.confirm).await {
-                    Ok(()) => RpcReply::value(&serde_json::json!({ "ok": true })),
-                    Err(error) => {
-                        let mut reply = serde_json::json!({
-                            "ok": false,
-                            "error": error.code(),
-                            "message": error.to_string(),
-                        });
-                        if let crate::auth::DeleteAccountError::Refused {
-                            organization: Some(org),
-                            ..
-                        } = &error
-                        {
-                            reply["organization"] = serde_json::json!(org);
-                        }
-                        RpcReply::value(&reply)
-                    }
-                }
-            }
-            methods::SIGN_IN_HEADLESS => {
-                let url = self.auth.start_headless_sign_in();
-                RpcReply::value(&serde_json::json!({ "url": url }))
-            }
-            methods::COMPLETE_SIGN_IN => {
-                #[derive(Deserialize)]
-                struct P {
-                    code: String,
-                }
-                let p: P = parse_params(params)?;
-                self.auth
-                    .complete_sign_in(&p.code)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "ok": true }))
-            }
-            methods::SIGN_OUT => {
-                self.auth.sign_out();
-                RpcReply::value(&serde_json::json!({ "ok": true }))
-            }
-            methods::LIST_ORGS => {
-                let orgs = self
-                    .auth
-                    .list_orgs()
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "orgs": orgs }))
-            }
-            methods::CREATE_ORG => {
-                #[derive(Deserialize)]
-                struct P {
-                    name: String,
-                }
-                let p: P = parse_params(params)?;
-                self.auth
-                    .create_org(&p.name)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "ok": true }))
-            }
-            methods::SELECT_ORG => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct P {
-                    organization_id: String,
-                }
-                let p: P = parse_params(params)?;
-                self.auth
-                    .select_org(&p.organization_id)
-                    .await
-                    .map_err(|e| RpcError::Failed(e.to_string()))?;
-                RpcReply::value(&serde_json::json!({ "ok": true }))
-            }
             _ => Err(RpcError::UnknownMethod(method.to_string())),
         }
     }
@@ -3824,6 +3736,9 @@ impl EngineRpc {
         match method {
             methods::LIST_DIRECT_DEVICES => return self.list_direct_devices(),
             methods::RESOLVE_DIRECT_DEVICE => return self.resolve_direct_device(params),
+            methods::LIST_DIRECT_HOSTS => return self.list_direct_hosts(),
+            methods::ACTIVATE_DIRECT_HOST => return self.activate_direct_host(params),
+            methods::REMOVE_DIRECT_HOST => return self.remove_direct_host(params),
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
                 let child = self
@@ -4041,6 +3956,28 @@ impl RpcService for EngineRpc {
         if method == methods::DEVICE_STATS {
             return self.device_stats(params).await;
         }
+        // Discovery, a pasted string, and a host added from one (issue #436
+        // §2 and §3): the client half of direct sync, answered here because
+        // the engine knows the tailnet and owns a Tokio runtime. (A call that
+        // names another device as its target falls through to the forward
+        // below: a sweep is the tailnet of the device asked.) The rest of this
+        // device's own hosts needs no await, and is answered beside the other
+        // direct-sync calls.
+        let for_another = params
+            .get("targetDeviceId")
+            .and_then(|v| v.as_str())
+            .is_some_and(|target| target != self.doc_host.device_id());
+        if !for_another {
+            if method == methods::SCAN_DIRECT_HOSTS {
+                return crate::direct_hosts::scan_hosts().await;
+            }
+            if method == methods::VALIDATE_DIRECT_PAIRING {
+                return crate::direct_hosts::validate_pairing(params).await;
+            }
+            if method == methods::ADD_DIRECT_HOST {
+                return self.add_direct_host(params).await;
+            }
+        }
         // Device-addressed routing: forward calls that target another device over its
         // relay. The target compares the id to its own, so forwards cannot loop.
         if forwardable(method)
@@ -4142,9 +4079,7 @@ impl RpcService for EngineRpc {
         }
         if matches!(
             method,
-            methods::SIGN_OUT
-                | methods::SELECT_ORG
-                | methods::COMPLETE_AGENT_LOGIN
+            methods::COMPLETE_AGENT_LOGIN
                 | methods::ACTIVATE_AGENT_ACCOUNT
                 | methods::FORGET_AGENT_ACCOUNT
         ) {
@@ -4153,18 +4088,12 @@ impl RpcService for EngineRpc {
         if voice_remote::handles(method) {
             return self.voice_remote(method, params).await;
         }
-        // Signing out retires this device's plugin signing key first, while
-        // the session can still revoke it on the edge.
-        if method == methods::SIGN_OUT
-            && self.auth().is_ok_and(|auth| !auth.is_runner())
-            && let Some(plugins) = self.plugins.clone()
-        {
-            Box::pin(plugins.retire_signing_key()).await;
-        }
         if AuthRpc::handles(method) {
-            return AuthRpc::new(self.auth()?.clone())
-                .handle(method, params)
-                .await;
+            let auth = self
+                .auth
+                .clone()
+                .ok_or_else(|| RpcError::Failed("auth unavailable".into()))?;
+            return AuthRpc::new(auth).handle(method, params).await;
         }
         // Cloud device + credential vault: IPC-only (never in `forwardable`),
         // acting for this runtime's signed-in user against the edge. Boxed so
@@ -4928,6 +4857,9 @@ impl RpcService for EngineRpc {
             | methods::LIST_DELEGATED_TASKS
             | methods::LIST_DIRECT_DEVICES
             | methods::RESOLVE_DIRECT_DEVICE
+            | methods::LIST_DIRECT_HOSTS
+            | methods::ACTIVATE_DIRECT_HOST
+            | methods::REMOVE_DIRECT_HOST
             | methods::GET_ASYNC_DELEGATION
             | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),
             methods::STOP_WAITING => {
@@ -5256,11 +5188,6 @@ impl RpcService for EngineRpc {
             methods::START_TASK => Box::pin(self.start_task(params)).await,
             methods::LIST_TASKS => self.list_tasks(params),
             methods::SET_TASK_STATUS => self.set_task_status(params),
-            methods::LIST_MODEL_REGISTRY => self.list_model_registry(params),
-            methods::SET_MODEL_REGISTRY_ENTRY => {
-                Box::pin(self.set_model_registry_entry(params)).await
-            }
-            methods::DELETE_MODEL_REGISTRY_ENTRY => self.delete_model_registry_entry(params),
             methods::GET_BOT_MODEL_DEFAULT => self.get_bot_model_default(params),
             // The shared bot default (issue #85): the same gate a bot's own
             // binding has — the person's app, and the settings bot.
@@ -6790,7 +6717,9 @@ impl RpcService for EngineRpc {
             | methods::DESKTOP_FRAMES
             | methods::DESKTOP_TAKEOVER
             | methods::DESKTOP_INPUT
-            | methods::DESKTOP_SETTINGS => self.desktop_rpc(method, params).await,
+            | methods::DESKTOP_SETTINGS
+            | methods::DESKTOP_RUNTIME => self.desktop_rpc(method, params).await,
+            methods::BROWSER => self.browser_rpc(method, params).await,
             methods::RUN_COMMAND => {
                 let p: RunCommandParams = parse_params(params)?;
                 // Its chat's folder by default, when the chat runs here.
@@ -7999,8 +7928,6 @@ mod tests {
         assert!(!forwardable(methods::FOCUS_CHAT));
         assert!(!forwardable(methods::ENGINE_INFO));
         assert!(!forwardable(methods::ENGINE_READY));
-        // The bearer is for local clients only, never a remote device's ask.
-        assert!(!forwardable(methods::ACCESS_TOKEN));
         // An API key never leaves the device it was typed on: not forwarded,
         // not served to a peer through the relay, not an agent's to call.
         assert!(!forwardable(methods::ADD_AGENT_API_KEY));

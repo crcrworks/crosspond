@@ -1,13 +1,14 @@
 # Crosspond
 
-Control your coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Antigravity, Muse Code, fx) locally by default, with optional multi-device sync.
+Control your coding agents (Claude Code, Codex, Cursor, OpenCode, Devin, Grok, Hermes, Pi, Antigravity, Muse Code, fx) locally, and pair the machines you already trust to work across them.
 
 Crosspond is a **fork of [Zeron](https://github.com/zeronsh/zeron)** (MIT, © 2026 Wing), developed
 in the open at [crcrworks/crosspond](https://github.com/crcrworks/crosspond). The engine, the
 desktop shell and the mobile clients are Zeron's, renamed where a person sees them; the
-hosted edge, the WorkOS account machinery and the release feed stay upstream's, and the
-MVP is local-only. How the fork treats all of that is written down in
-[docs/EDGE-AND-ACCOUNTS.md](docs/EDGE-AND-ACCOUNTS.md) (decision: [ADR 0003](docs/adr/0003-keep-edge-and-accounts-optional.md)).
+hosted edge and the release feed stay upstream's. Crosspond has no accounts: a machine
+opens its own workspace, and another machine is reached by pairing with it (ADR 0083).
+How the fork treats all of that is written down in
+[docs/EDGE-AND-ACCOUNTS.md](docs/EDGE-AND-ACCOUNTS.md) (decision: [ADR 0003](docs/adr/0003-keep-edge-and-accounts-optional.md), reversed for Auth by [ADR 0083](docs/adr/0083-there-is-no-account.md)).
 
 *English | [简体中文](README.zh-CN.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [Español](README.es.md)*
 
@@ -40,17 +41,15 @@ zeron update      # update to the latest release
 zeron daemon start|stop|restart|status
 ```
 
-## Multi-device sync (optional)
+## Working across machines
 
-Sign in to start an agent on one device and follow or drive it from another:
-
-```bash
-zeron daemon stop
-zeron login        # or: zeron logout to return to local-only
-zeron daemon start
-```
-
-Devices signed in to the same account can read and write each other's workspace files, so only sign in devices you trust. Existing local sessions are never uploaded.
+Start an agent on one machine and follow or drive it from another by pairing
+them: **Settings → Devices** on the desktop prints a pairing string (or the
+other machine shows up on your tailnet, approved once at the host), and
+**Connect to a computer** on a phone takes it. The link is that machine's own
+certificate, pinned at pairing, and its own bearer — there is no account and
+no server in between, so pair only machines you trust. Unpairing forgets the
+link and this device's copy of that workspace; the host keeps its own data.
 
 ## Sponsors
 

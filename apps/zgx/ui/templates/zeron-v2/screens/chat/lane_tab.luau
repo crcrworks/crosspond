@@ -68,8 +68,20 @@ local function same(a: any, b: any): boolean
 end
 
 -- A read-only footer for a thread lane: the same details as the composer's
--- footer, with no picker controls or composer above it.
-local ThreadFooter = ui.component(function(props: { chat: string, view: any }): Node
+-- footer, with no picker controls or composer above it. It keeps the band the
+-- docked composer's footer keeps (`Dock.FOOTER` tall, `Dock.GAP` above the
+-- page's foot), and has no surface of its own either: the conversation runs
+-- under it, fading out through that band (the transcript's `foot`).
+--
+-- Its one action is Desktop (issue #515): a thread that runs a GUI machine
+-- needs a way in, and the footer is where the thread's own context already
+-- is. The rest of it stays display-only, and opening the tab starts nothing.
+local ThreadFooter = ui.component(function(props: {
+	chat: string,
+	view: any,
+	on_desktop: (() -> ())?,
+	can_desktop: (() -> boolean)?,
+}): Node
 	local session = props.view.session
 	local function fixed(): any
 		local s = session:get()
@@ -170,14 +182,14 @@ local ThreadFooter = ui.component(function(props: { chat: string, view: any }): 
 		absolute = true,
 		left = 0,
 		right = 0,
-		bottom = 8,
+		bottom = Dock.GAP,
 		px = "$space.6",
 		justify = "center",
 		ui.row {
 			w_full = true,
 			max_w = function(): number return prefs.conversation_width:get() end,
 			min_w = 0,
-			h = 32,
+			h = Dock.FOOTER,
 			gap = "$space.1",
 			items = "center",
 			ui.row {
@@ -231,6 +243,28 @@ local ThreadFooter = ui.component(function(props: { chat: string, view: any }): 
 				items = "center",
 				aria_hidden = true,
 				ContextUsage.Ring { fraction = context_fraction },
+			}),
+			-- (The one action: a thread that owns a GUI machine. It opens the
+			-- pane for this thread's chat; the pane never starts a machine.)
+			ui.show(props.can_desktop or function(): boolean
+				return props.on_desktop ~= nil
+			end, ds.Button {
+				id = `thread-desktop-{props.chat}`,
+				size = "xs",
+				tone = "ghost",
+				shrink = 0,
+				on_click = function()
+					if props.on_desktop then
+						props.on_desktop()
+					end
+				end,
+				Icon { name = "monitor", size = 12 },
+				ui.text {
+					function(): string
+						return ui.t("panel.desktop.open"):get()
+					end,
+					text_size = "$font.size.sm",
+				},
 			}),
 		},
 	}
@@ -1072,6 +1106,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		return if s and s.state ~= "missing" then s else nil
 	end
 	local pictures = ReplyImages.for_session(lane_session)
+	-- (A thread's read-only footer is the whole foot under its transcript.)
+	local footer_room = Dock.footer_room()
 	local sent_pictures = ReplyImages.for_attachments(function(): any
 		local s = lane_session()
 		if s then
@@ -1092,6 +1128,17 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 	local function home_session(): string?
 		local s = route.session:peek()
 		return if s then s.id else nil
+	end
+	-- A thread's GUI machine (issue #515): its lane opens the Desktop tab for
+	-- the thread's own chat, so the engine resolves that thread's task (or the
+	-- thread itself). The panel's `open_desktop` reuses a tab already showing
+	-- it; nothing here starts a machine.
+	local function open_thread_desktop()
+		local panel: any = require("@app/screens/shell/boundary").load("@app/screens/panel")
+		local home = home_session()
+		if panel and panel.open_desktop and home then
+			(panel.open_desktop :: any)(home, chat)
+		end
 	end
 	local function open_link(target: string)
 		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
@@ -1146,8 +1193,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		draft = view.draft,
 		offset = offset,
 		keep = anchor,
-		foot = if tab.kind == "subagent" then nil else room.foot,
-		foot_target = if tab.kind == "subagent" then nil else room.foot_target,
+		-- (A thread's lane has no composer: its read-only footer is the whole
+		-- foot, and the conversation ends and fades at that line. A side
+		-- chat's is its composer's, docked over it.)
+		foot = if tab.kind == "subagent" then footer_room.foot else room.foot,
+		foot_target = if tab.kind == "subagent" then footer_room.foot_target else room.foot_target,
 		beside = if tab.kind == "subagent"
 			then nil
 			else function(): number?
@@ -1208,7 +1258,15 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			relative = true,
 			transcript,
 			find.Bar(),
-			ThreadFooter { chat = chat, view = view },
+			ThreadFooter {
+				chat = chat,
+				view = view,
+				on_desktop = open_thread_desktop,
+				can_desktop = function(): boolean
+					local s = view.session:get()
+					return s ~= nil and s.bot_thread == true
+				end,
+			},
 		}
 	end
 	return ui.column {

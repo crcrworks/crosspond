@@ -4,9 +4,13 @@
 -- draws as it would a real one.
 --
 -- What a test sets, by the first tab the viewer makes:
---   `M.first_stage("none" | "connecting" | "connected" | "expired" | "error" | "stopped")`
+--   `M.first_stage("none" | "connecting" | "connected" | "expired" | "error" | "stopped" | "provisioning")`
 --   `M.first_taken(true)`            whether the person holds the input
 --   `M.first_size(w, h)`             the machine's own resolution
+--   `M.first_runtime({...})`         the runtime a `provisioning` stage is
+--                                    waiting for (issue #474): `{state,
+--                                    received, total, version}`, as the engine's
+--                                    `DesktopRuntime` answers
 -- What a test reads (`ui.state`):
 --   test_desktop_calls               "open:1,takeover:true,input:pointer:640:320,…"
 --   test_desktop_map                 the last mapped point, "x,y"
@@ -33,6 +37,7 @@ local function state_of(tab: string): any
 		stage = ui.state(`test_desktop_stage_{tab}`, "none"),
 		taken = ui.state(`test_desktop_taken_{tab}`, false),
 		size = ui.state(`test_desktop_size_{tab}`, { width = 1280, height = 800 }),
+		runtime = ui.state(`test_desktop_runtime_{tab}`, nil),
 		tab = tab,
 	}
 end
@@ -74,6 +79,12 @@ function M.first_size(width: number, height: number)
 	end
 end
 
+function M.first_runtime(runtime: any)
+	for _, s in pairs(published) do
+		s.runtime:set(runtime)
+	end
+end
+
 function M.state(tab: string): any
 	local s = published[tab]
 	if not s then
@@ -95,6 +106,9 @@ function M.state(tab: string): any
 				width = size.width,
 				height = size.height,
 				owner = "task-test",
+				-- (`:get`, not `:peek`: a runtime that moves — a download's
+				-- progress — is what redraws the pane, issue #474.)
+				runtime = s.runtime:get(),
 				reason = if stage == "error" then "the display refused a read" else nil,
 			}
 		end,

@@ -32,7 +32,6 @@ search.index(M.ID, ui.t("settings.general.title"), ui.t("settings.general.terms"
 	{ key = "close_panel", title = ui.t("settings.general.close_panel.label"), terms = ui.t("settings.general.close_panel.terms") },
 	{ key = "keep_running", title = ui.t("settings.general.keep_running.label"), terms = ui.t("settings.general.keep_running.terms") },
 	{ key = "hide_emails", title = ui.t("settings.general.hide_emails.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.hide_emails.terms") },
-	{ key = "keep_chats_local", title = ui.t("settings.general.keep_chats_local.label"), section = ui.t("settings.general.privacy"), terms = ui.t("settings.general.keep_chats_local.terms") },
 	{ key = "thread_naming", title = ui.t("settings.general.thread_naming.label"), terms = ui.t("settings.general.thread_naming.terms") },
 	{ key = "async_delegation", title = ui.t("settings.general.async_delegation.label"), terms = ui.t("settings.general.async_delegation.terms") },
 	{ key = "worktrees", title = ui.t("settings.general.worktrees.label"), section = ui.t("settings.general.git"), terms = ui.t("settings.general.worktrees.terms") },
@@ -80,24 +79,7 @@ local function load(name: string, method: string, into: State<any>)
 	end)
 end
 
--- Whether this device keeps its chats local while signed in (the host's,
--- beside the engine: it decides which workspace the engine opens).
-local keep_local = ui.state("settings_keep_chats_local", nil :: boolean?)
-
-local function set_keep_local(on: boolean)
-	local before = keep_local:peek()
-	keep_local:set(on)
-	-- The engine starts again on the other workspace; the window reconnects.
-	host.call("account.keep_chats_local", on):after(function() end, function(err: any)
-		keep_local:set(before)
-		toast.show { title = ui.t("settings.engine.couldnt_save"):get(), body = says(err.message):get(), tone = "danger" }
-	end)
-end
-
 local function load_all()
-	host.call("account.keeps_chats_local"):after(function(on: any)
-		keep_local:set(on == true)
-	end, function() end)
 	load("credit", "GetCommitCredit", credit)
 	load("delegation", "GetAsyncDelegation", delegation)
 	load("worktrees", "GetWorktreeSettings", worktrees)
@@ -130,13 +112,13 @@ local function send_mode_row(): Node
 	return ui.component(function(): Node
 		-- (What the person chose here: nil is the built-in default, and the
 		-- track shows the mode that will actually bite.)
-		local choice = ui.use_state(send_mode.now:get().settings or "queue")
+		local choice = ui.use_state(send_mode.now:get().settings or send_mode.DEFAULT)
 		local seen = ui.use_state("")
 		-- (The last value this row wrote, so only a person's pick writes: a
 		-- value the engine sent never turns into a second write.)
-		local wrote = ui.use_state(send_mode.now:get().settings or "queue")
+		local wrote = ui.use_state(send_mode.now:get().settings or send_mode.DEFAULT)
 		ui.effect(function()
-			local held = send_mode.now:get().settings or "queue"
+			local held = send_mode.now:get().settings or send_mode.DEFAULT
 			if held == seen:peek() then
 				return
 			end
@@ -156,7 +138,7 @@ local function send_mode_row(): Node
 					body = says(err.message):get(),
 					tone = "danger",
 				}
-				local held = send_mode.now:peek().settings or "queue"
+				local held = send_mode.now:peek().settings or send_mode.DEFAULT
 				wrote:set(held)
 				choice:set(held)
 				send_mode.load()
@@ -325,7 +307,7 @@ function M.view(): Node
 				row("send_mode", {
 					label = ui.t("settings.general.send_mode.label"),
 					description = function()
-						return if send_mode.now:get().settings == "steer"
+						return if send_mode.now:get().resolved == "steer"
 							then ui.t("settings.general.send_mode.steer_description"):get()
 							else ui.t("settings.general.send_mode.queue_description"):get()
 					end,
@@ -375,13 +357,6 @@ function M.view(): Node
 					label = ui.t("settings.general.hide_emails.label"),
 					description = ui.t("settings.general.hide_emails.description"),
 					control = ds.Switch { value = prefs.hide_emails, label = ui.t("settings.general.hide_emails.label") },
-				}),
-				row("keep_chats_local", {
-					label = ui.t("settings.general.keep_chats_local.label"),
-					description = ui.t("settings.general.keep_chats_local.description"),
-					control = engine_switch(ui.t("settings.general.keep_chats_local.label"), function(): boolean?
-						return keep_local:get()
-					end, set_keep_local),
 				}),
 			},
 		},

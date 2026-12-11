@@ -900,7 +900,7 @@ pub(crate) struct RawBot {
     thread_limits: zeron_proto::BotThreadLimits,
     /// How a message sent while this bot's turn runs reaches it (issue #428).
     /// Absent is not chosen here: this device's setting, then the built-in
-    /// default (queue). An unknown word from a newer peer is no choice either
+    /// default (steer). An unknown word from a newer peer is no choice either
     /// (`lenient_send_mode`), so it reads as unset rather than refusing the
     /// whole row.
     #[serde(default, deserialize_with = "lenient_send_mode")]

@@ -1,22 +1,17 @@
-//! Settings → Bots (issue #37, ADR 0022, issue #243): every bot on one page —
-//! the model its own turns run — and this device's model catalog (the model
-//! registry), with a selection that retunes several bots at once. The page
-//! writes through the same calls the composer's picker and the settings bot
-//! make (`SetBotBinding`, `SetModelRegistryEntry`, `DeleteModelRegistryEntry`);
-//! the host here notes each one. The catalog is a catalog: a subbot's model
-//! configuration picks from it, and no entry of it decides what a thread runs
-//! (ADR 0046, issue #243).
+//! Settings → Bots (issue #37, ADR 0022): every bot on one page — the model its
+//! own turns run — with a selection that retunes several bots at once, the
+//! device's shared bot default, its thread limits and its workflow roles. The
+//! page writes through the same calls the composer's picker and the settings bot
+//! make (`SetBotBinding`, `SetBotModelDefault`, `SetRoleBinding`); the host here
+//! notes each one.
+//!
+//! The named **Model catalog** that stood on this page is gone (issue #475):
+//! roles pick a model directly (issue #387) and a subbot carries its own model
+//! configuration, so catalog entries were a second name for the same thing.
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
 use zgx_script::{ScriptHost, Value, testing::TestApp};
-
-/// The entries `models.list` answers with: the fixture's two, as the engine
-/// serialises them.
-const ENTRIES: &str = r#"{"entries":[
-    {"id":"m1","label":"implementation","harness":"claude-code","model":"opus-4.5","reasoning":"high"},
-    {"id":"m2","label":"review","botId":"Umi","harness":"pi"}
-]}"#;
 
 /// What the host was asked: the action's name and its arguments, in order.
 type Calls = Rc<RefCell<Vec<(String, String)>>>;
@@ -39,11 +34,6 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
     let seen = calls.clone();
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::new(runtime, path.clone());
-        let listed = Value::from_json(ENTRIES).unwrap();
-        host.async_action("models.list", move |_| {
-            let answer = listed.clone();
-            async move { Ok(answer) }
-        });
         // The device's shared bot default (issue #85) starts unset: the card
         // says Agent default, and a write echoes what it stored — or, when it
         // refuses, says why by name and stores nothing.
@@ -97,8 +87,6 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
             }
         });
         for name in [
-            "models.set",
-            "models.remove",
             "sessions.set_bot_binding",
             "sessions.rename_bot",
             "roles.set",
@@ -164,14 +152,7 @@ fn pick(app: &mut TestApp, handle: &str, agent: &str, model: &str) {
 
 /// The shell on Settings, its pages as it lists them.
 fn shell() -> TestApp {
-    let app = TestApp::new(|runtime| {
-        let host = ScriptHost::new(runtime, ui_dir().join("shell_fixture.luau"));
-        host.async_action("models.list", |_| {
-            let answer = Value::from_json(ENTRIES).unwrap();
-            async move { Ok(answer) }
-        });
-        host
-    });
+    let app = TestApp::new(|runtime| ScriptHost::new(runtime, ui_dir().join("shell_fixture.luau")));
     app.ui.scene.borrow_mut().resize(1200., 900.);
     app.frames(30);
     assert!(
@@ -200,22 +181,15 @@ fn settings_lists_the_bots_page_and_it_opens_over_every_bot() {
     // The page, beside the other settings pages, over every bot at once.
     assert!(tree.contains("Every bot this profile knows"), "{tree}");
     assert!(tree.contains("Sora") && tree.contains("Umi"), "{tree}");
-    // The catalog's entries, and whose each is (the tree is cut short before
-    // the page's second section, so the rows are found, not read).
+    // Issue #475: the named Model catalog is gone from the page, and with it
+    // the entries and the form that made one.
     assert!(
-        app.find("role:button \"Delete implementation\"").is_some(),
-        "the shared entry is not listed: {}",
-        app.tree()
+        app.find("#setting-catalog").is_none(),
+        "the removed Model catalog section is still here: {tree}"
     );
     assert!(
-        app.find("role:button \"Delete review\"").is_some(),
-        "Umi's own entry is not listed: {}",
-        app.tree()
-    );
-    assert!(
-        app.find("#setting-catalog >> \"Every bot\"").is_some(),
-        "the shared entry's scope: {}",
-        app.tree()
+        app.find("#settings-bots-add").is_none(),
+        "the removed add form is still here: {tree}"
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
@@ -303,102 +277,6 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
     assert_eq!(wrote[1]["harness"], "pi");
     assert_eq!(wrote[1]["model"], "plan");
     // (Kite was not selected: it keeps what it runs.)
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-#[test]
-fn a_catalog_entry_is_deleted_from_where_it_is_listed() {
-    let (mut app, calls) = page();
-    app.click("#settings-bots-remove-m2");
-    app.frames(20);
-    assert!(
-        waited(&mut app, &calls, "models.remove", 1),
-        "nothing was removed: {:?}",
-        calls.borrow()
-    );
-    let removed = called(&calls, "models.remove");
-    // With its scope: the engine must not have to guess whose entry it was.
-    assert_eq!(removed[0]["entry"], "m2");
-    assert_eq!(removed[0]["bot"], "Umi");
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-#[test]
-fn a_catalog_entry_is_added_from_the_page() {
-    let (mut app, calls) = page();
-    app.fill("role:textbox \"Name\"", "review");
-    app.frames(10);
-    assert!(
-        app.tree().contains("review"),
-        "the field holds what was typed: {}",
-        app.tree()
-    );
-    app.click("#settings-bots-add-model");
-    app.frames(20);
-    pick(
-        &mut app,
-        "#settings-bots-add-model",
-        "Claude Code",
-        "Sonnet 5",
-    );
-    app.frames(10);
-    app.click("#settings-bots-add-scope");
-    app.frames(20);
-    // (The option's role: the bots table has a "Kite" of its own.)
-    app.click("role:menuitem \"Kite\"");
-    app.frames(10);
-    app.click("#settings-bots-add");
-    app.frames(20);
-    let wait = waited(&mut app, &calls, "models.set", 1);
-    assert!(
-        wait,
-        "nothing was added: {:?}\n{}",
-        calls.borrow(),
-        app.tree()
-    );
-    let wrote = called(&calls, "models.set");
-    assert_eq!(wrote[0]["label"], "review");
-    assert_eq!(wrote[0]["botId"], "Kite");
-    assert_eq!(wrote[0]["harness"], "claude-code");
-    assert_eq!(wrote[0]["model"], "sonnet-5");
-    assert!(app.error().is_none(), "{:?}", app.error());
-}
-
-/// Issue #243: the catalog is a catalog — an emptied one says so, and the page
-/// has no thread half to fall back to (a thread runs the subbot it was started
-/// as, so nothing here names what a spawn runs).
-#[test]
-fn an_empty_catalog_says_so_and_the_page_has_no_thread_models() {
-    let (mut app, _calls) = page();
-    assert!(
-        app.host.run_command("test.bots_settings_no_entries"),
-        "no command test.bots_settings_no_entries"
-    );
-    app.frames(20);
-    let tree = app.tree();
-    assert!(
-        app.find("#setting-catalog >> \"Nothing here yet.\"")
-            .is_some(),
-        "an emptied catalog does not say so: {tree}"
-    );
-    // Nothing is listed as an entry; the add form's field is the only thing
-    // there.
-    assert!(
-        app.find("role:button \"Delete implementation\"").is_none(),
-        "{tree}"
-    );
-    // No thread-default rows, no purpose labels: those were the routing this
-    // issue removed.
-    assert!(
-        app.find("#settings-bots-default-thread").is_none(),
-        "{tree}"
-    );
-    assert!(
-        app.find("#settings-bots-default-shared").is_none(),
-        "{tree}"
-    );
-    assert!(!tree.contains("Thread default model"), "{tree}");
-    assert!(!tree.contains("Purpose labels"), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 

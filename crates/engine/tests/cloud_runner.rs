@@ -636,14 +636,11 @@ async fn runner_auth_is_signed_in_and_mints_signed_monotonic_tokens() {
     }
     assert_eq!(auth.user_id().as_deref(), Some(USER));
     assert!(auth.is_runner());
-    assert!(!auth.workos_enabled());
     assert_eq!(
         Engine::initial_workspace_scope(&auth),
         zeron_proto::WorkspaceScope::Synced
     );
-    // Sign-out is meaningless for a runner.
-    auth.sign_out();
-    assert!(auth.state().is_signed_in());
+    // A runner has no session file: its identity is the enrolled key.
     assert!(!rig.data_dir.join("session.json").exists());
 
     // Single-flight: concurrent consumers share one signed request.

@@ -29,36 +29,10 @@
 
 local M = {}
 
--- Who's signed in (ui/account/auth), for the pages' cookie profile: one
--- per account, as the shipping app keeps a profile per workspace identity
--- (crates/ui browser/profile.rs), so sign-ins never bleed between accounts;
--- signed out, the device's own.
-local auth: any = nil
-do
-	local ok, found = pcall(function(): any
-		return (require :: any)("@account/auth")
-	end)
-	if ok then
-		auth = found
-	end
-end
-
--- The profile now (followed): nil while the launch is still reading the
--- Keychain, as a page made then would take the device's profile for the
--- whole run and the account's sign-ins would seem lost.
-function M.profile(): string?
-	local ok, account = pcall(function(): any
-		return if auth and auth.account then auth.account:get() else nil
-	end)
-	if ok and type(account) == "table" then
-		if account.state == "restoring" then
-			return nil
-		end
-		local user = account.user
-		if type(user) == "table" and type(user.id) == "string" and user.id ~= "" then
-			return `zeron-{user.id}`
-		end
-	end
+-- The cookie profile a page's sign-ins live in. It used to be the
+-- account's (one per workspace identity, so sign-ins never bled between
+-- accounts); with no account there is one profile, this device's.
+function M.profile(): string
 	return "zeron-local"
 end
 

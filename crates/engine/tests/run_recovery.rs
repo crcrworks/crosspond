@@ -932,7 +932,6 @@ fn assemble_signed_out(dir: &std::path::Path, scope: WorkspaceScope) -> EngineCo
             .expect("engine core assembles");
     core.sessions.set_ipc_port(27699);
     let mut config = AuthConfig::new("http://127.0.0.1:9", dir.join("auth"));
-    config.workos_client_id = Some("client_test".into());
     let auth = Auth::new(config);
     assert!(matches!(auth.state(), AuthState::SignedOut));
     core.set_auth(auth);

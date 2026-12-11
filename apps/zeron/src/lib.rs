@@ -15,8 +15,7 @@ pub mod plugin_cli;
 
 pub use engine_commands::run_engine_command;
 pub use zeron_cli::{
-    DEFAULT_EDGE_URL, DEFAULT_WORKOS_CLIENT_ID, edge_url_from_env, init_logging,
-    long_running_setup, open_log_file, paths, workos_client_id_from_env,
+    DEFAULT_EDGE_URL, edge_url_from_env, init_logging, long_running_setup, open_log_file, paths,
 };
 
 /// mimalloc, macOS only: libmalloc never returns the streaming churn's
@@ -37,22 +36,39 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
     // (Every way an engine starts here resolves its configuration first.)
     #[cfg(target_os = "macos")]
     zeron_engine::heap::set_trim(allocator::trim);
-    // Dev-mode bearer (no WorkOS): an explicit token enables sync.
+    // A dev bearer is the only way a local engine joins the hosted edge.
     let edge_token = std::env::var("ZERON_EDGE_TOKEN").ok();
     zeron_engine::EngineConfig {
         data_dir: paths::data_dir(),
         edge_url: edge_url_from_env(),
         ipc_port: zeron_cli::ipc_port_from_env(),
         default_harness: harness_from_env(),
-        // WorkOS mode: the signed-in session's org wins; ZERON_ORG_ID (dev
-        // default "dev-org") scopes the workspace room otherwise.
+        // ZERON_ORG_ID (dev default "dev-org") scopes the workspace room; a
+        // Cloud runner's enrolled org wins over it.
         org_id: std::env::var("ZERON_ORG_ID").ok(),
-        // Real auth against production by default; see
-        // `workos_client_id_from_env` for the dev-mode escape hatches.
-        workos_client_id: workos_client_id_from_env(&edge_token),
         edge_token,
         direct: direct_serve_from_env(),
+        // A device that works *through* a host rather than serving one
+        // (issue #436 §3): the interface's Settings → Devices keeps the list,
+        // and this is the string it would dial if one were named here.
+        direct_host: direct_host_from_env(),
+        direct_hosts_file: std::env::var("ZERON_DIRECT_HOSTS_FILE")
+            .ok()
+            .map(|path| path.trim().to_owned())
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from),
     }
+}
+
+/// `ZERON_DIRECT_HOST`: the `crosspond-sync://…` string this engine dials
+/// instead of the edge. Unset, the engine reads the host its own book marks
+/// active (`<data dir>/direct-hosts.json`, written by `ActivateDirectHost`),
+/// so switching hosts needs no environment at all.
+fn direct_host_from_env() -> Option<String> {
+    std::env::var("ZERON_DIRECT_HOST")
+        .ok()
+        .map(|host| host.trim().to_owned())
+        .filter(|host| !host.is_empty())
 }
 
 /// Direct sync (ADR 0038), opt-in: `ZERON_DIRECT_SYNC=1` (or an explicit

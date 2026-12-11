@@ -77,6 +77,23 @@ local status = require("@self/status")
 
 local M = {}
 
+-- A bot's chats, in the order its branch draws them: newest first by when
+-- each last moved (its last message, else when it was made), the id as the
+-- tiebreak. The same rule the sidebar's branch and the Dashboard's
+-- conversations read them by (issue #259), so a step through the sidebar's
+-- chats goes the way they are drawn.
+function M.chats_in_order(chats: { Chat }): { Chat }
+	local out: { Chat } = table.clone(chats)
+	table.sort(out, function(a: Chat, b: Chat): boolean
+		local x, y = a.updated or a.created or 0, b.updated or b.created or 0
+		if x ~= y then
+			return x > y
+		end
+		return a.id < b.id
+	end)
+	return out
+end
+
 export type Bot = {
 	id: string,
 	name: string,
@@ -376,15 +393,7 @@ function M.BotBranch(props: BranchProps): Node
 	-- when the branch was first built.)
 	local function listed(): { Chat }
 		local now = props.chats
-		local out: { Chat } = table.clone(if now then now() else {})
-		table.sort(out, function(a: Chat, b: Chat): boolean
-			local x, y = a.updated or a.created or 0, b.updated or b.created or 0
-			if x ~= y then
-				return x > y
-			end
-			return a.id < b.id
-		end)
-		return out
+		return M.chats_in_order(if now then now() else {})
 	end
 	-- (Its chats, followed in place, so a chat made under the bot appears —
 	-- in its own place, newest first — without the row being built again.)

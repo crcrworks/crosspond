@@ -1441,13 +1441,13 @@ mod tests {
 
         let reached = Arc::new(AtomicUsize::new(0));
         let guard = super::RelayGuard { inner: Arc::new(Echo(reached.clone())), device: None };
-        assert!(crate::local_only(methods::ACCESS_TOKEN));
+        assert!(crate::local_only(methods::GET_DIRECT_SYNC));
         match guard
-            .handle(methods::ACCESS_TOKEN, serde_json::json!({}))
+            .handle(methods::GET_DIRECT_SYNC, serde_json::json!({}))
             .await
         {
             Err(crate::RpcError::Failed(message)) => assert!(message.contains("local IPC")),
-            _ => panic!("a peer must never get the device's bearer"),
+            _ => panic!("a peer must never get this device's pairing string"),
         }
         assert_eq!(
             reached.load(Ordering::SeqCst),
@@ -1455,18 +1455,14 @@ mod tests {
             "refused before the service"
         );
 
-        for method in [
-            methods::LIST_HARNESSES,
-            methods::AUTH_STATUS,
-            methods::SIGN_IN,
-        ] {
+        for method in [methods::LIST_HARNESSES, methods::AUTH_STATUS] {
             assert!(!crate::local_only(method));
             match guard.handle(method, serde_json::json!({})).await {
                 Ok(RpcReply::Value(value)) => assert_eq!(value, serde_json::json!(method)),
                 _ => panic!("{method} passes through the relay unchanged"),
             }
         }
-        assert_eq!(reached.load(Ordering::SeqCst), 3);
+        assert_eq!(reached.load(Ordering::SeqCst), 2);
     }
 
     /// R6/R25: a peer device can't allow a plugin here, mint a review, sign,

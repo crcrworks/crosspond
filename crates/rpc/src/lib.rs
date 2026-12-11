@@ -351,10 +351,10 @@ pub mod methods {
     /// `SetBotSendMode {botId, mode: "queue" | "steer" | nil}` → the bot row:
     /// what a message sent while one of this bot's turns runs does (issue
     /// #428), written whole. `nil` (or absent) hands the choice back to this
-    /// device's [`Self::SET_SEND_MODE`], which is the built-in default (queue)
-    /// when nobody chose there either — so every bot behaves as it always
-    /// has until somebody chooses otherwise. Refused by name: an unknown or
-    /// archived bot, and a word that is not a mode.
+    /// device's [`Self::SET_SEND_MODE`], which is the built-in default (steer)
+    /// when nobody chose there either — so a row that chose nothing steers the
+    /// running turn unless the person picks Queue somewhere. Refused by name:
+    /// an unknown or archived bot, and a word that is not a mode.
     ///
     /// The person's, like the bot's limits: a bot choosing how its own
     /// mid-turn messages arrive is a decision about how it is driven, which
@@ -497,23 +497,6 @@ pub mod methods {
     /// refused by name with the number actually enforced. A named `chatId` is a
     /// retry, not a new chat: it is neither created again nor counted.
     pub const NEW_BOT_CONVERSATION: &str = "NewBotConversation";
-    /// `ListModelRegistry {}` → `{entries}`: the device's model catalog
-    /// (design 3.7.5, issue #33; a catalog rather than a router since issue
-    /// #243), shared and per-bot. The harness catalog is the universe; an entry
-    /// is one selection from it, and what a subbot's model configuration picks.
-    pub const LIST_MODEL_REGISTRY: &str = "ListModelRegistry";
-    /// `SetModelRegistryEntry {entry}` → the stored entry: register (or retune)
-    /// a catalog entry — `{id?, label, botId?, harness, model?, reasoning?}` —
-    /// naming a harness, model and effort this device actually offers. Open to
-    /// the person's app and to bots (a bot's own conversation arranges shared
-    /// entries or its own; never another bot's). Refused by name, never
-    /// guessed: a model the harness does not declare is not registered, and an
-    /// entry decides no thread's model (issue #243).
-    pub const SET_MODEL_REGISTRY_ENTRY: &str = "SetModelRegistryEntry";
-    /// `DeleteModelRegistryEntry {entry, botId?}` → the entry that went.
-    /// `entry` names one by id, a unique id prefix, or its label; threads
-    /// already running keep what they were started on.
-    pub const DELETE_MODEL_REGISTRY_ENTRY: &str = "DeleteModelRegistryEntry";
     /// `GetBotModelDefault {}` → `{backend}`: the device's **shared bot
     /// default** (issue #85) — the binding a bot whose own binding pins no
     /// model runs in its conversation, above the harness's own default.
@@ -946,6 +929,34 @@ pub mod methods {
     /// revoke a paired device (`{deviceId}` → `{ok}`). A person's click on
     /// the host machine ([`LIST_DIRECT_DEVICES`]'s peer).
     pub const RESOLVE_DIRECT_DEVICE: &str = "ResolveDirectDevice";
+    /// The Crosspond hosts this machine can see on its tailnet (issue #436
+    /// §2): `{}` → `{hosts: [{name, host, port, platform, url}], provider}`,
+    /// `provider` `"tailscale"` or `"none"`. Listing only: a person still
+    /// approves each pairing. Answered where the tailnet is, so another
+    /// device's answer is that device's sweep (`{targetDeviceId?}`).
+    pub const SCAN_DIRECT_HOSTS: &str = "ScanDirectHosts";
+    /// What a pasted `crosspond-sync://…` string claims: `{pairing}` →
+    /// `{host, port, name, url, reachable, problem?}`. The string is a
+    /// credential, so it is never echoed; a string with no `name=` takes the
+    /// name the host's `/healthz` answers, so a manual pairing names the
+    /// machine too (issue #436 §4).
+    pub const VALIDATE_DIRECT_PAIRING: &str = "ValidateDirectPairing";
+    /// The hosts *this device* paired with (issue #436 §3): `{}` →
+    /// `{hosts: [{id, name, address, platform?, active, seenAt?}], active?}`.
+    /// A row never carries its pairing string, which is a credential; this
+    /// device's own book alone ([`crate::local_only`]), so a peer cannot read
+    /// one.
+    pub const LIST_DIRECT_HOSTS: &str = "ListDirectHosts";
+    /// Add a host from a pasted `crosspond-sync://…` string
+    /// (`{pairing, name?, platform?}` → the row), or replace the row at the
+    /// same address.
+    pub const ADD_DIRECT_HOST: &str = "AddDirectHost";
+    /// Work with one of them from now on: `{id}` → `{ok, active}`. The
+    /// engine dials the active host when it starts.
+    pub const ACTIVATE_DIRECT_HOST: &str = "ActivateDirectHost";
+    /// Forget one: `{id}` → `{ok}`. Its string goes with it; the host's own
+    /// list is unchanged (that is the host's `ResolveDirectDevice`).
+    pub const REMOVE_DIRECT_HOST: &str = "RemoveDirectHost";
     /// Readiness barrier for the engine runtime. The call completes once stores
     /// and journals are assembled, or fails with the assembly error.
     pub const ENGINE_READY: &str = "EngineReady";
@@ -967,30 +978,6 @@ pub mod methods {
     /// `{"quiesced":true}` or `{"quiesced":false,"busy":"<why>"}`.
     pub const QUIESCE_FOR_SLEEP: &str = "QuiesceForSleep";
     pub const AUTH_STATUS: &str = "AuthStatus";
-    // AuthRpc mutations (feature-inventory §2 AuthRpc; IPC-only).
-    pub const SIGN_IN: &str = "SignIn";
-    pub const SIGN_IN_HEADLESS: &str = "SignInHeadless";
-    pub const COMPLETE_SIGN_IN: &str = "CompleteSignIn";
-    pub const SIGN_OUT: &str = "SignOut";
-    /// The signed-in session's current bearer, for a local client that calls
-    /// the edge as the user itself (zgx's account calls): `{}` →
-    /// `{token, expiresAt?}` (unix seconds). Refreshed as the engine's own
-    /// calls refresh; the refresh token never leaves the engine. Local IPC
-    /// only ([`crate::local_only`]): the device-room relay refuses it.
-    pub const ACCESS_TOKEN: &str = "AccessToken";
-    /// `{}` → `{url}`: a fresh interactive sign-in (as `SignIn`) whose
-    /// exchange leaves the engine a one-time step-up ticket, kept in memory
-    /// and never handed out. Needed before `DeleteAccount`.
-    pub const STEP_UP: &str = "StepUp";
-    /// `{confirm}` (the account's email) → `{ok: true}`, or `{ok: false,
-    /// error, message, organization?}`: the engine deletes the account at
-    /// the edge with its step-up ticket. `error` is `step_up_required` (run
-    /// `StepUp`, then retry), `signed_out`, `offline`, `invalid`,
-    /// `last_admin` (with `organization`), `busy` or `upstream`.
-    pub const DELETE_ACCOUNT: &str = "DeleteAccount";
-    pub const LIST_ORGS: &str = "ListOrgs";
-    pub const CREATE_ORG: &str = "CreateOrg";
-    pub const SELECT_ORG: &str = "SelectOrg";
     /// One-time local→synced profile import: what's importable (unary).
     pub const LOCAL_IMPORT_STATUS: &str = "LocalImportStatus";
     /// One-time local→synced profile import: run it (stream of progress items).
@@ -1036,7 +1023,7 @@ pub mod methods {
     /// `SetSendMode {mode: "queue" | "steer" | nil}` → the status
     /// `GetSendMode` answers: this device's default for plain chats, and what
     /// a bot that chose nothing follows. `nil` clears it back to the built-in
-    /// default (queue). The person's, not an agent's — the choice is how a
+    /// default (steer). The person's, not an agent's — the choice is how a
     /// person drives the turn that is running.
     pub const SET_SEND_MODE: &str = "SetSendMode";
     /// The device's browse roots: home plus mounted drives/volumes.
@@ -1183,6 +1170,22 @@ pub mod methods {
     pub const DESKTOP_INPUT: &str = "DesktopInput";
     /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
     pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
+    /// `{fetch: bool}` → `RuntimeStatus`: the runtime a GUI machine runs on
+    /// (issue #474) — its pinned version, whether an explicit setting, the
+    /// fetched copy or `PATH` is what a start would use, and how a bootstrap
+    /// is going. `fetch` asks for the pinned release to be downloaded now
+    /// (what a start does on its own when nothing is installed); without it
+    /// this never touches the network, so a pane can ask freely.
+    pub const DESKTOP_RUNTIME: &str = "DesktopRuntime";
+    /// `{action, tab?, url?, ref?, text?, key?, …, owner?}` → `BrowserReply`:
+    /// a bot's browser tabs in the app that shows them (issue #472). The
+    /// engine resolves the owner from the calling chat and reaches the app's
+    /// own door (`browser-host.json`), so a name in the call grants nothing;
+    /// `list` and `open` come back with the caller's tabs, `snapshot` with a
+    /// bounded tree of refs, and an act with the one line it did. A page is
+    /// never addressed by JavaScript or a coordinate: only by a ref the app
+    /// handed out, which its next change retires.
+    pub const BROWSER: &str = "Browser";
     /// Checkout-diff stream for the target device's chats (DataRpc,
     /// relay-forwardable — diffs are produced where the checkout lives).
     pub const WATCH_CHECKOUT_DIFFS: &str = "WatchCheckoutDiffs";
@@ -1598,20 +1601,23 @@ pub mod methods {
 pub fn local_only(method: &str) -> bool {
     matches!(
         method,
-        methods::ACCESS_TOKEN
-            | methods::STEP_UP
-            // This device's background engine: whether it outlives its app.
+        // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
             // This host's direct-sync pairing string carries its bearer: a
             // paired peer asking through the relay would be handed the
             // credential the relay itself authenticates with.
             | methods::GET_DIRECT_SYNC
+            // This device's paired hosts: every row is a host this device may
+            // dial, and the book behind them is a credential store.
+            | methods::LIST_DIRECT_HOSTS
+            | methods::ADD_DIRECT_HOST
+            | methods::ACTIVATE_DIRECT_HOST
+            | methods::REMOVE_DIRECT_HOST
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
             // An API key typed into this device's app: stored here alone.
             | methods::ADD_AGENT_API_KEY
-            | methods::DELETE_ACCOUNT
             | methods::REVIEW_TEMPLATE
             // Plugins: authoring, tools and the window's channel stay this
             // device's. Your other devices may list, review, allow, turn
@@ -1730,6 +1736,8 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::WATCH_DEVICES
             | methods::DEVICE_STATS
             | methods::LIST_DIRECT_DEVICES
+            | methods::SCAN_DIRECT_HOSTS
+            | methods::VALIDATE_DIRECT_PAIRING
             | methods::WATCH_SPACES
             | methods::WATCH_CHATS
             | methods::WATCH_SESSIONS
@@ -1775,14 +1783,6 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::START_TASK
             | methods::LIST_TASKS
             | methods::SET_TASK_STATUS
-            // The model registry a thread can be started from (issue #33).
-            // Registration is deliberately machine-operable: settings work is
-            // delegated to a bot, so a settings bot registers and retunes
-            // entries over IPC rather than through a UI only. The engine
-            // scopes an agent's write to shared entries or its own bot's.
-            | methods::LIST_MODEL_REGISTRY
-            | methods::SET_MODEL_REGISTRY_ENTRY
-            | methods::DELETE_MODEL_REGISTRY_ENTRY
             // A bot's own automations: its standing wirings, made and read from
             // its own conversation (ADR 0017). The engine's gate pins every one
             // of these to the bot whose conversation is calling, so an agent
@@ -1849,6 +1849,13 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::DESKTOP_STATUS
             | methods::DESKTOP_STOP
             | methods::DESKTOP_TICKET
+            | methods::DESKTOP_RUNTIME
+            // A bot's browser tabs (issue #472): the pages the app shows,
+            // asked through its own loopback door. The engine takes the owner
+            // from the calling chat, so a tab named in the call is still only
+            // that chat's, and the pages run this app's scripts, never a
+            // caller's JavaScript.
+            | methods::BROWSER
             // Searching its own memory: an agent reads the topic files with its
             // own file tools anyway (they are ordinary files in its home), so
             // this is a ranking, not a new reach. The engine scopes it to the
@@ -2773,12 +2780,6 @@ mod tests {
             methods::UPDATE_PLUGIN,
             methods::UPDATE_TEMPLATE,
             methods::APPLY_UPDATE,
-            methods::ACCESS_TOKEN,
-            methods::STEP_UP,
-            methods::DELETE_ACCOUNT,
-            methods::SIGN_IN,
-            methods::COMPLETE_SIGN_IN,
-            methods::SIGN_OUT,
             methods::SET_PLUGIN_OFF,
             methods::REMOVE_PLUGIN,
             methods::SET_BUILTIN_PLUGINS,
@@ -2835,7 +2836,7 @@ mod tests {
         }
 
         let app = connect_ws(&url, Some(&tokens.full)).await.unwrap();
-        for method in [methods::DECIDE_PLUGIN, methods::ACCESS_TOKEN] {
+        for method in [methods::DECIDE_PLUGIN, methods::REVIEW_TEMPLATE] {
             let asked = app.call(method, serde_json::json!({})).await.unwrap();
             assert_eq!(asked, serde_json::json!("Local"), "{method}");
         }
@@ -3016,10 +3017,6 @@ mod tests {
             &serde_json::json!({})
         ));
         assert!(peer_refused(methods::SIGN_PLUGIN, &serde_json::json!({})));
-        assert!(peer_refused(
-            methods::DELETE_ACCOUNT,
-            &serde_json::json!({})
-        ));
     }
 
     /// What a consent window sends another device is never an agent's: no

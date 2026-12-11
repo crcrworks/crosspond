@@ -33,17 +33,9 @@ zeron update      # 更新到最新版本
 zeron daemon start|stop|restart|status
 ```
 
-## 多设备同步（可选）
+## 在多台机器上工作
 
-登录后，可以在一台设备上起 agent，换另一台设备接着看、接着操作：
-
-```bash
-zeron daemon stop
-zeron login        # 或者 zeron logout 切回纯本地模式
-zeron daemon start
-```
-
-登录同一账号的设备可以读写彼此工作区里的文件，所以只登录你信任的设备。已有的本地会话不会被上传。
+在一台机器上启动的 agent，可以从另一台机器接着看、接着操作——把两台机器配对即可。桌面端的 **设置 → Devices** 会显示配对字符串（在同一 tailnet 上也可以直接在主机端批准），手机端的 **Connect to a computer** 接收它。连接用的是那台机器自己的证书（配对时固定）和它自己的 bearer，既没有账号，也没有中间服务器；只配对信任的机器。解除配对会忘掉这条链路和本机上的副本，主机上的数据仍归主机所有。
 
 ## 赞助
 

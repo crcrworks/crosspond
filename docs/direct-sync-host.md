@@ -87,33 +87,18 @@ read first:
 
 | Startup condition | `WorkspaceScope` | Direct sync |
 | --- | --- | --- |
-| WorkOS enabled, no saved `session.json` | `Local` | Served |
-| Saved `session.json`, chats kept on this device (`keep-chats-local`) | `Local` | Served |
-| Saved `session.json` **and** an organization chosen | `Synced` | Served, beside the account's rooms |
-| Saved `session.json` with **no organization chosen** | `Local` | Served |
-| WorkOS disabled (development build) | `Development` | Served |
+| No account, no dev bearer (every install) | `Local` | Served |
+| Enrolled Cloud machine (`runner.json`) | `Synced` | Served, beside its own rooms |
+| Explicit dev bearer (`ZERON_EDGE_TOKEN`) | `Development` | Served |
 
-A local profile (the default for a host that never signs in) serves the same
-rooms a signed-in one does: direct sync does not need an account. The stores it
-serves are `{data dir}/profiles/local/`; the identity is
-`{data dir}/local-profile.json`.
+There is no account to sign into and no organization to choose (ADR 0083): a
+host serves its local profile, `{data dir}/profiles/local/` (its identity is
+`{data dir}/local-profile.json`), and that is the whole story. `ZERON_EDGE_TOKEN`
+still selects `Development` for a rig, and an enrolled Cloud machine is `Synced`
+for its own org.
 
-Signing in is optional for a host, and so is choosing a workspace: assembly
-never waits for either ([ADR 0042](adr/0042-the-runtime-assembles-without-an-account.md)),
-so a host serves the local profile whether it has no saved session at all or a
-saved session whose account never picked an organization. The local profile is
-the case unless the account has an organization chosen and the
-`keep-chats-local` marker is absent — Settings → "Keep chats on this device"
-writes `{data dir}/keep-chats-local` and restarts the engine.
-
-When the account is signed in and an organization is chosen later, the app
-restarts the engine into the synced workspace: its chats move to
-`{data dir}/orgs/<org>/<user>/`, and chats made while it was local stay in the
-local profile. A host that never signs in never sees that transition.
-
-Do not hand-edit `session.json` on a production data directory to force a scope:
-sign in / out (`zeron login`, `zeron logout`, with the engine stopped) or use the
-setting.
+A `session.json` left by a build that had accounts is ignored, never hand-edited
+into a scope: `zeron logout` (with the engine stopped) removes one.
 
 ## 3. "The port answers, but nothing assembles"
 
@@ -134,11 +119,8 @@ instead of waiting:
 ERROR zeron_engine: engine assembly failed error=…
 ```
 
-`zeron headless` behaves the same: it serves the local profile even when
-`session.json` names an account that has not chosen a workspace, instead of
-prompting for sign-in and exiting (what it did before ADR 0042). Sign in
-(`zeron login`, with the engine stopped) only when the host should serve the
-account's synced workspace instead.
+`zeron headless` behaves the same: it serves the local profile, and never
+prompts for sign-in (which no longer exists; what it did before ADR 0042).
 
 ## 4. Checking a host
 
@@ -203,3 +185,105 @@ their own.
 If (1) is missing, the log says why before anything else: look for
 `engine profile resolved workspace_scope=…` (which profile it opened), then
 `engine assembly failed error=…` (a runtime that could not open).
+
+## 6. A device that works through a host
+
+The other end of the same seam: an engine with no listener and no account
+dials a host instead of the edge — the same pinned certificate, the same
+bearer, the same rooms (`EdgeConfig::paired_host`). The string comes from
+`ZERON_DIRECT_HOST`, or from the host book the app keeps for that device
+(`<data dir>/direct-hosts.json`, mode 0600): a list of the hosts it paired
+with and which one is active.
+
+| Setting | Meaning |
+| --- | --- |
+| `ZERON_DIRECT_HOST=<string>` | Dial this `crosspond-sync://…` host. Unset, the book's active host is dialed, and with no book the engine is offline. |
+| `ZERON_DIRECT_HOSTS_FILE=<path>` | Keep the book here instead of `<data dir>/direct-hosts.json`. |
+
+The app writes that book; nothing else should. Its RPC surface, all answered
+over this device's own IPC only (a row can dial a host, so a peer never reads
+one, and no row carries a pairing string back):
+
+- `ListDirectHosts` → `{hosts: [{id, name, address, platform?, active, seenAt?}], active?, applies}`
+  — `applies` is false when this engine dials an edge instead (an account, or
+  its own listener), so a screen can say a switch waits rather than looking done
+- `AddDirectHost {pairing, name?, platform?}` — parsed first, then read once
+  through its own pin: a host that answers gets `seenAt` now; one that is
+  asleep is still stored
+- `ActivateDirectHost {id}` — the one the next start dials
+- `RemoveDirectHost {id}`
+- `ValidateDirectPairing {pairing}` → `{host, port, name, url, reachable, problem?}`,
+  read through the string's own pin, so a certificate that is not the one the
+  string names is `reachable: false`
+- `ScanDirectHosts` → `{hosts: [{name, host, port, platform, url}], provider}`,
+  the tailnet's Crosspond hosts (`provider: "none"` when there is no tailnet)
+
+Switching hosts restarts the engine: it dials the active host as it starts, so
+a switch is one `engine.restart` after `ActivateDirectHost`.
+
+The app side of both ends lives in Settings → Devices: **Pairing** (the host's
+asks, its devices, and a Revoke behind a confirm), **Direct sync** (the
+pairing string, as before), and **Computers you work with** (the paired hosts
+with Switch and Forget, a tailnet Scan, and the paste sheet). The sidebar's
+foot names this computer by the same machine name its device row does, never
+`"Local"` (issue #436 §4).
+
+## 7. Phones: the same book, and pairing by approval
+
+Both phone apps keep the book ADR 0081 gave the desktop, each in its own
+secure storage (ADR 0082):
+
+| | iOS | Android |
+| --- | --- | --- |
+| The book | Keychain item `sh.zeron.ios` / `direct-hosts` (the one host before this lived in `/ direct-host`, migrated on first read) | `DirectHostStore`, sealed with a Keystore key (preferences file `direct`) |
+| Several hosts | `DirectHostBook {hosts, active}` | `DirectHostBook(hosts, active)` |
+| Where | Settings → Devices → **Hosts** | Settings → **Hosts** (also on the welcome page, signed out) |
+
+One host is active (ADR 0038's one authority is the client, not the list):
+switching writes the book's active entry and restarts the client on that host,
+so what a person sees after a switch is what a relaunch shows. Removing the
+host in use hands over to the next one; removing the last is the old unpair.
+`Credentials.Direct` is persisted on both (the bearer only — the address, pin
+and name are the book's), so a launch with no account opens the active host.
+
+### Pairing without a string
+
+A phone that can reach a host but has no string asks it to pair (ADR 0077 §2,
+ADR 0082):
+
+1. It reads the host's `/healthz` (unauthenticated) for the machine name, the
+   port and the host's **pin**. A pin is public — every pairing string prints
+   it — so this is not a secret being handed out.
+2. It posts `/direct/pair-requests` with its own name and platform, pinned to
+   that certificate, and polls every 3 s with the ask's `requestId` +
+   `requestSecret` for up to the host's own `PAIR_APPROVAL_WAIT` (120 s).
+3. A person at the host approves the row in its Settings → Devices, and the
+   next poll collects the bearer minted for that device.
+
+A phone has no Tailscale CLI, so the sweep is empty on a device and the way in
+is an address someone tells you:
+
+- **iOS**: Settings → Devices → Hosts → **Add by Address…**, or **Find a
+  Host…** (the sweep, for a build that can see a tailnet).
+- **Android**: Settings → Hosts → **Find a host**.
+
+The address is typed (a LAN or tailnet one), the phone asks who is there
+(`identify_direct_host` / `identifyDirectHost`), and a host that publishes a
+pin is asked to pair. Both apps fall back to the paste sheet for a host older
+than this.
+
+The host list deletes any row, not only the one in use (iOS: swipe it;
+Android: Remove), and removing the last one clears the pairing's bearer as
+well — an account's tokens are a separate slot and stay. A removed host's
+local store (`core/direct/<host:port>`) goes with it whether or not it was
+the one in use, so re-pairing the same address starts clean.
+
+An address is typed strictly, because a misread one fails as "nothing
+answered" and reads as a network fault: IPv6 is written the way a URL writes
+it (`[::1]:47821`), a bare `::1` is refused rather than read as host `""` and
+port `1`, and `host:notaport` is refused rather than taken as the default
+port.
+
+Android 17 keeps an app off the local network until it is allowed there, so
+opening the Hosts page asks for `ACCESS_LOCAL_NETWORK` once
+(`ui/LocalNetworkAccess.kt`); a denial leaves the direct link on the relay.

@@ -15,6 +15,12 @@
 --   api.search_url(words, engine)  the search's address
 --   api.allowed(url)            an http(s) address with a host and no credentials
 --   api.host_of(url)            its host, for a title with none
+--   api.changed(web)            the page navigated, or its DOM moved on: the
+--                               host retires the refs it handed out
+--   api.taken_over(web, on)     the person has the page, or lets it go
+--   api.shown(web, on)          the tab shows in the panel, or was switched
+--                               away from (the host's `browser.*` actions,
+--                               src/browser.rs; a bot's tab, issue #472)
 
 local M = {}
 
@@ -174,6 +180,35 @@ function M.resolve(input: string, engine: string?): (string?, string?, boolean?)
 		return url, err, false
 	end
 	return M.search_url(text, engine), nil, true
+end
+
+-- One host action, one-way (nothing waits on it): the module's own door, so
+-- a fixture can stand in for the host (`ui.fake_host`).
+function M.host_call(name: string, arg: any)
+	local called = ui.call(name, arg)
+	if type(called) == "table" and called.after then
+		called:after(function() end, function() end)
+	end
+end
+
+-- The host's own (src/browser.rs): a bot's page's refs, and who may act on
+-- it.
+function M.changed(web: string)
+	if web ~= "" then
+		M.host_call("browser.changed", { web = web })
+	end
+end
+
+function M.taken_over(web: string, on: boolean)
+	if web ~= "" then
+		M.host_call("browser.takeover", { web = web, on = on })
+	end
+end
+
+function M.shown(web: string, on: boolean)
+	if web ~= "" then
+		M.host_call("browser.shown", { web = web, shown = on })
+	end
 end
 
 function M.allowed(url: string): boolean

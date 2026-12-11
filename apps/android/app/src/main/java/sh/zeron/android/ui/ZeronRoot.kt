@@ -79,12 +79,30 @@ fun ZeronRoot(model: AppModel) {
             val client by model.client.collectAsState()
             Box(Modifier.fillMaxSize()) {
                 AnimatedContent(client != null, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "root") { signedIn ->
-                    if (signedIn) MainNav(model) else SignInScreen(model)
+                    if (signedIn) MainNav(model) else SignInHostsGate(model)
                 }
                 // Mic prompt, keep-awake and the off-stage "call ended" snackbar.
                 sh.zeron.android.voice.VoiceHost(model.voice)
             }
         }
+    }
+}
+
+/**
+ * Signed out: the welcome page, with the hosts this phone paired with one tap
+ * away. A phone that paired before (and whose host did not start, say) lands
+ * back here, and "Connect to a computer" is where that pairing is.
+ */
+@Composable
+private fun SignInHostsGate(model: AppModel) {
+    var hosts by remember { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = hosts) { hosts = false }
+    if (hosts) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            DirectHostsScreen(model, onBack = { hosts = false }, onPaired = { hosts = false })
+        }
+    } else {
+        SignInScreen(model, onConnectToHost = { hosts = true })
     }
 }
 
@@ -102,6 +120,7 @@ object Routes {
     const val BILLING = "billing"
     const val CLOUD_REPOS = "cloud-repos"
     const val ACCOUNTS = "accounts/{target}?signin={signin}"
+    const val HOSTS = "hosts"
     const val WELCOME = "welcome?step={step}"
     const val TERMINAL = "terminal/{chat}?id={id}"
     const val SUBAGENT = "subagent/{parent}/{doc}?title={title}&running={running}"
@@ -398,7 +417,13 @@ private fun androidx.navigation.NavGraphBuilder.settingsGraph(
                 onOpenProviders = { nav.navigate(Routes.providers(null)) },
                 onOpenCloud = { nav.navigate(Routes.CLOUD) },
                 onOpenBilling = { nav.navigate(Routes.BILLING) },
+                onOpenHosts = { nav.navigate(Routes.HOSTS) },
             )
+        }
+    }
+    composable(Routes.HOSTS) {
+        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            DirectHostsScreen(model, onBack = ::back)
         }
     }
     composable(Routes.ARCHIVED) {

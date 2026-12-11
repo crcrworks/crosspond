@@ -78,7 +78,7 @@ use serde_json::{Value as Json, json};
 use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Value};
 
-use crate::auth::{edge, edge_bytes, encode_path, text};
+use crate::auth::text;
 use crate::engine;
 use crate::plugins::{json_value, value_json};
 
@@ -121,175 +121,26 @@ const ENGINE_METHODS: &[&str] = &[
     // 0038): read-only, answered by this device's own engine. The string is a
     // credential — the page masks it, and it never goes to a log.
     "GetDirectSync",
+    // Direct sync's other half (issue #436): the devices this host lets in and
+    // the pairing asks waiting for a person, the hosts this device paired with
+    // (and which one it works through), the tailnet's discovery sweep, and what
+    // a pasted pairing string claims.
+    "ListDirectDevices",
+    "ResolveDirectDevice",
+    "ScanDirectHosts",
+    "ValidateDirectPairing",
+    "ListDirectHosts",
+    "AddDirectHost",
+    "ActivateDirectHost",
+    "RemoveDirectHost",
 ];
 
 pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
-    host.async_action("account.me", |_| {
-        let allowed = crate::plugins::preview::refuse("account.me");
-        async move {
-            allowed?;
-            me("GET", None).await
-        }
-    });
-    host.async_action("account.rename", |name| {
-        let body = json!({ "name": text(&name) });
-        {
-            let allowed = crate::plugins::preview::refuse("account.rename");
-            async move {
-                allowed?;
-                me("PATCH", Some(body)).await
-            }
-        }
-    });
-    host.async_action("account.set_title", |title| {
-        let body = json!({ "title": text(&title) });
-        {
-            let allowed = crate::plugins::preview::refuse("account.set_title");
-            async move {
-                allowed?;
-                me("PATCH", Some(body)).await
-            }
-        }
-    });
-    host.async_action("account.photo_size", |args| {
-        let path = args.field("path").map(text).unwrap_or_default();
-        {
-            let allowed = crate::plugins::preview::refuse("account.photo_size");
-            async move {
-                allowed?;
-                let (w, h) = off_thread(move || picture(&path).map(|(w, h, _)| (w, h)))
-                    .await
-                    .ok_or("failed")??;
-                Ok(Value::record([
-                    ("w", Value::from(w as f64)),
-                    ("h", Value::from(h as f64)),
-                ]))
-            }
-        }
-    });
-    host.async_action("account.set_photo", |args| {
-        let path = args.field("path").map(text).unwrap_or_default();
-        let num = |key: &str| args.field(key).and_then(Value::as_f64).unwrap_or(0.0);
-        let (x, y, side) = (num("x"), num("y"), num("side"));
-        {
-            let allowed = crate::plugins::preview::refuse("account.set_photo");
-            async move {
-                allowed?;
-                let png = off_thread(move || square_png(&path, x, y, side))
-                    .await
-                    .ok_or("failed")??;
-            match edge_bytes("PUT", "/auth/me/photo".into(), png, "image/png").await? {
-                (200, body) => Ok(me_value(&body)),
-                (413, _) => Err("too_large".into()),
-                (status, body) => Err(outcome(status, &body).into()),
-            }
-            }
-        }
-    });
-    host.async_action("account.photo_file", |args| {
-        let url = args.field("url").map(text).unwrap_or_default();
-        {
-            let allowed = crate::plugins::preview::refuse("account.photo_file");
-            async move {
-                allowed?;
-            let Some(dir) = engine::data_dir().map(|d| d.join("photos")) else {
-                return Ok(Value::Nil);
-            };
-            let fetched = off_thread(move || photo_file(&dir, &url)).await;
-            Ok(match fetched {
-                Some(Ok(path)) => Value::from(path.to_string_lossy().as_ref()),
-                _ => Value::Nil,
-            })
-            }
-        }
-    });
-    // An image for something of yours (a project's icon): the square cut
-    // as a photo's is, smaller (a tile is never past 128 points), kept by
-    // the edge beside the photos; its public URL.
-    host.async_action("account.upload_image", |args| {
-        let path = args.field("path").map(text).unwrap_or_default();
-        let num = |key: &str| args.field(key).and_then(Value::as_f64).unwrap_or(0.0);
-        let (x, y, side) = (num("x"), num("y"), num("side"));
-        {
-            let allowed = crate::plugins::preview::refuse("account.upload_image");
-            async move {
-                allowed?;
-                let png = off_thread(move || square_png_at(&path, x, y, side, &[IMAGE_SIDE, 192]))
-                    .await
-                    .ok_or("failed")??;
-            match edge_bytes("PUT", "/auth/me/images".into(), png, "image/png").await? {
-                    (200, body) => body["url"]
-                        .as_str()
-                        .map(Value::from)
-                        .ok_or_else(|| "failed".to_string()),
-                (413, _) => Err("too_large".into()),
-                // An edge without images of yours yet (production, before
-                // its deploy): said plainly, so an emoji or a color is chosen.
-                (404 | 405, _) => Err("unavailable".into()),
-                (status, body) => Err(outcome(status, &body).into()),
-            }
-            }
-        }
-    });
-    // One of those let go of (replaced): only an image of the edge's own,
-    // by its key; anything else is left alone.
-    host.async_action("account.delete_image", |args| {
-        let url = args.field("url").map(text).unwrap_or_default();
-        {
-            let allowed = crate::plugins::preview::refuse("account.delete_image");
-            async move {
-                allowed?;
-            let Some(key) = image_key(&url) else {
-                return Ok(Value::Bool(false));
-            };
-            match edge("DELETE", format!("/auth/me/images/{key}"), None).await? {
-                (200, _) => Ok(Value::Bool(true)),
-                _ => Ok(Value::Bool(false)),
-            }
-            }
-        }
-    });
-    host.async_action("account.remove_photo", |_| {
-        let allowed = crate::plugins::preview::refuse("account.remove_photo");
-        async move {
-            allowed?;
-        match edge("DELETE", "/auth/me/photo".into(), None).await? {
-            (200, body) => Ok(me_value(&body)),
-            (status, body) => Err(outcome(status, &body).into()),
-        }
-        }
-    });
-    // Deleting the account is the engine's, with the ticket of a sign-in
-    // made just now (R16): the bearer alone can't, so no local agent can.
-    host.async_action("account.delete", |args| {
-        let confirm = args.field("confirm").map(text).unwrap_or_default();
-        {
-            let allowed = crate::plugins::preview::refuse("account.delete");
-            async move {
-            allowed?;
-                delete_account(&confirm)
-                    .await
-                    .map(|()| Value::Bool(true))
-                    .map_err(String::from)
-            }
-        }
-    });
-    host.async_action("account.delete_signed_in", |args| {
-        let confirm = args.field("confirm").map(text).unwrap_or_default();
-        {
-            let allowed = crate::plugins::preview::refuse("account.delete_signed_in");
-            async move {
-            allowed?;
-                delete_signed_in(&confirm)
-                    .await
-                    .map(|()| Value::Bool(true))
-                    .map_err(String::from)
-            }
-        }
-    });
-    host.action("account.cancel_step_up", |_| {
-        STEP_UP.with(|n| n.set(n.get() + 1));
-    });
+    // This device's plugin/template signing key and the keys it knows, taken
+    // from the engine. A key is a key: there is no account around it any
+    // more, and a package is verified by its own signature (ADR 0083,
+    // issue #436 phase 4). The edge's profile, organizations, members,
+    // invitations, photos and account deletion went with it.
     host.async_action("account.signing_keys", |_| {
         let allowed = crate::plugins::preview::refuse("account.signing_keys");
         async move {
@@ -318,82 +169,6 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             }
         }
     });
-    host.async_action("account.members", |org| {
-        let path = format!("/auth/orgs/{}/members", encode_path(&text(&org)));
-        {
-            let allowed = crate::plugins::preview::refuse("account.members");
-            async move {
-                allowed?;
-                list(path, "members").await
-            }
-        }
-    });
-    host.async_action("account.invitations", |org| {
-        let path = format!("/auth/orgs/{}/invitations", encode_path(&text(&org)));
-        {
-            let allowed = crate::plugins::preview::refuse("account.invitations");
-            async move {
-                allowed?;
-                list(path, "invitations").await
-            }
-        }
-    });
-    host.async_action("account.remove_member", |args| {
-        let path = item(&args, "members", None);
-        {
-            let allowed = crate::plugins::preview::refuse("account.remove_member");
-            async move {
-                allowed?;
-                done("DELETE", path, None).await
-            }
-        }
-    });
-    host.async_action("account.set_role", |args| {
-        let path = item(&args, "members", None);
-        let body = json!({ "role": args.field("role").map(text).unwrap_or_default() });
-        {
-            let allowed = crate::plugins::preview::refuse("account.set_role");
-            async move {
-                allowed?;
-                done("PATCH", path, Some(body)).await
-            }
-        }
-    });
-    host.async_action("account.revoke_invite", |args| {
-        let path = item(&args, "invitations", None);
-        {
-            let allowed = crate::plugins::preview::refuse("account.revoke_invite");
-            async move {
-                allowed?;
-                done("DELETE", path, None).await
-            }
-        }
-    });
-    host.async_action("account.resend_invite", |args| {
-        let path = item(&args, "invitations", Some("resend"));
-        {
-            let allowed = crate::plugins::preview::refuse("account.resend_invite");
-            async move {
-                allowed?;
-                done("POST", path, None).await
-            }
-        }
-    });
-    host.async_action("account.rename_org", |args| {
-        let org = args.field("organization_id").map(text).unwrap_or_default();
-        let path = format!("/auth/orgs/{}", encode_path(&org));
-        let body = json!({ "name": args.field("name").map(text).unwrap_or_default() });
-        {
-            let allowed = crate::plugins::preview::refuse("account.rename_org");
-            async move {
-                allowed?;
-                done("PATCH", path, Some(body)).await
-            }
-        }
-    });
-    // Banners are the engine's (crates/engine desktop_notify): it reads
-    // these three from `ui-settings.json` in its data folder whenever one
-    // is due, so a change here applies to the next.
     host.async_action("notifications.get", |_| async {
         // None yet: the engine's defaults (all on). There but unreadable:
         // said, not answered with defaults that aren't what it holds.
@@ -517,6 +292,156 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                         engine::outcome(&error).into()
                     }
                 })
+        }
+    });
+    install_direct_sync(host);
+}
+
+/// The words an engine too old for a method (or away) is answered with, so a
+/// page says what to do instead of "failed".
+fn engine_word(error: &str) -> String {
+    if error.to_ascii_lowercase().contains("unknown method") {
+        "outdated".into()
+    } else {
+        engine::outcome(error).into()
+    }
+}
+
+/// Settings → Devices' direct-sync calls (ADR 0038, ADR 0077, issue #436):
+/// this device's own engine answers all of them, `method` a key of
+/// [`ENGINE_METHODS`], `params` its arguments. Registered once so the page
+/// has one promise per action rather than one Rust closure per method.
+fn install_direct_sync(host: &ScriptHost) {
+    // The host's side: the devices this machine lets in, and the pairing asks
+    // waiting for a person (issue #436 §4). The list never carries a bearer.
+    host.async_action("settings.direct_devices", |_| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_devices");
+        async move {
+            allowed?;
+            engine::get()
+                .call("ListDirectDevices", json!({}))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    // A person's decision on the host: approve (`{requestId, approve: true}`)
+    // or refuse one ask, or revoke one paired device (`{deviceId}`).
+    host.async_action("settings.resolve_direct_device", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.resolve_direct_device");
+        let id = args.field("id").map(text).unwrap_or_default();
+        // (`approve` absent is a revoke; a request id with `approve: false`
+        // is a refusal. The page says which of the three it is asking.)
+        let kind = args.field("kind").map(text).unwrap_or_default();
+        async move {
+            allowed?;
+            if id.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            let params = match kind.as_str() {
+                "approve" => json!({ "requestId": id, "approve": true }),
+                "refuse" => json!({ "requestId": id, "approve": false }),
+                _ => json!({ "deviceId": id }),
+            };
+            engine::get()
+                .call("ResolveDirectDevice", params)
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    // The device's side: the hosts this machine paired with, which one it
+    // works through, and the discovery sweep and paste validation that fill
+    // the list (issue #436 §2, §3).
+    host.async_action("settings.direct_hosts", |_| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_hosts");
+        async move {
+            allowed?;
+            engine::get()
+                .call("ListDirectHosts", json!({}))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.direct_discover", |_| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_discover");
+        async move {
+            allowed?;
+            engine::get()
+                .call("ScanDirectHosts", json!({}))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.direct_validate", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_validate");
+        let pairing = args.field("pairing").map(text).unwrap_or_default();
+        async move {
+            allowed?;
+            if pairing.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            engine::get()
+                .call("ValidateDirectPairing", json!({ "pairing": pairing }))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.add_direct_host", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.add_direct_host");
+        let pairing = args.field("pairing").map(text).unwrap_or_default();
+        let name = args.field("name").map(text).filter(|n| !n.trim().is_empty());
+        let platform = args.field("platform").map(text).filter(|p| !p.trim().is_empty());
+        async move {
+            allowed?;
+            if pairing.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            let mut params = json!({ "pairing": pairing });
+            if let Some(name) = name {
+                params["name"] = Json::String(name);
+            }
+            if let Some(platform) = platform {
+                params["platform"] = Json::String(platform);
+            }
+            engine::get()
+                .call("AddDirectHost", params)
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.activate_direct_host", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.activate_direct_host");
+        let id = args.field("id").map(text).unwrap_or_default();
+        async move {
+            allowed?;
+            if id.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            engine::get()
+                .call("ActivateDirectHost", json!({ "id": id }))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.remove_direct_host", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.remove_direct_host");
+        let id = args.field("id").map(text).unwrap_or_default();
+        async move {
+            allowed?;
+            if id.trim().is_empty() {
+                return Err("invalid".to_string());
+            }
+            engine::get()
+                .call("RemoveDirectHost", json!({ "id": id }))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
         }
     });
 }
@@ -770,284 +695,6 @@ fn sound_file(data: &[u8]) -> Option<std::path::PathBuf> {
 }
 
 /// `/auth/orgs/{organization_id}/{kind}/{id}[/{then}]`.
-fn item(args: &Value, kind: &str, then: Option<&str>) -> String {
-    let org = args.field("organization_id").map(text).unwrap_or_default();
-    let id = args.field("id").map(text).unwrap_or_default();
-    let mut path = format!(
-        "/auth/orgs/{}/{kind}/{}",
-        encode_path(&org),
-        encode_path(&id)
-    );
-    if let Some(then) = then {
-        path.push('/');
-        path.push_str(then);
-    }
-    path
-}
-
-thread_local! {
-    /// Which wait for a sign-in again is the live one: cancelling moves it on.
-    static STEP_UP: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-/// How long a sign-in again is waited for (the engine keeps its ticket 10
-/// minutes at most), and how often the deletion is tried meanwhile (each try
-/// is the engine's alone until the ticket lands: it asks the edge nothing).
-const STEP_UP_WAIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-const STEP_UP_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// The engine's `DeleteAccount`, once.
-async fn delete_account(confirm: &str) -> Result<(), Outcome> {
-    let answer = engine::get()
-        .call("DeleteAccount", json!({ "confirm": confirm }))
-        .await
-        // (An RPC error: the engine itself didn't answer.)
-        .map_err(|error| engine::outcome(&error))?;
-    delete_answer(&answer)
-}
-
-/// Signs in again (the engine's `StepUp` page, in the browser), then deletes
-/// once that sign-in lands: tried every second until it does, it's
-/// cancelled, or ten minutes pass.
-async fn delete_signed_in(confirm: &str) -> Result<(), Outcome> {
-    let live = STEP_UP.with(|n| {
-        n.set(n.get() + 1);
-        n.get()
-    });
-    let answer = engine::get()
-        .call("StepUp", json!({}))
-        .await
-        .map_err(|error| engine::outcome(&error))?;
-    let url = answer["url"].as_str().unwrap_or_default();
-    if !url.starts_with("https://") {
-        return Err("failed");
-    }
-    if let Err(error) = crate::auth::open_sign_in(url) {
-        eprintln!("zeron-zgx: account: the browser didn't open: {error}");
-        return Err("failed");
-    }
-    let until = std::time::Instant::now() + STEP_UP_WAIT;
-    loop {
-        zgx::timer::sleep(STEP_UP_EVERY).await;
-        if STEP_UP.with(std::cell::Cell::get) != live {
-            return Err("cancelled");
-        }
-        match delete_account(confirm).await {
-            Err("step_up_required") if std::time::Instant::now() < until => {}
-            Err("step_up_required") => return Err("timed_out"),
-            other => return other,
-        }
-    }
-}
-
-/// `DeleteAccount`'s answer: `{ok: true}`, or `{ok: false, error}` with the
-/// engine's code, as the word the page says.
-fn delete_answer(answer: &Json) -> Result<(), Outcome> {
-    if answer["ok"].as_bool() == Some(true) {
-        return Ok(());
-    }
-    Err(match answer["error"].as_str().unwrap_or_default() {
-        "step_up_required" => "step_up_required",
-        "signed_out" => "signed_out",
-        "offline" => "offline",
-        "invalid" => "invalid",
-        "last_admin" => "last_admin",
-        "busy" => "busy",
-        // Anything else on the edge: nothing was deleted, and the same
-        // ticket still works.
-        "upstream" => "try_again",
-        _ => "failed",
-    })
-}
-
-/// What a refusal says, by its status and the edge's word.
-fn outcome(status: u16, body: &Json) -> Outcome {
-    match (status, body["error"].as_str()) {
-        (400, Some("self")) => "self",
-        (400, _) => "invalid",
-        (409, Some("exists")) => "exists",
-        (409, _) => "not_found",
-        (403, _) => "refused",
-        (404, _) => "not_found",
-        (429, _) => "rate_limited",
-        _ => "failed",
-    }
-}
-
-/// The account's profile, read or changed.
-async fn me(method: &'static str, body: Option<Json>) -> Result<Value, String> {
-    match edge(method, "/auth/me".into(), body).await? {
-        (200, me) => Ok(me_value(&me)),
-        (status, body) => Err(outcome(status, &body).into()),
-    }
-}
-
-/// The edge's `Me` as the scripts read it.
-fn me_value(me: &Json) -> Value {
-    let str = |key: &str| me[key].as_str().map_or(Value::Nil, Value::from);
-    Value::record([
-        ("first_name", str("firstName")),
-        ("last_name", str("lastName")),
-        ("name", str("name")),
-        ("email", str("email")),
-        ("title", str("title")),
-        ("avatar", str("avatar")),
-    ])
-}
-
-/// The largest picture read for a photo.
-const PHOTO_MAX_BYTES: u64 = 64 * 1024 * 1024;
-/// A photo's side, at most, in pixels; and the edge's largest.
-const PHOTO_SIDE: u32 = 512;
-const PHOTO_MAX_UPLOAD: usize = 1_000_000;
-
-/// A picture's size and straight RGBA pixels.
-fn picture(path: &str) -> Result<(u32, u32, Vec<u8>), String> {
-    if !std::path::Path::new(path).is_absolute() {
-        return Err("invalid".into());
-    }
-    let meta = std::fs::metadata(path).map_err(|_| "not_found".to_string())?;
-    if meta.len() > PHOTO_MAX_BYTES {
-        return Err("too_large".into());
-    }
-    let bytes = std::fs::read(path).map_err(|_| "failed".to_string())?;
-    let image = zgx_gpu::assets::decode_image(&bytes).map_err(|_| "invalid".to_string())?;
-    Ok((image.width(), image.height(), image.pixels().to_vec()))
-}
-
-/// An uploaded image's side, at most (a tile's largest, 64 points, at 2x
-/// and some).
-const IMAGE_SIDE: u32 = 256;
-
-/// The edge's key in one of its image URLs (`…/auth/avatars/<32 hex>`).
-fn image_key(url: &str) -> Option<&str> {
-    let key = url
-        .strip_prefix("https://")?
-        .split_once("/auth/avatars/")?
-        .1;
-    (key.len() == 32 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(key)
-}
-
-/// The largest photo fetched.
-const PHOTO_FETCH_MAX: u64 = 4 * 1024 * 1024;
-
-/// `url`'s photo as a file under `dir`: kept by the URL's hash (a photo's URL
-/// never changes what it shows), fetched the first time. https only.
-fn photo_file(dir: &std::path::Path, url: &str) -> Result<std::path::PathBuf, String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    if !url.starts_with("https://") || url.chars().any(char::is_control) {
-        return Err("invalid".into());
-    }
-    let name: String = Sha256::digest(url.as_bytes())
-        .iter()
-        .take(16)
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    let path = dir.join(format!("{name}.img"));
-    if path.is_file() {
-        return Ok(path);
-    }
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(15))
-        .user_agent("zeron-zgx")
-        .build();
-    let response = agent.get(url).call().map_err(|_| "failed".to_string())?;
-    if !response
-        .content_type()
-        .to_ascii_lowercase()
-        .starts_with("image/")
-    {
-        return Err("invalid".into());
-    }
-    let mut bytes = Vec::new();
-    response
-        .into_reader()
-        .take(PHOTO_FETCH_MAX + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "failed".to_string())?;
-    if bytes.is_empty() || bytes.len() as u64 > PHOTO_FETCH_MAX {
-        return Err("too_large".into());
-    }
-    std::fs::create_dir_all(dir).map_err(|_| "failed".to_string())?;
-    // (Whole or not at all: written beside, then moved into place.)
-    let part = path.with_extension("part");
-    std::fs::write(&part, &bytes).map_err(|_| "failed".to_string())?;
-    std::fs::rename(&part, &path).map_err(|_| "failed".to_string())?;
-    Ok(path)
-}
-
-/// The square at `x`, `y` (`side` pixels, kept inside the picture) cut from
-/// the picture, made `PHOTO_SIDE` at most, as a PNG; smaller again if that's
-/// past what the edge takes.
-fn square_png(path: &str, x: f64, y: f64, side: f64) -> Result<Vec<u8>, String> {
-    square_png_at(path, x, y, side, &[PHOTO_SIDE, 384, 256])
-}
-
-/// The same, made the first of `sides` (pixels) it fits the edge at.
-fn square_png_at(path: &str, x: f64, y: f64, side: f64, sides: &[u32]) -> Result<Vec<u8>, String> {
-    let (w, h, pixels) = picture(path)?;
-    let rgba = image::RgbaImage::from_raw(w, h, pixels).ok_or("invalid")?;
-    let short = w.min(h).max(1);
-    let side = (side.round() as u32).clamp(1, short);
-    let x = (x.round().max(0.0) as u32).min(w - side);
-    let y = (y.round().max(0.0) as u32).min(h - side);
-    let square = image::imageops::crop_imm(&rgba, x, y, side, side).to_image();
-    for &target in sides {
-        let out = if side > target {
-            image::imageops::resize(
-                &square,
-                target,
-                target,
-                image::imageops::FilterType::Lanczos3,
-            )
-        } else {
-            square.clone()
-        };
-        let mut png = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut png, out.width(), out.height());
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.set_compression(png::Compression::High);
-            encoder
-                .write_header()
-                .and_then(|mut w| w.write_image_data(out.as_raw()))
-                .map_err(|_| "failed".to_string())?;
-        }
-        if png.len() <= PHOTO_MAX_UPLOAD {
-            return Ok(png);
-        }
-    }
-    Err("too_large".into())
-}
-
-/// A list the edge answers under `key`, its fields as the scripts read them
-/// (snake_case).
-async fn list(path: String, key: &str) -> Result<Value, String> {
-    match edge("GET", path, None).await? {
-        (200, body) => {
-            let items: Vec<Value> = body[key]
-                .as_array()
-                .map(|items| items.iter().map(|item| json_value(&snake(item))).collect())
-                .unwrap_or_default();
-            Ok(Value::List(items.into()))
-        }
-        (status, body) => Err(outcome(status, &body).into()),
-    }
-}
-
-/// A change: nil once made.
-async fn done(method: &'static str, path: String, body: Option<Json>) -> Result<Value, String> {
-    match edge(method, path, body).await? {
-        (200, _) => Ok(Value::Nil),
-        (status, body) => Err(outcome(status, &body).into()),
-    }
-}
-
-/// `PluginSigningKey {keys: true}`'s answer as the scripts read it: each
-/// key's row in snake_case with its times in seconds (the engine's are ms),
-/// and `new_keys` as the keys alone.
 fn signing_keys(answer: &Json) -> Json {
     let seconds = |ms: &Json| ms.as_f64().map_or(Json::Null, |ms| json!(ms / 1000.0));
     let keys: Vec<Json> = answer["keys"]
@@ -1161,26 +808,6 @@ mod tests {
     }
 
     #[test]
-    fn delete_answers_are_said_as_words() {
-        assert_eq!(delete_answer(&json!({ "ok": true })), Ok(()));
-        let refused =
-            |code: &str| delete_answer(&json!({ "ok": false, "error": code, "message": "…" }));
-        for code in [
-            "step_up_required",
-            "signed_out",
-            "offline",
-            "invalid",
-            "last_admin",
-            "busy",
-        ] {
-            assert_eq!(refused(code), Err(code));
-        }
-        assert_eq!(refused("upstream"), Err("try_again"));
-        assert_eq!(refused("something_new"), Err("failed"));
-        assert_eq!(delete_answer(&json!({})), Err("failed"));
-    }
-
-    #[test]
     fn keys_read_as_the_scripts_do() {
         let item = snake(&json!({ "joinedAt": "2026-10-31", "id": "om_1", "expiresAt": 1 }));
         assert_eq!(
@@ -1281,106 +908,5 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[test]
-    fn an_image_key_is_only_the_edge_s() {
-        let key = "0123456789abcdef0123456789abcdef";
-        assert_eq!(
-            image_key(&format!("https://edge.zeron.sh/auth/avatars/{key}")),
-            Some(key)
-        );
-        assert_eq!(
-            image_key(&format!("http://edge.zeron.sh/auth/avatars/{key}")),
-            None
-        );
-        assert_eq!(image_key("https://edge.zeron.sh/auth/avatars/../me"), None);
-        assert_eq!(
-            image_key(&format!("https://edge.zeron.sh/auth/avatars/{key}x")),
-            None
-        );
-        assert_eq!(image_key("https://example.net/icon.png"), None);
-    }
-
-    #[test]
-    fn a_photo_is_the_square_asked_for_made_512_at_most() {
-        let dir = std::env::temp_dir().join(format!("zgx-photo-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("wide.png");
-        // 1200 × 700: left half red, right half blue.
-        let (w, h) = (1200u32, 700u32);
-        let mut raw = Vec::with_capacity((w * h * 4) as usize);
-        for _ in 0..h {
-            for x in 0..w {
-                raw.extend_from_slice(if x < w / 2 {
-                    &[220, 30, 30, 255]
-                } else {
-                    &[30, 30, 220, 255]
-                });
-            }
-        }
-        let mut file = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut file, w, h);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .unwrap()
-                .write_image_data(&raw)
-                .unwrap();
-        }
-        std::fs::write(&path, file).unwrap();
-        let path = path.to_str().unwrap();
-        assert_eq!(picture(path).map(|(w, h, _)| (w, h)), Ok((1200, 700)));
-        // Asked past the right and top edges: moved back inside (x 500,
-        // y 0), so it starts in the red and ends in the blue; made 512.
-        let png = square_png(path, 900.0, -40.0, 700.0).unwrap();
-        let image = zgx_gpu::assets::decode_image(&png).unwrap();
-        assert_eq!((image.width(), image.height()), (512, 512));
-        assert_eq!(&image.pixels()[..4], &[220, 30, 30, 255]);
-        let last = image.pixels().len() - 4;
-        assert_eq!(&image.pixels()[last..], &[30, 30, 220, 255]);
-        // A small square stays its size.
-        let small =
-            zgx_gpu::assets::decode_image(&square_png(path, 0.0, 0.0, 100.0).unwrap()).unwrap();
-        assert_eq!((small.width(), small.height()), (100, 100));
-        assert_eq!(&small.pixels()[..4], &[220, 30, 30, 255]);
-        assert_eq!(
-            square_png("relative.png", 0.0, 0.0, 10.0),
-            Err("invalid".into())
-        );
-        // Only https photos are fetched; one already kept is the file.
-        assert_eq!(
-            photo_file(&dir, "http://example.net/a.png"),
-            Err("invalid".into())
-        );
-        assert_eq!(
-            photo_file(&dir, "file:///etc/passwd"),
-            Err("invalid".into())
-        );
-        let kept_url = "https://example.net/kept.png";
-        let kept: String = {
-            use sha2::{Digest, Sha256};
-            Sha256::digest(kept_url.as_bytes())
-                .iter()
-                .take(16)
-                .map(|b| format!("{b:02x}"))
-                .collect()
-        };
-        std::fs::write(dir.join(format!("{kept}.img")), b"x").unwrap();
-        assert_eq!(
-            photo_file(&dir, kept_url),
-            Ok(dir.join(format!("{kept}.img")))
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn refusals_say_what_happened() {
-        assert_eq!(outcome(400, &json!({ "error": "self" })), "self");
-        assert_eq!(outcome(400, &json!({ "error": "invalid" })), "invalid");
-        assert_eq!(outcome(403, &json!({})), "refused");
-        assert_eq!(outcome(404, &json!({})), "not_found");
-        assert_eq!(outcome(429, &json!({})), "rate_limited");
-        assert_eq!(outcome(502, &json!({})), "failed");
-    }
 }
+

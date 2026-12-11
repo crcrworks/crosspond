@@ -77,7 +77,9 @@ test("off, the row says so and what to set — and nothing is copyable", functio
 	-- No string, no Reveal, no Copy: there is nothing to paste anywhere.
 	expect(app:has(STRING)).to_be(false)
 	expect(app:has(`{PAGE} >> role:button "Copy pairing string"`)).to_be(false)
-	expect(shows(app, PAGE, "crosspond-sync://")).to_be(false)
+	-- (The connect section's own hint names the scheme; this host's section
+	-- says no string at all.)
+	expect(shows(app, "#setting-direct_sync", "crosspond-sync://")).to_be(false)
 end)
 
 test("a loopback address warns that a phone cannot reach it", function()

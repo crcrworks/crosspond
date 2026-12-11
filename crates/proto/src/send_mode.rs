@@ -8,11 +8,11 @@
 //! limits are (issue #406):
 //!
 //! ```text
-//! bot's own row → this device's setting → the built-in default (Queue)
+//! bot's own row → this device's setting → the built-in default (Steer)
 //! ```
 //!
-//! The default is [`SendMode::Queue`], so every existing bot, device and row
-//! written by an older peer behaves as it did before the setting existed. The
+//! The default is [`SendMode::Steer`]. Explicit bot and device choices still
+//! take precedence, so choosing Queue preserves the previous behavior.
 //! *sender* decides — ZGX's `chat.send` reads the resolved mode and writes
 //! either a queued row or a `Steer` command — because the host deliberately
 //! never promotes a queue row into a live turn on its own.
@@ -28,13 +28,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SendMode {
-    /// Park it on the chat's queue until the turn ends (the default, and what
-    /// every send did before the setting existed).
-    #[default]
+    /// Park it on the chat's queue until the turn ends.
     Queue,
-    /// Deliver it into the live turn: a `Steer` command the host reads at
+    /// Deliver it into the live turn (the built-in default): a `Steer` command the host reads at
     /// once, or holds to the turn's end where the agent only reads input
     /// between turns.
+    #[default]
     Steer,
 }
 
@@ -107,9 +106,8 @@ mod tests {
 
     #[test]
     fn a_row_written_before_the_setting_reads_as_unset() {
-        // Every existing bot: no field, no choice, and the send queues as it
-        // always did, whatever the device says.
-        assert_eq!(SendMode::resolve(None, None), SendMode::Queue);
+        // Existing bots without a field inherit the device choice, then Steer.
+        assert_eq!(SendMode::resolve(None, None), SendMode::Steer);
         assert_eq!(
             SendMode::resolve(None, Some(SendMode::Steer)),
             SendMode::Steer
@@ -130,7 +128,7 @@ mod tests {
 
     #[test]
     fn the_status_resolves_the_device_over_the_default() {
-        assert_eq!(SendModeStatus::default().resolved, SendMode::Queue);
+        assert_eq!(SendModeStatus::default().resolved, SendMode::Steer);
         assert_eq!(
             SendModeStatus::of(Some(SendMode::Steer)).resolved,
             SendMode::Steer

@@ -31,6 +31,9 @@
 //!
 //! - **none**: the task has started no machine. The viewer says so and never
 //!   starts one itself: only Stop is the person's to press.
+//! - **provisioning**: the task's machine exists (or is being made) and the
+//!   runtime it runs on is still being fetched (issue #474): the pane says so
+//!   with the download's progress, never a blank box that looks hung.
 //! - **connecting**: a ticket was minted and the stream is opening.
 //! - **connected**: frames are arriving.
 //! - **expired**: the ticket aged out (2 minutes): the pane offers "get the
@@ -50,7 +53,7 @@ use zgx_desktop::WindowContext;
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::engine::{self, rpc};
-use crate::plugins::value_json;
+use crate::plugins::{json_value, value_json};
 
 /// The machine's picture as the viewer keeps it: one RGBA buffer, blitted
 /// into in place as rectangles arrive, and shown at most [`FLUSH`] apart.
@@ -121,6 +124,12 @@ struct Viewer {
     watch: RefCell<Option<rpc::Watch>>,
     /// Whether the person has the pointer and keyboard.
     taken: Cell<bool>,
+    /// Whether this viewer is following a machine whose runtime is being
+    /// fetched (issue #474), and how many times it has asked so far: a newer
+    /// open or a closed tab clears the flag, which is what stops the timer,
+    /// and the count bounds a fetch that never finishes.
+    following: Cell<bool>,
+    follow_tries: Cell<u32>,
     /// What the pane is told: `desktop.state:<tab>`.
     state: Shared,
 }
@@ -148,7 +157,20 @@ fn state_value(
     reason: &str,
     owner: &str,
 ) -> Value {
-    let mut fields: Vec<(&str, Value)> = vec![
+    state_value_with(stage, size, taken, reason, owner, None)
+}
+
+/// [`state_value`], with one more field when a stage has something else to
+/// carry (the runtime a `provisioning` machine is waiting for).
+fn state_value_with(
+    stage: &str,
+    size: Option<(u32, u32)>,
+    taken: bool,
+    reason: &str,
+    owner: &str,
+    extra: Option<(&'static str, Value)>,
+) -> Value {
+    let mut fields: Vec<(&'static str, Value)> = vec![
         ("stage", Value::from(stage)),
         ("taken", Value::Bool(taken)),
         ("owner", Value::from(owner)),
@@ -159,6 +181,9 @@ fn state_value(
     }
     if !reason.is_empty() {
         fields.push(("reason", Value::from(reason)));
+    }
+    if let Some(extra) = extra {
+        fields.push(extra);
     }
     Value::record(fields)
 }
@@ -185,6 +210,21 @@ impl Viewer {
             self.taken.get(),
             reason,
             owner,
+        ));
+    }
+
+    /// [`Self::publish`], for a stage that is about the runtime rather than the
+    /// screen (issue #474): the pane reads `runtime` to say what a start is
+    /// doing — downloading the pinned release, how far along, or why it could
+    /// not — where a blank picture would say nothing.
+    fn publish_runtime(&self, owner: &str, runtime: &Value) {
+        self.state.set(state_value_with(
+            "provisioning",
+            self.size(),
+            self.taken.get(),
+            "",
+            owner,
+            Some(("runtime", runtime.clone())),
         ));
     }
 
@@ -278,6 +318,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         engine::get().on_connect(move |_| {
             for viewer in v.by_tab.borrow().values() {
                 viewer.watch.borrow_mut().take();
+                viewer.following.set(false);
                 let owner = viewer.owner();
                 viewer.publish("idle", "", &owner);
             }
@@ -297,6 +338,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         // its half), give the machine back if it was taken, and forget the
         // picture: a closed viewer is not resumed by another tab.
         viewer.watch.borrow_mut().take();
+        viewer.following.set(false);
         let gave_back = viewer.taken.replace(false);
         let chat = viewer.chat.borrow().clone();
         VIEWERS.with(|v| v.by_tab.borrow_mut().remove(&tab));
@@ -395,6 +437,8 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
                     flushing: Cell::new(false),
                     watch: RefCell::default(),
                     taken: Cell::new(false),
+                    following: Cell::new(false),
+                    follow_tries: Cell::new(0),
                     state,
                 });
                 by_tab.insert(tab.clone(), viewer.clone());
@@ -415,6 +459,27 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
         viewer.publish("none", "", "");
         return Ok(viewer.state.signal().get());
     }
+    // A start that failed keeps its reason on the row (issue #474): show it
+    // rather than the "no machine yet" page, which would be wrong the moment
+    // after the engine said why.
+    if machine["state"].as_str() == Some("error") {
+        let why = machine["reason"].as_str().unwrap_or_default().to_owned();
+        let owner = machine["owner"].as_str().unwrap_or_default().to_string();
+        viewer.publish("error", &why, &owner);
+        return Ok(viewer.state.signal().get());
+    }
+    // A machine that is still being made (issue #474) has no display yet: the
+    // engine says so, and this follows the status by asking again until the
+    // row is ready. Which of the two it is shows in the copy, and the viewer
+    // publishes the runtime's state either way so the pane can tell them
+    // apart: a runtime being fetched shows the download's numbers, an
+    // ordinary boot says "starting the machine".
+    if still_being_made(&machine) {
+        let owner = machine["owner"].as_str().unwrap_or_default().to_string();
+        viewer.publish_runtime(&owner, &json_value(&machine["runtime"]));
+        follow_provisioning(viewer.clone(), chat.clone(), owner);
+        return Ok(viewer.state.signal().get());
+    }
     let owner = machine["owner"].as_str().unwrap_or_default().to_string();
     let size = machine["size"].as_array().and_then(|size| {
         Some((
@@ -426,6 +491,16 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
         && viewer.picture.borrow().is_none()
     {
         viewer.blank(width, height);
+    }
+    // `DesktopStatus` carries the runtime a start would use (issue #474). A
+    // machine the engine is still making because it is fetching that runtime
+    // is a thing to say, not a timeout to wait out: the download is the
+    // engine's, so the pane reports it with the progress the status carries.
+    if let Some(runtime) = machine.get("runtime")
+        && runtime["state"].as_str() == Some("downloading")
+    {
+        viewer.publish_runtime(&owner, &json_value(runtime));
+        return Ok(viewer.state.signal().get());
     }
     viewer.publish("connecting", "", &owner);
     let ticket = call("DesktopTicket", json!({ "owner": owner.clone() }))
@@ -440,15 +515,134 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
             why
         })?;
     let Some(ticket_id) = ticket["ticket"].as_str().map(str::to_owned) else {
+        // A machine that is still being made has no display yet — and the
+        // reason it has none is usually its runtime (issue #474): this is the
+        // moment the engine is downloading it, so the pane says that, with the
+        // progress it can read, instead of a generic refusal. Anything else is
+        // the engine's own words.
         let why = ticket["error"]
             .as_str()
             .unwrap_or("no display ticket")
             .to_owned();
-        viewer.publish("error", &why, &owner);
+        let runtime = match call("DesktopRuntime", json!({})).await {
+            Ok(runtime) if runtime["state"].is_string() => runtime,
+            _ => {
+                viewer.publish("error", &why, &owner);
+                return Ok(viewer.state.signal().get());
+            }
+        };
+        let state = runtime["state"].as_str().unwrap_or_default();
+        if state == "downloading" || state == "absent" {
+            viewer.publish_runtime(&owner, &json_value(&runtime));
+        } else {
+            let said = runtime["reason"].as_str().unwrap_or_default();
+            viewer.publish("error", if said.is_empty() { &why } else { said }, &owner);
+        }
         return Ok(viewer.state.signal().get());
     };
     follow(viewer.clone(), ticket_id, owner.clone());
     Ok(viewer.state.signal().get())
+}
+
+/// Whether a `DesktopStatus` is a machine that is still being made (issue
+/// #474): the row says `provisioning`, or the runtime it reports is
+/// `downloading`. Either way there is no display to mint a ticket for yet, and
+/// the pane follows the status until there is one.
+fn still_being_made(machine: &serde_json::Value) -> bool {
+    machine["state"].as_str() == Some("provisioning")
+        || machine["runtime"]["state"].as_str() == Some("downloading")
+}
+
+/// How long the pane waits between asking about a machine whose runtime is
+/// being fetched (issue #474), and how many times it asks before giving up on
+/// the fetch ever finishing. The download is ~46 MB: at this pace the pane
+/// follows it about once a second without a polling loop of its own.
+const PROVISIONING_POLL: std::time::Duration = std::time::Duration::from_millis(1000);
+/// A fetch that never ends (or ended in a failure the engine keeps reporting)
+/// stops being followed after this many asks: the pane then says so and
+/// `desktop.open` is the person's to press again.
+const PROVISIONING_TRIES: u32 = 300;
+
+/// Keep the pane on a machine the engine is still making because it is
+/// fetching the runtime: ask `DesktopStatus` again a beat later, publish what
+/// it says, and — once the runtime is there and the machine is no longer
+/// `provisioning` — start the viewer again through its ordinary path, which
+/// mints the ticket and follows the stream.
+///
+/// A *call* rather than a stream (a status has no stream of its own), which is
+/// why this is a timer: one ask at a time, cancelled by closing the tab or by
+/// a newer open, and bounded so a fetch that never completes cannot leave a
+/// loop behind.
+fn follow_provisioning(viewer: Rc<Viewer>, chat: String, owner: String) {
+    // (A newer open, or a closed tab, clears this: the timer below checks it
+    // before every ask, which is what makes "follow the fetch" cancellable.)
+    viewer.following.set(true);
+    let me = viewer.clone();
+    let who = owner.clone();
+    let tries = viewer.follow_tries.get();
+    if tries >= PROVISIONING_TRIES {
+        me.following.set(false);
+        me.publish(
+            "error",
+            "the runtime is still being fetched; get the screen again once it is done",
+            &who,
+        );
+        return;
+    }
+    me.follow_tries.set(tries + 1);
+    engine::get().spawn(async move {
+        zgx::timer::sleep(PROVISIONING_POLL).await;
+        if !me.following.get() {
+            return;
+        }
+        let machine = match call("DesktopStatus", json!({ "chatId": chat.clone() })).await {
+            Ok(machine) => machine,
+            Err(error) => {
+                me.following.set(false);
+                me.publish("error", &said(error), &who);
+                return;
+            }
+        };
+        if machine.is_null() {
+            me.following.set(false);
+            me.publish("none", "", "");
+            return;
+        }
+        let runtime = machine
+            .get("runtime")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        if still_being_made(&machine) {
+            me.publish_runtime(&who, &json_value(&runtime));
+            follow_provisioning(me, chat, who);
+            return;
+        }
+        // The runtime is no longer being fetched. A failed one says why, and
+        // the pane shows the engine's words rather than pretending a machine
+        // exists; anything else hands back to `open`, which mints a ticket —
+        // the machine may not have registered its display until now.
+        if runtime["state"].as_str() == Some("failed") {
+            let said = runtime["reason"].as_str().unwrap_or_default().to_owned();
+            me.following.set(false);
+            me.publish("error", &said, &who);
+            return;
+        }
+        me.following.set(false);
+        // The tab's id, not the picture's name (`desktop:<tab>`): an open is
+        // keyed by what the script asked with.
+        let name = me.name.clone();
+        let Some(tab) = name.strip_prefix("desktop:").map(str::to_owned) else {
+            return;
+        };
+        let arg = Value::record([
+            ("tab", Value::from(tab.as_str())),
+            ("chat", Value::from(chat.as_str())),
+        ]);
+        match open(VIEWERS.with(Rc::clone), arg).await {
+            Ok(_) => {}
+            Err(error) => me.publish("error", &error, &who),
+        }
+    });
 }
 
 /// Follow a ticket's stream until it ends: the first frame whole, then each
@@ -783,6 +977,67 @@ mod tests {
         assert_eq!(map_contain((10.0, 200.0), (1000.0, 400.0), guest), None);
         // A box with no room is no point.
         assert_eq!(map_contain((1.0, 1.0), (0.0, 0.0), guest), None);
+    }
+
+    #[test]
+    fn a_status_is_still_being_made_only_until_the_machine_is_ready() {
+        // Issue #474: the viewer follows a machine that is still being made —
+        // a first-use runtime fetch or an ordinary boot — and stops once the
+        // row is ready. Which *copy* the pane shows is the panel's rule, on
+        // the same runtime state (`zgx test ui "an ordinary start says it is
+        // starting"`), so there is one predicate here, not two.
+        // A first-use fetch: the row is provisioning and no bytes are done.
+        assert!(still_being_made(&json!({
+            "owner": "task-a", "state": "provisioning",
+            "runtime": { "state": "downloading", "received": 12 }
+        })));
+        // An ordinary boot (a restart, a second task): the runtime is there.
+        assert!(still_being_made(&json!({
+            "owner": "task-a", "state": "provisioning",
+            "runtime": { "state": "ready", "path": "/data/runtime/smolvm-1.40.4/smolvm" }
+        })));
+        // The fetch landed while the row was still provisioning: still being
+        // made, and the pane has flipped to "starting the machine".
+        assert!(still_being_made(&json!({
+            "owner": "task-a", "state": "ready",
+            "runtime": { "state": "downloading" }
+        })));
+        // Ready: the viewer mints its ticket and watches the display.
+        assert!(!still_being_made(&json!({
+            "owner": "task-a", "state": "ready",
+            "runtime": { "state": "ready" }
+        })));
+        assert!(!still_being_made(&serde_json::Value::Null));
+        // A failure is not "still being made": the pane says why instead of
+        // following a fetch that is over.
+        assert!(!still_being_made(&json!({
+            "owner": "task-a", "state": "error",
+            "reason": "no network",
+            "runtime": { "state": "failed" }
+        })));
+    }
+
+    #[test]
+    fn a_provisioning_state_carries_the_runtime_a_start_is_waiting_for() {
+        // Issue #474: the pane says "fetching its runtime, 12 of 46 MB"
+        // rather than drawing a blank screen over a download it cannot see.
+        let runtime =
+            json!({ "state": "downloading", "version": "1.40.4", "received": 12, "total": 46 });
+        let value = state_value_with(
+            "provisioning",
+            Some((1280, 800)),
+            false,
+            "",
+            "task-a",
+            Some(("runtime", json_value(&runtime))),
+        );
+        assert_eq!(value.field("stage"), Some(&Value::from("provisioning")));
+        let carried = value.field("runtime").expect("the runtime is carried");
+        assert_eq!(carried.field("state"), Some(&Value::from("downloading")));
+        assert_eq!(carried.field("received"), Some(&Value::from(12.0)));
+        // A stage that has no runtime to talk about does not grow one.
+        let idle = state_value("none", None, false, "", "");
+        assert!(idle.field("runtime").is_none());
     }
 
     #[test]

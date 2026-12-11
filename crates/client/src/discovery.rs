@@ -34,6 +34,12 @@ pub struct DiscoveredHost {
     pub platform: Option<String>,
     /// `https://host:port`.
     pub url: String,
+    /// The pin from the host's `/healthz` (issue #436 phase 3), when it
+    /// published one. A pin is public — every pairing string prints it — and
+    /// with it a device can ask the host to pair over a pinned connection
+    /// ([`crate::request_pairing`]) instead of asking a person to copy a
+    /// string. `None` for an older host: that one still pairs by string.
+    pub fingerprint: Option<String>,
 }
 
 impl DiscoveredHost {
@@ -87,6 +93,10 @@ pub async fn discover_hosts() -> Vec<DiscoveredHost> {
             port,
             platform: peer.os.clone(),
             url: format!("https://{host}:{port}"),
+            // A host that published no pin (or a malformed one) has none: the
+            // device pairs with its string instead. A pin is 64 hex chars.
+            fingerprint: Some(identity.fingerprint.trim().to_ascii_lowercase())
+                .filter(|pin| pin.len() == 64),
         })
     });
     let results = futures::future::join_all(probes).await;
