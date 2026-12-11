@@ -1267,11 +1267,6 @@
         "description": "Blurred everywhere, for screen sharing. Click one to see it.",
         "terms": "screen sharing recording blur blurred mosaic private censor redact"
       },
-      "keep_chats_local": {
-        "label": "Keep chats on this device",
-        "description": "Stay signed in, but this device's chats, chat list and projects aren't synced to Crosspond's servers. Your other devices won't see them, and this one won't see theirs. Crosspond restarts its engine to switch.",
-        "terms": "sync synced local only offline private privacy server cloud upload chats transcripts devices"
-      },
       "links_in": {
         "external": "Your default browser.",
         "tab": "A browser tab beside the conversation."
@@ -4085,17 +4080,27 @@
     },
     "desktop": {
       "none_title": "No GUI machine yet",
-      "none_body": "This task has not started its Linux GUI machine. It starts one itself the first time it needs a desktop — nothing here starts one for it.",
+      "none_body": "This task or thread has not started its Linux GUI machine. It starts one itself the first time it needs a desktop — nothing here starts one for it.",
+      "open": "Desktop",
       "stopped_title": "The GUI machine was stopped",
       "stopped_body": "Its desktop went with it, and so did anything that was signed in. The agent starts a new one when it next needs a desktop.",
       "operate": "Operate",
       "reconnect": "Get the screen again",
       "stop": "Stop",
+      "starting_title": "Starting the machine",
+      "starting_body": "The GUI machine is booting. It takes a few seconds; the desktop appears here when it is ready.",
+      "provisioning_title": "Getting the machine's runtime",
+      "runtime": {
+        "fetching": "Downloading the pinned smolvm build Crosspond's GUI machines run on. This happens once, on first use.",
+        "progress": "Downloading the pinned smolvm build once, on first use — {received} of {total} MB.",
+        "received": "Downloading the pinned smolvm build once, on first use — {received} MB so far."
+      },
       "stage": {
         "none": "No machine",
         "idle": "Not connected",
         "connecting": "Connecting…",
         "connected": "Connected",
+        "provisioning": "Getting its runtime…",
         "expired": "The screen timed out",
         "stopped": "Stopped",
         "error": "Could not reach the screen"

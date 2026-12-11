@@ -6,13 +6,13 @@
 -- as history for the account, each site's zoom goes on its page with its
 -- percentage in the field (which puts it back), the ⋯ menu's zoom and
 -- inspector, and a file the page can't show says so. Settings on the shell
--- in ui/shell_fixture.luau (signed in as Ada: her profile is
--- `zeron-user_ada`); the tab on the panel in ui/panel_fixture.luau, its page
--- stood in for (signed out: `zeron-local`).
+-- in ui/shell_fixture.luau and the tab on the panel in ui/panel_fixture.luau,
+-- its page stood in for: with no account, a page's sign-ins live in this
+-- device's one profile, `zeron-local` (ADR 0083).
 
 local PAGE = "#settings-page"
 local NAV = "#settings-nav"
-local ADA = "zeron-user_ada"
+local ADA = "zeron-local"
 
 local function shows(app: any, scope: string, text: string): boolean
 	return app:tree(scope):find(text, 1, true) ~= nil

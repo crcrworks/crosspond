@@ -51,6 +51,8 @@
 --                                 empty browser tab (screens/panel/browser)
 --   Panel.toggle_files()          ⌘E: the panel's Files tab in front, or closed
 --   Panel.toggle_terminal()       ⌘J: the same for a terminal
+--   Panel.open_desktop(session, chat?)  a session's (or a thread's) GUI
+--                                 machine in a desktop tab of its panel
 --   Panel.step_tab(by)            ⌃Tab/⌃⇧Tab while the panel has the keyboard
 --   Panel.focus_moved()           the window root's `on_focus` calls it, so
 --                                 the panel knows the keyboard left it
@@ -707,6 +709,35 @@ function M.open_lane_tab(session: string, lane: { kind: string, id: string, titl
 end
 if lanes_card then
 	lanes_card.opener = M.open_lane_tab
+end
+
+-- A GUI machine in a tab of `session`'s panel: the chat whose machine it
+-- follows (`chat`; nil is the session's own task), opening the panel. A
+-- thread's lane passes the thread's chat, so the engine resolves that
+-- thread's task (or the thread itself) — never the conversation the panel
+-- belongs to. The tab is reused for the same chat, and opening it starts
+-- nothing: the agent starts a machine, and the pane only follows it.
+function M.open_desktop(session: any, chat: string?): boolean
+	local k = state.key(session, nil)
+	if not k then
+		return false
+	end
+	local found: string? = nil
+	for _, t in state.of(k).tabs do
+		if t.kind == "desktop" and t.chat == chat then
+			found = t.id
+		end
+	end
+	if found then
+		state.activate(k, found)
+	else
+		state.open(k, "desktop", { chat = chat })
+	end
+	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+	if set_files then
+		set_files(true)
+	end
+	return true
 end
 
 -- What a tab's menu has after Close and its kin: a side chat's, the

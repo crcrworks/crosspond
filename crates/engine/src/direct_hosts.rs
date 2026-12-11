@@ -29,6 +29,15 @@ struct Health {
     name: String,
     #[serde(default)]
     port: u16,
+    /// Whether it takes pairing asks (issue #436 §3): without this a device
+    /// has to paste a string.
+    #[serde(default)]
+    pairing: bool,
+    /// The pin it publishes (issue #436 phase 3). Public by construction —
+    /// every pairing string prints it — and what a device asks to be paired
+    /// over instead of copying a string. Empty from an older host.
+    #[serde(default)]
+    fingerprint: String,
 }
 
 /// What one sweep may spend on one candidate: a peer that is not a host must
@@ -70,13 +79,21 @@ pub(crate) async fn scan_hosts() -> Result<RpcReply, RpcError> {
             } else {
                 health.name
             };
-            Some(json!({
+            let fingerprint = health.fingerprint.trim().to_ascii_lowercase();
+            let mut row = json!({
                 "name": name,
                 "host": dial,
                 "port": port,
                 "platform": platform,
                 "url": format!("https://{dial}:{port}"),
-            }))
+                // Whether it takes pairing asks at all, and the pin to ask
+                // over: a row with a pin can pair without a pasted string.
+                "pairing": health.pairing,
+            });
+            if fingerprint.len() == 64 {
+                row["fingerprint"] = Value::from(fingerprint);
+            }
+            Some(row)
         }
     });
     let mut hosts: Vec<Value> = futures::future::join_all(probes)

@@ -353,10 +353,10 @@ pub mod methods {
     /// `SetBotSendMode {botId, mode: "queue" | "steer" | nil}` → the bot row:
     /// what a message sent while one of this bot's turns runs does (issue
     /// #428), written whole. `nil` (or absent) hands the choice back to this
-    /// device's [`Self::SET_SEND_MODE`], which is the built-in default (queue)
-    /// when nobody chose there either — so every bot behaves as it always
-    /// has until somebody chooses otherwise. Refused by name: an unknown or
-    /// archived bot, and a word that is not a mode.
+    /// device's [`Self::SET_SEND_MODE`], which is the built-in default (steer)
+    /// when nobody chose there either — so a row that chose nothing steers the
+    /// running turn unless the person picks Queue somewhere. Refused by name:
+    /// an unknown or archived bot, and a word that is not a mode.
     ///
     /// The person's, like the bot's limits: a bot choosing how its own
     /// mid-turn messages arrive is a decision about how it is driven, which
@@ -976,30 +976,6 @@ pub mod methods {
     /// `{"quiesced":true}` or `{"quiesced":false,"busy":"<why>"}`.
     pub const QUIESCE_FOR_SLEEP: &str = "QuiesceForSleep";
     pub const AUTH_STATUS: &str = "AuthStatus";
-    // AuthRpc mutations (feature-inventory §2 AuthRpc; IPC-only).
-    pub const SIGN_IN: &str = "SignIn";
-    pub const SIGN_IN_HEADLESS: &str = "SignInHeadless";
-    pub const COMPLETE_SIGN_IN: &str = "CompleteSignIn";
-    pub const SIGN_OUT: &str = "SignOut";
-    /// The signed-in session's current bearer, for a local client that calls
-    /// the edge as the user itself (zgx's account calls): `{}` →
-    /// `{token, expiresAt?}` (unix seconds). Refreshed as the engine's own
-    /// calls refresh; the refresh token never leaves the engine. Local IPC
-    /// only ([`crate::local_only`]): the device-room relay refuses it.
-    pub const ACCESS_TOKEN: &str = "AccessToken";
-    /// `{}` → `{url}`: a fresh interactive sign-in (as `SignIn`) whose
-    /// exchange leaves the engine a one-time step-up ticket, kept in memory
-    /// and never handed out. Needed before `DeleteAccount`.
-    pub const STEP_UP: &str = "StepUp";
-    /// `{confirm}` (the account's email) → `{ok: true}`, or `{ok: false,
-    /// error, message, organization?}`: the engine deletes the account at
-    /// the edge with its step-up ticket. `error` is `step_up_required` (run
-    /// `StepUp`, then retry), `signed_out`, `offline`, `invalid`,
-    /// `last_admin` (with `organization`), `busy` or `upstream`.
-    pub const DELETE_ACCOUNT: &str = "DeleteAccount";
-    pub const LIST_ORGS: &str = "ListOrgs";
-    pub const CREATE_ORG: &str = "CreateOrg";
-    pub const SELECT_ORG: &str = "SelectOrg";
     /// One-time local→synced profile import: what's importable (unary).
     pub const LOCAL_IMPORT_STATUS: &str = "LocalImportStatus";
     /// One-time local→synced profile import: run it (stream of progress items).
@@ -1045,7 +1021,7 @@ pub mod methods {
     /// `SetSendMode {mode: "queue" | "steer" | nil}` → the status
     /// `GetSendMode` answers: this device's default for plain chats, and what
     /// a bot that chose nothing follows. `nil` clears it back to the built-in
-    /// default (queue). The person's, not an agent's — the choice is how a
+    /// default (steer). The person's, not an agent's — the choice is how a
     /// person drives the turn that is running.
     pub const SET_SEND_MODE: &str = "SetSendMode";
     /// The device's browse roots: home plus mounted drives/volumes.
@@ -1192,6 +1168,13 @@ pub mod methods {
     pub const DESKTOP_INPUT: &str = "DesktopInput";
     /// `{desktop: DesktopSettings}` → the settings as stored; `{}` reads them.
     pub const DESKTOP_SETTINGS: &str = "DesktopSettings";
+    /// `{fetch: bool}` → `RuntimeStatus`: the runtime a GUI machine runs on
+    /// (issue #474) — its pinned version, whether an explicit setting, the
+    /// fetched copy or `PATH` is what a start would use, and how a bootstrap
+    /// is going. `fetch` asks for the pinned release to be downloaded now
+    /// (what a start does on its own when nothing is installed); without it
+    /// this never touches the network, so a pane can ask freely.
+    pub const DESKTOP_RUNTIME: &str = "DesktopRuntime";
     /// `{action, tab?, url?, ref?, text?, key?, …, owner?}` → `BrowserReply`:
     /// a bot's browser tabs in the app that shows them (issue #472). The
     /// engine resolves the owner from the calling chat and reaches the app's
@@ -1616,9 +1599,7 @@ pub mod methods {
 pub fn local_only(method: &str) -> bool {
     matches!(
         method,
-        methods::ACCESS_TOKEN
-            | methods::STEP_UP
-            // This device's background engine: whether it outlives its app.
+        // This device's background engine: whether it outlives its app.
             | methods::GET_BACKGROUND_SETTINGS
             | methods::SET_BACKGROUND_SETTINGS
             // This host's direct-sync pairing string carries its bearer: a
@@ -1635,7 +1616,6 @@ pub fn local_only(method: &str) -> bool {
             | methods::APP_QUITTING
             // An API key typed into this device's app: stored here alone.
             | methods::ADD_AGENT_API_KEY
-            | methods::DELETE_ACCOUNT
             | methods::REVIEW_TEMPLATE
             // Plugins: authoring, tools and the window's channel stay this
             // device's. Your other devices may list, review, allow, turn
@@ -1867,6 +1847,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::DESKTOP_STATUS
             | methods::DESKTOP_STOP
             | methods::DESKTOP_TICKET
+            | methods::DESKTOP_RUNTIME
             // A bot's browser tabs (issue #472): the pages the app shows,
             // asked through its own loopback door. The engine takes the owner
             // from the calling chat, so a tab named in the call is still only
@@ -2773,12 +2754,6 @@ mod tests {
             methods::UPDATE_PLUGIN,
             methods::UPDATE_TEMPLATE,
             methods::APPLY_UPDATE,
-            methods::ACCESS_TOKEN,
-            methods::STEP_UP,
-            methods::DELETE_ACCOUNT,
-            methods::SIGN_IN,
-            methods::COMPLETE_SIGN_IN,
-            methods::SIGN_OUT,
             methods::SET_PLUGIN_OFF,
             methods::REMOVE_PLUGIN,
             methods::SET_BUILTIN_PLUGINS,
@@ -2835,7 +2810,7 @@ mod tests {
         }
 
         let app = connect_ws(&url, Some(&tokens.full)).await.unwrap();
-        for method in [methods::DECIDE_PLUGIN, methods::ACCESS_TOKEN] {
+        for method in [methods::DECIDE_PLUGIN, methods::REVIEW_TEMPLATE] {
             let asked = app.call(method, serde_json::json!({})).await.unwrap();
             assert_eq!(asked, serde_json::json!("Local"), "{method}");
         }
@@ -3016,10 +2991,6 @@ mod tests {
             &serde_json::json!({})
         ));
         assert!(peer_refused(methods::SIGN_PLUGIN, &serde_json::json!({})));
-        assert!(peer_refused(
-            methods::DELETE_ACCOUNT,
-            &serde_json::json!({})
-        ));
     }
 
     /// What a consent window sends another device is never an agent's: no

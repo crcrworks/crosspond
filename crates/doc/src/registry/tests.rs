@@ -3934,7 +3934,7 @@ fn a_bots_thread_limits_travel_with_its_row() {
 
 /// What a mid-turn message does travels with the bot's row (issue #428), and
 /// a row written before the setting existed reads as "nothing chosen here" —
-/// the device's default, then the queue.
+/// the device's default, then the built-in Steer.
 #[test]
 fn a_bots_send_mode_travels_with_its_row_and_clears_back_to_the_device() {
     let mut host = RegistryDoc::new("host");

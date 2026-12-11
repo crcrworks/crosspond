@@ -16,6 +16,14 @@ local lanes = require("@app/screens/chat/lanes")
 local Panel = require("@app/screens/panel")
 local Activity = require("@ds/activity")
 
+-- The desktop tab's host, stood in for (ui/desktop_fixture.luau): a thread's
+-- lane opens it with the thread's chat as the owner (issue #515).
+local dapi = require("@app/screens/panel/desktop_api") :: any
+local dex = require("@app/desktop_fixture") :: any
+dapi.open, dapi.close, dapi.status = dex.open, dex.close, dex.status
+dapi.takeover, dapi.input, dapi.stop = dex.takeover, dex.input, dex.stop
+dapi.map, dapi.chord, dapi.state = dex.map, dex.chord, dex.state
+
 local said = ui.state("calls", "")
 local function note(what: string)
 	said:set(if said:peek() == "" then what else `{said:peek()},{what}`)
@@ -268,6 +276,19 @@ end }
 -- A thread's lane that runs the bot's `worker` (issue #385).
 ui.command { id = "worker_lane", title = "A worker thread opens", run = function()
 	require("@app/screens/chat/lanes").open("chat-1", { kind = "subagent", id = "sub-worker", title = "Audit the parser" })
+end }
+-- A thread's GUI machine, as the desktop host publishes one (issue #515).
+ui.command { id = "thread_machine", title = "The thread's machine is connected", run = function()
+	require("@app/desktop_fixture").first_stage("connected")
+end }
+-- A thread's lane with a long conversation in it (`subbot_lane`'s thread,
+-- given enough rows to scroll): the geometry of its read-only footer's band.
+ui.command { id = "thread_long", title = "The thread has a long conversation", run = function()
+	local many = {}
+	for i = 1, 40 do
+		table.insert(many, { id = `long{i}`, role = "assistant", text = `Row {i} of the thread, long enough to wrap around the lane's column and take two lines of its own.` })
+	end
+	lanes.view("tab1").messages:set(many :: any)
 end }
 ui.command { id = "collab_thread", title = "A collaboration thread waits in the lanes", run = function()
 	bots = {

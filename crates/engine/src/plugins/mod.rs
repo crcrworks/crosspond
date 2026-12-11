@@ -276,9 +276,6 @@ struct Inner {
     /// Plugin files on their way here from another of your devices
     /// (`StagePluginPackage`).
     uploads: Mutex<uploads::Uploads>,
-    /// The ticket of the sign-in just made (`Auth::step_up`), which
-    /// registering a new key needs.
-    step_up: Mutex<Option<StepUpFn>>,
     /// Signing keys added on the account's other devices that this device
     /// noticed (`PluginSigningKey`'s `new_keys`).
     new_keys: Mutex<Vec<keys::KeyRow>>,
@@ -291,7 +288,6 @@ struct Inner {
     own_key_checked: Mutex<Option<Instant>>,
 }
 
-type StepUpFn = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
 #[derive(Deserialize)]
 struct IdParams {
@@ -549,7 +545,6 @@ impl Plugins {
                 watching: Mutex::new(HashSet::new()),
                 notifier: Mutex::new(None),
                 folders: Mutex::new(None),
-                step_up: Mutex::new(None),
                 new_keys: Mutex::new(Vec::new()),
                 key_notices: Mutex::new(Vec::new()),
                 own_key_checked: Mutex::new(None),
@@ -620,42 +615,29 @@ impl Plugins {
         *lock(&self.inner.links) = Some(links);
     }
 
-    /// Follow `auth`: the account for lookups, and on every sign-in change a
-    /// key registration and a rescan.
+    /// Follow `auth`: a Cloud runner is the only signed-in identity left
+    /// (ADR 0083), so its key is registered against its enrolled org's edge
+    /// and looked up there. A local machine has no account: its own key is
+    /// what "You" means, and nothing is looked up anywhere.
     pub fn attach_auth(&self, auth: crate::Auth) {
+        let Some(identity) = auth.runner_identity() else {
+            return;
+        };
         let for_account = auth.clone();
         self.set_account(move || for_account.user_id());
-        let for_step_up = auth.clone();
-        *lock(&self.inner.step_up) = Some(Arc::new(move || for_step_up.step_up()));
-        // Signed in on an engine with no edge of its own (local mode, where
-        // the first sign-in happens): its keys are looked up and registered
-        // with the edge it signs in against.
-        if self.directory().is_none() && auth.workos_enabled() {
-            self.set_directory(Arc::new(keys::EdgeDirectory::new(auth.edge_url(), Arc::new(auth.clone()))));
+        if self.directory().is_none() {
+            self.set_directory(Arc::new(keys::EdgeDirectory::new(
+                identity.edge_url(),
+                Arc::new(auth.clone()),
+            )));
         }
-        // A fresh ticket (a sign-in, before it's announced and the app
-        // restarts the engine; a step-up): this device's key registered with
-        // it while it's here.
-        // Through the edge it signs in against, with the session's own
-        // bearer: the engine may have no edge of its own (local mode, where
-        // the first sign-in happens), and the sign-in isn't announced yet.
-        let weak = Arc::downgrade(&self.inner);
-        let fresh: Arc<dyn KeyDirectory> = Arc::new(keys::EdgeDirectory::new(auth.edge_url(), auth.session_bearer()));
-        auth.on_fresh_ticket(Arc::new(move |account: String| {
-            let (weak, fresh) = (weak.clone(), fresh.clone());
-            Box::pin(async move {
-                if let Some(inner) = weak.upgrade() {
-                    Plugins { inner }.register_key_through(fresh.as_ref(), &account).await;
-                }
-            })
-        }));
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return;
         };
         let weak = Arc::downgrade(&self.inner);
         let mut states = auth.watch_state();
         let task = runtime.spawn(async move {
-            // Once for the account as it is now, then on every change.
+            // Once for the identity as it is now, then on every change.
             let mut first = true;
             loop {
                 if !std::mem::take(&mut first) && states.changed().await.is_err() {
@@ -964,13 +946,11 @@ impl Plugins {
     /// Register this device's key for `account` through `directory`.
     async fn register_key_through(&self, directory: &dyn KeyDirectory, account: &str) {
         let account = account.to_owned();
-        let step_up = lock(&self.inner.step_up).clone().and_then(|f| f());
         match keys::ensure_registered(
             &self.inner.data_dir,
             directory,
             &self.inner.device_id,
             &account,
-            step_up.as_deref(),
         )
         .await
         {

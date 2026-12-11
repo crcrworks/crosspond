@@ -36,7 +36,6 @@
 --   cloud_stub.clear_held      nothing's held back
 --   cloud_stub.refuse_machine  the default size can't be changed
 
-local auth = require("@account/auth")
 local cloud = require("@account/cloud")
 local billing = require("@account/billing")
 local github = require("@account/github")
@@ -371,10 +370,6 @@ ui.command {
 	run = function()
 		offered:set(true)
 		state = "ready"
-		-- (Cloud is an account's: signed in, if the fixture isn't yet.)
-		if auth.state:peek() ~= "signed_in" then
-			auth.account:set({ state = "signed_in", env = "staging", user = { id = "user_ada", email = "ada@example.net", first_name = "Ada" } } :: any)
-		end
 		cloud.load()
 		publish_github()
 	end,

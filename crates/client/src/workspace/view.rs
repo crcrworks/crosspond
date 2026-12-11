@@ -349,6 +349,33 @@ impl WorkspaceSnapshot {
         self.bots.iter().find(|b| b.id == bot_id)
     }
 
+    /// A bot's conversations — the chats the person talks to it in — the main
+    /// conversation first, then the others in the order they were made (the
+    /// order of their placeholders, "Ada 2" and on). Execution threads the bot
+    /// started are not here: they are its ledger's (`ListBotThreads`).
+    ///
+    /// Archived conversations are included: the Dashboard is where a bot's
+    /// chats are read from, so a chat put away is found there rather than
+    /// lost (its `archived` flag says which it is). Empty for an unknown bot.
+    pub fn bot_conversations(&self, bot_id: &str) -> Vec<Arc<SessionRow>> {
+        let main = self
+            .bot(bot_id)
+            .and_then(|b| b.conversation_chat_id.clone());
+        let mut chats: Vec<Arc<SessionRow>> = self
+            .sessions
+            .values()
+            .filter(|row| row.bot_id.as_deref() == Some(bot_id) && row.is_bot_user_chat)
+            .cloned()
+            .collect();
+        chats.sort_by(|a, b| {
+            (main.as_deref() != Some(a.id.as_str()))
+                .cmp(&(main.as_deref() != Some(b.id.as_str())))
+                .then_with(|| a.created_at_ms.cmp(&b.created_at_ms))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        chats
+    }
+
     /// Execution hosts (new-session / new-project pickers).
     pub fn execution_devices(&self) -> Vec<DeviceView> {
         self.devices
@@ -1189,6 +1216,17 @@ mod tests {
         let mine = snapshot.session("chat-mine").unwrap();
         assert_eq!(mine.bot_id, None);
         assert!(!mine.is_bot_conversation && !mine.is_bot_child_thread);
+
+        // The Dashboard's conversations: the main conversation first, then the
+        // chats made after it in the order they were made, and never a thread
+        // the bot started (issue #496).
+        let conversations: Vec<String> = snapshot
+            .bot_conversations("ada")
+            .iter()
+            .map(|row| row.id.clone())
+            .collect();
+        assert_eq!(conversations, ["chat-ada", "chat-ada-2"]);
+        assert!(snapshot.bot_conversations("nobody").is_empty());
     }
 
     #[test]

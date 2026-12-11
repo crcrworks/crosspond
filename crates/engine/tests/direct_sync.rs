@@ -36,7 +36,6 @@ fn host_config(dir: &std::path::Path, direct: Option<DirectServeConfig>) -> Engi
         ipc_port: 0,
         default_harness: HarnessId::Mock,
         org_id: None,
-        workos_client_id: None,
         direct,
         direct_host: None,
         direct_hosts_file: None,

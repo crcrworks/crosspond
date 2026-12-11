@@ -180,6 +180,148 @@ async fn a_display_ticket_is_minted_only_for_a_machine_that_exists() {
 }
 
 #[tokio::test]
+async fn the_runtime_is_reported_from_what_is_configured_and_fetched_without_touching_the_network()
+{
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let client = memory_client(core.rpc_service());
+    // Issue #474: an explicit `smolvm` is the person's answer, and it is what
+    // the pane reports — no download, and `override` rather than `ready`.
+    let status = client
+        .call(methods::DESKTOP_RUNTIME, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "override", "{status}");
+    assert_eq!(status["version"], zeron_desktop::SMOLVM_VERSION);
+    assert_eq!(
+        status["path"],
+        json!(fake.dir.path().join("smolvm").display().to_string())
+    );
+
+    // Nothing configured and nothing installed: `absent`, and the state is a
+    // word rather than an error — a pane may ask this freely.
+    let dir = tempfile::tempdir().unwrap();
+    let bare = core_without_runtime(dir.path()).await;
+    let client = memory_client(bare.rpc_service());
+    let status = client
+        .call(methods::DESKTOP_RUNTIME, json!({}))
+        .await
+        .unwrap();
+    // (`PATH` may hold a smolvm on the machine running the test: then it is
+    // what a start would use, which is the lookup's own point.)
+    assert!(
+        matches!(status["state"].as_str(), Some("absent" | "ready")),
+        "a bare engine reports a status, never an error: {status}"
+    );
+    assert_eq!(status["version"], zeron_desktop::SMOLVM_VERSION);
+}
+
+/// An engine whose runtime lookup finds nothing configure: the data dir has
+/// no fetched runtime and the setting is empty.
+async fn core_without_runtime(dir: &std::path::Path) -> EngineCore {
+    let core = core(dir);
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = String::new();
+    core.desktops.set_settings(settings).await.unwrap();
+    core
+}
+
+#[tokio::test]
+async fn a_status_with_no_machine_but_a_runtime_being_fetched_says_provisioning() {
+    // Issue #474's review: a clean install's first fetch happens inside a
+    // start, and a pane polls `DesktopStatus` meanwhile. Answering null for the
+    // whole download reads as "no machine" and leaves the tab on a blank
+    // `none`; the status says `provisioning` with the runtime's numbers
+    // instead, and a device that is merely idle still answers null.
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let client = memory_client(core.rpc_service());
+    // Nothing to start with: the engine says so, and says what the runtime is.
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = "/nonexistent/smolvm".into();
+    core.desktops.set_settings(settings).await.unwrap();
+    let idle = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-plain" }))
+        .await
+        .unwrap();
+    assert!(
+        idle.is_null(),
+        "an idle device has no machine to report: {idle}"
+    );
+    // (The fleet's own status carries the runtime for the pane.)
+    let runtime = client
+        .call(methods::DESKTOP_RUNTIME, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(runtime["state"], "override", "{runtime}");
+    // A machine that exists carries the runtime beside it.
+    core.desktops
+        .set_settings(Default::default())
+        .await
+        .unwrap();
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = fake.dir.path().join("smolvm").display().to_string();
+    core.desktops.set_settings(settings).await.unwrap();
+    core.desktops.install_shipped_helper(None).ok();
+    start(&core, "chat-plain", false).await;
+    let started = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-plain" }))
+        .await
+        .unwrap();
+    assert_eq!(started["owner"], "chat-plain", "{started}");
+    assert_eq!(started["state"], "ready", "a started machine is ready");
+    assert_eq!(started["runtime"]["state"], "override", "{started}");
+}
+
+#[tokio::test]
+async fn a_status_after_a_failed_start_carries_the_reason_the_pane_shows() {
+    // Issue #474's review: a first-use fetch that fails has to reach the pane
+    // in the engine's words. The row keeps its reason, and `DesktopStatus`
+    // answers with the row rather than null — otherwise the viewer says "no
+    // machine yet", which is the opposite of what just happened.
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let client = memory_client(core.rpc_service());
+    let mut settings = core.desktops.settings().await;
+    // A runtime that exists and refuses: the start reaches it and fails in
+    // its words, which is the same shape as a fetch that cannot download.
+    let broken = fake.dir.path().join("broken-smolvm");
+    std::fs::write(
+        &broken,
+        b"#!/bin/sh\necho \"couldn't download the GUI machine runtime: no network\" >&2\nexit 1\n",
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    settings.smolvm = broken.display().to_string();
+    core.desktops.set_settings(settings).await.unwrap();
+    let said = client
+        .call(
+            methods::DESKTOP,
+            json!({ "action": "start", "chatId": "chat-t" }),
+        )
+        .await
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(said.contains("no network"), "{said}");
+    let status = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-t" }))
+        .await
+        .unwrap();
+    assert!(!status.is_null(), "a failed start is still a row: {status}");
+    assert_eq!(status["state"], "error", "{status}");
+    assert!(
+        status["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("no network")),
+        "the reason the pane shows: {status}"
+    );
+}
+
+#[tokio::test]
 async fn the_settings_round_trip_with_the_defaults_a_device_starts_with() {
     let dir = tempfile::tempdir().unwrap();
     let core = core(dir.path());
@@ -265,6 +407,56 @@ async fn engine_with(fake: &Fake) -> (EngineCore, tempfile::TempDir) {
 /// One owner's machine, started for real through the supervisor.
 async fn start(core: &EngineCore, owner: &str, is_task: bool) {
     core.desktops.ensure(owner, is_task).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_start_that_never_presents_a_display_fails_with_an_actionable_row() {
+    // Issue #512: the MCP call waited out the bridge's 660 s while the row
+    // stayed `provisioning`. A machine that starts but opens no display must
+    // become an error row, with the runtime's own words, inside the engine's
+    // own bound.
+    let fake = Fake::new();
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let helper = fake.dir.path().join("zeron-atspi-helper");
+    std::fs::write(&helper, b"helper").unwrap();
+    core.desktops.install_shipped_helper(Some(&helper)).unwrap();
+    let port = (5902..5940)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a low free port");
+    let mut settings = core.desktops.settings().await;
+    settings.smolvm = fake.dir.path().join("smolvm").display().to_string();
+    settings.vnc_base_port = port;
+    core.desktops.set_settings(settings).await.unwrap();
+    core.desktops.set_launch_timeouts(
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(1),
+    );
+    let client = memory_client(core.rpc_service());
+    let started = std::time::Instant::now();
+    let said = client
+        .call(
+            methods::DESKTOP,
+            json!({ "action": "start", "chatId": "chat-t" }),
+        )
+        .await
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+    assert!(said.contains("no frame appeared"), "{said}");
+    let status = client
+        .call(methods::DESKTOP_STATUS, json!({ "chatId": "chat-t" }))
+        .await
+        .unwrap();
+    assert_eq!(status["state"], "error", "{status}");
+    assert!(
+        status["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("no frame appeared")),
+        "the row keeps what the pane shows: {status}"
+    );
 }
 
 #[tokio::test]

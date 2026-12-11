@@ -42,6 +42,15 @@ pub(crate) struct DesktopOwnerParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopRuntimeParams {
+    /// Download the pinned runtime when nothing is installed (a start does
+    /// this by itself; a pane's "Get it" button asks explicitly).
+    #[serde(default)]
+    fetch: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct DesktopSettingsParams {
     #[serde(default)]
     desktop: Option<DesktopSettings>,
@@ -205,11 +214,58 @@ impl EngineRpc {
                 // is being refused right now, so it belongs in the one status
                 // an agent and the pane both read.
                 let taken = desktop.taken_over(&owner).await;
-                RpcReply::value(&desktop.get(&owner).await.map(|machine| {
-                    let mut summary = machine.summary();
-                    summary["taken"] = json!(taken);
-                    summary
-                }))
+                // What a start would use for a runtime (issue #474), and the
+                // one thing that makes a first start visible: while the pinned
+                // release is being fetched, a row that would otherwise read
+                // `none` says so instead, with the download's own numbers — so
+                // the pane follows the fetch rather than waiting out a blank
+                // screen.
+                let runtime = desktop.runtime_status().await;
+                let downloading = runtime
+                    .as_ref()
+                    .is_some_and(|runtime| runtime.state == "downloading");
+                // The **row**, not only a live machine: a start that failed
+                // (a fetch that could not reach the network, a runtime that
+                // would not unpack) keeps its reason on the row, and the pane
+                // reads it here — the alternative is telling the person "no
+                // machine yet" after the engine just said why there is none.
+                let machine = desktop.row(&owner).await;
+                RpcReply::value(&match (machine, downloading) {
+                    (Some(machine), _) => {
+                        let mut summary = machine.summary();
+                        summary["taken"] = json!(taken);
+                        summary["runtime"] = json!(runtime);
+                        Some(summary)
+                    }
+                    (None, true) => {
+                        // (No row, no owner: a placeholder the engine is not
+                        // standing behind — the pane says "fetching" and asks
+                        // again `desktop.open` once it has answered.)
+                        Some(json!({
+                            "owner": owner,
+                            "state": "provisioning",
+                            "runtime": runtime,
+                            "taken": taken,
+                        }))
+                    }
+                    (None, false) => None,
+                })
+            }
+            methods::DESKTOP_RUNTIME => {
+                // `fetch` is a start's own answer to "there is none": a pane
+                // reads the status, and an agent (or a person pressing a
+                // button) may ask for the download now. Without it, nothing
+                // here touches the network.
+                let p: DesktopRuntimeParams = parse_params(params)?;
+                let status = if p.fetch.unwrap_or(false) {
+                    desktop.bootstrap_runtime().await
+                } else {
+                    desktop
+                        .runtime_status()
+                        .await
+                        .unwrap_or_else(|| zeron_desktop::RuntimeStatus::new("absent"))
+                };
+                RpcReply::value(&status)
             }
             methods::DESKTOP_MACHINES => {
                 let machines: Vec<Value> =

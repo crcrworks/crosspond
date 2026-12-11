@@ -112,30 +112,6 @@ impl From<CoreConfig> for zc::ClientConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthTokens {
-    pub access_token: String,
-    pub refresh_token: String,
-}
-
-impl From<zc::AuthTokens> for AuthTokens {
-    fn from(t: zc::AuthTokens) -> Self {
-        Self {
-            access_token: t.access_token,
-            refresh_token: t.refresh_token,
-        }
-    }
-}
-
-impl From<AuthTokens> for zc::AuthTokens {
-    fn from(t: AuthTokens) -> Self {
-        Self {
-            access_token: t.access_token,
-            refresh_token: t.refresh_token,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum DemoFixture {
     /// Devices, projects, pinned + sectioned sessions, PRs in every state.
@@ -199,15 +175,9 @@ impl From<DemoOptions> for zc::DemoOptions {
     }
 }
 
-/// How the client authenticates against the edge.
+/// How the client authenticates against its host.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Credentials {
-    /// WorkOS session scoped to `org_id`.
-    WorkOs {
-        user_id: String,
-        org_id: String,
-        tokens: AuthTokens,
-    },
     /// `AUTH_MODE=dev` edge: the bearer is `userId@orgId`.
     Dev { user_id: String, org_id: String },
     /// A paired host (ADR 0038): the bearer its pairing string carried.
@@ -220,15 +190,6 @@ pub enum Credentials {
 impl From<Credentials> for zc::Credentials {
     fn from(c: Credentials) -> Self {
         match c {
-            Credentials::WorkOs {
-                user_id,
-                org_id,
-                tokens,
-            } => zc::Credentials::WorkOs {
-                user_id,
-                org_id,
-                tokens: tokens.into(),
-            },
             Credentials::Dev { user_id, org_id } => zc::Credentials::Dev { user_id, org_id },
             Credentials::Direct { token } => zc::Credentials::Direct { token },
             Credentials::Demo { options } => zc::Credentials::Demo(options.into()),
@@ -276,74 +237,6 @@ impl From<PairedHost> for zc::PairedHost {
             token: p.token,
             fingerprint: p.fingerprint,
             name: p.name,
-        }
-    }
-}
-
-// ── auth ──────────────────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthUser {
-    pub id: String,
-    pub email: Option<String>,
-    pub first_name: Option<String>,
-    pub last_name: Option<String>,
-}
-
-impl From<zc::auth::AuthUser> for AuthUser {
-    fn from(u: zc::auth::AuthUser) -> Self {
-        Self {
-            id: u.id,
-            email: u.email,
-            first_name: u.first_name,
-            last_name: u.last_name,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthOrg {
-    pub id: String,
-    pub organization_id: String,
-    pub name: String,
-}
-
-impl From<zc::auth::AuthOrg> for AuthOrg {
-    fn from(o: zc::auth::AuthOrg) -> Self {
-        Self {
-            id: o.id,
-            organization_id: o.organization_id,
-            name: o.name,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AuthExchange {
-    pub user: AuthUser,
-    /// Unscoped pair: refresh with an organization id before use.
-    pub tokens: AuthTokens,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-pub enum AuthCallback {
-    Code {
-        code: String,
-        state: Option<String>,
-    },
-    Error {
-        error: String,
-        description: Option<String>,
-    },
-}
-
-impl From<zc::auth::AuthCallback> for AuthCallback {
-    fn from(c: zc::auth::AuthCallback) -> Self {
-        match c {
-            zc::auth::AuthCallback::Code { code, state } => AuthCallback::Code { code, state },
-            zc::auth::AuthCallback::Error { error, description } => {
-                AuthCallback::Error { error, description }
-            }
         }
     }
 }
@@ -410,14 +303,6 @@ pub enum ClientEvent {
     ConnectivityChanged {
         connectivity: Connectivity,
     },
-    /// The WorkOS pair rotated — persist it now (the old refresh token is spent).
-    AuthRefreshed {
-        tokens: AuthTokens,
-    },
-    /// The session can't be refreshed any more — sign out.
-    AuthExpired {
-        reason: String,
-    },
 }
 
 impl From<zc::ClientEvent> for ClientEvent {
@@ -435,10 +320,6 @@ impl From<zc::ClientEvent> for ClientEvent {
             zc::ClientEvent::ConnectivityChanged(c) => ClientEvent::ConnectivityChanged {
                 connectivity: c.into(),
             },
-            zc::ClientEvent::AuthRefreshed(tokens) => ClientEvent::AuthRefreshed {
-                tokens: tokens.into(),
-            },
-            zc::ClientEvent::AuthExpired { reason } => ClientEvent::AuthExpired { reason },
         }
     }
 }
@@ -955,6 +836,67 @@ impl From<zc::BotConversation> for BotConversation {
         Self {
             chat_id: c.chat_id,
             created: c.created,
+        }
+    }
+}
+
+/// One of a bot's conversations, as the Bot Dashboard lists them (issue
+/// #425, #496): a chat the person talks to the bot in — its main conversation
+/// or another made with `newBotConversation` — read from the synced chat row.
+/// Execution threads the bot started are not conversations; those come from
+/// the host's `listBotThreads` ledger instead.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct BotConversationSummary {
+    pub chat_id: String,
+    pub bot_id: String,
+    pub title: String,
+    /// The row carries a name (not the bot's placeholder).
+    pub has_title: bool,
+    /// The bot's one main conversation — the default address for automations,
+    /// notifications and work that names no chat. Listed first, never more
+    /// than once.
+    pub is_main_conversation: bool,
+    /// Put away by the person: kept in the list so it is found, and shown as
+    /// archived rather than dropped.
+    pub archived: bool,
+    /// Its live status, as the synced row reports it.
+    pub indicator: ChatIndicator,
+    pub unseen: bool,
+    pub last_activity_ms: i64,
+    /// `now` / `34m` / `4h` / `2d` at derive time.
+    pub time_label: String,
+    /// The device whose engine runs its turns.
+    pub device_id: String,
+    pub device_name: Option<String>,
+    pub device_online: bool,
+    /// Wire harness id (`claude-code`).
+    pub harness: Option<String>,
+    pub model: Option<String>,
+    pub created_at_ms: i64,
+}
+
+impl BotConversationSummary {
+    /// The row as the Dashboard lists it; `main_chat_id` is the bot's
+    /// `conversation_chat_id`, so a row's place in the list never comes from
+    /// parsing its title.
+    pub fn of(row: &zc::SessionRow, main_chat_id: Option<&str>) -> Self {
+        Self {
+            chat_id: row.id.clone(),
+            bot_id: row.bot_id.clone().unwrap_or_default(),
+            title: row.title.clone(),
+            has_title: row.has_title,
+            is_main_conversation: main_chat_id == Some(row.id.as_str()),
+            archived: row.archived,
+            indicator: row.indicator.into(),
+            unseen: row.unseen,
+            last_activity_ms: row.last_activity_ms,
+            time_label: row.time_label.clone(),
+            device_id: row.device_id.clone(),
+            device_name: row.device_name.clone(),
+            device_online: row.device_online,
+            harness: row.harness.clone(),
+            model: row.model.clone(),
+            created_at_ms: row.created_at_ms,
         }
     }
 }
@@ -1757,6 +1699,90 @@ mod tests {
 
         view.conversation_chat_id = Some("chat-ada".into());
         assert_eq!(BotLedgerScope::from(&view).chat_id.as_deref(), Some("chat-ada"));
+    }
+
+    #[test]
+    fn a_bot_conversation_row_names_its_main_chat_and_its_state() {
+        let mut row = test_session_row("chat-ada", Some("ada"));
+        row.title = "Ada".into();
+        row.has_title = true;
+        row.indicator = zc::ChatIndicator::AwaitingInput;
+        row.unseen = true;
+        row.last_activity_ms = 5_000;
+        row.time_label = "34m".into();
+
+        let main = BotConversationSummary::of(&row, Some("chat-ada"));
+        assert_eq!(main.chat_id, "chat-ada", "never parsed out of the title");
+        assert_eq!(main.bot_id, "ada");
+        assert!(
+            main.is_main_conversation,
+            "the bot's own conversation leads"
+        );
+        assert!(!main.archived);
+        assert!(matches!(main.indicator, ChatIndicator::AwaitingInput));
+        assert!(main.unseen);
+        assert_eq!(main.time_label, "34m");
+        assert_eq!(main.created_at_ms, 1_000);
+
+        let second = BotConversationSummary::of(&row, Some("chat-ada-2"));
+        assert!(
+            !second.is_main_conversation,
+            "another chat is not the main one"
+        );
+        let unnamed = BotConversationSummary::of(&row, None);
+        assert!(
+            !unnamed.is_main_conversation,
+            "a bot with no conversation yet"
+        );
+    }
+
+    /// The smallest `SessionRow` a row-reading test needs, from the same
+    /// fields `CoreClient::bot_conversations` reads.
+    fn test_session_row(id: &str, bot: Option<&str>) -> zc::SessionRow {
+        zc::SessionRow {
+            id: id.into(),
+            revision: 1,
+            title: "Untitled".into(),
+            has_title: false,
+            preview: None,
+            project: None,
+            device_id: "mac".into(),
+            device_name: Some("Studio".into()),
+            device_online: true,
+            is_cloud: false,
+            harness: Some("claude-code".into()),
+            harness_label: Some("Claude Code".into()),
+            model: None,
+            model_label: None,
+            reasoning: None,
+            branch: None,
+            cwd: None,
+            indicator: zc::ChatIndicator::Idle,
+            host_indicator: zc::ChatIndicator::Idle,
+            working_since_ms: None,
+            last_activity_ms: 2_000,
+            time_label: "now".into(),
+            created_at_ms: 1_000,
+            unseen: false,
+            archived: false,
+            pinned: false,
+            section_id: None,
+            pull_request: None,
+            send_state: None,
+            parent_chat_id: None,
+            delegated: false,
+            waiting_on: Vec::new(),
+            waiting_since_ms: None,
+            child_asks: false,
+            room_gen: 2,
+            sleep_until_ms: None,
+            woke_at_ms: None,
+            waits_on_process: false,
+            bot_id: bot.map(str::to_owned),
+            is_bot_conversation: bot.is_some(),
+            is_bot_user_chat: bot.is_some(),
+            is_bot_child_thread: false,
+        }
     }
 
     #[test]

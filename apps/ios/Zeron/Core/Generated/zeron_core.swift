@@ -1048,6 +1048,15 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func bot(botId: String)  -> BotSummary?
     
     /**
+     * A bot's conversations, the main one first, then the others in the order
+     * they were made: what the Bot Dashboard lists (issue #425, #496). Read
+     * from the synced chat rows — no host call, no title parsing — so the
+     * list is there even when the bot's device is asleep. Archived
+     * conversations stay in it, flagged.
+     */
+    func botConversations(botId: String)  -> [BotConversationSummary]
+    
+    /**
      * Where a bot's device-local ledgers live: the device to ask, and the
      * conversation to scope by. `None` for an unknown bot id.
      */
@@ -1203,6 +1212,15 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func networkPathChanged() 
     
     /**
+     * Make one more conversation of the bot (`NewBotChat`, issue #180) and
+     * return it. The chat runs the bot's identity on the device that hosts
+     * it, with its own transcript and turn order; the bot's main conversation
+     * is untouched. Its row reaches this device with the next registry frame,
+     * so `bot_conversations` may lag the answer by one sync.
+     */
+    func newBotConversation(deviceId: String, botId: String, title: String?) async throws  -> BotConversation
+    
+    /**
      * App is backgrounding: persist now; pause time-driven work.
      */
     func onBackground() 
@@ -1345,11 +1363,6 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      * Stop session notifications to this device.
      */
     func unregisterPushTarget() async throws 
-    
-    /**
-     * The platform restored/re-signed a newer WorkOS pair.
-     */
-    func updateTokens(tokens: AuthTokens) 
     
     /**
      * Chunked upload of one file; returns its durable path on the host.
@@ -1639,6 +1652,23 @@ open func bot(botId: String) -> BotSummary?  {
     return try!  FfiConverterOptionTypeBotSummary.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_coreclient_bot(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(botId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * A bot's conversations, the main one first, then the others in the order
+     * they were made: what the Bot Dashboard lists (issue #425, #496). Read
+     * from the synced chat rows — no host call, no title parsing — so the
+     * list is there even when the bot's device is asleep. Archived
+     * conversations stay in it, flagged.
+     */
+open func botConversations(botId: String) -> [BotConversationSummary]  {
+    return try!  FfiConverterSequenceTypeBotConversationSummary.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_bot_conversations(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(botId),uniffiCallStatus
     )
@@ -2152,6 +2182,29 @@ open func networkPathChanged()  {try! rustCall() {
 }
     
     /**
+     * Make one more conversation of the bot (`NewBotChat`, issue #180) and
+     * return it. The chat runs the bot's identity on the device that hosts
+     * it, with its own transcript and turn order; the bot's main conversation
+     * is untouched. Its row reaches this device with the next registry frame,
+     * so `bot_conversations` may lag the answer by one sync.
+     */
+open func newBotConversation(deviceId: String, botId: String, title: String?)async throws  -> BotConversation  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_new_bot_conversation(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(botId),FfiConverterOptionString.lower(title)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeBotConversation_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
      * App is backgrounding: persist now; pause time-driven work.
      */
 open func onBackground()  {try! rustCall() {
@@ -2621,18 +2674,6 @@ open func unregisterPushTarget()async throws   {
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeCoreError_lift
         )
-}
-    
-    /**
-     * The platform restored/re-signed a newer WorkOS pair.
-     */
-open func updateTokens(tokens: AuthTokens)  {try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_method_coreclient_update_tokens(
-            self.uniffiCloneHandle(),
-        FfiConverterTypeAuthTokens_lower(tokens),uniffiCallStatus
-    )
-}
 }
     
     /**
@@ -7532,240 +7573,6 @@ public func FfiConverterTypeAppshotLabel_lower(_ value: AppshotLabel) -> RustBuf
 }
 
 
-public struct AuthExchange: Equatable, Hashable {
-    public var user: AuthUser
-    /**
-     * Unscoped pair: refresh with an organization id before use.
-     */
-    public var tokens: AuthTokens
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(user: AuthUser, 
-        /**
-         * Unscoped pair: refresh with an organization id before use.
-         */tokens: AuthTokens) {
-        self.user = user
-        self.tokens = tokens
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension AuthExchange: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAuthExchange: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthExchange {
-        return
-            try AuthExchange(
-                user: FfiConverterTypeAuthUser.read(from: &buf), 
-                tokens: FfiConverterTypeAuthTokens.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: AuthExchange, into buf: inout [UInt8]) {
-        FfiConverterTypeAuthUser.write(value.user, into: &buf)
-        FfiConverterTypeAuthTokens.write(value.tokens, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthExchange_lift(_ buf: RustBuffer) throws -> AuthExchange {
-    return try FfiConverterTypeAuthExchange.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthExchange_lower(_ value: AuthExchange) -> RustBuffer {
-    return FfiConverterTypeAuthExchange.lower(value)
-}
-
-
-public struct AuthOrg: Equatable, Hashable {
-    public var id: String
-    public var organizationId: String
-    public var name: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(id: String, organizationId: String, name: String) {
-        self.id = id
-        self.organizationId = organizationId
-        self.name = name
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension AuthOrg: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAuthOrg: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthOrg {
-        return
-            try AuthOrg(
-                id: FfiConverterString.read(from: &buf), 
-                organizationId: FfiConverterString.read(from: &buf), 
-                name: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: AuthOrg, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.id, into: &buf)
-        FfiConverterString.write(value.organizationId, into: &buf)
-        FfiConverterString.write(value.name, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthOrg_lift(_ buf: RustBuffer) throws -> AuthOrg {
-    return try FfiConverterTypeAuthOrg.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthOrg_lower(_ value: AuthOrg) -> RustBuffer {
-    return FfiConverterTypeAuthOrg.lower(value)
-}
-
-
-public struct AuthTokens: Equatable, Hashable {
-    public var accessToken: String
-    public var refreshToken: String
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(accessToken: String, refreshToken: String) {
-        self.accessToken = accessToken
-        self.refreshToken = refreshToken
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension AuthTokens: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAuthTokens: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthTokens {
-        return
-            try AuthTokens(
-                accessToken: FfiConverterString.read(from: &buf), 
-                refreshToken: FfiConverterString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: AuthTokens, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.accessToken, into: &buf)
-        FfiConverterString.write(value.refreshToken, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthTokens_lift(_ buf: RustBuffer) throws -> AuthTokens {
-    return try FfiConverterTypeAuthTokens.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthTokens_lower(_ value: AuthTokens) -> RustBuffer {
-    return FfiConverterTypeAuthTokens.lower(value)
-}
-
-
-public struct AuthUser: Equatable, Hashable {
-    public var id: String
-    public var email: String?
-    public var firstName: String?
-    public var lastName: String?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(id: String, email: String?, firstName: String?, lastName: String?) {
-        self.id = id
-        self.email = email
-        self.firstName = firstName
-        self.lastName = lastName
-    }
-
-    
-
-    
-}
-
-#if compiler(>=6)
-extension AuthUser: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAuthUser: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthUser {
-        return
-            try AuthUser(
-                id: FfiConverterString.read(from: &buf), 
-                email: FfiConverterOptionString.read(from: &buf), 
-                firstName: FfiConverterOptionString.read(from: &buf), 
-                lastName: FfiConverterOptionString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: AuthUser, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.id, into: &buf)
-        FfiConverterOptionString.write(value.email, into: &buf)
-        FfiConverterOptionString.write(value.firstName, into: &buf)
-        FfiConverterOptionString.write(value.lastName, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthUser_lift(_ buf: RustBuffer) throws -> AuthUser {
-    return try FfiConverterTypeAuthUser.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthUser_lower(_ value: AuthUser) -> RustBuffer {
-    return FfiConverterTypeAuthUser.lower(value)
-}
-
-
 /**
  * One execution of an automation (host ledger row: `list_automation_runs`).
  */
@@ -8271,6 +8078,171 @@ public func FfiConverterTypeBotConversation_lift(_ buf: RustBuffer) throws -> Bo
 #endif
 public func FfiConverterTypeBotConversation_lower(_ value: BotConversation) -> RustBuffer {
     return FfiConverterTypeBotConversation.lower(value)
+}
+
+
+/**
+ * One of a bot's conversations, as the Bot Dashboard lists them (issue
+ * #425, #496): a chat the person talks to the bot in — its main conversation
+ * or another made with `newBotConversation` — read from the synced chat row.
+ * Execution threads the bot started are not conversations; those come from
+ * the host's `listBotThreads` ledger instead.
+ */
+public struct BotConversationSummary: Equatable, Hashable {
+    public var chatId: String
+    public var botId: String
+    public var title: String
+    /**
+     * The row carries a name (not the bot's placeholder).
+     */
+    public var hasTitle: Bool
+    /**
+     * The bot's one main conversation — the default address for automations,
+     * notifications and work that names no chat. Listed first, never more
+     * than once.
+     */
+    public var isMainConversation: Bool
+    /**
+     * Put away by the person: kept in the list so it is found, and shown as
+     * archived rather than dropped.
+     */
+    public var archived: Bool
+    /**
+     * Its live status, as the synced row reports it.
+     */
+    public var indicator: ChatIndicator
+    public var unseen: Bool
+    public var lastActivityMs: Int64
+    /**
+     * `now` / `34m` / `4h` / `2d` at derive time.
+     */
+    public var timeLabel: String
+    /**
+     * The device whose engine runs its turns.
+     */
+    public var deviceId: String
+    public var deviceName: String?
+    public var deviceOnline: Bool
+    /**
+     * Wire harness id (`claude-code`).
+     */
+    public var harness: String?
+    public var model: String?
+    public var createdAtMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(chatId: String, botId: String, title: String, 
+        /**
+         * The row carries a name (not the bot's placeholder).
+         */hasTitle: Bool, 
+        /**
+         * The bot's one main conversation — the default address for automations,
+         * notifications and work that names no chat. Listed first, never more
+         * than once.
+         */isMainConversation: Bool, 
+        /**
+         * Put away by the person: kept in the list so it is found, and shown as
+         * archived rather than dropped.
+         */archived: Bool, 
+        /**
+         * Its live status, as the synced row reports it.
+         */indicator: ChatIndicator, unseen: Bool, lastActivityMs: Int64, 
+        /**
+         * `now` / `34m` / `4h` / `2d` at derive time.
+         */timeLabel: String, 
+        /**
+         * The device whose engine runs its turns.
+         */deviceId: String, deviceName: String?, deviceOnline: Bool, 
+        /**
+         * Wire harness id (`claude-code`).
+         */harness: String?, model: String?, createdAtMs: Int64) {
+        self.chatId = chatId
+        self.botId = botId
+        self.title = title
+        self.hasTitle = hasTitle
+        self.isMainConversation = isMainConversation
+        self.archived = archived
+        self.indicator = indicator
+        self.unseen = unseen
+        self.lastActivityMs = lastActivityMs
+        self.timeLabel = timeLabel
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.deviceOnline = deviceOnline
+        self.harness = harness
+        self.model = model
+        self.createdAtMs = createdAtMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BotConversationSummary: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBotConversationSummary: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BotConversationSummary {
+        return
+            try BotConversationSummary(
+                chatId: FfiConverterString.read(from: &buf), 
+                botId: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                hasTitle: FfiConverterBool.read(from: &buf), 
+                isMainConversation: FfiConverterBool.read(from: &buf), 
+                archived: FfiConverterBool.read(from: &buf), 
+                indicator: FfiConverterTypeChatIndicator.read(from: &buf), 
+                unseen: FfiConverterBool.read(from: &buf), 
+                lastActivityMs: FfiConverterInt64.read(from: &buf), 
+                timeLabel: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                deviceName: FfiConverterOptionString.read(from: &buf), 
+                deviceOnline: FfiConverterBool.read(from: &buf), 
+                harness: FfiConverterOptionString.read(from: &buf), 
+                model: FfiConverterOptionString.read(from: &buf), 
+                createdAtMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BotConversationSummary, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.chatId, into: &buf)
+        FfiConverterString.write(value.botId, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.hasTitle, into: &buf)
+        FfiConverterBool.write(value.isMainConversation, into: &buf)
+        FfiConverterBool.write(value.archived, into: &buf)
+        FfiConverterTypeChatIndicator.write(value.indicator, into: &buf)
+        FfiConverterBool.write(value.unseen, into: &buf)
+        FfiConverterInt64.write(value.lastActivityMs, into: &buf)
+        FfiConverterString.write(value.timeLabel, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterOptionString.write(value.deviceName, into: &buf)
+        FfiConverterBool.write(value.deviceOnline, into: &buf)
+        FfiConverterOptionString.write(value.harness, into: &buf)
+        FfiConverterOptionString.write(value.model, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotConversationSummary_lift(_ buf: RustBuffer) throws -> BotConversationSummary {
+    return try FfiConverterTypeBotConversationSummary.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotConversationSummary_lower(_ value: BotConversationSummary) -> RustBuffer {
+    return FfiConverterTypeBotConversationSummary.lower(value)
 }
 
 
@@ -10335,6 +10307,106 @@ public func FfiConverterTypeDeviceView_lower(_ value: DeviceView) -> RustBuffer 
 }
 
 
+/**
+ * A host on the tailnet that answered as Crosspond, unpaired (issue #436).
+ * `fingerprint` is the pin its `/healthz` published: with it a device can ask
+ * to pair over a pinned connection instead of copying a string. `None` from
+ * an older host, which still pairs by string.
+ */
+public struct DiscoveredHost: Equatable, Hashable {
+    /**
+     * The host's machine name (what its own screen and its device row say).
+     */
+    public var name: String
+    /**
+     * The address to dial: MagicDNS when the tailnet has it, else its IP.
+     */
+    public var host: String
+    public var port: UInt16
+    /**
+     * `macOS` / `linux` / `windows` / …, when the daemon said.
+     */
+    public var platform: String?
+    /**
+     * `https://host:port`.
+     */
+    public var url: String
+    public var fingerprint: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The host's machine name (what its own screen and its device row say).
+         */name: String, 
+        /**
+         * The address to dial: MagicDNS when the tailnet has it, else its IP.
+         */host: String, port: UInt16, 
+        /**
+         * `macOS` / `linux` / `windows` / …, when the daemon said.
+         */platform: String?, 
+        /**
+         * `https://host:port`.
+         */url: String, fingerprint: String?) {
+        self.name = name
+        self.host = host
+        self.port = port
+        self.platform = platform
+        self.url = url
+        self.fingerprint = fingerprint
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension DiscoveredHost: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeDiscoveredHost: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> DiscoveredHost {
+        return
+            try DiscoveredHost(
+                name: FfiConverterString.read(from: &buf), 
+                host: FfiConverterString.read(from: &buf), 
+                port: FfiConverterUInt16.read(from: &buf), 
+                platform: FfiConverterOptionString.read(from: &buf), 
+                url: FfiConverterString.read(from: &buf), 
+                fingerprint: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: DiscoveredHost, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.host, into: &buf)
+        FfiConverterUInt16.write(value.port, into: &buf)
+        FfiConverterOptionString.write(value.platform, into: &buf)
+        FfiConverterString.write(value.url, into: &buf)
+        FfiConverterOptionString.write(value.fingerprint, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDiscoveredHost_lift(_ buf: RustBuffer) throws -> DiscoveredHost {
+    return try FfiConverterTypeDiscoveredHost.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeDiscoveredHost_lower(_ value: DiscoveredHost) -> RustBuffer {
+    return FfiConverterTypeDiscoveredHost.lower(value)
+}
+
+
 public struct FaceData: Equatable, Hashable {
     public var role: FaceRole
     public var bytes: Data
@@ -12174,6 +12246,11 @@ public struct PairedHost: Equatable, Hashable {
      * Lowercase hex SHA-256 of the host's certificate.
      */
     public var fingerprint: String
+    /**
+     * The host's machine name, when the pairing string carried one (issue
+     * #436 §4) — what the device list shows.
+     */
+    public var name: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -12183,12 +12260,17 @@ public struct PairedHost: Equatable, Hashable {
          */url: String, token: String, 
         /**
          * Lowercase hex SHA-256 of the host's certificate.
-         */fingerprint: String) {
+         */fingerprint: String, 
+        /**
+         * The host's machine name, when the pairing string carried one (issue
+         * #436 §4) — what the device list shows.
+         */name: String?) {
         self.host = host
         self.port = port
         self.url = url
         self.token = token
         self.fingerprint = fingerprint
+        self.name = name
     }
 
     
@@ -12211,7 +12293,8 @@ public struct FfiConverterTypePairedHost: FfiConverterRustBuffer {
                 port: FfiConverterUInt16.read(from: &buf), 
                 url: FfiConverterString.read(from: &buf), 
                 token: FfiConverterString.read(from: &buf), 
-                fingerprint: FfiConverterString.read(from: &buf)
+                fingerprint: FfiConverterString.read(from: &buf), 
+                name: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -12221,6 +12304,7 @@ public struct FfiConverterTypePairedHost: FfiConverterRustBuffer {
         FfiConverterString.write(value.url, into: &buf)
         FfiConverterString.write(value.token, into: &buf)
         FfiConverterString.write(value.fingerprint, into: &buf)
+        FfiConverterOptionString.write(value.name, into: &buf)
     }
 }
 
@@ -17049,80 +17133,6 @@ public func FfiConverterTypeWorktreeSpec_lower(_ value: WorktreeSpec) -> RustBuf
 
 
 
-public enum AuthCallback: Equatable, Hashable {
-    
-    case code(code: String, state: String?
-    )
-    case error(error: String, description: String?
-    )
-
-
-
-
-
-}
-
-#if compiler(>=6)
-extension AuthCallback: Sendable {}
-#endif
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeAuthCallback: FfiConverterRustBuffer {
-    typealias SwiftType = AuthCallback
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AuthCallback {
-        let variant: Int32 = try readInt(&buf)
-        switch variant {
-        
-        case 1: return .code(code: try FfiConverterString.read(from: &buf), state: try FfiConverterOptionString.read(from: &buf)
-        )
-        
-        case 2: return .error(error: try FfiConverterString.read(from: &buf), description: try FfiConverterOptionString.read(from: &buf)
-        )
-        
-        default: throw UniffiInternalError.unexpectedEnumCase
-        }
-    }
-
-    public static func write(_ value: AuthCallback, into buf: inout [UInt8]) {
-        switch value {
-        
-        
-        case let .code(code,state):
-            writeInt(&buf, Int32(1))
-            FfiConverterString.write(code, into: &buf)
-            FfiConverterOptionString.write(state, into: &buf)
-            
-        
-        case let .error(error,description):
-            writeInt(&buf, Int32(2))
-            FfiConverterString.write(error, into: &buf)
-            FfiConverterOptionString.write(description, into: &buf)
-            
-        }
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthCallback_lift(_ buf: RustBuffer) throws -> AuthCallback {
-    return try FfiConverterTypeAuthCallback.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeAuthCallback_lower(_ value: AuthCallback) -> RustBuffer {
-    return FfiConverterTypeAuthCallback.lower(value)
-}
-
-
-
-
 public enum BoxStyle: Equatable, Hashable {
     
     case fill
@@ -17389,16 +17399,6 @@ public enum ClientEvent: Equatable, Hashable {
     )
     case connectivityChanged(connectivity: Connectivity
     )
-    /**
-     * The WorkOS pair rotated — persist it now (the old refresh token is spent).
-     */
-    case authRefreshed(tokens: AuthTokens
-    )
-    /**
-     * The session can't be refreshed any more — sign out.
-     */
-    case authExpired(reason: String
-    )
 
 
 
@@ -17432,12 +17432,6 @@ public struct FfiConverterTypeClientEvent: FfiConverterRustBuffer {
         case 4: return .connectivityChanged(connectivity: try FfiConverterTypeConnectivity.read(from: &buf)
         )
         
-        case 5: return .authRefreshed(tokens: try FfiConverterTypeAuthTokens.read(from: &buf)
-        )
-        
-        case 6: return .authExpired(reason: try FfiConverterString.read(from: &buf)
-        )
-        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -17466,16 +17460,6 @@ public struct FfiConverterTypeClientEvent: FfiConverterRustBuffer {
         case let .connectivityChanged(connectivity):
             writeInt(&buf, Int32(4))
             FfiConverterTypeConnectivity.write(connectivity, into: &buf)
-            
-        
-        case let .authRefreshed(tokens):
-            writeInt(&buf, Int32(5))
-            FfiConverterTypeAuthTokens.write(tokens, into: &buf)
-            
-        
-        case let .authExpired(reason):
-            writeInt(&buf, Int32(6))
-            FfiConverterString.write(reason, into: &buf)
             
         }
     }
@@ -18311,16 +18295,11 @@ public func FfiConverterTypeCoreError_lower(_ value: CoreError) -> RustBuffer {
 
 
 /**
- * How the client authenticates against the edge.
+ * How the client authenticates against its host.
  */
 
 public enum Credentials: Equatable, Hashable {
     
-    /**
-     * WorkOS session scoped to `org_id`.
-     */
-    case workOs(userId: String, orgId: String, tokens: AuthTokens
-    )
     /**
      * `AUTH_MODE=dev` edge: the bearer is `userId@orgId`.
      */
@@ -18358,16 +18337,13 @@ public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .workOs(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf), tokens: try FfiConverterTypeAuthTokens.read(from: &buf)
+        case 1: return .dev(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf)
         )
         
-        case 2: return .dev(userId: try FfiConverterString.read(from: &buf), orgId: try FfiConverterString.read(from: &buf)
+        case 2: return .direct(token: try FfiConverterString.read(from: &buf)
         )
         
-        case 3: return .direct(token: try FfiConverterString.read(from: &buf)
-        )
-        
-        case 4: return .demo(options: try FfiConverterTypeDemoOptions.read(from: &buf)
+        case 3: return .demo(options: try FfiConverterTypeDemoOptions.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -18378,26 +18354,19 @@ public struct FfiConverterTypeCredentials: FfiConverterRustBuffer {
         switch value {
         
         
-        case let .workOs(userId,orgId,tokens):
-            writeInt(&buf, Int32(1))
-            FfiConverterString.write(userId, into: &buf)
-            FfiConverterString.write(orgId, into: &buf)
-            FfiConverterTypeAuthTokens.write(tokens, into: &buf)
-            
-        
         case let .dev(userId,orgId):
-            writeInt(&buf, Int32(2))
+            writeInt(&buf, Int32(1))
             FfiConverterString.write(userId, into: &buf)
             FfiConverterString.write(orgId, into: &buf)
             
         
         case let .direct(token):
-            writeInt(&buf, Int32(3))
+            writeInt(&buf, Int32(2))
             FfiConverterString.write(token, into: &buf)
             
         
         case let .demo(options):
-            writeInt(&buf, Int32(4))
+            writeInt(&buf, Int32(3))
             FfiConverterTypeDemoOptions.write(options, into: &buf)
             
         }
@@ -18991,6 +18960,96 @@ public func FfiConverterTypeOrbPreset_lift(_ buf: RustBuffer) throws -> OrbPrese
 #endif
 public func FfiConverterTypeOrbPreset_lower(_ value: OrbPreset) -> RustBuffer {
     return FfiConverterTypeOrbPreset.lower(value)
+}
+
+
+
+/**
+ * What a host answered to a pairing ask (issue #436 §3).
+ */
+
+public enum PairOutcome: Equatable, Hashable {
+    
+    /**
+     * A person at the host approved this device; `pairing` is what to keep
+     * (the host's address, its pin, and the bearer it minted).
+     */
+    case approved(deviceId: String, pairing: PairedHost
+    )
+    /**
+     * A person at the host refused, or the host is not taking askers.
+     */
+    case refused
+    /**
+     * Nobody answered in time. Nothing was minted; ask again.
+     */
+    case timedOut
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension PairOutcome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePairOutcome: FfiConverterRustBuffer {
+    typealias SwiftType = PairOutcome
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PairOutcome {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .approved(deviceId: try FfiConverterString.read(from: &buf), pairing: try FfiConverterTypePairedHost.read(from: &buf)
+        )
+        
+        case 2: return .refused
+        
+        case 3: return .timedOut
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: PairOutcome, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case let .approved(deviceId,pairing):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(deviceId, into: &buf)
+            FfiConverterTypePairedHost.write(pairing, into: &buf)
+            
+        
+        case .refused:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .timedOut:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairOutcome_lift(_ buf: RustBuffer) throws -> PairOutcome {
+    return try FfiConverterTypePairOutcome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePairOutcome_lower(_ value: PairOutcome) -> RustBuffer {
+    return FfiConverterTypePairOutcome.lower(value)
 }
 
 
@@ -22400,6 +22459,30 @@ fileprivate struct FfiConverterOptionTypeContextUsage: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeDiscoveredHost: FfiConverterRustBuffer {
+    typealias SwiftType = DiscoveredHost?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeDiscoveredHost.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeDiscoveredHost.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeFrameImage: FfiConverterRustBuffer {
     typealias SwiftType = FrameImage?
 
@@ -22760,30 +22843,6 @@ fileprivate struct FfiConverterOptionTypeWorktreeSpec: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterOptionTypeAuthCallback: FfiConverterRustBuffer {
-    typealias SwiftType = AuthCallback?
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        guard let value = value else {
-            writeInt(&buf, Int8(0))
-            return
-        }
-        writeInt(&buf, Int8(1))
-        FfiConverterTypeAuthCallback.write(value, into: &buf)
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
-        switch try readInt(&buf) as Int8 {
-        case 0: return nil
-        case 1: return try FfiConverterTypeAuthCallback.read(from: &buf)
-        default: throw UniffiInternalError.unexpectedOptionalTag
-        }
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterOptionTypeQueueGate: FfiConverterRustBuffer {
     typealias SwiftType = QueueGate?
 
@@ -22979,31 +23038,6 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterSequenceTypeAuthOrg: FfiConverterRustBuffer {
-    typealias SwiftType = [AuthOrg]
-
-    public static func write(_ value: [AuthOrg], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeAuthOrg.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AuthOrg] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [AuthOrg]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeAuthOrg.read(from: &buf))
-        }
-        return seq
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterSequenceTypeAutomationRunSummary: FfiConverterRustBuffer {
     typealias SwiftType = [AutomationRunSummary]
 
@@ -23071,6 +23105,31 @@ fileprivate struct FfiConverterSequenceTypeBillingPlanInfo: FfiConverterRustBuff
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeBillingPlanInfo.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBotConversationSummary: FfiConverterRustBuffer {
+    typealias SwiftType = [BotConversationSummary]
+
+    public static func write(_ value: [BotConversationSummary], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBotConversationSummary.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BotConversationSummary] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BotConversationSummary]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBotConversationSummary.read(from: &buf))
         }
         return seq
     }
@@ -23321,6 +23380,31 @@ fileprivate struct FfiConverterSequenceTypeDeviceView: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeDeviceView.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeDiscoveredHost: FfiConverterRustBuffer {
+    typealias SwiftType = [DiscoveredHost]
+
+    public static func write(_ value: [DiscoveredHost], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeDiscoveredHost.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [DiscoveredHost] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [DiscoveredHost]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeDiscoveredHost.read(from: &buf))
         }
         return seq
     }
@@ -24486,50 +24570,6 @@ public func coreVersion() -> String  {
 })
 }
 /**
- * OAuth callback scheme (`zeron`).
- */
-public func authCallbackScheme() -> String  {
-    return try!  FfiConverterString.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_func_auth_callback_scheme(uniffiCallStatus
-    )
-})
-}
-/**
- * Exchange an authorization code for an (unscoped) token pair.
- */
-public func authExchangeCode(edgeUrl: String, code: String)async throws  -> AuthExchange  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_zeron_mobile_fn_func_auth_exchange_code(FfiConverterString.lower(edgeUrl),FfiConverterString.lower(code)
-                )
-            },
-            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeAuthExchange_lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-/**
- * Organizations the (unscoped) access token's user belongs to.
- */
-public func authListOrgs(edgeUrl: String, accessToken: String)async throws  -> [AuthOrg]  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_zeron_mobile_fn_func_auth_list_orgs(FfiConverterString.lower(edgeUrl),FfiConverterString.lower(accessToken)
-                )
-            },
-            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
-            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
-            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterSequenceTypeAuthOrg.lift,
-            errorHandler: FfiConverterTypeCoreError_lift
-        )
-}
-/**
  * Production edge base URL.
  */
 public func authProductionEdgeUrl() -> String  {
@@ -24540,19 +24580,23 @@ public func authProductionEdgeUrl() -> String  {
 })
 }
 /**
- * Rotate the pair; `organization_id` scopes the access token to an org.
+ * Sweep this device's tailnet for hosts that are not paired yet (issue #436
+ * §2). Listing only: pairing is still one decision at the host. Neither phone
+ * ships a Tailscale CLI, so this is empty on a real device — an empty sweep
+ * is the answer, not an error, and an address typed or pasted is the way in
+ * there. (A desktop build that does read the daemon uses one code path.)
  */
-public func authRefresh(edgeUrl: String, refreshToken: String, organizationId: String?)async throws  -> AuthTokens  {
+public func discoverHostsCore()async throws  -> [DiscoveredHost]  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
-                uniffi_zeron_mobile_fn_func_auth_refresh(FfiConverterString.lower(edgeUrl),FfiConverterString.lower(refreshToken),FfiConverterOptionString.lower(organizationId)
+                uniffi_zeron_mobile_fn_func_discover_hosts_core(
                 )
             },
             pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
             completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
             freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeAuthTokens_lift,
+            liftFunc: FfiConverterSequenceTypeDiscoveredHost.lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -24586,6 +24630,30 @@ public func harnessLabel(harness: String) -> String  {
 })
 }
 /**
+ * What the Crosspond host at `host:port` says it is, read unauthenticated
+ * from its `/healthz` (issue #436 §2): the machine name it shows on its own
+ * screen, the port it serves, and the pin its pairing strings carry. `None`
+ * when nothing Crosspond answers there (or an older host with no identity).
+ *
+ * The read trusts any certificate — there is no pin to check yet, that is
+ * what it is for — so what it returns is a *claim* until a pairing ask or a
+ * pasted string is checked against the pin it names.
+ */
+public func identifyDirectHost(host: String, port: UInt16)async throws  -> DiscoveredHost?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_identify_direct_host(FfiConverterString.lower(host),FfiConverterUInt16.lower(port)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeDiscoveredHost.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+/**
  * A JWT's `exp` claim (epoch seconds).
  */
 public func jwtExpiry(jwt: String) -> Int64?  {
@@ -24612,17 +24680,6 @@ public func modelLabel(harness: String, model: String) -> String  {
     uniffi_zeron_mobile_fn_func_model_label(
         FfiConverterString.lower(harness),
         FfiConverterString.lower(model),uniffiCallStatus
-    )
-})
-}
-/**
- * `code`/`state` (or the provider error) of a `zeron://callback?…` URL.
- */
-public func parseAuthCallback(url: String) -> AuthCallback?  {
-    return try!  FfiConverterOptionTypeAuthCallback.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_func_parse_auth_callback(
-        FfiConverterString.lower(url),uniffiCallStatus
     )
 })
 }
@@ -24710,15 +24767,24 @@ public func relativeTimeLabel(atMs: Int64, nowMs: Int64) -> String  {
 })
 }
 /**
- * WorkOS AuthKit authorize URL (start of the web-auth session).
+ * Ask the host at `host:port` to pair this device, polling until a person at
+ * the host answers (issue #436 §3, ADR 0077). `fingerprint` is the host's
+ * pin — from a discovery row, or a pairing string. `name` is what the person
+ * at the host sees in Settings → Devices (`Wing's iPhone`).
  */
-public func workosAuthorizeUrl(state: String) -> String  {
-    return try!  FfiConverterString.lift(try! rustCall() {
-        uniffiCallStatus in
-    uniffi_zeron_mobile_fn_func_workos_authorize_url(
-        FfiConverterString.lower(state),uniffiCallStatus
-    )
-})
+public func requestPairing(host: String, port: UInt16, fingerprint: String, name: String, platform: String?, hostName: String?)async throws  -> PairOutcome  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_func_request_pairing(FfiConverterString.lower(host),FfiConverterUInt16.lower(port),FfiConverterString.lower(fingerprint),FfiConverterString.lower(name),FfiConverterOptionString.lower(platform),FfiConverterOptionString.lower(hostName)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypePairOutcome_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
 /**
  * [`AgentLoginRules`] for `harness` (`claude-code`, `codex`, …).
@@ -24861,19 +24927,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_core_version() != 46096) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_func_auth_callback_scheme() != 8202) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_func_auth_exchange_code() != 47073) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_func_auth_list_orgs() != 21299) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_zeron_mobile_checksum_func_auth_production_edge_url() != 61532) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_func_auth_refresh() != 53630) {
+    if (uniffi_zeron_mobile_checksum_func_discover_hosts_core() != 55706) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_fallback_harnesses() != 7289) {
@@ -24885,6 +24942,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_harness_label() != 26297) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_func_identify_direct_host() != 11294) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_func_jwt_expiry() != 29460) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24892,9 +24952,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_model_label() != 26905) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_func_parse_auth_callback() != 22318) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_parse_pairing() != 27258) {
@@ -24918,7 +24975,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_func_relative_time_label() != 32740) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_func_workos_authorize_url() != 35994) {
+    if (uniffi_zeron_mobile_checksum_func_request_pairing() != 52174) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_func_agent_login_rules() != 18451) {
@@ -24964,6 +25021,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_bot() != 884) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_bot_conversations() != 12488) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_bot_ledger_scope() != 17598) {
@@ -25066,6 +25126,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_network_path_changed() != 38164) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_new_bot_conversation() != 29490) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_on_background() != 34188) {
@@ -25174,9 +25237,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_unregister_push_target() != 55720) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_update_tokens() != 39229) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_upload_attachment() != 21501) {

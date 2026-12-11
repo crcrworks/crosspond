@@ -395,10 +395,7 @@ fn connect(b: &Rc<Bridge>, rpc: &Rpc) {
     let builtin = builtin_dir();
     if builtin.is_dir() {
         b.tasks.spawn(async move {
-            let asked = crate::auth::after_setup(|| {
-                let builtin = builtin.clone();
-                async move { call("SetBuiltinPlugins", json!({ "dir": builtin })).await }
-            });
+            let asked = call("SetBuiltinPlugins", json!({ "dir": builtin }));
             if let Err(error) = asked.await {
                 eprintln!("zeron-zgx: Crosspond's own plugins weren't loaded: {error}");
             }
@@ -1605,25 +1602,14 @@ impl Bridge {
     }
 
     /// `blame`, after this turn.
-    /// A plugin watch answered `setup_incomplete`: Settings → Plugins says
-    /// to finish setting up, and once the account is set up (an
-    /// organization chosen) it's watched `again`, and the list follows.
-    fn wait_for_setup(self: &Rc<Self>, again: crate::engine::rpc::Again) {
-        if self.state.get() != "setup" {
-            eprintln!("zeron-zgx: plugins: waiting for the account's setup to be finished");
-            self.state.set("setup");
-            self.publish_page();
-        }
-        let me = Rc::downgrade(self);
-        self.tasks.spawn(async move {
-            crate::auth::set_up().await;
-            let Some(b) = me.upgrade() else { return };
-            if b.state.get() == "setup" {
-                b.state.set("loading");
-                b.publish_page();
-            }
-            again();
-        });
+    /// A plugin watch answered `setup_incomplete`. With no account there is no
+    /// setup to finish (ADR 0083), so an engine that still says so is an older
+    /// one: the page says the list couldn't be read rather than promising a
+    /// setup that will never come.
+    fn wait_for_setup(self: &Rc<Self>, _again: crate::engine::rpc::Again) {
+        eprintln!("zeron-zgx: plugins: the engine asks for an account's setup, which this build has none of");
+        self.state.set("failed");
+        self.publish_page();
     }
 
     fn later_blame(&self, error: String) {
@@ -3720,11 +3706,10 @@ pub fn slug(name: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
-/// A template call: asked again once the account's setup is finished if
-/// the engine answered `setup_incomplete` (no organization chosen yet), so
-/// the templates page works as soon as setup does.
+/// A template call. There is no account setup to wait for any more (ADR
+/// 0083), so the answer is the engine's as it comes.
 async fn template_call(method: &str, params: Json) -> Result<Json, String> {
-    crate::auth::after_setup(|| call(method, params.clone())).await
+    call(method, params).await
 }
 
 async fn call(method: &str, params: Json) -> Result<Json, String> {

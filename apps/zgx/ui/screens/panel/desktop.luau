@@ -1,21 +1,26 @@
--- A desktop tab: a task's Linux GUI machine, live, with an explicit takeover
--- for the person (issue #442).
+-- A desktop tab: a task's (or a thread's) Linux GUI machine, live, with an
+-- explicit takeover for the person (issue #442).
 --
--- The tab follows the machine the session's task owns (never one it names:
--- `chat` is the conversation's, and the engine resolves the task from it), and
--- draws the incremental stream the host follows (`src/desktop_viewer.rs`) as
--- a picture. It never starts a machine: an agent starts one on its first
--- `desktop` call, and a person's only verb over its lifetime is Stop.
+-- The tab follows the machine the session's task owns (never one it names),
+-- or, when its tab was opened from a thread's lane (issue #515), that
+-- thread's: `tab.chat` names the chat, and the engine resolves the task (or
+-- the thread itself) from it. It draws the incremental stream the host
+-- follows (`src/desktop_viewer.rs`) as a picture. It never starts a machine:
+-- an agent starts one on its first `desktop` call, and a person's only verb
+-- over its lifetime is Stop.
 --
 -- # The states
 --
---   none        the task has no machine yet ("it has not started")
+--   none        the task or thread has no machine yet ("it has not started")
 --   connecting  a display ticket is minted and the stream is opening
 --   connected   frames are arriving
 --   expired     the ticket aged out (2 minutes): "get the screen again"
 --   error       something else, with the engine's own words
 --   stopped     the person stopped it from here
 --   idle        the engine connection went; it reconnects on its own
+--   provisioning  the machine is being made, and the runtime it runs on
+--                 (issue #474) is still being fetched: the pane says how far
+--                 the download is, with the numbers the host published
 --
 -- # Hiding and stopping are different
 --
@@ -67,7 +72,7 @@ function M.stage(tab: string): string
 	return if m and type(m.stage) == "string" then m.stage else ""
 end
 
--- Where the session's chat is: the conversation itself (the engine resolves
+-- Where a session's chat is: the conversation itself (the engine resolves
 -- the task from it).
 local function chat_of(session: any): string?
 	if type(session) == "string" then
@@ -87,9 +92,14 @@ M.Desktop = ui.component(function(props: Props): Node
 		return state.find(key, id)
 	end
 
-	-- The chat this tab's machine belongs to: the session's, as the files pane
-	-- and the terminal read it.
+	-- The chat this tab's machine belongs to: its own when a thread's lane
+	-- opened it (the engine resolves that thread's task, or the thread
+	-- itself), else the session's, as the files pane and the terminal read it.
 	local chat = ui.computed(function(): string?
+		local t = tab()
+		if t and type(t.chat) == "string" and t.chat ~= "" then
+			return t.chat
+		end
 		local now = props.session
 		if now ~= nil then
 			local r = if type(now) == "table" and now.get then now:get() else now
@@ -344,6 +354,32 @@ M.Desktop = ui.component(function(props: Props): Node
 		return if m and type(m.reason) == "string" and m.reason ~= "" then m.reason else ""
 	end
 
+	-- How far the runtime's download has come, in the pane's words (issue
+	-- #474): "12 of 46 MB" while the server said a size, "12 MB" when it did
+	-- not, and the plain sentence when it has not started counting. The
+	-- numbers are the host's own (bytes), so this only formats them.
+	local function runtime_note(m: any): string
+		local runtime = if type(m) == "table" then m.runtime else nil
+		if type(runtime) ~= "table" then
+			return ui.t("panel.desktop.runtime.fetching"):get()
+		end
+		local function mb(bytes: number): string
+			return string.format("%.0f", bytes / (1024 * 1024))
+		end
+		local received = if type(runtime.received) == "number" then runtime.received else 0
+		local total = if type(runtime.total) == "number" then runtime.total else nil
+		if total and total > 0 then
+			return ui.t("panel.desktop.runtime.progress", {
+				received = mb(received),
+				total = mb(total),
+			}):get()
+		end
+		if received > 0 then
+			return ui.t("panel.desktop.runtime.received", { received = mb(received) }):get()
+		end
+		return ui.t("panel.desktop.runtime.fetching"):get()
+	end
+
 	-- The bar: the state, the takeover switch, and the two verbs a person has
 	-- (get the screen again; stop the machine).
 	local function bar(m: any): Node
@@ -468,6 +504,37 @@ M.Desktop = ui.component(function(props: Props): Node
 		grow = 1,
 		min_h = 0,
 		ui.presence(stage, function(st: string): Node
+			if st == "provisioning" then
+				-- A machine is being made and there is no display yet. Two
+				-- different things look like this (issue #474), and the words
+				-- must not mix them: its **runtime is being fetched** (the
+				-- first use, once — how far the download has come), or an
+				-- ordinary VM start (a boot, a restart) whose runtime is
+				-- already there. The runtime's own state says which, and it is
+				-- read **when the words are drawn** rather than when this node
+				-- is built: the fetch finishing mid-stage flips the copy from
+				-- "getting its runtime" to "starting the machine" without the
+				-- stage word having to change.
+				local function fetching(): boolean
+					local m = current()
+					return type(m) == "table"
+						and type(m.runtime) == "table"
+						and m.runtime.state == "downloading"
+				end
+				return ds.EmptyState {
+					icon = "monitor",
+					size = "sm",
+					fill = true,
+					title = function(): string
+						return ui.t(if fetching() then "panel.desktop.provisioning_title" else "panel.desktop.starting_title"):get()
+					end,
+					body = function(): string
+						return if fetching()
+							then runtime_note(current())
+							else ui.t("panel.desktop.starting_body"):get()
+					end,
+				}
+			end
 			if st == "none" or st == "stopped" then
 				return ds.EmptyState {
 					icon = "monitor",

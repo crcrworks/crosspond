@@ -46,6 +46,13 @@ use crate::engine::{self, rpc::Watch};
 /// This app's version: a beta build's own (`0.2.136-beta.1`), else Crosspond's.
 pub const APP_VERSION: &str = env!("ZERON_APP_VERSION");
 
+/// The release feed's edge: the one this app's updater asks for releases,
+/// and (a beta build) the only edge its engine may be started against. No
+/// account is involved in either (ADR 0083); it is a URL, not a session.
+pub fn production_edge() -> &'static str {
+    zeron_cli::DEFAULT_EDGE_URL
+}
+
 #[derive(Default)]
 struct About {
     /// The engine's `UpdateStatus`, as last heard.
@@ -145,7 +152,7 @@ impl Desktop {
                 Err(error) => eprintln!("zeron-zgx: updates: couldn't leave the beta channel: {error}"),
             }
         }
-        let edge = crate::auth::endpoint().edge;
+        let edge = production_edge().to_owned();
         let checker = {
             let _runtime = tokio().enter();
             Updater::spawn_desktop(edge.clone())

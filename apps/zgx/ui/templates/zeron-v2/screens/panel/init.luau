@@ -127,6 +127,27 @@ do
 	end
 end
 
+-- A desktop tab's view (screens/panel/desktop), loaded the same way: a
+-- task's or a thread's Linux GUI machine, live, with the person's takeover
+-- (issue #442, #515).
+type DesktopModule = {
+	title: () -> string,
+	close: (tab: string) -> (),
+	stage: (tab: string) -> string,
+	Desktop: (props: { key: string, tab: string, project: any?, session: any? }) -> Node,
+}
+local Desktop: DesktopModule? = nil
+do
+	local ok, found = pcall(function(): DesktopModule
+		return (require :: any)("@app/screens/panel/desktop")
+	end)
+	if ok then
+		Desktop = found
+	else
+		print(`zeron-zgx: the panel's desktop viewer didn't load: {found}`)
+	end
+end
+
 -- A browser tab's view (screens/panel/browser), loaded the same way.
 type BrowserModule = {
 	title: (tab: state.Tab) -> string?,
@@ -583,6 +604,35 @@ if lanes_card then
 	lanes_card.opener = M.open_lane_tab
 end
 
+-- A GUI machine in a tab of `session`'s panel: the chat whose machine it
+-- follows (`chat`; nil is the session's own task), opening the panel. A
+-- thread's lane passes the thread's chat, so the engine resolves that
+-- thread's task (or the thread itself) — never the conversation the panel
+-- belongs to. The tab is reused for the same chat, and opening it starts
+-- nothing: the agent starts a machine, and the pane only follows it.
+function M.open_desktop(session: any, chat: string?): boolean
+	local k = state.key(session, nil)
+	if not k then
+		return false
+	end
+	local found: string? = nil
+	for _, t in state.of(k).tabs do
+		if t.kind == "desktop" and t.chat == chat then
+			found = t.id
+		end
+	end
+	if found then
+		state.activate(k, found)
+	else
+		state.open(k, "desktop", { chat = chat })
+	end
+	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+	if set_files then
+		set_files(true)
+	end
+	return true
+end
+
 -- What a tab's menu has after Close and its kin: a side chat's, the
 -- sidebar's menu for its chat (rename, copy, archive, delete), once it's
 -- made; none for the rest (a subagent's has nothing of its own to do).
@@ -601,6 +651,9 @@ end
 local function title_of(tab: Tab): (string, boolean)
 	if (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then
 		return Lanes.title(tab), false
+	end
+	if tab.kind == "desktop" then
+		return if Desktop then Desktop.title() else ui.t("panel.tab.desktop"):get(), false
 	end
 	if tab.kind == "plugin" then
 		return tab.title or ui.t("panel.tab.plugin"):get(), false
@@ -680,6 +733,12 @@ M.Panel = ui.component(function(props: Props): Node
 		state.close(k, id)
 		if tab and tab.kind == "terminal" and Terminal and Terminal.close then
 			Terminal.close(tab)
+		elseif tab and tab.kind == "desktop" then
+			-- (Letting go of the stream, never the machine: hiding is not
+			-- stopping, and the agent's work goes on.)
+			if Desktop then
+				Desktop.close(tab.id)
+			end
 		elseif tab and tab.kind == "browser" and Browser then
 			Browser.close(tab)
 		elseif tab and (tab.kind == "side_chat" or tab.kind == "subagent") and lanes_card then
@@ -777,6 +836,7 @@ M.Panel = ui.component(function(props: Props): Node
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
+			elseif tab.kind == "desktop" then Icon { name = "monitor", size = 14 }
 			elseif tab.kind == "bot_threads" then Icon { name = "side-chat", size = 14 }
 			elseif (tab.kind == "side_chat" or tab.kind == "subagent") and Lanes then Icon { name = Lanes.icon(tab) :: any, size = 14 }
 			else ui.presence(function(): string
@@ -1441,6 +1501,18 @@ M.Panel = ui.component(function(props: Props): Node
 						body = ui.t("panel.plugin_off") :: any,
 					},
 				},
+			}
+		end
+		if tab.kind == "desktop" then
+			if Desktop then
+				return Desktop.Desktop { key = k, tab = tab.id, project = project, session = session }
+			end
+			return ds.EmptyState {
+				icon = "monitor",
+				size = "sm",
+				fill = true,
+				title = ui.t("panel.broken.desktop.title") :: any,
+				body = ui.t("panel.broken.desktop.body") :: any,
 			}
 		end
 		if tab.kind == "browser" then

@@ -29,7 +29,6 @@
 
 local ds = require("@ds")
 local material = require("@ds/material")
-local auth = require("@account/auth")
 local activity = require("@app/screens/shell/activity")
 local sessions = require("@account/sessions")
 local route = require("@app/screens/shell/route")
@@ -45,6 +44,9 @@ local host = require("@app/screens/settings/host")
 -- (The look chosen, applied as it loads.)
 local appearance = require("@app/screens/shell/appearance")
 local motion = require("@ds/motion")
+-- (A bot's browser pages whose tabs no panel shows are mounted here, so their
+-- views exist and the hosts' scripts run: screens/panel/browser_bot `host`.)
+local BrowserBot = require("@app/screens/panel/browser_bot")
 
 local TITLE_H = 38
 
@@ -381,19 +383,6 @@ return function(): Node
 			sessions.seen(id)
 		end
 	end)
-	-- Signed out here (Settings, or the session ending): setup again. (A
-	-- window opened without an account stays: signing out is a change.)
-	local was_signed_in = auth.signed_in:peek()
-	ui.effect(function()
-		local state = auth.state:get()
-		if state == "signed_in" then
-			was_signed_in = true
-		elseif state == "signed_out" and was_signed_in then
-			was_signed_in = false
-			ui.invoke("app.onboard")
-		end
-	end)
-
 	local root = ui.ref()
 	local function window_w(): number
 		return root.width or 1240
@@ -534,6 +523,10 @@ return function(): Node
 		end,
 		-- The window's glass, or (opaque) its colour.
 		bg = ui.tween(frosted, { from = "$zeron.window", to = "$background", duration = 320, ease = "outQuad" }),
+		-- (A bot's page no panel tab shows is mounted here, cut to a pixel at the
+		-- window's corner: its view has to be in a window for its scripts to
+		-- run, and a bot works in chats the panel is not showing.)
+		BrowserBot.host(),
 		-- The chats: the sidebar, the page (its composer, a session's files),
 		-- the rail and the title bar. Kept while settings shows, out of
 		-- sight and out of the way, so they come back as they were (scroll,

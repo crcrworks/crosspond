@@ -24,6 +24,12 @@ base64 = "0.22"
 sha2.workspace = true
 # The screenshot's PNG encoding (the stock codec, already in the tree).
 png = "0.18"
+# The pinned runtime's download and unpack (issue #474): the same HTTP client
+# and tar/gzip the harness's adapter installs already use, so nothing new lands
+# for it.
+reqwest.workspace = true
+tar = "0.4"
+flate2 = "1"
 
 [dev-dependencies]
 tempfile.workspace = true

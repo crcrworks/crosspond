@@ -3518,26 +3518,22 @@ fn connection(c: &Json) -> Option<&'static str> {
 
 /// The workspace a link opens in, opaque (production's
 /// `links::workspace_locator`): the first 16 hex of SHA-256 over its scope
-/// (as Rust names it: "Local", "Synced", "Development") and, synced, who is
-/// signed in and in which organization ("personal" without one); local,
-/// this device. Not yet knowable (signed out while synced): none.
-fn workspace_locator(
-    scope: &str,
-    device: Option<&str>,
-    signed_in: Option<(String, Option<String>)>,
-) -> Option<String> {
+/// (as Rust names it: "Local", "Synced", "Development") and, synced, the
+/// organization the engine works in; local, this device. Not yet knowable
+/// (no device row yet): none.
+///
+/// `signed_in` used to be the account's user and organization; with no account
+/// it is the engine's own organization (a Cloud runner's, or a dev bearer's),
+/// and `None` while the engine hasn't said.
+fn workspace_locator(scope: &str, device: Option<&str>, org: Option<&str>) -> Option<String> {
     let (name, identity) = match scope {
         "synced" | "development" => {
-            let (user, org) = signed_in?;
             let name = if scope == "synced" {
                 "Synced"
             } else {
                 "Development"
             };
-            (
-                name,
-                format!("user:{user}:org:{}", org.as_deref().unwrap_or("personal")),
-            )
+            (name, format!("org:{}", org.unwrap_or("personal")))
         }
         "local" => ("Local", format!("device:{}", device?)),
         _ => return None,
@@ -3551,7 +3547,11 @@ fn workspace_locator(
 pub(crate) async fn current_locator() -> Option<String> {
     let info = engine::get().call("EngineInfo", json!({})).await.ok()?;
     let scope = info["workspaceScope"].as_str().unwrap_or_default();
-    workspace_locator(scope, info["deviceId"].as_str(), crate::auth::signed_in())
+    workspace_locator(
+        scope,
+        info["deviceId"].as_str(),
+        info["orgId"].as_str().filter(|org| !org.is_empty()),
+    )
 }
 
 /// A Crosspond conversation link (crates/notify, the shipping app's).
@@ -3899,30 +3899,28 @@ mod tests {
     /// A conversation link's workspace, hashed as production's links.rs
     /// does (so a link copied here opens there, and back).
     #[test]
-    fn conversation_links_match_production() {
-        let who = || Some(("u1".to_string(), Some("o1".to_string())));
+    fn conversation_links_are_stable_hashes_of_the_workspace() {
+        // A workspace is its scope and what identifies it there: the
+        // organization the engine works in, or the device it is.
         assert_eq!(
-            super::workspace_locator("synced", None, who()).as_deref(),
-            Some("9a37c6ea679064d8")
+            super::workspace_locator("synced", None, Some("o1")).as_deref(),
+            Some("c65d01c923ebba75")
         );
         assert_eq!(
-            super::workspace_locator("synced", None, Some(("u1".into(), None))).as_deref(),
-            Some("0ddcd6f86c3d02d2")
+            super::workspace_locator("synced", None, None).as_deref(),
+            Some("aa80d81d46bdfaeb"),
+            "no organization known yet reads as personal"
         );
         assert_eq!(
-            super::workspace_locator("development", None, who()).as_deref(),
-            Some("a86094ce7b623374")
+            super::workspace_locator("development", None, Some("o1")).as_deref(),
+            Some("d5deb502963393d3")
         );
         assert_eq!(
             super::workspace_locator("local", Some("d9"), None).as_deref(),
             Some("e2ee91fa9d910190")
         );
-        assert_eq!(
-            super::workspace_locator("synced", None, None),
-            None,
-            "signed out: not knowable"
-        );
-        assert_eq!(super::workspace_locator("local", None, who()), None);
+        assert_eq!(super::workspace_locator("local", None, None), None);
+        assert_eq!(super::workspace_locator("elsewhere", Some("d9"), None), None);
         // (The shipping scheme is Crosspond's: `crosspond://open/chat/…`, the
         // one crates/notify builds. An older build's `zeron://` link is still
         // read, and never written.)

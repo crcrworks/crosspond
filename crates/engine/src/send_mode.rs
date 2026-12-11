@@ -5,7 +5,7 @@
 //! is the tier under a bot's thread limits:
 //!
 //! ```text
-//! bot's own row → this device's setting → the built-in default (queue)
+//! bot's own row → this device's setting → the built-in default (steer)
 //! ```
 //!
 //! A chat with no bot above it (the person's own conversations) reads this
@@ -100,7 +100,7 @@ mod tests {
 
         let cleared = prefs.set(None).await.unwrap();
         assert_eq!(cleared.settings, None);
-        assert_eq!(cleared.resolved, SendMode::Queue);
+        assert_eq!(cleared.resolved, SendMode::Steer);
         assert_eq!(SendModePreferences::open(tmp.path()).status(), cleared);
     }
 
@@ -111,7 +111,7 @@ mod tests {
             std::fs::write(tmp.path().join("send-mode.json"), data).unwrap();
             let prefs = SendModePreferences::open(tmp.path());
             assert_eq!(prefs.settings(), None, "{data}");
-            assert_eq!(prefs.status().resolved, SendMode::Queue, "{data}");
+            assert_eq!(prefs.status().resolved, SendMode::Steer, "{data}");
         }
         std::fs::write(tmp.path().join("send-mode.json"), r#"{"mode":"steer"}"#).unwrap();
         assert_eq!(

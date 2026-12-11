@@ -1,7 +1,8 @@
--- Settings' pages: General, Appearance, Notifications and Profile (yours,
--- your account included); Providers (this Mac's agents), Devices and
--- Projects (the folders your sessions work in); Members (your
--- organization); Cloud and Billing (the account's Cloud, while it has one).
+-- Settings' pages: General, Appearance and Notifications; Providers (this
+-- Mac's agents), Devices and Projects (the folders your sessions work in);
+-- Cloud and Billing (a Cloud machine's, while it has one). There is no
+-- account page any more (ADR 0083): Devices is where this machine and the
+-- hosts it paired with live.
 -- Each is a module of its own with `ID`, `TITLE` and `view`, added to the
 -- shell's settings (screens/shell/settings: the list, the page beside it),
 -- ahead of Plugins and the shell's Archived. Also the search atop the list (⌘F,
@@ -12,16 +13,13 @@
 
 local settings = require("@app/screens/shell/settings")
 local route = require("@app/screens/shell/route")
-local auth = require("@account/auth")
 local search = require("@app/screens/settings/search")
-local store = require("@app/screens/settings/store")
 require("@app/screens/settings/chimes")
 
 local general = require("@app/screens/settings/general")
 local appearance = require("@app/screens/settings/appearance")
 local activity_page = require("@app/screens/settings/activity")
 local notifications = require("@app/screens/settings/notifications")
-local profile = require("@app/screens/settings/profile")
 local providers = require("@app/screens/settings/providers")
 local mcp_page = require("@app/screens/settings/mcp")
 local bots_page = require("@app/screens/settings/bots")
@@ -34,7 +32,6 @@ local browser_history = require("@app/screens/settings/browser_history")
 local shortcuts = require("@app/screens/settings/shortcuts")
 local voice = require("@app/screens/settings/voice")
 local appshots = require("@app/screens/settings/appshots")
-local members = require("@app/screens/settings/members")
 local about = require("@app/screens/settings/about")
 local cloud_page = require("@app/screens/settings/cloud")
 local billing_page = require("@app/screens/settings/billing")
@@ -74,7 +71,6 @@ add(voice, "microphone", "Personal")
 add(files, "folder", "Personal")
 add(shortcuts, "keyboard", "Personal")
 add(appshots, "gallery", "Personal")
-add(profile, "user-rounded", "Personal")
 -- The panel's browser, under a heading of its own (room for what it grows:
 -- site data, permissions, downloads).
 add(browser, "global", "Browser")
@@ -89,7 +85,6 @@ add(subbots_page, "access-supervised", "Devices")
 add(mcp_page, "remote-server", "Devices", true)
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")
-add(members, "users-group-rounded", "Organization")
 -- Last, under Crosspond's own heading (the shipping app's About and its
 -- updates, in its app menu): after everything, Archived too.
 settings.add {
@@ -121,21 +116,12 @@ ui.effect(function()
 		search.unindex(billing_page.ID)
 	end
 end)
--- Cloud's status as the account signs in (whether it has Cloud lists the
--- pages, and the new chat's Work in offers it), and nothing of it kept
--- once signed out.
-local cloud_for = ui.state("settings_cloud_for", "")
+-- Cloud's status, once, as Settings opens (whether it has Cloud lists the
+-- pages, and the new chat's Work in offers it). A Cloud machine is a
+-- provisioned one; there is no account to sign in or out of here.
 ui.effect(function()
-	local u = auth.user:get()
-	if auth.state:get() == "signed_in" and u then
-		-- (Again after a reload that dropped a read on its way.)
-		if cloud_for:peek() ~= u.id or cloud.now:peek().phase == "unknown" then
-			cloud_for:set(u.id)
-			cloud.load()
-		end
-	elseif cloud_for:peek() ~= "" then
-		cloud_for:set("")
-		cloud.forget()
+	if cloud.now:peek().phase == "unknown" then
+		cloud.load()
 	end
 end)
 
@@ -147,30 +133,12 @@ settings.head(search.Field, {
 	end,
 })
 
--- Account is Profile's now: a way in to `settings/account` (a link, a
--- history entry, a saved route) lands there, on the account's rows.
+-- The account's old pages (a link, a history entry, a saved route): Profile
+-- is Devices now, and the organization's pages are gone with the account.
 ui.effect(function()
 	local r = route.current:get()
-	if r.name == "settings" and r.page == "account" then
-		search.open({ page = "profile", key = "email", title = "", where = "", score = 0 })
-	end
-end)
-
--- Your profile once a run while signed in (the sidebar shows your photo
--- from it): kept over a reload, so a reload asks nothing again.
-local asked_me = ui.state("settings_me_asked_for", "")
-ui.effect(function()
-	local u = auth.user:get()
-	if u and asked_me:peek() ~= u.id then
-		asked_me:set(u.id)
-		store.load_me()
-	end
-end)
-
--- Signed out, nothing of the account stays for the next one.
-ui.effect(function()
-	if auth.state:get() == "signed_out" then
-		store.forget()
+	if r.name == "settings" and (r.page == "profile" or r.page == "account") then
+		search.open({ page = "devices", key = "", title = "", where = "", score = 0 })
 	end
 end)
 

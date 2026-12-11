@@ -82,20 +82,21 @@ test("the seam a chat moved agents at offers Reply, quoted as its sentence", fun
 	expect(app:error()).to_be(nil)
 end)
 
-test("a notice and a wake offer Reply, quoted from their own fields", function()
+test("a finished-thread notice uses Open thread instead of Reply", function()
 	local app = open("s2")
 	app:command("notice_ran")
 	app:frames(30)
 	app:hover('~"The parser audit finished"')
 	app:frames(10)
-	expect(app:has(".message-reply-action")).to_be(true)
-	app:click(".message-reply-action")
-	app:frames(20)
-	expect(app:has('.composer-reply >> ~"Replying to a notice"')).to_be(true)
-	expect(app:has('.composer-reply >> ~"“The parser audit finished”"')).to_be(true)
-	-- Called off, then the wake: the threads that came back, as its words.
-	app:click('.composer-reply >> role:button "Cancel the reply"')
-	app:frames(20)
+	expect(app:has('.message-backstage >> role:button "Open thread"')).to_be(true)
+	-- Counted over the whole page: Reply's mechanical overlay is a sibling of
+	-- the backstage row, never a descendant of it.
+	expect(app:count(".message-reply-action")).to_be(0)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a wake offers Reply, quoted from its own fields", function()
+	local app = open("s2")
 	app:command("delegated_woke")
 	app:frames(30)
 	app:hover('~"3 threads came back"')

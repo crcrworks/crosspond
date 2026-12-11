@@ -152,11 +152,13 @@ is the *sum* it holds a budget for: a Settings bot offered 75 tools had 67 in
 its function table and the eight missing ones were exactly the largest
 declarations (issue #107); a bot offered 75 declarations of 60,900 bytes had 71
 in its table, totalling 54,803 — again the four largest gone, and the same four
-were the largest by any measure (issue #282). So a harness that does this is
-handed the compact form of every declaration over a conservative budget
-(`zeron_mcp::offered`, `tools::declarations`): the same tools with the same
-schemas — names, types, enums, defaults, `required` — and shorter prose, the
-property descriptions of a delegating parent's `mode` / `wake` included.
+were the largest by any measure (issue #282). Every named harness is handed
+the compact form of a declaration over a conservative budget
+(`zeron_mcp::offered`, `tools::declarations`), because every request pays for
+its words — a bot conversation's whole surface is read each turn (issue #509).
+The compact form keeps the same tools with the same schemas — names, types,
+enums, defaults, `required` — and shorter prose, the property descriptions of a
+delegating parent's `mode` / `wake` included.
 
 Because the harness sheds whole declarations from the largest down until the
 sum fits, the surface is fitted here first, the same way and in the same order
@@ -164,8 +166,9 @@ but with words: from the largest declaration down, property descriptions go
 until the whole surface is under what the harness was seen to keep, so no tool
 is lost. A shape that is still over with every description gone says so in the
 log and is named in the tests — that is declarations to trim, not silence to
-ship. Every other harness, and a server started by hand, keeps the full text.
-See [ADR 0029](adr/0029-a-declaration-the-harness-will-keep.md).
+ship. A server started by hand with no `ZERON_HARNESS` keeps the full text.
+See [ADR 0029](adr/0029-a-declaration-the-harness-will-keep.md) and
+[ADR 0083](adr/0083-a-bots-prompt-is-paid-for-once-per-session.md).
 
 A bot's own tools (`create_thread`, `start_task`, `message_bot`,
 `new_bot_conversation`) are gated on
@@ -188,8 +191,8 @@ BIN=target/debug/zeron
     ZERON_BOT_ID=tester ZERON_BOT_WORKSPACE=1 $BIN mcp
 ```
 
-`ZERON_HARNESS` picks the declaration form (devin keeps the full text; a
-harness known to drop oversized declarations gets the compact one), and the
+`ZERON_HARNESS` picks the declaration form (every named harness compacts an
+oversized declaration; a server without one keeps the full text), and the
 rest put the server in a context — drop them for a plain chat's surface (which
 keeps `workflow_state`, and only that, of the workflow tools — ADR 0059).
 `ZERON_IPC_PORT=1` is a port nothing serves, so the answer is the static tool

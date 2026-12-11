@@ -20,8 +20,6 @@ local project_editor_used = ui.state("shell_project_editor_used", false)
 local function project_editor(): any
 	return require("@app/screens/shell/project_editor")
 end
-local auth = require("@account/auth")
-local PrivateText = require("@ds/private_text")
 local status = require("@ds/status")
 local route = require("@app/screens/shell/route")
 -- (The Dashboard's own parts: what a bot's row and the Dashboard both read —
@@ -902,23 +900,11 @@ local function machine_name(): string
 	return locale.s("shell.sidebar.this_machine")
 end
 
--- You, at the foot: your name, else your email; signed out, this machine's
--- name; nothing until the engine has said which.
+-- You, at the foot: this computer's name. There is no account to name here
+-- any more (ADR 0083): the foot says which machine you are on, and the
+-- Devices page is where its hosts and pairings live.
 type User = { id: string?, name: string }
 local function user(): User
-	local u = auth.user:get()
-	if u then
-		local name = if u.first_name then (u.first_name :: string):match("^%s*(.-)%s*$") else nil
-		-- (No first name: the email, unless addresses are hidden on screen.)
-		local fallback = if PrivateText.hidden:get() then locale.s("shell.sidebar.you") else u.email
-		-- (Your photo: Settings → Profile's, kept from the last time it was heard.)
-		local settings_store: any = boundary.load("@app/screens/settings/store")
-		local avatar = if settings_store then settings_store.photo_file(settings_store.photo()) else ""
-		return { id = u.id, name = if name and name ~= "" then name else fallback, avatar = if avatar ~= "" then avatar else nil }
-	end
-	if auth.state:get() == "restoring" then
-		return { name = "" }
-	end
 	return { name = machine_name() }
 end
 

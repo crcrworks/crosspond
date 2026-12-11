@@ -25,6 +25,8 @@
 //!                                  an image on another device, its bytes
 //!                                  read from it: { src (a file of its bytes
 //!                                  here, named by their hash), size }
+//!   files.picture_size { path }    a picture's { w, h }, to crop it (a
+//!                                  local file, read here)
 //!   files.artwork { target }       the project's own picture (its
 //!                                  repository's logo, where the shipping
 //!                                  app looks): { src } (a file here), or
@@ -206,6 +208,22 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("files.image", move |arg| {
         let f = f.clone();
         async move { f.image(arg).await }
+    });
+    host.async_action("files.picture_size", |arg| {
+        let path = arg.field("path").map(crate::auth::text).unwrap_or_default();
+        async move {
+            if !std::path::Path::new(&path).is_absolute() {
+                return Err("invalid".to_string());
+            }
+            let (w, h) = tokio::task::spawn_blocking(move || picture_size(&path))
+                .await
+                .map_err(|_| "failed".to_string())?
+                .map_err(|why| why.to_string())?;
+            Ok(Value::record([
+                ("w", Value::from(w as f64)),
+                ("h", Value::from(h as f64)),
+            ]))
+        }
     });
     let f = files.clone();
     host.async_action("files.artwork", move |arg| {
@@ -1203,6 +1221,13 @@ fn operation_id() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     format!("zgx-{:x}-{nanos:x}-{n}", std::process::id())
+}
+
+/// A picture's size, read from the file (a project's icon is cropped here).
+fn picture_size(path: &str) -> Result<(u32, u32), String> {
+    let bytes = std::fs::read(path).map_err(|_| "not_found".to_string())?;
+    let image = zgx_gpu::assets::decode_image(&bytes).map_err(|_| "invalid".to_string())?;
+    Ok((image.width(), image.height()))
 }
 
 fn kind(value: Option<&Value>) -> String {
