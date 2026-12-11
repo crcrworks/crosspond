@@ -226,6 +226,24 @@ function M.tabs(): any
 	return ui.call("BrowserTabs", {})
 end
 
+-- The list, with `on_rows`/`on_failure` attached; false when there was no
+-- promise to attach them to. A host with no `BrowserTabs` handler throws
+-- from `ui.call` itself (issue #541), so the call is what is guarded.
+-- What a real call hands back is a promise **userdata** (`PromiseUd`,
+-- zgx-script's calls.rs), never a table: judging its shape here read a
+-- working read as a missing handler, and the list showed its error state
+-- over a fine engine (issue #549).
+function M.tabs_after(on_rows: (any) -> (), on_failure: ((any) -> ())?): boolean
+	local ok, pending = pcall(M.tabs)
+	if not ok or pending == nil then
+		return false
+	end
+	local attached = pcall(function()
+		pending:after(on_rows, on_failure)
+	end)
+	return attached
+end
+
 function M.allowed(url: string): boolean
 	local scheme, rest = string.match(url, "^(%a[%w+.-]*)://(.*)$")
 	if not scheme or not rest then

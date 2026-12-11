@@ -105,6 +105,14 @@ front (issue #492).
 and is refused the whole window. The door's `ALL_OWNERS` is only a name the
 app sends over the same bearer, so it grants nothing a bot's call can use.
 
+The panel reaches it through the app's own bridge: `BrowserTabs` is a host
+action (`apps/zgx/src/browser.rs`) that asks the engine and hands the scripts
+the rows it answered. A `ui.call` hands back a promise **userdata**, never a
+table, so a screen guards the call — which throws when the host registered
+no handler — and never the promise's shape. Judging `type(promise) ==
+"table"` read a working read as a missing handler and put the list in its
+error state over an engine that had answered (issue #549).
+
 ## Not in this slice
 
 - A page whose script does not answer within 15 s is given up on, with the
