@@ -1118,6 +1118,72 @@ async fn a_spawn_on_a_paired_engine_makes_one_chat_and_runs_the_brief_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remote_spawn_cannot_inherit_a_project_that_lives_here() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    let project = a_dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    a.core()
+        .workspace
+        .create_space(
+            "pond-space",
+            &a.core().device_id,
+            &project.to_string_lossy(),
+            Some("pond".into()),
+            false,
+        )
+        .expect("create the project here");
+    rpc(
+        &a,
+        zeron_rpc::methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": S4_CONVERSATION,
+            "spaceId": "pond-space",
+            "deviceId": a.core().device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat in the project");
+    rpc(
+        &a,
+        zeron_rpc::methods::CREATE_BOT,
+        json!({
+            "botId": S4_BOT,
+            "name": "Ada",
+            "backend": { "harness": "mock", "model": "mock-1" },
+            "conversationChatId": S4_CONVERSATION,
+        }),
+    )
+    .await
+    .expect("createBot");
+    wait_for_device(&a, &b.core().device_id).await;
+
+    let refused = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("the inherited project is not on the target");
+    assert!(
+        refused.contains("cannot inherit it") && refused.contains("pond"),
+        "the refusal names the project: {refused}"
+    );
+    assert!(
+        thread_rows(&a).iter().all(|row| row.device_id != "device-b"),
+        "a refused remote placement writes no thread row"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_offline_target_refuses_within_two_seconds_and_starts_nothing_when_it_returns() {
     let a_dir = tempfile::tempdir().unwrap();
     let b_dir = tempfile::tempdir().unwrap();
