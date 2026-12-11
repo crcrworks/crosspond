@@ -419,6 +419,14 @@ struct DocHostInner {
     /// (issue #159).
     collaborations: OnceLock<crate::collaborations::CollaborationStore>,
     bot_threads: OnceLock<crate::bot_threads::BotThreads>,
+    /// The parent's durable remote spawn intents (ADR 0084 §3).
+    spawn_intents: OnceLock<crate::bot_thread_intents::SpawnIntents>,
+    /// The target's durable spawn accepts (ADR 0084 §3.5).
+    spawns: OnceLock<crate::spawns::Spawns>,
+    /// A mesh thread's identity snapshot, by child chat id (ADR 0084 §3.5):
+    /// the run reads the bot (and subbot) it was born as, without waiting for
+    /// the target's replica of the parent's row.
+    spawn_identities: Mutex<HashMap<String, (zeron_proto::Bot, Option<zeron_proto::Subbot>)>>,
     /// The device's shared bot default (engine assembly): `SetBotModelDefault`
     /// writes it, and every turn that resolves an unpinned binding reads it
     /// (issue #85, ADR 0026).
@@ -1625,6 +1633,9 @@ impl DocHost {
                 bot_turns: OnceLock::new(),
                 collaborations: OnceLock::new(),
                 bot_threads: OnceLock::new(),
+                spawn_intents: OnceLock::new(),
+                spawns: OnceLock::new(),
+                spawn_identities: Mutex::new(HashMap::new()),
                 bot_model_default: OnceLock::new(),
                 memory_index: OnceLock::new(),
                 bot_mentions: OnceLock::new(),
@@ -2046,6 +2057,26 @@ impl DocHost {
         self.inner.bot_threads.get().cloned()
     }
 
+    /// Wire the parent's spawn-intent store (engine assembly).
+    pub fn set_spawn_intents(&self, intents: crate::bot_thread_intents::SpawnIntents) {
+        let _ = self.inner.spawn_intents.set(intents);
+    }
+
+    /// The parent's spawn intents, when this assembly has any.
+    pub fn spawn_intents(&self) -> Option<crate::bot_thread_intents::SpawnIntents> {
+        self.inner.spawn_intents.get().cloned()
+    }
+
+    /// Wire the target's spawn accept state (engine assembly).
+    pub fn set_spawns(&self, spawns: crate::spawns::Spawns) {
+        let _ = self.inner.spawns.set(spawns);
+    }
+
+    /// The target's spawn accepts, when this assembly has them.
+    pub fn spawns(&self) -> Option<crate::spawns::Spawns> {
+        self.inner.spawns.get().cloned()
+    }
+
     /// Wire the device's shared bot default (engine assembly): every turn that
     /// resolves an unpinned binding reads it (issue #85, ADR 0026).
     pub fn set_bot_model_default(&self, store: crate::bot_model_default::BotModelDefault) {
@@ -2174,6 +2205,16 @@ impl DocHost {
     /// belongs to the spawn and to the run's start, which raise it by name
     /// ([`Self::subbot_refusal`]).
     pub(crate) fn run_bot(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
+        if let Some((bot, subbot)) = lock(&self.inner.spawn_identities).get(chat_id).cloned() {
+            // A mesh thread reads the identity it was born with: the parent's
+            // row snapshot, never a replica that may not have caught up.
+            return match subbot {
+                Some(subbot) if !subbot.is_worker() => {
+                    crate::subbots::effective_bot(&subbot, &bot).ok()
+                }
+                _ => Some(bot),
+            };
+        }
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
         let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
@@ -2183,6 +2224,18 @@ impl DocHost {
         let rows = workspace.read_subbots().ok()?;
         let subbot = crate::subbots::of_chat(&rows, &bot, &chat).ok().flatten()?;
         crate::subbots::effective_bot(&subbot, &bot).ok()
+    }
+
+    /// Remember the identity a spawned child chat runs as (ADR 0084 §3.5):
+    /// written when the target accepts (or replays) the spawn, so the queue
+    /// and the first turn read the snapshot the intent carried.
+    pub(crate) fn remember_spawn_identity(
+        &self,
+        chat_id: &str,
+        bot: zeron_proto::Bot,
+        subbot: Option<zeron_proto::Subbot>,
+    ) {
+        lock(&self.inner.spawn_identities).insert(chat_id.to_string(), (bot, subbot));
     }
 
     /// Why a run of `chat_id` may not start as the subbot it names, when it may

@@ -1312,12 +1312,14 @@ async fn a_thread_that_cannot_start_is_refused_by_name() {
     rig.core.shutdown().await;
 }
 
-/// Placement (issue #90, ADR 0030): a spawn names the computer the thread runs
-/// on, birth only; a computer that cannot run it — unknown, Cloud, a phone,
-/// offline — is refused by name before anything is written, and naming none
-/// runs the thread where the bot does, as before.
+/// Placement (issue #90, ADR 0030; S4 of ADR 0084): a spawn names the computer
+/// the thread runs on, birth only. A bare device row is no longer enough — a
+/// remote thread needs a paired engine host — so an unknown, Cloud, phone,
+/// offline or non-engine-host device is refused by name before anything is
+/// written. The successful remote placement lives in the two-engine mesh rig
+/// (`remote_threads_mesh`); naming none still runs the thread here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_spawn_places_a_thread_on_a_computer_that_can_run_it() {
+async fn a_spawn_refuses_a_placement_that_cannot_run_a_mesh_thread() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let chat_id = rig.bot("ada").await;
@@ -1352,21 +1354,17 @@ async fn a_spawn_places_a_thread_on_a_computer_that_can_run_it() {
         "a refused placement writes nothing"
     );
 
-    // A device this workspace knows, online, is where the thread runs: named by
-    // its name here, and the row and the chat answer with the device's id.
-    let placed = rig
+    // A device row that is online but never paired as an engine host cannot
+    // run a remote thread (S4): the parent says so before it writes anything.
+    let bare = rig
         .spawn_placed("ada", "run the parser suite", "build-machine")
         .await
-        .expect("on the build machine");
-    assert_eq!(placed["deviceId"], "device-b", "{placed}");
-    let child = placed["childChatId"].as_str().expect("child chat");
-    let child_row = rig
-        .core
-        .workspace
-        .chat(child)
-        .expect("chat read")
-        .expect("the child chat's row");
-    assert_eq!(child_row.device_id, "device-b");
+        .expect_err("a bare device row is not a mesh target");
+    assert!(bare.contains("not an engine host"), "{bare}");
+    assert!(
+        rig.threads(&chat_id).await.is_empty(),
+        "a refused remote placement writes nothing"
+    );
 
     // Naming none is the thread this engine runs.
     let local = rig.spawn("ada", "stay here").await;
@@ -1374,24 +1372,18 @@ async fn a_spawn_places_a_thread_on_a_computer_that_can_run_it() {
     rig.core.shutdown().await;
 }
 
-/// A placement cannot inherit a project that lives elsewhere (ADR 0030): a
-/// thread's checkout is on the machine it runs on, so a spawn placed on another
-/// computer must name a project there — or stay where its parent is. The
-/// parent's project is not quietly dropped: the caller hears which one it was.
+/// A local thread inherits the project its conversation lives in (ADR 0012).
+/// The remote half — a thread placed on another computer cannot inherit a
+/// project that lives here — needs a paired engine host and is covered by the
+/// two-engine mesh rig.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_placement_refuses_to_inherit_a_project_that_lives_elsewhere() {
+async fn a_local_spawn_inherits_the_project_its_conversation_lives_in() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let project = dir.path().join("pond");
     std::fs::create_dir_all(&project).unwrap();
     let project_path = project.to_string_lossy().into_owned();
     rig.space("pond-space", "pond", &project_path).await;
-    rig.device_row(
-        "device-b",
-        "build-machine",
-        "linux",
-        Some(chrono::Duration::seconds(60)),
-    );
 
     // The bot's conversation is a chat of that project on this device.
     let chat_id = "ada-chat".to_string();
@@ -1419,18 +1411,7 @@ async fn a_placement_refuses_to_inherit_a_project_that_lives_elsewhere() {
     .await
     .expect("createBot");
 
-    let refused = rig
-        .spawn_placed("ada", "fix the parser", "build-machine")
-        .await
-        .expect_err("the inherited project lives on another device");
-    assert!(refused.contains("cannot inherit it"), "{refused}");
-    assert!(refused.contains("pond"), "names the project: {refused}");
-    assert!(
-        rig.threads(&chat_id).await.is_empty(),
-        "a refused placement writes nothing"
-    );
-
-    // Unplaced, the same spawn still inherits the parent's project.
+    // Unplaced, the same spawn inherits the parent's project.
     let local = rig.spawn("ada", "fix the parser").await;
     let child = local["childChatId"].as_str().expect("child chat");
     let row = rig
@@ -1945,6 +1926,7 @@ async fn a_thread_whose_send_cannot_start_settles_failed_and_says_why() {
             status: BotThreadStatus::Running,
             message_id: "m-1".into(),
             continued: false,
+            spawn_id: None,
             sent_at: Some(now),
             created_at: now,
             updated_at: now,

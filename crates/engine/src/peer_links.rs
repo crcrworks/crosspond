@@ -53,6 +53,11 @@ impl PeerLinks {
         self.book().peer_pairing(device).is_some()
     }
 
+    /// The pairing string this book holds for `device`, when it is a peer.
+    pub fn pairing(&self, device: &str) -> Option<String> {
+        self.book().peer_pairing(device)
+    }
+
     /// A live client to `device`'s engine over the pinned direct link.
     pub async fn client(&self, device: &str) -> Result<Arc<RpcClient>, RpcError> {
         if let Some(link) = self.cached(device) {

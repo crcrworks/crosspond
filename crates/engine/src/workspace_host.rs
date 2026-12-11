@@ -1137,6 +1137,39 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.delete_bot(bot_id))??)
     }
 
+    /// One remote spawn receipt (ADR 0084 §3), local or replicated from the
+    /// target that authored it.
+    pub fn spawn_receipt(
+        &self,
+        spawn_id: &str,
+    ) -> Result<Option<zeron_proto::spawn::SpawnReceipt>, EngineError> {
+        if let Some(receipt) = self.read(|doc| doc.spawn_receipt(spawn_id))? {
+            return Ok(Some(receipt));
+        }
+        self.read_peer_row(|doc| doc.spawn_receipt(spawn_id))
+    }
+
+    /// Every spawn receipt this device knows, local and replicated.
+    pub fn read_spawn_receipts(
+        &self,
+    ) -> Result<Vec<zeron_proto::spawn::SpawnReceipt>, EngineError> {
+        let local = self.read(|doc| doc.read_spawn_receipts());
+        self.merge_peer_rows(
+            local,
+            |receipt| receipt.spawn_id.clone(),
+            |doc| Ok(doc.read_spawn_receipts()),
+        )
+    }
+
+    /// Author a spawn receipt: only the target engine calls this, and the row's
+    /// authority is the target device.
+    pub fn upsert_spawn_receipt(
+        &self,
+        receipt: &zeron_proto::spawn::SpawnReceipt,
+    ) -> Result<(), EngineError> {
+        self.mutate(|doc| doc.upsert_spawn_receipt(receipt))
+    }
+
     /// Every subbot row this profile knows (ADR 0046), including paired peers'
     /// rows. The implicit `worker` is not one of them: it is synthesized per
     /// bot by [`crate::subbots`] and only becomes a row once it is configured.

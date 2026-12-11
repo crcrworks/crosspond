@@ -163,6 +163,21 @@ pub(crate) async fn probe_pinned(paired: &zeron_sync::direct::Pairing) -> bool {
     probe_health_pinned(paired).await.is_some()
 }
 
+/// [`probe_pinned`] with the caller's own budget: a spawn checks the target
+/// within [`zeron_proto::spawn::SPAWN_PROBE_TIMEOUT`], so an offline peer
+/// refuses while the bot can still choose another device.
+pub(crate) async fn probe_pinned_within(
+    paired: &zeron_sync::direct::Pairing,
+    timeout: std::time::Duration,
+) -> bool {
+    let Ok(client) = zeron_sync::direct::pinned_http_client(&paired.fingerprint) else {
+        return false;
+    };
+    health_of(&client, &paired.host, paired.port, timeout)
+        .await
+        .is_some()
+}
+
 /// The host's own identity over an authenticated, pinned link
 /// (`GET /direct/self`): its engine device id, name and platform. This is
 /// what lets the host book key a peer by the device a spawn names
@@ -195,7 +210,7 @@ pub(crate) async fn direct_self(paired: &zeron_sync::direct::Pairing) -> Option<
 /// that serves *this* certificate is the one the string names.
 async fn probe_health_pinned(paired: &zeron_sync::direct::Pairing) -> Option<Health> {
     let client = zeron_sync::direct::pinned_http_client(&paired.fingerprint).ok()?;
-    health_of(&client, &paired.host, paired.port).await
+    health_of(&client, &paired.host, paired.port, PROBE_TIMEOUT).await
 }
 
 /// Ask one `host:port` whether it is a Crosspond host, trusting any
@@ -208,14 +223,19 @@ async fn probe_health(host: &str, port: u16) -> Option<Health> {
         .timeout(PROBE_TIMEOUT)
         .build()
         .ok()?;
-    health_of(&client, host, port).await
+    health_of(&client, host, port, PROBE_TIMEOUT).await
 }
 
 /// One `/healthz` read with `client`, as a Crosspond host's identity.
-async fn health_of(client: &reqwest::Client, host: &str, port: u16) -> Option<Health> {
+async fn health_of(
+    client: &reqwest::Client,
+    host: &str,
+    port: u16,
+    timeout: std::time::Duration,
+) -> Option<Health> {
     let reply = client
         .get(format!("https://{host}:{port}/healthz"))
-        .timeout(PROBE_TIMEOUT)
+        .timeout(timeout)
         .send()
         .await
         .ok()?;

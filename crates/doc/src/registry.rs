@@ -51,6 +51,9 @@ pub const KIND_BOTS: &str = "bots";
 /// directory's markdown stays plain files on the owning device — and the
 /// implicit `worker` subbot is never a row of its own unless it is configured.
 pub const KIND_SUBBOTS: &str = "subbots";
+/// Remote spawn receipts (ADR 0084 §3): the target engine authors one per
+/// spawn id, and the parent adopts the thread from the replicated row.
+pub const KIND_SPAWN_RECEIPTS: &str = "spawnReceipts";
 
 /// Readiness only; membership and order live on individual pins.
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
@@ -3215,3 +3218,44 @@ fn row_to<T: serde::de::DeserializeOwned>(row: &RegistryRow) -> Option<T> {
 
 #[cfg(test)]
 mod tests;
+
+impl RegistryDoc {
+    /// The receipt the target authored for `spawn_id`, or `None`.
+    pub fn spawn_receipt(
+        &self,
+        spawn_id: &str,
+    ) -> Result<Option<zeron_proto::spawn::SpawnReceipt>, DocError> {
+        let Some(row) = self.overlay_row(KIND_SPAWN_RECEIPTS, spawn_id) else {
+            return Ok(None);
+        };
+        let value = Value::Object(row.fields.into_iter().collect());
+        serde_json::from_value(value)
+            .map(Some)
+            .map_err(|error| DocError::Schema(error.to_string()))
+    }
+
+    /// Every receipt this replica knows, newest id last.
+    pub fn read_spawn_receipts(&self) -> Vec<zeron_proto::spawn::SpawnReceipt> {
+        self.overlay_rows(KIND_SPAWN_RECEIPTS)
+            .into_iter()
+            .filter_map(|row| {
+                let value = Value::Object(row.fields.into_iter().collect());
+                serde_json::from_value(value).ok()
+            })
+            .collect()
+    }
+
+    /// Write a receipt row. The target is its authority; a duplicate delivery
+    /// of the same spawn changes nothing because the row id is the key.
+    pub fn upsert_spawn_receipt(&mut self, receipt: &zeron_proto::spawn::SpawnReceipt) {
+        let Ok(Value::Object(fields)) = serde_json::to_value(receipt) else {
+            return;
+        };
+        self.write(
+            KIND_SPAWN_RECEIPTS,
+            &receipt.spawn_id,
+            OpKind::Upsert,
+            fields.into_iter().collect(),
+        );
+    }
+}
