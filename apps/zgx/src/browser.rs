@@ -294,6 +294,12 @@ pub fn install(_cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
             registry: Rc::new(Registry::new(make_pages, Limits::default())),
         });
     });
+    // `BrowserTabs {}` → every bot browser tab this window holds, for the
+    // person's viewer (issue #535): the engine's own read, which resolves
+    // each tab's owner to a task/thread. Without this bridge the panel's
+    // `ui.call("BrowserTabs")` had no handler at all (issue #541), so its
+    // list failed before it could even say it was empty.
+    install_tabs(host, || async { crate::engine::get().call("BrowserTabs", json!({})).await });
     // `browser.call { owner, action, … }` → a reply: the app's own hand on
     // the registry the engine reaches (the bot pane's browser, a test).
     host.async_action("browser.call", |arg| {
@@ -326,6 +332,22 @@ pub fn install(_cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
         let web = arg.field("web").map(crate::auth::text).unwrap_or_default();
         let on = arg.field("on").map(Value::truthy).unwrap_or(true);
         taken_over(&web, on);
+    });
+}
+
+/// Register the viewer's whole-tab list (`BrowserTabs`) on its own, so a
+/// test can answer it without an engine: `call` is the engine's read.
+fn install_tabs<F, Fut>(host: &ScriptHost, call: F)
+where
+    F: Fn() -> Fut + Clone + 'static,
+    Fut: std::future::Future<Output = Result<Json, String>> + 'static,
+{
+    host.async_action("BrowserTabs", move |_arg| {
+        let call = call.clone();
+        async move {
+            let rows = call().await?;
+            Ok(value(&rows))
+        }
     });
 }
 
@@ -416,6 +438,41 @@ fn value(json: &Json) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_viewer_reads_the_tabs_through_the_hosts_browser_tabs_action() {
+        // (Issue #541: the panel called `ui.call("BrowserTabs")`, but the
+        // app registered no handler, so the promise threw and the list never
+        // got as far as saying it was empty.)
+        use zgx_script::testing::TestApp;
+        let mut app = TestApp::new(|runtime| {
+            let host = ScriptHost::inline(
+                runtime,
+                "app",
+                r#"
+                    local seen = ui.state("seen", "")
+                    ui.call("BrowserTabs", {}):after(function(rows)
+                        seen:set(rows[1].web)
+                    end, function(why)
+                        seen:set(why)
+                    end)
+                    return ui.text { function() return seen:get() end }
+                "#,
+            );
+            install_tabs(&host, || async {
+                Ok(json!([
+                    { "id": "tab-1", "web": "bot-chata-1", "owner": "chat-a", "title": "A", "url": "https://a.test/" }
+                ]))
+            });
+            host
+        });
+        assert!(
+            app.wait_until(|app| app.tree().contains("bot-chata-1")),
+            "the list never arrived: {}",
+            app.tree()
+        );
+        assert!(app.error().is_none(), "{:?}", app.error());
+    }
 
     #[test]
     fn a_page_snapshot_that_arrives_as_text_is_read_as_json() {
