@@ -110,16 +110,8 @@ impl NativePage {
             if let Some(answer) = answers.field(&id) {
                 let ok = answer.field("ok").map(Value::truthy).unwrap_or(false);
                 if ok {
-                    return Ok(answer
-                        .field("value")
-                        .map(|value| {
-                            if matches!(value, Value::Nil) {
-                                "null".into()
-                            } else {
-                                value.to_json()
-                            }
-                        })
-                        .unwrap_or_else(|| "null".into()));
+                    let value = answer.field("value").cloned().unwrap_or(Value::Nil);
+                    return Ok(answer_text(&value));
                 }
                 return Err(answer
                     .field("error")
@@ -338,6 +330,20 @@ fn make_request(owner: &str, web_id: &str, url: &str) -> Json {
     json!({ "id": null, "web": web_id, "op": "make", "arg": url, "owner": owner })
 }
 
+/// What an answer from `browser.answers` carries. A page's `eval` answers
+/// with JSON *text* (`browser_bot.luau` writes the value the page gave as a
+/// string), so a string is handed on as it is: encoding it again as a JSON
+/// string made `parse_snapshot` read a string where it wanted a
+/// `RawSnapshot` (issue #526). Anything else is carried as JSON.
+fn answer_text(value: &Value) -> String {
+    match value {
+        Value::Nil => "null".into(),
+        Value::Str(text) => text.to_string(),
+        Value::Text(text) => text.to_string(),
+        other => other.to_json(),
+    }
+}
+
 /// A call as the scripts write it (`browser.call`'s argument).
 pub fn call_from(arg: &Value) -> BrowserCall {
     let text = |key: &str| {
@@ -402,6 +408,36 @@ fn value(json: &Json) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_snapshot_that_arrives_as_text_is_read_as_json() {
+        // (`browser_bot.luau`'s `eval` answers with the page's JSON text, so
+        // `browser.answers` holds a string. Reading that string as JSON —
+        // `to_json` — quoted and escaped it, and the snapshot parser was
+        // handed a string where it wanted a `RawSnapshot`; issue #526.)
+        // Two answers in a row, as two `snapshot` calls make: the second
+        // snapshot's page generation moved on.
+        for generation in [3u64, 4] {
+            let page = format!(
+                r#"{{"nodes":[{{"ref":"e1","role":"link","name":"Learn more"}}],"truncated":false,"url":"https://example.com/","title":"Example Domain","generation":{generation}}}"#
+            );
+            let answer =
+                Value::record([("ok", Value::from(true)), ("value", Value::from(page.as_str()))]);
+            let text = answer_text(&answer.field("value").expect("the page's answer"));
+            let snapshot = zeron_browser::parse_snapshot("bot-chata-1", &text)
+                .expect("the page's snapshot reads");
+            assert_eq!(text, page);
+            assert_eq!(snapshot.page_generation, generation);
+            assert_eq!(snapshot.title.as_deref(), Some("Example Domain"));
+            assert_eq!(snapshot.nodes.len(), 1);
+            assert_eq!(snapshot.nodes[0].reference, "e1");
+        }
+    }
+
+    #[test]
+    fn a_page_snapshot_that_did_not_answer_is_still_null() {
+        assert_eq!(answer_text(&Value::Nil), "null");
+    }
 
     #[test]
     fn a_bot_opens_only_addresses_the_panel_would() {
