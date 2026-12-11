@@ -122,13 +122,15 @@ pub struct SpawnReceipt {
 
 impl SpawnReceipt {
     /// The one line a failed spawn hands back to the bot: the reason, and the
-    /// machine that gave it.
+    /// machine that gave it. A reason that already names the machine (the
+    /// harness refusal does, in the design's wording) is not prefixed again,
+    /// so a bot reads one sentence rather than the device twice (S7).
     pub fn refusal_message(&self) -> String {
-        format!(
-            "{} refused the spawn: {}",
-            self.target_device,
-            self.refusal.as_deref().unwrap_or("it gave no reason")
-        )
+        match self.refusal.as_deref() {
+            Some(reason) if reason.contains(&self.target_device) => reason.to_string(),
+            Some(reason) => format!("{} refused the spawn: {reason}", self.target_device),
+            None => format!("{} refused the spawn: it gave no reason", self.target_device),
+        }
     }
 }
 

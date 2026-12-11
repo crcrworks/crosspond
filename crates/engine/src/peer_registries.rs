@@ -47,6 +47,11 @@ pub struct PeerRegistries {
     links: Arc<PeerLinks>,
     entries: Mutex<HashMap<String, PeerEntry>>,
     started: AtomicBool,
+    /// The workspace publish loop's change watch: a row landing in a replica
+    /// must republish the lists, or `WatchChats` never shows a peer's chat
+    /// (S7). A `watch::Sender` rather than the workspace itself, so this does
+    /// not keep the host alive.
+    wake: Mutex<Option<tokio::sync::watch::Sender<u64>>>,
 }
 
 impl PeerRegistries {
@@ -65,7 +70,21 @@ impl PeerRegistries {
             links,
             entries: Mutex::new(HashMap::new()),
             started: AtomicBool::new(false),
+            wake: Mutex::new(None),
         })
+    }
+
+    /// Tell the workspace how a replica's change reaches its lists. Set once,
+    /// at assembly, before the replicas start.
+    pub fn set_wake(&self, wake: tokio::sync::watch::Sender<u64>) {
+        *lock(&self.wake) = Some(wake);
+    }
+
+    /// A peer row landed here: the workspace republishes its lists.
+    fn wake_rows(&self) {
+        if let Some(wake) = lock(&self.wake).as_ref() {
+            wake.send_modify(|version| *version = version.wrapping_add(1));
+        }
     }
 
     /// Keep the replicas joined to the book for this engine's lifetime. Safe
@@ -304,7 +323,10 @@ impl PeerRegistries {
                                     }
                                 }
                                 event = events.recv() => match event {
-                                    Ok(RegistryEvent::Applied) => peers.save_doc(&device, &doc),
+                                    Ok(RegistryEvent::Applied) => {
+                                        peers.save_doc(&device, &doc);
+                                        peers.wake_rows();
+                                    }
                                     Ok(RegistryEvent::Disconnected) => break,
                                     Ok(_) => {}
                                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

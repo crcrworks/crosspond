@@ -6,7 +6,10 @@ S0 (the two-engine rig), S1 (`/device/ws`, `/direct/self`, the peer book and
 `PeerLinks`), S2 (read-only peer registries, one writer per row), S3 (chat2
 follows the chat's host), S4 (the spawn intent and idempotent accept), S5
 (the spawn bundle and the thread-scoped identity) and S6 (supervision across
-the mesh) have landed; S7 is not implemented yet.
+the mesh) and S7 (the surfaces and refusals a person and a bot read) have
+landed. The mesh implementation is complete for #193: the rig's assertions on
+the messages, not a new test file, are the gate, and what remains is the
+manual pass on two real machines this page names below.
 
 This page is the implementation half: the slices in dependency order, the exact
 seams each one touches, and the two-engine test that decides whether the design
@@ -366,6 +369,17 @@ survives restarts on either side.
 
 **Done when.** a manual pass on two real machines, or the mesh rig's
 assertions on the messages, not a new test file.
+
+**Landed (S7).** The rig asserts the messages: `SpawnBotThread`'s exact
+refusals in the design's wording (`a_refused_spawn_starts_no_run_and_names_the_reason`
+asserts "device-b does not run `<harness>`"; `a_bundle_over_the_limit_is_refused_by_name`
+asserts "the bundle is 4.5 MiB; the limit is 4 MiB"), `ListBotThreads`' row
+carrying `deviceId`, `ListDirectHosts`' peer row saying `runsEngine` and
+`pairedBack` in both the one-way and both-ways pairings, and `WatchChats`
+carrying a peer's child chat once S2's replica is joined (the publish loop
+read this device's own doc alone before this, so the replica's rows never
+reached the list; it now merges them and a replica's change wakes it). The
+sidebar's presentation rows stay local (ADR 0084 §2).
 
 ## 2. The two-engine spike
 
