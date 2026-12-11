@@ -19,9 +19,9 @@ the contract; this is the loop it assumes and the habits that keep it short.
 2. **Read once.** `snapshot` answers a tree of lines — indent for depth, then
    `e12@3 role "name" [states]`, and `(the person's)` on a node you may not
    touch. Read the lines to decide what to do; the ref is what you act on.
-3. **Act by ref.** `click` a ref, `fill` one and its text, `press` a key into a
-   ref, or `scroll` a direction. Never a selector, never a coordinate, never a
-   ref you did not read.
+3. **Act by ref.** `click` a ref, `fill` one and its text, or `scroll` one;
+   `press` sends a `key` to the page, or to a ref when the key belongs to one.
+   Never a selector, never a coordinate, never a ref you did not read.
 4. **Ask for the view when the act moved the page.** An act that can change the
    page answers `changed: true`; `includeSnapshot: true` on that same call
    returns the fresh snapshot, so confirming a click is not a second call.
