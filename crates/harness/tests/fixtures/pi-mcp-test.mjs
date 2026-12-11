@@ -50,6 +50,10 @@ if (process.argv[2] === 'server') {
       controller.abort();
       await assert.rejects(waiting,/cancelled/);
       await assert.rejects(tool.execute('call',{mode:'crash'}),/exited/);
+      // A dead child does not take the session with it: the next call spawns
+      // and initializes a fresh one, without waiting for a session_start.
+      assert.equal((await tools.zeron_whoami.execute('call',{})).content[0].text,chat);
+      assert.equal((await tools.zeron_create_chat.execute('call',{})).content[0].text,chat);
       assert.equal(handlers.message_end, undefined, "native RPC reports provider failures directly");
       // Restarting the session must not let an old child's exit fail new RPCs.
       await handlers.session_start();

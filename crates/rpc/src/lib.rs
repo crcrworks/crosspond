@@ -113,6 +113,12 @@ pub mod methods {
     pub const WARM_START: &str = "WarmStart";
     /// `WarmStop {chatId}`: stop that warm start.
     pub const WARM_STOP: &str = "WarmStop";
+    /// `RestartSession {chatId}` → `{restarted}`: tear down this chat's live
+    /// agent runtime without touching any other chat. Its next message starts
+    /// a fresh process, which is the only way a launch-fixed setting (MCP
+    /// servers above all) reaches a chat whose runtime is parked. `false`
+    /// when the chat had no live runtime here; background work it held dies.
+    pub const RESTART_SESSION: &str = "RestartSession";
     pub const TAKE_PROJECT_ACTION_SETUP: &str = "TakeProjectActionSetup";
     /// Peer-to-peer delivery fallback: the SENDER's engine forwards a queued
     /// command entry (client-minted id and all) straight over the device-room
