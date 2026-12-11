@@ -297,10 +297,13 @@ differs is what the pairing is for. A phone pairs to *view* one host; an engine
 pairs to *peer* with it, so each machine keeps serving its own rooms and the
 pairing is a link between them, not a switch of this engine's edge.
 
-- Pair **both directions**: this engine asks the other (approved there), and
-  the other asks this one (approved here). One direction lets this engine read
-  the peer's rows and call it; the peer cannot read this one's rows, and a
-  remote thread needs both (the target reads the parent's bot row).
+- **One direction is what a remote thread needs.** Pair this engine → the
+  other (this engine asks, the person approves at the other): the spawn call,
+  the target's rows and its chat rooms all ride that link, and the spawn
+  intent carries the identity the thread runs as, so the target needs nothing
+  from this engine's registry. Pair the other way as well only when that
+  machine's own screen should show this one's chats and bots — without it, its
+  lists hold only its own work.
 - A peer is a directed link of the same wire: the registry room and chat2
   rooms are read, and `/device/ws` carries the peer RPCs. Nothing here needs a
   second listener or a second port.

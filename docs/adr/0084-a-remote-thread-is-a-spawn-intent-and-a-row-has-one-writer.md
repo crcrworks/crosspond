@@ -201,16 +201,44 @@ written in someone else's name:
 4. **The parent composes the bundle** (§5) and calls one peer RPC,
    `AcceptSpawnIntent {intent, bundle}`. One call, bounded by the bundle's own
    size, so a lost reply is the only partial-failure shape.
-5. **The target accepts idempotently.** Before it creates anything it claims
-   `spawnId` in its own durable receipt ledger; the child chat's id is derived
-   from `spawnId` (`thread-<spawnId>`), so a duplicate delivery cannot make a
-   second chat, session or run. It materializes the thread home, writes the
-   child chat row (target authority: `device_id` = target, `parentChatId` = the
-   bot's conversation, `botId`, `subbotId`, space/cwd), writes a `spawnReceipts`
-   row (target authority) saying `accepted` with the child's id and the home
-   path, or `refused` with the reason, and only then queues the one `Run` from
-   the intent's `messageId`. Its own processed ledger is the exactly-once
-   guarantee for the run, exactly as it is for a locally spawned thread.
+5. **The target accepts idempotently, and queues the brief before it says so.**
+   The order is fixed, and every step is idempotent so a crash anywhere can be
+   replayed:
+   a. **Persist the intent** (`spawns/<spawnId>/intent.json`, an atomic write).
+   b. **Claim the spawn** (`spawns/<spawnId>/claim`, created with
+      `create_new`), and derive the child chat's id from it
+      (`thread-<spawnId>`), so a duplicate cannot make a second chat, session
+      or run. An existing claim is resumed, never re-created.
+   c. **Materialize the thread home and create the child chat row** (target
+      authority: `device_id` = target, `parentChatId` = the bot's
+      conversation, `botId`, `subbotId`, space/cwd;
+      `create_chat_hosted` already returns OK for an existing row).
+   d. **Queue the one `Run`** (the intent's `messageId`) into the child chat's
+      doc. This is the durable driver of the work: the command entry is in the
+      doc's store and is re-drained on the next open, as any pending command
+      is. Queueing checks for an existing entry with that id first, so a replay
+      does not append a second one; the processed ledger then makes execution
+      of a duplicate a no-op.
+   e. **Write the `spawnReceipts` row** (target authority) — `accepted` with
+      the child's id and the home path, or `refused`/`expired` with the reason.
+      The receipt is written only after the run is durable, so an accepted
+      receipt is a statement that the brief will run, not a promise to queue
+      it later.
+   f. The claim is complete once its receipt exists; there is no separate
+      "done" state to lose.
+
+   **Recovery is replay, and it runs before the command drain.** At assembly,
+   every `spawns/*/claim` without a receipt row is completed in the order
+   above. If the queued command is already in the child chat's doc, the replay
+   writes the accepted receipt and does not queue again — even if the
+   intent's deadline has passed, because the run is already durable and a
+   refusal at that point would be a lie. If it is not queued and the deadline
+   has passed, the replay writes an `expired` refusal (no run) instead. A
+   duplicate delivery of a claim whose receipt exists returns the stored
+   receipt unchanged; a duplicate whose receipt does not exist resumes the
+   same replay. So the receipt is the completion marker, the queued command is
+   the durable driver, and the deadline decides only the window before the
+   queue exists.
 6. **The parent records the thread from the receipt.** `BotThread` is written
    only after an accepted receipt (or adopted from one, below), with
    `childChatId` and `deviceId` from the receipt. `sentAt` is the receipt's
@@ -226,10 +254,13 @@ written, the parent does not re-send and does not declare success: the receipt
 replicates from the target's registry like any other target row. A receipt for
 an existing intent is **adopted** — the parent writes the `BotThread` row from
 the intent plus receipt and begins supervising. An intent with no receipt by
-its `ACCEPT_DEADLINE` is marked `failed` and reported; the target refuses an
-intent past its deadline, so a late delivery cannot start orphaned work. A
-retry is a new spawn with a new `spawnId`, chosen by the bot, never by the
-engine.
+its `ACCEPT_DEADLINE` is marked `expired` and reported to the bot; that is a
+report, not a discard. The target's replay rule means an accepted receipt can
+still arrive after the deadline when the run was already durable, so the
+parent **adopts a late accepted receipt even for an expired intent** and lets
+the result land, with the thread's report saying the spawn had been reported
+failed earlier. A retry is a new spawn with a new `spawnId`, chosen by the
+bot, never by the engine.
 
 **No automatic retry anywhere.** A target that went offline after the check, a
 turn that never finishes, a target that restarts mid-turn: none of these starts
@@ -395,5 +426,6 @@ short: two real engines, two real listeners, paired by an approved ask in the
 direction a spawn needs (real pins, per-device bearers), no edge and no
 account; A spawns a thread on B and B runs it once; B's chat and session rows replicate back; A settles
 the thread from B's transcript exactly once; and the boundary cases — a target
-offline before the intent, a duplicate intent, a refusal receipt, a restart
-between accept and adoption — end in the states this ADR names.
+offline before the intent, a duplicate intent, a refusal receipt, a crash
+between the claim and the queued run (and between the run and the receipt),
+and a lost reply — end in the states this ADR names.

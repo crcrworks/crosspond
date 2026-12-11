@@ -33,9 +33,11 @@ A ◀── peer link (B dialed A, bearer A minted) ── B   registry read onl
 - **Rows have one writer.** The table is in ADR 0084 §2. Replicas are
   pull-only; a foreign write is forwarded (`ApplyRowWrite`) to the owner.
 - **A remote spawn is intent + accept.** A writes `spawn-intents.json`, then
-  one RPC `AcceptSpawnIntent {intent, bundle}`. B claims the spawn id, makes
-  the chat and the thread home, writes a `spawnReceipts` row, queues the one
-  `Run`, and only then answers. A writes `BotThread` from the receipt.
+  one RPC `AcceptSpawnIntent {intent, bundle}`. B persists the intent, claims
+  the spawn id, makes the chat and the thread home, **queues the one `Run`**,
+  and only then writes the `spawnReceipts` row and answers: an accepted
+  receipt always means the brief is durable in the child chat. A writes
+  `BotThread` from the receipt.
 - **The brief is B's.** A never sends it into the child chat; a mesh thread is
   marked so the supervisor only watches. Follow-ups (ADR 0071) are normal
   command-plane writes from A.
@@ -215,9 +217,11 @@ or a refusal, with no row written in the target's name by the parent.
   brief is the host's, never re-send it".
 - `crates/engine/src/bot_thread_intents.rs` (new): the durable parent store
   (`spawn-intents.json`, the `BotThreads` pattern: lock, watch, write-rename),
-  status `pending | accepted | refused | failed`, and the reconcile pass that
-  adopts a receipt whose intent is still pending. `admit_thread` counts
-  pending intents as open threads, so the cap holds across the round trip.
+  status `pending | accepted | refused | expired`, and the reconcile pass that
+  adopts a receipt whose intent is pending — and, per ADR §3, a late accepted
+  receipt even for an `expired` intent, so a run that was already durable is
+  never orphaned by the parent's report. `admit_thread` counts pending intents
+  as open threads, so the cap holds across the round trip.
 - `crates/engine/src/rpc/bot_threads.rs`: `placement_device` gains the peer
   checks (paired, `engine-host`, `mesh-spawn-v1`, online + a `/healthz` probe
   within 1.5 s) and returns the answer it already returns; `start_thread`
@@ -228,14 +232,28 @@ or a refusal, with no row written in the target's name by the parent.
   in memory before accept), so the target queues exactly what a local thread
   would have been sent. The target-mismatched project/subbot refusals keep
   their wording.
+- `crates/engine/src/spawns.rs` (new): the target's durable accept state under
+  `{store root}/spawns/<spawnId>/` — `intent.json` (atomic write), `claim`
+  (`create_new`) — and `recover()`: for every claim without a receipt row,
+  replay the accept steps in the fixed order (chat → queue → receipt), or
+  write an `expired` refusal when the queue does not exist and the deadline
+  has passed. `recover()` runs at assembly **before** the command drain.
+  Every step is idempotent: `create_chat_hosted` returns OK for an existing
+  row, the queue step skips an entry with the intent's `message_id` already in
+  the chat doc, and the receipt row is keyed by `spawnId`. A claim whose
+  receipt exists is complete and is never replayed; a duplicate RPC resumes a
+  claim without one and returns the stored receipt when there is one. Recovery
+  and the RPC handler serialize on one in-process lock per `spawnId`, so a
+  duplicate arriving while recovery is replaying waits rather than racing it.
 - `crates/engine/src/rpc/spawn.rs` (new): the target's
-  `AcceptSpawnIntent` handler — claim the spawn id (`spawn-receipts.json`
-  under a lock, and `spawns/<spawnId>/claim` via `create_new` so a crash mid-
-  claim is decided), refuse past `deadline`, derive `chat_id =
+  `AcceptSpawnIntent` handler — persist the intent, claim, derive `chat_id =
   thread-<spawnId>`, create the chat row (target authority), materialize the
   identity (S5), queue the one `Run` with the intent's `message_id`, write the
-  receipt row, answer the receipt. A duplicate call returns the stored
-  receipt unchanged.
+  receipt row, answer the receipt. The order is the ADR's and recovery
+  replays it; it is never reordered to write the receipt before the run. A
+  `#[doc(hidden)]` test hook (e.g. `set_spawn_failpoint`) lets the mesh spike
+  stop the handler after the claim or after the queue, so the crash windows
+  are exercised rather than argued.
 - `crates/engine/src/bot_threads.rs`: the supervisor's `send` path is skipped
   for a row with `spawn_id`; `sent_at` comes from the receipt; settle and
   report are unchanged (they already read the replicated session row and the
@@ -247,7 +265,8 @@ or a refusal, with no row written in the target's name by the parent.
 once`, `an_offline_target_refuses_within_two_seconds_and_starts_nothing_when_
 it_returns`, `a_duplicate_intent_returns_the_same_receipt`, `a_refused_spawn_
 starts_no_run_and_names_the_reason`, `a_lost_accept_reply_is_adopted_from_the_
-receipt`.
+receipt`, plus the two crash-window tests in §2 (`..._claim_and_the_run...`,
+`..._run_and_the_receipt...`).
 
 ### S5 — the spawn bundle and the thread-scoped identity
 
@@ -297,7 +316,9 @@ survives restarts on either side.
 - Reopen (ADR 0071): a follow-up from A into B's child chat is an ordinary
   command; assert it reopens the row and the result comes back once.
 - Boot: A restarts mid-thread → its intents and thread rows are on disk; the
-  reconcile pass adopts/continues. B restarts mid-turn → its own boot recovery
+  reconcile pass adopts/continues. B restarts mid-accept → `spawns::recover()`
+  runs before the drain and completes the claim (chat → queue → receipt) or
+  writes the expired refusal; B restarts mid-turn → its own boot recovery
   aborts the dead run and the session row says so; A settles from that row,
   or stays open while the row is stale (ADR 0030's rule).
 
@@ -325,7 +346,7 @@ assertions on the messages, not a new test file.
 
 ## 2. The two-engine spike
 
-One file, `crates/engine/tests/remote_threads_mesh.rs`, one rig, five tests.
+One file, `crates/engine/tests/remote_threads_mesh.rs`, one rig, seven tests.
 It is the gate for the design, not a sample: each test maps to a decision the
 ADR makes, so a failure is a design failure, not a test to adjust.
 
@@ -373,11 +394,27 @@ No phone, no account, no tailnet.
    replicated receipt within the deadline, one `BotThread` exists, and the
    result arrives once. Proves the durable-intent half of §3 and that
    recovery is adoption, not a second spawn.
+6. `a_crash_between_the_claim_and_the_run_is_completed_by_boot_recovery`.
+   Set the target failpoint after the claim, deliver the intent, then drop and
+   re-assemble B's runtime on the same data dir. Assert before recovery: one
+   claim, no chat, no run, no receipt, and A still pending. After recovery:
+   one chat, the brief queued once, an accepted receipt replicated, A adopts a
+   `BotThread`, and one result turn lands. Repeating the delivery returns the
+   same receipt and runs nothing again. Proves §3.5's order and replay rule
+   for the window the review named.
+7. `a_crash_between_the_run_and_the_receipt_does_not_run_the_brief_twice`.
+   Set the failpoint after the queue, restart B the same way. Assert: one chat,
+   one queued command, no receipt before recovery; after recovery one accepted
+   receipt, the brief still runs exactly once, and A reports once. Proves the
+   receipt is a completion marker written after the durable driver, not a
+   promise.
 
 **After the gate.** Two more cases belong to S6 and can land with it: a parent
 restart mid-thread (row + intent on disk, B keeps running, A settles once) and
 a target restart mid-turn (the thread stays open, then settles or reports the
-aborted turn). A three-engine test is not needed: the design is pairwise and
+aborted turn). Tests 6 and 7 need the test-only failpoint named in S4; it is
+`#[doc(hidden)]` and compiled always so an integration test can set it, and it
+does nothing unless set. A three-engine test is not needed: the design is pairwise and
 the second pair is the same code as the first.
 
 **What the spike cannot prove**, and is therefore a manual pass on real
@@ -435,6 +472,19 @@ replicates without a second call. `SpawnIntent` is the parent's
 `spawn-intents.json` entry. `BotThread.spawn_id` is the marker that says "the
 host queued the brief".
 
+The target keeps, under its store root:
+
+```
+{store root}/spawns/<spawnId>/intent.json   the intent + bundle manifest (atomic write)
+{store root}/spawns/<spawnId>/claim         create_new; "this accept started"
+{data}/bots/<botId>/spawns/<spawnId>/       the thread-scoped identity copy (S5)
+```
+
+There is no `done` file: the `spawnReceipts` row is the completion marker. A
+claim without a receipt is an accept to replay at assembly (before the command
+drain); a claim with one is complete. Replay order is chat → queue → receipt,
+and each step checks its own pre-state, so the two crash windows in §2 close.
+
 ## 4. Migration and compatibility
 
 - **Remote placement stops writing the child's row.** This is a deliberate
@@ -486,6 +536,8 @@ host queued the brief".
   `0600` data dir; the bundle leaves the parent's machine, so the target's
   `spawns/` is as sensitive as a bot home.
 - **Clock skew across machines.** The deadline is compared on the target's
-  clock. Keep it generous (30 s) and treat an expired intent as a refusal the
-  bot reads, not as an error to retry — a machine whose clock is minutes ahead
-  must not make every spawn fail silently.
+  clock. Keep it generous (30 s) and treat an expired intent as a report the
+  bot reads, not an error to retry — a machine whose clock is minutes ahead
+  must not make every spawn fail silently. Because recovery writes an accepted
+  receipt when the run is already queued, a late accept after expiry is
+  adopted rather than dropped (ADR §3).
