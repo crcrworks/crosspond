@@ -189,3 +189,18 @@ registry snapshot and outbox before acknowledging migration; only then does the
 UI remove its legacy copy. A failed migration retains that copy and can retry on
 a new engine attachment/restart. Local workspaces continue using local settings.
 The deployed generic registry protocol already accepts these row kinds.
+
+## In a mesh (v1)
+
+Two hosting engines can be paired directly, and the registry then has more than
+one writer — but not more than one writer *per row*. Every row kind that
+decides work (devices, bots, subbots, spaces, chats, sessions) is owned by the
+device it says it is on, and every other engine keeps a pull-only replica of
+that peer's room with its own cursor (`registry-peer-<deviceId>` snapshots beside
+`registry1`). A read is local-first; a write names its owner and is forwarded to
+it, or refused by name when that engine is unreachable. Presentation rows
+(pins, sidebar sections and placements, repository looks) stay per-host and are
+not replicated between engines. The room and its per-field LWW merge are
+unchanged: they still serve the devices behind one host. See
+[ADR 0084](adr/0084-a-remote-thread-is-a-spawn-intent-and-a-row-has-one-writer.md)
+and the v1 slices in [docs/design/remote-threads-mesh.md](design/remote-threads-mesh.md).

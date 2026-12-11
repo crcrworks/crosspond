@@ -287,3 +287,31 @@ port.
 Android 17 keeps an app off the local network until it is allowed there, so
 opening the Hosts page asks for `ACCESS_LOCAL_NETWORK` once
 (`ui/LocalNetworkAccess.kt`); a denial leaves the direct link on the relay.
+
+## 5. Pairing another engine (mesh v1)
+
+A second machine that runs its own engine (a desktop, `zeron headless`) can be
+paired with this one exactly like a phone: discovery plus one approval at each
+listener, with a bearer per device and the same pinned certificate. What
+differs is what the pairing is for. A phone pairs to *view* one host; an engine
+pairs to *peer* with it, so each machine keeps serving its own rooms and the
+pairing is a link between them, not a switch of this engine's edge.
+
+- Pair **both directions**: this engine asks the other (approved there), and
+  the other asks this one (approved here). One direction lets this engine read
+  the peer's rows and call it; the peer cannot read this one's rows, and a
+  remote thread needs both (the target reads the parent's bot row).
+- A peer is a directed link of the same wire: the registry room and chat2
+  rooms are read, and `/device/ws` carries the peer RPCs. Nothing here needs a
+  second listener or a second port.
+- Rows are not shared for writing. Each row has one writer — the machine it
+  says it is on — and the other engine holds a read-only replica (`registry-
+  peer-<deviceId>`), so a bot that lives here is read there and edited here.
+- Remote threads are placed by `SpawnBotThread {device}` as before, but the
+  target must have the pairing above and be online; an offline or unpaired
+  target is refused rather than queued, and nothing is retried later. See
+  [ADR 0084](adr/0084-a-remote-thread-is-a-spawn-intent-and-a-row-has-one-writer.md).
+
+A mesh is v1 for two or three of the person's own computers: there is no
+registry hub, no federation with someone else's devices, and phones stay
+non-hosts.
