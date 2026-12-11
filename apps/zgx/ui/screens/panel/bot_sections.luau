@@ -743,17 +743,16 @@ export type AutomationsProps = {
 	bot: () -> sessions.Bot?,
 }
 
--- What will wake it, its rows read again as its conversation moves.
+-- What will wake it, its rows read again as the bot's own chats move — never
+-- gated on a legacy conversation (issue #425's Phase 3): a bot created without
+-- one has automations too, and they run in its background chat.
 function M.Automations(props: AutomationsProps): Node
 	local listed = ui.computed(function(): { AutomationsStore.Row }
 		local b = props.bot()
 		if b == nil then
 			return {}
 		end
-		local anchor = b.conversation or ""
-		if anchor ~= "" then
-			AutomationsStore.follow(b.id, AutomationsStore.stamp(anchor))
-		end
+		AutomationsStore.follow(b.id, AutomationsStore.stamp_bot(b.id))
 		return AutomationsStore.of(b.id)
 	end)
 	return M.card("bot-dashboard-automations-card", {
@@ -772,10 +771,6 @@ function M.Automations(props: AutomationsProps): Node
 				bot = function(): string?
 					local b = props.bot()
 					return if b then b.id else nil
-				end,
-				session = function(): string?
-					local b = props.bot()
-					return if b then b.conversation else nil
 				end,
 			},
 		}),

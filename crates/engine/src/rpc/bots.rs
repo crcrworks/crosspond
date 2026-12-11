@@ -2,8 +2,8 @@
 //!
 //! A bot is a registry row plus a home directory of plain markdown on the
 //! device that runs it ([`crate::bots`]). This module is the IPC edge of that:
-//! creating a bot (row + home + its one conversation), editing its two files,
-//! opening its conversation, and pinning its backend.
+//! creating a bot (row + home), editing its two files, opening a chat it
+//! already has, and pinning its backend.
 //!
 //! Two rules the code enforces rather than mentions:
 //!
@@ -11,9 +11,12 @@
 //!   backend declares. A model or effort level it does not offer is refused
 //!   here, named in the error; it is never swapped for another, and nothing is
 //!   filled in on the bot's behalf.
-//! - **One conversation.** A bot's main conversation is created with the bot
-//!   and its id is kept on the row. Opening it is idempotent, so a client that
-//!   retries after a dropped reply gets the same chat rather than a second one.
+//! - **No conversation is made for a bot.** There is no "main conversation"
+//!   any more (issue #425, Phase 3): `CreateBot` may be given one, and
+//!   `OpenBotConversation` answers the one a row names, but nothing here mints
+//!   a chat the person reads. `NewBotChat` is the person's own way to one, and
+//!   a bot's scheduled work runs in its background chat
+//!   ([`crate::bot_inbox`]).
 
 use zeron_proto::{
     Bot, BotBinding, Chat, ChatConfig, ReasoningLevel, Space, SubbotScope, TurnLabel,
@@ -900,11 +903,14 @@ impl EngineRpc {
     /// transcript, session and turn order; nothing is shared with the bot's
     /// other chats but the bot itself.
     ///
-    /// It is *not* the bot's main conversation: `Bot::conversation_chat_id`
-    /// stays where it was, and that chat remains the default address for
-    /// automations, notifications and work that did not come from a more
-    /// specific chat. The bot's device hosts it, as it hosts the conversation,
-    /// so its turns run where the bot lives.
+    /// It is not the bot's "main conversation" — there is no such role since
+    /// issue #425's Phase 3 — and it does not move the legacy
+    /// `Bot::conversation_chat_id`, which is metadata nothing routes by. Work
+    /// that did not come from a more specific chat (automations, mail,
+    /// mentions, commitments, thread results) runs in the bot's background
+    /// chat, not in this one, unless this is a chat the person already reads
+    /// the bot in (which it is, once made: `bot_inbox::address` prefers it).
+    /// The bot's device hosts it, so its turns run where the bot lives.
     ///
     /// Idempotent only when the caller names the id (`chatId`): pressing `+`
     /// twice makes two chats, which is what the control means.

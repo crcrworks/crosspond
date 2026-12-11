@@ -170,6 +170,23 @@ test("the Dashboard lists the bot's automations with their state", function()
 	expect(app:error()).to_be(nil)
 end)
 
+test("a bot with no conversation still reads its automations", function()
+	local app = open()
+	-- (Issue #425's Phase 3: `CreateBot` makes no chat and
+	-- `OpenBotConversation` makes none on demand, so a bot's row may name no
+	-- `conversation` at all. Its automations still run — in its background
+	-- chat — and the card has to read them by the bot, not by the legacy chat.)
+	app:command("fixture.bot_without_conversation")
+	app:frames(30)
+	app:click(`{SIDE} >> role:button "Umi"`)
+	app:frames(30)
+	expect(app:state("fixture_automations_followed")).to_contain("umi:")
+	expect(app:has("#bot-dashboard-automations-card")).to_be(true)
+	expect(app:has("#automation-a9")).to_be(true)
+	expect(app:has('#automation-a9 >> ~"Nightly without a chat"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("another bot's row opens that bot's Dashboard, and the history steps back", function()
 	local app = open()
 	app:click(`{SIDE} >> role:button "Sora"`)

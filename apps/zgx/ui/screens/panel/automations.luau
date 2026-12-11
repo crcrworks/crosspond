@@ -12,10 +12,11 @@
 -- does. Everything that defines an automation is checkable here instead of
 -- asking the bot; editing stays where it was.
 --
---   Automations { bot = fn, session = fn }
+--   Automations { bot = fn }
 --
--- The rows are read again as the conversation moves (`account/automations`),
--- never on a timer.
+-- The rows are read again as the bot's own chats move (`account/automations`),
+-- never on a timer; no chat is required — since issue #425's Phase 3 a bot's
+-- automations run in its background chat and the pane reads them by the bot.
 
 local ds = require("@ds")
 local badge = require("@ds/badge")
@@ -214,7 +215,6 @@ end
 
 export type Props = {
 	bot: () -> string?,
-	session: () -> string?,
 }
 
 function M.Automations(props: Props): Node

@@ -986,6 +986,32 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot created after issue #425's Phase 3: `CreateBot` makes no chat, and
+-- `OpenBotConversation` no longer mints one, so its row has no `conversation`
+-- at all. Its automations still have to be read — they run in its background
+-- chat — so this also records the automations read and serves the rows the
+-- real host would, which is the one thing the seeded fixtures skip.
+local automations_followed = ui.state("fixture_automations_followed", "" :: string)
+ui.command {
+	id = "fixture.bot_without_conversation",
+	title = "Fixture: a bot made with no chat, as Phase 3 leaves it",
+	run = function()
+		local automations = require("@account/automations")
+		local at = NOW
+		for _, b in model.bots do
+			if b.id == "umi" then
+				b.conversation = nil
+			end
+		end
+		automations.follow = function(bot: string?, stamp: string)
+			automations_followed:set(`{bot}:{stamp}`)
+			automations.seed(bot, {
+				{ id = "a9", bot = bot, name = "Nightly without a chat", trigger = "Every day at 09:00", status = "active", paused = false, keepRunning = false, next = at + 3600, lastAt = 0 },
+			})
+		end
+		publish()
+	end,
+}
 -- One of those bots' conversations moving, as its chat's row does.
 for _, word in { "working", "waiting", "input", "approval", "failed", "done" } do
 	ui.command {

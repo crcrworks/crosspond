@@ -2233,13 +2233,13 @@ function M.Pane(props: Props): Node
 	-- could reach.
 	local automations = ui.computed(function(): { AutomationsStore.Row }
 		local c = ctx:get()
-		local id = chat:get()
 		if c == nil then
 			return {}
 		end
-		if id then
-			AutomationsStore.follow(c.bot.id, AutomationsStore.stamp(id))
-		end
+		-- (Read by the bot, not by whichever chat the pane was opened from:
+		-- a bot's automations are its own, and a bot may have no chat at all
+		-- — issue #425's Phase 3.)
+		AutomationsStore.follow(c.bot.id, AutomationsStore.stamp_bot(c.bot.id))
 		return AutomationsStore.of(c.bot.id)
 	end)
 	local function showing(): string
@@ -2653,9 +2653,6 @@ function M.Pane(props: Props): Node
 						bot = function(): string?
 							local c = ctx:peek()
 							return if c then c.bot.id else nil
-						end,
-						session = function(): string?
-							return chat:peek()
 						end,
 					},
 				}),
