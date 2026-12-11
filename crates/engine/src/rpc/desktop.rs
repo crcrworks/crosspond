@@ -208,7 +208,7 @@ impl EngineRpc {
     /// task of a parent — an older task's row would open the newer task's
     /// machine. A thread chat is held by one task (`of_chat`), so the row
     /// points at exactly the machine it names.
-    fn desktop_owner_context(&self, owner: &str) -> (String, String) {
+    pub(crate) fn desktop_owner_context(&self, owner: &str) -> (String, String) {
         if let Some(task) = self.doc_host.tasks().and_then(|tasks| tasks.get(owner)) {
             let chat = task
                 .threads

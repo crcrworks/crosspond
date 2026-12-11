@@ -93,13 +93,24 @@ nodes are what its next call names.
   A bot is told so in words (`browser-host.json` missing, or its pid gone).
 - A bot's tab is one of the app's own `ui.web` pages (its id is
   `bot-<owner>-<n>`, made by the panel's page factory), so its snapshot keeps
-  working while the panel is on another tab. Showing it in the panel's strip,
-  so a person can watch it, is the next step: today a person opens a page of
-  their own, and the bot's tab is the app's page when they go to it.
+  working while the panel is on another tab. **Showing it is mounting that
+  page** (issue #535): `BrowserTabs` lists every tab the window holds with the
+  task or thread its owner resolves to, and a row opens the actual page in a
+  browser tab (`Panel.open_bot_tab`). A page has one controller and one view:
+  the panel tabs that want it keep a claim stack (`browser_bot.luau`'s
+  `claim`/`release`), so opening a viewer gives the page up in its owner's
+  panel and closing the viewer gives it back, and the window's hidden mount
+  (`browser_bot.luau`'s `host`) takes it only when no panel does. The browser
+  tab's existing take-over toggle is the viewer's input: a person who uses the
+  page makes the bot's acting calls wait, and the page's own controls are the
+  person's, not a forwarded pointer over a picture.
 - A screenshot is refused, in `zeron_browser`'s own words: a native page
   (`ui.webview`) is the platform's to draw, and zgx's picture of the window is
   what it drew under the page. The verb is in the wire for a host that can
-  take one, so a caller is told why not rather than that it is unknown.
+  take one, so a caller is told why not rather than that it is unknown. A
+  viewer does not need one: it mounts the page itself (the first option in
+  issue #535), which is why no DOM mirror and no platform capture layer were
+  added.
 - No JavaScript, no coordinates, no cookies a bot may read: what a page offers
   as accessible, semantic nodes is the whole surface.
 - Not in this slice: a bot driving a tab on another of the person's devices

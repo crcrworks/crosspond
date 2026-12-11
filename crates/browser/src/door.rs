@@ -19,10 +19,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use zeron_proto::browser::{BrowserCall, BrowserReply};
+use zeron_proto::browser::{BrowserCall, BrowserReply, TabInfo};
 
 /// Where the door's port and bearer are written, in the engine's data dir.
 pub const HOST_FILE: &str = "browser-host.json";
+/// The owner a call names to see every tab the window holds, not one chat's.
+/// It is the app's own read (a person's viewer): a bot's call resolves its
+/// owner from the transport and never sends this, and the door's bearer is
+/// still what gets a caller in at all.
+pub const ALL_OWNERS: &str = "*";
 /// The longest a write or a read may take.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most a line may hold: a snapshot of `MAX_NODES` nodes stays well under.
@@ -197,6 +202,21 @@ fn answer(
     Ok(())
 }
 
+/// Every tab the window holds (the app's viewer, issue #535): one `list`
+/// under [`ALL_OWNERS`], which the app's host answers with its whole table
+/// rather than one chat's rows.
+pub fn ask_all(door: &Door) -> Result<Vec<TabInfo>, String> {
+    let reply = ask(
+        door,
+        ALL_OWNERS,
+        BrowserCall {
+            action: "list".into(),
+            ..Default::default()
+        },
+    )?;
+    Ok(reply.tabs)
+}
+
 /// Ask a door one call, and wait for its answer (blocking: a caller runs this
 /// off its own thread).
 pub fn ask(door: &Door, owner: &str, call: BrowserCall) -> Result<BrowserReply, String> {
@@ -260,6 +280,39 @@ mod tests {
         let refused = ask(&wrong, "chat-a", BrowserCall { action: "list".into(), ..Default::default() })
             .unwrap_err();
         assert!(refused.contains("bearer"));
+    }
+
+    #[test]
+    fn the_persons_viewer_reads_every_chat_s_tabs() {
+        use zeron_proto::browser::TabInfo;
+
+        let door = serve(None, "test", |owner: &str, call: BrowserCall| {
+            assert_eq!(owner, ALL_OWNERS, "the viewer's read names every owner");
+            assert_eq!(call.action, "list");
+            Ok(BrowserReply {
+                action: "list".into(),
+                tabs: vec![
+                    TabInfo {
+                        id: "tab-1".into(),
+                        web: Some("bot-chata-1".into()),
+                        owner: "chat-a".into(),
+                        ..Default::default()
+                    },
+                    TabInfo {
+                        id: "tab-2".into(),
+                        web: Some("bot-chatb-1".into()),
+                        owner: "chat-b".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })
+        })
+        .unwrap();
+        let tabs = ask_all(&door).unwrap();
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0].owner, "chat-a");
+        assert_eq!(tabs[1].web.as_deref(), Some("bot-chatb-1"));
     }
 
     #[test]

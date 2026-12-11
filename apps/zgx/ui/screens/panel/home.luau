@@ -1226,6 +1226,12 @@ M.Page = ui.component(function(props: Props): Node
 		{ id = "panel-open-browser", icon = "global", label = "panel.empty.browser", key = "B", run = function()
 			props.open_kind("browser")
 		end },
+		-- (The pages bots are working in, as a list the person may watch:
+		-- issue #535. A row opens the actual page; this opens no tab by
+		-- itself.)
+		if sid then { id = "panel-open-bot-browser", icon = "eye", label = "panel.empty.bot_browser", key = "V", run = function()
+			props.open_kind("bot_browser")
+		end } else nil,
 		{ id = "panel-open-files", icon = "folder-with-files", label = "panel.empty.files", key = "F", run = function()
 			props.open_kind("files")
 		end },
@@ -1240,7 +1246,12 @@ M.Page = ui.component(function(props: Props): Node
 	}
 	-- (A new chat with no project: no folder for a file viewer to show.)
 	if props.key == "no-project" then
-		table.remove(choices, 2)
+		for i, choice in choices do
+			if choice.id == "panel-open-files" then
+				table.remove(choices, i)
+				break
+			end
+		end
 	end
 	-- (A conversation whose bot started threads has no row for its archive
 	-- here: the archive is entered from the bot's own pane, which stands in

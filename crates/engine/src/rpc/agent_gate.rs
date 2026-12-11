@@ -394,6 +394,15 @@ impl EngineRpc {
             }
             return Ok(params);
         }
+        // Every tab in the window is the person's viewer's read (issue #535),
+        // not something an agent may use to look across chats.
+        if method == methods::BROWSER_TABS
+            && matches!(zeron_rpc::caller(), zeron_rpc::Caller::Agent { .. })
+        {
+            return Err(refused(
+                "Only the app lists every browser tab; a bot sees the tabs of its own chat",
+            ));
+        }
         // What an agent waits on is its own chat's to say, whatever it sends.
         // So is what it delegated.
         if matches!(

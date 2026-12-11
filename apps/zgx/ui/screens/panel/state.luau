@@ -22,7 +22,7 @@
 
 local M = {}
 
-export type Kind = "files" | "terminal" | "plugin" | "browser" | "side_chat" | "subagent" | "bot_threads" | "desktop"
+export type Kind = "files" | "terminal" | "plugin" | "browser" | "bot_browser" | "side_chat" | "subagent" | "bot_threads" | "desktop"
 export type Tab = {
 	id: string,
 	kind: Kind,
@@ -36,6 +36,10 @@ export type Tab = {
 	-- so a bot's page is a tab a person can watch and take over.
 	web: string?,
 	owner: string?,
+	-- A viewer of another chat's bot page (issue #535): closing it lets the
+	-- page go back to the window's hidden mount, never closes the bot's page
+	-- (the agent's work is not the viewer's to end).
+	viewer: boolean?,
 	-- A terminal's number, for its title ("Terminal 2"); the engine's
 	-- terminal it shows, on which device, and the command zgx runs for it.
 	n: number?,
@@ -188,11 +192,12 @@ function M.open(key: string, kind: Kind, extra: { [string]: any }?): string
 	if kind == "browser" and extra then
 		tab.url = extra.url
 		tab.web, tab.owner, tab.title = extra.web, extra.owner, extra.title
+		tab.viewer = extra.viewer
 	end
 	if (kind == "side_chat" or kind == "subagent") and extra then
 		tab.chat, tab.title, tab.data = extra.chat, extra.title, extra.data
 	end
-	if kind == "desktop" and extra then
+	if (kind == "desktop" or kind == "bot_browser") and extra then
 		tab.chat = extra.chat
 	end
 	if kind == "terminal" and extra then

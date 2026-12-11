@@ -13,6 +13,10 @@
 --                               search on `engine` (`…?q=%s`) for words; nil and why
 --                               for a refused address; third, whether it searched
 --   api.search_url(words, engine)  the search's address
+--   api.tabs()                    every bot browser tab this window holds,
+--                                 with the task/thread each belongs to
+--                                 (the engine's `BrowserTabs`, issue #535):
+--                                 never opens or starts one
 --   api.allowed(url)            an http(s) address with a host and no credentials
 --   api.host_of(url)            its host, for a title with none
 --   api.changed(web)            the page navigated, or its DOM moved on: the
@@ -209,6 +213,14 @@ function M.shown(web: string, on: boolean)
 	if web ~= "" then
 		M.host_call("browser.shown", { web = web, shown = on })
 	end
+end
+
+-- Every bot browser tab this window holds (issue #535), as the engine's
+-- `BrowserTabs` answers it: each row is `{ id, web, owner, title, chat,
+-- isTask, url, pageTitle, loading, takenOver, visible }`. Reading the list
+-- never opens a tab.
+function M.tabs(): any
+	return ui.call("BrowserTabs", {})
 end
 
 function M.allowed(url: string): boolean

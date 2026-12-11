@@ -1189,6 +1189,11 @@ pub mod methods {
     /// never addressed by JavaScript or a coordinate: only by a ref the app
     /// handed out, which its next change retires.
     pub const BROWSER: &str = "Browser";
+    /// `{}` → every bot browser tab this window holds (issue #535), each with
+    /// its owner's task/thread title and a chat that resolves back to it.
+    /// The person's viewer reads it; an agent may not (its `Browser` call is
+    /// its own chat's). Nothing here opens or starts a tab.
+    pub const BROWSER_TABS: &str = "BrowserTabs";
     /// Checkout-diff stream for the target device's chats (DataRpc,
     /// relay-forwardable — diffs are produced where the checkout lives).
     pub const WATCH_CHECKOUT_DIFFS: &str = "WatchCheckoutDiffs";

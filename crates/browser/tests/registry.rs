@@ -33,6 +33,9 @@ struct FakePage {
     /// How many evaluations are running now, and the most at any time.
     running: AtomicU64,
     most: AtomicU64,
+    /// The app's own id for it (`bot-<owner>-<n>`): what a person's viewer
+    /// mounts when it opens the page.
+    web_id: RefCell<String>,
 }
 
 impl FakePage {
@@ -156,6 +159,9 @@ impl Page for FakePage {
     fn screenshot(&self, _max_side: u32) -> Result<(String, u32, u32), String> {
         Ok(("cG5n".into(), 800, 600))
     }
+    fn id(&self) -> String {
+        self.web_id.borrow().clone()
+    }
     fn close(&self) {
         self.told.borrow_mut().push("close".into());
         *self.closed.borrow_mut() = true;
@@ -212,6 +218,7 @@ fn on(tab: &str, action: &str) -> BrowserCall {
 #[tokio::test]
 async fn a_tab_is_only_its_owners_and_a_name_grants_nothing() {
     let page = FakePage::answering(&two_nodes(1));
+    *page.web_id.borrow_mut() = "bot-chata-1".into();
     let (registry, _) = registry(vec![("https://a.test/".into(), page.clone())]);
     let opened = registry.call("chat-a", open("https://a.test/")).await.unwrap();
     let tab = opened.tab.unwrap();
@@ -236,6 +243,30 @@ async fn a_tab_is_only_its_owners_and_a_name_grants_nothing() {
     // And it cannot close another's.
     assert!(registry.call("chat-b", on("tab-1", "close")).await.is_err());
     assert!(!*page.closed.borrow());
+}
+
+#[tokio::test]
+async fn every_chat_s_tabs_are_listed_with_the_page_a_viewer_mounts() {
+    // (Issue #535: the person's viewer sees the whole window, and needs the
+    // page's own id — not the registry's `tab-N` — to mount it.)
+    let a = FakePage::answering(&two_nodes(1));
+    *a.web_id.borrow_mut() = "bot-chata-1".into();
+    let b = FakePage::answering(&two_nodes(1));
+    *b.web_id.borrow_mut() = "bot-chatb-1".into();
+    let (registry, _) = registry(vec![
+        ("https://a.test/".into(), a.clone()),
+        ("https://b.test/".into(), b.clone()),
+    ]);
+    registry.call("chat-a", open("https://a.test/")).await.unwrap();
+    registry.call("chat-b", open("https://b.test/")).await.unwrap();
+    let all = registry.all();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].owner, "chat-a");
+    assert_eq!(all[0].web.as_deref(), Some("bot-chata-1"));
+    assert_eq!(all[1].owner, "chat-b");
+    assert_eq!(all[1].web.as_deref(), Some("bot-chatb-1"));
+    // (A bot's own `list` is still only its chat's.)
+    assert_eq!(registry.tabs("chat-a").len(), 1);
 }
 
 #[tokio::test]

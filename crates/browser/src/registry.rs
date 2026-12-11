@@ -129,6 +129,7 @@ impl Registry {
     fn info_of(tab: &Tab) -> TabInfo {
         TabInfo {
             id: String::new(),
+            web: Some(tab.page.id()).filter(|web| !web.is_empty()),
             owner: tab.owner.clone(),
             title: tab.title.clone(),
             url: if tab.url.is_empty() { tab.page.url() } else { tab.url.clone() },

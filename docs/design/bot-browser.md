@@ -83,14 +83,32 @@ in the wire and the tool for a host that can take one (a future page drawn into
 the window), so a caller's `screenshot` fails as a statement rather than an
 unknown verb.
 
+## Watching a bot's page
+
+The person sees the page itself, not a picture of it (issue #535). The panel's
+**Bot browser** entry (`Panel.open_bot_browser`, also a thread footer action
+while that thread has a tab) lists every tab the window holds, with the task
+or thread its owner resolves to. A row opens the actual page in a browser tab
+of the panel: the same `bot-<owner>-<n>` page the bot acts on, with the
+browser tab's own **Take over** toggle. Nothing in the list opens a tab by
+itself, and with no bot tabs it says so.
+
+A page has one view. The panel tabs that show it keep a claim stack
+(`browser_bot.luau`'s `claim`/`release`): opening a viewer takes the page from
+its owner's panel, and closing the viewer gives it back. Closing a viewer of
+another chat's page lets the page go rather than closing it: the window's
+hidden mount keeps it running (`browser_bot.luau`'s `host`), with the bot's
+work, which is what lets a bot's `snapshot` answer in a chat that is not in
+front (issue #492).
+
+`BrowserTabs` is the app's read; an agent gets its own chat's `Browser` list
+and is refused the whole window. The door's `ALL_OWNERS` is only a name the
+app sends over the same bearer, so it grants nothing a bot's call can use.
+
 ## Not in this slice
 
-- A bot's tab opens in the panel (`Panel.open_bot_tab`, with the take-over
-  toggle), and a bot that opens one while no chat of its is showing still has
-  a page that runs: the window mounts the pages no panel tab shows
-  (`browser_bot.luau`'s `host`), so `open` → `snapshot` answers whether or not
-  the chat is in front. A page whose script does not answer within 15 s is
-  given up on, with the tab's turn let go (issue #492).
+- A page whose script does not answer within 15 s is given up on, with the
+  tab's turn let go (issue #492).
 - A bot driving a tab on another of the person's devices: the door is this
   device's.
 - Downloads, a page's files, and cookies a script may read.

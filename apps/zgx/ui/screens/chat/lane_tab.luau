@@ -50,6 +50,9 @@ local FadeText = require("@ds/fade_text")
 -- Whether a thread has a running GUI machine (issue #518), asked of the
 -- engine through the desktop tab's own host.
 local DesktopApi = require("@app/screens/panel/desktop_api")
+-- Whether a thread has a bot browser tab open (issue #535), asked the same
+-- way: the action appears only while there is a page to watch.
+local BrowserApi = require("@app/screens/panel/browser_api")
 
 -- Two places in a transcript (ds/transcript's `keep`), the same.
 local function same(a: any, b: any): boolean
@@ -76,6 +79,9 @@ end
 -- a machine starts and stops under the footer, so the action appears and
 -- goes as it does, without a stream of its own.
 local THREAD_MACHINE_POLL = 3000
+-- The same cadence for a thread's browser tabs (issue #535): the action comes
+-- and goes as its bot opens and closes one.
+local THREAD_BROWSER_POLL = 3000
 
 -- Whether a `desktop.machine` reply is a machine this thread owns, and one
 -- that is running. A row that names no machine is not one: the engine answers
@@ -108,6 +114,8 @@ local ThreadFooter = ui.component(function(props: {
 	view: any,
 	on_desktop: (() -> ())?,
 	can_desktop: (() -> boolean)?,
+	on_browser: (() -> ())?,
+	can_browser: (() -> boolean)?,
 }): Node
 	-- Whether this thread's (or its task's) machine is running now, as the
 	-- engine resolves it — the same chat the opened viewer passes, so the
@@ -127,6 +135,38 @@ local ThreadFooter = ui.component(function(props: {
 	end
 	ui.after(0, ask)
 	ui.every(THREAD_MACHINE_POLL, ask)
+	-- A browser tab of this thread's own (issue #535): the same gate as the
+	-- desktop action, from the list of bot pages the window holds.
+	local browser_live = ui.use_state(false)
+	local function watch_browser(): boolean
+		return props.on_browser ~= nil and (props.can_browser == nil or props.can_browser())
+	end
+	local function ask_browser()
+		if not watch_browser() then
+			return
+		end
+		-- (A fixture or an older engine may not offer the read: no action,
+		-- no error, and no Browser button.)
+		local ok, asked = pcall(function(): any
+			return BrowserApi.tabs()
+		end)
+		if not ok or type(asked) ~= "table" then
+			return
+		end
+		asked:after(function(got: any)
+			local any = false
+			if type(got) == "table" then
+				for _, row in got do
+					if type(row) == "table" and row.owner == props.chat then
+						any = true
+					end
+				end
+			end
+			browser_live:set(any)
+		end, function() end)
+	end
+	ui.after(0, ask_browser)
+	ui.every(THREAD_BROWSER_POLL, ask_browser)
 	local session = props.view.session
 	local function fixed(): any
 		local s = session:get()
@@ -292,6 +332,30 @@ local ThreadFooter = ui.component(function(props: {
 			-- (The one action: a thread that owns a running GUI machine. It
 			-- opens the pane for this thread's chat; the pane never starts a
 			-- machine, so no machine means no action.)
+			-- (Its bot's browser tab, when it has one: the page is the actual
+			-- page the agent is operating, mounted in a browser tab of the
+			-- panel — issue #535.)
+			ui.show(function(): boolean
+				local allowed = if props.can_browser then props.can_browser() else props.on_browser ~= nil
+				return allowed and browser_live:get()
+			end, ds.Button {
+				id = `thread-browser-{props.chat}`,
+				size = "xs",
+				tone = "ghost",
+				shrink = 0,
+				on_click = function()
+					if props.on_browser then
+						props.on_browser()
+					end
+				end,
+				Icon { name = "global", size = 12 },
+				ui.text {
+					function(): string
+						return ui.t("panel.browser.open"):get()
+					end,
+					text_size = "$font.size.sm",
+				},
+			}),
 			ui.show(function(): boolean
 				local allowed = if props.can_desktop then props.can_desktop() else props.on_desktop ~= nil
 				return allowed and live:get()
@@ -1443,6 +1507,16 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			(panel.open_desktop :: any)(home, chat)
 		end
 	end
+	-- A thread's browser tab (issue #535): the panel's list, scoped to this
+	-- thread's chat, so its action leads to the page it is about — never to a
+	-- new empty browser tab, and never to another thread's page.
+	local function open_thread_browser()
+		local panel: any = boundary.load("@app/screens/panel")
+		local home = home_session()
+		if panel and panel.open_bot_browser and home then
+			(panel.open_bot_browser :: any)(home, chat)
+		end
+	end
 	local function open_link(target: string)
 		local other = string.match(target, "^zeron%-chat:([%w%-_]+)$")
 		if other then
@@ -1631,6 +1705,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 				view = view,
 				on_desktop = open_thread_desktop,
 				can_desktop = function(): boolean
+					local s = view.session:get()
+					return s ~= nil and s.bot_thread == true
+				end,
+				on_browser = open_thread_browser,
+				can_browser = function(): boolean
 					local s = view.session:get()
 					return s ~= nil and s.bot_thread == true
 				end,
