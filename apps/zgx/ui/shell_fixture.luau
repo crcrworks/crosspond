@@ -901,7 +901,7 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat" },
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", updated = NOW - 5 * HOUR, created = NOW - 5 * HOUR },
 			{ id = "bot-umi-1", title = "Q&A 2", bot = "umi", bot_kind = "chat", updated = NOW - 3 * HOUR, created = NOW - 3 * HOUR },
 			{ id = "bot-umi-2", title = "Q&A 3", bot = "umi", bot_kind = "chat", updated = NOW - 2 * HOUR, created = NOW - 2 * HOUR },
 			{ id = "bot-umi-3", title = "Q&A 6", bot = "umi", bot_kind = "chat", updated = NOW - HOUR, created = NOW - HOUR },
@@ -914,6 +914,14 @@ ui.command {
 				c.agent = "claude"
 				table.insert(model.chats, c)
 			end
+		end
+		-- (The bot's own conversation moved long ago, so the recency order is
+		-- the Q&A chats': a bot has no main conversation to lead with since
+		-- issue #425's Phase 3, and the fixture that made it said "now".)
+		local own = find("bot-umi")
+		if own then
+			own.updated = NOW - 5 * HOUR
+			own.created = NOW - 5 * HOUR
 		end
 		publish()
 	end,

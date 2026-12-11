@@ -109,13 +109,13 @@ test("child chats a Crosspond chat started run in the Subagents tray, as subagen
 	expect(app:has('role:button "Open draft the release notes"')).to_be(true)
 	-- The person's own side chat isn't here.
 	expect(app:has('~"my own side chat"')).to_be(false)
-	-- A row opens its chat in the panel, as a side chat's tab.
+	-- A row opens its chat in the panel's unified thread tab (issue #464).
 	app:click('role:button "Open audit the parser"')
 	app:frames(5)
-	expect(app:state("calls")).to_contain("open_lane:s2:side_chat:k1")
+	expect(app:state("calls")).to_contain("open_lane:s2:subagent:k1")
 	app:click('role:button "Open draft the release notes"')
 	app:frames(5)
-	expect(app:state("calls")).to_contain("open_lane:s2:side_chat:k2")
+	expect(app:state("calls")).to_contain("open_lane:s2:subagent:k2")
 	expect(app:state("calls")).never.to_contain(":k3")
 	expect(app:error()).to_be(nil)
 end)
@@ -190,7 +190,7 @@ test("what a child asks is on its row of the Subagents tray, and answered there"
 	expect(app:has('role:button "Allow once"')).to_be(false)
 	app:click('role:button "Something else"')
 	app:frames(5)
-	expect(app:state("calls")).to_contain("open_lane:s2:side_chat:k1")
+	expect(app:state("calls")).to_contain("open_lane:s2:subagent:k1")
 	app:click('role:button "release/1.9"')
 	app:frames(5)
 	expect(app:state("calls")).to_contain("respond_child:k1:r2:release/1.9")

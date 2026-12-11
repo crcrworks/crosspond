@@ -104,14 +104,16 @@ test("a page's navigation is the Dashboard's own, and asks for nothing else", fu
 	expect(app:error()).to_be(nil)
 end)
 
-test("a page may ask for a new chat, and the Dashboard's own rule makes one", function()
+test("a page may ask for a new chat, and the Dashboard's own rule answers it", function()
 	local app = open()
 	app:command("fixture.dashboard_page")
 	app:frames(30)
+	-- (The one-empty-chat rule, issue #212: Umi's own empty conversation is
+	-- what both the page's ask and the Dashboard's `+` open — no chat is a
+	-- main one to be passed over since issue #425's Phase 3.)
 	app:click('#bot-dashboard-custom >> role:button "New chat"')
 	app:frames(30)
-	expect(app:state("calls")).to_contain("new_bot_chat:umi")
-	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	expect(app:state("fixture_open_chat")).to_be("bot-umi")
 	expect(app:error()).to_be(nil)
 end)
 
