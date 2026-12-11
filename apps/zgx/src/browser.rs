@@ -274,13 +274,13 @@ pub fn install(_cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
             let web_id = format!("bot-{}-{}", short(owner), next_page());
             // The page itself is the scripts' to make (they own `ui.web`):
             // this is the id the host and the panel agree on, and the
-            // request list hands it over (`browser_bot.make`).
+            // request list hands it over (`browser_bot.make`), the owner
+            // with it: the panel opens the tab in that chat's panel, so the
+            // page shows for the person in that chat.
             append(
                 &requests,
-                Value::from_json(
-                    &json!({ "id": null, "web": web_id, "op": "make", "arg": url }).to_string(),
-                )
-                .unwrap_or(Value::Nil),
+                Value::from_json(&make_request(owner, &web_id, &url).to_string())
+                    .unwrap_or(Value::Nil),
             );
             Ok(Rc::new(NativePage {
                 owner: owner.to_owned(),
@@ -327,6 +327,15 @@ pub fn install(_cx: &mut zgx_desktop::WindowContext, host: &ScriptHost) {
         let on = arg.field("on").map(Value::truthy).unwrap_or(true);
         taken_over(&web, on);
     });
+}
+
+/// The scripts' request for a bot's page (`browser_bot.luau`'s `make`): the
+/// id the host and the panel agree on, the address, and the chat it is the
+/// chat's — which the panel opens the tab in. Without the owner the scripts
+/// fell back to the page's id, and the tab opened under a session that never
+/// shows (issue #492).
+fn make_request(owner: &str, web_id: &str, url: &str) -> Json {
+    json!({ "id": null, "web": web_id, "op": "make", "arg": url, "owner": owner })
 }
 
 /// A call as the scripts write it (`browser.call`'s argument).
@@ -425,6 +434,18 @@ mod tests {
         assert_eq!(call.text.as_deref(), Some("cats"));
         assert_eq!(call.clear, Some(false));
         assert_eq!(call.wait_ms(), 2500);
+    }
+
+    #[test]
+    fn a_page_is_made_for_the_chat_that_asked_for_it() {
+        // (The panel opens a bot's tab in the chat's panel: given the page's
+        // id as its owner, it opened one under a session that never shows,
+        // and the page was never mounted — the first snapshot then waited
+        // for an answer that could not come.)
+        let request = make_request("chat-a", "bot-chata-1", "https://a.test/");
+        assert_eq!(request["op"], "make");
+        assert_eq!(request["owner"], "chat-a");
+        assert_eq!(request["web"], "bot-chata-1");
     }
 
     #[test]

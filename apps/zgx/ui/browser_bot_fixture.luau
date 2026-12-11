@@ -57,6 +57,74 @@ api.host_call = function(name: string, arg: any)
 	host_said:set(if host_said:peek() == "" then `{what}:{detail}` else `{host_said:peek()},{what}:{detail}`)
 end
 
+-- Whether the page's view is in the window yet (`api.view` below): zgx
+-- queues a page's commands until one of its views mounts, and a page nothing
+-- mounts answers nothing. A fixture that answered anyway would hide exactly
+-- the bug it stands in for (issue #492).
+local mounted: { [string]: boolean } = {}
+-- (Which build mounted it: a presence swap builds the new views and then lets
+-- the old ones go, so a cleanup that cleared blindly would say the page left
+-- the window while it is still in it.)
+local mount_token: { [string]: any } = {}
+local queued: { [string]: { { script: string, reply: ((value: any, err: string?) -> ())? } } } = {}
+
+-- The page's own scripts, as `crates/browser/src/script.rs` runs them: `BASE`
+-- arms the refs, `SNAPSHOT` reads them and `ACT` works one. Before `BASE`,
+-- both answer as the real ones do — an empty tree, and "no page" — so a host
+-- that never runs `BASE` fails here as in a window.
+local function respond(id: string, script: string, reply: ((value: any, err: string?) -> ())?)
+	-- (A script that is held: the test wants to see two pages in flight at
+	-- once. `test_bot_hold` holds every eval until `test_bot_release` names
+	-- it, and the page counts what is running — `test_bot_running` is the
+	-- peak.)
+	if held:peek()[id] then
+		-- (The peak across pages: `all` holds each page still running, so the
+		-- test reads how many at once. The answer waits for
+		-- `test_bot_release` to name the page, which the test does after it has
+		-- looked.)
+		local all = table.clone(running:peek())
+		all[id] = (all[id] or 0) + 1
+		running:set(all)
+		local count = 0
+		for _ in all do
+			count += 1
+		end
+		most_running:set(math.max(most_running:peek(), count))
+		held:set_key(id, false)
+		pending[id] = reply
+		return
+	end
+	if string.find(script, "MutationObserver", 1, true) then
+		note("eval:base")
+		based[id] = true
+		if reply then
+			reply(nil, nil)
+		end
+		return
+	end
+	if string.find(script, "LIMIT = 400", 1, true) then
+		note("eval:snapshot")
+		if reply then
+			reply(
+				if based[id]
+					then '{"nodes":[{"ref":"e1","role":"button","name":"Go","depth":1}],"truncated":false,"url":"https://a.test/","title":"A","generation":1}'
+					else '{"nodes":[],"truncated":false,"url":"https://a.test/","title":"A"}',
+				nil
+			)
+		end
+		return
+	end
+	note("eval:act")
+	if reply then
+		reply(
+			if based[id]
+				then '{"ok":true,"changed":false,"said":"did it"}'
+				else '{"ok":false,"error":"no page"}',
+			nil
+		)
+	end
+end
+
 api.web = function(id: string, _options: any?): any
 	note(`web:{id}`)
 	based[id] = based[id] or false
@@ -105,62 +173,19 @@ api.web = function(id: string, _options: any?): any
 			end
 			if key == "eval" then
 				return function(_self: any, script: string, reply: ((value: any, err: string?) -> ())?)
-					-- (A script that is held: the test wants to see two pages in
-					-- flight at once. `test_bot_hold` holds every eval until
-					-- `test_bot_held` names it, and the page counts what is
-					-- running — `test_bot_running` is the peak.)
-					if held:peek()[id] then
-						-- (The peak across pages: `all` holds each page still
-						-- running, so the test reads how many at once. The
-						-- answer waits for `test_bot_release` to name the page,
-						-- which the test does after it has looked.)
-						local all = table.clone(running:peek())
-						all[id] = (all[id] or 0) + 1
-						running:set(all)
-						local count = 0
-						for _ in all do
-							count += 1
-						end
-						most_running:set(math.max(most_running:peek(), count))
-						held:set_key(id, false)
-						pending[id] = reply
+					if not mounted[id] then
+						-- (No view of this page in the window: zgx queues the script
+						-- until one mounts, and answers nothing before. The mount
+						-- below runs what waits.)
+						queued[id] = queued[id] or {}
+						table.insert(queued[id], { script = script, reply = reply })
 						return
 					end
-					-- (The page's own scripts, as `crates/browser/src/script.rs`
-					-- runs them: `BASE` arms the refs, `SNAPSHOT` reads them and
-					-- `ACT` works one. Before `BASE`, both answer as the real
-					-- ones do — an empty tree, and "no page" — so a host that
-					-- never runs `BASE` fails here as in a window.)
-					if string.find(script, "MutationObserver", 1, true) then
-						note("eval:base")
-						based[id] = true
-						if reply then
-							reply(nil, nil)
-						end
-						return
-					end
-					if string.find(script, "LIMIT = 400", 1, true) then
-						note("eval:snapshot")
-						if reply then
-							reply(
-								if based[id]
-									then '{"nodes":[{"ref":"e1","role":"button","name":"Go","depth":1}],"truncated":false,"url":"https://a.test/","title":"A","generation":1}'
-									else '{"nodes":[],"truncated":false,"url":"https://a.test/","title":"A"}',
-								nil
-							)
-						end
-						return
-					end
-					note("eval:act")
-					if reply then
-						reply(
-							if based[id]
-								then '{"ok":true,"changed":false,"said":"did it"}'
-								else '{"ok":false,"error":"no page"}',
-							nil
-						)
-					end
+					respond(id, script, reply)
 				end
+			end
+			if key == "id" then
+				return id
 			end
 			if key == "focus" then
 				return function() end
@@ -193,6 +218,36 @@ end)
 
 Bot.install()
 
+-- The window's mount for the pages no panel tab shows (`Bot.host`): the page's
+-- view, stood in for — a test sees which pages are mounted and which a panel's
+-- tab is showing instead.
+api.view = function(props: any): Node
+	-- (A view of the page, in the window: what zgx's mount means for the page —
+	-- its queued scripts run now, in order.)
+	local id = type(props.web) == "table" and props.web.id or nil
+	if id then
+		local token = {}
+		mount_token[id] = token
+		mounted[id] = true
+		local waiting = queued[id]
+		queued[id] = nil
+		if waiting then
+			ui.after(0, function()
+				for _, call in waiting do
+					respond(id, call.script, call.reply)
+				end
+			end)
+		end
+		ui.on_cleanup(function()
+			if mount_token[id] == token then
+				mount_token[id] = nil
+				mounted[id] = nil
+			end
+		end)
+	end
+	return ui.div { id = props.id or "test-bot-view", w = 1, h = 1 }
+end
+
 ui.state("test_bot_ready", false):set(true)
 return ui.column {
 	id = "bot-page",
@@ -200,4 +255,5 @@ return ui.column {
 	label = "a bot's tab",
 	grow = 1,
 	ui.text { "a bot's tab" },
+	Bot.host(),
 }

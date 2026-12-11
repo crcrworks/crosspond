@@ -86,8 +86,11 @@ unknown verb.
 ## Not in this slice
 
 - A bot's tab opens in the panel (`Panel.open_bot_tab`, with the take-over
-  toggle), but a bot that opens one while no chat of its is showing has a page
-  the panel does not mount: its calls then say the page did not answer.
+  toggle), and a bot that opens one while no chat of its is showing still has
+  a page that runs: the window mounts the pages no panel tab shows
+  (`browser_bot.luau`'s `host`), so `open` → `snapshot` answers whether or not
+  the chat is in front. A page whose script does not answer within 15 s is
+  given up on, with the tab's turn let go (issue #492).
 - A bot driving a tab on another of the person's devices: the door is this
   device's.
 - Downloads, a page's files, and cookies a script may read.
