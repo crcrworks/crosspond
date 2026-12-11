@@ -270,10 +270,17 @@ the lane adds or removes the action, and no action leads to an empty page.
 The panel's ordinary Desktop entry has no owner of its own, so it opens the
 tab as a **list of the running environments** instead of a context-less
 viewer: `DesktopMachines` now carries each machine's owning task or thread
-`title` and a `chat` that resolves back to that owner (a task's conversation,
+`title` and a `chat` that resolves back to that owner (one of the task's own
+thread chats — not its parent conversation, which a second task could share —
 or the thread itself), and a row makes the tab that machine's viewer. Neither
 the list nor a row starts a machine; with nothing running the list is its own
-empty state.
+empty state, and a read that did not answer says so rather than claiming
+nothing runs.
+
+The lane's gate reads a machine, not just a state: `DesktopStatus` answers a
+machine-less chat with a `provisioning` placeholder while the pinned runtime is
+being fetched for somebody (issue #474), so the host's `desktop.machine` passes
+only a row that names a machine, and the lane checks the same thing.
 
 - **The stream**: the app asks `DesktopTicket` for the chat (the engine
   resolves the task), then follows `WatchDesktop` on that ticket. Each item is

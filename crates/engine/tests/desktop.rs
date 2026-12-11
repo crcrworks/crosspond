@@ -195,6 +195,32 @@ async fn the_machines_list_names_each_owner_and_the_chat_that_reaches_it() {
             chrono::Utc::now(),
         )
         .unwrap();
+    // A second task on the same parent conversation: nothing refuses it, and
+    // `owner_of_chat` would answer the newest one — so a row's chat must name
+    // the task's own thread, not its parent.
+    tasks
+        .create(
+            zeron_engine::tasks::NewTask {
+                task_id: "task-newer".into(),
+                bot_id: "ada".into(),
+                parent_chat_id: "chat-ada".into(),
+                parent_turn_id: None,
+                title: "A later piece of work".into(),
+                workflow: None,
+                path: None,
+                criteria: vec![],
+                threads: vec![zeron_proto::task::TaskThread {
+                    thread_id: "thread-newer".into(),
+                    chat_id: "chat-thread-newer".into(),
+                    added_at: chrono::Utc::now(),
+                }],
+                workflow_run_id: None,
+            },
+            &templates,
+            zeron_proto::task::MAX_THREADS,
+            chrono::Utc::now(),
+        )
+        .unwrap();
     start(&core, "task-listed", true).await;
     start(&core, "chat-loose", false).await;
 
@@ -208,8 +234,8 @@ async fn the_machines_list_names_each_owner_and_the_chat_that_reaches_it() {
         .unwrap_or_else(|| panic!("the task's machine is listed: {machines}"));
     assert_eq!(task["title"], "Sign in to the console");
     assert_eq!(
-        task["chat"], "chat-ada",
-        "a task's row opens through its conversation: {task}"
+        task["chat"], "chat-thread-listed",
+        "a task's row opens through its own thread, not the parent the newer task shares: {task}"
     );
     let loose = rows
         .iter()
@@ -217,8 +243,8 @@ async fn the_machines_list_names_each_owner_and_the_chat_that_reaches_it() {
         .unwrap_or_else(|| panic!("a loose thread's machine is listed: {machines}"));
     assert_eq!(loose["chat"], "chat-loose");
 
-    // The chat a task's row carries resolves back to the task: stopping it by
-    // that chat stops the task's machine, which is what opening the row does.
+    // The chat a task's row carries resolves back to that task — not to the
+    // newer task on the same parent — so opening the row follows its machine.
     let stopped = as_app(
         &core,
         methods::DESKTOP_STOP,

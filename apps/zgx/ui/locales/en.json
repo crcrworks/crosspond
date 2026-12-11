@@ -4084,6 +4084,8 @@
       "machines_title": "Running GUI environments",
       "machines_empty_title": "No GUI environment is running",
       "machines_empty_body": "A machine appears here while an agent is using its desktop. Nothing here starts one.",
+      "machines_error_title": "Could not read the GUI environments",
+      "machines_error_body": "The engine did not answer, so nothing is known to be running. This page asks again in a moment.",
       "machines_task": "Task",
       "machines_thread": "Thread",
       "machines_running": "running",

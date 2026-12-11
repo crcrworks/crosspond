@@ -97,6 +97,13 @@ test("a thread's lane opens its own desktop only while its machine runs", functi
 	app:frames(30)
 	-- No machine: no action to press for one.
 	expect(app:has("#lane-tab1 >> #thread-desktop-sub-rev")).to_be(false)
+	-- A runtime being fetched for somebody else answers an opened pane with a
+	-- machine-less `provisioning` placeholder, not a machine: this thread's
+	-- action stays hidden through it (issue #518; found in review).
+	app:command("thread_runtime_fetch")
+	-- (Past a poll: the lane asks again and must still not offer it.)
+	app:wait('"never shown, only waited past"', { timeout_ms = 3300 })
+	expect(app:has("#lane-tab1 >> #thread-desktop-sub-rev")).to_be(false)
 	app:command("thread_machine")
 	expect(app:wait("#lane-tab1 >> #thread-desktop-sub-rev", { timeout_ms = 15000 })).to_be(true)
 	app:click("#lane-tab1 >> #thread-desktop-sub-rev")

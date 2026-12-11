@@ -198,14 +198,24 @@ impl EngineRpc {
 
     /// What a person needs to tell a machine apart in a list of them (issue
     /// #518): the task's title (or the thread's), and a chat id that resolves
-    /// back to this owner — the task's conversation, or the thread itself.
+    /// back to this owner — one of the task's own thread chats, or the thread
+    /// itself.
     ///
-    /// A task's owner is `task-…`, which no viewer can open by itself; its
-    /// conversation is where `desktop_owner` finds the task again, so that is
-    /// what a row hands the pane.
+    /// A task's owner is `task-…`, which no viewer can open by itself, so a
+    /// row hands the pane a chat `desktop_owner` finds the task again through.
+    /// It is a **thread** chat, not `parent_chat_id`: nothing refuses a second
+    /// task on one conversation, and `owner_of_chat` falls back to the newest
+    /// task of a parent — an older task's row would open the newer task's
+    /// machine. A thread chat is held by one task (`of_chat`), so the row
+    /// points at exactly the machine it names.
     fn desktop_owner_context(&self, owner: &str) -> (String, String) {
         if let Some(task) = self.doc_host.tasks().and_then(|tasks| tasks.get(owner)) {
-            return (task.title, task.parent_chat_id);
+            let chat = task
+                .threads
+                .first()
+                .map(|thread| thread.chat_id.clone())
+                .unwrap_or(task.parent_chat_id);
+            return (task.title, chat);
         }
         let title = self
             .workspace

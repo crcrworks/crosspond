@@ -32,10 +32,13 @@ local said = ui.state("test_desktop_calls", "")
 -- nothing (a wheel or press there must reach the guest not at all).
 local map_on_band = ui.state("test_desktop_map_on_band", false)
 local mapped = ui.state("test_desktop_map", "")
--- The machine `desktop.machine` answers with (issue #518), and the list
--- `desktop.machines` answers with.
-local machine_state = ui.state("test_desktop_machine", nil :: string?)
+-- The row `desktop.machine` answers with (issue #518): nil for no machine,
+-- or a row as the engine sends it, and the list `desktop.machines` answers
+-- with.
+local machine_row = ui.state("test_desktop_machine_row", nil :: any)
 local machine_list = ui.state("test_desktop_machines", {} :: { any })
+-- Whether `desktop.machines` fails (the engine did not answer).
+local machine_list_failed = ui.state("test_desktop_machines_failed", false)
 -- A stage set before the tab exists (`M.first_stage`), applied as it is made.
 local pending_stage: string? = nil
 
@@ -62,6 +65,20 @@ local function settled(value: any): any
 			ui.after(0, function()
 				if done then
 					done(value)
+				end
+			end)
+		end,
+	}
+end
+
+-- A promise that fails a beat later, as a host's does when the engine does
+-- not answer.
+local function rejected(why: string): any
+	return {
+		after = function(_self: any, _done: ((any) -> ())?, failed: ((any) -> ())?)
+			ui.after(0, function()
+				if failed then
+					failed(why)
 				end
 			end)
 		end,
@@ -147,12 +164,33 @@ end
 -- The machine a chat reaches (issue #518): nil unless a test set one, so a
 -- thread lane's Desktop action is absent by default.
 function M.machine(_chat: string?): any
-	local state = machine_state:peek()
-	if state == nil then
-		return settled(nil)
+	return settled(machine_row:peek())
+end
+
+-- Every machine this device holds (issue #518): a test sets the rows, and the
+-- pane filters them to the running ones.
+function M.machines(): any
+	if machine_list_failed:peek() == true then
+		return rejected("the engine did not answer")
 	end
-	return settled({
+	return settled(machine_list:peek())
+end
+
+-- Whether `desktop.machines` fails, as a read with no answer does.
+function M.machines_fail(on: boolean)
+	machine_list_failed:set(on)
+end
+
+-- What `desktop.machine` says the first tab's chat has: a real machine in
+-- that state (`ready`, `provisioning`, `error`, …), or nil for none.
+function M.first_machine(state: string?)
+	if state == nil then
+		machine_row:set(nil)
+		return
+	end
+	machine_row:set({
 		owner = "task-test",
+		machine = "crosspond-task-test",
 		isTask = true,
 		state = state,
 		title = "Fix the parser",
@@ -160,16 +198,12 @@ function M.machine(_chat: string?): any
 	})
 end
 
--- Every machine this device holds (issue #518): a test sets the rows, and the
--- pane filters them to the running ones.
-function M.machines(): any
-	return settled(machine_list:peek())
-end
-
--- What `desktop.machine` says the first tab's chat has: a state word, or nil
--- for none.
-function M.first_machine(state: string?)
-	machine_state:set(state)
+-- Exactly the row a test wants, as `desktop.machine` answers it — including
+-- the engine's machine-less `provisioning` placeholder while a runtime is
+-- fetched (issue #474), which names no machine and must not offer an action
+-- (issue #518).
+function M.first_machine_row(row: any)
+	machine_row:set(row)
 end
 
 -- What `desktop.machines` lists, as the engine's rows.

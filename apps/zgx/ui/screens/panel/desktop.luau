@@ -110,6 +110,9 @@ M.Desktop = ui.component(function(props: Props): Node
 	-- shown so a machine that ends leaves it.
 	local machines = ui.state(`panel-desktop-machines-{id}`, nil :: { any }?)
 	local asked = ui.state(`panel-desktop-asked-{id}`, false)
+	-- Whether the last ask failed: a read that did not answer is not the same
+	-- as "nothing is running", and the empty state may not say so.
+	local failed = ui.state(`panel-desktop-machines-failed-{id}`, false)
 	local function ask_machines()
 		api.machines():after(function(got: any)
 			local rows: { any } = {}
@@ -125,8 +128,10 @@ M.Desktop = ui.component(function(props: Props): Node
 			end
 			machines:set(rows)
 			asked:set(true)
+			failed:set(false)
 		end, function()
 			asked:set(true)
+			failed:set(true)
 		end)
 	end
 	-- (The list is asked for once as it shows, then again while it is shown:
@@ -521,7 +526,7 @@ M.Desktop = ui.component(function(props: Props): Node
 	-- rather than opening a viewer that knows nothing. Nothing here starts a
 	-- machine: a row exists because an agent started one, and the list only
 	-- follows that.
-	local function chooser(asked_now: boolean, rows_now: { any }): Node
+	local function chooser(asked_now: boolean, rows_now: { any }, failed_now: boolean): Node
 		local box: { [any]: any } = {
 			id = `panel-desktop-{id}`,
 			w_full = true,
@@ -530,6 +535,18 @@ M.Desktop = ui.component(function(props: Props): Node
 			gap = "$space.1",
 			py = "$space.2",
 		}
+		if failed_now then
+			-- (A read that did not answer: "nothing is running" would be a
+			-- statement the person cannot check.)
+			table.insert(box, ds.EmptyState {
+				icon = "monitor",
+				size = "sm",
+				fill = true,
+				title = ui.t("panel.desktop.machines_error_title"):get(),
+				body = ui.t("panel.desktop.machines_error_body"):get(),
+			})
+			return ui.column(box)
+		end
 		if asked_now and (rows_now == nil or #rows_now == 0) then
 			table.insert(box, ds.EmptyState {
 				icon = "monitor",
@@ -586,11 +603,11 @@ M.Desktop = ui.component(function(props: Props): Node
 		for _, m in rows do
 			table.insert(owners, `{tostring(m.owner)}={tostring(m.state)}`)
 		end
-		return `list:{if asked:get() then 1 else 0}:{table.concat(owners, ",")}`
+		return `list:{if asked:get() then 1 else 0}:{if failed:get() then 1 else 0}:{table.concat(owners, ",")}`
 	end, function(which: string): Node
 		local c = string.match(which, "^owner:(.+)$")
 		if not c then
-			return chooser(asked:get(), machines:get() or {})
+			return chooser(asked:get(), machines:get() or {}, failed:get())
 		end
 		ui.after(0, function()
 			opened(c :: string)

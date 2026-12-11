@@ -64,6 +64,24 @@ test("the empty page opens the list of running environments, and starts nothing"
 	expect(calls(app)).never.to_contain("open:")
 end)
 
+test("a list that could not be read says so, never that nothing is running", function()
+	local app = open_panel()
+	-- The engine does not answer: that is not the same as nothing running.
+	app:set_state("test_desktop_machines_failed", true)
+	app:click("#panel-open-desktop")
+	expect(app:wait("#panel-desktop-tab1", { timeout_ms = 15000 })).to_be(true)
+	expect(eventually(app, function(): boolean
+		return app:has('"Could not read the GUI environments"')
+	end)).to_be(true)
+	expect(app:has('"No GUI environment is running"')).to_be(false)
+	-- It asks again; an answer that comes replaces the notice with the list.
+	app:set_state("test_desktop_machines_failed", false)
+	app:set_state("test_desktop_machines", { a_machine("task-1", "chat-1", "Fix the parser") })
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-machine-task-1")
+	end)).to_be(true)
+end)
+
 test("the list names each running environment's owner, and a row opens its viewer", function()
 	local app = open_panel()
 	app:set_state("test_desktop_machines", {

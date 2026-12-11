@@ -75,6 +75,20 @@ end
 -- goes as it does, without a stream of its own.
 local THREAD_MACHINE_POLL = 3000
 
+-- Whether a `desktop.machine` reply is a machine this thread owns, and one
+-- that is running. A row that names no machine is not one: the engine answers
+-- a machine-less chat with a `provisioning` placeholder while the pinned
+-- runtime is fetched for somebody (issue #474), so `state` alone would put
+-- every bot thread's action up during a first-ever fetch (issue #518, found
+-- in review). The host masks that placeholder; this keeps the rule with the
+-- lane as well.
+local function running_machine(machine: any): boolean
+	return type(machine) == "table"
+		and type(machine.machine) == "string"
+		and machine.machine ~= ""
+		and (machine.state == "ready" or machine.state == "provisioning")
+end
+
 -- A read-only footer for a thread lane: the same details as the composer's
 -- footer, with no picker controls or composer above it. It keeps the band the
 -- docked composer's footer keeps (`Dock.FOOTER` tall, `Dock.GAP` above the
@@ -106,7 +120,7 @@ local ThreadFooter = ui.component(function(props: {
 			return
 		end
 		DesktopApi.machine(props.chat):after(function(machine: any)
-			live:set(type(machine) == "table" and (machine.state == "ready" or machine.state == "provisioning"))
+			live:set(running_machine(machine))
 		end, function() end)
 	end
 	ui.after(0, ask)

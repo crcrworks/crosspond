@@ -286,6 +286,17 @@ ui.command { id = "thread_machine", title = "The thread's machine is connected",
 	fixture.first_stage("connected")
 	fixture.first_machine("ready")
 end }
+-- The engine's machine-less `provisioning` placeholder while the pinned
+-- runtime is being fetched for somebody (issue #474): it names no machine, so
+-- a thread that owns none keeps its Desktop action hidden (issue #518).
+ui.command { id = "thread_runtime_fetch", title = "A runtime is being fetched for no machine of this thread", run = function()
+	require("@app/desktop_fixture").first_machine_row({
+		owner = "chat-plain",
+		state = "provisioning",
+		runtime = { state = "downloading", received = 12 * 1024 * 1024, total = 46 * 1024 * 1024 },
+		taken = false,
+	})
+end }
 -- A thread's lane with a long conversation in it (`subbot_lane`'s thread,
 -- given enough rows to scroll): the geometry of its read-only footer's band.
 ui.command { id = "thread_long", title = "The thread has a long conversation", run = function()
