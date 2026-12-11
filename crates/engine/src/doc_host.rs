@@ -467,6 +467,13 @@ struct DocHostInner {
     /// Peer links (engine assembly, edge runtimes only) — the transport that
     /// pushes queued attachment bytes to a remote host.
     links: OnceLock<Arc<zeron_rpc::LinkCache>>,
+    /// The pinned peer dialer (ADR 0084 §1): chat2 follows a chat's host to
+    /// the peer that hosts it, even though this engine keeps its own edge.
+    peer_links: OnceLock<Arc<crate::peer_links::PeerLinks>>,
+    /// Peer `EdgeConfig`s by device id, with the pairing they were built
+    /// from: a book change is seen as a different string and rebuilds the
+    /// entry, so a re-pairing never keeps dialing the old bearer.
+    peer_edges: Mutex<HashMap<String, (String, EdgeConfig)>>,
     /// Shared client for sidecar blob PUT/GET (30s timeout, uploads.rs
     /// discipline — diff_sync's untimed client hung on dead links).
     http: reqwest::Client,
@@ -1638,6 +1645,8 @@ impl DocHost {
                 connectivity_grace: Mutex::new(DegradeGrace::default()),
                 executing: Mutex::new(HashSet::new()),
                 links: OnceLock::new(),
+                peer_links: OnceLock::new(),
+                peer_edges: Mutex::new(HashMap::new()),
                 http: reqwest::Client::builder()
                     .pool_max_idle_per_host(2)
                     .pool_idle_timeout(std::time::Duration::from_secs(10))
@@ -2644,6 +2653,69 @@ impl DocHost {
         let _ = self.inner.links.set(links);
     }
 
+    /// Wire the pinned peer dialer (engine assembly): the book that says where
+    /// a chat's host answers, and the pin and bearer to dial it with.
+    pub fn set_peer_links(&self, links: Arc<crate::peer_links::PeerLinks>) {
+        let _ = self.inner.peer_links.set(links);
+        lock(&self.inner.peer_edges).clear();
+    }
+
+    /// The edge a chat's sync dials (ADR 0084 §3, S3). A chat this device
+    /// hosts uses its own edge; a chat hosted on a paired peer uses that
+    /// peer's pinned direct configuration, because the peer *is* the edge for
+    /// its own rooms. An unpaired remote host keeps the configured edge (the
+    /// relay path); when neither exists there is nothing to dial.
+    ///
+    /// The peer entry is cached by device and keyed by its pairing string, so
+    /// a book change (a re-pairing or a removal) is seen on the next call and
+    /// never leaves a stale bearer in use.
+    fn edge_for_chat(&self, chat: &zeron_proto::Chat) -> Option<EdgeConfig> {
+        if chat.device_id == self.inner.config.device_id {
+            return self.inner.config.edge.clone();
+        }
+        let Some(peers) = self.inner.peer_links.get() else {
+            return self.inner.config.edge.clone();
+        };
+        let Some(pairing) = peers.book().peer_pairing(&chat.device_id) else {
+            lock(&self.inner.peer_edges).remove(&chat.device_id);
+            return self.inner.config.edge.clone();
+        };
+        {
+            let cache = lock(&self.inner.peer_edges);
+            if let Some((cached, edge)) = cache.get(&chat.device_id)
+                && cached == &pairing
+            {
+                return Some(edge.clone());
+            }
+        }
+        match EdgeConfig::paired_host(&pairing, self.inner.config.device_id.clone()) {
+            Ok(edge) => {
+                lock(&self.inner.peer_edges)
+                    .insert(chat.device_id.clone(), (pairing, edge.clone()));
+                Some(edge)
+            }
+            Err(error) => {
+                tracing::warn!(device = %chat.device_id, %error,
+                    "peer edge configuration failed; chat sync falls back to the configured edge");
+                lock(&self.inner.peer_edges).remove(&chat.device_id);
+                self.inner.config.edge.clone()
+            }
+        }
+    }
+
+    /// [`edge_for_chat`](Self::edge_for_chat) for a caller that has the id.
+    /// An unknown chat keeps the configured edge: it is a local/legacy open,
+    /// not a peer's row yet.
+    fn edge_for_chat_id(&self, chat_id: &str) -> Option<EdgeConfig> {
+        match self
+            .workspace()
+            .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+        {
+            Some(chat) => self.edge_for_chat(&chat),
+            None => self.inner.config.edge.clone(),
+        }
+    }
+
     /// Boot recovery has been through every chat it cut off, and each it means
     /// to pick back up is marked: queues it restored can go now, or after those
     /// turns.
@@ -3045,7 +3117,7 @@ impl DocHost {
         };
         let deferred_adoption = room_gen >= 2
             && stored_epoch < crate::chat2_host::CHAT2_DOC_EPOCH
-            && self.inner.config.edge.is_none()
+            && self.edge_for_chat_id(chat_id).is_none()
             && stored.is_some();
         let mut snapshot_len = 0usize;
         let mut chat2_cursor = 0u64;
@@ -3060,7 +3132,7 @@ impl DocHost {
                         .map_err(|e| EngineError::Other(format!("snapshot import failed: {e}")))?;
                     SessionDoc::from_doc(raw)
                 }
-                Some((bytes, _cursor, epoch)) if self.inner.config.edge.is_none() => {
+                Some((bytes, _cursor, epoch)) if self.edge_for_chat_id(chat_id).is_none() => {
                     // Offline/edge-less: adopting would blank a readable
                     // transcript with no way to catch up (review B4). Keep
                     // the old doc read-only-ish; the adopt runs on the next
@@ -3308,7 +3380,7 @@ impl DocHost {
         // retried: the exact "transcript frozen until restart" report.
         // Retry on the workspace host's capped, jittered backoff; a system
         // wake redials immediately; eviction/purge ends the loop via `weak`.
-        if self.inner.config.edge.is_some() {
+        if self.edge_for_chat_id(chat_id).is_some() {
             if room_gen >= 2 {
                 // Subscription BEFORE the dial (review B3): every local
                 // commit lands in the client when connected, else in the
@@ -3399,7 +3471,8 @@ impl DocHost {
                 Ordering::Acquire,
             );
         }
-        if self.inner.config.edge.is_some() && !self.inner.edge_disconnected.load(Ordering::Acquire)
+        if self.edge_for_chat_id(&handle.chat_id).is_some()
+            && !self.inner.edge_disconnected.load(Ordering::Acquire)
         {
             handle.sync_requested.store(true, Ordering::Release);
             self.kick_sync();
@@ -3594,9 +3667,11 @@ impl DocHost {
                 if host.inner.edge_disconnected.load(Ordering::Acquire) {
                     continue;
                 }
-                let Some(edge) = host.inner.config.edge.clone() else {
+                if host.inner.config.edge.is_none()
+                    && host.inner.peer_links.get().is_none()
+                {
                     continue;
-                };
+                }
                 // Overflow reconciliation is metadata-only and resumable. Wait
                 // for registry truth before deciding the hosted set is complete.
                 if let Some(ws) = host.workspace() {
@@ -3952,13 +4027,20 @@ impl DocHost {
                     handle.sync_caught_up_logged.store(false, Ordering::Release);
                     // A fresh join is the catch-up an open asks for.
                     *lock(&handle.reopen) = ReopenRefresh { asked_at: now_ms(), ..Default::default() };
+                    let Some(edge) = host.edge_for_chat_id(&handle.chat_id) else {
+                        // Nothing to dial for this chat (a peer book that no
+                        // longer has its host): release the slot it claimed.
+                        handle.sync_requested.store(false, Ordering::Release);
+                        handle.sync_started.store(false, Ordering::Release);
+                        continue;
+                    };
                     match action {
                         SyncAdmission::Join => {
                             let cursor = handle.persistence.as_ref().map_or(0, |p| p.cursor());
-                            host.spawn_chat2_join(edge.clone(), &handle, cursor);
+                            host.spawn_chat2_join(edge, &handle, cursor);
                         }
                         SyncAdmission::Seed => {
-                            host.spawn_chat2_seed_when_quiet(edge.clone(), &handle.chat_id, &handle);
+                            host.spawn_chat2_seed_when_quiet(edge, &handle.chat_id, &handle);
                         }
                     }
                 }
@@ -4736,7 +4818,7 @@ impl DocHost {
             Some(client) => client.stats(),
             None => return,
         };
-        let Some(edge) = self.inner.config.edge.clone() else {
+        let Some(edge) = self.edge_for_chat_id(&handle.chat_id) else {
             return;
         };
         let chat_id = handle.chat_id.clone();
@@ -4804,7 +4886,7 @@ impl DocHost {
         if self.inner.edge_disconnected.load(Ordering::Acquire) {
             return;
         }
-        let Some(edge) = self.inner.config.edge.clone() else {
+        let Some(edge) = self.edge_for_chat_id(&handle.chat_id) else {
             return;
         };
         // On a relayed chat only its host stores a checkpoint: a viewer's is behind
