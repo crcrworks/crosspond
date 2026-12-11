@@ -190,8 +190,24 @@ impl DeviceTokens {
     /// working device behind. [`Self::adopt`] is the other half, called when
     /// the asking connection takes the token.
     pub fn mint(&self, name: &str, platform: Option<&str>) -> PairedDevice {
+        self.mint_with_id(name, platform, None)
+    }
+
+    /// Mint a device whose id is the asking engine's own device id. A phone
+    /// omits it and gets a random id; an engine supplies it so a peer call is
+    /// attributed to the device it actually is (ADR 0084 §1).
+    pub fn mint_with_id(
+        &self,
+        name: &str,
+        platform: Option<&str>,
+        device_id: Option<&str>,
+    ) -> PairedDevice {
         PairedDevice {
-            id: uuid::Uuid::new_v4().simple().to_string(),
+            id: device_id
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
             name: name.trim().to_owned(),
             token: new_token(),
             platform: platform.map(str::to_owned),
@@ -281,6 +297,10 @@ pub struct DirectIdentity {
     /// This machine's name ([`crate::device_name::local_device_name`]): the
     /// `/healthz` identity and the default device entry's name.
     pub device_name: String,
+    /// This machine's engine device id: `/direct/self`'s answer, and what a
+    /// dialer keys a peer by (ADR 0084 §1). The engine sets it after load;
+    /// a plain sync identity keeps the host row's id.
+    pub device_id: String,
     /// Per-device bearers, taken by the listener at start.
     pub tokens: DeviceTokens,
 }
@@ -338,6 +358,7 @@ impl DirectIdentity {
             cert_der,
             key_der,
             device_name,
+            device_id: DEFAULT_DEVICE_ID.to_owned(),
             tokens,
         })
     }
@@ -552,6 +573,9 @@ pub fn fingerprint_hex(der: &[u8]) -> String {
     out
 }
 
+/// A client TLS config a direct peer dials with (the pin lives in it).
+pub type PinnedClientConfig = Arc<rustls::ClientConfig>;
+
 /// Client TLS that trusts exactly the pinned certificate.
 ///
 /// This is the direct transport's only trust input: signing chains, expiry and
@@ -559,7 +583,7 @@ pub fn fingerprint_hex(der: &[u8]) -> String {
 /// tailnet IP the certificate does not name). Handshake signatures are still
 /// verified against the leaf key, so possession of the key still has to be
 /// proven.
-pub fn pinned_client_config(fingerprint: &str) -> Result<Arc<rustls::ClientConfig>, String> {
+pub fn pinned_client_config(fingerprint: &str) -> Result<PinnedClientConfig, String> {
     let pin = parse_pin(fingerprint)?;
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let verifier = Arc::new(PinnedVerifier {

@@ -31,7 +31,7 @@ pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
     LinkCache, LinkCacheConfig, NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken,
     TokenError, TokenSource, caller_proof_message, decode_device_frame, device_room_ws_url,
-    encode_device_frame, is_liveness_probe,
+    direct_peer_handler, encode_device_frame, is_liveness_probe, serve_peer_frames,
 };
 pub use server::{
     agent_service, serve_connection, serve_connection_as, serve_ws_listener, serve_ws_listener_scoped,
@@ -121,6 +121,16 @@ pub mod methods {
     /// executing, so the doc row arriving later dedupes to a no-op —
     /// exactly-once by construction. Params `{chatId, entry}`.
     pub const RELAY_COMMAND: &str = "RelayCommand";
+    /// A parent engine hands a spawn intent and its bounded bundle to the
+    /// target engine, which accepts it idempotently (ADR 0084 §3; slice S4).
+    pub const ACCEPT_SPAWN_INTENT: &str = "AcceptSpawnIntent";
+    /// A peer forwards a row write to the engine that owns the row (ADR 0084
+    /// §2; slice S2).
+    pub const APPLY_ROW_WRITE: &str = "ApplyRowWrite";
+    /// `{}` → `{deviceId, name, platform}` over an authenticated direct link:
+    /// the host's own identity, which is what a dialer keys a peer by
+    /// (ADR 0084 §1). Not a relay method: it is answered by the listener.
+    pub const DIRECT_SELF_PATH: &str = "/direct/self";
     /// User-driven delivery retry for a chat with unadopted queued sends:
     /// fresh chat2 socket, host nudge, drain pass, and a new delivery escort
     /// per pending command. Params `{chatId}`; IPC-only.
@@ -1685,6 +1695,27 @@ pub fn local_only(method: &str) -> bool {
             | methods::REQUEST_MCP_CHANGE
             | methods::GET_MCP_REQUEST
             | methods::RESOLVE_MCP_REQUEST
+    )
+}
+
+/// Methods a peer may reach over a *direct* engine link (`wss /device/ws`).
+/// This is a true allow-list: the direct link is only for the mesh seams, so a
+/// method not named here is refused before it reaches the service, even
+/// though the same method may be forwarded through the edge relay. The edge
+/// relay keeps its historical surface [`peer_refused`] describes.
+pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
+    if peer_refused(method, params) {
+        return false;
+    }
+    matches!(
+        method,
+        // Discovery: a dialer proves it reached the device it meant to.
+        methods::LOCAL_DEVICE
+            // Mesh seams. Registered here before their handlers land (S2/S4).
+            | methods::ACCEPT_SPAWN_INTENT
+            | methods::APPLY_ROW_WRITE
+            // The peer delivery fallback for a chat2 host that has no room.
+            | methods::RELAY_COMMAND
     )
 }
 

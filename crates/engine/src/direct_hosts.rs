@@ -163,6 +163,34 @@ pub(crate) async fn probe_pinned(paired: &zeron_sync::direct::Pairing) -> bool {
     probe_health_pinned(paired).await.is_some()
 }
 
+/// The host's own identity over an authenticated, pinned link
+/// (`GET /direct/self`): its engine device id, name and platform. This is
+/// what lets the host book key a peer by the device a spawn names
+/// (ADR 0084 §1). An older host has no such route, so this is `None`.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SelfIdentity {
+    pub device_id: String,
+    #[serde(default)]
+    pub platform: Option<String>,
+}
+
+pub(crate) async fn direct_self(paired: &zeron_sync::direct::Pairing) -> Option<SelfIdentity> {
+    let client = zeron_sync::direct::pinned_http_client(&paired.fingerprint).ok()?;
+    let reply = client
+        .get(format!("{}/direct/self", paired.base_url()))
+        .bearer_auth(&paired.token)
+        .timeout(PROBE_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !reply.status().is_success() {
+        return None;
+    }
+    let identity: SelfIdentity = reply.json().await.ok()?;
+    (!identity.device_id.trim().is_empty()).then_some(identity)
+}
+
 /// [`probe_health`] through the pin a pairing string carries: only the host
 /// that serves *this* certificate is the one the string names.
 async fn probe_health_pinned(paired: &zeron_sync::direct::Pairing) -> Option<Health> {

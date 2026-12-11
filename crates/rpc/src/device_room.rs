@@ -21,7 +21,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
@@ -162,7 +164,11 @@ pub struct DeviceFrameHeader {
     /// by the room from a dial whose proof checked out
     /// ([`CallerProof`]), never from a client's own frame. Absent: the
     /// caller is an unknown device of the account.
-    #[serde(default, rename = "fromDevice", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "fromDevice",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub from_device: Option<String>,
 }
 
@@ -378,8 +384,34 @@ impl RpcService for RelayGuard {
                 format!("{method}: only this device's own window can do that")
             }));
         }
-        let caller = crate::Caller::Peer { device: self.device.clone() };
+        let caller = crate::Caller::Peer {
+            device: self.device.clone(),
+        };
         crate::with_caller(caller, self.inner.handle(method, params)).await
+    }
+}
+
+/// The direct listener's guard: `/device/ws` is the mesh seam, so it reaches
+/// exactly [`crate::peer_allowed`] names — not the whole device-room surface.
+struct DirectPeerGuard {
+    inner: Arc<dyn RpcService>,
+}
+
+#[async_trait::async_trait]
+impl RpcService for DirectPeerGuard {
+    async fn handle(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<crate::RpcReply, RpcError> {
+        if !crate::peer_allowed(method, &params) {
+            return Err(RpcError::Failed(if crate::local_only(method) {
+                format!("{method} is only answered over this device's local IPC")
+            } else {
+                format!("{method} is not on the direct peer method list")
+            }));
+        }
+        self.inner.handle(method, params).await
     }
 }
 
@@ -424,8 +456,12 @@ impl HostRelay {
                         let url = format!("{url}&nudgeAck=1");
                         let started = tokio::time::Instant::now();
                         let outcome = {
-                            let session =
-                                host_session(&url, &service, &on_nudge, config.on_connected.as_ref());
+                            let session = host_session(
+                                &url,
+                                &service,
+                                &on_nudge,
+                                config.on_connected.as_ref(),
+                            );
                             tokio::pin!(session);
                             loop {
                                 tokio::select! {
@@ -578,7 +614,10 @@ fn make_virtual_conn(
     host_out: mpsc::Sender<Vec<u8>>,
 ) -> VirtualConn {
     // Peers never reach what only a local client may call.
-    let service: Arc<dyn RpcService> = Arc::new(RelayGuard { inner: service, device: device.clone() });
+    let service: Arc<dyn RpcService> = Arc::new(RelayGuard {
+        inner: service,
+        device: device.clone(),
+    });
     let (in_tx, in_rx) = mpsc::channel::<String>(256);
     let (srv_out_tx, mut srv_out_rx) = mpsc::channel::<String>(256);
     tokio::spawn(serve_connection(service, srv_out_tx, in_rx));
@@ -627,7 +666,7 @@ async fn host_session(
     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
     let dispatch = async {
         while let Some(bytes) = in_rx.recv().await {
-            handle_host_frame(&bytes, &mut conns, service, &out_tx, on_nudge).await;
+            handle_host_frame(&bytes, &mut conns, service, None, None, &out_tx, on_nudge).await;
         }
     };
     // Poll the transport even when a virtual RPC connection is backpressured.
@@ -650,6 +689,8 @@ async fn handle_host_frame(
     bytes: &[u8],
     conns: &mut HashMap<String, VirtualConn>,
     service: &Arc<dyn RpcService>,
+    verified_device: Option<&str>,
+    stamp_from: Option<&str>,
     out_tx: &mpsc::Sender<Vec<u8>>,
     on_nudge: &NudgeHandler,
 ) {
@@ -660,11 +701,18 @@ async fn handle_host_frame(
             return;
         }
     };
+    // The edge's DO stamps `from` on every client→host frame; a direct
+    // listener is the endpoint, so it stamps its own conn (the device's
+    // bearer id) instead. Frames still carry no caller proof here.
+    let from = header
+        .from
+        .clone()
+        .or_else(|| stamp_from.map(str::to_owned));
     if header.k == RELAY_KIND {
         // Relay control: a client went away (`client_closed` carries `from`; a bounced
         // `client_gone` carries `to`) — tear down that conn's RPC server.
         let code = relay_error_code(&payload).unwrap_or_default();
-        if let Some(conn_id) = header.from.as_deref().or(header.to.as_deref()) {
+        if let Some(conn_id) = from.as_deref().or(header.to.as_deref()) {
             tracing::debug!(conn = %conn_id, %code, "device-room: client conn torn down");
             conns.remove(conn_id);
         }
@@ -674,7 +722,7 @@ async fn handle_host_frame(
         // App-level liveness: echo straight back to the sender — the
         // client's proof the edge↔host leg is alive (auto-pongs only prove
         // its client↔edge leg).
-        if let Some(from) = header.from {
+        if let Some(from) = from.clone() {
             let reply = DeviceFrameHeader::new(ECHO_KIND, ECHO_KIND).with_to(from);
             match encode_device_frame(&reply, &payload) {
                 Ok(frame) => {
@@ -713,10 +761,13 @@ async fn handle_host_frame(
     if header.k != RPC_KIND {
         return; // future stream kinds (term, tunnel)
     }
-    let Some(from) = header.from else {
+    let Some(from) = from else {
         return;
     };
-    let device = header.from_device;
+    // A direct listener knows the device from the bearer it authenticated;
+    // the edge's relay names it on the frame (`fromDevice`). The direct
+    // answer wins, because it is the one the transport proved.
+    let device = verified_device.map(str::to_owned).or(header.from_device);
     let chunks = header.s == RPC_CHUNKS_STREAM;
     let conn = conns.entry(from.clone()).or_insert_with(|| {
         make_virtual_conn(
@@ -735,6 +786,76 @@ async fn handle_host_frame(
     if conn.in_tx.send(text).await.is_err() {
         tracing::warn!("device-room: virtual conn dispatch loop gone");
     }
+}
+
+/// Serve one `wss /device/ws` socket: the same frames, the same guard, the
+/// same per-client virtual RPC connections the edge relay uses — with the
+/// caller's device taken from the bearer the direct listener authenticated
+/// instead of a relayed `fromDevice` (ADR 0084 §1).
+pub async fn serve_peer_frames<S>(
+    ws: tokio_tungstenite::WebSocketStream<S>,
+    device_id: String,
+    service: Arc<dyn RpcService>,
+    on_nudge: NudgeHandler,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let service: Arc<dyn RpcService> = Arc::new(DirectPeerGuard { inner: service });
+    let (mut sink, mut stream) = ws.split();
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
+    let mut conns: HashMap<String, VirtualConn> = HashMap::new();
+    let reading = async {
+        while let Some(message) = stream.next().await {
+            match message {
+                Ok(WsMessage::Binary(bytes)) => {
+                    handle_host_frame(
+                        &bytes,
+                        &mut conns,
+                        &service,
+                        Some(&device_id),
+                        Some(&device_id),
+                        &out_tx,
+                        &on_nudge,
+                    )
+                    .await;
+                }
+                Ok(WsMessage::Close(_)) | Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(%error, device = %device_id, "direct peer socket ended");
+                    break;
+                }
+            }
+        }
+    };
+    let writing = async {
+        while let Some(bytes) = out_rx.recv().await {
+            if sink.send(WsMessage::Binary(bytes.into())).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        _ = reading => {},
+        _ = writing => {},
+    }
+}
+
+/// The direct listener's `/device/ws` handler, installed by the engine:
+/// [`serve_peer_frames`] behind the listener's socket type, so `zeron-sync`
+/// needs no dependency on this crate.
+pub fn direct_peer_handler(
+    service: Arc<dyn RpcService>,
+    on_nudge: NudgeHandler,
+) -> zeron_sync::direct::DeviceWsHandler {
+    Arc::new(
+        move |ws: zeron_sync::direct::PeerSocket, device_id: String| {
+            let service = service.clone();
+            let on_nudge = on_nudge.clone();
+            Box::pin(async move {
+                serve_peer_frames(ws, device_id, service, on_nudge).await;
+            })
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -758,10 +879,28 @@ impl DeviceLink {
         Self::connect_seen(url).await.map(|(link, _)| link)
     }
 
+    /// Dial with an explicit TLS config: a direct peer link pins the host's
+    /// certificate instead of trusting a root store (ADR 0084 §1).
+    pub async fn connect_pinned(
+        url: &str,
+        tls: Option<zeron_sync::direct::PinnedClientConfig>,
+    ) -> Result<Self, RpcError> {
+        Self::connect_seen_pinned(url, tls)
+            .await
+            .map(|(link, _)| link)
+    }
+
     /// [`Self::connect`], and the device the room verified this dial as
     /// (its 101's `x-zeron-caller-device`), if it did.
     async fn connect_seen(url: &str) -> Result<(Self, Option<String>), RpcError> {
-        let (ws, headers) = zeron_sync::dial::connect_ws_with_headers(url)
+        Self::connect_seen_pinned(url, None).await
+    }
+
+    async fn connect_seen_pinned(
+        url: &str,
+        tls: Option<zeron_sync::direct::PinnedClientConfig>,
+    ) -> Result<(Self, Option<String>), RpcError> {
+        let (ws, headers) = zeron_sync::dial::connect_ws_with_headers_pinned(url, tls)
             .await
             .map_err(|e| RpcError::Transport(format!("device room unreachable: {e}")))?;
         let stamped = headers
@@ -997,7 +1136,11 @@ pub fn caller_proof_message(target: &str, conn_id: &str, ts: i64) -> String {
 /// `&callerDevice=…&callerKey=…&callerTs=…&callerProof=…`, or nothing when a
 /// value isn't URL-safe as is (ids, b64url).
 fn caller_query(proof: &CallerProof, ts: i64) -> String {
-    let safe = |v: &str| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    let safe = |v: &str| {
+        !v.is_empty()
+            && v.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
     if !(safe(&proof.device) && safe(&proof.key) && safe(&proof.signature)) {
         return String::new();
     }
@@ -1357,7 +1500,9 @@ impl LinkCache {
         // means the edge refused it (say, a key not registered yet).
         match &stamped {
             Some(id) => tracing::debug!(device = %device_id, "relay dial stamped as {id}"),
-            None => tracing::debug!(device = %device_id, proof_sent = proved, "relay dial unstamped"),
+            None => {
+                tracing::debug!(device = %device_id, proof_sent = proved, "relay dial unstamped")
+            }
         }
         let link = Arc::new(link);
         // Readiness probe: prove the host answers before caching (an offline host bounces
@@ -1416,7 +1561,10 @@ mod tests {
         for _ in 0..200 {
             assert!(super::jitter(std::time::Duration::from_millis(100)).as_millis() < 100);
         }
-        assert_eq!(super::jitter(std::time::Duration::ZERO), std::time::Duration::ZERO);
+        assert_eq!(
+            super::jitter(std::time::Duration::ZERO),
+            std::time::Duration::ZERO
+        );
     }
 
     #[tokio::test]
@@ -1440,7 +1588,10 @@ mod tests {
         }
 
         let reached = Arc::new(AtomicUsize::new(0));
-        let guard = super::RelayGuard { inner: Arc::new(Echo(reached.clone())), device: None };
+        let guard = super::RelayGuard {
+            inner: Arc::new(Echo(reached.clone())),
+            device: None,
+        };
         assert!(crate::local_only(methods::GET_DIRECT_SYNC));
         match guard
             .handle(methods::GET_DIRECT_SYNC, serde_json::json!({}))
@@ -1482,38 +1633,77 @@ mod tests {
                 method: &str,
                 _params: serde_json::Value,
             ) -> Result<RpcReply, crate::RpcError> {
-                self.0.lock().unwrap().push((method.to_owned(), crate::caller()));
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((method.to_owned(), crate::caller()));
                 Ok(RpcReply::Value(serde_json::json!({})))
             }
         }
 
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let guard = super::RelayGuard { inner: Arc::new(Seen(seen.clone())), device: None };
+        let guard = super::RelayGuard {
+            inner: Arc::new(Seen(seen.clone())),
+            device: None,
+        };
         let hash = "ab".repeat(32);
         for (method, params) in [
-            (methods::REVIEW_TEMPLATE, serde_json::json!({"pending": "x", "hash": hash})),
+            (
+                methods::REVIEW_TEMPLATE,
+                serde_json::json!({"pending": "x", "hash": hash}),
+            ),
             (methods::SIGN_PLUGIN, serde_json::json!({"id": "x"})),
-            (methods::DECIDE_TEMPLATE, serde_json::json!({"pending": "x", "allow": true, "hash": hash})),
-            (methods::INSTALL_PLUGIN, serde_json::json!({"path": "/tmp/x.zeron-plugin"})),
+            (
+                methods::DECIDE_TEMPLATE,
+                serde_json::json!({"pending": "x", "allow": true, "hash": hash}),
+            ),
+            (
+                methods::INSTALL_PLUGIN,
+                serde_json::json!({"path": "/tmp/x.zeron-plugin"}),
+            ),
         ] {
             assert!(
                 guard.handle(method, params.clone()).await.is_err(),
                 "a peer must not reach {method} {params}"
             );
         }
-        assert!(seen.lock().unwrap().is_empty(), "refused before the service");
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "refused before the service"
+        );
 
         // Your other devices' Settings → Plugins: reviews and allows (the
         // engine holds each to a review minted for that very device,
         // plugins/reviews.rs), installs from a link or a file sent here.
         let reached = [
-            (methods::DECIDE_PLUGIN, serde_json::json!({"id": "x", "allow": false, "hash": hash})),
-            (methods::DECIDE_PLUGIN, serde_json::json!({"id": "x", "allow": true, "hash": hash, "review": "r"})),
-            (methods::REVIEW_PLUGIN, serde_json::json!({"id": "x", "hash": hash})),
-            (methods::SET_PLUGIN_OFF, serde_json::json!({"id": "x", "off": true})),
-            (methods::INSTALL_PLUGIN, serde_json::json!({"url": "https://example.com/x.zeron-plugin"})),
-            (methods::STAGE_PLUGIN_PACKAGE, serde_json::json!({"data": ""})),
-            (methods::INSTALL_PLUGIN, serde_json::json!({"upload": "u", "name": "x.zeron-plugin"})),
+            (
+                methods::DECIDE_PLUGIN,
+                serde_json::json!({"id": "x", "allow": false, "hash": hash}),
+            ),
+            (
+                methods::DECIDE_PLUGIN,
+                serde_json::json!({"id": "x", "allow": true, "hash": hash, "review": "r"}),
+            ),
+            (
+                methods::REVIEW_PLUGIN,
+                serde_json::json!({"id": "x", "hash": hash}),
+            ),
+            (
+                methods::SET_PLUGIN_OFF,
+                serde_json::json!({"id": "x", "off": true}),
+            ),
+            (
+                methods::INSTALL_PLUGIN,
+                serde_json::json!({"url": "https://example.com/x.zeron-plugin"}),
+            ),
+            (
+                methods::STAGE_PLUGIN_PACKAGE,
+                serde_json::json!({"data": ""}),
+            ),
+            (
+                methods::INSTALL_PLUGIN,
+                serde_json::json!({"upload": "u", "name": "x.zeron-plugin"}),
+            ),
         ];
         let count = reached.len();
         for (method, params) in reached {
@@ -1522,7 +1712,8 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), count);
         assert!(
-            seen.iter().all(|(_, caller)| matches!(caller, crate::Caller::Peer { .. })),
+            seen.iter()
+                .all(|(_, caller)| matches!(caller, crate::Caller::Peer { .. })),
             "served as a peer: {seen:?}"
         );
     }
@@ -1655,7 +1846,11 @@ mod tests {
         struct Seen(Arc<Mutex<Vec<crate::Caller>>>);
         #[async_trait::async_trait]
         impl RpcService for Seen {
-            async fn handle(&self, _method: &str, _params: serde_json::Value) -> Result<RpcReply, crate::RpcError> {
+            async fn handle(
+                &self,
+                _method: &str,
+                _params: serde_json::Value,
+            ) -> Result<RpcReply, crate::RpcError> {
                 self.0.lock().unwrap().push(crate::caller());
                 Ok(RpcReply::Value(serde_json::json!({})))
             }
@@ -1677,13 +1872,41 @@ mod tests {
             let mut header = DeviceFrameHeader::new(RPC_KIND, RPC_KIND);
             header.from = Some(from.into());
             header.from_device = device.map(str::to_owned);
-            let call = serde_json::json!({"id": id, "method": "ListPlugins", "params": {}}).to_string();
+            let call =
+                serde_json::json!({"id": id, "method": "ListPlugins", "params": {}}).to_string();
             encode_device_frame(&header, call.as_bytes()).unwrap()
         };
-        handle_host_frame(&frame("c1", Some("device-a"), 1), &mut conns, &service, &out_tx, &on_nudge).await;
-        handle_host_frame(&frame("c2", None, 1), &mut conns, &service, &out_tx, &on_nudge).await;
+        handle_host_frame(
+            &frame("c1", Some("device-a"), 1),
+            &mut conns,
+            &service,
+            None,
+            None,
+            &out_tx,
+            &on_nudge,
+        )
+        .await;
+        handle_host_frame(
+            &frame("c2", None, 1),
+            &mut conns,
+            &service,
+            None,
+            None,
+            &out_tx,
+            &on_nudge,
+        )
+        .await;
         // Same conn, another device: dropped.
-        handle_host_frame(&frame("c1", Some("device-b"), 2), &mut conns, &service, &out_tx, &on_nudge).await;
+        handle_host_frame(
+            &frame("c1", Some("device-b"), 2),
+            &mut conns,
+            &service,
+            None,
+            None,
+            &out_tx,
+            &on_nudge,
+        )
+        .await;
         for _ in 0..50 {
             if seen.lock().unwrap().len() >= 2 {
                 break;
@@ -1693,21 +1916,39 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 2, "{seen:?}");
-        assert!(seen.contains(&crate::Caller::Peer { device: Some("device-a".into()) }), "{seen:?}");
-        assert!(seen.contains(&crate::Caller::Peer { device: None }), "{seen:?}");
+        assert!(
+            seen.contains(&crate::Caller::Peer {
+                device: Some("device-a".into())
+            }),
+            "{seen:?}"
+        );
+        assert!(
+            seen.contains(&crate::Caller::Peer { device: None }),
+            "{seen:?}"
+        );
     }
 
     #[test]
     fn a_dial_carries_its_proof() {
-        let proof = CallerProof { device: "dev-a".into(), key: "K_ey-1".into(), signature: "s1g_-".into() };
+        let proof = CallerProof {
+            device: "dev-a".into(),
+            key: "K_ey-1".into(),
+            signature: "s1g_-".into(),
+        };
         assert_eq!(
             caller_query(&proof, 1700000000000),
             "&callerDevice=dev-a&callerKey=K_ey-1&callerTs=1700000000000&callerProof=s1g_-"
         );
         // Anything that would need escaping isn't sent at all (unstamped).
-        let odd = CallerProof { device: "dev a&x=1".into(), ..proof };
+        let odd = CallerProof {
+            device: "dev a&x=1".into(),
+            ..proof
+        };
         assert_eq!(caller_query(&odd, 1), "");
-        assert_eq!(caller_proof_message("dev-b", "c1", 5), "zeron-device-link:v1:dev-b:c1:5");
+        assert_eq!(
+            caller_proof_message("dev-b", "c1", 5),
+            "zeron-device-link:v1:dev-b:c1:5"
+        );
     }
 
     #[test]
