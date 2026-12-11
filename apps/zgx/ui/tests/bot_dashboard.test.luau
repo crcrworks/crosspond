@@ -187,6 +187,24 @@ test("a bot with no conversation still reads its automations", function()
 	expect(app:error()).to_be(nil)
 end)
 
+test("a bot with no conversation still reads its skills from a chat it has", function()
+	local app = open()
+	-- (Issue #425's Phase 3, review round 2: the skills read needs a chat to
+	-- target, and the settings used to hand it `bot.conversation` — the legacy
+	-- field, empty for a bot made since Phase 3. It must resolve a chat the bot
+	-- actually has.)
+	app:command("fixture.bot_without_conversation")
+	app:frames(30)
+	app:click(`{SIDE} >> role:button "Umi"`)
+	app:frames(30)
+	app:click("#bot-dashboard-gear")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-settings")).to_be(true)
+	expect(app:state("fixture_skills_target")).to_be("bot-umi")
+	expect(app:has('~"wiki-reading"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("another bot's row opens that bot's Dashboard, and the history steps back", function()
 	local app = open()
 	app:click(`{SIDE} >> role:button "Sora"`)

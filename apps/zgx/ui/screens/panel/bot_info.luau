@@ -1945,19 +1945,29 @@ export type Props = {
 	open_kind: (kind: string) -> (),
 }
 
--- What the bot's settings groups read: its skills, called for once per
--- conversation while the pane shows them (an agent's own list, as the
--- composer's `/` reads it), and the MCP servers the account has.
+-- What the bot's settings groups read: its skills, called for once per bot
+-- while the pane shows them (an agent's own list, as the composer's `/` reads
+-- it), and the MCP servers the account has. The read needs a chat to target
+-- (`chat.invocations` refuses an empty one), but the answer is the bot's and
+-- its key is the bot — never the legacy `conversation` field, which a bot
+-- created since issue #425's Phase 3 does not have.
 local skills_of = ui.state("panel_bot_info_skills", {} :: { [string]: { string } })
 local asked_skills: { [string]: boolean } = {}
 
-local function read_skills(chat: string, harness: string?)
-	if asked_skills[chat] or harness == nil or harness == "" then
+-- The host call the read makes: one seam, so a fixture can drive it without
+-- an engine (and record which chat was targeted).
+function M.invocations(harness: string, chat: string): any
+	return ui.call("chat.invocations", { harness = harness, target = { chat = chat } })
+end
+
+local function read_skills(bot: string, chat: string, harness: string?)
+	if bot == "" or chat == "" or asked_skills[bot] or harness == nil or harness == "" then
 		return
 	end
-	asked_skills[chat] = true
-	local ok, promise = pcall(ui.call, "chat.invocations", { harness = harness, target = { chat = chat } })
+	asked_skills[bot] = true
+	local ok, promise = pcall(M.invocations, harness, chat)
 	if not ok then
+		asked_skills[bot] = nil
 		return
 	end
 	promise:after(function(answer: any)
@@ -1969,9 +1979,9 @@ local function read_skills(chat: string, harness: string?)
 				end
 			end
 		end
-		skills_of:set_key(chat, names)
+		skills_of:set_key(bot, names)
 	end, function()
-		asked_skills[chat] = nil
+		asked_skills[bot] = nil
 	end)
 end
 
@@ -2737,7 +2747,7 @@ function M.Pane(props: Props): Node
 		local bot = which
 		local harness = if bot and bot.backend then bot.backend.harness else nil
 		if bot then
-			read_skills(id, harness)
+			read_skills(bot.id, sessions.chat_for_bot(bot.id), harness)
 		end
 		local servers = mcp.now:get().servers or {}
 		local connected = 0
@@ -2746,7 +2756,7 @@ function M.Pane(props: Props): Node
 				connected += 1
 			end
 		end
-		local skills = skills_of:get()[id] or {}
+		local skills = if bot then (skills_of:get()[bot.id] or {}) else {}
 		return settings_groups(id, bot, servers, connected, skills)
 	end
 
@@ -3004,7 +3014,9 @@ end
 function M.Settings(props: { bot: sessions.Bot }): Node
 	local bot = props.bot
 	local harness = if bot.backend then bot.backend.harness else nil
-	read_skills(bot.conversation or "", harness)
+	-- (A chat the bot has, not the legacy one its row may no longer name: the
+	-- skills read targets a chat and keys its answer by the bot.)
+	read_skills(bot.id, sessions.chat_for_bot(bot.id), harness)
 	local servers = mcp.now:get().servers or {}
 	local connected = 0
 	for _, s in servers do
@@ -3012,12 +3024,14 @@ function M.Settings(props: { bot: sessions.Bot }): Node
 			connected += 1
 		end
 	end
-	local skills = skills_of:get()[bot.conversation or ""] or {}
+	local skills = skills_of:get()[bot.id] or {}
 	return ui.column {
 		id = "bot-dashboard-settings",
 		w_full = true,
 		gap = SECTION_GAP,
-		settings_groups(bot.conversation or "", bot, servers, connected, skills),
+		-- (The groups are keyed by the bot, so a bot with no chat still has
+		-- them, and the gear's page and the pane do not disagree.)
+		settings_groups(bot.id, bot, servers, connected, skills),
 	}
 end
 

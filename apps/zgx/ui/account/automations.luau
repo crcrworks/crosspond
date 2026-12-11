@@ -4,10 +4,11 @@
 --
 --   automations.of(bot)               a bot's rows, oldest first (a read)
 --   automations.follow(bot, stamp)    read them once now, and again whenever
---                                     `stamp` (the conversation's own row)
---                                     changes: the engine has no stream for
---                                     automations, and a timer would be the
---                                     polling this UI doesn't do
+--                                     `stamp` changes (a bot's own chats, as
+--                                     `stamp_bot` reads them — never the legacy
+--                                     conversation): the engine has no stream
+--                                     for automations, and a timer would be
+--                                     the polling this UI doesn't do
 --   automations.pause(row, paused)    the person's pause (a row keeps its
 --                                     history and fires nothing)
 --   automations.delete(row)           the row goes

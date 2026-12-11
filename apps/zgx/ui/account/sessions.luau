@@ -26,6 +26,11 @@
 --   sessions.descendants(id)  every chat below it, all levels deep (a
 --                          workflow's review thread is under the implement
 --                          thread, issue #374), each once, a cycle ended
+--   sessions.chat_for_bot(bot)  a chat the bot actually has — a chat the
+--                          person talks to it in, else its background chat
+--                          (issue #425's Phase 3), else "" — for a read that
+--                          needs a chat and must not key on the legacy
+--                          `conversation` field
 --   sessions.archive(id), sessions.unarchive(id)
 --   sessions.rename(id, title)  what the chat is called, everywhere; an
 --                          emptied title is no name at all, so the chat takes
@@ -433,6 +438,43 @@ function M.descendants(id: string?): { Child }
 		end
 	end
 	return out
+end
+
+-- A chat `bot` actually has, for a read that needs one: a chat the person talks
+-- to it in (the most recently moved one), else its background chat when this
+-- device has brought it, else "". A bot may have no `conversation` at all since
+-- issue #425's Phase 3 — `CreateBot` makes none and `OpenBotConversation`
+-- refuses — so keying such a read on that legacy field reads the wrong chat
+-- (or none).
+function M.chat_for_bot(bot: string?): string
+	if bot == nil or bot == "" then
+		return ""
+	end
+	local now = M.now:get()
+	local best: string = ""
+	local at = -1
+	for _, list in { now.chats or {}, now.archived or {} } do
+		for _, c in list do
+			if (c :: any).bot == bot and (c :: any).bot_kind == "chat" then
+				local u = c.updated or 0
+				if u > at then
+					best, at = c.id, u
+				end
+			end
+		end
+	end
+	if best ~= "" then
+		return best
+	end
+	local inbox = `bot-inbox-{bot}`
+	for _, list in { now.chats or {}, now.archived or {} } do
+		for _, c in list do
+			if c.id == inbox then
+				return inbox
+			end
+		end
+	end
+	return ""
 end
 
 -- What a chat runs on, in words: its agent, and its device where that isn't
