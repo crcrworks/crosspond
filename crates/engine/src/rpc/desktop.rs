@@ -196,6 +196,27 @@ impl EngineRpc {
         Some((chat.to_owned(), false))
     }
 
+    /// What a person needs to tell a machine apart in a list of them (issue
+    /// #518): the task's title (or the thread's), and a chat id that resolves
+    /// back to this owner — the task's conversation, or the thread itself.
+    ///
+    /// A task's owner is `task-…`, which no viewer can open by itself; its
+    /// conversation is where `desktop_owner` finds the task again, so that is
+    /// what a row hands the pane.
+    fn desktop_owner_context(&self, owner: &str) -> (String, String) {
+        if let Some(task) = self.doc_host.tasks().and_then(|tasks| tasks.get(owner)) {
+            return (task.title, task.parent_chat_id);
+        }
+        let title = self
+            .workspace
+            .chat(owner)
+            .ok()
+            .flatten()
+            .and_then(|chat| chat.title)
+            .unwrap_or_default();
+        (title, owner.to_owned())
+    }
+
     pub(crate) async fn desktop_rpc(
         &self,
         method: &str,
@@ -268,8 +289,27 @@ impl EngineRpc {
                 RpcReply::value(&status)
             }
             methods::DESKTOP_MACHINES => {
-                let machines: Vec<Value> =
-                    desktop.list().await.iter().map(Desktop::summary).collect();
+                // The machines as the supervisor keeps them, plus what a person
+                // needs to tell whose they are (issue #518): the task's (or
+                // thread's) title, and a chat id that resolves back to this
+                // owner, so a viewer opened from the list follows the right
+                // machine. Nothing here starts one.
+                let mut machines: Vec<Value> = desktop
+                    .list()
+                    .await
+                    .iter()
+                    .map(|machine| {
+                        let mut summary = machine.summary();
+                        let (title, chat) = self.desktop_owner_context(&machine.owner);
+                        summary["title"] = json!(title);
+                        summary["chat"] = json!(chat);
+                        summary
+                    })
+                    .collect();
+                // Newest first: the one a person just started is the one they
+                // are looking for, and the supervisor keeps them oldest first
+                // for the cap's sake.
+                machines.reverse();
                 RpcReply::value(&machines)
             }
             methods::DESKTOP_STOP => {

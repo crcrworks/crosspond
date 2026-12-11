@@ -163,6 +163,82 @@ async fn a_thread_of_a_task_uses_the_tasks_owner_and_a_loose_thread_its_own() {
 }
 
 #[tokio::test]
+async fn the_machines_list_names_each_owner_and_the_chat_that_reaches_it() {
+    // Issue #518: the panel's ordinary Desktop entry lists the running
+    // environments, so a row must say whose it is (the task's title) and carry
+    // a chat that resolves back to that owner — the engine resolves the task
+    // from its conversation, so opening the row follows the right machine.
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let templates = zeron_engine::workflows::TemplateLibrary::bundled();
+    let tasks = core.doc_host.tasks().unwrap();
+    tasks
+        .create(
+            zeron_engine::tasks::NewTask {
+                task_id: "task-listed".into(),
+                bot_id: "ada".into(),
+                parent_chat_id: "chat-ada".into(),
+                parent_turn_id: None,
+                title: "Sign in to the console".into(),
+                workflow: None,
+                path: None,
+                criteria: vec![],
+                threads: vec![zeron_proto::task::TaskThread {
+                    thread_id: "thread-listed".into(),
+                    chat_id: "chat-thread-listed".into(),
+                    added_at: chrono::Utc::now(),
+                }],
+                workflow_run_id: None,
+            },
+            &templates,
+            zeron_proto::task::MAX_THREADS,
+            chrono::Utc::now(),
+        )
+        .unwrap();
+    start(&core, "task-listed", true).await;
+    start(&core, "chat-loose", false).await;
+
+    let machines = as_app(&core, methods::DESKTOP_MACHINES, json!({}))
+        .await
+        .unwrap();
+    let rows = machines.as_array().expect("a list");
+    let task = rows
+        .iter()
+        .find(|row| row["owner"] == "task-listed")
+        .unwrap_or_else(|| panic!("the task's machine is listed: {machines}"));
+    assert_eq!(task["title"], "Sign in to the console");
+    assert_eq!(
+        task["chat"], "chat-ada",
+        "a task's row opens through its conversation: {task}"
+    );
+    let loose = rows
+        .iter()
+        .find(|row| row["owner"] == "chat-loose")
+        .unwrap_or_else(|| panic!("a loose thread's machine is listed: {machines}"));
+    assert_eq!(loose["chat"], "chat-loose");
+
+    // The chat a task's row carries resolves back to the task: stopping it by
+    // that chat stops the task's machine, which is what opening the row does.
+    let stopped = as_app(
+        &core,
+        methods::DESKTOP_STOP,
+        json!({ "chatId": task["chat"] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stopped["owner"], "task-listed", "{stopped}");
+    // A stopped machine is no longer listed: the pane shows what runs.
+    let machines = as_app(&core, methods::DESKTOP_MACHINES, json!({}))
+        .await
+        .unwrap();
+    let rows = machines.as_array().expect("a list");
+    assert!(
+        !rows.iter().any(|row| row["owner"] == "task-listed"),
+        "a stopped machine is gone from the list: {machines}"
+    );
+}
+
+#[tokio::test]
 async fn a_display_ticket_is_minted_only_for_a_machine_that_exists() {
     let dir = tempfile::tempdir().unwrap();
     let core = core(dir.path());

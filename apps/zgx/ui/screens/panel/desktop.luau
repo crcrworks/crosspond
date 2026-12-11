@@ -1,13 +1,14 @@
 -- A desktop tab: a task's (or a thread's) Linux GUI machine, live, with an
 -- explicit takeover for the person (issue #442).
 --
--- The tab follows the machine the session's task owns (never one it names),
--- or, when its tab was opened from a thread's lane (issue #515), that
--- thread's: `tab.chat` names the chat, and the engine resolves the task (or
--- the thread itself) from it. It draws the incremental stream the host
--- follows (`src/desktop_viewer.rs`) as a picture. It never starts a machine:
--- an agent starts one on its first `desktop` call, and a person's only verb
--- over its lifetime is Stop.
+-- It has two pages. With an owner chat it follows that owner's machine: the
+-- session's task (never one it names), or, when its tab was opened from a
+-- thread's lane (issue #515), that thread's. Without one it is the **list of
+-- running environments** (issue #518): the panel's ordinary Desktop entry asks
+-- which of them to open, and a row opens that machine's own viewer with the
+-- owning task's or thread's chat as the context. Neither page starts a
+-- machine: an agent starts one on its first `desktop` call, and a person's
+-- only verb over its lifetime is Stop.
 --
 -- # The states
 --
@@ -44,6 +45,7 @@
 
 local ds = require("@ds")
 local Icon = require("@ds/icon")
+local PanelHome = require("@ds/panel_home")
 local state = require("@app/screens/panel/state")
 local api = require("@app/screens/panel/desktop_api")
 
@@ -72,18 +74,16 @@ function M.stage(tab: string): string
 	return if m and type(m.stage) == "string" then m.stage else ""
 end
 
--- Where a session's chat is: the conversation itself (the engine resolves
--- the task from it).
-local function chat_of(session: any): string?
-	if type(session) == "string" then
-		return session
-	elseif type(session) == "table" and type(session.id) == "string" then
-		return session.id
-	end
-	return nil
-end
-
-export type Props = { key: string, tab: string, project: any?, session: any?, [any]: any }
+export type Props = {
+	key: string,
+	tab: string,
+	project: any?,
+	session: any?,
+	-- A chat to open as this tab's owner (issue #518): the list of running
+	-- environments names one, and the panel opens its viewer.
+	open_machine: ((chat: string) -> ())?,
+	[any]: any,
+}
 
 M.Desktop = ui.component(function(props: Props): Node
 	local key, id = props.key, props.tab
@@ -94,27 +94,50 @@ M.Desktop = ui.component(function(props: Props): Node
 
 	-- The chat this tab's machine belongs to: its own when a thread's lane
 	-- opened it (the engine resolves that thread's task, or the thread
-	-- itself), else the session's, as the files pane and the terminal read it.
+	-- itself). A tab with none is the **list** of running environments — the
+	-- panel's ordinary Desktop entry (issue #518) — which is not a
+	-- context-less viewer but a question: which of them?
 	local chat = ui.computed(function(): string?
 		local t = tab()
 		if t and type(t.chat) == "string" and t.chat ~= "" then
 			return t.chat
 		end
-		local now = props.session
-		if now ~= nil then
-			local r = if type(now) == "table" and now.get then now:get() else now
-			local c = chat_of(r)
-			if c then
-				return c
-			end
-		end
-		local k = key
-		if string.sub(k, 1, 5) == "chat:" then
-			return string.sub(k, 6)
-		end
 		return nil
 	end)
 
+	-- The running environments, for the list (issue #518): asked of the
+	-- engine, which never starts one, and asked again while the list is
+	-- shown so a machine that ends leaves it.
+	local machines = ui.state(`panel-desktop-machines-{id}`, nil :: { any }?)
+	local asked = ui.state(`panel-desktop-asked-{id}`, false)
+	local function ask_machines()
+		api.machines():after(function(got: any)
+			local rows: { any } = {}
+			if type(got) == "table" then
+				for _, m in got do
+					-- (A machine being made has no display yet, but it is this
+					-- person's and the viewer follows it as it starts; anything
+					-- else — stopped, failed — is not running.)
+					if type(m) == "table" and (m.state == "ready" or m.state == "provisioning") then
+						table.insert(rows, m)
+					end
+				end
+			end
+			machines:set(rows)
+			asked:set(true)
+		end, function()
+			asked:set(true)
+		end)
+	end
+	-- (The list is asked for once as it shows, then again while it is shown:
+	-- an effect, so a redraw does not leave another timer behind.)
+	ui.effect(function()
+		if chat:get() then
+			return
+		end
+		ask_machines()
+		ui.every(3000, ask_machines)
+	end)
 	-- The viewer's state, subscribed (a real read: each publish redraws).
 	local s = api.state(id)
 	local function current(): any
@@ -122,37 +145,32 @@ M.Desktop = ui.component(function(props: Props): Node
 		return if type(value) == "table" then value else nil
 	end
 
-	-- Opened once per showing. The host keeps the picture (so a reload finds
-	-- it) but the stream is the tab's, so it is asked for again as the tab is
-	-- built; the host replaces a stream already following the same tab.
-	local opened = ui.use_state(false)
 	ui.on_cleanup(function()
-		-- (The tab is gone, or this viewer is: let go of the stream. The
-		-- machine stays: hiding is not stopping.)
-		opened:set(false)
+		-- (The tab is gone, or its page is: let go of the stream. The machine
+		-- stays: hiding is not stopping.)
 		pcall(api.close, id)
 	end)
 	-- (The picture's node, for the keyboard it takes and the box it maps a
-	-- click from; declared before the effect that focuses it.)
+	-- click from; declared before the page that focuses it.)
 	local frame_ref = ui.ref()
-	ui.after(0, function()
-		if opened:peek() then
-			return
-		end
-		local c = chat:peek()
-		if not c then
-			return
-		end
-		opened:set(true)
-		api.open(id, c):after(function() end, function() end)
+
+	-- Opening the viewer for an owner, as its page is built: once per owner
+	-- the tab names (a presence below keys on it), which is what makes a tab
+	-- that started as the list become one machine's viewer when a row is
+	-- chosen (issue #518). The host keeps the picture so a reload finds it,
+	-- and replaces a stream already following the same tab.
+	local function opened(owner: string)
+		api.open(id, owner):after(function() end, function() end)
 		-- The guest's keyboard is the picture's: a viewer turned to takes it,
 		-- as the panel's terminal tab does, so Operate does not have to be
 		-- clicked twice (once to take the machine, once to move focus).
-		local el = frame_ref:peek()
-		if el and el.focus then
-			el:focus()
-		end
-	end)
+		ui.after(0, function()
+			local el = frame_ref:peek()
+			if el and el.focus then
+				el:focus()
+			end
+		end)
+	end
 
 	-- "Operate": the person's input, and the keyboard back when it ends.
 	-- (`operated` is what the switch shows; `operating` is what the handlers
@@ -498,73 +516,153 @@ M.Desktop = ui.component(function(props: Props): Node
 		}
 	end
 
-	return ui.column {
-		id = `panel-desktop-{id}`,
-		w_full = true,
-		grow = 1,
-		min_h = 0,
-		ui.presence(stage, function(st: string): Node
-			if st == "provisioning" then
-				-- A machine is being made and there is no display yet. Two
-				-- different things look like this (issue #474), and the words
-				-- must not mix them: its **runtime is being fetched** (the
-				-- first use, once — how far the download has come), or an
-				-- ordinary VM start (a boot, a restart) whose runtime is
-				-- already there. The runtime's own state says which, and it is
-				-- read **when the words are drawn** rather than when this node
-				-- is built: the fetch finishing mid-stage flips the copy from
-				-- "getting its runtime" to "starting the machine" without the
-				-- stage word having to change.
-				local function fetching(): boolean
-					local m = current()
-					return type(m) == "table"
-						and type(m.runtime) == "table"
-						and m.runtime.state == "downloading"
-				end
-				return ds.EmptyState {
-					icon = "monitor",
-					size = "sm",
-					fill = true,
-					title = function(): string
-						return ui.t(if fetching() then "panel.desktop.provisioning_title" else "panel.desktop.starting_title"):get()
-					end,
-					body = function(): string
-						return if fetching()
-							then runtime_note(current())
-							else ui.t("panel.desktop.starting_body"):get()
-					end,
-				}
-			end
-			if st == "none" or st == "stopped" then
-				return ds.EmptyState {
-					icon = "monitor",
-					size = "sm",
-					fill = true,
-					title = ui.t(if st == "stopped" then "panel.desktop.stopped_title" else "panel.desktop.none_title"):get(),
-					body = ui.t(if st == "stopped" then "panel.desktop.stopped_body" else "panel.desktop.none_body"):get(),
-				}
-			end
-			local m = current()
-			local note = stage_note(m)
-			return ui.column {
-				w_full = true,
-				grow = 1,
-				min_h = 0,
-				bar(m),
-				if note ~= "" and (st == "error" or st == "expired")
-					then ui.text {
-						note,
-						id = `panel-desktop-reason-{id}`,
-						text_size = "$font.size.sm",
-						color = "$text.tertiary",
-						px = "$space.2",
-						pb = "$space.1",
+	-- The list of running environments (issue #518): the panel's ordinary
+	-- Desktop entry has no owner of its own, so it asks which of them to open
+	-- rather than opening a viewer that knows nothing. Nothing here starts a
+	-- machine: a row exists because an agent started one, and the list only
+	-- follows that.
+	local function chooser(asked_now: boolean, rows_now: { any }): Node
+		local box: { [any]: any } = {
+			id = `panel-desktop-{id}`,
+			w_full = true,
+			grow = 1,
+			min_h = 0,
+			gap = "$space.1",
+			py = "$space.2",
+		}
+		if asked_now and (rows_now == nil or #rows_now == 0) then
+			table.insert(box, ds.EmptyState {
+				icon = "monitor",
+				size = "sm",
+				fill = true,
+				title = ui.t("panel.desktop.machines_empty_title"):get(),
+				body = ui.t("panel.desktop.machines_empty_body"):get(),
+			})
+			return ui.column(box)
+		end
+		table.insert(box, PanelHome.Heading { label = ui.t("panel.desktop.machines_title") })
+		for _, m in rows_now or {} do
+			local owner = tostring(m.owner or "")
+			local title = if type(m.title) == "string" and m.title ~= "" then m.title else owner
+			local kind = if m.isTask
+				then ui.t("panel.desktop.machines_task"):get()
+				else ui.t("panel.desktop.machines_thread"):get()
+			local word = if m.state == "provisioning"
+				then ui.t("panel.desktop.machines_starting"):get()
+				else ui.t("panel.desktop.machines_running"):get()
+			local open = tostring(m.chat or owner)
+			table.insert(box, PanelHome.Row {
+				id = `panel-desktop-machine-{owner}`,
+				icon = "monitor",
+				label = title,
+				trail = ui.text {
+					`{kind} · {word}`,
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+					shrink = 0,
+				},
+				tooltip = owner,
+				on_click = function()
+					if props.open_machine then
+						props.open_machine(open)
+					end
+				end,
+			})
+		end
+		return ui.column(box)
+	end
+
+	-- Which page this tab is: the list (no owner: the panel's ordinary
+	-- Desktop entry), or its owner's viewer. (A presence, because a script's
+	-- tree is built once: the key is what re-builds the page, and it names
+	-- the owner — or, for the list, what the list holds.)
+	return ui.presence(function(): string
+		local c = chat:get()
+		if c then
+			return `owner:{c}`
+		end
+		local rows = machines:get() or {}
+		local owners: { string } = {}
+		for _, m in rows do
+			table.insert(owners, `{tostring(m.owner)}={tostring(m.state)}`)
+		end
+		return `list:{if asked:get() then 1 else 0}:{table.concat(owners, ",")}`
+	end, function(which: string): Node
+		local c = string.match(which, "^owner:(.+)$")
+		if not c then
+			return chooser(asked:get(), machines:get() or {})
+		end
+		ui.after(0, function()
+			opened(c :: string)
+		end)
+		return ui.column {
+			id = `panel-desktop-{id}`,
+			w_full = true,
+			grow = 1,
+			min_h = 0,
+			ui.presence(stage, function(st: string): Node
+				if st == "provisioning" then
+					-- A machine is being made and there is no display yet. Two
+					-- different things look like this (issue #474), and the words
+					-- must not mix them: its **runtime is being fetched** (the
+					-- first use, once — how far the download has come), or an
+					-- ordinary VM start (a boot, a restart) whose runtime is
+					-- already there. The runtime's own state says which, and it is
+					-- read **when the words are drawn** rather than when this node
+					-- is built: the fetch finishing mid-stage flips the copy from
+					-- "getting its runtime" to "starting the machine" without the
+					-- stage word having to change.
+					local function fetching(): boolean
+						local m = current()
+						return type(m) == "table"
+							and type(m.runtime) == "table"
+							and m.runtime.state == "downloading"
+					end
+					return ds.EmptyState {
+						icon = "monitor",
+						size = "sm",
+						fill = true,
+						title = function(): string
+							return ui.t(if fetching() then "panel.desktop.provisioning_title" else "panel.desktop.starting_title"):get()
+						end,
+						body = function(): string
+							return if fetching()
+								then runtime_note(current())
+								else ui.t("panel.desktop.starting_body"):get()
+						end,
 					}
-					else nil,
-				picture(),
-			}
-		end, { w_full = true, grow = 1, min_h = 0 }),
-	}
+				end
+				if st == "none" or st == "stopped" then
+					return ds.EmptyState {
+						icon = "monitor",
+						size = "sm",
+						fill = true,
+						title = ui.t(if st == "stopped" then "panel.desktop.stopped_title" else "panel.desktop.none_title"):get(),
+						body = ui.t(if st == "stopped" then "panel.desktop.stopped_body" else "panel.desktop.none_body"):get(),
+					}
+				end
+				local m = current()
+				local note = stage_note(m)
+				return ui.column {
+					w_full = true,
+					grow = 1,
+					min_h = 0,
+					bar(m),
+					if note ~= "" and (st == "error" or st == "expired")
+						then ui.text {
+							note,
+							id = `panel-desktop-reason-{id}`,
+							text_size = "$font.size.sm",
+							color = "$text.tertiary",
+							px = "$space.2",
+							pb = "$space.1",
+						}
+						else nil,
+					picture(),
+				}
+			end, { w_full = true, grow = 1, min_h = 0 }),
+		}
+	end, { w_full = true, grow = 1, min_h = 0 })
 end)
 
 return M

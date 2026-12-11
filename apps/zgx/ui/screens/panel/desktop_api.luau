@@ -5,6 +5,11 @@
 --                                     `desktop.state:<tab>` (a shared state)
 --   api.close(tab)                   let go of the stream (the machine stays)
 --   api.status(tab)                  that state, now (nil: no viewer yet)
+--   api.machine(chat)                the machine a chat (or its task) has,
+--                                     nil when none: never starts one
+--   api.machines()                   every machine this device holds, each
+--                                     with its owner's title and a chat to
+--                                     open it with (issue #518)
 --   api.takeover(tab, chat, on)      the person takes / gives back the input
 --   api.input(tab, chat, event)      one pointer or key event (the machine's
 --                                     own pixels: `api.map` first)
@@ -30,6 +35,20 @@ end
 
 function M.status(tab: string): any
 	return ui.call("desktop.status", { tab = tab })
+end
+
+-- The machine a chat reaches (its task's, or its own), as the engine's
+-- `DesktopStatus` answers it: nil when there is none, and a row whose `state`
+-- is `ready` or `provisioning` while one runs. Reading it never starts one.
+function M.machine(chat: string?): any
+	return ui.call("desktop.machine", { chat = chat })
+end
+
+-- Every GUI machine this device holds (issue #518), each with the owning
+-- task's or thread's `title` and a `chat` that resolves back to it. Reading
+-- the list starts nothing.
+function M.machines(): any
+	return ui.call("desktop.machines", {})
 end
 
 function M.takeover(tab: string, chat: string?, on: boolean): any

@@ -390,6 +390,26 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 .unwrap_or(Value::Nil))
         }
     });
+    // Whether a chat (or its task) has a machine at all, and how it is doing
+    // (issue #518): a thread's lane shows its Desktop action only while one is
+    // running, and asking never starts one. `DesktopStatus` answers for the
+    // chat the engine resolves, exactly as an opened viewer would.
+    host.async_action("desktop.machine", move |arg| async move {
+        let chat = chat_of(&arg);
+        let machine = call("DesktopStatus", json!({ "chatId": chat }))
+            .await
+            .map_err(said)?;
+        Ok(json_value(&machine))
+    });
+    // Every machine this device holds, for the panel's Desktop list (issue
+    // #518): the supervisor's rows plus the owning task's or thread's title
+    // and a chat that opens each one. Reading the list starts nothing.
+    host.async_action("desktop.machines", move |_arg| async move {
+        let machines = call("DesktopMachines", json!({}))
+            .await
+            .map_err(said)?;
+        Ok(json_value(&machines))
+    });
     let v = viewers.clone();
     host.async_action("desktop.takeover", move |arg| {
         let v = v.clone();

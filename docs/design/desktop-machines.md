@@ -165,7 +165,7 @@ last lookup before the download, and an explicit `smolvm` beats everything.
 | `crates/desktop/helper` | the AT-SPI2 operation helper: a static musl arm64 binary, **not** in the image |
 | `crates/engine/src/rpc/desktop.rs` | `Desktop*` RPCs, the live stream, the takeover, ownership, the reaper, display tickets |
 | `apps/zgx/src/desktop_viewer.rs` | the app's half: the stream drawn into a `host:desktop:<tab>` picture, the state the pane shows, the person's input mapped to the guest's pixels |
-| `apps/zgx/ui/screens/panel/desktop.luau` | the panel's desktop tab: the states, the takeover switch, Stop, the reconnect |
+| `apps/zgx/ui/screens/panel/desktop.luau` | the panel's desktop tab: the list of running environments (issue #518), the states, the takeover switch, Stop, the reconnect |
 | `crates/mcp/src/tools/desktop.rs` | the `desktop` tool (one tool, `action`) |
 
 ## What is guaranteed
@@ -261,9 +261,19 @@ the agent — and lets the person take the pointer and keyboard. A thread's
 lane (issue #515) has a **Desktop** action in its read-only footer: it opens
 the same tab for the thread's chat, so the engine resolves that thread's task
 (or the thread itself) rather than the conversation the panel belongs to.
-The tab is reused per chat and never starts a machine; a thread with no
-machine opens the same "No GUI machine yet" page as a conversation without
-one.
+The tab is reused per chat and never starts a machine.
+
+Since issue #518 the lane's action exists **only while that thread (or its
+task) has a running machine**: the footer asks `DesktopStatus` for its chat as
+it mounts and again while it shows, so a machine that starts or stops under
+the lane adds or removes the action, and no action leads to an empty page.
+The panel's ordinary Desktop entry has no owner of its own, so it opens the
+tab as a **list of the running environments** instead of a context-less
+viewer: `DesktopMachines` now carries each machine's owning task or thread
+`title` and a `chat` that resolves back to that owner (a task's conversation,
+or the thread itself), and a row makes the tab that machine's viewer. Neither
+the list nor a row starts a machine; with nothing running the list is its own
+empty state.
 
 - **The stream**: the app asks `DesktopTicket` for the chat (the engine
   resolves the task), then follows `WatchDesktop` on that ticket. Each item is

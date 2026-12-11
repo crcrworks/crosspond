@@ -1126,7 +1126,10 @@ pub mod methods {
     /// `{owner?|chatId?}` → `Desktop` (or null): a machine, without starting one.
     pub const DESKTOP_STATUS: &str = "DesktopStatus";
     /// `{}` → `[Desktop]`: every GUI machine this device holds, for a viewer
-    /// list and for the cap.
+    /// list and for the cap. Each row carries its summary plus `title` (the
+    /// owning task's or thread's) and `chat` (a chat id that resolves back to
+    /// that owner), so a list can say whose a machine is and open it (issue
+    /// #518). Reading the list never starts a machine.
     pub const DESKTOP_MACHINES: &str = "DesktopMachines";
     /// `{owner?|chatId?, why?}` → `{ok}`: stop one machine and give its
     /// resources back.

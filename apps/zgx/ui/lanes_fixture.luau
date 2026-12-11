@@ -23,6 +23,7 @@ local dex = require("@app/desktop_fixture") :: any
 dapi.open, dapi.close, dapi.status = dex.open, dex.close, dex.status
 dapi.takeover, dapi.input, dapi.stop = dex.takeover, dex.input, dex.stop
 dapi.map, dapi.chord, dapi.state = dex.map, dex.chord, dex.state
+dapi.machine, dapi.machines = dex.machine, dex.machines
 
 local said = ui.state("calls", "")
 local function note(what: string)
@@ -277,9 +278,13 @@ end }
 ui.command { id = "worker_lane", title = "A worker thread opens", run = function()
 	require("@app/screens/chat/lanes").open("chat-1", { kind = "subagent", id = "sub-worker", title = "Audit the parser" })
 end }
--- A thread's GUI machine, as the desktop host publishes one (issue #515).
+-- A thread's GUI machine, as the desktop host publishes one (issues #515,
+-- #518): its stage, and the running machine its lane's Desktop action waits
+-- for.
 ui.command { id = "thread_machine", title = "The thread's machine is connected", run = function()
-	require("@app/desktop_fixture").first_stage("connected")
+	local fixture = require("@app/desktop_fixture")
+	fixture.first_stage("connected")
+	fixture.first_machine("ready")
 end }
 -- A thread's lane with a long conversation in it (`subbot_lane`'s thread,
 -- given enough rows to scroll): the geometry of its read-only footer's band.

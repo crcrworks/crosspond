@@ -11,6 +11,13 @@
 --                                    waiting for (issue #474): `{state,
 --                                    received, total, version}`, as the engine's
 --                                    `DesktopRuntime` answers
+--   `M.first_machine(state)`         the machine the first tab's chat has,
+--                                    as `desktop.machine` answers it (issue
+--                                    #518): a state word (`ready`,
+--                                    `provisioning`, `error`, …), or nil for
+--                                    no machine at all
+--   `M.machines_are({...})`          what `desktop.machines` lists (issue
+--                                    #518): rows as the engine sends them
 -- What a test reads (`ui.state`):
 --   test_desktop_calls               "open:1,takeover:true,input:pointer:640:320,…"
 --   test_desktop_map                 the last mapped point, "x,y"
@@ -25,6 +32,10 @@ local said = ui.state("test_desktop_calls", "")
 -- nothing (a wheel or press there must reach the guest not at all).
 local map_on_band = ui.state("test_desktop_map_on_band", false)
 local mapped = ui.state("test_desktop_map", "")
+-- The machine `desktop.machine` answers with (issue #518), and the list
+-- `desktop.machines` answers with.
+local machine_state = ui.state("test_desktop_machine", nil :: string?)
+local machine_list = ui.state("test_desktop_machines", {} :: { any })
 -- A stage set before the tab exists (`M.first_stage`), applied as it is made.
 local pending_stage: string? = nil
 
@@ -131,6 +142,39 @@ function M.open(tab: string, chat: string?): any
 	-- (The stage is the test's: opening a viewer says what the machine is,
 	-- and a machine that does not exist keeps saying `none`.)
 	return settled(nil)
+end
+
+-- The machine a chat reaches (issue #518): nil unless a test set one, so a
+-- thread lane's Desktop action is absent by default.
+function M.machine(_chat: string?): any
+	local state = machine_state:peek()
+	if state == nil then
+		return settled(nil)
+	end
+	return settled({
+		owner = "task-test",
+		isTask = true,
+		state = state,
+		title = "Fix the parser",
+		chat = "chat-1",
+	})
+end
+
+-- Every machine this device holds (issue #518): a test sets the rows, and the
+-- pane filters them to the running ones.
+function M.machines(): any
+	return settled(machine_list:peek())
+end
+
+-- What `desktop.machine` says the first tab's chat has: a state word, or nil
+-- for none.
+function M.first_machine(state: string?)
+	machine_state:set(state)
+end
+
+-- What `desktop.machines` lists, as the engine's rows.
+function M.machines_are(rows: { any })
+	machine_list:set(rows)
 end
 
 function M.close(tab: string): any

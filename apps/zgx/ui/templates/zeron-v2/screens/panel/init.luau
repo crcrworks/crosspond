@@ -1503,7 +1503,19 @@ M.Panel = ui.component(function(props: Props): Node
 		end
 		if tab.kind == "desktop" then
 			if Desktop then
-				return Desktop.Desktop { key = k, tab = tab.id, project = project, session = session }
+				return Desktop.Desktop {
+					key = k,
+					tab = tab.id,
+					project = project,
+					session = session,
+					-- The list of running environments (issue #518): a row
+					-- makes this tab that machine's viewer, for the chat that
+					-- resolves back to its owner (the task's conversation, or
+					-- the thread).
+					open_machine = function(chat: string)
+						state.set_chat(k, tab.id, chat)
+					end,
+				}
 			end
 			return ds.EmptyState {
 				icon = "monitor",
