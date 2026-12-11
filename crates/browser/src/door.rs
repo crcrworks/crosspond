@@ -313,4 +313,44 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused, "no such tab");
     }
+
+    /// A page's plain text node carries no states and is not sensitive, so the
+    /// host leaves both fields out; the door still has to read its answer.
+    #[test]
+    fn a_snapshot_whose_node_omits_empty_states_crosses_the_door() {
+        use zeron_proto::browser::{Node, Snapshot};
+
+        let door = serve(None, "test", |_owner, call| {
+            Ok(BrowserReply {
+                action: call.action,
+                snapshot: Some(Snapshot {
+                    tab: "tab-1".into(),
+                    generation: 7,
+                    page_generation: 7,
+                    url: "https://example.com/".into(),
+                    title: Some("Example Domain".into()),
+                    nodes: vec![Node {
+                        reference: "e1".into(),
+                        role: "heading".into(),
+                        name: "Example Domain".into(),
+                        depth: 1,
+                        ..Default::default()
+                    }],
+                    truncated: false,
+                }),
+                ..Default::default()
+            })
+        })
+        .unwrap();
+        let reply = ask(
+            &door,
+            "chat-a",
+            BrowserCall { action: "snapshot".into(), ..Default::default() },
+        )
+        .expect("the answer parses");
+        let node = &reply.snapshot.expect("a snapshot came back").nodes[0];
+        assert_eq!(node.reference, "e1");
+        assert!(node.states.is_empty());
+        assert!(!node.sensitive);
+    }
 }

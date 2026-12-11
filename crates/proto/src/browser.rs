@@ -119,7 +119,7 @@ pub struct TabInfo {
 /// One node of a snapshot: what it is, what it says, and the ref that acts on
 /// it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Node {
     /// The ref (`e12`), valid until the page changes.
     pub reference: String,
@@ -262,4 +262,55 @@ pub const ACTIONS: &[&str] = &[
 /// Whether `action` names a verb [`ACTIONS`] holds.
 pub fn is_action(action: &str) -> bool {
     ACTIONS.contains(&action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A snapshot's `states` and `sensitive` are left out when they are empty
+    /// and false (they say nothing then), and a reader must still get a node
+    /// back: the door parses every answer it is handed.
+    #[test]
+    fn a_node_that_omits_its_empty_states_reads_back() {
+        let node = Node {
+            reference: "e1".into(),
+            role: "heading".into(),
+            name: "Example Domain".into(),
+            depth: 1,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&node).expect("a node is JSON");
+        assert!(!json.contains("\"states\""), "an empty states list is left out: {json}");
+        assert!(!json.contains("\"sensitive\""), "a false sensitive flag is left out: {json}");
+
+        let read: Node = serde_json::from_str(&json).expect("a node with omitted fields reads back");
+        assert_eq!(read, node);
+    }
+
+    #[test]
+    fn a_reply_with_a_plain_snapshot_reads_back() {
+        let reply = BrowserReply {
+            action: "snapshot".into(),
+            snapshot: Some(Snapshot {
+                tab: "tab-1".into(),
+                generation: 7,
+                page_generation: 7,
+                url: "https://example.com/".into(),
+                title: Some("Example Domain".into()),
+                nodes: vec![Node {
+                    reference: "e1".into(),
+                    role: "heading".into(),
+                    name: "Example Domain".into(),
+                    depth: 1,
+                    ..Default::default()
+                }],
+                truncated: false,
+            }),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&reply).expect("a reply is JSON");
+        let read: BrowserReply = serde_json::from_str(&json).expect("a reply reads back");
+        assert_eq!(read, reply);
+    }
 }
