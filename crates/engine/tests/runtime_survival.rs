@@ -1097,3 +1097,94 @@ async fn restart_session_rpc_tears_down_only_that_chat() {
     assert_eq!(rig.ledger.spawns.load(Ordering::SeqCst), 3);
     rig.core.sessions.shutdown().await;
 }
+
+/// A bot's MCP server list is launch-fixed: changing it must replace the
+/// parked runtime, not route the next turn into the process that launched
+/// with the old list (issue #557).
+#[tokio::test]
+async fn a_bot_mcp_server_list_change_replaces_the_parked_runtime() {
+    const BOT: &str = "bot-mcp-list";
+    let rig = rig();
+    let client = zeron_rpc::memory_client(rig.core.rpc_service());
+    client
+        .call(
+            "CreateBot",
+            serde_json::json!({
+                "botId": BOT,
+                "name": "Ada",
+                "backend": { "harness": "mock" },
+                "conversationChatId": CHAT,
+            }),
+        )
+        .await
+        .expect("CreateBot");
+    client
+        .call(
+            "Mutate",
+            serde_json::json!({
+                "op": "createChat",
+                "chatId": CHAT,
+                "deviceId": rig.core.device_id,
+                "config": { "harness": "mock", "sandbox": "workspace-write" },
+            }),
+        )
+        .await
+        .expect("createChat");
+
+    rig.core
+        .sessions
+        .dispatch(CHAT, HarnessId::Mock, request("launch the scouts"), None)
+        .await
+        .unwrap();
+    wait_for(
+        || {
+            rig.ledger.spawns.load(Ordering::SeqCst) == 1
+                && rig.ledger.prompts.lock().unwrap().len() == 1
+        },
+        "the first runtime to start",
+    )
+    .await;
+
+    let listed = client
+        .call(
+            "UpsertMcpServer",
+            serde_json::json!({
+                "name": "alpha",
+                "transport": "stdio",
+                "command": "/bin/cat",
+                "args": [],
+            }),
+        )
+        .await
+        .expect("UpsertMcpServer");
+    let id = listed["servers"]
+        .as_array()
+        .expect("servers")
+        .iter()
+        .find(|server| server["name"] == serde_json::json!("alpha"))
+        .and_then(|server| server["id"].as_str())
+        .expect("alpha's id")
+        .to_string();
+    client
+        .call(
+            "SetBotMcpServers",
+            serde_json::json!({ "botId": BOT, "mcpServers": [id] }),
+        )
+        .await
+        .expect("SetBotMcpServers");
+
+    rig.core
+        .sessions
+        .dispatch(CHAT, HarnessId::Mock, request("and now"), None)
+        .await
+        .unwrap();
+    wait_for(
+        || {
+            rig.ledger.spawns.load(Ordering::SeqCst) == 2
+                && rig.ledger.prompts.lock().unwrap().len() == 2
+        },
+        "the changed MCP list to start a fresh runtime",
+    )
+    .await;
+    rig.core.sessions.shutdown().await;
+}

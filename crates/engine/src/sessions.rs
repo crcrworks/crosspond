@@ -91,27 +91,77 @@ struct HarnessSessionRef {
 struct RuntimeConfig {
     harness_id: HarnessId,
     request: RunRequest,
+    /// The host's MCP configuration at launch. `request.mcp`/`extra_mcp` are
+    /// filled in by `drive_run`, after the handle is registered, so the
+    /// request alone cannot tell a parked runtime what it launched with.
+    mcp: McpRuntimeConfig,
     harness: Arc<dyn Harness>,
 }
 
+/// The launch-fixed MCP servers the host gives a chat, apart from the
+/// per-run Crosspond grant: the bot's attached server ids and the concrete
+/// plugin/local servers `extra_mcp_servers` builds from them. A parked
+/// runtime must be replaced when this list changes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct McpRuntimeConfig {
+    attached: Vec<String>,
+    extra: Vec<zeron_proto::McpServer>,
+}
+
 impl RuntimeConfig {
-    fn new(harness_id: HarnessId, request: &RunRequest, harness: Arc<dyn Harness>) -> Self {
+    fn new(
+        harness_id: HarnessId,
+        request: &RunRequest,
+        mcp: McpRuntimeConfig,
+        harness: Arc<dyn Harness>,
+    ) -> Self {
         Self {
             harness_id,
             request: request.clone(),
+            mcp,
             harness,
         }
     }
 
-    fn can_route(&self, harness_id: HarnessId, request: &RunRequest) -> bool {
-        self.harness_id == harness_id && self.harness.same_runtime(&self.request, request)
+    /// The request as the MCP comparison reads it: the host's launch-fixed
+    /// servers from `mcp`, never the per-run grant `drive_run` stamps. The
+    /// stored request keeps that stamped copy for a faithful record, but a
+    /// fresh token must not count as a different runtime.
+    fn with_mcp(&self, request: &RunRequest, mcp: &McpRuntimeConfig) -> RunRequest {
+        let mut request = request.clone();
+        request.mcp = None;
+        request.extra_mcp = mcp.extra.clone();
+        request.zeron_mcp_only = false;
+        request
+    }
+
+    fn can_route(
+        &self,
+        harness_id: HarnessId,
+        request: &RunRequest,
+        mcp: &McpRuntimeConfig,
+    ) -> bool {
+        self.harness_id == harness_id
+            && self.mcp == *mcp
+            && self.harness.same_runtime(
+                &self.with_mcp(&self.request, &self.mcp),
+                &self.with_mcp(request, mcp),
+            )
     }
 
     /// How `request` reaches this runtime: `Some(false)` as is, `Some(true)`
     /// with its configuration adopted in place first
     /// ([`Harness::reconfigures_in_place`]), `None` only by replacing it.
-    fn route(&self, harness_id: HarnessId, request: &RunRequest) -> Option<bool> {
-        if self.can_route(harness_id, request) {
+    fn route(
+        &self,
+        harness_id: HarnessId,
+        request: &RunRequest,
+        mcp: &McpRuntimeConfig,
+    ) -> Option<bool> {
+        if self.mcp != *mcp {
+            return None;
+        }
+        if self.can_route(harness_id, request, mcp) {
             Some(false)
         } else if self.harness_id == harness_id
             && self.harness.reconfigures_in_place(&self.request, request)
@@ -1219,11 +1269,12 @@ impl SessionsEngine {
         if !self.turn_in_flight(chat_id) {
             return false;
         }
+        let mcp = self.inner.mcp_runtime_config(chat_id);
         let live = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.runtime_config.harness_id,
                 h.steerable
-                    && request.is_none_or(|(id, r)| h.runtime_config.route(id, r).is_some()),
+                    && request.is_none_or(|(id, r)| h.runtime_config.route(id, r, &mcp).is_some()),
             )
         });
         live.is_some_and(|(harness, routable)| routable && !self.steers_mid_turn(harness))
@@ -1524,11 +1575,12 @@ impl SessionsEngine {
         // guards go through `code_mode_changed`.
         request.code_mode = false;
         request.zeron_mcp_only = false;
+        let mcp = self.inner.mcp_runtime_config(chat_id);
         let routed = lock(&self.inner.runs).get(chat_id).map(|h| {
             (
                 h.run_id.clone(),
                 h.steerable && !h.retiring.load(std::sync::atomic::Ordering::Acquire),
-                h.runtime_config.route(harness_id, &request),
+                h.runtime_config.route(harness_id, &request, &mcp),
                 h.steer_tx.clone(),
                 h.routed_steers.clone(),
                 h.fork_history_sent.clone(),
@@ -1896,6 +1948,7 @@ impl SessionsEngine {
         if !idle {
             self.inner.journal.clear_user_stop(chat_id);
         }
+        let mcp = self.inner.mcp_runtime_config(chat_id);
         runs.insert(
             chat_id.to_string(),
             RunHandle {
@@ -1904,7 +1957,7 @@ impl SessionsEngine {
                 run_id: run_id.clone(),
                 user_message_id: user_id.clone(),
                 steerable: harness.supports_steering(),
-                runtime_config: RuntimeConfig::new(harness_id, &request, harness.clone()),
+                runtime_config: RuntimeConfig::new(harness_id, &request, mcp, harness.clone()),
                 steer_tx,
                 interrupt_token,
                 stops_turn_in_place: harness.supports_steering() && harness.stops_turn_in_place(),
@@ -4260,6 +4313,32 @@ impl Inner {
         }
     }
 
+    /// The host's launch-fixed MCP configuration for a chat: what a bot was
+    /// attached and the concrete servers those attachments build. It compares
+    /// without per-run grant tokens, so a parked runtime can tell a real list
+    /// change (issue #557) from the token rotation every run does.
+    pub(super) fn mcp_runtime_config(&self, chat_id: &str) -> McpRuntimeConfig {
+        let attached = self
+            .capability_bot(chat_id)
+            .map(|bot| bot.mcp_servers)
+            .unwrap_or_default();
+        let extra = self.extra_mcp_servers(chat_id, None);
+        McpRuntimeConfig { attached, extra }
+    }
+
+    /// The request a run actually launched with, once `drive_run` stamped the
+    /// host's MCP servers and grant onto it. `RuntimeConfig` keeps this copy
+    /// so a reader (and a later route) sees what the process was launched
+    /// with, not the client request that preceded the stamp.
+    fn note_launched_request(&self, chat_id: &str, run_id: &str, request: &RunRequest) {
+        if let Some(handle) = lock(&self.runs)
+            .get_mut(chat_id)
+            .filter(|handle| handle.run_id == run_id)
+        {
+            handle.runtime_config.request = request.clone();
+        }
+    }
+
     /// Collect all extra MCP servers stamped onto an agent run: allowed
     /// plugins' native MCP servers plus managed external MCP servers (remote
     /// servers routed via the loopback MCP Gateway + local stdio servers).
@@ -6124,6 +6203,7 @@ async fn drive_run(
     request.extra_mcp = inner.extra_mcp_servers(&chat_id, _mcp_grant.as_ref());
     request.code_mode = code_mode;
     request.zeron_mcp_only = zeron_mcp_only;
+    inner.note_launched_request(&chat_id, &run_id, &request);
     // The MCP servers the agent starts from this run's config: the only
     // children it may hold when stopped idle (see the reaper).
     let mut known_servers: Vec<zeron_harness::process::KnownServer> = request
@@ -9130,21 +9210,23 @@ mod tests {
     #[test]
     fn live_routing_requires_the_same_runtime_configuration() {
         let initial = request();
+        let mcp = McpRuntimeConfig::default();
         let config = RuntimeConfig::new(
             HarnessId::Grok,
             &initial,
+            mcp.clone(),
             Arc::new(zeron_harness::AcpHarness::grok()),
         );
 
         let mut follow_up = initial.clone();
         follow_up.prompt = "second".into();
         follow_up.resume = Some("session-1".into());
-        assert!(config.can_route(HarnessId::Grok, &follow_up));
-        assert!(!config.can_route(HarnessId::Devin, &follow_up));
+        assert!(config.can_route(HarnessId::Grok, &follow_up, &mcp));
+        assert!(!config.can_route(HarnessId::Devin, &follow_up, &mcp));
 
         // Images ride the mailbox: they never force a replacement runtime.
         follow_up.attachments.push("/tmp/image.png".into());
-        assert!(config.can_route(HarnessId::Grok, &follow_up));
+        assert!(config.can_route(HarnessId::Grok, &follow_up, &mcp));
 
         // Another client's spelling of the same option value is the same runtime.
         let mut spelled = initial.clone();
@@ -9154,19 +9236,26 @@ mod tests {
         let config = RuntimeConfig::new(
             HarnessId::Grok,
             &spelled,
+            mcp.clone(),
             Arc::new(zeron_harness::AcpHarness::grok()),
         );
         follow_up
             .model_options
             .insert("fastMode".into(), serde_json::json!("true"));
-        assert!(config.can_route(HarnessId::Grok, &follow_up));
+        assert!(config.can_route(HarnessId::Grok, &follow_up, &mcp));
 
         follow_up.model = Some("grok-4.5".into());
-        assert!(!config.can_route(HarnessId::Grok, &follow_up));
+        assert!(!config.can_route(HarnessId::Grok, &follow_up, &mcp));
         follow_up.model = initial.model.clone();
 
         follow_up.reasoning = Some(zeron_proto::ReasoningLevel::Medium);
-        assert!(!config.can_route(HarnessId::Grok, &follow_up));
+        assert!(!config.can_route(HarnessId::Grok, &follow_up, &mcp));
+
+        // MCP servers are fixed at launch: a changed list is another runtime.
+        let mut attached = mcp.clone();
+        attached.attached.push("linear".into());
+        assert!(!config.can_route(HarnessId::Grok, &initial, &attached));
+        assert_eq!(config.route(HarnessId::Grok, &initial, &attached), None);
     }
 
     #[test]
@@ -9177,7 +9266,8 @@ mod tests {
         initial
             .model_options
             .insert("fastMode".into(), serde_json::json!(false));
-        let config = RuntimeConfig::new(HarnessId::ClaudeCode, &initial, claude());
+        let mcp = McpRuntimeConfig::default();
+        let config = RuntimeConfig::new(HarnessId::ClaudeCode, &initial, mcp.clone(), claude());
 
         // The CLI never reads the sandbox level; an option that launches no
         // flag in either spelling is the same runtime.
@@ -9185,16 +9275,16 @@ mod tests {
         follow_up.sandbox = SandboxLevel::DangerFullAccess;
         follow_up.model_options.clear();
         follow_up.worktree = None;
-        assert!(config.can_route(HarnessId::ClaudeCode, &follow_up));
+        assert!(config.can_route(HarnessId::ClaudeCode, &follow_up, &mcp));
 
         follow_up
             .model_options
             .insert("fastMode".into(), serde_json::json!("true"));
-        assert!(!config.can_route(HarnessId::ClaudeCode, &follow_up));
+        assert!(!config.can_route(HarnessId::ClaudeCode, &follow_up, &mcp));
         follow_up.model_options.clear();
 
         follow_up.cwd = "/elsewhere".into();
-        assert!(!config.can_route(HarnessId::ClaudeCode, &follow_up));
+        assert!(!config.can_route(HarnessId::ClaudeCode, &follow_up, &mcp));
     }
 
     #[test]
