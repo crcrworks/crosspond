@@ -464,7 +464,7 @@ return ui.component(function(props: Props): Node
 	-- picking began, the end every ⇧-click keeps.
 	local pickable: { string } = {}
 	local anchor: string? = nil
-	local function mark_through(id: string)
+	local function mark_through(id: string, keep: boolean?)
 		local to = table.find(pickable, id)
 		if not marked or not to then
 			return
@@ -473,11 +473,29 @@ return ui.component(function(props: Props): Node
 		-- (Not in the list, a new chat's or one folded away: from here.)
 		local at = (if from then table.find(pickable, from) else nil) or to
 		anchor = pickable[at]
-		local through: { [string]: boolean } = {}
+		local through: { [string]: boolean } = if keep then table.clone(marked:peek()) else {}
 		for i = math.min(at, to), math.max(at, to) do
 			through[pickable[i]] = true
 		end
 		marked:set(through)
+	end
+	-- ⌘-click (Ctrl elsewhere) adds one session or takes it away, the
+	-- open one counted in when nothing is yet; a later ⇧-click runs from
+	-- it, as a file manager's.
+	local function toggle_mark(id: string)
+		if not marked or not table.find(pickable, id) then
+			return
+		end
+		local now = table.clone(marked:peek())
+		if next(now) == nil then
+			local open = selected:peek()
+			if open and table.find(pickable, open) then
+				now[open] = true
+			end
+		end
+		now[id] = if now[id] then nil else true
+		anchor = id
+		marked:set(now)
 	end
 	-- (Reduce motion: there at once; ds/motion.)
 	local function eased(f: () -> number, how: any): any
@@ -1433,7 +1451,7 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					-- (Once the click is over, as Crosspond's starts on the second
 					-- click: nothing of the press left to take focus back.)
 					-- (⇧ held, it's picked out, however many clicks.)
-					if e.clicks == 2 and not e.shift and props.on_rename then
+					if e.clicks == 2 and not e.shift and not e.cmd and props.on_rename then
 						ui.after(0, function()
 							session_renaming:set(s.id)
 						end)
@@ -1515,7 +1533,11 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			current = if marked and not in_flyout then is_open else nil,
 			on_click = function(e: ClickEvent)
 				if markable() and e.shift then
-					mark_through(s.id)
+					mark_through(s.id, e.cmd)
+					return
+				end
+				if markable() and e.cmd then
+					toggle_mark(s.id)
 					return
 				end
 				unmark_all()
