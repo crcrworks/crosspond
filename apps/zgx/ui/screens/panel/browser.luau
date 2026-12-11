@@ -272,9 +272,14 @@ end
 function M.close(tab: Tab)
 	local web = webs[tab.id] or api.web(`panel-browser-{tab.id}`)
 	webs[tab.id] = nil
-	pcall(function()
-		web:close()
-	end)
+	-- (A viewer of another chat's bot page lets the page go, not end it: the
+	-- window's hidden mount keeps it running, and the bot's work with it.
+	-- Issue #535.)
+	if not tab.viewer then
+		pcall(function()
+			web:close()
+		end)
+	end
 	titles:set_key(tab.id, nil)
 	icons:set_key(tab.id, nil)
 	finding:set_key(tab.id, nil)
@@ -433,6 +438,11 @@ Page = ui.component(function(props: Props): Node
 	end
 	local t0 = tab()
 	local web = page_for(id, profile, key)
+	-- This panel tab's name in the bot page's presentation stack (issue #535):
+	-- a bot page has one view, and the last panel tab that claims it draws
+	-- it. The tab that had it before is still in the stack, so closing this
+	-- one gives the page back rather than leaving it unmounted.
+	local holder = `{key}\0{id}`
 	-- What the field says: the page's address, or what's being typed.
 	local address = ui.use_state(if t0 and t0.url then t0.url else "")
 	-- The address the field last showed of the page's, so typing over it
@@ -496,6 +506,33 @@ Page = ui.component(function(props: Props): Node
 			Bot.shown(web_id, false)
 		end)
 	end)
+
+	-- (A viewer tab opened from another chat's panel takes the page over: the
+	-- page itself is mounted here, never copied (issue #535). A bot page
+	-- only: the panel's own pages have no stack.)
+	ui.effect(function()
+		local t1 = tab()
+		local web_id = if t1 and t1.web then t1.web else nil
+		if not web_id or string.sub(web_id, 1, 4) ~= "bot-" then
+			return
+		end
+		Bot.claim(web_id, holder)
+		ui.on_cleanup(function()
+			Bot.release(web_id, holder)
+		end)
+	end)
+
+	-- Whether this tab is the one drawing its page now. A page held by another
+	-- panel is not mounted twice: the other tab gives it up as this one takes
+	-- it.
+	local function drawing(): boolean
+		local t1 = tab()
+		local web_id = if t1 and t1.web then t1.web else nil
+		if not web_id or string.sub(web_id, 1, 4) ~= "bot-" then
+			return true
+		end
+		return Bot.presenter(web_id) == holder
+	end
 
 	-- What was typed and taken: the field keeps it until the page answers
 	-- (set to the address at once, the field would commit again on blur,
@@ -1592,7 +1629,7 @@ Page = ui.component(function(props: Props): Node
 				},
 			}
 		end
-		return api.view {
+		return ui.show(drawing, api.view {
 			id = `panel-browser-page-{id}`,
 			label = ui.t("panel.browser.web_page"),
 			web = web,
@@ -1655,7 +1692,7 @@ Page = ui.component(function(props: Props): Node
 					props.open_url(url)
 				end
 			end,
-		}
+		})
 	end, { w_full = true, grow = 1, min_h = 0 })
 
 	-- A page that didn't load: what happened, over where it would be, and

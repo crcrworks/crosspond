@@ -6719,7 +6719,7 @@ impl RpcService for EngineRpc {
             | methods::DESKTOP_INPUT
             | methods::DESKTOP_SETTINGS
             | methods::DESKTOP_RUNTIME => self.desktop_rpc(method, params).await,
-            methods::BROWSER => self.browser_rpc(method, params).await,
+            methods::BROWSER | methods::BROWSER_TABS => self.browser_rpc(method, params).await,
             methods::RUN_COMMAND => {
                 let p: RunCommandParams = parse_params(params)?;
                 // Its chat's folder by default, when the chat runs here.

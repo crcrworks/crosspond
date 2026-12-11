@@ -178,6 +178,25 @@ do
 	end
 end
 
+-- A bot browser tab's viewer (screens/panel/bot_browser), loaded the same
+-- way: it lists the pages bots have open, and a row mounts the page itself
+-- (issue #535).
+type BotBrowserModule = {
+	title: () -> string,
+	BotBrowser: (props: { key: string, tab: string, project: any?, session: any?, open_bot: ((row: any) -> ())? }) -> Node,
+}
+local BotBrowser: BotBrowserModule? = nil
+do
+	local ok, found = pcall(function(): BotBrowserModule
+		return (require :: any)("@app/screens/panel/bot_browser")
+	end)
+	if ok then
+		BotBrowser = found
+	else
+		print(`zeron-zgx: the panel's bot browser viewer didn't load: {found}`)
+	end
+end
+
 -- A browser tab's view (screens/panel/browser), loaded the same way.
 type BrowserModule = {
 	title: (tab: state.Tab) -> string?,
@@ -636,7 +655,41 @@ function M.open_bot_tab(session: any, tab: { [string]: any }): boolean
 	if found then
 		state.activate(k, found)
 	else
-		state.open(k, "browser", { url = tab.url, web = web, owner = owner, title = tab.title })
+		state.open(k, "browser", {
+			url = tab.url,
+			web = web,
+			owner = owner,
+			title = tab.title,
+			viewer = tab.viewer,
+		})
+	end
+	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+	if set_files then
+		set_files(true)
+	end
+	return true
+end
+
+-- A bot's browser tabs, listed so the person can watch one (issue #535):
+-- the panel's Bot browser entry, and a thread footer's own action. A thread's
+-- list is filtered to that chat; the panel's home lists every bot's tabs.
+-- Selecting a row opens the actual page in a browser tab of `session`'s panel
+-- (`open_bot_tab`), never a copy. Nothing here opens a tab by itself.
+function M.open_bot_browser(session: any, owner: string?): boolean
+	local k = state.key(session, nil)
+	if not k then
+		return false
+	end
+	local found: string? = nil
+	for _, t in state.of(k).tabs do
+		if t.kind == "bot_browser" and t.chat == owner then
+			found = t.id
+		end
+	end
+	if found then
+		state.activate(k, found)
+	else
+		state.open(k, "bot_browser", { chat = owner })
 	end
 	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
 	if set_files then
@@ -771,6 +824,9 @@ local function title_of(tab: Tab): (string, boolean)
 	if tab.kind == "browser" then
 		local t = if Browser then Browser.title(tab) else nil
 		return if t and t ~= "" then t else ui.t("panel.tab.browser"):get(), false
+	end
+	if tab.kind == "bot_browser" then
+		return if BotBrowser then BotBrowser.title() else ui.t("panel.tab.bot_browser"):get(), false
 	end
 	if tab.kind == "files" then
 		local path, dirty = Files.tab_file(tab.id)
@@ -981,6 +1037,7 @@ M.Panel = ui.component(function(props: Props): Node
 					end
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
+			elseif tab.kind == "bot_browser" then Icon { name = "global", size = 14 }
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif tab.kind == "desktop" then Icon { name = "monitor", size = 14 }
 			elseif tab.kind == "bot_threads" then Icon { name = "side-chat", size = 14 }
@@ -1659,6 +1716,34 @@ M.Panel = ui.component(function(props: Props): Node
 					-- its own, beside it.
 					open_url = function(url: string)
 						state.open(k, "browser", { url = url })
+					end,
+				}
+			end
+			return ds.EmptyState {
+				icon = "global",
+				size = "sm",
+				fill = true,
+				title = ui.t("panel.broken.browser.title") :: any,
+				body = ui.t("panel.broken.browser.body") :: any,
+			}
+		end
+		if tab.kind == "bot_browser" then
+			if BotBrowser then
+				local chat = chat_of_key(k)
+				return BotBrowser.BotBrowser {
+					key = k,
+					tab = tab.id,
+					project = project,
+					session = session,
+					open_bot = function(row: any)
+						if chat then
+							-- (A page of another chat is watched, not owned: closing
+							-- this tab gives it back rather than closing the bot's
+							-- page.)
+							local tab = table.clone(row) :: any
+							tab.viewer = tostring(row.owner or "") ~= chat
+							M.open_bot_tab(chat, tab)
+						end
 					end,
 				}
 			end

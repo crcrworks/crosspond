@@ -124,10 +124,21 @@ impl Host {
             let queue = self.queue.clone();
             let registry = registry.clone();
             spawn(Box::pin(async move {
-                let answer = registry
-                    .call(&owner, call)
-                    .await
-                    .map_err(|err| err.to_string());
+                let answer = if owner == door::ALL_OWNERS {
+                    // (The person's viewer reads every chat's tabs; a bot's
+                    // call never names this owner, and the door's bearer is
+                    // what lets one in at all.)
+                    Ok(BrowserReply {
+                        action: "list".into(),
+                        tabs: registry.all(),
+                        ..Default::default()
+                    })
+                } else {
+                    registry
+                        .call(&owner, call)
+                        .await
+                        .map_err(|err| err.to_string())
+                };
                 let (lock, wake) = &*queue;
                 let mut queue = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if let Some(pending) = queue.waiting.iter_mut().find(|pending| pending.id == id) {
@@ -197,6 +208,34 @@ mod tests {
         let reply = asking.join().unwrap().unwrap();
         assert_eq!(reply.action, "list");
         assert!(reply.tabs.is_empty());
+    }
+
+    #[test]
+    fn the_persons_viewer_gets_every_tab_from_the_windows_registry() {
+        // (The app's own read, issue #535: a `list` under `ALL_OWNERS` is the
+        // registry's whole table, not one chat's — and it still crosses the
+        // window's thread like every other call.)
+        let host = Host::open(None, "test").unwrap();
+        let door = host.door().clone();
+        let asking = std::thread::spawn(move || zeron_browser::door::ask_all(&door));
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while !host.waiting() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(host.waiting(), "the viewer's read never reached the window");
+        let pages: zeron_browser::Pages =
+            std::rc::Rc::new(|_owner, _call| Err("no pages in this test".into()));
+        let registry = std::rc::Rc::new(zeron_browser::Registry::new(
+            pages,
+            zeron_browser::Limits::default(),
+        ));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        host.drain(&|future| runtime.block_on(future), registry);
+        let tabs = asking.join().unwrap().unwrap();
+        assert!(tabs.is_empty());
     }
 
     #[test]

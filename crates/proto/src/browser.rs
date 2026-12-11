@@ -97,6 +97,10 @@ impl BrowserCall {
 pub struct TabInfo {
     /// The host's id for it (`tab-3`), which every call names.
     pub id: String,
+    /// The page's own id in the app (`bot-<owner>-<n>`), when the host has
+    /// one: what a viewer mounts, and what the panel's browser tab carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<String>,
     /// The caller (a chat) it belongs to.
     pub owner: String,
     /// What it was opened for.

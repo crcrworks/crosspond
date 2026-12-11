@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use serde_json::json;
-use zeron_proto::browser::BrowserReply;
+use zeron_proto::browser::{BrowserReply, TabInfo};
 use zeron_engine::{EngineCore, HarnessId, default_registry};
 use zeron_mcp::{Crosspond, Origin, Tools};
 use zeron_rpc::{RpcService, methods};
@@ -124,4 +124,68 @@ async fn the_browser_tool_is_offered_where_a_bot_works() {
         ..Default::default()
     });
     assert!(!conversation.has("browser"), "a bot's conversation coordinates");
+}
+
+#[tokio::test]
+async fn the_persons_app_lists_every_tab_with_its_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let heard = seen.clone();
+    let app = zeron_browser::door::serve(
+        Some(dir.path().to_path_buf()),
+        "test",
+        move |owner, call| {
+            heard.lock().unwrap().push(format!("{owner}:{}", call.verb()));
+            Ok(BrowserReply {
+                action: call.verb(),
+                tabs: vec![
+                    TabInfo {
+                        id: "tab-1".into(),
+                        web: Some("bot-chata-1".into()),
+                        owner: "chat-a".into(),
+                        title: Some("Settings".into()),
+                        url: "https://a.test/".into(),
+                        ..Default::default()
+                    },
+                    TabInfo {
+                        id: "tab-2".into(),
+                        web: Some("bot-chatb-1".into()),
+                        owner: "chat-b".into(),
+                        title: Some("Docs".into()),
+                        url: "https://b.test/".into(),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })
+        },
+    )
+    .unwrap();
+    let _ = &app;
+    let rpc = core.rpc_service();
+    let reply = zeron_rpc::with_caller(zeron_rpc::Caller::Local, async move {
+        rpc.handle(methods::BROWSER_TABS, json!({})).await
+    })
+    .await
+    .unwrap();
+    let rows = match reply {
+        zeron_rpc::RpcReply::Value(value) => value,
+        zeron_rpc::RpcReply::Stream(_) => panic!("a list, not a stream"),
+    };
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["owner"], "chat-a");
+    assert_eq!(rows[0]["web"], "bot-chata-1");
+    assert_eq!(rows[0]["url"], "https://a.test/");
+    assert_eq!(&*seen.lock().unwrap(), &["*:list".to_string()]);
+}
+
+#[tokio::test]
+async fn an_agent_cannot_list_every_chats_tabs() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core(dir.path());
+    let said = as_agent(&core, "chat-a", methods::BROWSER_TABS, json!({}))
+        .await
+        .unwrap_err();
+    assert!(said.contains("Only the app"), "{said}");
 }

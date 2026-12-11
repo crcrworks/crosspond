@@ -3746,6 +3746,7 @@
       "close_right": "关闭右侧标签页",
       "unsaved": "未保存的更改",
       "bot_threads": "Bot threads",
+      "bot_browser": "机器人浏览器",
       "desktop": "桌面"
     },
     "strip": {
@@ -3762,6 +3763,7 @@
       "side_chat": "侧边对话",
       "fork": "分叉对话",
       "bot_threads": "Bot threads",
+      "bot_browser": "机器人浏览器",
       "desktop": "桌面"
     },
     "plugin_off": "其插件目前未启用。",
@@ -3817,6 +3819,7 @@
       "address_placeholder": "网站或 localhost:3000",
       "take_over": "接管",
       "take_over_tooltip": "你自己使用这个页面：机器人对它的操作在你放手之前会被拒绝",
+      "open": "浏览器",
       "bot_page": "机器人的页面",
       "page_controls": "页面",
       "stop": "停止",
@@ -4107,6 +4110,17 @@
         "failed": "这个机器人的角色没有改成",
         "subbot_overall": "整体设置（{subbot}）"
       }
+    },
+    "bot_browser": {
+      "title": "机器人浏览器标签页",
+      "empty_title": "没有机器人在使用浏览器",
+      "empty_body": "机器人打开浏览器标签页时，它会出现在这里。这个页面不会自行打开任何标签页。",
+      "empty_thread_title": "这个线程没有浏览器标签页",
+      "empty_thread_body": "这个线程的机器人在浏览器中工作时，标签页会出现在这里。这里不会自行打开标签页。",
+      "error_title": "无法读取机器人浏览器标签页",
+      "error_body": "引擎没有应答，因此无法知道有哪些页面打开着。这个页面稍后会再问一次。",
+      "task": "任务",
+      "thread": "线程"
     },
     "desktop": {
       "none_title": "还没有 GUI 机器",

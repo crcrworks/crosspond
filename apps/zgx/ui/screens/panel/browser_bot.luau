@@ -289,6 +289,47 @@ end
 -- answers nothing (issue #492).
 local shown = ui.state("browser_bot_shown", {} :: { [string]: boolean })
 
+-- Which panel tab holds each bot page's one view, by page (issue #535): a
+-- page has one `ui.web` controller, and two `ui.webview` mounts of it fight
+-- over which draws. A panel's browser tab claims its page as it mounts, and
+-- lets it go as it goes; the last claimant draws it, and when that one goes
+-- the one before is here again. A page no panel holds is `M.host`'s.
+local holders = ui.state("browser_bot_holders", {} :: { [string]: { string } })
+
+-- `holder` is a panel tab's own name (`<panel key>\0<tab id>`): unique per tab,
+-- stable while it lives.
+function M.claim(web_id: string, holder: string)
+	if web_id == "" or holder == "" then
+		return
+	end
+	local all = holders:peek()
+	local list = table.clone(all[web_id] or {})
+	local at = table.find(list, holder)
+	if at then
+		table.remove(list, at)
+	end
+	table.insert(list, holder)
+	holders:set_key(web_id, list)
+end
+
+function M.release(web_id: string, holder: string)
+	local all = holders:peek()
+	local list = table.clone(all[web_id] or {})
+	local at = table.find(list, holder)
+	if not at then
+		return
+	end
+	table.remove(list, at)
+	holders:set_key(web_id, if #list == 0 then nil else list)
+end
+
+-- The panel tab drawing this page now, if one is: a follower of the state
+-- (what the panel's browser tab reads to know whether it may mount its view).
+function M.presenter(web_id: string): string?
+	local list = holders:get()[web_id]
+	return if list and #list > 0 then list[#list] else nil
+end
+
 -- (The panel's own pages, which this module does not make: followed the
 -- same way, so a bot's tab showing one reads where it is.)
 function M.follow(web_id: string, web: any)
@@ -366,10 +407,14 @@ function M.host(): Node
 	-- (A bot's pages alone: the panel's own (`panel-browser-<tab>`) are the
 	-- panel's to mount.)
 	local function hosted(): { string }
-		local showing = shown:peek()
+		local held = holders:get()
 		local ids: { string } = {}
 		for web_id in made do
-			if not showing[web_id] and string.sub(web_id, 1, 4) == "bot-" then
+			-- (A panel tab drawing it is the panel's to mount; one that is
+			-- not is this window's, so its page runs. `shown` is the same
+			-- fact from the panel's side, kept for a page whose claim is on
+			-- its way.)
+			if not shown:peek()[web_id] and held[web_id] == nil and string.sub(web_id, 1, 4) == "bot-" then
 				table.insert(ids, web_id)
 			end
 		end
@@ -381,7 +426,8 @@ function M.host(): Node
 	-- pages it was made with.)
 	return ui.presence(function(): string
 		local _ = generation:get()
-		local showing = shown:get()
+		local _held = holders:get()
+		local _shown = shown:get()
 		return table.concat(hosted(), "\0")
 	end, function(): Node
 		local views: { Node } = {}

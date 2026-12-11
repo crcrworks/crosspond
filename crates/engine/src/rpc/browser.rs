@@ -19,7 +19,7 @@
 //!   `BrowserError`'s own words so a model reads why a ref went stale rather
 //!   than a generic failure.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use zeron_browser::door;
 use zeron_proto::browser::{BrowserCall, BrowserReply};
 use zeron_rpc::{RpcError, RpcReply, methods};
@@ -50,20 +50,14 @@ impl EngineRpc {
     ) -> Result<RpcReply, RpcError> {
         match method {
             methods::BROWSER => self.browser_call(params).await,
+            methods::BROWSER_TABS => self.browser_tabs().await,
             other => Err(RpcError::UnknownMethod(other.to_owned())),
         }
     }
 
-    /// `Browser {action, …}` → a reply, asked of the app's door.
-    async fn browser_call(&self, params: Value) -> Result<RpcReply, RpcError> {
-        let mut call: BrowserCall = parse_params(params.clone())?;
-        let chat = params
-            .get("chatId")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let owner = self.browser_owner(chat.as_deref())?;
-        // (A name in the call grants nothing: the tab is looked up in the
-        // caller's own list by the app, and another chat's is no tab.)
+    /// The app's door, as it last wrote it, when its window is alive: a stale
+    /// file left by a window that closed is forgotten rather than dialled.
+    fn browser_door(&self) -> Result<door::Door, RpcError> {
         let data_dir = self.repos.data_dir().to_path_buf();
         let Some(host) = door::read(&data_dir) else {
             return Err(RpcError::Failed(
@@ -73,18 +67,66 @@ impl EngineRpc {
         };
         if host.pid != 0 && !process_alive(host.pid) {
             // (A door left by a window that closed: the next launch writes
-            // its own, so this only saves a bot a dial that cannot answer.)
+            // its own, so this only saves a caller a dial that cannot answer.)
             door::forget(&data_dir);
             return Err(RpcError::Failed(
                 "Crosspond's window has closed: its browser tabs went with it".to_owned(),
             ));
         }
-        let host = host.clone();
-        let reply: Result<BrowserReply, String> = tokio::task::spawn_blocking(move || {
-            door::ask(&host, &owner, call)
-        })
-        .await
-        .map_err(|err| RpcError::Failed(format!("the browser's answer was lost: {err}")))?;
+        Ok(host)
+    }
+
+    /// Every bot browser tab the window holds, for the person's viewer (issue
+    /// #535): the app's whole registry, with the task or thread each owner
+    /// resolves to. It never opens a tab, and an agent never gets it (see
+    /// `agent_gate`).
+    async fn browser_tabs(&self) -> Result<RpcReply, RpcError> {
+        let host = self.browser_door()?;
+        let tabs = tokio::task::spawn_blocking(move || door::ask_all(&host))
+            .await
+            .map_err(|err| RpcError::Failed(format!("the browser's answer was lost: {err}")))?
+            .map_err(RpcError::Failed)?;
+        let rows: Vec<Value> = tabs
+            .into_iter()
+            .map(|tab| {
+                let (title, chat) = self.desktop_owner_context(&tab.owner);
+                let is_task = self.doc_host.tasks().is_some_and(|tasks| {
+                    tasks.of_chat(&tab.owner).is_some()
+                        || !tasks.of_parent(&tab.owner, false).is_empty()
+                });
+                json!({
+                    "id": tab.id,
+                    "web": tab.web,
+                    "owner": tab.owner,
+                    "title": title,
+                    "chat": chat,
+                    "isTask": is_task,
+                    "url": tab.url,
+                    "pageTitle": tab.page_title,
+                    "loading": tab.loading,
+                    "takenOver": tab.taken_over,
+                    "visible": tab.visible,
+                })
+            })
+            .collect();
+        RpcReply::value(&rows)
+    }
+
+    /// `Browser {action, …}` → a reply, asked of the app's door.
+    async fn browser_call(&self, params: Value) -> Result<RpcReply, RpcError> {
+        let call: BrowserCall = parse_params(params.clone())?;
+        let chat = params
+            .get("chatId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let owner = self.browser_owner(chat.as_deref())?;
+        // (A name in the call grants nothing: the tab is looked up in the
+        // caller's own list by the app, and another chat's is no tab.)
+        let host = self.browser_door()?;
+        let reply: Result<BrowserReply, String> =
+            tokio::task::spawn_blocking(move || door::ask(&host, &owner, call))
+                .await
+                .map_err(|err| RpcError::Failed(format!("the browser's answer was lost: {err}")))?;
         match reply {
             Ok(reply) => RpcReply::value(&reply),
             Err(why) => Err(RpcError::Failed(why)),

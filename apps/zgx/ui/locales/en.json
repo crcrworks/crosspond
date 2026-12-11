@@ -3716,6 +3716,7 @@
       "close_right": "Close Tabs to the Right",
       "unsaved": "Unsaved changes",
       "bot_threads": "Bot threads",
+      "bot_browser": "Bot browser",
       "desktop": "Desktop"
     },
     "strip": {
@@ -3732,6 +3733,7 @@
       "side_chat": "Side chat",
       "fork": "Fork chat",
       "bot_threads": "Bot threads",
+      "bot_browser": "Bot browser",
       "desktop": "Desktop"
     },
     "plugin_off": "Its plugin isn't on right now.",
@@ -3787,6 +3789,7 @@
       "address_placeholder": "Website or localhost:3000",
       "take_over": "Take over",
       "take_over_tooltip": "Use this page yourself: a bot's calls that act on it wait until you let it go",
+      "open": "Browser",
       "bot_page": "A bot's page",
       "page_controls": "Page",
       "stop": "Stop",
@@ -4077,6 +4080,17 @@
         "failed": "That role wasn't changed for this bot",
         "subbot_overall": "The overall setting ({subbot})"
       }
+    },
+    "bot_browser": {
+      "title": "Bot browser tabs",
+      "empty_title": "No bot is using the browser",
+      "empty_body": "A tab appears here while a bot is working in one. Nothing here opens a tab by itself.",
+      "empty_thread_title": "This thread has no browser tab",
+      "empty_thread_body": "A tab appears here while this thread’s bot is working in one. Nothing here opens one.",
+      "error_title": "Could not read the bot browser tabs",
+      "error_body": "The engine did not answer, so no page is known to be open. This page asks again in a moment.",
+      "task": "task",
+      "thread": "thread"
     },
     "desktop": {
       "none_title": "No GUI machine yet",

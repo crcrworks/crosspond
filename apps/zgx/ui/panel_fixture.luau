@@ -343,6 +343,32 @@ ui.command {
 	end,
 }
 
+-- The engine's bot browser tab list (`BrowserTabs`, issue #535), stood in
+-- for: `test_browser_tabs` holds the rows, `test_browser_tabs_failed` makes
+-- the read fail as an engine that did not answer does.
+local browser_rows = ui.state("test_browser_tabs", {} :: { any })
+local browser_rows_failed = ui.state("test_browser_tabs_failed", false)
+bapi.tabs = function(): any
+	if browser_rows_failed:peek() == true then
+		return {
+			after = function(_p: any, _ok: (any) -> (), failed: ((any) -> ())?)
+				ui.after(0, function()
+					if failed then
+						failed("the engine did not answer")
+					end
+				end)
+			end,
+		}
+	end
+	return {
+		after = function(_p: any, ok: (any) -> (), _failed: ((any) -> ())?)
+			ui.after(0, function()
+				ok(browser_rows:peek())
+			end)
+		end,
+	}
+end
+
 -- The desktop tab's host, stood in for (ui/desktop_fixture.luau): a machine
 -- whose stage and size the test sets, and whose input calls it reads.
 local dapi = require("@app/screens/panel/desktop_api") :: any
@@ -436,6 +462,17 @@ ui.command {
 	run = function()
 		local tab = bot_tab:peek()
 		bot_tab_shown:set(tab ~= nil and Panel.open_bot_tab(session:peek(), tab))
+	end,
+}
+-- The bot browser list (Panel.open_bot_browser, issue #535), scoped to the
+-- chat in `test_bot_browser_owner` (nil for every bot's tabs).
+local bot_browser_owner = ui.state("test_bot_browser_owner", nil :: string?)
+local bot_browser_shown = ui.state("test_bot_browser_shown", false)
+ui.command {
+	id = "test.open_bot_browser",
+	title = "Open Bot Browser",
+	run = function()
+		bot_browser_shown:set(Panel.open_bot_browser(session:peek(), bot_browser_owner:peek()))
 	end,
 }
 -- A file mentioned in a chat, opened in its session's panel (Panel.open_file).
