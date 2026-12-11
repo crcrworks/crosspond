@@ -275,13 +275,13 @@ impl EngineRpc {
         // intent or a row exists, so the bot can choose another device.
         if !device.supports(zeron_proto::capabilities::ENGINE_HOST) {
             return Err(RpcError::Failed(format!(
-                "{} runs no engine: a thread can only be placed on one of your computers that runs Crosspond",
+                "{} is not an engine host: a thread can only be placed on one of your computers that runs Crosspond",
                 device.name
             )));
         }
         if !device.supports(zeron_proto::capabilities::MESH_SPAWN_V1) {
             return Err(RpcError::Failed(format!(
-                "{} runs an older Crosspond, which does not accept a remote thread: update it there, or run the thread here",
+                "{} runs an older Crosspond that does not accept a remote spawn: update it there, or run the thread here",
                 device.name
             )));
         }
