@@ -4248,3 +4248,197 @@ fn a_role_is_one_short_line_or_nothing() {
     assert!(cjk.len() > Bot::MAX_ROLE_BYTES - 3, "{} bytes", cjk.len());
     assert!(cjk.chars().all(|c| c == 'あ'), "no broken character: {cjk}");
 }
+
+// ── peer replicas and row authority (ADR 0084 §2, issue #193 S2) ───────────
+
+fn peer_chat_row(id: &str, device: &str) -> RegistryRow {
+    RegistryRow {
+        kind: KIND_CHATS.into(),
+        id: id.into(),
+        seq: 1,
+        deleted: false,
+        del_hlc: None,
+        fields: fields([
+            ("id", json!(id)),
+            ("deviceId", json!(device)),
+            ("title", json!("on the peer")),
+        ]),
+        clocks: BTreeMap::from([
+            ("id".to_string(), hlc_by(10, device)),
+            ("deviceId".to_string(), hlc_by(10, device)),
+            ("title".to_string(), hlc_by(10, device)),
+        ]),
+    }
+}
+
+#[test]
+fn a_peer_replica_never_seeds_a_full_state_and_keeps_its_queue_empty() {
+    let mut replica = RegistryDoc::new("device-a");
+    replica.set_replica(true);
+    let row = peer_chat_row("chat-on-b", "device-b");
+    let outcome = replica.apply_state(4, true, 0, vec![row.clone()]);
+    assert_eq!(outcome, StateOutcome::Replaced);
+    assert_eq!(replica.pending_len(), 0, "a replica queued a seed");
+    assert_eq!(replica.pending_ops_len(), 0);
+    assert_eq!(
+        replica.chat("chat-on-b").unwrap().unwrap().device_id,
+        "device-b"
+    );
+
+    // A server whose cursor went backwards is re-read, still without a seed.
+    let older = peer_chat_row("chat-on-b", "device-b");
+    let outcome = replica.apply_state(1, true, 0, vec![older]);
+    assert_eq!(outcome, StateOutcome::Replaced);
+    assert_eq!(replica.pending_len(), 0);
+
+    // Even a write at this replica is refused, never queued or applied.
+    replica
+        .upsert_chat(&Chat {
+            id: "chat-on-b".into(),
+            device_id: "device-b".into(),
+            title: Some("local attempt".into()),
+            archived: false,
+            cwd: None,
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: ts(20),
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            unread_count: 0,
+            room_gen: None,
+            parent_chat_id: None,
+            child_kind: None,
+            sleep: None,
+            bot_id: None,
+            bot_chat_kind: None,
+            subbot_id: None,
+            title_auto: Some(false),
+            bot_chat_number: None,
+            created_by_chat_id: None,
+        })
+        .unwrap();
+    assert_eq!(replica.pending_len(), 0);
+    assert_eq!(
+        replica.chat("chat-on-b").unwrap().unwrap().title.as_deref(),
+        Some("on the peer")
+    );
+    let refused = replica.take_refused_writes();
+    assert_eq!(refused.len(), 1, "the replica recorded the refused write");
+    assert_eq!(refused[0].authority, "device-b");
+}
+
+#[test]
+fn a_replica_receiving_its_own_rows_back_stays_identical() {
+    let mut replica = RegistryDoc::new("device-a");
+    replica.set_replica(true);
+    let rows = vec![
+        peer_chat_row("chat-on-b", "device-b"),
+        RegistryRow {
+            kind: KIND_DEVICES.into(),
+            id: "device-b".into(),
+            seq: 2,
+            deleted: false,
+            del_hlc: None,
+            fields: fields([("id", json!("device-b")), ("name", json!("build machine"))]),
+            clocks: BTreeMap::from([("id".to_string(), hlc_by(10, "device-b"))]),
+        },
+    ];
+    replica.apply_state(9, true, 0, rows.clone());
+    let before = replica.read_all().unwrap();
+    replica.apply_state(9, true, 0, rows);
+    assert_eq!(replica.read_all().unwrap(), before);
+    assert_eq!(replica.pending_len(), 0);
+    assert_eq!(replica.cursor(), 9);
+}
+
+#[test]
+fn a_local_replica_refuses_a_paired_peers_row_for_forwarding() {
+    let mut local = RegistryDoc::new("device-a");
+    local.set_peer_authorities(["device-b".to_string()]);
+    let row = peer_chat_row("chat-on-b", "device-b");
+    local.apply_state(1, true, 0, vec![row]);
+    let refused = local.rename_chat("chat-on-b", "renamed here").unwrap();
+    assert!(refused, "the row exists in the local view");
+    let writes = local.take_refused_writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].authority, "device-b");
+    assert_eq!(writes[0].op.kind, KIND_CHATS);
+    assert_eq!(writes[0].op.id, "chat-on-b");
+    assert_eq!(
+        writes[0].op.set.as_ref().unwrap().get("title"),
+        Some(&json!("renamed here"))
+    );
+    assert_eq!(
+        local.chat("chat-on-b").unwrap().unwrap().title.as_deref(),
+        Some("on the peer"),
+        "the foreign write was never applied here"
+    );
+}
+
+#[test]
+fn an_own_row_is_still_written_when_peers_are_known() {
+    let mut local = RegistryDoc::new("device-a");
+    local.set_peer_authorities(["device-b".to_string()]);
+    local
+        .upsert_chat(&Chat {
+            id: "chat-on-a".into(),
+            device_id: "device-a".into(),
+            title: None,
+            archived: false,
+            cwd: None,
+            branch: None,
+            checkout_id: None,
+            source_context: None,
+            config: None,
+            last_message_preview: None,
+            last_message_at: None,
+            created_at: ts(20),
+            harness_session_id: None,
+            harness_session_cwd: None,
+            harness_session_harness: None,
+            space_id: None,
+            last_seen_at: None,
+            unread_count: 0,
+            room_gen: None,
+            parent_chat_id: None,
+            child_kind: None,
+            sleep: None,
+            bot_id: None,
+            bot_chat_kind: None,
+            subbot_id: None,
+            title_auto: Some(false),
+            bot_chat_number: None,
+            created_by_chat_id: None,
+        })
+        .unwrap();
+    assert!(local.take_refused_writes().is_empty());
+    assert_eq!(
+        local.chat("chat-on-a").unwrap().unwrap().device_id,
+        "device-a"
+    );
+}
+
+#[test]
+fn a_non_peer_foreign_row_is_still_written_as_before() {
+    // The authority guard is scoped to paired peers (ADR 0084 §2): a Cloud
+    // session device's chat row is still written by the creating engine.
+    let mut local = RegistryDoc::new("device-a");
+    local.apply_state(1, true, 0, vec![peer_chat_row("cloud-chat", "cloud-device")]);
+    assert!(local.take_refused_writes().is_empty());
+    assert!(local.rename_chat("cloud-chat", "created on A").unwrap());
+    assert!(
+        local.take_refused_writes().is_empty(),
+        "an unpaired device is not a peer authority"
+    );
+    assert_eq!(
+        local.chat("cloud-chat").unwrap().unwrap().title.as_deref(),
+        Some("created on A")
+    );
+}

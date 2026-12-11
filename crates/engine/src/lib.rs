@@ -86,6 +86,7 @@ mod model_catalogs;
 pub mod model_publish;
 pub mod orchestration;
 pub mod peer_links;
+pub mod peer_registries;
 mod plugin_agents;
 pub mod plugins;
 pub mod profile;
@@ -2204,13 +2205,23 @@ impl Engine {
         }
         // A hosting engine reads the host book too: peers are additional
         // links beside its edge, not a re-pointing of it (ADR 0084 §1).
-        core.set_peer_links(peer_links::PeerLinks::new(
-            direct_hosts_book::HostBook::path_for(
-                &config.data_dir,
-                config.direct_hosts_file.as_deref(),
-            ),
+        let book_path = direct_hosts_book::HostBook::path_for(
+            &config.data_dir,
+            config.direct_hosts_file.as_deref(),
+        );
+        let peer_links = peer_links::PeerLinks::new(book_path.clone(), core.device_id.clone());
+        core.set_peer_links(peer_links.clone());
+        // Each paired peer's registry is read-only here (ADR 0084 §2). The
+        // replicas persist beside the local registry and keep their cursors,
+        // so a peer that is offline reads as stale, never as an error.
+        let peer_registries = peer_registries::PeerRegistries::new(
+            core.workspace.docs_store(),
+            book_path,
             core.device_id.clone(),
-        ));
+            core.workspace.org_id().to_string(),
+            peer_links,
+        );
+        core.workspace.set_peer_registries(peer_registries);
 
         let host_relay = edge.as_ref().filter(|_| edge_remote).map(|edge| {
             let mut link_config =

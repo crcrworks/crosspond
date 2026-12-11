@@ -28,6 +28,7 @@ use chrono::Utc;
 use tokio::sync::watch;
 
 use zeron_doc::{DeletedSpace, REGISTRY_DOC_ID, RegistryDoc, WorkspaceDoc};
+use zeron_proto::authority::{fields_authority, is_presentation as is_presentation_row};
 use zeron_proto::projectless;
 use zeron_proto::{
     Bot, Chat, ChatConfig, Device, HarnessId, Session, SidebarPreferencesState, Space,
@@ -36,6 +37,7 @@ use zeron_sync::{DocsStore, RegistryClient, RegistryTuning};
 
 use crate::doc_host::EdgeConfig;
 use crate::http_error::describe_http_error;
+use crate::peer_registries::PeerRegistries;
 use crate::{EngineError, now_ms};
 
 /// Legacy Loro workspace snapshot row — now only read once, as the migration
@@ -231,6 +233,9 @@ struct WorkspaceHostInner {
     bots_tx: watch::Sender<Vec<Bot>>,
     sidebar_preferences_tx: watch::Sender<SidebarPreferencesState>,
     room: Mutex<Option<Arc<RegistryClient>>>,
+    /// Pull-only registries of the paired peers (ADR 0084 §2). `None` until
+    /// the engine attaches them; reads then fan out to their rows.
+    peers: Mutex<Option<Arc<PeerRegistries>>>,
     /// [`WorkspaceHost::registry_synced`], published when it changes so
     /// waiters (the chat sync dispatcher's reconciliation) need not poll it.
     registry_synced_tx: watch::Sender<bool>,
@@ -326,6 +331,25 @@ pub type PeerAliveHook = Arc<dyn Fn(&str) + Send + Sync>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The setters on this host are synchronous; a forwarded write is one peer
+/// RPC. Run it on the engine's multi-threaded runtime without parking the
+/// reactor. A current-thread runtime would deadlock, so it is refused here
+/// rather than silently held forever.
+fn forward_peer_writes(
+    peers: Arc<PeerRegistries>,
+    writes: Vec<zeron_doc::RefusedRowWrite>,
+) -> Result<(), EngineError> {
+    let handle = tokio::runtime::Handle::try_current().map_err(|_| {
+        EngineError::Other("a foreign row write needs the engine's async runtime".into())
+    })?;
+    if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread {
+        return Err(EngineError::Other(
+            "a foreign row write needs the engine's multi-threaded runtime".into(),
+        ));
+    }
+    tokio::task::block_in_place(|| handle.block_on(peers.forward_writes(writes)))
 }
 
 /// A chat row's stored harness-native session (see
@@ -496,6 +520,7 @@ impl WorkspaceHost {
                 bots_tx,
                 sidebar_preferences_tx,
                 room: Mutex::new(None),
+                peers: Mutex::new(None),
                 registry_synced_tx: watch::Sender::new(edge_less),
                 changed_tx,
                 presence_seen: Mutex::new(std::collections::HashMap::new()),
@@ -559,7 +584,7 @@ impl WorkspaceHost {
     ) {
         // A room will ack from here on (the test seam joins edge-less
         // hosts): queue writes again, re-seeding any folded local-only ones.
-        self.mutate(|doc| doc.set_local_only(false));
+        let _ = self.mutate(|doc| doc.set_local_only(false));
         let org_id = self.inner.config.org_id.clone();
         let reg = self.inner.reg.clone();
         let device_id = self.inner.config.device_id.clone();
@@ -762,6 +787,11 @@ impl WorkspaceHost {
         &self.inner.config.device_id
     }
 
+    /// The store this host's registry (and its peer replicas) persist into.
+    pub fn docs_store(&self) -> Arc<DocsStore> {
+        self.inner.store.clone()
+    }
+
     pub fn connected(&self) -> bool {
         lock(&self.inner.room)
             .as_ref()
@@ -830,34 +860,126 @@ impl WorkspaceHost {
         &self.inner.config.org_id
     }
 
+    // ── peer registries (ADR 0084 §2, slice S2) ─────────────────────────────
+
+    /// Attach the pull-only peer registries. Reads fan out to their rows;
+    /// writes to a paired peer's row are forwarded to its owner.
+    pub fn set_peer_registries(&self, peers: Arc<PeerRegistries>) {
+        peers.refresh();
+        peers.start();
+        self.refresh_peer_authorities(&peers);
+        *lock(&self.inner.peers) = Some(peers);
+    }
+
+    pub fn peer_registries(&self) -> Option<Arc<PeerRegistries>> {
+        lock(&self.inner.peers).clone()
+    }
+
+    fn refresh_peer_authorities(&self, peers: &PeerRegistries) {
+        let mut doc = lock(&self.inner.reg);
+        doc.set_peer_authorities(peers.peer_devices());
+        doc.set_foreign_authorities(peers.authority_index());
+    }
+
+    fn peer_replicas(&self) -> Vec<Arc<Mutex<RegistryDoc>>> {
+        let Some(peers) = lock(&self.inner.peers).clone() else {
+            return Vec::new();
+        };
+        peers.replicas().into_iter().map(|(_, doc)| doc).collect()
+    }
+
+    /// A peer row read: the local doc first, then each replica by id. The
+    /// first answer wins — a local row is this device's own fact.
+    fn read_peer_row<T>(
+        &self,
+        read: impl Fn(&RegistryDoc) -> Result<Option<T>, zeron_doc::DocError>,
+    ) -> Result<Option<T>, EngineError> {
+        for doc in self.peer_replicas() {
+            if let Some(value) = read(&lock(&doc))? {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Merge a replica list under a local list, the local row winning a tie.
+    fn merge_peer_rows<T>(
+        &self,
+        mut rows: Vec<T>,
+        id: impl Fn(&T) -> String,
+        read: impl Fn(&RegistryDoc) -> Result<Vec<T>, zeron_doc::DocError>,
+    ) -> Result<Vec<T>, EngineError> {
+        let mut seen: std::collections::HashSet<String> = rows.iter().map(&id).collect();
+        for doc in self.peer_replicas() {
+            for row in read(&lock(&doc))? {
+                if seen.insert(id(&row)) {
+                    rows.push(row);
+                }
+            }
+        }
+        rows.sort_by_key(&id);
+        Ok(rows)
+    }
+
     // ── registry access helpers ─────────────────────────────────────────────
 
     /// Run a mutation under the registry lock, then wake the publish/persist
-    /// task and push the write to the room.
-    fn mutate<R>(&self, f: impl FnOnce(&mut RegistryDoc) -> R) -> R {
-        let result = f(&mut lock(&self.inner.reg));
+    /// task and push the write to the room. A write to a paired peer's row is
+    /// captured by the doc's authority guard and forwarded to its owner;
+    /// nothing is applied here for it (ADR 0084 §2).
+    fn mutate<R>(&self, f: impl FnOnce(&mut RegistryDoc) -> R) -> Result<R, EngineError> {
+        if let Some(peers) = lock(&self.inner.peers).clone() {
+            peers.refresh();
+            self.refresh_peer_authorities(&peers);
+        }
+        let (result, refused) = {
+            let mut doc = lock(&self.inner.reg);
+            let result = f(&mut doc);
+            let refused = doc.take_refused_writes();
+            (result, refused)
+        };
+        if !refused.is_empty() {
+            let Some(peers) = lock(&self.inner.peers).clone() else {
+                return Err(EngineError::Other(format!(
+                    "{} belongs to another device, and no peer link is available",
+                    refused[0].op.kind
+                )));
+            };
+            let writes = refused;
+            let forwarded = forward_peer_writes(peers, writes);
+            forwarded?;
+        }
+        // A pure foreign write did not change this device's local snapshot,
+        // but the wake is cheap and keeps listeners honest either way.
         self.inner.local_unsaved.store(true, Ordering::Release);
         self.inner.bump_changed();
         if let Some(room) = lock(&self.inner.room).as_ref() {
             room.nudge();
         }
-        result
+        Ok(result)
     }
 
     fn read<R>(&self, f: impl FnOnce(&RegistryDoc) -> R) -> R {
         f(&lock(&self.inner.reg))
     }
 
-    /// The chat row as currently known (overlay view).
+    /// The chat row as currently known (overlay view), from this device or a
+    /// paired peer's read-only replica.
     pub fn chat(&self, chat_id: &str) -> Result<Option<Chat>, EngineError> {
-        Ok(self.read(|doc| doc.chat(chat_id))?)
+        if let Some(chat) = self.read(|doc| doc.chat(chat_id))? {
+            return Ok(Some(chat));
+        }
+        self.read_peer_row(|doc| doc.chat(chat_id))
     }
 
     /// The bot whose row names `chat_id` as its main conversation, when one
     /// does: `CreateBot` may name a chat a client makes afterwards, so the bot
     /// row can stand before the chat's. `None` once that bot row is gone.
     pub fn bot_naming_conversation(&self, chat_id: &str) -> Result<Option<Bot>, EngineError> {
-        Ok(self.read(|doc| doc.bot_for_conversation(chat_id))?)
+        Ok(self
+            .read_bots()?
+            .into_iter()
+            .find(|bot| bot.conversation_chat_id.as_deref() == Some(chat_id)))
     }
 
     /// Whether `chat_id`'s parent is unknown here yet: this host claimed its
@@ -868,32 +990,46 @@ impl WorkspaceHost {
             && !self.read(|doc| doc.chat_parent_recorded(chat_id))
     }
 
-    /// The space row as currently known (overlay view).
+    /// The space row as currently known (overlay view), or a peer's row.
     pub fn space(&self, space_id: &str) -> Result<Option<Space>, EngineError> {
-        Ok(self.read(|doc| doc.space(space_id))?)
+        if let Some(space) = self.read(|doc| doc.space(space_id))? {
+            return Ok(Some(space));
+        }
+        self.read_peer_row(|doc| doc.space(space_id))
     }
 
     pub fn read_chats(&self) -> Result<Vec<Chat>, EngineError> {
-        Ok(self.read(|doc| doc.read_chats())?)
+        let local = self.read(|doc| doc.read_chats())?;
+        self.merge_peer_rows(local, |chat| chat.id.clone(), |doc| doc.read_chats())
     }
 
     pub fn read_devices(&self) -> Result<Vec<Device>, EngineError> {
-        Ok(self.read(|doc| doc.read_devices())?)
+        let local = self.read(|doc| doc.read_devices())?;
+        self.merge_peer_rows(local, |device| device.id.clone(), |doc| doc.read_devices())
     }
 
     pub fn read_sessions(&self) -> Result<Vec<Session>, EngineError> {
-        Ok(self.read(|doc| doc.read_sessions())?)
+        let local = self.read(|doc| doc.read_sessions())?;
+        self.merge_peer_rows(
+            local,
+            |session| session.chat_id.clone(),
+            |doc| doc.read_sessions(),
+        )
     }
 
     /// Every bot row this profile knows (the bot layer's index; its content is
-    /// plain files under each bot's home).
+    /// plain files under each bot's home), including paired peers' rows.
     pub fn read_bots(&self) -> Result<Vec<Bot>, EngineError> {
-        Ok(self.read(|doc| doc.read_bots())?)
+        let local = self.read(|doc| doc.read_bots())?;
+        self.merge_peer_rows(local, |bot| bot.id.clone(), |doc| doc.read_bots())
     }
 
-    /// One bot row as currently known (overlay view).
+    /// One bot row as currently known (overlay view), or a peer's row.
     pub fn bot(&self, bot_id: &str) -> Result<Option<Bot>, EngineError> {
-        Ok(self.read(|doc| doc.bot(bot_id))?)
+        if let Some(bot) = self.read(|doc| doc.bot(bot_id))? {
+            return Ok(Some(bot));
+        }
+        self.read_peer_row(|doc| doc.bot(bot_id))
     }
 
     pub fn watch_bots(&self) -> watch::Receiver<Vec<Bot>> {
@@ -903,11 +1039,11 @@ impl WorkspaceHost {
     /// Create (or re-assert) a bot row. Idempotent by id; the caller owns the
     /// home directory and the conversation.
     pub fn upsert_bot(&self, bot: &Bot) -> Result<(), EngineError> {
-        Ok(self.mutate(|doc| doc.upsert_bot(bot))?)
+        Ok(self.mutate(|doc| doc.upsert_bot(bot))??)
     }
 
     pub fn rename_bot(&self, bot_id: &str, name: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.rename_bot(bot_id, name))?)
+        Ok(self.mutate(|doc| doc.rename_bot(bot_id, name))??)
     }
 
     pub fn set_bot_backend(
@@ -915,11 +1051,11 @@ impl WorkspaceHost {
         bot_id: &str,
         binding: &zeron_proto::BotBinding,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_backend(bot_id, binding))?)
+        Ok(self.mutate(|doc| doc.set_bot_backend(bot_id, binding))??)
     }
 
     pub fn set_bot_conversation(&self, bot_id: &str, chat_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_conversation(bot_id, chat_id))?)
+        Ok(self.mutate(|doc| doc.set_bot_conversation(bot_id, chat_id))??)
     }
 
     /// The projects a bot may work in, written whole (`LinkBotProject` /
@@ -930,13 +1066,13 @@ impl WorkspaceHost {
         bot_id: &str,
         projects: &[zeron_proto::BotProject],
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_projects(bot_id, projects))?)
+        Ok(self.mutate(|doc| doc.set_bot_projects(bot_id, projects))??)
     }
 
     /// The shared skills a bot may use, written whole (`SetBotSkills`): the
     /// attachment set is one list, last writer wins, like the projects.
     pub fn set_bot_skills(&self, bot_id: &str, skills: &[String]) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_skills(bot_id, skills))?)
+        Ok(self.mutate(|doc| doc.set_bot_skills(bot_id, skills))??)
     }
 
     /// This bot's own thread limits, written whole (`SetBotThreadLimits`,
@@ -946,7 +1082,7 @@ impl WorkspaceHost {
         bot_id: &str,
         limits: &zeron_proto::BotThreadLimits,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_thread_limits(bot_id, limits))?)
+        Ok(self.mutate(|doc| doc.set_bot_thread_limits(bot_id, limits))??)
     }
 
     /// What a message sent while this bot's turn runs does (`SetBotSendMode`,
@@ -956,7 +1092,7 @@ impl WorkspaceHost {
         bot_id: &str,
         mode: Option<zeron_proto::SendMode>,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_send_mode(bot_id, mode))?)
+        Ok(self.mutate(|doc| doc.set_bot_send_mode(bot_id, mode))??)
     }
 
     /// The MCP servers a bot may use, written whole (`SetBotMcpServers`).
@@ -965,7 +1101,7 @@ impl WorkspaceHost {
         bot_id: &str,
         servers: &[String],
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_mcp_servers(bot_id, servers))?)
+        Ok(self.mutate(|doc| doc.set_bot_mcp_servers(bot_id, servers))??)
     }
 
     /// The account's workflow-role bindings (ADR 0046 §5, issues #241 and
@@ -984,43 +1120,47 @@ impl WorkspaceHost {
         subbot: Option<Option<&str>>,
         model: Option<Option<&zeron_proto::BotBinding>>,
     ) -> Result<(), EngineError> {
-        Ok(self.mutate(|doc| doc.write_role_binding(bot_id, role, subbot, model))?)
+        Ok(self.mutate(|doc| doc.write_role_binding(bot_id, role, subbot, model))??)
     }
 
     pub fn set_bot_home(&self, bot_id: &str, home: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_home(bot_id, home))?)
+        Ok(self.mutate(|doc| doc.set_bot_home(bot_id, home))??)
     }
 
     pub fn set_bot_archived(&self, bot_id: &str, archived: bool) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_bot_archived(bot_id, archived))?)
+        Ok(self.mutate(|doc| doc.set_bot_archived(bot_id, archived))??)
     }
 
     /// Tombstone a bot row. Its home directory and conversation stay: a chat is
     /// never deleted by deleting the bot that owned it.
     pub fn delete_bot(&self, bot_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.delete_bot(bot_id))?)
+        Ok(self.mutate(|doc| doc.delete_bot(bot_id))??)
     }
 
-    /// Every subbot row this profile knows (ADR 0046). The implicit `worker` is
-    /// not one of them: it is synthesized per bot by [`crate::subbots`] and only
-    /// becomes a row once it is configured.
+    /// Every subbot row this profile knows (ADR 0046), including paired peers'
+    /// rows. The implicit `worker` is not one of them: it is synthesized per
+    /// bot by [`crate::subbots`] and only becomes a row once it is configured.
     pub fn read_subbots(&self) -> Result<Vec<zeron_proto::Subbot>, EngineError> {
-        Ok(self.read(|doc| doc.read_subbots())?)
+        let local = self.read(|doc| doc.read_subbots())?;
+        self.merge_peer_rows(local, |subbot| subbot.id.clone(), |doc| doc.read_subbots())
     }
 
-    /// One subbot row as currently known (overlay view).
+    /// One subbot row as currently known (overlay view), or a peer's row.
     pub fn subbot(&self, subbot_id: &str) -> Result<Option<zeron_proto::Subbot>, EngineError> {
-        Ok(self.read(|doc| doc.subbot(subbot_id))?)
+        if let Some(subbot) = self.read(|doc| doc.subbot(subbot_id))? {
+            return Ok(Some(subbot));
+        }
+        self.read_peer_row(|doc| doc.subbot(subbot_id))
     }
 
     /// Create (or re-assert) a subbot row. The caller owns its home directory on
     /// the device that holds it.
     pub fn upsert_subbot(&self, subbot: &zeron_proto::Subbot) -> Result<(), EngineError> {
-        Ok(self.mutate(|doc| doc.upsert_subbot(subbot))?)
+        Ok(self.mutate(|doc| doc.upsert_subbot(subbot))??)
     }
 
     pub fn rename_subbot(&self, subbot_id: &str, name: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.rename_subbot(subbot_id, name))?)
+        Ok(self.mutate(|doc| doc.rename_subbot(subbot_id, name))??)
     }
 
     /// What a subbot is for, in the person's words (issue #452). `None` takes it
@@ -1030,7 +1170,7 @@ impl WorkspaceHost {
         subbot_id: &str,
         description: Option<&str>,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_subbot_description(subbot_id, description))?)
+        Ok(self.mutate(|doc| doc.set_subbot_description(subbot_id, description))??)
     }
 
     /// The subbot's model configuration, written whole (`ConfigureSubbot`): the
@@ -1040,7 +1180,7 @@ impl WorkspaceHost {
         subbot_id: &str,
         model: &zeron_proto::SubbotModel,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_subbot_model(subbot_id, model))?)
+        Ok(self.mutate(|doc| doc.set_subbot_model(subbot_id, model))??)
     }
 
     /// What a subbot remembers between tasks (ADR 0046, amendment 2026-12-03):
@@ -1050,7 +1190,7 @@ impl WorkspaceHost {
         subbot_id: &str,
         memory: zeron_proto::SubbotMemory,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_subbot_memory(subbot_id, memory))?)
+        Ok(self.mutate(|doc| doc.set_subbot_memory(subbot_id, memory))??)
     }
 
     /// The shared skills a subbot may use, written whole, like a bot's.
@@ -1059,7 +1199,7 @@ impl WorkspaceHost {
         subbot_id: &str,
         skills: &[String],
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_subbot_skills(subbot_id, skills))?)
+        Ok(self.mutate(|doc| doc.set_subbot_skills(subbot_id, skills))??)
     }
 
     /// The MCP servers a subbot may use, written whole, like a bot's.
@@ -1068,7 +1208,7 @@ impl WorkspaceHost {
         subbot_id: &str,
         servers: &[String],
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_subbot_mcp_servers(subbot_id, servers))?)
+        Ok(self.mutate(|doc| doc.set_subbot_mcp_servers(subbot_id, servers))??)
     }
 
     pub fn set_subbot_read_only(
@@ -1076,17 +1216,17 @@ impl WorkspaceHost {
         subbot_id: &str,
         read_only: bool,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_subbot_read_only(subbot_id, read_only))?)
+        Ok(self.mutate(|doc| doc.set_subbot_read_only(subbot_id, read_only))??)
     }
 
     pub fn set_subbot_home(&self, subbot_id: &str, home: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_subbot_home(subbot_id, home))?)
+        Ok(self.mutate(|doc| doc.set_subbot_home(subbot_id, home))??)
     }
 
     /// Retire a subbot (or bring it back): the row, its home and its memory stay
     /// as reference; a run that names it is refused by name.
     pub fn set_subbot_done(&self, subbot_id: &str, done: bool) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_subbot_done(subbot_id, done))?)
+        Ok(self.mutate(|doc| doc.set_subbot_done(subbot_id, done))??)
     }
 
     /// Record the subbot a chat runs as (`None` = its bot's `worker`).
@@ -1095,7 +1235,7 @@ impl WorkspaceHost {
         chat_id: &str,
         subbot_id: Option<&str>,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_subbot(chat_id, subbot_id))?)
+        Ok(self.mutate(|doc| doc.set_chat_subbot(chat_id, subbot_id))??)
     }
 
     /// How the person runs `harness` on Cloud (Settings → Providers, Cloud):
@@ -1112,7 +1252,7 @@ impl WorkspaceHost {
         choice: zeron_doc::CloudAgentChoice,
         on: bool,
     ) {
-        self.mutate(|doc| doc.set_cloud_agent_choice(harness.as_str(), choice, on));
+        let _ = self.mutate(|doc| doc.set_cloud_agent_choice(harness.as_str(), choice, on));
     }
 
     pub fn change_sidebar_pin(
@@ -1125,7 +1265,7 @@ impl WorkspaceHost {
                 return Err(EngineError::Other("Pins are still syncing".into()));
             }
             Ok(doc.change_sidebar_pin(change)?)
-        })?;
+        })??;
         if matches!(
             change,
             zeron_proto::SidebarPinChange::Section {
@@ -1260,7 +1400,8 @@ impl WorkspaceHost {
         // an ordinary chat's.
         if let Some(bot) = self.read(|doc| doc.bot_for_conversation(chat_id))? {
             let cwd = crate::bots::BotStore::home_cwd(&bot.id);
-            self.mutate(|doc| doc.claim_chat(chat_id, Some(&cwd), None, Some(&bot.id), now));
+            let _ =
+                self.mutate(|doc| doc.claim_chat(chat_id, Some(&cwd), None, Some(&bot.id), now));
             lock(&self.inner.claimed).insert(chat_id.to_owned());
             return Ok(());
         }
@@ -1274,7 +1415,8 @@ impl WorkspaceHost {
             Some(cwd) => (Some(cwd.to_string()), Some(self.space_for_path(cwd)?)),
             None => (None, None),
         };
-        self.mutate(|doc| doc.claim_chat(chat_id, cwd.as_deref(), space_id.as_deref(), None, now));
+        let _ = self
+            .mutate(|doc| doc.claim_chat(chat_id, cwd.as_deref(), space_id.as_deref(), None, now));
         lock(&self.inner.claimed).insert(chat_id.to_owned());
         Ok(())
     }
@@ -1317,7 +1459,7 @@ impl WorkspaceHost {
             created_by_chat_id: None,
             created_at: Utc::now(),
         };
-        self.mutate(|doc| doc.upsert_space(&space))?;
+        self.mutate(|doc| doc.upsert_space(&space))??;
         Ok(space.id)
     }
 
@@ -1532,9 +1674,12 @@ impl WorkspaceHost {
         // half).
         let config = match &claimed_by {
             Some(bot) => {
-                let default = self.inner.bot_model_default.lock().ok().and_then(|store| {
-                    store.as_ref().and_then(|store| store.get())
-                });
+                let default = self
+                    .inner
+                    .bot_model_default
+                    .lock()
+                    .ok()
+                    .and_then(|store| store.as_ref().and_then(|store| store.get()));
                 let binding = crate::bots::effective_binding(&bot.backend, default.as_ref());
                 Some(crate::bots::conversation_config(&binding))
             }
@@ -1580,7 +1725,7 @@ impl WorkspaceHost {
                 bot_chat_number: None,
                 created_by_chat_id: None,
             })
-        })?;
+        })??;
         Ok(())
     }
 
@@ -1625,7 +1770,7 @@ impl WorkspaceHost {
             }
             Ok(found)
         });
-        Ok(found?)
+        Ok(found??)
     }
 
     /// Whether `device_id` creates scratch folders for projectless chats: this
@@ -1695,7 +1840,7 @@ impl WorkspaceHost {
                 created_by_chat_id: created_by.map(str::to_string),
                 created_at: Utc::now(),
             })
-        })?;
+        })??;
         Ok(())
     }
 
@@ -1744,12 +1889,12 @@ impl WorkspaceHost {
                 created_by_chat_id: None,
                 created_at: Utc::now(),
             })
-        })?;
+        })??;
         Ok(())
     }
 
     pub fn rename_space(&self, space_id: &str, name: Option<&str>) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.rename_space(space_id, name))?)
+        Ok(self.mutate(|doc| doc.rename_space(space_id, name))??)
     }
 
     pub fn set_space_icon(
@@ -1757,14 +1902,14 @@ impl WorkspaceHost {
         space_id: &str,
         icon: Option<&zeron_proto::SpaceIcon>,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_space_icon(space_id, icon))?)
+        Ok(self.mutate(|doc| doc.set_space_icon(space_id, icon))??)
     }
 
     /// Hard-delete a space and its chats (registry cascade — one atomic batch).
     /// The caller (rpc layer) tears down live runs / doc-host handles for the
     /// returned chat ids.
     pub fn delete_space(&self, space_id: &str) -> Result<DeletedSpace, EngineError> {
-        Ok(self.mutate(|doc| doc.delete_space(space_id))?)
+        Ok(self.mutate(|doc| doc.delete_space(space_id))??)
     }
 
     /// A chat put to sleep until `until` (any device; `None` wakes it).
@@ -1773,13 +1918,13 @@ impl WorkspaceHost {
         chat_id: &str,
         until: Option<chrono::DateTime<Utc>>,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_sleep(chat_id, until, Utc::now()))?)
+        Ok(self.mutate(|doc| doc.set_chat_sleep(chat_id, until, Utc::now()))??)
     }
 
     /// A sleeping chat woken early (its host saw it start asking for the
     /// person, or fail). `false` when it wasn't asleep.
     pub fn wake_chat(&self, chat_id: &str, at: chrono::DateTime<Utc>) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.wake_chat(chat_id, at))?)
+        Ok(self.mutate(|doc| doc.wake_chat(chat_id, at))??)
     }
 
     /// Synced seen marker (any device; LWW + monotonic guard in the doc layer).
@@ -1788,7 +1933,7 @@ impl WorkspaceHost {
         chat_id: &str,
         at: chrono::DateTime<Utc>,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_seen(chat_id, at))?)
+        Ok(self.mutate(|doc| doc.set_chat_seen(chat_id, at))??)
     }
 
     /// The host engine's unread count for a chat (`Chat::unread_count`): how
@@ -1821,7 +1966,7 @@ impl WorkspaceHost {
                         github_repo,
                         Utc::now(),
                     )
-                })?)
+                })??)
             }
             Some(space) => {
                 tracing::warn!(
@@ -1879,22 +2024,23 @@ impl WorkspaceHost {
                 )?;
             }
             Ok::<_, zeron_doc::DocError>(true)
-        })?;
+        })??;
         Ok(stale.len())
     }
 
     pub fn read_spaces(&self) -> Result<Vec<Space>, EngineError> {
-        Ok(self.read(|doc| doc.read_spaces())?)
+        let local = self.read(|doc| doc.read_spaces())?;
+        self.merge_peer_rows(local, |space| space.id.clone(), |doc| doc.read_spaces())
     }
 
     pub fn rename_chat(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.rename_chat(chat_id, title))?)
+        Ok(self.mutate(|doc| doc.rename_chat(chat_id, title))??)
     }
 
     /// Name a chat with the engine's own placeholder, which the auto-titler may
     /// replace once the chat has content (issue #225). `false` when no such row.
     pub fn rename_chat_auto(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.rename_chat_auto(chat_id, title))?)
+        Ok(self.mutate(|doc| doc.rename_chat_auto(chat_id, title))??)
     }
 
     /// Record which chat's bot opened a chat for itself (issue #455):
@@ -1904,20 +2050,20 @@ impl WorkspaceHost {
         chat_id: &str,
         created_by: Option<&str>,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_created_by(chat_id, created_by))?)
+        Ok(self.mutate(|doc| doc.set_chat_created_by(chat_id, created_by))??)
     }
 
     /// Record the number a bot's chat was made with, so a rename to empty puts
     /// that same number back (issue #267). `false` when no such row.
     pub fn set_chat_bot_number(&self, chat_id: &str, number: u32) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_bot_number(chat_id, number))?)
+        Ok(self.mutate(|doc| doc.set_chat_bot_number(chat_id, number))??)
     }
 
     /// Put a chat back to having no name at all (issue #267): a rename to empty
     /// leaves no title and no engine mark, so the row reads as untitled and the
     /// auto-titler may name it from its content again. `false` when no such row.
     pub fn clear_chat_title(&self, chat_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.clear_chat_title(chat_id))?)
+        Ok(self.mutate(|doc| doc.clear_chat_title(chat_id))??)
     }
 
     /// Backdate a chat's activity timestamps (epoch ms). Returns false when
@@ -1930,68 +2076,105 @@ impl WorkspaceHost {
     ) -> Result<bool, EngineError> {
         // Only these fields: a whole-row write would put this device's copy of
         // the rest back with a newer clock, the generation included.
-        Ok(self.mutate(|doc| doc.set_chat_activity(chat_id, last_message_at, created_at))?)
+        Ok(self.mutate(|doc| doc.set_chat_activity(chat_id, last_message_at, created_at))??)
     }
 
     /// Re-home a chat to another device (tooling/seeds; a future device
     /// migration flow will drive this). Returns false when the chat doesn't
     /// exist.
     pub fn set_chat_host(&self, chat_id: &str, device_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_host(chat_id, device_id))?)
+        Ok(self.mutate(|doc| doc.set_chat_host(chat_id, device_id))??)
     }
 
     /// Upsert a chat row copied verbatim from another profile (local→synced
     /// import). Same write path as every live mutation, so the row persists
     /// and pushes like any other; the caller fixes `room_gen` beforehand.
     pub fn import_chat_row(&self, chat: &Chat) -> Result<(), EngineError> {
-        Ok(self.mutate(|doc| doc.upsert_chat(chat))?)
+        Ok(self.mutate(|doc| doc.upsert_chat(chat))??)
     }
 
     /// Upsert a space row copied verbatim from another profile (local→synced
     /// import).
     pub fn import_space_row(&self, space: &Space) -> Result<(), EngineError> {
-        Ok(self.mutate(|doc| doc.upsert_space(space))?)
+        Ok(self.mutate(|doc| doc.upsert_space(space))??)
     }
 
     /// Flip the chat's sync room generation (docs/chat2-sync.md M2) — the
     /// host calls this in the same breath as seeding the chat2 checkpoint.
     pub fn set_chat_room_gen(&self, chat_id: &str, room_gen: u32) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_room_gen(chat_id, room_gen))?)
+        Ok(self.mutate(|doc| doc.set_chat_room_gen(chat_id, room_gen))??)
     }
 
     pub fn set_chat_archived(&self, chat_id: &str, archived: bool) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_archived(chat_id, archived))?)
+        Ok(self.mutate(|doc| doc.set_chat_archived(chat_id, archived))??)
     }
 
     /// LWW full-config replace on the chat row (zeron `SetChatConfig` — the
     /// composer's mid-session model/reasoning/options changes). Returns false
     /// when the chat doesn't exist.
     pub fn set_chat_config(&self, chat_id: &str, config: &ChatConfig) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_config(chat_id, config))?)
+        Ok(self.mutate(|doc| doc.set_chat_config(chat_id, config))??)
+    }
+
+    /// Apply a row write forwarded by a peer whose row this device owns
+    /// (`ApplyRowWrite`, ADR 0084 §2). A row that belongs to another device,
+    /// or does not say whose it is, is refused by name.
+    pub fn apply_peer_row_write(
+        &self,
+        kind: &str,
+        id: &str,
+        set: std::collections::BTreeMap<String, serde_json::Value>,
+        delete: bool,
+    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, EngineError> {
+        if is_presentation_row(kind) {
+            return Err(EngineError::Other(format!(
+                "{kind} is presentation state; there is no peer row to write"
+            )));
+        }
+        let existing = self.read(|doc| doc.row_fields(kind, id));
+        let foreign = self.read(|doc| doc.foreign_authority(kind, id).map(str::to_owned));
+        let authority = existing
+            .as_ref()
+            .and_then(|fields| fields_authority(kind, fields))
+            .or_else(|| fields_authority(kind, &set))
+            .map(str::to_owned)
+            .or(foreign)
+            .ok_or_else(|| {
+                EngineError::Other(format!("{kind} {id} does not say which device owns it"))
+            })?;
+        if authority != self.inner.config.device_id {
+            return Err(EngineError::Other(format!(
+                "{kind} {id} belongs to {authority}, not this device"
+            )));
+        }
+        self.mutate(|doc| doc.apply_peer_write(kind, id, set, delete))??;
+        Ok(self
+            .read(|doc| doc.row_fields(kind, id))
+            .unwrap_or_default())
     }
 
     /// Tombstone: removes the chats (and session-status) row; the per-chat session
     /// doc remains untouched.
     pub fn delete_chat(&self, chat_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.delete_chat(chat_id))?)
+        Ok(self.mutate(|doc| doc.delete_chat(chat_id))??)
     }
 
     pub fn rename_device(&self, device_id: &str, name: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.rename_device(device_id, name))?)
+        Ok(self.mutate(|doc| doc.rename_device(device_id, name))??)
     }
 
     /// Another device removed from the account: its row tombstoned (see
     /// `RegistryDoc::delete_device`). The rpc layer refuses this device and
     /// one that's online; `false` when it was already gone.
     pub fn delete_device(&self, device_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.delete_device(device_id))?)
+        Ok(self.mutate(|doc| doc.delete_device(device_id))??)
     }
 
     // ── git metadata (diff-sync host writes) ────────────────────────────────
 
     /// HEAD-watcher reconciliation: the branch checked out at the chat's cwd.
     pub fn set_chat_branch(&self, chat_id: &str, branch: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_branch(chat_id, branch))?)
+        Ok(self.mutate(|doc| doc.set_chat_branch(chat_id, branch))??)
     }
 
     pub fn set_chat_source_context(
@@ -1999,18 +2182,18 @@ impl WorkspaceHost {
         chat_id: &str,
         context: &zeron_proto::ConversationSourceContext,
     ) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_source_context(chat_id, context))?)
+        Ok(self.mutate(|doc| doc.set_chat_source_context(chat_id, context))??)
     }
 
     /// Retarget a chat onto another folder (mid-session switch to an existing
     /// worktree). Resume is cwd-scoped — the next run there starts fresh.
     pub fn set_chat_cwd(&self, chat_id: &str, cwd: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_cwd(chat_id, cwd))?)
+        Ok(self.mutate(|doc| doc.set_chat_cwd(chat_id, cwd))??)
     }
 
     /// Canonical checkout identity for the chat's cwd (diff grouping key).
     pub fn set_chat_checkout(&self, chat_id: &str, checkout_id: &str) -> Result<bool, EngineError> {
-        Ok(self.mutate(|doc| doc.set_chat_checkout(chat_id, checkout_id))?)
+        Ok(self.mutate(|doc| doc.set_chat_checkout(chat_id, checkout_id))??)
     }
 
     // ── persistence / teardown ──────────────────────────────────────────────
@@ -3383,7 +3566,7 @@ mod tests {
         assert!(host.parent_unknown("claimed"));
         let mut chat = host.chat("claimed").unwrap().expect("the claimed row");
         chat.parent_chat_id = None;
-        host.mutate(|doc| doc.upsert_chat(&chat)).unwrap();
+        let _ = host.mutate(|doc| doc.upsert_chat(&chat)).unwrap();
         assert!(!host.parent_unknown("claimed"));
     }
 
