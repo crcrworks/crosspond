@@ -166,9 +166,7 @@ impl EngineRpc {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, RpcError> {
         let Some(links) = self.peer_links() else {
-            return Err(RpcError::Failed(format!(
-                "cannot reach {device}: this engine has no peer links"
-            )));
+            return Err(not_paired(device));
         };
         let client = links.client(device).await?;
         client.call(method, params).await
@@ -288,16 +286,10 @@ impl EngineRpc {
             )));
         }
         let Some(links) = self.peer_links() else {
-            return Err(RpcError::Failed(format!(
-                "{} is not paired with this engine: pair with it first (AddDirectHost), or run the thread here",
-                device.name
-            )));
+            return Err(not_paired(&device.name));
         };
         let Some(pairing) = links.pairing(&device.id) else {
-            return Err(RpcError::Failed(format!(
-                "{} is not paired with this engine: pair with it first (AddDirectHost), or run the thread here",
-                device.name
-            )));
+            return Err(not_paired(&device.name));
         };
         let Ok(paired) = zeron_sync::direct::Pairing::parse(&pairing) else {
             return Err(RpcError::Failed(format!(
@@ -1061,6 +1053,16 @@ pub(super) fn calling_chat() -> Option<String> {
 
 fn failed(error: crate::EngineError) -> RpcError {
     RpcError::Failed(error.to_string())
+}
+
+/// The one refusal a person and a bot both read when a spawn names a machine
+/// this engine holds no peer link to (ADR 0084 §1, S7): the device by name,
+/// and where the second arrow is added. A one-way link is a supported
+/// configuration; this is about there being no arrow at all.
+fn not_paired(device: &str) -> RpcError {
+    RpcError::Failed(format!(
+        "{device} is not paired with this engine — add it in Settings → Devices"
+    ))
 }
 
 /// ADR 0046's placement rule, as a value (ADR 0084 §5 narrowed it): a subbot

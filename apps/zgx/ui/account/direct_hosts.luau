@@ -29,6 +29,13 @@ export type PairedHost = {
 	platform: string?,
 	active: boolean?,
 	seenAt: number?,
+	-- The peer's own engine device id, when it answered `/direct/self`
+	-- (ADR 0084 §1). A host without one is an edge or a viewer string.
+	deviceId: string?,
+	-- Whether it runs a Crosspond engine, and whether this device's listener
+	-- also lets it in, so the link works both ways (S7).
+	runsEngine: boolean?,
+	pairedBack: boolean?,
 }
 
 -- The tailnet's hosts: `provider` says whether there was a tailnet to sweep

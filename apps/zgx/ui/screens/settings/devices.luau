@@ -968,6 +968,19 @@ local function host_row(_h: direct.PairedHost, _i: number, h: State<direct.Paire
 			if platform then
 				table.insert(parts, platform)
 			end
+			-- What the link is (S7): a machine that runs an engine, and whether
+			-- it can read this one back. A one-way link is a supported
+			-- configuration, not a broken one — a spawn needs A → B only.
+			if h:get().runsEngine then
+				table.insert(parts, ui.t("settings.devices.connect.runs_engine"):get())
+				-- (An old engine, or one asked without its listener, says nothing
+				-- about the arrow back rather than guessing it is missing.)
+				if h:get().pairedBack ~= nil then
+					table.insert(parts, if h:get().pairedBack
+						then ui.t("settings.devices.connect.both_ways"):get()
+						else ui.t("settings.devices.connect.one_way"):get())
+				end
+			end
 			if h:get().active then
 				table.insert(parts, ui.t("settings.devices.connect.in_use"):get())
 			elseif h:get().seenAt then

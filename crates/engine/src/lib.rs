@@ -2256,6 +2256,7 @@ impl Engine {
             core.workspace.org_id().to_string(),
             peer_links,
         );
+        peer_registries.set_wake(core.workspace.changed_watch());
         core.workspace.set_peer_registries(peer_registries);
 
         let host_relay = edge.as_ref().filter(|_| edge_remote).map(|edge| {

@@ -16,22 +16,49 @@ use crate::direct_hosts_book::{HostBook, PairedHostRecord, record_for};
 
 impl EngineRpc {
     /// `ListDirectHosts {}` → `{hosts: [{id, name, address, platform?,
-    /// active, seenAt?}], active?}`. This device's own book; a host's engine
-    /// answers with its own (usually empty — a host is an edge, not a
-    /// viewer).
+    /// active, seenAt?, deviceId?, runsEngine, pairedBack}], active?}`. This
+    /// device's own book; a host's engine answers with its own (usually empty
+    /// — a host is an edge, not a viewer).
+    ///
+    /// S7 makes the mesh legible in that row: `runsEngine` says the host
+    /// answered `/direct/self` over its own pin with an engine device id (an
+    /// entry whose id is this host's own `host` row is a pasted viewer string,
+    /// not a peer), and `pairedBack` says *this* device's listener already
+    /// lets that engine in, so the link works in both directions (ADR 0084
+    /// §1). A one-directional link is a supported configuration, not a broken
+    /// one: A → B is what a spawn needs, B → A is what puts A's chats on B's
+    /// screen. `pairedBack` is `null` on a service with no listener attached
+    /// (an engine with direct sync off): the arrow is unknown, not missing.
     pub(super) fn list_direct_hosts(&self) -> Result<RpcReply, RpcError> {
         let book = self.host_book();
         let active = book.active().map(|host| host.id);
+        let admitted = self.admitted_devices();
         let hosts: Vec<Value> = book
             .hosts()
             .into_iter()
             .map(|host| {
+                let engine = host
+                    .device_id
+                    .as_deref()
+                    .filter(|device| *device != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID);
                 let mut row = json!({
                     "id": host.id,
                     "name": host.name,
                     "address": host.address,
                     "active": active.as_deref() == Some(host.id.as_str()),
+                    "runsEngine": engine.is_some(),
+                    "pairedBack": match &admitted {
+                        Some(admitted) => Value::from(
+                            engine.is_some_and(|device| admitted.iter().any(|id| id == device)),
+                        ),
+                        // No listener on this service: the reverse arrow is
+                        // unknown here, never claimed to be missing.
+                        None => Value::Null,
+                    },
                 });
+                if let Some(device) = engine {
+                    row["deviceId"] = Value::from(device);
+                }
                 if let Some(platform) = host.platform {
                     row["platform"] = Value::from(platform);
                 }
@@ -113,12 +140,29 @@ impl EngineRpc {
             .into_iter()
             .find(|host| host.id == record.id)
             .and_then(|host| host.seen_at);
+        // The probe above is what learns the peer's engine id; the link back is
+        // the other direction's answer, read as the list reads it.
+        let admitted = self.admitted_devices();
+        let engine = record
+            .device_id
+            .as_deref()
+            .filter(|device| *device != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID);
         let mut row = json!({
             "id": record.id,
             "name": record.name,
             "address": record.address,
             "active": book.active().map(|host| host.id) == Some(record.id.clone()),
+            "runsEngine": engine.is_some(),
+            "pairedBack": match &admitted {
+                Some(admitted) => Value::from(
+                    engine.is_some_and(|device| admitted.iter().any(|id| id == device)),
+                ),
+                None => Value::Null,
+            },
         });
+        if let Some(device) = engine {
+            row["deviceId"] = Value::from(device);
+        }
         if let Some(seen) = seen {
             row["seenAt"] = Value::from(seen);
         }
@@ -166,6 +210,21 @@ impl EngineRpc {
 
     pub(super) fn host_book(&self) -> HostBook {
         HostBook::open(self.host_book_path())
+    }
+
+    /// The devices this device's own listener admits: the reverse arrow of a
+    /// peer row's link (S7), read locally and without a dial. `None` when this
+    /// service has no listener attached (a test's memory client, or an engine
+    /// with direct sync off): the row then says the arrow is unknown rather
+    /// than claiming it is missing.
+    fn admitted_devices(&self) -> Option<Vec<String>> {
+        self.direct.as_ref().map(|direct| {
+            direct
+                .devices()
+                .into_iter()
+                .map(|device| device.id)
+                .collect()
+        })
     }
 
     fn host_book_path(&self) -> std::path::PathBuf {

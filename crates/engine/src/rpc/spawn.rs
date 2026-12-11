@@ -31,11 +31,13 @@ impl EngineRpc {
         };
         // Target-side checks are refusals, not silence: the bot reads the
         // reason in the spawn's error. A harness this device does not offer is
-        // the first one the design names.
+        // the first one the design names, and the wording is the design's:
+        // "build-machine does not run `<harness>`" (S7).
         let mut refusals = Vec::new();
         if self.registry.resolve(p.intent.binding.harness).is_err() {
             refusals.push(format!(
-                "this device does not offer the harness {}",
+                "{} does not run `{}`",
+                self.doc_host.device_id(),
                 p.intent.binding.harness.as_str()
             ));
         }
@@ -43,8 +45,10 @@ impl EngineRpc {
             && !std::path::Path::new(&space.path).exists()
         {
             refusals.push(format!(
-                "the project {} is not checked out on this device ({})",
-                space.name, space.path
+                "{} has no checkout of the project {} ({})",
+                self.doc_host.device_id(),
+                space.name,
+                space.path
             ));
         }
         let receipt = if refusals.is_empty() {

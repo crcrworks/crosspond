@@ -151,6 +151,43 @@ async fn a_peer_call_crosses_pinned_direct_links() {
     .expect("the cached peer link still answers");
     assert_eq!(again["deviceId"], json!("device-b"));
 
+    // S7: the Settings → Devices row says what the link is. A is paired to B
+    // only, so the row runs an engine and the reverse arrow is missing — a
+    // supported configuration, not a broken one.
+    let listed = rpc_direct(&a, zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("listDirectHosts");
+    let row = listed["hosts"]
+        .as_array()
+        .expect("hosts")
+        .iter()
+        .find(|host| host["deviceId"] == json!("device-b"))
+        .expect("the peer's row");
+    assert_eq!(row["runsEngine"], json!(true), "B runs an engine: {row}");
+    assert_eq!(
+        row["pairedBack"],
+        json!(false),
+        "A never paired back into B's listener: {row}"
+    );
+
+    // B pairs to A too, and A's row for it says the link is in both
+    // directions — what puts A's chats on B's screen.
+    pair(&b, b_dir.path(), &a).await;
+    let listed = rpc_direct(&a, zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("listDirectHosts again");
+    let row = listed["hosts"]
+        .as_array()
+        .expect("hosts")
+        .iter()
+        .find(|host| host["deviceId"] == json!("device-b"))
+        .expect("the peer's row");
+    assert_eq!(
+        row["pairedBack"],
+        json!(true),
+        "B can read A too, so the row says both ways: {row}"
+    );
+
     // Revocation is a different boundary from a wrong token: it must end the
     // already-cached `/device/ws` link, not merely refuse a new handshake.
     let server = b.direct_server().unwrap();
@@ -934,6 +971,20 @@ async fn rpc(
         .map_err(|error| error.to_string())
 }
 
+/// The same service a person's Settings → Devices asks: the runtime's, with
+/// its direct listener attached, so `ListDirectHosts` can read the reverse
+/// arrow (a memory client has no listener to read).
+async fn rpc_direct(
+    engine: &EngineRuntime,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    zeron_rpc::memory_client(engine.rpc_service_with_direct())
+        .call(method, params)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// The bot, its conversation, and an identity home with something to bundle.
 async fn s4_bot(engine: &EngineRuntime) {
     rpc(
@@ -998,6 +1049,25 @@ fn thread_rows(engine: &EngineRuntime) -> Vec<zeron_proto::bot_thread::BotThread
         .bot_threads()
         .map(|threads| threads.pending_dump())
         .unwrap_or_default()
+}
+
+/// `WatchChats`, as a person's sidebar reads it: the stream must carry the
+/// chat, not only a one-off `read_chats` (S7 — the publish seam used to read
+/// this device's own doc alone, so a peer's chat never reached the list).
+async fn wait_for_watch_chats(engine: &EngineRuntime, chat_id: &str) {
+    let mut chats = engine.core().workspace.watch_chats();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if chats.borrow().iter().any(|chat| chat.id == chat_id) {
+                return;
+            }
+            if chats.changed().await.is_err() {
+                panic!("the chat watch closed before {chat_id} appeared");
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("WatchChats never carried {chat_id}"));
 }
 
 fn run_message_ids(engine: &EngineRuntime, chat: &str) -> Vec<String> {
@@ -1137,6 +1207,31 @@ async fn a_spawn_on_a_paired_engine_makes_one_chat_and_runs_the_brief_once() {
     assert_eq!(row.device_id, "device-b");
     assert_eq!(row.child_chat_id, child);
     assert!(row.sent_at.is_some(), "sent_at comes from the receipt");
+
+    // S7: the row a person and a bot list says which machine the thread is
+    // on (`ListBotThreads` already carries `deviceId`; the row gains nothing).
+    let listed = rpc(
+        &a,
+        zeron_rpc::methods::LIST_BOT_THREADS,
+        json!({ "botId": S4_BOT }),
+    )
+    .await
+    .expect("listBotThreads");
+    let listed_row = listed["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["spawnId"] == json!(spawn_id))
+        .expect("the remote thread in the list");
+    assert_eq!(
+        listed_row["deviceId"],
+        json!("device-b"),
+        "the listed thread says which machine it runs on: {listed_row}"
+    );
+
+    // ...and the peer's child chat reaches this engine's chat list once S2's
+    // replica is joined, so a person sees the work where it is.
+    wait_for_watch_chats(&a, &child).await;
 
     a.shutdown().await;
     b.shutdown().await;
@@ -1398,6 +1493,7 @@ async fn a_refused_spawn_starts_no_run_and_names_the_reason() {
     let missing = zeron_proto::HarnessId::Registry(
         zeron_proto::RegistryAgent::new("definitely-not-installed").expect("a registry id"),
     );
+    let missing_name = missing.as_str().to_string();
     let binding = zeron_proto::BotBinding {
         harness: missing,
         model: None,
@@ -1416,9 +1512,13 @@ async fn a_refused_spawn_starts_no_run_and_names_the_reason() {
     )
     .await
     .expect_err("the target refuses a harness it does not offer");
-    assert!(
-        refused.contains("device-b") && refused.contains("harness"),
-        "the refusal names the device and the reason: {refused}"
+    // The design's wording, exactly: the machine by name, and what it does
+    // not run. The receipt's prefix is not repeated around a reason that
+    // already names the machine.
+    assert_eq!(
+        refused,
+        format!("device-b does not run `{missing_name}`"),
+        "the refusal names the device and the reason, once"
     );
     assert!(
         !thread_rows(&a)
@@ -1456,6 +1556,43 @@ async fn a_refused_spawn_starts_no_run_and_names_the_reason() {
             .iter()
             .all(|chat| run_message_ids(&b, &chat.id).is_empty()),
         "and starts no run"
+    );
+
+    // S7: with no peer link at all, the bot is told the machine by name and
+    // where the arrow is added — the design's wording, before an intent or a
+    // row exists.
+    let host = HostBook::open(book_path(a_dir.path()))
+        .hosts()
+        .into_iter()
+        .find(|host| host.device_id.as_deref() == Some("device-b"))
+        .expect("the peer's book row");
+    rpc(
+        &a,
+        zeron_rpc::methods::REMOVE_DIRECT_HOST,
+        json!({ "id": host.id }),
+    )
+    .await
+    .expect("removeDirectHost");
+    let name = a
+        .core()
+        .workspace
+        .read_devices()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|device| device.id == "device-b")
+        .expect("the target's device row")
+        .name;
+    let unpaired = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("an unpaired target is refused before the network is touched");
+    assert_eq!(
+        unpaired,
+        format!("{name} is not paired with this engine — add it in Settings → Devices"),
+        "the refusal names the machine and where the link is added"
     );
 
     a.shutdown().await;
@@ -2074,8 +2211,8 @@ async fn a_bundle_over_the_limit_is_refused_by_name() {
     .await
     .expect_err("an over-limit bundle is refused");
     assert!(
-        error.contains("4 MiB"),
-        "the refusal names the bundle limit: {error}"
+        error.contains("the bundle is 4.5 MiB; the limit is 4 MiB"),
+        "the refusal names the size and the limit in the design's wording: {error}"
     );
 
     // Nothing was claimed on either side: the parent wrote no intent, and the

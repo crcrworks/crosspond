@@ -300,6 +300,16 @@ const REGISTRY_COMPACT_WHEN_QUIET: std::time::Duration =
 const REGISTRY_COMPACT_AT_MOST_EVERY: std::time::Duration =
     std::time::Duration::from_secs(if cfg!(test) { 5 } else { 300 });
 
+/// Fold a local kind version and its peers' into one the publish loop
+/// compares: neither side may cancel the other out (a peer-only change must
+/// still republish).
+fn mix_version(local: u64, peers: u64) -> u64 {
+    local
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .rotate_left(17)
+        ^ peers.wrapping_add(0x1656_67B1_9E37_79F9)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PublishedVersions {
     chats: u64,
@@ -307,6 +317,37 @@ struct PublishedVersions {
     devices: u64,
     spaces: u64,
     bots: u64,
+}
+
+/// One kind's version across joined peer replicas, folded into one number: a
+/// row landing in a replica republishes this device's list, not only a change
+/// to its own registry (S7).
+fn replica_kind_version(replicas: &[Arc<Mutex<RegistryDoc>>], kind: &str) -> u64 {
+    replicas
+        .iter()
+        .map(|doc| lock(doc).kind_version(kind))
+        .fold(0u64, |acc, version| {
+            acc.wrapping_mul(1_000_003).wrapping_add(version)
+        })
+}
+
+/// Merge a replica list under a local list, the local row winning a tie.
+fn merge_replica_rows<T>(
+    mut rows: Vec<T>,
+    replicas: &[Arc<Mutex<RegistryDoc>>],
+    id: impl Fn(&T) -> String,
+    read: impl Fn(&RegistryDoc) -> Result<Vec<T>, zeron_doc::DocError>,
+) -> Result<Vec<T>, EngineError> {
+    let mut seen: std::collections::HashSet<String> = rows.iter().map(&id).collect();
+    for doc in replicas {
+        for row in read(&lock(doc))? {
+            if seen.insert(id(&row)) {
+                rows.push(row);
+            }
+        }
+    }
+    rows.sort_by_key(&id);
+    Ok(rows)
 }
 
 /// The registry replica a store holds: its whole snapshot plus the row
@@ -875,6 +916,12 @@ impl WorkspaceHost {
         lock(&self.inner.peers).clone()
     }
 
+    /// The publish loop's change watch, for a peer replica that must wake it
+    /// (S7). A sender, not this host: a replica holding it keeps no cycle.
+    pub(crate) fn changed_watch(&self) -> watch::Sender<u64> {
+        self.inner.changed_tx.clone()
+    }
+
     fn refresh_peer_authorities(&self, peers: &PeerRegistries) {
         let mut doc = lock(&self.inner.reg);
         doc.set_peer_authorities(peers.peer_devices());
@@ -905,20 +952,11 @@ impl WorkspaceHost {
     /// Merge a replica list under a local list, the local row winning a tie.
     fn merge_peer_rows<T>(
         &self,
-        mut rows: Vec<T>,
+        rows: Vec<T>,
         id: impl Fn(&T) -> String,
         read: impl Fn(&RegistryDoc) -> Result<Vec<T>, zeron_doc::DocError>,
     ) -> Result<Vec<T>, EngineError> {
-        let mut seen: std::collections::HashSet<String> = rows.iter().map(&id).collect();
-        for doc in self.peer_replicas() {
-            for row in read(&lock(&doc))? {
-                if seen.insert(id(&row)) {
-                    rows.push(row);
-                }
-            }
-        }
-        rows.sort_by_key(&id);
-        Ok(rows)
+        merge_replica_rows(rows, &self.peer_replicas(), id, read)
     }
 
     // ── registry access helpers ─────────────────────────────────────────────
@@ -2259,6 +2297,14 @@ impl WorkspaceHost {
 }
 
 impl WorkspaceHostInner {
+    /// The joined peer replicas, for the publish loop's merged reads.
+    fn replica_docs(&self) -> Vec<Arc<Mutex<RegistryDoc>>> {
+        let Some(peers) = lock(&self.peers).clone() else {
+            return Vec::new();
+        };
+        peers.replicas().into_iter().map(|(_, doc)| doc).collect()
+    }
+
     fn bump_changed(&self) {
         self.changed_tx.send_modify(|v| *v = v.wrapping_add(1));
     }
@@ -2319,6 +2365,14 @@ impl WorkspaceHostInner {
         // the edge refuses its writes to rows it doesn't own: reconciling here
         // would rewrite the missing preferences row after every refused push.
         let owns_sidebar = self.config.platform != zeron_proto::CLOUD_PLATFORM;
+        // A peer's replica is a second source of chats and sessions (ADR
+        // 0084 §2): a row landing there changes this device's lists without
+        // touching the local doc, so each kind's version folds the peers' in
+        // (S7 — before this, `WatchChats` never showed a peer's chat). Read
+        // before the registry lock: `mutate` holds the peer handle while it
+        // takes the registry, so taking the peer handle under the registry
+        // here would deadlock the two.
+        let replicas = self.replica_docs();
         let mut published = lock(&self.published);
         let mut doc = lock(&self.reg);
         // Each list is rebuilt only when a row of its kind changed since it
@@ -2326,23 +2380,71 @@ impl WorkspaceHostInner {
         // (`RegistryDoc` keeps them parsed). On a 5-device account the
         // registry changes ~twice a second, mostly session rows: a full read
         // of every list for each change was most of the engine's CPU.
+        let peer = |kind: &str| replica_kind_version(&replicas, kind);
         let now = PublishedVersions {
-            chats: doc.kind_version(zeron_doc::KIND_CHATS),
-            sessions: doc.kind_version(zeron_doc::KIND_SESSIONS),
-            devices: doc.kind_version(zeron_doc::KIND_DEVICES),
-            spaces: doc
-                .kind_version(zeron_doc::KIND_SPACES)
-                .wrapping_add(doc.kind_version(zeron_doc::KIND_REPOSITORY_LOOKS)),
-            bots: doc.kind_version(zeron_doc::KIND_BOTS),
+            chats: mix_version(
+                doc.kind_version(zeron_doc::KIND_CHATS),
+                peer(zeron_doc::KIND_CHATS),
+            ),
+            sessions: mix_version(
+                doc.kind_version(zeron_doc::KIND_SESSIONS),
+                peer(zeron_doc::KIND_SESSIONS),
+            ),
+            devices: mix_version(
+                doc.kind_version(zeron_doc::KIND_DEVICES),
+                peer(zeron_doc::KIND_DEVICES),
+            ),
+            spaces: mix_version(
+                doc.kind_version(zeron_doc::KIND_SPACES)
+                    .wrapping_add(doc.kind_version(zeron_doc::KIND_REPOSITORY_LOOKS)),
+                peer(zeron_doc::KIND_SPACES)
+                    .wrapping_add(peer(zeron_doc::KIND_REPOSITORY_LOOKS)),
+            ),
+            bots: mix_version(
+                doc.kind_version(zeron_doc::KIND_BOTS),
+                peer(zeron_doc::KIND_BOTS),
+            ),
         };
         let last = *published;
         let changed =
             |pick: fn(&PublishedVersions) -> u64| last.is_none_or(|last| pick(&last) != pick(&now));
-        let chats = changed(|v| v.chats).then(|| doc.read_chats());
-        let sessions = changed(|v| v.sessions).then(|| doc.read_sessions());
-        let devices = (clock_tick || changed(|v| v.devices)).then(|| doc.read_devices());
-        let spaces = changed(|v| v.spaces).then(|| doc.read_spaces());
-        let bots = changed(|v| v.bots).then(|| doc.read_bots());
+        // Each list is the local rows plus every paired peer's replicated
+        // ones, the local row winning a tie: the same answer the read helpers
+        // give, so the watch and a one-off read agree (ADR 0084 §2).
+        let chats = changed(|v| v.chats).then(|| {
+            let local = doc.read_chats()?;
+            merge_replica_rows(local, &replicas, |chat| chat.id.clone(), |doc| {
+                doc.read_chats()
+            })
+        });
+        let sessions = changed(|v| v.sessions).then(|| {
+            let local = doc.read_sessions()?;
+            merge_replica_rows(
+                local,
+                &replicas,
+                |session| session.chat_id.clone(),
+                |doc| doc.read_sessions(),
+            )
+        });
+        let devices =
+            (clock_tick || changed(|v| v.devices)).then(|| {
+                let local = doc.read_devices()?;
+                merge_replica_rows(local, &replicas, |device| device.id.clone(), |doc| {
+                    doc.read_devices()
+                })
+            });
+        let spaces = changed(|v| v.spaces).then(|| {
+            let local = doc.read_spaces()?;
+            merge_replica_rows(local, &replicas, |space| space.id.clone(), |doc| {
+                doc.read_spaces()
+            })
+        });
+        let bots = changed(|v| v.bots).then(|| {
+            let local = doc.read_bots()?;
+            merge_replica_rows(local, &replicas, |bot| bot.id.clone(), |doc| {
+                doc.read_bots()
+            })
+        });
         // Pins reconcile against the chats as they read now: just read, or
         // (unchanged) as last published.
         let reconciled = match &chats {
