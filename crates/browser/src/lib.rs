@@ -13,9 +13,10 @@
 //!
 //! The rules the tests hold, and why:
 //!
-//! - **A ref dies with its page.** [`Registry::changed`] bumps a tab's
-//!   generation; a call naming a ref of an older generation is refused as
-//!   stale, in words that say to take a new snapshot.
+//! - **A ref belongs to its element.** A new snapshot keeps the refs of nodes
+//!   still in the page; [`Registry::changed`] (a replaced document) bumps a
+//!   tab's generation, and a ref that left the page is refused as stale with
+//!   the cause and the live generation.
 //! - **A person's field is a person's.** [`snapshot::sensitive`] marks what
 //!   asks for a password, a payment, a one-time code or a confirmation; the
 //!   snapshot never reads a value into the reply, and `fill` on such a node is

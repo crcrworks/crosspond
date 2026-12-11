@@ -104,7 +104,7 @@ local function respond(id: string, script: string, reply: ((value: any, err: str
 		pending[id] = reply
 		return
 	end
-	if string.find(script, "MutationObserver", 1, true) then
+	if string.find(script, "window.__zeronBrowser = state", 1, true) then
 		note("eval:base")
 		based[id] = true
 		if reply then

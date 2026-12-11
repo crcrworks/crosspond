@@ -68,7 +68,7 @@ test("browser bot: a page without the refs' home answers an empty tree; with it,
 	expect(answer(app, "b-act-pre").value).to_contain("no page")
 
 	-- `BASE` (the script the host sends first) arms the page.
-	ask(app, { id = "b-base", web = "bot-1", op = "eval", arg = "new MutationObserver(...)" })
+	ask(app, { id = "b-base", web = "bot-1", op = "eval", arg = "window.__zeronBrowser = state" })
 	expect(eventually(app, function()
 		return answer(app, "b-base") ~= nil
 	end)).to_be(true)
@@ -101,7 +101,7 @@ test("browser bot: a page's script is run, and the page's eval answers as JSON",
 	expect(calls(app)).to_contain("run:")
 	-- `BASE` arms the page (the host sends it before any read), then
 	-- `eval`: its answer back, as JSON.
-	ask(app, { id = "b1a", web = "bot-1", op = "eval", arg = "new MutationObserver(...)" })
+	ask(app, { id = "b1a", web = "bot-1", op = "eval", arg = "window.__zeronBrowser = state" })
 	expect(eventually(app, function()
 		return answer(app, "b1a") ~= nil
 	end)).to_be(true)

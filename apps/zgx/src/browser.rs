@@ -397,6 +397,7 @@ pub fn call_from(arg: &Value) -> BrowserCall {
         timeout_ms: number("timeoutMs").map(|n| n.max(0.) as u64),
         text_as: text("textAs"),
         max_side: number("maxSide").map(|n| n.max(0.) as u32),
+        include_snapshot: arg.field("includeSnapshot").map(Value::truthy),
     }
 }
 
@@ -583,12 +584,14 @@ mod tests {
             ("text", Value::from("cats")),
             ("clear", Value::from(false)),
             ("timeoutMs", Value::from(2500.0)),
+            ("includeSnapshot", Value::from(true)),
         ]));
         assert_eq!(call.verb(), "fill");
         assert_eq!(call.reference(), Some("e3"));
         assert_eq!(call.text.as_deref(), Some("cats"));
         assert_eq!(call.clear, Some(false));
         assert_eq!(call.wait_ms(), 2500);
+        assert_eq!(call.include_snapshot, Some(true));
     }
 
     #[test]

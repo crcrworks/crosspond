@@ -2,10 +2,13 @@
 //! (issue #472).
 //!
 //! Two constants, never a caller's text: `SNAPSHOT` walks the page and answers
-//! `{nodes, truncated, url, title}`; `ACT` takes an action name and its
-//! arguments, each interpolated as JSON, and answers `{ok, url, changed,
-//! title}`. `changed` is the page saying "this navigation or DOM change moved
-//! what was there", which is what retires the snapshot's refs.
+//! `{nodes, truncated, url, title, generation}`; `ACT` takes an action name and
+//! its arguments, each interpolated as JSON, and answers `{ok, url, changed,
+//! title, generation}`. `changed` is the page saying "this act may have moved
+//! what is there": it is a hint to read again, not a retirement of the refs.
+//! A ref is its element's, and the page keeps it across snapshots; only a
+//! replaced document (the generation) or a node that left or changed makes a
+//! ref stale.
 //!
 //! Both are read-only in what they hand back: `SNAPSHOT` never returns a
 //! value, a `value` attribute or a text field's contents (an input's text is
@@ -17,39 +20,42 @@
 //! shown by, not a selector a caller can guess or forge.
 
 /// What the host runs in a page before the first script, so the refs have a
-/// home (`window.__zeronBrowser`) and a DOM swap retires them: the observer
-/// bumps the generation, and a snapshot or an act of an older one is stale.
+/// home (`window.__zeronBrowser`).
+///
+/// A ref belongs to its element: `SNAPSHOT` keeps the element→ref pairing and
+/// never renumbers a node still in the page. `state.sync` is the only thing
+/// that retires every ref, and only when the document itself was replaced.
+/// There is no `MutationObserver`: a child added or removed does not retire a
+/// node that stayed.
 pub const BASE: &str = r#"
 (() => {
   if (window.__zeronBrowser) return;
-  const state = { refs: new Map(), next: 1, generation: 0 };
+  const state = {
+    refs: new Map(), byElement: new WeakMap(), next: 1, generation: 1, doc: document,
+  };
   window.__zeronBrowser = state;
-  window.__zeronBrowser.bump = () => { state.generation += 1; state.refs.clear(); state.next = 1; };
-  new MutationObserver(() => window.__zeronBrowser.bump())
-    .observe(document.documentElement, { childList: true, subtree: true });
-})();
-"#;
-
-/// Read the page: a bounded, semantic tree whose nodes carry refs.
-pub const SNAPSHOT: &str = r#"
-(() => {
-  const LIMIT = 400, DEPTH = 24, TEXT = 200;
-  const state = window.__zeronBrowser;
-  if (!state) return JSON.stringify({ nodes: [], truncated: false, url: location.href, title: document.title || null });
-  state.refs.clear();
-  state.next = 1;
-  state.generation += 1;
-  // A snapshot's refs are this snapshot's: the page's generation rides with
-  // every call, and a generation behind is stale by construction.
-  const generation = state.generation;
-  const out = [];
-  let truncated = false;
-  const clip = (s, n) => { s = (s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+  // (A new document is the one thing that retires every ref: a navigation
+  // replaces the page's own `document`. A script context that survived it
+  // sees it here, and the generation says which document a ref is of.)
+  state.sync = () => {
+    if (state.doc === document) return false;
+    state.doc = document;
+    state.refs.clear();
+    state.byElement = new WeakMap();
+    state.next = 1;
+    state.generation += 1;
+    return true;
+  };
+  // (For tests and a host that knows the document was replaced without a new
+  // script context.)
+  state.bump = () => { state.doc = null; state.sync(); };
+  const TEXT = 200;
+  state.clip = (s, n) => { s = (s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
   const IMPLICIT = { a: 'link', button: 'button', nav: 'navigation', main: 'main', header: 'banner',
     footer: 'contentinfo', form: 'form', table: 'table', ul: 'list', ol: 'list', li: 'listitem',
     select: 'combobox', textarea: 'textbox', h1: 'heading', h2: 'heading', h3: 'heading',
     h4: 'heading', h5: 'heading', h6: 'heading', img: 'img', dialog: 'dialog', input: null };
-  const roleOf = (el) => {
+  state.roleOf = (el) => {
     const explicit = el.getAttribute('role');
     if (explicit) return explicit;
     const name = el.tagName.toLowerCase();
@@ -59,25 +65,46 @@ pub const SNAPSHOT: &str = r#"
     }
     return IMPLICIT[name] || '';
   };
-  const nameOf = (el) => {
+  state.nameOf = (el) => {
     const label = el.getAttribute('aria-label');
-    if (label) return clip(label, TEXT);
+    if (label) return state.clip(label, TEXT);
     const by = el.getAttribute('aria-labelledby');
     if (by) {
       const text = by.split(/\s+/).map((id) => (document.getElementById(id) || {}).innerText || '').join(' ');
-      if (text.trim()) return clip(text, TEXT);
+      if (text.trim()) return state.clip(text, TEXT);
     }
-    if (el.labels && el.labels.length) return clip(el.labels[0].innerText, TEXT);
-    if (el.tagName === 'IMG') return clip(el.getAttribute('alt') || el.getAttribute('title') || '', TEXT);
+    if (el.labels && el.labels.length) return state.clip(el.labels[0].innerText, TEXT);
+    if (el.tagName === 'IMG') return state.clip(el.getAttribute('alt') || el.getAttribute('title') || '', TEXT);
     const short = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt');
-    if (short) return clip(short, TEXT);
+    if (short) return state.clip(short, TEXT);
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return '';
     // The element's own words, not its whole subtree's: a link with a picture
     // and a span says what the span says.
     const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ');
-    if (own.trim()) return clip(own, TEXT);
+    if (own.trim()) return state.clip(own, TEXT);
     return '';
   };
+})();
+"#;
+
+/// Read the page: a bounded, semantic tree whose nodes carry refs.
+pub const SNAPSHOT: &str = r#"
+(() => {
+  const LIMIT = 400, DEPTH = 24;
+  const state = window.__zeronBrowser;
+  if (!state) return JSON.stringify({ nodes: [], truncated: false, url: location.href, title: document.title || null });
+  state.sync();
+  // (A node that left the page takes its ref with it. Every other node keeps
+  // the ref it had: reading the page is not what retires a ref.)
+  for (const [ref, held] of state.refs) {
+    if (!held.el || !held.el.isConnected) state.refs.delete(ref);
+  }
+  const generation = state.generation;
+  const out = [];
+  let truncated = false;
+  const clip = state.clip;
+  const roleOf = state.roleOf;
+  const nameOf = state.nameOf;
   const SECRET = /pass|secret|one[-_ ]?time|otp|2fa|mfa|card[-_ ]?number|cvc|cvv|payment/i;
   const sensitive = (el) => {
     const type = (el.getAttribute('type') || '').toLowerCase();
@@ -103,15 +130,21 @@ pub const SNAPSHOT: &str = r#"
     if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'NOSCRIPT' || el.tagName === 'TEMPLATE') return;
     const style = getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden') return;
-    const role = roleOf(el);
+    const role = roleOf(el) || el.tagName.toLowerCase();
     const name = nameOf(el);
     const hidden = el.getAttribute('aria-hidden') === 'true' || el.hidden;
     const isSensitive = sensitive(el);
     if (!hidden && (role || name) && !(el.tagName === 'INPUT' && el.type === 'hidden')) {
-      const ref = 'e' + state.next++;
-      state.refs.set(ref, el);
+      let ref = state.byElement.get(el);
+      if (!ref || !state.refs.has(ref)) {
+        ref = 'e' + state.next++;
+        state.byElement.set(el, ref);
+      }
+      // (The fingerprint a later act checks: the same element, still saying
+      // what this snapshot read.)
+      state.refs.set(ref, { el, role, name });
       out.push({
-        ref, role: role || el.tagName.toLowerCase(), name,
+        ref, role, name,
         states: states(el),
         kind: el.tagName === 'INPUT' ? ((el.getAttribute('type') || 'text').toLowerCase()) : null,
         sensitive: isSensitive, depth,
@@ -139,20 +172,33 @@ pub const ACT: &str = r#"
   const direction = %DIRECTION%, times = %TIMES%, amount = %AMOUNT%;
   const state = window.__zeronBrowser;
   if (!state) return JSON.stringify({ ok: false, error: 'no page' });
-  // The refs this act is allowed to use are the generation the snapshot
-  // armed them at: a DOM swap since then (the observer's bump) makes every
-  // ref of it stale, which the caller says in words rather than acting on a
-  // node that moved.
+  state.sync();
+  const stale = (why, cause) => JSON.stringify({ ok: false, error: why, stale: cause, generation: state.generation });
+  // (A ref names a document as well as a node: an act armed at another
+  // document's generation would be a guess.)
   const armed = %GENERATION%;
   if (armed !== null && state.generation !== armed) {
-    return JSON.stringify({ ok: false, error: 'refs went stale', generation: state.generation });
+    return stale('refs went stale (the page loaded a new document)', 'document-changed');
   }
   const done = (changed, extra) => JSON.stringify(Object.assign({ ok: true, changed: !!changed,
     url: location.href, title: document.title || null, generation: state.generation }, extra || {}));
   const fail = (why) => JSON.stringify({ ok: false, error: why, url: location.href });
-  const el = ref ? state.refs.get(ref) : null;
-  if (ref && !el) return fail('ref ' + ref + ' is stale');
-  if (ref && !el.isConnected) return fail('ref ' + ref + ' is stale');
+  const held = ref ? state.refs.get(ref) : null;
+  if (ref && !held) return stale('ref ' + ref + ' is no longer in the page', 'node-gone');
+  const el = held ? held.el : null;
+  if (el && !el.isConnected) {
+    state.refs.delete(ref);
+    return stale('ref ' + ref + ' left the page', 'node-gone');
+  }
+  // (The node is still there. If what it says changed, acting would be a
+  // guess about which node the caller meant: stale, never a silent match.)
+  if (el) {
+    const role = state.roleOf(el) || el.tagName.toLowerCase();
+    const name = state.nameOf(el);
+    if (role !== held.role || name !== held.name) {
+      return stale('ref ' + ref + ' now names a different element', 'node-changed');
+    }
+  }
   el && el.scrollIntoView && el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
   const fire = (target, type, init) => {
     target.dispatchEvent(new (type.startsWith('pointer') ? PointerEvent : type.startsWith('key') ? KeyboardEvent : type === 'input' || type === 'change' ? Event : MouseEvent)(type, Object.assign({ bubbles: true, cancelable: true }, init || {})));

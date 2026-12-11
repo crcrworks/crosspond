@@ -12,12 +12,12 @@
 //! tab's call takes its own queue and goes ahead. The table itself is a
 //! `RefCell` on the host's thread and no borrow of it is held across an await.
 //!
-//! **A ref outlives neither its page nor a change in it.** `close` drops the
-//! page and its refs; a change bumps the generation, so a ref of an older one
-//! is [`BrowserError::StaleRef`] rather than a wait for a node that moved. A
-//! ref names its generation (`e12@3`): a page that starts its numbering over
-//! after a navigation hands out `e12` again, and the old `e12` must name no
-//! node at all (issue #533).
+//! **A ref belongs to its element, not to one snapshot.** Reading the page
+//! again keeps the ref of every node still there, and gives a new number only
+//! to a new node; `close` drops the page and its refs, and a replaced document
+//! retires them all. A ref names its document's generation (`e12@3`), so a
+//! page that starts its numbering over after a navigation hands out `e12`
+//! again and the old `e12` still names no node at all (issues #533, #553).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use zeron_proto::browser::{
-    ACTIONS, BrowserCall, BrowserError, BrowserReply, MAX_WAIT_MS, Snapshot, TabInfo,
+    ACTIONS, BrowserCall, BrowserError, BrowserReply, MAX_WAIT_MS, Snapshot, StaleCause, TabInfo,
 };
 
 use crate::Page;
@@ -87,10 +87,13 @@ struct Tab {
     title: Option<String>,
     /// The last address the tab was sent to (the page's own `url` may lag it).
     url: String,
-    /// Bumped whenever the page moved on; a ref of an older generation is
-    /// stale.
+    /// Bumped when the page's document was replaced (a navigation, a reload,
+    /// a frame's document swap); a ref of an older generation is stale.
     generation: u64,
     refs: BTreeMap<String, Held>,
+    /// The page's own ref (`e12`) to the caller's (`e12@3`), so a snapshot
+    /// keeps the ref a node already has.
+    by_page: BTreeMap<String, String>,
     /// The page's own generation (`window.__zeronBrowser.generation`) the refs
     /// were read at.
     page_generation: u64,
@@ -201,8 +204,8 @@ impl Registry {
             .map(|tab| tab.page.clone())
     }
 
-    /// A tab whose page changed under a caller (a navigation, a DOM swap): its
-    /// refs are retired, and the next call with one is told to take a new one.
+    /// A tab whose page was replaced under a caller (a navigation): its refs
+    /// are retired, and the next call with one is told to take a new one.
     pub fn changed(&self, id: &str) {
         self.moved(id, None);
     }
@@ -245,9 +248,10 @@ impl Registry {
 
     /// The person let go: a caller may act on it again, with a new snapshot.
     pub fn release(&self, id: &str) {
+        // (Letting go is not the page moving: the refs of the page the person
+        // used are the ones that act again.)
         if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
             tab.taken_over = false;
-            tab.generation += 1;
             tab.url = tab.page.url();
         }
     }
@@ -311,7 +315,7 @@ impl Registry {
             "snapshot" => self.snapshot(&id, &action).await,
             "click" | "fill" | "press" | "scroll" => self.act(&id, &call, &action).await,
             "wait" => self.wait(&id, &call, &action).await,
-            "back" | "forward" | "reload" => self.go(&id, &action),
+            "back" | "forward" | "reload" => self.go(&id, &call, &action).await,
             "screenshot" => self.screenshot(&id, &call, &action),
             _ => self.status(&id, &action),
         }
@@ -379,6 +383,7 @@ impl Registry {
             url: url.to_owned(),
             generation: 1,
             refs: BTreeMap::new(),
+            by_page: BTreeMap::new(),
             page_generation: 0,
             taken_over: false,
             visible: true,
@@ -442,29 +447,24 @@ impl Registry {
             tab.url = url.to_owned();
         }
         page.settle(Duration::from_secs(5)).await;
+        let snapshot = if call.include_snapshot.unwrap_or(false) {
+            Some(self.take_snapshot(id).await?)
+        } else {
+            None
+        };
         self.touch(id);
         Ok(BrowserReply {
             action: action.to_owned(),
             tab: self.info(id),
+            snapshot,
+            changed: true,
             said: Some(format!("went to {url}")),
             ..Default::default()
         })
     }
 
     async fn snapshot(&self, id: &str, action: &str) -> Result<BrowserReply, BrowserError> {
-        self.check_page(id)?;
-        let page = self.page(id)?;
-        // (The refs' home first: a fresh page, or one that navigated since,
-        // has no `window.__zeronBrowser` until this runs. `BASE` returns at
-        // once where it is already there.)
-        page.evaluate(BASE)
-            .await
-            .map_err(|why| BrowserError::Refused { why })?;
-        let answer = page
-            .evaluate(SNAPSHOT)
-            .await
-            .map_err(|why| BrowserError::Refused { why })?;
-        let snapshot = self.read(id, &answer)?;
+        let snapshot = self.take_snapshot(id).await?;
         self.touch(id);
         Ok(BrowserReply {
             action: action.to_owned(),
@@ -475,6 +475,22 @@ impl Registry {
         })
     }
 
+    /// Read the page and keep its refs for the tab. The caller holds the
+    /// tab's queue; this is the same read `snapshot` and `includeSnapshot`
+    /// make.
+    async fn take_snapshot(&self, id: &str) -> Result<Snapshot, BrowserError> {
+        self.check_page(id)?;
+        let page = self.page(id)?;
+        page.evaluate(BASE)
+            .await
+            .map_err(|why| BrowserError::Refused { why })?;
+        let answer = page
+            .evaluate(SNAPSHOT)
+            .await
+            .map_err(|why| BrowserError::Refused { why })?;
+        self.read(id, &answer)
+    }
+
     /// Read an answer into a snapshot and keep its refs for the tab.
     fn read(&self, id: &str, answer: &str) -> Result<Snapshot, BrowserError> {
         let snapshot = parse_snapshot(id, answer).map_err(|why| BrowserError::Refused { why })?;
@@ -482,7 +498,12 @@ impl Registry {
         let Some(tab) = state.tabs.get_mut(id) else {
             return Err(BrowserError::NoSuchTab { tab: id.to_owned() });
         };
-        tab.generation += 1;
+        // (The page's own generation moved: its document was replaced, so
+        // every ref of the old one is stale. The first read only adopts the
+        // generation the page already had.)
+        if tab.page_generation != 0 && snapshot.page_generation != tab.page_generation {
+            tab.generation += 1;
+        }
         let generation = tab.generation;
         tab.page_generation = snapshot.page_generation;
         // (A page's own latest word on where it is: a snapshot is read from
@@ -491,24 +512,53 @@ impl Registry {
         if !snapshot.url.is_empty() {
             tab.url = snapshot.url.clone();
         }
-        tab.refs.clear();
+        // (A ref already handed out for a generation older than this one is
+        // not reused: it is stale until a new snapshot gives it a new name.)
+        let old: Vec<String> = tab
+            .refs
+            .iter()
+            .filter(|(_, held)| held.generation != generation)
+            .map(|(reference, _)| reference.clone())
+            .collect();
+        for reference in old {
+            tab.refs.remove(&reference);
+        }
+        tab.by_page
+            .retain(|_, reference| tab.refs.contains_key(reference));
         let mut snapshot = snapshot;
         for node in &mut snapshot.nodes {
-            // (The caller's ref names this snapshot's generation: the page is
-            // free to reuse `e12` for another node, and an `e12` of an older
-            // generation must never name it — issue #533.)
             let page_ref = std::mem::take(&mut node.reference);
-            node.reference = ref_at(&page_ref, generation);
-            tab.refs.insert(
-                node.reference.clone(),
-                Held {
-                    name: node.name.clone(),
-                    role: node.role.clone(),
-                    sensitive: is_sensitive(node),
-                    generation,
-                    page_ref,
-                },
-            );
+            let existing = tab
+                .by_page
+                .get(&page_ref)
+                .filter(|reference| tab.refs.contains_key(*reference))
+                .cloned();
+            let reference = match existing {
+                Some(reference) => reference,
+                None => {
+                    let reference = ref_at(&page_ref, generation);
+                    tab.by_page.insert(page_ref.clone(), reference.clone());
+                    tab.refs.insert(
+                        reference.clone(),
+                        Held {
+                            name: node.name.clone(),
+                            role: node.role.clone(),
+                            sensitive: is_sensitive(node),
+                            generation,
+                            page_ref,
+                        },
+                    );
+                    reference
+                }
+            };
+            // (The node the ref names is still there; this snapshot is the
+            // words a later act checks it against.)
+            if let Some(held) = tab.refs.get_mut(&reference) {
+                held.name = node.name.clone();
+                held.role = node.role.clone();
+                held.sensitive = is_sensitive(node);
+            }
+            node.reference = reference;
         }
         snapshot.generation = generation;
         Ok(snapshot)
@@ -552,12 +602,18 @@ impl Registry {
             Some(held) if held.generation == tab.generation => Ok(held.clone()),
             Some(_) => Err(BrowserError::StaleRef {
                 reference: reference.to_owned(),
+                cause: StaleCause::DocumentChanged,
+                current_generation: tab.generation,
             }),
             // (A ref whose generation is not this one names no node, whether
             // or not the page reused its number: it is stale, not unknown.)
-            None if generation_of(reference).is_some_and(|generation| generation != tab.generation) => {
+            None if generation_of(reference)
+                .is_some_and(|generation| generation != tab.generation) =>
+            {
                 Err(BrowserError::StaleRef {
                     reference: reference.to_owned(),
+                    cause: StaleCause::DocumentChanged,
+                    current_generation: tab.generation,
                 })
             }
             None => Err(BrowserError::UnknownRef {
@@ -590,7 +646,11 @@ impl Registry {
             .replace("%DIRECTION%", &quoted(call.direction.as_deref()))
             .replace(
                 "%CLEAR%",
-                if call.clear.unwrap_or(true) { "true" } else { "false" },
+                if call.clear.unwrap_or(true) {
+                    "true"
+                } else {
+                    "false"
+                },
             )
             .replace("%TIMES%", &number(call.times, 3))
             .replace("%AMOUNT%", &number(call.amount, 400))
@@ -624,9 +684,8 @@ impl Registry {
             }
         }
         // The page generation the refs were read at: the script refuses an
-        // act where the DOM has moved since (its own observer bumped it), so
-        // a ref of a page that changed is stale even before the registry
-        // hears of it.
+        // act where the page's document was replaced since, so a ref of an
+        // old document is stale even before the registry hears of it.
         let page_generation = self.page_generation(id);
         // (What the script acts on is the page's own ref, never the
         // generation-qualified one a caller holds.)
@@ -653,24 +712,47 @@ impl Registry {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("the page refused the action")
                 .to_owned();
-            // A node the page's own tree dropped is a stale ref, said so.
-            if why.contains("stale") {
-                self.changed(id);
-                if let Some(reference) = reference {
-                    return Err(BrowserError::StaleRef { reference });
+            // (The page says why the ref no longer names its node: the
+            // document was replaced, the node left, or the node changed. Only
+            // a replaced document retires every ref; a node that left retires
+            // its own.)
+            if let Some(cause) = result.get("stale").and_then(serde_json::Value::as_str) {
+                let page_generation = result
+                    .get("generation")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0);
+                let cause = match cause {
+                    "node-gone" => StaleCause::NodeRemoved,
+                    "node-changed" => StaleCause::NodeChanged,
+                    _ => StaleCause::DocumentChanged,
+                };
+                let reference = reference.unwrap_or_default();
+                match cause {
+                    StaleCause::DocumentChanged => self.document_moved(id, page_generation),
+                    StaleCause::NodeRemoved => self.forget_ref(id, &reference),
+                    StaleCause::NodeChanged => {}
                 }
+                return Err(BrowserError::StaleRef {
+                    reference,
+                    cause,
+                    current_generation: self.generation(id),
+                });
             }
             return Err(BrowserError::Refused { why });
         }
-        // (A click that navigated, or a press that submitted, retires the
-        // refs: the page says whether it moved.)
+        // (A click that navigated, or a press that submitted, may have moved
+        // the page: the answer says so, and a fresh snapshot can show it. The
+        // refs are not retired for that — a node still there still has its
+        // ref, and the next act checks it.)
         let changed = result
             .get("changed")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
-        if changed && matches!(action, "click" | "press") {
-            self.changed(id);
-        }
+        let snapshot = if call.include_snapshot.unwrap_or(false) {
+            Some(self.take_snapshot(id).await?)
+        } else {
+            None
+        };
         self.touch(id);
         let said = result
             .get("said")
@@ -686,7 +768,9 @@ impl Registry {
         Ok(BrowserReply {
             action: action.to_owned(),
             tab: self.info(id),
+            snapshot,
             said: Some(said),
+            changed,
             ..Default::default()
         })
     }
@@ -711,11 +795,9 @@ impl Registry {
         // is a better answer than waiting out the clock. A ref this snapshot
         // does not hold yet is still something to wait for.)
         if let Some(reference) = &reference
-            && matches!(self.held(id, reference), Err(BrowserError::StaleRef { .. }))
+            && let Err(error @ BrowserError::StaleRef { .. }) = self.held(id, reference)
         {
-            return Err(BrowserError::StaleRef {
-                reference: reference.clone(),
-            });
+            return Err(error);
         }
         let mut polls = 0;
         let found;
@@ -723,11 +805,14 @@ impl Registry {
             polls += 1;
             let found_now = match (&text, &reference) {
                 (Some(text), _) => {
-                    let script = Self::act_script(&BrowserCall {
-                        action: "text".into(),
-                        text: Some(text.clone()),
-                        ..Default::default()
-                    }, None);
+                    let script = Self::act_script(
+                        &BrowserCall {
+                            action: "text".into(),
+                            text: Some(text.clone()),
+                            ..Default::default()
+                        },
+                        None,
+                    );
                     page.evaluate(&script)
                         .await
                         .ok()
@@ -741,10 +826,13 @@ impl Registry {
                     .get(id)
                     .is_some_and(|tab| tab.refs.contains_key(reference)),
                 _ => {
-                    let script = Self::act_script(&BrowserCall {
-                        action: "settled".into(),
-                        ..Default::default()
-                    }, None);
+                    let script = Self::act_script(
+                        &BrowserCall {
+                            action: "settled".into(),
+                            ..Default::default()
+                        },
+                        None,
+                    );
                     page.evaluate(&script)
                         .await
                         .ok()
@@ -762,7 +850,9 @@ impl Registry {
         let said = match (&text, &reference, found) {
             (_, _, false) => format!("waited {} ms, and it did not come", call.wait_ms()),
             (Some(text), _, true) => format!("`{text}` appeared ({polls} polls)"),
-            (None, Some(reference), true) => format!("`{reference}` is in the page ({polls} polls)"),
+            (None, Some(reference), true) => {
+                format!("`{reference}` is in the page ({polls} polls)")
+            }
             (None, None, true) => format!("the page settled ({polls} polls)"),
         };
         Ok(BrowserReply {
@@ -773,7 +863,12 @@ impl Registry {
         })
     }
 
-    fn go(&self, id: &str, action: &str) -> Result<BrowserReply, BrowserError> {
+    async fn go(
+        &self,
+        id: &str,
+        call: &BrowserCall,
+        action: &str,
+    ) -> Result<BrowserReply, BrowserError> {
         self.check_page(id)?;
         let page = self.page(id)?;
         match action {
@@ -783,10 +878,17 @@ impl Registry {
         }
         .map_err(|why| BrowserError::Refused { why })?;
         self.changed(id);
+        let snapshot = if call.include_snapshot.unwrap_or(false) {
+            Some(self.take_snapshot(id).await?)
+        } else {
+            None
+        };
         self.touch(id);
         Ok(BrowserReply {
             action: action.to_owned(),
             tab: self.info(id),
+            snapshot,
+            changed: true,
             said: Some(match action {
                 "back" => "went back".to_owned(),
                 "forward" => "went forward".to_owned(),
@@ -825,6 +927,36 @@ impl Registry {
             .tabs
             .get(id)
             .map_or(0, |tab| tab.page_generation)
+    }
+
+    /// The tab's live ref generation (the one a new snapshot's refs carry).
+    fn generation(&self, id: &str) -> u64 {
+        self.state
+            .borrow()
+            .tabs
+            .get(id)
+            .map_or(0, |tab| tab.generation)
+    }
+
+    /// The page's own document moved on: every ref of the old one is stale,
+    /// and the live generation names the new one.
+    fn document_moved(&self, id: &str, page_generation: u64) {
+        if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id)
+            && page_generation != 0
+            && page_generation != tab.page_generation
+        {
+            tab.page_generation = page_generation;
+            tab.generation += 1;
+        }
+    }
+
+    /// A node that left the page: only its own ref is gone.
+    fn forget_ref(&self, id: &str, reference: &str) {
+        if let Some(tab) = self.state.borrow_mut().tabs.get_mut(id) {
+            if let Some(held) = tab.refs.remove(reference) {
+                tab.by_page.remove(&held.page_ref);
+            }
+        }
     }
 
     fn status(&self, id: &str, action: &str) -> Result<BrowserReply, BrowserError> {

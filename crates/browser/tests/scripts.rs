@@ -36,7 +36,7 @@ class Node_ {
     this.type = '';
     this.form = null;
   }
-  get isConnected() { return true; }
+  get isConnected() { return this.connected !== false; }
   getAttribute(name) { return this.attributes.has(name) ? this.attributes.get(name) : null; }
   setAttribute(name, value) { this.attributes.set(name, String(value)); }
   hasAttribute(name) { return this.attributes.has(name); }
@@ -120,23 +120,40 @@ const run = (script) => eval(script);
 run(BASE);
 const first = JSON.parse(run(SNAPSHOT));
 results.push({ what: 'snapshot', nodes: first.nodes.map((n) => ({ ref: n.ref, role: n.role, name: n.name, sensitive: n.sensitive, states: n.states, kind: n.kind })), generation: first.generation });
-// The Save button's ref, clicked.
-const saveNode = first.nodes.find((n) => n.name === 'Save');
-const clicked = JSON.parse(run(window.__substitute(ACT, { action: 'click', ref: saveNode.ref, generation: first.generation })));
+// A second snapshot is not a new generation: the nodes still in the page keep
+// the refs they had, and those refs still act.
+const second = JSON.parse(run(SNAPSHOT));
+const firstSave = first.nodes.find((n) => n.name === 'Save');
+const secondSave = second.nodes.find((n) => n.name === 'Save');
+results.push({ what: 'stable', sameGeneration: second.generation === first.generation, sameRef: secondSave.ref === firstSave.ref, nodes: second.nodes.length });
+const clicked = JSON.parse(run(window.__substitute(ACT, { action: 'click', ref: firstSave.ref, generation: first.generation })));
 results.push({ what: 'click', ok: clicked.ok, changed: clicked.changed, said: clicked.said });
-// The DOM moved (the observer's bump): the same generation's refs are stale.
+// The element is still there but now says something else: the ref is stale
+// because its node changed, not because a snapshot was taken.
+saveButton.childNodes = [{ nodeType: 3, textContent: 'Delete' }];
+saveButton.textContent = 'Delete';
+const changedNode = JSON.parse(run(window.__substitute(ACT, { action: 'click', ref: firstSave.ref, generation: second.generation })));
+results.push({ what: 'changed', ok: changedNode.ok, error: changedNode.error, stale: changedNode.stale, generation: changedNode.generation });
+// A node that left the page: the ref is stale because the node is gone, and
+// the live generation is named.
+saveButton.connected = false;
+const gone = JSON.parse(run(window.__substitute(ACT, { action: 'click', ref: firstSave.ref, generation: second.generation })));
+results.push({ what: 'gone', ok: gone.ok, error: gone.error, stale: gone.stale, generation: gone.generation });
+saveButton.connected = true;
+// The document was replaced (a navigation, as `bump` stands in for): every
+// ref of the old document is stale.
 window.__zeronBrowser.bump();
-const after = JSON.parse(run(window.__substitute(ACT, { action: 'click', ref: saveNode.ref, generation: first.generation })));
-results.push({ what: 'stale', ok: after.ok, error: after.error });
+const after = JSON.parse(run(window.__substitute(ACT, { action: 'click', ref: firstSave.ref, generation: second.generation })));
+results.push({ what: 'stale', ok: after.ok, error: after.error, stale: after.stale, generation: after.generation });
 // A fill at the password field's ref is the caller's to refuse: the page's
 // script types what it is told, so the check is the registry's — but its
 // snapshot must still say the node is a person's.
 const secret = first.nodes.find((n) => n.name === 'Password');
 results.push({ what: 'password', sensitive: secret.sensitive, states: secret.states, kind: secret.kind });
-// A fresh snapshot after the bump: the refs are new, and the generation
-// moved.
-const second = JSON.parse(run(SNAPSHOT));
-results.push({ what: 'again', generation: second.generation, nodes: second.nodes.length });
+// A fresh snapshot after the document moved: the refs are new, and the
+// generation moved.
+const third = JSON.parse(run(SNAPSHOT));
+results.push({ what: 'again', generation: third.generation, nodes: third.nodes.length });
 // The polls a `wait` runs name no ref: armed at `null` they are never stale
 // (a poll armed at a generation of its own would answer "refs went stale"
 // on every page whose generation is not that one).
@@ -202,7 +219,8 @@ window.__substitute = (script, { action, ref, text, generation }) => {
         output.status.success(),
         "the scripts did not run: {stderr}\n{stdout}"
     );
-    let results: serde_json::Value = serde_json::from_str(stdout.trim()).expect("the run's results");
+    let results: serde_json::Value =
+        serde_json::from_str(stdout.trim()).expect("the run's results");
 
     // A snapshot reads the page: the heading, Save and the password field,
     // each with a ref; the password marked a person's.
@@ -211,44 +229,116 @@ window.__substitute = (script, { action, ref, text, generation }) => {
     let nodes = snapshot["nodes"].as_array().unwrap();
     assert!(nodes.len() >= 3, "the page's nodes: {nodes:?}");
     assert!(
-        nodes.iter().any(|node| node["name"] == "Save" && node["role"] == "button"),
+        nodes
+            .iter()
+            .any(|node| node["name"] == "Save" && node["role"] == "button"),
         "the Save button is a node: {nodes:?}"
     );
-    let password = nodes.iter().find(|node| node["name"] == "Password").expect("the password field");
+    let password = nodes
+        .iter()
+        .find(|node| node["name"] == "Password")
+        .expect("the password field");
     assert_eq!(password["sensitive"], true);
-    assert!(password["states"].as_array().unwrap().iter().any(|state| state == "password"));
+    assert!(
+        password["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|state| state == "password")
+    );
     assert_eq!(password["kind"], "password", "the field's kind: {password}");
     assert!(snapshot["generation"].as_u64().unwrap_or(0) > 0);
     let generation = snapshot["generation"].as_u64().unwrap();
 
-    // A click at the button's ref acts, and says the page changed.
-    let click = &results[1];
-    assert_eq!(click["ok"], true, "the click: {click}");
-    assert_eq!(click["said"], "clicked ".to_owned() + nodes.iter().find(|n| n["name"] == "Save").unwrap()["ref"].as_str().unwrap());
+    // A second snapshot is the same generation, and the Save button's ref is
+    // the one the first snapshot gave: a snapshot does not retire refs.
+    let stable = &results[1];
+    assert_eq!(
+        stable["sameGeneration"], true,
+        "a snapshot advanced the page generation: {stable}"
+    );
+    assert_eq!(
+        stable["sameRef"], true,
+        "a snapshot reissued a stable node's ref: {stable}"
+    );
 
-    // After the DOM moved, the same generation's ref is stale.
-    let stale = &results[2];
-    assert_eq!(stale["ok"], false, "a ref after the DOM moved: {stale}");
-    assert!(stale["error"].as_str().unwrap_or_default().contains("stale"), "{stale}");
+    // The first snapshot's ref still acts after the second snapshot.
+    let click = &results[2];
+    assert_eq!(click["ok"], true, "the click after a re-snapshot: {click}");
+    assert_eq!(
+        click["said"],
+        "clicked ".to_owned()
+            + nodes.iter().find(|n| n["name"] == "Save").unwrap()["ref"]
+                .as_str()
+                .unwrap()
+    );
+
+    // The same element with a different name is its node changing, not the
+    // snapshot.
+    let changed = &results[3];
+    assert_eq!(
+        changed["ok"], false,
+        "an element whose name changed: {changed}"
+    );
+    assert_eq!(changed["stale"], "node-changed", "{changed}");
+
+    // A node that left the page: stale for that reason, with the live
+    // generation named.
+    let gone = &results[4];
+    assert_eq!(gone["ok"], false, "a node that left the page: {gone}");
+    assert_eq!(gone["stale"], "node-gone", "{gone}");
+    assert_eq!(gone["generation"].as_u64().unwrap(), generation, "{gone}");
+
+    // A replaced document retires every ref of the old one.
+    let stale = &results[5];
+    assert_eq!(
+        stale["ok"], false,
+        "a ref after the document moved: {stale}"
+    );
+    assert_eq!(stale["stale"], "document-changed", "{stale}");
+    assert!(
+        stale["generation"].as_u64().unwrap() > generation,
+        "{stale}"
+    );
 
     // A fresh snapshot has a later generation and its nodes again.
-    let again = &results[4];
-    assert!(again["generation"].as_u64().unwrap() > generation, "a new snapshot's generation: {again}");
+    let again = &results[7];
+    assert!(
+        again["generation"].as_u64().unwrap() > generation,
+        "a new snapshot's generation: {again}"
+    );
     assert!(again["nodes"].as_u64().unwrap() >= 3);
 
     // A `wait`'s polls name no ref, so they are unarmed (`null`) and are
     // never refused on a generation: `wait` works on a page whose
     // generation has moved.
-    let wait_text = &results[5];
+    let wait_text = &results[8];
     assert_eq!(wait_text["ok"], true, "an unarmed text poll: {wait_text}");
-    assert_eq!(wait_text["found"], true, "the text is on the page: {wait_text}");
+    assert_eq!(
+        wait_text["found"], true,
+        "the text is on the page: {wait_text}"
+    );
     assert!(wait_text["page"].as_u64().unwrap() >= 1);
-    let wait_settled = &results[6];
-    assert_eq!(wait_settled["ok"], true, "an unarmed settled poll: {wait_settled}");
-    assert_eq!(wait_settled["found"], true, "a page that is complete has settled: {wait_settled}");
+    let wait_settled = &results[9];
+    assert_eq!(
+        wait_settled["ok"], true,
+        "an unarmed settled poll: {wait_settled}"
+    );
+    assert_eq!(
+        wait_settled["found"], true,
+        "a page that is complete has settled: {wait_settled}"
+    );
     // (Armed at a stale generation the same poll is refused — the bug the
     // fix removed, and what a test that only armed it would see.)
-    let wait_stale = &results[7];
-    assert_eq!(wait_stale["ok"], false, "a poll armed at a stale generation: {wait_stale}");
-    assert!(wait_stale["error"].as_str().unwrap_or_default().contains("stale"));
+    let wait_stale = &results[10];
+    assert_eq!(
+        wait_stale["ok"], false,
+        "a poll armed at a stale generation: {wait_stale}"
+    );
+    assert!(
+        wait_stale["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("stale")
+    );
 }

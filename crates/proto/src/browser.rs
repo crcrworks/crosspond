@@ -16,10 +16,11 @@
 //!   and a few states, and the host says when it cut the tree
 //!   ([`Snapshot::truncated`]). A page of a thousand links is a page of a
 //!   thousand lines only if the host was asked for them.
-//! - **A ref is a snapshot's, not a selector's.** Frames, roles and names were
-//!   read in the page the snapshot came from, and the host drops them all when
-//!   that page changes ([`crate::Registry::on_page_changed`]): a stale ref is
-//!   refused in words that say it went stale, never quietly acted on.
+//! - **A ref is its element's, not a selector's.** Frames, roles and names
+//!   were read in the page the snapshot came from; a new snapshot keeps the
+//!   ref of a node still there, and only a replaced document or a node that
+//!   left (or changed) makes it stale. A stale ref is refused with its cause
+//!   and the live generation, never quietly resolved to another element.
 
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +73,10 @@ pub struct BrowserCall {
     pub text_as: Option<String>,
     /// `screenshot`: the longest side of the picture, in pixels.
     pub max_side: Option<u32>,
+    /// An act or a navigation: also answer with a fresh snapshot, in the same
+    /// reply (default: false). The snapshot after an act is what a caller
+    /// would otherwise ask for as a second call.
+    pub include_snapshot: Option<bool>,
 }
 
 impl BrowserCall {
@@ -125,10 +130,10 @@ pub struct TabInfo {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Node {
-    /// The ref (`e12@3`: the page's `e12` in this snapshot's generation),
-    /// valid until the page changes. A page starts its numbering over after a
-    /// navigation, so a ref of an older generation names no node, even when
-    /// the page hands out the same number again.
+    /// The ref (`e12@3`: the page's `e12` in its document's generation),
+    /// valid while the element it names is in the page. Another snapshot
+    /// keeps it; a replaced document gives it a new generation, and the old
+    /// one names no node even when the page hands out the same number again.
     pub reference: String,
     /// The ARIA role (`button`, `textbox`, `link`), else the element's name.
     pub role: String,
@@ -155,11 +160,11 @@ pub struct Node {
 pub struct Snapshot {
     /// The tab it was taken from.
     pub tab: String,
-    /// This snapshot's refs' generation: every ref in it is this one's.
+    /// The live ref generation: every ref in this snapshot is this one's.
     pub generation: u64,
-    /// The page's own generation when it was read
-    /// (`window.__zeronBrowser.generation`): a later DOM swap bumps it, and
-    /// an act at a ref of an older one is stale.
+    /// The page's own document generation when it was read
+    /// (`window.__zeronBrowser.generation`): a replaced document bumps it,
+    /// and an act at a ref of an older one is stale.
     #[serde(default)]
     pub page_generation: u64,
     /// Its address and title at the moment it was read.
@@ -184,13 +189,19 @@ pub struct BrowserReply {
     /// The tab the answer is about.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tab: Option<TabInfo>,
-    /// A snapshot's nodes (`snapshot`, and after an action that changed the
-    /// page enough that refs went stale).
+    /// A snapshot's nodes (`snapshot`, or a fresh one an act asked for with
+    /// `includeSnapshot`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<Snapshot>,
     /// What happened, in one line ("clicked e12", "waited 400 ms").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    /// Whether the page may have moved as a result (`click`, `fill`,
+    /// `press`): true says look at what is there now, not that the refs are
+    /// retired. A snapshot is what shows the change; `includeSnapshot` asks
+    /// for it in this reply.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changed: bool,
     /// A screenshot's PNG, base64 (`screenshot`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub png: Option<String>,
@@ -208,9 +219,16 @@ pub enum BrowserError {
     /// No tab of that name belongs to the caller.
     #[serde(rename_all = "camelCase")]
     NoSuchTab { tab: String },
-    /// A ref from a snapshot the page has since replaced.
+    /// A ref that no longer names a node: its document was replaced, it left
+    /// the page, or the element it named changed enough that acting on it
+    /// would be a guess. `current_generation` is the live generation, which a
+    /// new snapshot's refs carry (`e12@<current_generation>`).
     #[serde(rename_all = "camelCase")]
-    StaleRef { reference: String },
+    StaleRef {
+        reference: String,
+        cause: StaleCause,
+        current_generation: u64,
+    },
     /// A ref no snapshot ever handed out.
     #[serde(rename_all = "camelCase")]
     UnknownRef { reference: String },
@@ -234,9 +252,10 @@ impl std::fmt::Display for BrowserError {
             Self::NoSuchTab { tab } => {
                 write!(f, "no tab `{tab}` of this chat: list the tabs, or open one")
             }
-            Self::StaleRef { reference } => write!(
+            Self::StaleRef { reference, cause, current_generation } => write!(
                 f,
-                "ref `{reference}` is stale: the page changed or navigated since that snapshot — take a new one"
+                "ref `{reference}` is stale: {}. The live generation is {current_generation} (`e12@{current_generation}`): take a new snapshot and use its refs, once",
+                cause.words()
             ),
             Self::UnknownRef { reference } => {
                 write!(f, "ref `{reference}` is not one this tab's snapshot gave")
@@ -259,6 +278,31 @@ impl std::fmt::Display for BrowserError {
 }
 
 impl std::error::Error for BrowserError {}
+
+/// Why a ref is stale: the page replaced its document, the node left it, or
+/// the node at that ref no longer says what the snapshot read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StaleCause {
+    /// The page loaded another document (a navigation, a reload, a frame's
+    /// document swap): every ref of the old one is gone.
+    DocumentChanged,
+    /// The element the ref named is no longer in the page.
+    NodeRemoved,
+    /// The element is there, but its role or name is not the one the snapshot
+    /// read: acting would guess what the caller meant.
+    NodeChanged,
+}
+
+impl StaleCause {
+    fn words(self) -> &'static str {
+        match self {
+            Self::DocumentChanged => "the page loaded another document",
+            Self::NodeRemoved => "the element it named left the page",
+            Self::NodeChanged => "the element it named changed",
+        }
+    }
+}
 
 /// The verb names, in the order a caller reads them.
 pub const ACTIONS: &[&str] = &[
