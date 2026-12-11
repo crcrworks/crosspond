@@ -58,20 +58,31 @@ pub fn compose(identity: &Bot, home: &Path, library: &SkillLibrary) -> Result<Sp
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut problems: Vec<String> = Vec::new();
 
-    if home.is_dir() {
+    // The home itself is a root too: a linked home is not the bot's folder.
+    if regular_dir(home).is_some() {
         for name in HOME_FILES {
             add_file(&mut files, home, &home.join(name))?;
         }
-        collect_regular(&mut files, home, &home.join(MEMORY_DIR), &mut |relative| {
-            relative.ends_with(".md")
-        })?;
+        // Every allow-listed directory root must itself be a real directory:
+        // `read_dir` follows a symlinked root, and a home with `memory` linked
+        // elsewhere would then bundle files from outside the home. The roots
+        // are checked with `symlink_metadata`, exactly as their entries are.
+        if let Some(memory) = regular_dir(&home.join(MEMORY_DIR)) {
+            collect_regular(&mut files, home, &memory, &mut |relative| {
+                relative.ends_with(".md")
+            })?;
+        }
         // Private skills: the folders a person or a bot put in the home. A
         // link (a shared skill's activation) is not private and is not read
         // through: its definition is added below, by content.
-        collect_regular(&mut files, home, &home.join(SKILLS_DIR), &mut |_| true)?;
+        if let Some(skills) = regular_dir(&home.join(SKILLS_DIR)) {
+            collect_regular(&mut files, home, &skills, &mut |_| true)?;
+        }
         // The workflow pairs, top-level only: a workflow is a file the engine
         // reads, not an arbitrary tree.
-        if let Ok(entries) = std::fs::read_dir(home.join(WORKFLOWS_DIR)) {
+        if let Some(workflows) = regular_dir(&home.join(WORKFLOWS_DIR))
+            && let Ok(entries) = std::fs::read_dir(&workflows)
+        {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
@@ -97,7 +108,14 @@ pub fn compose(identity: &Bot, home: &Path, library: &SkillLibrary) -> Result<Sp
             ));
             continue;
         }
-        let dir = library.dir(id);
+        // The library entry must be a real directory too: its files travel by
+        // content, and a link out of the library is not this device's copy.
+        let Some(dir) = regular_dir(&library.dir(id)) else {
+            problems.push(format!(
+                "the shared skill `{id}` is not a regular folder in this device's library"
+            ));
+            continue;
+        };
         if !dir.join(SKILL_FILE).is_file() {
             problems.push(format!(
                 "the shared skill `{id}` is not in this device's library"
@@ -284,6 +302,14 @@ fn add_file(files: &mut BTreeMap<String, Vec<u8>>, home: &Path, path: &Path) -> 
     Ok(())
 }
 
+/// `path` when it is a real directory (not a symlink, not a file): the guard
+/// every allow-listed root passes before it is descended, because `read_dir`
+/// would otherwise follow a link and read outside the home.
+fn regular_dir(path: &Path) -> Option<PathBuf> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    metadata.is_dir().then(|| path.to_path_buf())
+}
+
 /// Every regular file under `dir` whose home-relative path passes `keep`,
 /// keyed by its `/`-joined relative path. Links are skipped, so nothing can
 /// reach outside the home through one.
@@ -459,6 +485,63 @@ mod tests {
         );
         assert!(copy.join(".agents/skills/review/SKILL.md").is_file());
         assert!(!copy.join(".env").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_root_is_not_descended() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("bots").join("ada");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("BOTS.md"), "be careful").unwrap();
+        // Three allow-listed roots, each a link to a folder outside the home.
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(outside.join("skills").join("mine")).unwrap();
+        std::fs::write(outside.join("secret.md"), "not the bot's").unwrap();
+        std::fs::write(outside.join("workflow.yaml"), "id: outside").unwrap();
+        std::fs::write(outside.join("skills").join("mine").join("SKILL.md"), "outside").unwrap();
+        for (link, target) in [
+            ("memory", &outside),
+            (".agents", &outside),
+            ("workflows", &outside),
+        ] {
+            if link == ".agents" {
+                std::fs::create_dir_all(home.join(".agents")).unwrap();
+                std::os::unix::fs::symlink(outside.join("skills"), home.join(".agents/skills"))
+                    .unwrap();
+                continue;
+            }
+            std::os::unix::fs::symlink(target, home.join(link)).unwrap();
+        }
+
+        let library = SkillLibrary::new(dir.path());
+        let bundle = compose(&bot(&[]), &home, &library).expect("the bundle");
+        let paths: Vec<&str> = bundle.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec!["BOTS.md"], "only the home's own file travels: {paths:?}");
+    }
+
+    #[test]
+    fn too_many_files_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("bots").join("ada");
+        std::fs::create_dir_all(home.join("memory")).unwrap();
+        std::fs::write(home.join("BOTS.md"), "be careful").unwrap();
+        for index in 0..SPAWN_BUNDLE_MAX_FILES {
+            std::fs::write(
+                home.join("memory").join(format!("topic-{index}.md")),
+                format!("topic {index}"),
+            )
+            .unwrap();
+        }
+        let library = SkillLibrary::new(dir.path());
+        // BOTS.md + the topics is one over the count limit.
+        let error = compose(&bot(&[]), &home, &library).expect_err("over the file count");
+        assert!(
+            error.contains(&format!(
+                "the limit is {SPAWN_BUNDLE_MAX_FILES}"
+            )),
+            "{error}"
+        );
     }
 
     #[test]

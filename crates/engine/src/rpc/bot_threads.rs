@@ -451,16 +451,13 @@ impl EngineRpc {
         let subbot = self.resolve_subbot(&bot, subbot.as_deref())?;
         let distinctive = !subbot.is_worker();
         if distinctive
-            && subbot.device_id != placement
-            && subbot.device_id != self.doc_host.device_id()
+            && let Some(reason) = subbot_placement_refusal(
+                &subbot,
+                &placement,
+                self.doc_host.device_id(),
+            )
         {
-            return Err(RpcError::Failed(format!(
-                "subbot {} has its home on {}: a thread running as it runs there, or is bundled \
-                 from the engine that holds its home — place the thread on that device, or spawn \
-                 it as a subbot of this one",
-                subbot.name.trim(),
-                subbot.device_id
-            )));
+            return Err(RpcError::Failed(reason));
         }
         // Where it works: the project the bot named (one of its links), else the
         // conversation's own. A thread with no project inherits its parent's
@@ -1064,4 +1061,68 @@ pub(super) fn calling_chat() -> Option<String> {
 
 fn failed(error: crate::EngineError) -> RpcError {
     RpcError::Failed(error.to_string())
+}
+
+/// ADR 0046's placement rule, as a value (ADR 0084 §5 narrowed it): a subbot
+/// may run where its home is, and a mesh target may run it from a bundle when
+/// its home is on the engine doing the spawning. A home on any other device is
+/// refused by name. `None` allows it.
+fn subbot_placement_refusal(
+    subbot: &zeron_proto::Subbot,
+    placement: &str,
+    home_device: &str,
+) -> Option<String> {
+    if subbot.device_id == placement || subbot.device_id == home_device {
+        return None;
+    }
+    Some(format!(
+        "subbot {} has its home on {}: a thread running as it runs there, or is bundled \
+         from the engine that holds its home — place the thread on that device, or spawn \
+         it as a subbot of this one",
+        subbot.name.trim(),
+        subbot.device_id
+    ))
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::subbot_placement_refusal;
+
+    fn subbot(device: &str) -> zeron_proto::Subbot {
+        let mut row = zeron_proto::Subbot::worker(&zeron_proto::Bot {
+            id: "ada".into(),
+            name: "Ada".into(),
+            device_id: "device-a".into(),
+            home: None,
+            backend: zeron_proto::BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: None,
+                reasoning: None,
+            },
+            conversation_chat_id: None,
+            projects: Vec::new(),
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            thread_limits: Default::default(),
+            send_mode: None,
+            created_at: chrono::Utc::now(),
+            updated_at: None,
+            archived_at: None,
+        });
+        row.id = "scout".into();
+        row.name = "Scout".into();
+        row.device_id = device.into();
+        row
+    }
+
+    #[test]
+    fn a_subbot_runs_where_its_home_is_or_from_this_engines_bundle() {
+        // On the same device, and bundled to a mesh target from this engine.
+        assert!(subbot_placement_refusal(&subbot("device-a"), "device-a", "device-a").is_none());
+        assert!(subbot_placement_refusal(&subbot("device-a"), "device-b", "device-a").is_none());
+        // A third device's home still refuses by name, with the device in it.
+        let refused = subbot_placement_refusal(&subbot("device-c"), "device-b", "device-a")
+            .expect("a third device's home is refused");
+        assert!(refused.contains("Scout") && refused.contains("device-c"), "{refused}");
+    }
 }

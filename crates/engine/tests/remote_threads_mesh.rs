@@ -2325,3 +2325,141 @@ async fn a_missing_mcp_server_is_named_not_dropped_silently() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_payload_that_does_not_verify_is_a_refused_receipt() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    // A spawn whose bundle was tampered in flight: the target verifies before
+    // it writes, refuses the intent, and starts nothing.
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect("a first spawn supplies the intent's shape");
+    let intent = a
+        .core()
+        .doc_host
+        .spawn_intents()
+        .unwrap()
+        .get(spawned["spawnId"].as_str().unwrap())
+        .expect("the parent's intent")
+        .intent;
+    let mut tampered = intent.clone();
+    tampered.spawn_id = "spawn-tampered".into();
+    tampered.message_id = "message-tampered".into();
+    let mut bundle = compose_for(&a, S4_BOT);
+    let file = bundle.files.first_mut().expect("the bundle has a file");
+    file.bytes = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        b"tampered bytes",
+    );
+
+    let receipt = call_peer(
+        &a,
+        &b.core().device_id,
+        zeron_rpc::methods::ACCEPT_SPAWN_INTENT,
+        json!({ "intent": tampered, "bundle": bundle }),
+    )
+    .await
+    .expect("the target answers a refusal");
+    assert_eq!(receipt["accepted"], json!(false));
+    assert!(
+        receipt["refusal"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("did not verify")),
+        "the refusal names the failed verification: {receipt}"
+    );
+    // No chat, no run, and no identity copy for the refused spawn.
+    assert!(
+        b.core()
+            .workspace
+            .chat("thread-spawn-tampered")
+            .unwrap()
+            .is_none(),
+        "a refused payload starts no chat"
+    );
+    assert!(!thread_copy(&b, S4_BOT, "spawn-tampered").exists());
+    assert_eq!(
+        b.core()
+            .workspace
+            .spawn_receipt("spawn-tampered")
+            .unwrap()
+            .expect("the refused receipt")
+            .accepted,
+        false
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_subbot_whose_home_is_here_bundles_to_the_target() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    rpc(
+        &a,
+        zeron_rpc::methods::CREATE_SUBBOT,
+        json!({
+            "subbotId": "scout",
+            "name": "Scout",
+            "scope": "own",
+            "ownerBotId": S4_BOT,
+            "model": { "inheritParent": true },
+        }),
+    )
+    .await
+    .expect("createSubbot");
+    let home = bot_home(&a, "scout");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join("BOTS.md"), "You are Scout, a careful reader.\n").unwrap();
+
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b", "subbot": "scout" }),
+    )
+    .await
+    .expect("a subbot home on this engine bundles to the target");
+    let spawn_id = spawned["spawnId"].as_str().unwrap().to_string();
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    wait_for_peer_sync(
+        || thread_copy(&b, "scout", &spawn_id).join("BOTS.md").is_file(),
+        "the subbot's identity copy on the target",
+    )
+    .await;
+    assert_eq!(
+        std::fs::read_to_string(thread_copy(&b, "scout", &spawn_id).join("BOTS.md")).unwrap(),
+        "You are Scout, a careful reader.\n"
+    );
+    wait_for_peer_sync(
+        || b.core().workspace.chat(&child).ok().flatten().is_some_and(|chat| {
+            chat.device_id == "device-b" && chat.subbot_id.as_deref() == Some("scout")
+        }),
+        "the target to make the subbot's child chat",
+    )
+    .await;
+    wait_for_peer_sync(
+        || user_briefs(&b, &child, S4_BRIEF) == 1,
+        "the target to run the subbot's brief",
+    )
+    .await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+}

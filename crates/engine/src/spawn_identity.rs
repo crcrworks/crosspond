@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -39,15 +40,19 @@ pub struct SpawnIdentity {
 }
 
 /// The store beside the spawn accept state: `{store root}/spawns`.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct SpawnIdentities {
     root: PathBuf,
+    /// The index is one file shared by every spawn: its read-modify-write is
+    /// serialized here, so two accepts landing together cannot lose an entry.
+    index_lock: Mutex<()>,
 }
 
 impl SpawnIdentities {
     pub fn open(store_root: &Path) -> Self {
         Self {
             root: store_root.join("spawns"),
+            index_lock: Mutex::new(()),
         }
     }
 
@@ -76,6 +81,10 @@ impl SpawnIdentities {
             &path,
             &serde_json::to_vec(identity).map_err(std::io::Error::other)?,
         )?;
+        let _guard = self
+            .index_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut index = self.index();
         index.insert(identity.chat_id.clone(), identity.spawn_id.clone());
         write_atomic(
@@ -84,23 +93,22 @@ impl SpawnIdentities {
         )
     }
 
-    /// Every identity this device holds, from the index when it is readable
-    /// and by scanning the spawn directories when it is not.
+    /// Every identity this device holds: the index, plus a scan of the spawn
+    /// directories so an entry a lost read-modify-write dropped is still found
+    /// at boot. The records themselves are the truth, the index is the shortcut.
     pub fn all(&self) -> Vec<SpawnIdentity> {
-        let index = self.index();
-        if !index.is_empty() {
-            return index
-                .values()
-                .filter_map(|spawn_id| self.read(spawn_id))
-                .collect();
+        let mut spawn_ids: std::collections::BTreeSet<String> =
+            self.index().into_values().collect();
+        if let Ok(entries) = std::fs::read_dir(&self.root) {
+            for entry in entries.flatten() {
+                if entry.path().is_dir() {
+                    spawn_ids.insert(entry.file_name().to_string_lossy().into_owned());
+                }
+            }
         }
-        let Ok(entries) = std::fs::read_dir(&self.root) else {
-            return Vec::new();
-        };
-        let mut out: Vec<SpawnIdentity> = entries
-            .flatten()
-            .filter(|entry| entry.path().is_dir())
-            .filter_map(|entry| self.read(&entry.file_name().to_string_lossy()))
+        let mut out: Vec<SpawnIdentity> = spawn_ids
+            .iter()
+            .filter_map(|spawn_id| self.read(spawn_id))
             .collect();
         out.sort_by(|a, b| a.spawn_id.cmp(&b.spawn_id));
         out

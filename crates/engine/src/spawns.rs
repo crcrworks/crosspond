@@ -398,7 +398,13 @@ impl Spawns {
             ));
         }
 
-        // The chat row, authored here because the target hosts it.
+        // The chat row, authored here because the target hosts it. Its folder
+        // is the copy a thread without a project works in — never the parent's
+        // home path the intent carried — and the checkout when it has one.
+        let chat_cwd = match intent.space {
+            Some(_) => intent.cwd.clone(),
+            None => Some(home.to_string_lossy().into_owned()),
+        };
         if workspace.chat(&chat_id)?.is_none() {
             let space_id = intent.space.as_ref().map(|space| space.id.clone());
             let config = crate::bots::conversation_config(&intent.binding);
@@ -409,7 +415,7 @@ impl Spawns {
                     Some(&self.inner.device_id),
                     Some(&self.inner.device_id),
                     Some(config),
-                    intent.cwd.clone(),
+                    chat_cwd,
                     Some(intent.parent_chat_id.clone()),
                     Some(zeron_proto::ChildKind::Subagent),
                 )
