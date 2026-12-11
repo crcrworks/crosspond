@@ -1195,16 +1195,16 @@ fn full_registry() -> HarnessRegistry {
         Box::new(|| Ok(Arc::new(zeron_harness::CursorHarness::new()) as Arc<dyn Harness>)),
     );
     // Devin over ACP (`devin acp`), same lazy pattern: the static descriptor
-    // mirrors AcpHarness::devin() exactly. No steering extension (turn
-    // boundaries) and no effort ladder — Devin bakes effort into the
-    // advertised model ids instead of a `thought_level` option.
+    // mirrors AcpHarness::devin() exactly. A steer preempts the generation and
+    // continues the turn (step boundary); no effort ladder — Devin bakes
+    // effort into the advertised model ids instead of a `thought_level` option.
     registry.register_lazy(
         HarnessDescriptor {
             icon: None,
             id: HarnessId::Devin,
             name: "Devin".into(),
             supports_steering: true,
-            steering_mode: SteeringMode::TurnBoundary,
+            steering_mode: SteeringMode::StepBoundary,
             reasoning_levels: Vec::new(),
             installed: true,
             can_install: false,
@@ -1216,16 +1216,16 @@ fn full_registry() -> HarnessRegistry {
         Box::new(|| Ok(Arc::new(zeron_harness::AcpHarness::devin()) as Arc<dyn Harness>)),
     );
     // Grok Build over ACP, same lazy pattern: the static descriptor mirrors
-    // AcpHarness::grok() exactly. No `_session/steering` extension yet, so
-    // steers deliver at turn boundaries; the effort ladder applies per
-    // session via the `thought_level` config option.
+    // AcpHarness::grok() exactly. A steer preempts the generation and continues
+    // the turn (step boundary); the effort ladder applies per session via the
+    // `thought_level` config option.
     registry.register_lazy(
         HarnessDescriptor {
             icon: None,
             id: HarnessId::Grok,
             name: "Grok".into(),
             supports_steering: true,
-            steering_mode: SteeringMode::TurnBoundary,
+            steering_mode: SteeringMode::StepBoundary,
             reasoning_levels: vec![
                 ReasoningLevel::Low,
                 ReasoningLevel::Medium,
@@ -1299,15 +1299,16 @@ fn full_registry() -> HarnessRegistry {
     // opencode over its NATIVE HTTP/SSE protocol (the one the opencode
     // desktop app speaks — `opencode serve` + the /global/event bus), same
     // lazy pattern: the static descriptor mirrors OpencodeHarness exactly.
-    // Turn-boundary steering; the effort ladder rides model VARIANTS (the
-    // run sends the first advertised variant id for the picked level).
+    // Steers preempt the generation (never a running tool) and continue the
+    // turn; the effort ladder rides model VARIANTS (the run sends the first
+    // advertised variant id for the picked level).
     registry.register_lazy(
         HarnessDescriptor {
             icon: None,
             id: HarnessId::Opencode,
             name: "OpenCode".into(),
             supports_steering: true,
-            steering_mode: SteeringMode::TurnBoundary,
+            steering_mode: SteeringMode::StepBoundary,
             reasoning_levels: vec![
                 ReasoningLevel::Low,
                 ReasoningLevel::Medium,
@@ -1445,8 +1446,18 @@ mod tests {
         for described in registry.descriptors() {
             let harness = registry.resolve(described.id).unwrap();
             assert_eq!(
-                (described.access_modes.as_slice(), described.supports_plan),
-                (harness.access_modes(), harness.supports_plan()),
+                (
+                    described.access_modes.as_slice(),
+                    described.supports_plan,
+                    described.supports_steering,
+                    described.steering_mode,
+                ),
+                (
+                    harness.access_modes(),
+                    harness.supports_plan(),
+                    harness.supports_steering(),
+                    harness.steering_mode(),
+                ),
                 "{:?}",
                 described.id
             );
