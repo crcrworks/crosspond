@@ -921,23 +921,6 @@ impl DirectServer {
         }
     }
 
-    /// [`Self::try_ask_from`] carrying the asking engine's own device id, as
-    /// the real `POST /direct/pair-requests` does (ADR 0084 §1).
-    pub async fn try_ask_from_device(
-        &self,
-        name: &str,
-        device_id: &str,
-        source: std::net::IpAddr,
-    ) -> bool {
-        matches!(
-            self.pairing
-                .ask_with_device(name, None, Some(device_id), None, source)
-                .await
-                .0,
-            PairOutcome::Pending { .. }
-        )
-    }
-
     /// Approve one ask by its id (`Settings → Devices`). `None` = unknown id.
     pub fn approve_pairing(&self, id: &str) -> Option<PairedDevice> {
         self.pairing.approve(id)

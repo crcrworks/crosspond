@@ -11,6 +11,7 @@
 //! a local-only method is refused to a peer.
 
 use serde_json::json;
+use std::time::Duration;
 use zeron_engine::direct_hosts_book::{HostBook, PairedHostRecord};
 use zeron_engine::{
     DirectBind, DirectServeConfig, Engine, EngineConfig, EngineRuntime, HarnessId, WorkspaceScope,
@@ -149,6 +150,52 @@ async fn a_peer_call_crosses_pinned_direct_links() {
     .expect("the cached peer link still answers");
     assert_eq!(again["deviceId"], json!("device-b"));
 
+    // Revocation is a different boundary from a wrong token: it must end the
+    // already-cached `/device/ws` link, not merely refuse a new handshake.
+    let server = b.direct_server().unwrap();
+    let asker_id = a.core().device_id.clone();
+    assert!(
+        server.revoke_device(&asker_id),
+        "the approved peer is revoked"
+    );
+    assert!(
+        !server.devices().iter().any(|device| device.id == asker_id),
+        "the revoked device is gone from the host's list"
+    );
+    let refused = tokio::time::timeout(
+        Duration::from_secs(10),
+        call_peer(
+            &a,
+            &b.core().device_id,
+            zeron_rpc::methods::LOCAL_DEVICE,
+            json!({}),
+        ),
+    )
+    .await
+    .expect("a cached link answers or ends; it does not hang");
+    assert!(
+        refused.is_err(),
+        "a revoked bearer ends the cached link: {refused:?}"
+    );
+    // A fresh dial with the revoked string must fail too: nothing re-admits
+    // the device without the host minting a new bearer.
+    a.core()
+        .peer_links()
+        .unwrap()
+        .invalidate(&b.core().device_id);
+    let redial = tokio::time::timeout(
+        Duration::from_secs(10),
+        call_peer(
+            &a,
+            &b.core().device_id,
+            zeron_rpc::methods::LOCAL_DEVICE,
+            json!({}),
+        ),
+    )
+    .await
+    .expect("the revoked peer's dial terminates");
+    assert!(redial.is_err(), "a revoked bearer cannot re-dial: {redial:?}");
+
     a.shutdown().await;
     b.shutdown().await;
 }
@@ -256,9 +303,17 @@ async fn a_local_only_method_is_refused_to_a_peer() {
 }
 
 #[test]
-fn the_peer_and_spawn_capabilities_are_advertised_and_gated_by_name() {
+fn the_peer_method_list_and_capability_names_are_gated() {
     assert_eq!(zeron_proto::capabilities::ENGINE_HOST, "engine-host");
     assert_eq!(zeron_proto::capabilities::MESH_SPAWN_V1, "mesh-spawn-v1");
+    assert!(
+        !zeron_proto::capabilities::CURRENT.contains(&zeron_proto::capabilities::ENGINE_HOST),
+        "engine-host is a device-row capability, not every engine-info surface"
+    );
+    assert!(
+        !zeron_proto::capabilities::CURRENT.contains(&zeron_proto::capabilities::MESH_SPAWN_V1),
+        "mesh-spawn-v1 is a target capability, not every engine-info surface"
+    );
     assert!(zeron_rpc::peer_allowed(
         zeron_rpc::methods::LOCAL_DEVICE,
         &json!({})
