@@ -70,10 +70,18 @@ final class SignInViewController: UIViewController {
         start.accessibilityIdentifier = "sign-in"
         // A host this person runs themselves (ADR 0038): no account, no edge —
         // paste or approve what the host prints and the phone dials it
-        // directly. It is the only way in now (ADR 0083).
+        // directly. It is the manual way in now (ADR 0083).
+        // Tailscale discovery needs an OAuth app a tailnet admin creates, so
+        // it is an opt-in beside the paste/approval path — never instead of it
+        // (issue #525).
+        let tailscale = CloudUI.plainButton("Connect with Tailscale") { [weak self] in
+            guard let self else { return }
+            TailscaleConnectController.present(from: self, app: app)
+        }
+        tailscale.accessibilityIdentifier = "tailscale-connect"
         let demo = CloudUI.plainButton("Explore the demo") { [weak self] in self?.startDemo() }
         demo.accessibilityIdentifier = "pair-host"
-        let bottom = UIStackView(arrangedSubviews: [demo, start])
+        let bottom = UIStackView(arrangedSubviews: [demo, tailscale, start])
         bottom.axis = .vertical
         bottom.spacing = 8
         bottom.alignment = .fill

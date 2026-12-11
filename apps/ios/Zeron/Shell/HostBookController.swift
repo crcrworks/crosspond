@@ -2,8 +2,8 @@ import UIKit
 
 /// The hosts this phone works with (issue #436 §3, ADR 0081): every one it
 /// paired with, the one in use at the top, and the ways to add another —
-/// sweeping the tailnet for a host that answers as Crosspond, or pasting the
-/// string a host prints.
+/// finding a Crosspond host through a tailnet OAuth app (issue #525), typing
+/// an address, or pasting the string a host prints.
 ///
 /// One authority at a time (ADR 0038) is what the *client* dials: switching
 /// stops the live client and opens the other host, the same path a launch
@@ -23,15 +23,9 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
         case addFromTailnet
         case addByAddress
         case addByString
-        case scanning(String)
-        case discovered(DiscoveredHost)
-        case sweepEmpty(String)
         case localNetwork(String)
     }
 
-    private var scan: [DiscoveredHost]?
-    private var scanning = false
-    private var scanNote: String?
     private var observer: AnyObject?
 
     init(app: AppModel) {
@@ -75,18 +69,9 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
         }
         var found = Section(title: "On Your Tailnet", rows: [])
         found.rows.append(.addFromTailnet)
-        if scanning {
-            found.rows.append(.scanning("Looking for hosts…"))
-        } else if let scan {
-            if scan.isEmpty {
-                found.rows.append(.sweepEmpty(scanNote ?? "No unpaired host answered. Pair with a string instead."))
-            } else {
-                found.rows.append(contentsOf: scan.map { Row.discovered($0) })
-            }
-        }
         var more = Section(title: "Another Way In", rows: [])
-        // A phone has no Tailscale CLI, so the sweep is empty on a device: an
-        // address someone tells you is the way in that needs no string.
+        // A tailnet OAuth app is the one provider a phone can use (issue
+        // #525); an address someone tells you is the way in without one.
         more.rows.append(.addByAddress)
         if !app.directHostRows.isEmpty { more.rows.append(.addByString) }
         more.rows.append(.localNetwork("Direct connections reach a machine on your network. Android asks for Local Network access; iOS asks the first time this phone dials one."))
@@ -121,8 +106,8 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
             cell.accessoryType = host.active ? .none : .disclosureIndicator
             cell.accessibilityIdentifier = "host-\(host.address)"
         case .addFromTailnet:
-            content.text = scanning ? "Scanning…" : "Find a Host…"
-            content.secondaryText = "Sweep your tailnet for Crosspond hosts"
+            content.text = "Connect with Tailscale…"
+            content.secondaryText = "Find Crosspond hosts on your tailnet"
             content.image = UIImage(systemName: "wifi")
             cell.accessoryType = .none
             cell.accessibilityIdentifier = "hosts-scan"
@@ -138,22 +123,6 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
             content.image = UIImage(systemName: "link.badge.plus")
             cell.accessoryType = .none
             cell.accessibilityIdentifier = "hosts-paste"
-        case let .scanning(why):
-            content.text = why
-            content.image = UIImage(systemName: "arrow.triangle.2.circlepath")
-            cell.accessoryType = .none
-        case let .discovered(host):
-            content.text = host.name
-            let port = host.port == 0 ? "" : ":\(host.port)"
-            content.secondaryText = [host.host + port, host.platform, "Not paired"].compactMap { $0 }.joined(separator: " · ")
-            content.image = UIImage(systemName: host.platform == "linux" ? "server.rack" : "desktopcomputer")
-            cell.accessoryType = .disclosureIndicator
-            cell.accessibilityIdentifier = "found-\(host.host):\(host.port)"
-        case let .sweepEmpty(note):
-            content.text = "No New Hosts"
-            content.secondaryText = note
-            content.image = UIImage(systemName: "wifi.slash")
-            cell.accessoryType = .none
         case let .localNetwork(note):
             content.text = "Local Network"
             content.secondaryText = note
@@ -217,20 +186,19 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
             guard !host.active else { return }
             switchHost(to: host.id)
         case .addFromTailnet:
-            sweep()
+            TailscaleConnectController.present(from: self, app: app)
         case .addByAddress:
             addByAddress()
         case .addByString:
             DirectHostPairingController.present(from: self, app: app)
-        case let .discovered(host):
-            pair(with: host)
-        case .scanning, .sweepEmpty, .localNetwork:
+        case .localNetwork:
             break
         }
     }
 
     /// Type a host's address and ask it to pair this phone (issue #436 §3):
-    /// the way in on a phone, which has no tailnet sweep to find one with.
+    /// the way in when Tailscale discovery is unavailable, or when the host
+    /// serves direct sync on a port other than the default.
     private func addByAddress() {
         let alert = UIAlertController(
             title: "Add by Address",
@@ -317,35 +285,6 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
         }
     }
 
-    /// Ask this host to pair us (issue #436 §3). A host that published no pin
-    /// cannot be asked this way: the paste sheet is the way in there.
-    private func pair(with host: DiscoveredHost) {
-        guard let fingerprint = host.fingerprint, fingerprint.count == 64 else {
-            present(alert("Pair with its string", "This host is older than pairing by approval. Paste the string from its Settings → Devices."), animated: true)
-            return
-        }
-        let spinner = UIActivityIndicatorView(style: .medium)
-        spinner.startAnimating()
-        navigationItem.rightBarButtonItem = UIBarButtonItem(customView: spinner)
-        Task { @MainActor in
-            do {
-                try await app.pairWithDiscoveredHost(
-                    host: host.host,
-                    port: host.port,
-                    name: host.name,
-                    platform: host.platform,
-                    fingerprint: fingerprint
-                )
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-                navigationItem.rightBarButtonItem = nil
-                reload()
-            } catch {
-                navigationItem.rightBarButtonItem = nil
-                present(alert("Couldn't pair", (error as? CoreError)?.errorDescription ?? error.localizedDescription), animated: true)
-            }
-        }
-    }
-
     private func switchHost(to id: String) {
         Task { @MainActor in
             do {
@@ -355,22 +294,6 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
             } catch {
                 present(alert("Couldn't open that host", (error as? CoreError)?.errorDescription ?? error.localizedDescription), animated: true)
             }
-        }
-    }
-
-    private func sweep() {
-        guard !scanning else { return }
-        scanning = true
-        scanNote = nil
-        reload()
-        Task { @MainActor in
-            let found = await app.discoverHosts()
-            scanning = false
-            scan = found
-            if found.isEmpty {
-                scanNote = "Nothing new answered. Phones have no Tailscale CLI, so a sweep here is empty — pair with the host's string instead."
-            }
-            reload()
         }
     }
 
