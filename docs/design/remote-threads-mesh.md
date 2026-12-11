@@ -4,9 +4,9 @@ Status: plan for [#193](https://github.com/crcrworks/crosspond/issues/193), the
 design in [ADR 0084](../adr/0084-a-remote-thread-is-a-spawn-intent-and-a-row-has-one-writer.md).
 S0 (the two-engine rig), S1 (`/device/ws`, `/direct/self`, the peer book and
 `PeerLinks`), S2 (read-only peer registries, one writer per row), S3 (chat2
-follows the chat's host), S4 (the spawn intent and idempotent accept) and S5
-(the spawn bundle and the thread-scoped identity) have landed; S6–S7 are not
-implemented yet.
+follows the chat's host), S4 (the spawn intent and idempotent accept), S5
+(the spawn bundle and the thread-scoped identity) and S6 (supervision across
+the mesh) have landed; S7 is not implemented yet.
 
 This page is the implementation half: the slices in dependency order, the exact
 seams each one touches, and the two-engine test that decides whether the design
@@ -337,6 +337,13 @@ survives restarts on either side.
   refusal; B restarts mid-turn → its own boot recovery aborts the dead run and
   the session row says so; A settles from that row, or stays open while the
   row is stale (ADR 0030's rule).
+- What S6 found: `merged_sessions` read only the local registry's rows, so a
+  parent had no session row for a child hosted on a peer at all — the replica
+  is now in that read. A direct registry room names its boot instance, and a
+  pull-only replica asks for full state when that instance changes, so a
+  target restart does not leave a receipt below the saved cursor (the S4
+  review's "unaided replication"). A symlinked home is a named spawn refusal
+  rather than an empty bundle with nothing in `problems`.
 
 **Done when.** `a_parent_restart_mid_thread_still_reports_once`,
 `a_follow_up_on_a_remote_thread_reopens_it_and_reports_once`,

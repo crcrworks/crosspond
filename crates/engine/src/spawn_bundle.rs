@@ -59,6 +59,18 @@ pub fn compose(identity: &Bot, home: &Path, library: &SkillLibrary) -> Result<Sp
     let mut problems: Vec<String> = Vec::new();
 
     // The home itself is a root too: a linked home is not the bot's folder.
+    // It used to compose to an empty bundle with nothing in `problems`, which
+    // read as "this bot has no identity" rather than "this engine cannot
+    // bundle it" (S5 review). Name it instead.
+    if let Ok(metadata) = std::fs::symlink_metadata(home)
+        && !metadata.is_dir()
+    {
+        return Err(format!(
+            "{} is a symlink or not a regular directory; refusing to bundle a home that \
+             reads files from outside it",
+            home.display()
+        ));
+    }
     if regular_dir(home).is_some() {
         for name in HOME_FILES {
             add_file(&mut files, home, &home.join(name))?;
@@ -518,6 +530,26 @@ mod tests {
         let bundle = compose(&bot(&[]), &home, &library).expect("the bundle");
         let paths: Vec<&str> = bundle.files.iter().map(|f| f.path.as_str()).collect();
         assert_eq!(paths, vec!["BOTS.md"], "only the home's own file travels: {paths:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_home_is_refused_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("BOTS.md"), "not this bot's").unwrap();
+        let home = dir.path().join("bots").join("ada");
+        std::fs::create_dir_all(home.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&outside, &home).unwrap();
+
+        let library = SkillLibrary::new(dir.path());
+        let error = compose(&bot(&[]), &home, &library)
+            .expect_err("a symlinked home is not bundled silently");
+        assert!(
+            error.contains("symlink") && error.contains(&home.to_string_lossy().into_owned()),
+            "the refusal names the home and why: {error}"
+        );
     }
 
     #[test]

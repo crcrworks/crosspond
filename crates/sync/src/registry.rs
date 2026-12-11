@@ -115,6 +115,11 @@ enum ServerFrame {
         full: bool,
         #[serde(rename = "gcFloor", default)]
         gc_floor: u64,
+        /// The server's boot identity, when it has one. A direct room's
+        /// sequence lives only as long as its engine, so a different instance
+        /// means the cursor cannot be compared across it.
+        #[serde(default)]
+        instance: Option<String>,
         rows: Vec<RegistryRow>,
         #[serde(default)]
         presence: HashMap<String, i64>,
@@ -743,6 +748,7 @@ impl Actor {
             seq,
             full,
             gc_floor,
+            instance,
             rows,
             presence,
         })) = state
@@ -752,6 +758,23 @@ impl Actor {
         };
         {
             let mut doc = lock(&self.doc);
+            // A pull-only peer replica follows a direct room whose sequence
+            // restarts with its engine. A new instance means the saved cursor
+            // cannot order the rows that room now holds (the receipt written
+            // after a target restart can sit below it), so ask again from
+            // full state instead of applying a delta the cursor misplaces.
+            if doc.is_replica()
+                && instance.is_some()
+                && doc.server_instance() != instance.as_deref()
+            {
+                tracing::info!(
+                    peer = ?doc.server_instance(),
+                    instance = ?instance,
+                    "peer registry restarted; asking for full state"
+                );
+                doc.note_server_instance(instance.as_deref());
+                return SessionEnd::Reconnect;
+            }
             let outcome = doc.apply_state(seq, full, gc_floor, rows);
             if full {
                 self.stats.full_resyncs.fetch_add(1, Relaxed);

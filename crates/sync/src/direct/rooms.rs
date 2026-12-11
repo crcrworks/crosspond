@@ -45,10 +45,22 @@ struct RegistryState {
     rows: HashMap<(String, String), RegistryRow>,
     seq: u64,
     gc_floor: u64,
+    /// This room's boot identity: a restarted host starts a new sequence, and
+    /// a reader that keeps a cursor must know not to trust it (ADR 0084 §2).
+    instance: String,
     presence: HashMap<String, i64>,
     /// Pushes accepted per device (introspection surface).
     pushes: HashMap<String, u64>,
     next_conn: u64,
+}
+
+impl RegistryState {
+    fn new() -> Self {
+        Self {
+            instance: uuid::Uuid::new_v4().simple().to_string(),
+            ..Self::default()
+        }
+    }
 }
 
 /// The workspace registry, one per direct host. The org segment of a path is
@@ -71,7 +83,7 @@ impl RegistryRoom {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(1024);
         Self {
-            state: Mutex::new(RegistryState::default()),
+            state: Mutex::new(RegistryState::new()),
             tx,
         }
     }
@@ -104,6 +116,7 @@ impl RegistryRoom {
             "seq": state.seq,
             "full": full,
             "gcFloor": state.gc_floor,
+            "instance": state.instance,
             "rows": rows,
             "presence": state.presence,
         })

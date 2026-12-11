@@ -1344,12 +1344,16 @@ impl WorkspaceHost {
     }
 
     /// [`Self::merged_sessions_watch`], as it stands.
+    ///
+    /// Includes paired peers' replicas: a session row is its host's observation
+    /// (ADR 0084 §2), and a parent supervising a remote thread has no local row
+    /// for the child at all — the replicated one is the only verdict it gets.
+    /// The live local status watch still wins for this device's own runs.
     pub fn merged_sessions(&self, local: &watch::Receiver<Vec<Session>>) -> Vec<Session> {
-        merge_sessions(
-            &self.inner.config.device_id,
-            &self.inner.sessions_tx.borrow(),
-            &local.borrow(),
-        )
+        let rows = self
+            .read_sessions()
+            .unwrap_or_else(|_| self.inner.sessions_tx.borrow().clone());
+        merge_sessions(&self.inner.config.device_id, &rows, &local.borrow())
     }
 
     /// WatchSessions source: remote devices' rows from the registry merged with
