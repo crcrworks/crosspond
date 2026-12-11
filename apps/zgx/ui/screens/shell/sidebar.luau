@@ -472,20 +472,22 @@ route.narrowed_project(function(): string?
 end)
 
 -- The bots, as the sidebar's top section lists them (ADR 0009): each by
--- its name and handle, and — where its conversation is a chat this device
--- has — that chat's own state (the engine's working / waiting / asking) and
--- how many of its threads run (its subagents and its working side chats,
--- the count an activity row's pill carries: issue #24). A bot with no
--- conversation yet, or one on a device whose chat hasn't arrived, shows what
--- it knows.
+-- its name and handle, and — where it has a chat this device has — that
+-- chat's own state (the engine's working / waiting / asking) and how many of
+-- its threads run (its subagents and its working side chats, the count an
+-- activity row's pill carries: issue #24). A bot with no chat yet, or whose
+-- chats are on a device that hasn't sent them, shows what it knows.
 --
--- A bot may own more than one chat the person talks to it in (issue #180):
--- its main conversation, then any made under it, each with its own state. The
--- main conversation is the bot's row itself — clicking the row opens it — so
--- it is never a row under the row (issue #220); only the chats made with `+`
--- hang there. Threads are execution internals, not a row of this tree or of
--- the person's list anywhere (issue #211); what one does is read in the chat
--- that started it.
+-- A bot's chats are the ones the *person* talks to it in (issue #180, and
+-- issue #425's Phase 3): every chat of its with `bot_kind = "chat"`, newest
+-- moved first, and no "main conversation" among them — the row is the bot, and
+-- what a click on it opens is its Dashboard (`/bot/:id`). Its background chat
+-- (where scheduled work, mail, mentions and thread results run) is not one:
+-- the engine marks it `bot_kind = "background"`, and it takes no row, because
+-- the person does not talk to the bot there and reading it would be a
+-- transcript of machinery. Threads are execution internals too: not a row of
+-- this tree or of the person's list anywhere (issue #211); what one does is
+-- read in the chat that started it.
 --
 -- Every such chat is the bot's row's, so the lists of chats leave them out
 -- (`bot_chats` below): one bot, its chats under it.
@@ -498,6 +500,11 @@ local bots = ui.computed(function(): { any }
 			id = b.id,
 			name = b.name,
 			handle = b.handle,
+			-- (The chat a bot row still names — legacy metadata since issue
+			-- #425's Phase 3, kept on the row for an older peer and for the
+			-- menu's Copy. Nothing routes by it: a click on the row opens the
+			-- Dashboard, and the chats under it are read from the chats' own
+			-- `bot_kind`.)
 			conversation = b.conversation,
 			device = b.device,
 			here = b.here,
@@ -534,34 +541,40 @@ local bots = ui.computed(function(): { any }
 				empty = c.empty == true,
 			}
 		end
-		-- (Its main conversation: the row itself, not a row under it — the
-		-- click on the bot's row opens it (issue #220).)
-		local main: any = nil
-		for _, c in now.chats do
-			if c.id == b.conversation then
-				main = entry(c)
-			end
-		end
-		-- (Then the chats made under it, in the list's own order: only those
-		-- hang under the bot's row. A bot-owned chat is user-facing by its
-		-- kind; with no kind — a row written before a bot could have more than
-		-- one chat — only its main conversation is, and that is read above.
-		-- Reading "not thread" as a chat here would list a legacy thread.)
+		-- (Its chats: every one it has that the person talks to it in — a
+		-- `bot_kind` of "chat" — each hanging under the row, in the list's own
+		-- order. A bot-owned chat with no kind is a row written before a bot
+		-- could have more than one chat: only the one its row names is a chat
+		-- the person talks in, and that is read here too. A "thread" or a
+		-- "background" chat is never one — a legacy thread would otherwise be
+		-- listed as a conversation, and the background chat is machinery.)
 		local seen: { [string]: boolean } = {}
 		for _, c in now.chats do
-			if c.bot == b.id and c.bot_kind == "chat" and c.id ~= b.conversation and not seen[c.id] then
+			local theirs = c.bot == b.id
+				and (c.bot_kind == "chat" or (c.bot_kind == nil and c.id == b.conversation))
+			if theirs and not seen[c.id] then
 				seen[c.id] = true
 				table.insert(row.chats, entry(c))
 			end
 		end
-		-- (The row itself speaks for the main conversation, as it did when a
-		-- bot had only that one: its state, its unread count and its threads
-		-- running.)
-		if main then
-			row.status = main.status
-			row.title = main.title
-			row.subagents = main.subagents
-			row.unread = main.unread
+		-- (The row itself speaks for its newest chat, as it did when a bot had
+		-- only one: its state, its unread count and its threads running. With
+		-- no chat at all, the row shows what it knows: the bot's name, and
+		-- whether it is working on its own account — its background chat's
+		-- state, which the Dashboard's automations and threads already show.)
+		local lead: any = row.chats[1]
+		if lead == nil and b.conversation then
+			for _, c in now.chats do
+				if c.id == b.conversation then
+					lead = entry(c)
+				end
+			end
+		end
+		if lead then
+			row.status = lead.status
+			row.title = lead.title
+			row.subagents = lead.subagents
+			row.unread = lead.unread
 		end
 		table.insert(out, row)
 	end
@@ -690,6 +703,10 @@ local projects = ui.computed(function(): { ds.SidebarProject }
 	-- here: one bot, its chats under it — issue #24, and every chat it owns
 	-- since issue #180. A thread it started is under no row of the sidebar at
 	-- all (issue #211), whichever bot owns it.)
+	-- (Every chat a bot owns, by its own row: a bot's chats are its row's,
+	-- whichever of them it is. The bot's legacy `conversation` is read too, so
+	-- a chat whose `bot` marker is missing on this device — a row from before
+	-- the marker existed, or one still syncing — still does not stand twice.)
 	local bot_chats: { [string]: boolean } = {}
 	for _, b in now.bots or {} do
 		if b.conversation then
@@ -1653,12 +1670,14 @@ end
 M.session_menu = menu
 
 -- A bot's own row's menu (issue #224): of a session's items, those that mean
--- something for a bot. The bot's row is its main conversation's (issue #220),
--- so Copy is that conversation's, and Rename is the bot's own name, which is
--- what the row says (the same host call its settings use). It has no place of
--- its own in the list — Pin and the sections are the person's chats' — and the
--- app has no archive or delete of a bot of its own yet: those are left out
--- rather than offered and doing nothing.
+-- something for a bot. The row is the bot, not a chat (issue #425's Phase 3),
+-- so what is a chat's is offered only when the bot has one this device reads:
+-- Copy and the wait stops of its legacy conversation, if it still names one.
+-- Rename is the bot's own name, which is what the row says (the same host call
+-- its settings use). It has no place of its own in the list — Pin and the
+-- sections are the person's chats' — and the app has no archive or delete of a
+-- bot of its own yet: those are left out rather than offered and doing
+-- nothing.
 local function bot_menu(b: any): { any }?
 	local main = if b.conversation then chat(b.conversation) else nil
 	local all: { any } = {

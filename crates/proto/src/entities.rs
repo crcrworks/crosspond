@@ -682,21 +682,33 @@ where
 ///
 /// A bot owns one identity — its home, its memory, its skills, its MCP
 /// servers and its backend — and any number of *user-facing chats*: separate
-/// conversational contexts that all run as that bot. Its main conversation
-/// (`Bot::conversation_chat_id`) is the first of them and the default address
-/// for work that did not come from a more specific chat. An execution thread
-/// it started ([`Chat::parent_chat_id`]) is not a chat the person talks to:
-/// it belongs to the chat or task that needed the work.
+/// conversational contexts that all run as that bot, each one started by a
+/// person (or by a bot at a person's word, [`crate::bot_chat`]) and each one
+/// listed under the bot's row. A bot has no "main conversation" any more
+/// (issue #425, Phase 3): its old one survives as an ordinary chat, and
+/// [`Bot::conversation_chat_id`] is legacy metadata nothing routes by.
+///
+/// Work nobody started from a chat — an automation's slot, a commitment, mail
+/// from another bot, a mention, a thread's result — runs in the bot's one
+/// **background chat** ([`crate::bot_inbox`]) instead, which takes no row of
+/// its own. An execution thread the bot started ([`Chat::parent_chat_id`]) is
+/// not a chat the person talks to either: it belongs to the chat or task that
+/// needed the work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BotChatKind {
-    /// A user-facing conversation with the bot: its main conversation, or
-    /// another chat the person made under it.
+    /// A user-facing conversation with the bot: one the person started (or the
+    /// bot at their word), listed under its row.
     Chat,
     /// An execution thread the bot started (ADR 0006): a worker, nested
     /// under the chat or task that owns it rather than listed beside the
     /// person's chats.
     Thread,
+    /// The bot's background chat (issue #425, Phase 3; [`crate::bot_inbox`]):
+    /// where scheduled work, owed commitments, mail and mentions run. It runs
+    /// as the bot and is read through the Dashboard's automations and runs, but
+    /// it takes no sidebar row and the person does not talk to the bot there.
+    Background,
 }
 
 impl BotChatKind {
@@ -704,6 +716,7 @@ impl BotChatKind {
         match self {
             BotChatKind::Chat => "chat",
             BotChatKind::Thread => "thread",
+            BotChatKind::Background => "background",
         }
     }
 
@@ -712,6 +725,7 @@ impl BotChatKind {
         match value {
             "chat" => Some(BotChatKind::Chat),
             "thread" => Some(BotChatKind::Thread),
+            "background" => Some(BotChatKind::Background),
             _ => None,
         }
     }
@@ -731,9 +745,13 @@ where
 
 impl Chat {
     /// A session the user sees in chat lists: neither another chat's worker
-    /// (`parent_chat_id`) nor a hidden voice orchestrator.
+    /// (`parent_chat_id`), a hidden voice orchestrator, nor a bot's background
+    /// chat (issue #425, Phase 3: it is top-level, and the person does not see
+    /// it).
     pub fn is_top_level(&self) -> bool {
-        self.parent_chat_id.is_none() && !crate::voice::is_orchestrator_chat(&self.id)
+        self.parent_chat_id.is_none()
+            && !crate::voice::is_orchestrator_chat(&self.id)
+            && !crate::bot_inbox::is_bot_inbox_chat(&self.id)
     }
 
     /// True when this chat syncs over the chat2 dumb relay.
@@ -742,20 +760,25 @@ impl Chat {
     }
 
     /// Whether this chat is a user-facing conversation of the bot it belongs
-    /// to, rather than an execution thread that bot started.
+    /// to, rather than an execution thread it started or its background chat.
     ///
-    /// `main_conversation` is the bot's `conversation_chat_id` when the
-    /// caller has the bot row at hand. Rows written before a bot could own
-    /// several chats carry no kind, and read as they always did: the main
-    /// conversation is a chat, every other bot-owned chat is a thread. A
-    /// chat with no `bot_id` is nobody's conversation — the person's own.
+    /// `main_conversation` is the bot's legacy `conversation_chat_id` when the
+    /// caller has the bot row at hand; it is consulted only for a row written
+    /// before kinds existed, where the chat that used to be the bot's main
+    /// conversation still reads as a chat. A background chat is never one,
+    /// whatever its row says (issue #425, Phase 3): it is where scheduled work
+    /// runs, not where the person talks to the bot, and counting it against the
+    /// chat caps or listing it under the bot's row is exactly what it exists to
+    /// avoid. A chat with no `bot_id` is nobody's conversation — the person's
+    /// own.
     pub fn is_bot_user_chat(&self, main_conversation: Option<&str>) -> bool {
-        if self.bot_id.is_none() {
+        if self.bot_id.is_none() || crate::bot_inbox::is_bot_inbox_chat(&self.id) {
             return false;
         }
         match self.bot_chat_kind {
             Some(BotChatKind::Chat) => true,
             Some(BotChatKind::Thread) => false,
+            Some(BotChatKind::Background) => false,
             None => main_conversation == Some(self.id.as_str()),
         }
     }
@@ -765,6 +788,34 @@ impl Chat {
     pub fn is_bot_user_chat_of(&self, bot: &Bot) -> bool {
         self.bot_id.as_deref() == Some(bot.id.as_str())
             && self.is_bot_user_chat(bot.conversation_chat_id.as_deref())
+    }
+
+    /// The bot this chat is a chat the bot runs as itself in — a user-facing
+    /// chat of it or its background chat — with the bot row consulted (its
+    /// archived state is not checked here).
+    pub fn is_bot_own_chat_of(&self, bot: &Bot) -> bool {
+        self.bot_id.as_deref() == Some(bot.id.as_str())
+            && self.is_bot_own_chat(bot.conversation_chat_id.as_deref())
+    }
+
+    /// Whether the bot runs as *itself* in this chat: a user-facing chat of it
+    /// (where the person talks to it) or its background chat (where scheduled
+    /// work, mail, mentions and thread results run). Both carry the bot's
+    /// identity, home, memory, skills and MCP servers, and both are places it
+    /// may start threads, send mail and open commitments from.
+    ///
+    /// A thread it started is not one, and neither is a chat with no `bot_id`.
+    pub fn is_bot_own_chat(&self, main_conversation: Option<&str>) -> bool {
+        self.is_bot_user_chat(main_conversation) || self.is_bot_background_chat()
+    }
+
+    /// Whether this is the bot's background chat (issue #425, Phase 3): what
+    /// the engine routes scheduled work, owed commitments, mail and mentions
+    /// to. True for a bot-owned chat of the id [`crate::bot_inbox`] derives,
+    /// and for any row marked [`BotChatKind::Background`].
+    pub fn is_bot_background_chat(&self) -> bool {
+        crate::bot_inbox::is_bot_inbox_chat(&self.id)
+            || self.bot_chat_kind == Some(BotChatKind::Background)
     }
 }
 
@@ -2516,6 +2567,30 @@ mod tests {
         assert!(
             !thread.is_bot_user_chat(Some("chat-2")),
             "a thread is not the main conversation"
+        );
+
+        let background = chat(row(serde_json::json!({"botChatKind": "background"})));
+        assert_eq!(background.bot_chat_kind, Some(BotChatKind::Background));
+        assert!(background.is_bot_background_chat());
+        assert!(
+            !background.is_bot_user_chat(Some("chat-2")),
+            "a background chat is not a conversation the person talks in"
+        );
+        assert_eq!(
+            serde_json::to_value(&background).unwrap()["botChatKind"],
+            "background"
+        );
+
+        // The id alone says it too, so a row that has not arrived yet (or a
+        // legacy row with no kind) is still not a person-facing chat.
+        let inbox = chat(row(
+            serde_json::json!({"id": "bot-inbox-ada", "botId": "ada"}),
+        ));
+        assert!(inbox.is_bot_background_chat());
+        assert!(!inbox.is_bot_user_chat(None));
+        assert!(
+            !inbox.is_top_level(),
+            "a background chat takes no sidebar row"
         );
 
         let newer = chat(row(serde_json::json!({"botChatKind": "workroom"})));

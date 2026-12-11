@@ -38,6 +38,7 @@ pub fn build_id() -> &'static str {
 pub mod auth;
 pub mod automations;
 pub mod bot_dashboards;
+pub mod bot_inbox;
 pub mod bot_memory;
 pub mod bot_model_default;
 pub mod bot_mentions;

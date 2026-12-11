@@ -168,24 +168,16 @@ impl EngineRpc {
                     bot.id
                 )));
             }
-            let chat_id = bot.conversation_chat_id.clone().ok_or_else(|| {
-                refused(format!("bot {} has no conversation yet", bot.id))
-            })?;
-            let chat = self
-                .workspace
-                .chat(&chat_id)
-                .map_err(|error| RpcError::Failed(error.to_string()))?
-                .ok_or_else(|| refused(format!("bot {}'s conversation is missing", bot.id)))?;
-            if chat.archived {
-                return Err(refused(format!(
-                    "bot {}'s conversation is archived: it takes no turns",
-                    bot.id
-                )));
-            }
-            if chat.device_id != self.doc_host.device_id() {
+            // Where the invitation reaches it: the shared thread's own turns
+            // are delivered here, so the member has to be a bot this device
+            // runs. Nothing is made on its behalf — issue #425, Phase 3: a
+            // collaboration is not a reason to open a chat the person reads,
+            // and it needs none of the bot's (`conversation_chat_id` gone or
+            // archived is fine).
+            if bot.device_id != self.doc_host.device_id() {
                 return Err(refused(format!(
                     "bot {} runs on {} — its turns are not delivered here",
-                    bot.id, chat.device_id
+                    bot.id, bot.device_id
                 )));
             }
             if invited.iter().any(|(id, _)| id == &bot.id) {

@@ -669,11 +669,13 @@ ui.command {
 	end,
 }
 -- A bot with two chats, each with a thread it started (issue #180): the
--- sidebar's tree — the bot's row, and the chat made under it (the main
--- conversation is the row itself: issue #220). The threads are seeded as the
--- engine has them and appear under no row at all (issue #211: chats only).
--- Umi's main conversation has nothing said in it yet, and `+` still makes an
--- additional chat rather than opening it (issue #220).
+-- sidebar's tree — the bot's row, and its chats under it. Since issue #425's
+-- Phase 3 there is no main conversation: both `bot-umi` and `bot-umi-2` are
+-- chats the person talks to Umi in, neither leads by rule, and a third chat —
+-- the bot's background one (`bot_kind = "background"`) — takes no row at all.
+-- The threads are seeded as the engine has them and appear under no row
+-- (issue #211: chats only). Neither of Umi's chats is empty, because `+`
+-- reuses any empty one of them, not only a "main" one (issue #212).
 ui.command {
 	id = "fixture.bot_chats",
 	title = "Fixture: a bot with two chats, each with a thread",
@@ -683,16 +685,19 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			{ id = "bot-sora", title = "Sora's conversation", status = "working", running_subagents = 1 },
-			-- (Its main conversation: the bot's own row, never a row under it,
-			-- so its `empty` is not a chat `+` opens (issue #220). It carries
-			-- the engine's kind for a main conversation — `bot_kind = "chat"`
-			-- — so the tree's id guard is what keeps it out of the chats, not
-			-- the kind test.)
-			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input", empty = true },
+			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working", running_subagents = 1 },
+			-- (A chat the person talks to Umi in: its own transcript, and no
+			-- "main" mark — the row is the bot, the chats hang under it.)
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input" },
 			-- (A second chat the person talks to Umi in: its own transcript,
 			-- its own unread count, without being Sora's or the list's.)
 			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
+			-- (Its background chat (issue #425's Phase 3): the engine's
+			-- scheduler, mail, mentions and thread results run here. It carries
+			-- the bot's id and the engine's `background` kind, and it takes no
+			-- sidebar row, no Dashboard conversation and no `+` — only the
+			-- threads and automations it holds are read, on the Dashboard.)
+			{ id = "bot-inbox-umi", title = "Background", bot = "umi", bot_kind = "background", status = "working" },
 		}
 		for _, c in chats do
 			if not find(c.id) then
@@ -707,6 +712,9 @@ ui.command {
 		local threads = {
 			{ id = "bot-sora-t1", parent = "bot-sora", title = "Audit the parser", device = "mac", updated = NOW - 30, created = NOW - HOUR, agent = "claude", bot = "sora", bot_kind = "thread", status = "working" },
 			{ id = "bot-umi-2-t1", parent = "bot-umi-2", title = "Ingest the wiki", device = "mac", updated = NOW - 20, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread" },
+			-- (A thread an automation started in the background chat: the bot's
+			-- work, listed on its Dashboard, under no chat row.)
+			{ id = "bot-umi-bg-t1", parent = "bot-inbox-umi", title = "Morning report", device = "mac", updated = NOW - 10, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread", status = "done" },
 		}
 		-- (A thread is a chat too — the engine keeps it as one, `parentChatId`
 		-- and all — so opening it from the chat that started it finds it. It is
@@ -866,9 +874,9 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			-- (A main conversation, as the engine writes it: a chat of its bot
-			-- by kind, so only the row's own id keeps it out of the chats
-			-- (issue #220).)
+			-- (A chat the person talks to the bot in: issue #425's Phase 3
+			-- lists every one of them under the bot's row — there is no main
+			-- conversation for the row itself to stand for.)
 			{ id = "bot-sora", title = "Sora's conversation", bot = "sora", bot_kind = "chat", status = "working" },
 			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "input" },
 			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
@@ -1001,6 +1009,78 @@ ui.command {
 			bot_kind = "chat",
 			empty = true,
 		})
+		publish()
+	end,
+}
+-- A bot created after issue #425's Phase 3: `CreateBot` makes no chat, and
+-- `OpenBotConversation` no longer mints one, so its row has no `conversation`
+-- at all. Its automations still have to be read — they run in its background
+-- chat — so this also records the automations read and serves the rows the
+-- real host would, which is the one thing the seeded fixtures skip.
+local automations_followed = ui.state("fixture_automations_followed", "" :: string)
+-- What the settings' skills read targeted (the chat), so a test can see it is
+-- one of the bot's own rather than the legacy conversation id.
+local skills_target = ui.state("fixture_skills_target", "" :: string)
+-- The settings' skills read, which needs a chat: record what it targeted and
+-- answer as the host does. A bot's skills read must target a chat the bot
+-- actually has — a kind-marked one, its legacy conversation, or its background
+-- chat — never "".
+local function stub_skills_read()
+	local info = require("@app/screens/panel/bot_info")
+	info.invocations = function(_harness: string, chat: string)
+		skills_target:set(chat)
+		return { after = function(_, ok: any)
+			if ok then
+				ok({ rows = { { kind = "skill", name = "wiki-reading" } } })
+			end
+		end }
+	end
+end
+ui.command {
+	id = "fixture.bot_without_conversation",
+	title = "Fixture: a bot made with no chat, as Phase 3 leaves it",
+	run = function()
+		local automations = require("@account/automations")
+		local at = NOW
+		for _, b in model.bots do
+			if b.id == "umi" then
+				b.conversation = nil
+				-- (A real bot's row carries its binding; the skills read is
+				-- keyed on the harness its agent declares.)
+				b.backend = { harness = "claude-code", model = "opus-4.5" }
+			end
+		end
+		automations.follow = function(bot: string?, stamp: string)
+			automations_followed:set(`{bot}:{stamp}`)
+			automations.seed(bot, {
+				{ id = "a9", bot = bot, name = "Nightly without a chat", trigger = "Every day at 09:00", status = "active", paused = false, keepRunning = false, next = at + 3600, lastAt = 0 },
+			})
+		end
+		stub_skills_read()
+		publish()
+	end,
+}
+-- A bot written before `botChatKind` existed (issue #425's Phase 3, review
+-- round 3): its row names its conversation and the chat carries no kind, which
+-- the rest of the UI keeps working. Its skills read must find that chat.
+ui.command {
+	id = "fixture.bot_with_legacy_conversation",
+	title = "Fixture: a bot whose only chat is its pre-kind conversation",
+	run = function()
+		for _, b in model.bots do
+			if b.id == "umi" then
+				b.conversation = "bot-umi"
+				b.backend = { harness = "claude-code", model = "opus-4.5" }
+			end
+		end
+		-- (Rows from before kinds: no chat of Umi's carries one, so the only
+		-- chat it "has" is the conversation its row names.)
+		for _, c in model.chats do
+			if (c :: any).bot == "umi" then
+				c.bot_kind = nil
+			end
+		end
+		stub_skills_read()
 		publish()
 	end,
 }

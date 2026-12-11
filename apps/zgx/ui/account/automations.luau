@@ -4,10 +4,11 @@
 --
 --   automations.of(bot)               a bot's rows, oldest first (a read)
 --   automations.follow(bot, stamp)    read them once now, and again whenever
---                                     `stamp` (the conversation's own row)
---                                     changes: the engine has no stream for
---                                     automations, and a timer would be the
---                                     polling this UI doesn't do
+--                                     `stamp` changes (a bot's own chats, as
+--                                     `stamp_bot` reads them — never the legacy
+--                                     conversation): the engine has no stream
+--                                     for automations, and a timer would be
+--                                     the polling this UI doesn't do
 --   automations.pause(row, paused)    the person's pause (a row keeps its
 --                                     history and fires nothing)
 --   automations.delete(row)           the row goes
@@ -160,17 +161,35 @@ function M.follow(bot: string?, stamp: string)
 	end)
 end
 
--- The stamp a bot's automations are read at: its conversation's own row as the
--- sidebar shows it. Cheap: that row is here already.
-function M.stamp(chat: string?): string
+-- The stamp a bot's automations are read at when no single chat is the anchor
+-- (issue #425's Phase 3): the bot's own chats as the sidebar shows them, at the
+-- one that moved last — its background chat when a run just wrote there, a chat
+-- the person talked in otherwise. A bot with no chat yet stamps nothing and the
+-- rows are read once; an action in the pane asks again through `refresh`
+-- regardless, and a chat of the bot appearing or moving is what makes a bot
+-- with no legacy conversation re-read at all.
+function M.stamp_bot(bot: string?): string
+	if bot == nil or bot == "" then
+		return ""
+	end
 	local settings = require("@account/sessions")
 	local now = settings.now:get()
-	for _, c in now.chats or {} do
-		if c.id == chat then
-			return `{c.updated}:{c.status or ""}`
+	local best: any = nil
+	local at = -1
+	for _, list in { now.chats or {}, now.archived or {} } do
+		for _, c in list do
+			if (c :: any).bot == bot then
+				local u = c.updated or 0
+				if u > at then
+					best, at = c, u
+				end
+			end
 		end
 	end
-	return ""
+	if best == nil then
+		return ""
+	end
+	return `{best.updated}:{best.status or ""}`
 end
 
 -- The person's pause (or resume), then read again so the row shows it. The

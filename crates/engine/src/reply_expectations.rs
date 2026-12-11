@@ -587,11 +587,14 @@ impl Supervisor {
                     "a thread wait outlived its thread; not raised in the owner's conversation");
                 return false;
             }
-            None => match bot.conversation_chat_id.clone() {
-                Some(chat_id) => chat_id,
-                None => {
-                    tracing::warn!(expectation = %row.id, bot = %row.sender_bot_id,
-                        "the wait's owner has no conversation to wake");
+            // Nothing more specific: a chat the person already reads the bot
+            // in, else its background chat (issue #425, Phase 3) — a wait is
+            // never a reason to open one.
+            None => match crate::bot_inbox::address(&self.workspace, &bot) {
+                Ok(chat_id) => chat_id,
+                Err(error) => {
+                    tracing::warn!(expectation = %row.id, bot = %row.sender_bot_id, %error,
+                        "the wait's owner has no chat to wake");
                     return false;
                 }
             },

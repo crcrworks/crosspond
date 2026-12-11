@@ -1,6 +1,10 @@
 # 0045 — A bot's main conversation is the bot's row, not a row under it
 
-- Status: accepted
+- Status: superseded by [ADR 0074](0074-a-bots-row-opens-its-dashboard.md)'s
+  Phase 3 (issue #425): the bot's row is the bot, its Dashboard is what a click
+  opens, and every chat the person has with it — the old main conversation
+  included — is a row under it. What survives from this decision is the grid
+  and the row shapes, not the "main conversation is the row" rule.
 - Date: 2026-12-03
 - Issue: #220
 - Revises: [ADR 0043](0043-the-sidebar-tree-is-chats-and-a-thread-is-never-a-row.md)

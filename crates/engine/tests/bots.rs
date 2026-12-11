@@ -1006,13 +1006,13 @@ async fn a_retried_create_still_marks_the_conversation() {
     rig.core.shutdown().await;
 }
 
-/// Issue #180 (review): a bot's main conversation is a *user-facing chat*,
-/// whichever of the two creation paths minted it. Both write the chat before
-/// the bot row names it as the conversation, so the kind has to be said
-/// outright — reading it back from the row then would stamp `thread` and the
-/// engine would stop accepting the chat as the bot's own.
+/// Issue #180 (review), and issue #425's Phase 3: a bot made without a
+/// conversation is a bot with no chat the person reads — opening one is no
+/// longer the engine's job, so `OpenBotConversation` refuses by name instead of
+/// minting a "main conversation". `NewBotChat` is how a chat is made, and what
+/// it makes is a user-facing chat, not a thread.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_made_without_a_conversation_opens_one_it_is_itself_in() {
+async fn a_bot_made_without_a_conversation_makes_none_on_demand() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let made = rig
@@ -1024,25 +1024,43 @@ async fn a_bot_made_without_a_conversation_opens_one_it_is_itself_in() {
         .unwrap();
     assert_eq!(made["conversationChatId"], json!(null), "no conversation yet");
 
-    let opened = rig
+    // The retired call makes nothing; it says what to do instead.
+    let refused = rig
         .rpc(methods::OPEN_BOT_CONVERSATION, json!({ "botId": "ada" }))
         .await
-        .unwrap();
-    assert_eq!(opened["created"], json!(true));
-    let chat_id = opened["chatId"].as_str().expect("a chat").to_string();
+        .expect_err("a missing conversation is not made on demand");
+    assert!(refused.contains("NewBotChat"), "{refused}");
+    let chats = rig.core.workspace.read_chats().unwrap();
+    assert!(
+        chats
+            .iter()
+            .all(|chat| chat.bot_id.as_deref() != Some("ada")),
+        "the refused open made no chat: {chats:?}"
+    );
+
+    // A chat the person asks for is the bot's, user-facing, and work starts
+    // from it: nothing about that needs a "main conversation".
+    let chat_id = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
     let row = rig.core.workspace.chat(&chat_id).unwrap().unwrap();
     assert_eq!(row.bot_id.as_deref(), Some("ada"));
     assert_eq!(
         row.bot_chat_kind,
         Some(zeron_proto::BotChatKind::Chat),
-        "the conversation a bot opens for itself is a chat, not a thread"
+        "a chat the person makes is user-facing, not a thread"
     );
     let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
-    assert_eq!(bot.conversation_chat_id.as_deref(), Some(chat_id.as_str()));
+    assert_eq!(
+        bot.conversation_chat_id, None,
+        "making a chat does not revive the main-conversation field"
+    );
     assert!(row.is_bot_user_chat(bot.conversation_chat_id.as_deref()));
 
-    // What the kind buys: the engine takes this chat as the bot's own — work
-    // can start from it, and the thread nests under it rather than beside it.
     let thread = rig
         .as_agent(
             &chat_id,
@@ -1050,7 +1068,7 @@ async fn a_bot_made_without_a_conversation_opens_one_it_is_itself_in() {
             json!({ "brief": "look at the pond", "title": "Look at the pond" }),
         )
         .await
-        .expect("spawnBotThread from the conversation it opened");
+        .expect("spawnBotThread from the chat the person made");
     let child = thread["childChatId"].as_str().expect("a child chat");
     let child_row = rig.core.workspace.chat(child).unwrap().unwrap();
     assert_eq!(
@@ -2684,7 +2702,7 @@ async fn a_thread_or_a_plain_chat_opens_no_conversation() {
         .await
         .expect_err("a thread is not the bot's own conversation");
     assert!(
-        refused.contains("not ada's conversation") || refused.contains("not a bot's"),
+        refused.contains("not ada's own chat") || refused.contains("not a bot's"),
         "{refused}"
     );
 

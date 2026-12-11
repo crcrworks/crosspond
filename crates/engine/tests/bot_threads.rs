@@ -1538,7 +1538,7 @@ async fn a_child_thread_starts_no_grandchild() {
         )
         .await
         .expect_err("a child starts nothing");
-    assert!(refused.contains("is not ada's conversation"), "{refused}");
+    assert!(refused.contains("is not ada's own chat"), "{refused}");
     assert!(
         refused.contains("child thread cannot start one"),
         "{refused}"
@@ -1547,7 +1547,7 @@ async fn a_child_thread_starts_no_grandchild() {
         .as_agent(&child, methods::LIST_BOT_THREADS, json!({}))
         .await
         .expect_err("a child reads nothing");
-    assert!(listed.contains("is not ada's conversation"), "{listed}");
+    assert!(listed.contains("is not ada's own chat"), "{listed}");
 
     assert_eq!(
         rig.threads(&chat_id).await.len(),

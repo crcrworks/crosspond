@@ -456,8 +456,10 @@ pub fn conversation_config(binding: &BotBinding) -> ChatConfig {
     }
 }
 
-/// The bot whose *user-facing* chat `chat_id` is, when it is one: the bot's
-/// main conversation, or an additional chat the person made under it.
+/// The bot whose own chat `chat_id` is, when it runs as that bot: a
+/// user-facing chat of it (where the person talks to it) or its background
+/// chat (issue #425, Phase 3 — where scheduled work, mail, mentions and thread
+/// results run).
 ///
 /// An execution thread the bot started is not one: it carries the bot's id so
 /// that it runs as the bot, but it is not where the person talks to it, holds
@@ -465,13 +467,18 @@ pub fn conversation_config(binding: &BotBinding) -> ChatConfig {
 /// [`crate::sessions::Sessions::bot_of_conversation`]), and is no place a
 /// result is reported back to. `None` for a chat that carries no bot, for one
 /// whose bot row is gone, and for a thread.
+///
+/// Nothing here needs `Bot::conversation_chat_id` (issue #425, Phase 3): the
+/// background chat is found by its id and the person's chats by their kind, so
+/// a bot that never had a main conversation — or whose old one is archived —
+/// answers exactly as one that did.
 pub fn user_chat_bot(
     workspace: &crate::workspace_host::WorkspaceHost,
     chat_id: &str,
 ) -> Option<Bot> {
     let chat = workspace.chat(chat_id).ok().flatten()?;
     let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
-    chat.is_bot_user_chat(bot.conversation_chat_id.as_deref())
+    chat.is_bot_own_chat(bot.conversation_chat_id.as_deref())
         .then_some(bot)
 }
 

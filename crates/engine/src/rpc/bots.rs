@@ -2,8 +2,8 @@
 //!
 //! A bot is a registry row plus a home directory of plain markdown on the
 //! device that runs it ([`crate::bots`]). This module is the IPC edge of that:
-//! creating a bot (row + home + its one conversation), editing its two files,
-//! opening its conversation, and pinning its backend.
+//! creating a bot (row + home), editing its two files, opening a chat it
+//! already has, and pinning its backend.
 //!
 //! Two rules the code enforces rather than mentions:
 //!
@@ -11,9 +11,12 @@
 //!   backend declares. A model or effort level it does not offer is refused
 //!   here, named in the error; it is never swapped for another, and nothing is
 //!   filled in on the bot's behalf.
-//! - **One conversation.** A bot's main conversation is created with the bot
-//!   and its id is kept on the row. Opening it is idempotent, so a client that
-//!   retries after a dropped reply gets the same chat rather than a second one.
+//! - **No conversation is made for a bot.** There is no "main conversation"
+//!   any more (issue #425, Phase 3): `CreateBot` may be given one, and
+//!   `OpenBotConversation` answers the one a row names, but nothing here mints
+//!   a chat the person reads. `NewBotChat` is the person's own way to one, and
+//!   a bot's scheduled work runs in its background chat
+//!   ([`crate::bot_inbox`]).
 
 use zeron_proto::{
     Bot, BotBinding, Chat, ChatConfig, ReasoningLevel, Space, SubbotScope, TurnLabel,
@@ -837,9 +840,21 @@ impl EngineRpc {
         }
     }
 
-    /// `OpenBotConversation {botId}` → `{chatId, created}`: the bot's one
-    /// conversation, made on first open and configured with the bot's binding.
-    /// Idempotent — a retry after a dropped reply names the same chat.
+    /// `OpenBotConversation {botId}` → `{chatId, created}`: a chat of the bot's
+    /// the person can open, **made only if the bot already has one**, and
+    /// `created` is now always false (issue #425, Phase 3).
+    ///
+    /// The method used to make a bot's "main conversation" on first open, which
+    /// is the on-demand creation this phase retires: nothing may mint a chat
+    /// the person reads except the person asking for one (`NewBotChat`). What
+    /// it answers now is the chat a bot row already names — the legacy
+    /// `conversationChatId` — so an older client that still calls it gets the
+    /// chat it always got, and a bot that never had one is told so by name
+    /// rather than given a new one.
+    ///
+    /// A bot's scheduled work, mail, mentions and thread results no longer
+    /// need this at all: they run in its background chat
+    /// ([`crate::bot_inbox`]), which takes no sidebar row.
     pub(super) fn open_bot_conversation(
         &self,
         params: serde_json::Value,
@@ -862,43 +877,20 @@ impl EngineRpc {
                 .flatten()
                 .is_some_and(|chat| !chat.archived)
         });
-        let created = existing.is_none();
-        // Idempotent: a chat that exists (created before the bot's row, or by
-        // another device) still gets the marker and the bot's binding, so a
-        // retried open repairs a half-created pair instead of reporting it fine.
-        if let Some(chat_id) = existing {
-            self.attach_conversation(chat_id, &bot)?;
-        }
-        let chat_id = match existing {
-            Some(chat_id) => chat_id.to_string(),
-            None => {
-                let chat_id = crate::new_id();
-                let config = Self::conversation_config(&self.conversation_binding_for(&bot));
-                self.workspace
-                    .create_chat_hosted(
-                        &chat_id,
-                        None,
-                        Some(&bot.device_id),
-                        Some(&bot.device_id),
-                        Some(config),
-                        None,
-                        None,
-                        None,
-                    )
-                    .map_err(failed)?;
-                self.workspace
-                    .set_chat_bot_as(&chat_id, &bot.id, zeron_proto::BotChatKind::Chat)
-                    .map_err(failed)?;
-                self.workspace
-                    .rename_chat(&chat_id, &bot.name)
-                    .map_err(failed)?;
-                self.workspace
-                    .set_bot_conversation(&bot.id, &chat_id)
-                    .map_err(failed)?;
-                chat_id
+        // (A chat that exists still gets the marker and the bot's binding, so a
+        // half-created pair from an older client is repaired instead of
+        // reported fine — the same idempotence as before.)
+        match existing {
+            Some(chat_id) => {
+                self.attach_conversation(chat_id, &bot)?;
+                RpcReply::value(&serde_json::json!({ "chatId": chat_id, "created": false }))
             }
-        };
-        RpcReply::value(&serde_json::json!({ "chatId": chat_id, "created": created }))
+            None => Err(RpcError::Failed(format!(
+                "bot {} has no chat to open: open one with NewBotChat (a bot makes no \
+                 conversations on demand — issue #425)",
+                bot.id
+            ))),
+        }
     }
 
     /// `NewBotChat {botId, title?, chatId?}` → `{chatId}`: one more
@@ -911,11 +903,14 @@ impl EngineRpc {
     /// transcript, session and turn order; nothing is shared with the bot's
     /// other chats but the bot itself.
     ///
-    /// It is *not* the bot's main conversation: `Bot::conversation_chat_id`
-    /// stays where it was, and that chat remains the default address for
-    /// automations, notifications and work that did not come from a more
-    /// specific chat. The bot's device hosts it, as it hosts the conversation,
-    /// so its turns run where the bot lives.
+    /// It is not the bot's "main conversation" — there is no such role since
+    /// issue #425's Phase 3 — and it does not move the legacy
+    /// `Bot::conversation_chat_id`, which is metadata nothing routes by. Work
+    /// that did not come from a more specific chat (automations, mail,
+    /// mentions, commitments, thread results) runs in the bot's background
+    /// chat, not in this one, unless this is a chat the person already reads
+    /// the bot in (which it is, once made: `bot_inbox::address` prefers it).
+    /// The bot's device hosts it, so its turns run where the bot lives.
     ///
     /// Idempotent only when the caller names the id (`chatId`): pressing `+`
     /// twice makes two chats, which is what the control means.
@@ -1542,24 +1537,20 @@ impl EngineRpc {
         let Some(turns) = self.doc_host.bot_turns() else {
             return Err(RpcError::Failed("the turn queue is not wired here".into()));
         };
-        let chat_id = match p.chat_id.or_else(|| bot.conversation_chat_id.clone()) {
+        // Where the turn lands: the chat the caller named, else a chat the
+        // person already reads the bot in, else its background chat (issue
+        // #425, Phase 3) — a wake opens no chat on its own.
+        let chat_id = match p.chat_id {
             Some(chat_id) => chat_id,
-            None => {
-                // No conversation yet: the bot's own is made, as opening it
-                // would. (A bot row that never named one is a row a client is
-                // still building; creating the chat is what it expects next.)
-                let opened = self.open_bot_conversation(serde_json::json!({ "botId": bot.id }))?;
-                let RpcReply::Value(value) = opened else {
-                    return Err(RpcError::Failed(
-                        "opening the bot's conversation failed".into(),
-                    ));
-                };
-                value
-                    .get("chatId")
-                    .and_then(|id| id.as_str())
-                    .ok_or_else(|| RpcError::Failed("the bot's conversation has no id".into()))?
-                    .to_string()
-            }
+            None => match crate::bot_inbox::address(&self.workspace, &bot) {
+                Ok(chat_id) => chat_id,
+                Err(error) => {
+                    return Err(RpcError::Failed(format!(
+                        "bot {} has no chat to be woken in: {error}",
+                        bot.id
+                    )));
+                }
+            },
         };
         let chat = self
             .workspace
@@ -1932,13 +1923,39 @@ impl EngineRpc {
             Some(chat_id) => chat_id,
             None => match named_chat.as_deref() {
                 Some(named) => self.recipient_chat(&target, named, p.create_chat, &sender_chat)?,
-                None => self.pair_chat(&target, &sender_chat)?.ok_or_else(|| {
-                    RpcError::Failed(format!(
-                        "which chat of {}? name one of its chats with chat (createChat makes it), \
-                         or read list_chats for the one the two of you already use",
-                        target.id
-                    ))
-                })?,
+                None => match self.pair_chat(&target, &sender_chat)? {
+                    Some(chat) => chat,
+                    None => {
+                        // (Issue #425's Phase 3: a bot that has never had a
+                        // chat is addressed through its background chat — mail
+                        // must not require a `conversation_chat_id`. A bot
+                        // with several chats and no recorded pair is still an
+                        // ambiguity to name, never a guess.)
+                        let alone = self
+                            .workspace
+                            .read_chats()
+                            .map_err(failed)?
+                            .into_iter()
+                            .all(|chat| !chat.is_bot_user_chat_of(&target) || chat.archived);
+                        if alone {
+                            crate::bot_inbox::address(&self.workspace, &target).map_err(
+                                |error| {
+                                    RpcError::Failed(format!(
+                                        "bot {} has no chat to receive mail in: {error}",
+                                        target.id
+                                    ))
+                                },
+                            )?
+                        } else {
+                            return Err(RpcError::Failed(format!(
+                                "which chat of {}? name one of its chats with chat (createChat \
+                                 makes it), or read list_chats for the one the two of you already \
+                                 use",
+                                target.id
+                            )));
+                        }
+                    }
+                },
             },
         };
         let chat = self
@@ -2215,7 +2232,9 @@ impl EngineRpc {
     /// (a worker thread) is not: mail from a worker would arrive signed as the
     /// bot, and its answer would land in a thread the person is not reading.
     /// Every chat the person talks to the bot in is one (issue #180): the main
-    /// conversation and any additional chat made under it.
+    /// conversation and any additional chat made under it — and so is its
+    /// background chat (issue #425, Phase 3), where mail, mentions, commitments
+    /// and scheduled work run and from which reply, send and spawn its own.
     pub(super) fn bot_of_conversation(&self, chat_id: &str) -> Result<zeron_proto::Bot, RpcError> {
         let chat = self.workspace.chat(chat_id).map_err(failed)?;
         let named = match chat.as_ref().and_then(|chat| chat.bot_id.as_deref()) {
@@ -2228,7 +2247,7 @@ impl EngineRpc {
             Some(bot)
                 if chat
                     .as_ref()
-                    .is_some_and(|chat| chat.is_bot_user_chat_of(&bot)) =>
+                    .is_some_and(|chat| chat.is_bot_own_chat_of(&bot)) =>
             {
                 Some(bot)
             }
@@ -2400,16 +2419,20 @@ impl EngineRpc {
                 ));
                 continue;
             }
-            let Some(bot_chat_id) = bot.conversation_chat_id.clone() else {
-                // A mention needs a conversation to answer in; making one is
-                // `OpenBotConversation`'s job, and doing it silently here would
-                // be a bot appearing in the bot list as a side effect of a
-                // message. Refused, by name, like the other half.
-                unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
-                    &mention.typed,
-                    format!("{} has no conversation yet — open it first", mention.name),
-                ));
-                continue;
+            // Where it answers: a chat the person already reads the bot in,
+            // else its background chat (issue #425, Phase 3), made here if the
+            // bot has never needed one. The answer itself lands in the chat
+            // that named the bot (`crate::bot_mentions`); the run works in the
+            // bot's own chat, and no mention opens one.
+            let bot_chat_id = match crate::bot_inbox::address(&self.workspace, &bot) {
+                Ok(chat_id) => chat_id,
+                Err(error) => {
+                    unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                        &mention.typed,
+                        format!("{} has no chat to answer in: {error}", mention.name),
+                    ));
+                    continue;
+                }
             };
             // The label says where it was named; in the bot's own conversation
             // there is nowhere to say, so it stays `[mention]`.
