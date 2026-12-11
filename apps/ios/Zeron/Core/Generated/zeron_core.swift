@@ -1048,6 +1048,15 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func bot(botId: String)  -> BotSummary?
     
     /**
+     * A bot's conversations, the main one first, then the others in the order
+     * they were made: what the Bot Dashboard lists (issue #425, #496). Read
+     * from the synced chat rows — no host call, no title parsing — so the
+     * list is there even when the bot's device is asleep. Archived
+     * conversations stay in it, flagged.
+     */
+    func botConversations(botId: String)  -> [BotConversationSummary]
+    
+    /**
      * Where a bot's device-local ledgers live: the device to ask, and the
      * conversation to scope by. `None` for an unknown bot id.
      */
@@ -1201,6 +1210,15 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
      * connections re-pair now; terminals ride the relay meanwhile.
      */
     func networkPathChanged() 
+    
+    /**
+     * Make one more conversation of the bot (`NewBotChat`, issue #180) and
+     * return it. The chat runs the bot's identity on the device that hosts
+     * it, with its own transcript and turn order; the bot's main conversation
+     * is untouched. Its row reaches this device with the next registry frame,
+     * so `bot_conversations` may lag the answer by one sync.
+     */
+    func newBotConversation(deviceId: String, botId: String, title: String?) async throws  -> BotConversation
     
     /**
      * App is backgrounding: persist now; pause time-driven work.
@@ -1634,6 +1652,23 @@ open func bot(botId: String) -> BotSummary?  {
     return try!  FfiConverterOptionTypeBotSummary.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_zeron_mobile_fn_method_coreclient_bot(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(botId),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * A bot's conversations, the main one first, then the others in the order
+     * they were made: what the Bot Dashboard lists (issue #425, #496). Read
+     * from the synced chat rows — no host call, no title parsing — so the
+     * list is there even when the bot's device is asleep. Archived
+     * conversations stay in it, flagged.
+     */
+open func botConversations(botId: String) -> [BotConversationSummary]  {
+    return try!  FfiConverterSequenceTypeBotConversationSummary.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_coreclient_bot_conversations(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(botId),uniffiCallStatus
     )
@@ -2144,6 +2179,29 @@ open func networkPathChanged()  {try! rustCall() {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+    
+    /**
+     * Make one more conversation of the bot (`NewBotChat`, issue #180) and
+     * return it. The chat runs the bot's identity on the device that hosts
+     * it, with its own transcript and turn order; the bot's main conversation
+     * is untouched. Its row reaches this device with the next registry frame,
+     * so `bot_conversations` may lag the answer by one sync.
+     */
+open func newBotConversation(deviceId: String, botId: String, title: String?)async throws  -> BotConversation  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_coreclient_new_bot_conversation(
+                        self.uniffiCloneHandle(),FfiConverterString.lower(deviceId),FfiConverterString.lower(botId),FfiConverterOptionString.lower(title)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeBotConversation_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
 }
     
     /**
@@ -8020,6 +8078,171 @@ public func FfiConverterTypeBotConversation_lift(_ buf: RustBuffer) throws -> Bo
 #endif
 public func FfiConverterTypeBotConversation_lower(_ value: BotConversation) -> RustBuffer {
     return FfiConverterTypeBotConversation.lower(value)
+}
+
+
+/**
+ * One of a bot's conversations, as the Bot Dashboard lists them (issue
+ * #425, #496): a chat the person talks to the bot in — its main conversation
+ * or another made with `newBotConversation` — read from the synced chat row.
+ * Execution threads the bot started are not conversations; those come from
+ * the host's `listBotThreads` ledger instead.
+ */
+public struct BotConversationSummary: Equatable, Hashable {
+    public var chatId: String
+    public var botId: String
+    public var title: String
+    /**
+     * The row carries a name (not the bot's placeholder).
+     */
+    public var hasTitle: Bool
+    /**
+     * The bot's one main conversation — the default address for automations,
+     * notifications and work that names no chat. Listed first, never more
+     * than once.
+     */
+    public var isMainConversation: Bool
+    /**
+     * Put away by the person: kept in the list so it is found, and shown as
+     * archived rather than dropped.
+     */
+    public var archived: Bool
+    /**
+     * Its live status, as the synced row reports it.
+     */
+    public var indicator: ChatIndicator
+    public var unseen: Bool
+    public var lastActivityMs: Int64
+    /**
+     * `now` / `34m` / `4h` / `2d` at derive time.
+     */
+    public var timeLabel: String
+    /**
+     * The device whose engine runs its turns.
+     */
+    public var deviceId: String
+    public var deviceName: String?
+    public var deviceOnline: Bool
+    /**
+     * Wire harness id (`claude-code`).
+     */
+    public var harness: String?
+    public var model: String?
+    public var createdAtMs: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(chatId: String, botId: String, title: String, 
+        /**
+         * The row carries a name (not the bot's placeholder).
+         */hasTitle: Bool, 
+        /**
+         * The bot's one main conversation — the default address for automations,
+         * notifications and work that names no chat. Listed first, never more
+         * than once.
+         */isMainConversation: Bool, 
+        /**
+         * Put away by the person: kept in the list so it is found, and shown as
+         * archived rather than dropped.
+         */archived: Bool, 
+        /**
+         * Its live status, as the synced row reports it.
+         */indicator: ChatIndicator, unseen: Bool, lastActivityMs: Int64, 
+        /**
+         * `now` / `34m` / `4h` / `2d` at derive time.
+         */timeLabel: String, 
+        /**
+         * The device whose engine runs its turns.
+         */deviceId: String, deviceName: String?, deviceOnline: Bool, 
+        /**
+         * Wire harness id (`claude-code`).
+         */harness: String?, model: String?, createdAtMs: Int64) {
+        self.chatId = chatId
+        self.botId = botId
+        self.title = title
+        self.hasTitle = hasTitle
+        self.isMainConversation = isMainConversation
+        self.archived = archived
+        self.indicator = indicator
+        self.unseen = unseen
+        self.lastActivityMs = lastActivityMs
+        self.timeLabel = timeLabel
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.deviceOnline = deviceOnline
+        self.harness = harness
+        self.model = model
+        self.createdAtMs = createdAtMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BotConversationSummary: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBotConversationSummary: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BotConversationSummary {
+        return
+            try BotConversationSummary(
+                chatId: FfiConverterString.read(from: &buf), 
+                botId: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                hasTitle: FfiConverterBool.read(from: &buf), 
+                isMainConversation: FfiConverterBool.read(from: &buf), 
+                archived: FfiConverterBool.read(from: &buf), 
+                indicator: FfiConverterTypeChatIndicator.read(from: &buf), 
+                unseen: FfiConverterBool.read(from: &buf), 
+                lastActivityMs: FfiConverterInt64.read(from: &buf), 
+                timeLabel: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf), 
+                deviceName: FfiConverterOptionString.read(from: &buf), 
+                deviceOnline: FfiConverterBool.read(from: &buf), 
+                harness: FfiConverterOptionString.read(from: &buf), 
+                model: FfiConverterOptionString.read(from: &buf), 
+                createdAtMs: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BotConversationSummary, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.chatId, into: &buf)
+        FfiConverterString.write(value.botId, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.hasTitle, into: &buf)
+        FfiConverterBool.write(value.isMainConversation, into: &buf)
+        FfiConverterBool.write(value.archived, into: &buf)
+        FfiConverterTypeChatIndicator.write(value.indicator, into: &buf)
+        FfiConverterBool.write(value.unseen, into: &buf)
+        FfiConverterInt64.write(value.lastActivityMs, into: &buf)
+        FfiConverterString.write(value.timeLabel, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+        FfiConverterOptionString.write(value.deviceName, into: &buf)
+        FfiConverterBool.write(value.deviceOnline, into: &buf)
+        FfiConverterOptionString.write(value.harness, into: &buf)
+        FfiConverterOptionString.write(value.model, into: &buf)
+        FfiConverterInt64.write(value.createdAtMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotConversationSummary_lift(_ buf: RustBuffer) throws -> BotConversationSummary {
+    return try FfiConverterTypeBotConversationSummary.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotConversationSummary_lower(_ value: BotConversationSummary) -> RustBuffer {
+    return FfiConverterTypeBotConversationSummary.lower(value)
 }
 
 
@@ -22890,6 +23113,31 @@ fileprivate struct FfiConverterSequenceTypeBillingPlanInfo: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeBotConversationSummary: FfiConverterRustBuffer {
+    typealias SwiftType = [BotConversationSummary]
+
+    public static func write(_ value: [BotConversationSummary], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBotConversationSummary.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BotConversationSummary] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BotConversationSummary]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBotConversationSummary.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeBotMention: FfiConverterRustBuffer {
     typealias SwiftType = [BotMention]
 
@@ -24775,6 +25023,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_bot() != 884) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_bot_conversations() != 12488) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_zeron_mobile_checksum_method_coreclient_bot_ledger_scope() != 17598) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -24875,6 +25126,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_network_path_changed() != 38164) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_coreclient_new_bot_conversation() != 29490) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_on_background() != 34188) {

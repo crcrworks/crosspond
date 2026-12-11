@@ -242,6 +242,41 @@ impl CoreClient {
         self.client.workspace().bot(&bot_id).map(Into::into)
     }
 
+    /// A bot's conversations, the main one first, then the others in the order
+    /// they were made: what the Bot Dashboard lists (issue #425, #496). Read
+    /// from the synced chat rows — no host call, no title parsing — so the
+    /// list is there even when the bot's device is asleep. Archived
+    /// conversations stay in it, flagged.
+    pub fn bot_conversations(&self, bot_id: String) -> Vec<BotConversationSummary> {
+        let ws = self.client.workspace();
+        let main = ws.bot(&bot_id).and_then(|b| b.conversation_chat_id.clone());
+        ws.bot_conversations(&bot_id)
+            .iter()
+            .map(|row| BotConversationSummary::of(row, main.as_deref()))
+            .collect()
+    }
+
+    /// Make one more conversation of the bot (`NewBotChat`, issue #180) and
+    /// return it. The chat runs the bot's identity on the device that hosts
+    /// it, with its own transcript and turn order; the bot's main conversation
+    /// is untouched. Its row reaches this device with the next registry frame,
+    /// so `bot_conversations` may lag the answer by one sync.
+    pub async fn new_bot_conversation(
+        &self,
+        device_id: String,
+        bot_id: String,
+        title: Option<String>,
+    ) -> CoreResult<BotConversation> {
+        let client = self.client.clone();
+        on_runtime(async move {
+            client
+                .new_bot_conversation(&device_id, &bot_id, title.as_deref())
+                .await
+                .map(Into::into)
+        })
+        .await
+    }
+
     // ── bot ledgers (device-local host state) ──────────────────────────────
     //
     // These rows are not synced: they live on the engine that runs the bot, so

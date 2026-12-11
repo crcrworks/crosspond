@@ -214,6 +214,16 @@ final class MainTabController: UIViewController, AppRouter {
         nav.popToRootViewController(animated: false)
         nav.pushViewController(session, animated: true)
     }
+
+    /// A bot's Dashboard on the Sessions stack (issue #425, #496). Its chats
+    /// open by pushing above it, so Back returns to the Dashboard.
+    func openBot(_ botId: String) {
+        if presentedViewController != nil { dismiss(animated: true) }
+        nav.popToRootViewController(animated: false)
+        let dashboard = BotDashboardViewController(app: app, botId: botId)
+        dashboard.openChat = { [weak self] chatId in self?.openSession(chatId) }
+        nav.pushViewController(dashboard, animated: true)
+    }
 }
 
 extension UIViewController {
