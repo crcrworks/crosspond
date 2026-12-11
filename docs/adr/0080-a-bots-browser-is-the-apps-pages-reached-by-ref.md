@@ -104,7 +104,10 @@ nodes are what its next call names.
   working while the panel is on another tab. **Showing it is mounting that
   page** (issue #535): `BrowserTabs` lists every tab the window holds with the
   task or thread its owner resolves to, and a row opens the actual page in a
-  browser tab (`Panel.open_bot_tab`). A page has one controller and one view:
+  browser tab (`Panel.open_bot_tab`). The list is the Browser's start page,
+  beside the address field (issue #561): one Browser, for the person and for
+  the agents, rather than a second "Bot browser" panel tab next to it. A page
+  has one controller and one view:
   the panel tabs that want it keep a claim stack (`browser_bot.luau`'s
   `claim`/`release`), so opening a viewer gives the page up in its owner's
   panel and closing the viewer gives it back, and the window's hidden mount

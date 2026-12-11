@@ -129,13 +129,20 @@ fill.
 
 ## Watching a bot's page
 
-The person sees the page itself, not a picture of it (issue #535). The panel's
-**Bot browser** entry (`Panel.open_bot_browser`, also a thread footer action
-while that thread has a tab) lists every tab the window holds, with the task
-or thread its owner resolves to. A row opens the actual page in a browser tab
-of the panel: the same `bot-<owner>-<n>` page the bot acts on, with the
-browser tab's own **Take over** toggle. Nothing in the list opens a tab by
-itself, and with no bot tabs it says so.
+The person sees the page itself, not a picture of it (issue #535), in the same
+**Browser** the person uses (issue #561: the old Browser and the separate Bot
+browser were two entries side by side, and are one now). The Browser's start
+page — a tab with no address yet, opened from the panel's home's Browser row —
+lists every tab the window holds, with the task or thread its owner resolves
+to, under the address field. A row opens the actual page in a browser tab of
+the panel: the same `bot-<owner>-<n>` page the bot acts on, with the browser
+tab's own **Take over** toggle. A thread footer's Browser action
+(`Panel.open_bot_browser`) opens a Browser whose list is that chat's tabs
+alone. Nothing in the list opens a tab by itself, and with no bot tabs it says
+so. The address bar, history, previews, find, downloads, zoom and the element
+picker (a page's parts attached to the message) are the person's, unchanged:
+the merged Browser is the old browser tab plus the bots' list, not a new
+surface.
 
 A page has one view. The panel tabs that show it keep a claim stack
 (`browser_bot.luau`'s `claim`/`release`): opening a viewer takes the page from

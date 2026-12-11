@@ -478,8 +478,8 @@ ui.command {
 		bot_tab_shown:set(tab ~= nil and Panel.open_bot_tab(session:peek(), tab))
 	end,
 }
--- The bot browser list (Panel.open_bot_browser, issue #535), scoped to the
--- chat in `test_bot_browser_owner` (nil for every bot's tabs).
+-- The Browser tab scoped to a thread (Panel.open_bot_browser, issue #561:
+-- the Browser's bot list, that chat's tabs alone; nil for every bot's).
 local bot_browser_owner = ui.state("test_bot_browser_owner", nil :: string?)
 local bot_browser_shown = ui.state("test_bot_browser_shown", false)
 ui.command {

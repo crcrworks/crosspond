@@ -1,12 +1,14 @@
--- The bot browser viewer (issue #535): the list of pages bots have open, the
--- empty state before there is one, and a row opening the actual page — the
--- same `web` id the host's browser registry acts on, never a copy.
+-- The Browser's bot tabs (issue #535, merged into one Browser by issue #561):
+-- the start page lists the pages bots have open, the empty state before there
+-- is one, and a row opens the actual page — the same `web` id the host's
+-- browser registry acts on, never a copy. The Browser itself is the panel's
+-- one Browser entry: there is no second "Bot browser" panel tab.
 
 local function calls(app: any): string
 	return app:state("test_web_calls") or ""
 end
 
-test("the bot browser list opens on an empty state, not a tab of its own", function()
+test("the Browser start page lists the bots' tabs, and says so when there are none", function()
 	local app = mount("panel_fixture.luau")
 	app:resize(900, 640)
 	app:frames(10)
@@ -16,8 +18,8 @@ test("the bot browser list opens on an empty state, not a tab of its own", funct
 	expect(app:state("test_bot_browser_shown")).to_be(true)
 	expect(app:wait("#panel-bot-browser-tab1", { timeout_ms = 5000 })).to_be(true)
 	expect(app:tree("#panel-bot-browser-tab1")).to_contain("No bot is using the browser")
-	-- (The list itself opens no page: nothing is mounted, and no address is
-	-- loaded, until the person chooses a row.)
+	-- (The Browser's start page opens no page of its own: nothing is mounted,
+	-- and no address is loaded, until the person chooses a row or types one.)
 	expect(calls(app)).never.to_contain("web:bot-")
 end)
 
@@ -82,7 +84,7 @@ test("a call the host has no handler for says so instead of showing only the hea
 	app:command("test.open_bot_browser")
 	app:frames(10)
 	expect(app:wait("#panel-bot-browser-tab1", { timeout_ms = 5000 })).to_be(true)
-	expect(app:tree("#panel-bot-browser-tab1")).to_contain("Could not read the bot browser tabs")
+	expect(app:tree("#panel-bot-browser-tab1")).to_contain("Could not read the bot tabs")
 end)
 
 test("a read that failed once is read again, and rows come back", function()
@@ -98,10 +100,38 @@ test("a read that failed once is read again, and rows come back", function()
 	app:command("test.open_bot_browser")
 	app:frames(10)
 	expect(app:wait("#panel-bot-browser-tab1", { timeout_ms = 5000 })).to_be(true)
-	expect(app:tree("#panel-bot-browser-tab1")).to_contain("Could not read the bot browser tabs")
+	expect(app:tree("#panel-bot-browser-tab1")).to_contain("Could not read the bot tabs")
 	app:set_state("test_browser_tabs_failed", false)
 	app:set_state("test_browser_tabs", {
 		{ id = "tab-1", web = "bot-chata-1", owner = "chat-a", title = "Thread A", url = "https://a.test/", pageTitle = "A" },
 	})
 	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 10000 })).to_be(true)
+end)
+
+test("the panel's home has one Browser, whose start page has the address and the bots' tabs", function()
+	local app = mount("panel_fixture.luau")
+	app:resize(900, 640)
+	app:frames(10)
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	-- (Issue #561: the old Browser and the Bot browser were two entries
+	-- side by side. There is one Browser now.)
+	expect(app:has("#panel-open-browser")).to_be(true)
+	expect(app:has("#panel-open-bot-browser")).to_be(false)
+	expect(app:tree("#panel-empty")).never.to_contain("Bot browser")
+	app:set_state("test_browser_tabs", {
+		{ id = "tab-1", web = "bot-chata-1", owner = "chat-a", title = "Thread A", url = "https://a.test/", pageTitle = "A" },
+	})
+	app:click("#panel-open-browser")
+	app:frames(10)
+	-- The one place: where to go, and what the bots have open.
+	expect(app:wait('role:combobox "Address"', { timeout_ms = 15000 })).to_be(true)
+	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 5000 })).to_be(true)
+	local s = ((app:state("panel_sessions") :: any) or {})["chat:chat-1"]
+	local browsers = 0
+	for _, t in (if s then s.tabs else {}) do
+		if t.kind == "browser" then
+			browsers += 1
+		end
+	end
+	expect(browsers).to_be(1)
 end)
