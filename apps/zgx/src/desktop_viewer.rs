@@ -390,6 +390,31 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 .unwrap_or(Value::Nil))
         }
     });
+    // Whether a chat (or its task) has a machine at all, and how it is doing
+    // (issue #518): a thread's lane shows its Desktop action only while one is
+    // running, and asking never starts one. `DesktopStatus` answers for the
+    // chat the engine resolves, exactly as an opened viewer would.
+    host.async_action("desktop.machine", move |arg| async move {
+        let chat = chat_of(&arg);
+        let machine = call("DesktopStatus", json!({ "chatId": chat }))
+            .await
+            .map_err(said)?;
+        // A runtime being fetched for a chat that has no machine is not a
+        // machine (see [`owned_machine`]): the lane's action stays hidden.
+        if !owned_machine(&machine) {
+            return Ok(Value::Nil);
+        }
+        Ok(json_value(&machine))
+    });
+    // Every machine this device holds, for the panel's Desktop list (issue
+    // #518): the supervisor's rows plus the owning task's or thread's title
+    // and a chat that opens each one. Reading the list starts nothing.
+    host.async_action("desktop.machines", move |_arg| async move {
+        let machines = call("DesktopMachines", json!({}))
+            .await
+            .map_err(said)?;
+        Ok(json_value(&machines))
+    });
     let v = viewers.clone();
     host.async_action("desktop.takeover", move |arg| {
         let v = v.clone();
@@ -542,6 +567,21 @@ async fn open(v: Rc<Viewers>, arg: Value) -> Result<Value, String> {
     };
     follow(viewer.clone(), ticket_id, owner.clone());
     Ok(viewer.state.signal().get())
+}
+
+/// Whether a `DesktopStatus` names a machine this chat owns.
+///
+/// The engine answers a machine-less chat with a **placeholder** while the
+/// pinned runtime is being fetched for somebody (issue #474): it carries the
+/// download's progress so an opened pane can say what a start is doing, but it
+/// is not a machine — it has no `machine`, `size` or `viewer`, and it is
+/// answered for every chat, including threads that never started one. A lane's
+/// Desktop action is read through this (issue #518), so the action cannot
+/// appear over no machine just because the first fetch of the day is running.
+fn owned_machine(machine: &serde_json::Value) -> bool {
+    machine["machine"]
+        .as_str()
+        .is_some_and(|name| !name.is_empty())
 }
 
 /// Whether a `DesktopStatus` is a machine that is still being made (issue
@@ -977,6 +1017,32 @@ mod tests {
         assert_eq!(map_contain((10.0, 200.0), (1000.0, 400.0), guest), None);
         // A box with no room is no point.
         assert_eq!(map_contain((1.0, 1.0), (0.0, 0.0), guest), None);
+    }
+
+    #[test]
+    fn only_a_row_that_names_a_machine_is_one_a_lane_may_offer() {
+        // Issue #518, found in review: `DesktopStatus` answers a machine-less
+        // chat with a placeholder while the pinned runtime is fetched for
+        // somebody (issue #474), and that placeholder says `provisioning`.
+        assert!(!owned_machine(&json!({
+            "owner": "chat-plain",
+            "state": "provisioning",
+            "runtime": { "state": "downloading", "received": 12, "total": 46 },
+            "taken": false
+        })));
+        assert!(!owned_machine(&serde_json::Value::Null));
+        assert!(!owned_machine(&json!({ "owner": "task-a", "state": "ready", "machine": "" })));
+        // A real machine, ready or still being made, is the chat's own.
+        assert!(owned_machine(&json!({
+            "owner": "task-a",
+            "machine": "crosspond-task-a",
+            "state": "ready"
+        })));
+        assert!(owned_machine(&json!({
+            "owner": "task-a",
+            "machine": "crosspond-task-a",
+            "state": "provisioning"
+        })));
     }
 
     #[test]

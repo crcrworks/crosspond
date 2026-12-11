@@ -15,6 +15,7 @@
 --                                 (a bot's pane, whose face the pinned tab is)
 --   state.home(key)               whether that page was asked for
 --   state.move(key, id, to)       to place `to` (from 1)
+--   state.set_chat(key, id, chat) a desktop tab's owner (the list chose one)
 --
 -- `key`: the session's ("chat:<id>"), a project's with none open, or a
 -- plugin's page's ("page:<plugin>/<id>": a page has a panel of its own).
@@ -331,6 +332,22 @@ function M.set_terminal(key: string, id: string, terminal: string?, device: stri
 		end
 	end
 	write(key, s)
+end
+
+-- A desktop tab's owner, chosen from the list of running environments
+-- (issue #518): the tab stops being the list and becomes that machine's
+-- viewer. It keeps its id, so its place in the strip and its picture are
+-- its own, and the viewer's effect follows the chat it now names.
+function M.set_chat(key: string, id: string, chat: string?)
+	local s = copy(peek(key))
+	for i, t in s.tabs do
+		if t.id == id and t.chat ~= chat then
+			local next_tab = table.clone(t)
+			next_tab.chat = chat
+			s.tabs[i] = next_tab
+			write(key, s)
+		end
+	end
 end
 
 -- A browser tab's address, as its page navigates (kept with the tab, so a

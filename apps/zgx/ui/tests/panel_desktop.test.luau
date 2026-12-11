@@ -31,25 +31,85 @@ local function calls(app: any): string
 	return app:state("test_desktop_calls") or ""
 end
 
--- The desktop tab, opened from the empty page.
+-- A machine the list can offer (issue #518), as the engine sends one.
+local function a_machine(owner: string, chat: string, title: string, task: boolean?, state: string?): any
+	return { owner = owner, chat = chat, title = title, isTask = task ~= false, state = state or "ready" }
+end
+
+-- The desktop tab, opened from the empty page and turned to the session's
+-- machine: the entry lists the running environments, and a row makes the tab
+-- that machine's viewer (issue #518).
 local function open_desktop(app: any)
+	app:set_state("test_desktop_machines", { a_machine("task-1", "chat-1", "Fix the parser") })
 	app:click("#panel-open-desktop")
 	expect(app:wait("#panel-desktop-tab1", { timeout_ms = 15000 })).to_be(true)
 	app:frames(5)
+	expect(app:wait("#panel-desktop-machine-task-1", { timeout_ms = 15000 })).to_be(true)
+	app:click("#panel-desktop-machine-task-1")
+	app:frames(5)
 end
 
-test("the empty page opens a desktop tab, which says when there is no machine", function()
+test("the empty page opens the list of running environments, and starts nothing", function()
 	local app = open_panel()
 	expect(app:has("#panel-open-desktop")).to_be(true)
-	open_desktop(app)
-	-- No machine: a word, and no picture drawn over a black lie.
+	app:click("#panel-open-desktop")
+	expect(app:wait("#panel-desktop-tab1", { timeout_ms = 15000 })).to_be(true)
+	-- Nothing running: a word, no picture, and no machine asked for (the
+	-- list never starts one).
 	expect(eventually(app, function(): boolean
-		return app:has('"No GUI machine yet"')
+		return app:has('"No GUI environment is running"')
 	end)).to_be(true)
 	expect(app:has("#panel-desktop-frame-tab1")).to_be(false)
-	-- The tab is named, and its stream was opened for the session's chat.
 	expect(app:has('role:tab "Desktop"')).to_be(true)
-	expect(calls(app)).to_contain("open:chat-1")
+	expect(calls(app)).never.to_contain("open:")
+end)
+
+test("a list that could not be read says so, never that nothing is running", function()
+	local app = open_panel()
+	-- The engine does not answer: that is not the same as nothing running.
+	app:set_state("test_desktop_machines_failed", true)
+	app:click("#panel-open-desktop")
+	expect(app:wait("#panel-desktop-tab1", { timeout_ms = 15000 })).to_be(true)
+	expect(eventually(app, function(): boolean
+		return app:has('"Could not read the GUI environments"')
+	end)).to_be(true)
+	expect(app:has('"No GUI environment is running"')).to_be(false)
+	-- It asks again; an answer that comes replaces the notice with the list.
+	app:set_state("test_desktop_machines_failed", false)
+	app:set_state("test_desktop_machines", { a_machine("task-1", "chat-1", "Fix the parser") })
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-machine-task-1")
+	end)).to_be(true)
+end)
+
+test("the list names each running environment's owner, and a row opens its viewer", function()
+	local app = open_panel()
+	app:set_state("test_desktop_machines", {
+		a_machine("task-1", "chat-1", "Fix the parser"),
+		a_machine("chat-thread-2", "chat-thread-2", "Check the docs", false),
+		a_machine("task-3", "chat-3", "Old work", true, "stopped"),
+	})
+	app:click("#panel-open-desktop")
+	expect(app:wait("#panel-desktop-tab1", { timeout_ms = 15000 })).to_be(true)
+	expect(eventually(app, function(): boolean
+		return app:has("#panel-desktop-machine-task-1")
+	end)).to_be(true)
+	-- The owner is the task's, or the thread's, and a machine that is not
+	-- running is not offered.
+	expect(app:has('#panel-desktop-tab1 >> "Fix the parser"')).to_be(true)
+	expect(app:has('#panel-desktop-tab1 >> "Task · running"')).to_be(true)
+	expect(app:has('#panel-desktop-tab1 >> "Check the docs"')).to_be(true)
+	expect(app:has('#panel-desktop-tab1 >> "Thread · running"')).to_be(true)
+	expect(app:has("#panel-desktop-machine-task-3")).to_be(false)
+	-- Choosing one keeps this tab and makes it that machine's viewer, with the
+	-- chat that resolves back to the owner as its context.
+	app:click("#panel-desktop-machine-task-1")
+	app:frames(5)
+	expect(eventually(app, function(): boolean
+		return calls(app):find("open:chat-1", 1, true) ~= nil
+	end)).to_be(true)
+	expect(app:has("#panel-desktop-tab1")).to_be(true)
+	expect(app:has("#panel-desktop-machine-task-1")).to_be(false)
 end)
 
 test("a machine whose runtime is being fetched says the download's progress", function()

@@ -45,6 +45,9 @@ local DropOverlay = require("@ds/drop_overlay")
 local Icon = require("@ds/icon")
 local ContextUsage = require("@ds/context_usage")
 local FadeText = require("@ds/fade_text")
+-- Whether a thread has a running GUI machine (issue #518), asked of the
+-- engine through the desktop tab's own host.
+local DesktopApi = require("@app/screens/panel/desktop_api")
 
 -- Two values (seeded tables included), the same.
 local function same(a: any, b: any): boolean
@@ -67,6 +70,25 @@ local function same(a: any, b: any): boolean
 	return true
 end
 
+-- How often a thread lane asks whether its machine is running (issue #518):
+-- a machine starts and stops under the footer, so the action appears and
+-- goes as it does, without a stream of its own.
+local THREAD_MACHINE_POLL = 3000
+
+-- Whether a `desktop.machine` reply is a machine this thread owns, and one
+-- that is running. A row that names no machine is not one: the engine answers
+-- a machine-less chat with a `provisioning` placeholder while the pinned
+-- runtime is fetched for somebody (issue #474), so `state` alone would put
+-- every bot thread's action up during a first-ever fetch (issue #518, found
+-- in review). The host masks that placeholder; this keeps the rule with the
+-- lane as well.
+local function running_machine(machine: any): boolean
+	return type(machine) == "table"
+		and type(machine.machine) == "string"
+		and machine.machine ~= ""
+		and (machine.state == "ready" or machine.state == "provisioning")
+end
+
 -- A read-only footer for a thread lane: the same details as the composer's
 -- footer, with no picker controls or composer above it. It keeps the band the
 -- docked composer's footer keeps (`Dock.FOOTER` tall, `Dock.GAP` above the
@@ -75,13 +97,34 @@ end
 --
 -- Its one action is Desktop (issue #515): a thread that runs a GUI machine
 -- needs a way in, and the footer is where the thread's own context already
--- is. The rest of it stays display-only, and opening the tab starts nothing.
+-- is. The action shows only while that thread (or its task) has a machine
+-- running (issue #518): the pane never starts one, so a button over no
+-- machine would only lead to an empty page. The rest of it stays
+-- display-only, and opening the tab starts nothing.
 local ThreadFooter = ui.component(function(props: {
 	chat: string,
 	view: any,
 	on_desktop: (() -> ())?,
 	can_desktop: (() -> boolean)?,
 }): Node
+	-- Whether this thread's (or its task's) machine is running now, as the
+	-- engine resolves it — the same chat the opened viewer passes, so the
+	-- action appears exactly when the viewer has something to show. Only a
+	-- bot thread asks: a side chat's footer has no action to gate.
+	local live = ui.use_state(false)
+	local function watch(): boolean
+		return props.on_desktop ~= nil and (props.can_desktop == nil or props.can_desktop())
+	end
+	local function ask()
+		if not watch() then
+			return
+		end
+		DesktopApi.machine(props.chat):after(function(machine: any)
+			live:set(running_machine(machine))
+		end, function() end)
+	end
+	ui.after(0, ask)
+	ui.every(THREAD_MACHINE_POLL, ask)
 	local session = props.view.session
 	local function fixed(): any
 		local s = session:get()
@@ -244,10 +287,12 @@ local ThreadFooter = ui.component(function(props: {
 				aria_hidden = true,
 				ContextUsage.Ring { fraction = context_fraction },
 			}),
-			-- (The one action: a thread that owns a GUI machine. It opens the
-			-- pane for this thread's chat; the pane never starts a machine.)
-			ui.show(props.can_desktop or function(): boolean
-				return props.on_desktop ~= nil
+			-- (The one action: a thread that owns a running GUI machine. It
+			-- opens the pane for this thread's chat; the pane never starts a
+			-- machine, so no machine means no action.)
+			ui.show(function(): boolean
+				local allowed = if props.can_desktop then props.can_desktop() else props.on_desktop ~= nil
+				return allowed and live:get()
 			end, ds.Button {
 				id = `thread-desktop-{props.chat}`,
 				size = "xs",

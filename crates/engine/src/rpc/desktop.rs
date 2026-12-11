@@ -196,6 +196,37 @@ impl EngineRpc {
         Some((chat.to_owned(), false))
     }
 
+    /// What a person needs to tell a machine apart in a list of them (issue
+    /// #518): the task's title (or the thread's), and a chat id that resolves
+    /// back to this owner — one of the task's own thread chats, or the thread
+    /// itself.
+    ///
+    /// A task's owner is `task-…`, which no viewer can open by itself, so a
+    /// row hands the pane a chat `desktop_owner` finds the task again through.
+    /// It is a **thread** chat, not `parent_chat_id`: nothing refuses a second
+    /// task on one conversation, and `owner_of_chat` falls back to the newest
+    /// task of a parent — an older task's row would open the newer task's
+    /// machine. A thread chat is held by one task (`of_chat`), so the row
+    /// points at exactly the machine it names.
+    fn desktop_owner_context(&self, owner: &str) -> (String, String) {
+        if let Some(task) = self.doc_host.tasks().and_then(|tasks| tasks.get(owner)) {
+            let chat = task
+                .threads
+                .first()
+                .map(|thread| thread.chat_id.clone())
+                .unwrap_or(task.parent_chat_id);
+            return (task.title, chat);
+        }
+        let title = self
+            .workspace
+            .chat(owner)
+            .ok()
+            .flatten()
+            .and_then(|chat| chat.title)
+            .unwrap_or_default();
+        (title, owner.to_owned())
+    }
+
     pub(crate) async fn desktop_rpc(
         &self,
         method: &str,
@@ -268,8 +299,27 @@ impl EngineRpc {
                 RpcReply::value(&status)
             }
             methods::DESKTOP_MACHINES => {
-                let machines: Vec<Value> =
-                    desktop.list().await.iter().map(Desktop::summary).collect();
+                // The machines as the supervisor keeps them, plus what a person
+                // needs to tell whose they are (issue #518): the task's (or
+                // thread's) title, and a chat id that resolves back to this
+                // owner, so a viewer opened from the list follows the right
+                // machine. Nothing here starts one.
+                let mut machines: Vec<Value> = desktop
+                    .list()
+                    .await
+                    .iter()
+                    .map(|machine| {
+                        let mut summary = machine.summary();
+                        let (title, chat) = self.desktop_owner_context(&machine.owner);
+                        summary["title"] = json!(title);
+                        summary["chat"] = json!(chat);
+                        summary
+                    })
+                    .collect();
+                // Newest first: the one a person just started is the one they
+                // are looking for, and the supervisor keeps them oldest first
+                // for the cap's sake.
+                machines.reverse();
                 RpcReply::value(&machines)
             }
             methods::DESKTOP_STOP => {

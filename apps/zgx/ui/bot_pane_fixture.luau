@@ -24,6 +24,7 @@ local desktop_fixture = require("@app/desktop_fixture") :: any
 desktop_api.open, desktop_api.close, desktop_api.status = desktop_fixture.open, desktop_fixture.close, desktop_fixture.status
 desktop_api.takeover, desktop_api.input, desktop_api.stop = desktop_fixture.takeover, desktop_fixture.input, desktop_fixture.stop
 desktop_api.map, desktop_api.chord, desktop_api.state = desktop_fixture.map, desktop_fixture.chord, desktop_fixture.state
+desktop_api.machine, desktop_api.machines = desktop_fixture.machine, desktop_fixture.machines
 
 -- The open lane, noted (`open_lane:<child chat id>`): the panel opens a
 -- lane tab for a thread's row, whose own watch the host would answer — here

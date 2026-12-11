@@ -350,6 +350,7 @@ local dex = require("@app/desktop_fixture") :: any
 dapi.open, dapi.close, dapi.status = dex.open, dex.close, dex.status
 dapi.takeover, dapi.input, dapi.stop = dex.takeover, dex.input, dex.stop
 dapi.map, dapi.chord, dapi.state = dex.map, dex.chord, dex.state
+dapi.machine, dapi.machines = dex.machine, dex.machines
 
 local Panel = require("@app/screens/panel")
 local Workspace = require("@app/screens/files/workspace")
