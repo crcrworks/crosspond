@@ -493,8 +493,10 @@ mod tests {
             Some(&bot)
         ));
         assert!(!waiting_for_title(&row(Some("Ada 2"), Some(false)), Some(&bot)));
-        // The bot's main conversation is its row, never renamed by a titler.
-        let main = chat(serde_json::json!({
+        // A bot has no main conversation since issue #425's Phase 3: a chat
+        // whose title only looks like the bot's placeholder is waiting to be
+        // named from its content, whichever chat of the bot's it is.
+        let other = chat(serde_json::json!({
             "id": "ada-main",
             "deviceId": "dev",
             "title": "Ada 2",
@@ -503,7 +505,7 @@ mod tests {
             "botChatKind": "chat",
             "createdAt": "2026-01-01T00:00:00Z",
         }));
-        assert!(!waiting_for_title(&main, Some(&bot)));
+        assert!(waiting_for_title(&other, Some(&bot)));
 
         assert!(is_placeholder_title("Ada 2", "Ada"));
         assert!(is_placeholder_title("Ada 12", "Ada"));
