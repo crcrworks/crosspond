@@ -54,7 +54,16 @@ M.BotBrowser = ui.component(function(props: Props): Node
 	local failed = ui.use_state(false)
 
 	local function ask()
-		api.tabs():after(function(got: any)
+		-- (A call the host never registered throws before it can answer; left
+		-- unguarded that made the page show its heading and nothing else,
+		-- forever, instead of the error state. Issue #541.)
+		local ok, pending = pcall(api.tabs)
+		if not ok or type(pending) ~= "table" or type(pending.after) ~= "function" then
+			asked:set(true)
+			failed:set(true)
+			return
+		end
+		pending:after(function(got: any)
 			local list: { any } = {}
 			local mine = only:peek()
 			if type(got) == "table" then

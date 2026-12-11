@@ -345,10 +345,15 @@ ui.command {
 
 -- The engine's bot browser tab list (`BrowserTabs`, issue #535), stood in
 -- for: `test_browser_tabs` holds the rows, `test_browser_tabs_failed` makes
--- the read fail as an engine that did not answer does.
+-- the read fail as an engine that did not answer does, and
+-- `test_browser_tabs_throw` makes `ui.call` throw as a missing handler does.
 local browser_rows = ui.state("test_browser_tabs", {} :: { any })
 local browser_rows_failed = ui.state("test_browser_tabs_failed", false)
+local browser_rows_throw = ui.state("test_browser_tabs_throw", false)
 bapi.tabs = function(): any
+	if browser_rows_throw:peek() == true then
+		error("ui.call(\"BrowserTabs\"): nothing handled it")
+	end
 	if browser_rows_failed:peek() == true then
 		return {
 			after = function(_p: any, _ok: (any) -> (), failed: ((any) -> ())?)
