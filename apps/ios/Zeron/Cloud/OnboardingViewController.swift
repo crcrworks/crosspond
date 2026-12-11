@@ -236,9 +236,18 @@ final class OnboardingViewController: UIViewController {
             if app.isSignedIn {
                 footer.addArrangedSubview(primary("Continue") { [weak self] in self?.go(.github) })
             } else {
+                footer.axis = .vertical
+                footer.alignment = .fill
+                footer.spacing = 8
+                let pair = ghost("Connect directly to a host") { [weak self] in
+                    guard let self else { return }
+                    DirectHostPairingController.present(from: self, app: self.app)
+                }
+                pair.accessibilityIdentifier = "onboarding-pair-host"
                 let login = primary(loggingIn ? "Logging in…" : "Log in") { [weak self] in self?.logIn() }
                 login.isEnabled = !loggingIn
                 login.accessibilityIdentifier = "onboarding-log-in"
+                footer.addArrangedSubview(pair)
                 footer.addArrangedSubview(login)
             }
         case .github:

@@ -256,6 +256,23 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "bottom-bar-after-pop")
     }
 
+    /// Signed-out onboarding keeps account sign-in available while offering
+    /// direct pairing as an accountless way into the shell.
+    func testPairingFromSignedOutOnboarding() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-signedout"]
+        app.launch()
+        XCTAssertTrue(app.buttons["sign-in"].waitForExistence(timeout: 10))
+        app.buttons["sign-in"].tap()
+        XCTAssertTrue(app.buttons["onboarding-log-in"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["onboarding-pair-host"].exists)
+        app.buttons["onboarding-pair-host"].tap()
+        XCTAssertTrue(app.staticTexts["Connect to a Host"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews["pairing-string"].exists)
+        app.swipeDown()
+        XCTAssertTrue(app.buttons["onboarding-log-in"].waitForExistence(timeout: 5))
+    }
+
     /// Settings reaches the pairing sheet at any time: after the welcome page
     /// is gone (here, the demo's signed-in shell), a host that moved or a
     /// first pairing still has a way in.
