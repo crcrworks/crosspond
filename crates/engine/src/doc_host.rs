@@ -6728,17 +6728,22 @@ impl DocHost {
             if !transfers.is_empty() && !host.deliver_attachments(&chat, &transfers).await {
                 return; // gave up; the drain's wait cap surfaces the failure
             }
-            // A paired peer hosts the chat's own chat2 room, so that socket is
-            // the command road (S3). The edge escort is for edge-hosted chats
-            // and for peers that have no chat2 road; relaying here would make
-            // a passing gate unable to say which road delivered the command.
-            // Attachment bytes above still go over the peer link.
-            if host
-                .inner
-                .peer_links
-                .get()
-                .is_some_and(|links| links.has_peer(&target))
-            {
+            // A paired peer whose chat row is on chat2 hosts that room
+            // itself, so the socket A dialed is the command road (S3). The
+            // edge escort still serves edge-hosted chats and a paired peer on
+            // the legacy s2 room; relaying a chat2 command would make a
+            // passing gate unable to say which road delivered it. Attachment
+            // bytes above still go over the peer link.
+            let peer_chat2 = host
+                .workspace()
+                .and_then(|ws| ws.chat(&chat).ok().flatten())
+                .is_some_and(|chat| chat.on_chat2())
+                && host
+                    .inner
+                    .peer_links
+                    .get()
+                    .is_some_and(|links| links.has_peer(&target));
+            if peer_chat2 {
                 return;
             }
             let mut wake = zeron_sync::wake::subscribe();

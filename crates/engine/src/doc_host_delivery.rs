@@ -153,17 +153,26 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
             continue;
         };
         let rows_flushed = host.inner.store.has_pending_chat_updates(chat).ok() == Some(false);
-        // A paired peer hosts the chat's chat2 room itself: the wake is one
-        // RPC over that pinned link, and the command rows follow through the
-        // room. The edge's `/device/{target}/nudge` route does not exist on a
-        // direct listener, so using it for a peer would leave the host asleep
-        // while its room holds unread rows.
-        let peer = host
-            .inner
-            .peer_links
-            .get()
-            .filter(|links| links.has_peer(&target))
-            .cloned();
+        // A paired peer whose chat row is on chat2 hosts that room itself:
+        // the wake is one RPC over that pinned link, and the command rows
+        // follow through the room. The edge's `/device/{target}/nudge` route
+        // does not exist on a direct listener, so using it for a chat2 peer
+        // would leave the host asleep while its room holds unread rows. A
+        // paired peer still on legacy s2 keeps the edge path; its command
+        // road is the relay escort, not a chat2 room.
+        let chat2 = host
+            .workspace()
+            .and_then(|ws| ws.chat(chat).ok().flatten())
+            .is_some_and(|chat| chat.on_chat2());
+        let peer = chat2
+            .then(|| {
+                host.inner
+                    .peer_links
+                    .get()
+                    .filter(|links| links.has_peer(&target))
+                    .cloned()
+            })
+            .flatten();
         let accepted = if let Some(peers) = peer {
             let sent = async {
                 let client = peers
