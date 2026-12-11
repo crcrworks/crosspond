@@ -766,7 +766,7 @@ impl RowBuilder {
                             let expanded = self.expanded.contains(&row_key(&format!("{}#{}", entry.id, id)));
                             rows.push(Placed { core: Arc::new(notice_row(ctx, &entry.id, id, message, expanded)), gap });
                         }
-                        MessagePart::BotReply { id, bot_id, bot_name, handle, text } => {
+                        MessagePart::BotReply { id, bot_id, bot_name, handle, text, .. } => {
                             let gap = gap_for(&rows, false);
                             let core = bot_reply_row(ctx, &entry.id, id, bot_id, bot_name, handle, text, workspace);
                             rows.push(Placed { core: Arc::new(core), gap });

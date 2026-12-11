@@ -972,6 +972,7 @@ mod tests {
             updated_at: now,
             settled_at: None,
             result_turn_id: None,
+            mention_id: None,
         }
     }
 

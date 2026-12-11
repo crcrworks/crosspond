@@ -6433,6 +6433,21 @@ pub(crate) fn message_in(
                             ("handle", Value::from(part["botHandle"].as_str().unwrap_or_default())),
                         ]),
                     ),
+                    // A subbot's answer (ADR 0085): it acted in a thread of the
+                    // parent bot, so the card can say which identity spoke.
+                    (
+                        "subbot",
+                        match part["subbotId"].as_str() {
+                            Some(id) => Value::record([
+                                ("id", Value::from(id)),
+                                (
+                                    "name",
+                                    Value::from(part["subbotName"].as_str().unwrap_or_default()),
+                                ),
+                            ]),
+                            None => Value::Nil,
+                        },
+                    ),
                     ("copy", copy_value(text)),
                     ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ]));

@@ -68,6 +68,13 @@ pub struct MentionRow {
     /// The bot's name as it was when it was named (what the reply is
     /// attributed to, even if the bot is renamed meanwhile).
     pub bot_name: String,
+    /// The subbot whose thread produced the words, when the mention named one
+    /// (`@ada:implementer`, ADR 0085). The reply stays the parent bot's, with
+    /// the subbot said beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subbot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subbot_name: Option<String>,
     /// The handle the person typed, without the `@` (what the reply says it
     /// answers).
     pub handle: String,
@@ -122,6 +129,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct NewMention {
     pub bot_id: String,
     pub bot_name: String,
+    pub subbot_id: Option<String>,
+    pub subbot_name: Option<String>,
     pub handle: String,
     pub mention_chat_id: String,
     pub bot_chat_id: String,
@@ -166,10 +175,20 @@ impl BotMentions {
     /// Record a mention as its turn is queued: the reply has a place to go from
     /// the moment the bot could answer.
     pub fn record(&self, new: NewMention) -> MentionRow {
+        self.record_with_id(format!("mention-{}", crate::new_id()), new)
+    }
+
+    /// Record a mention under an id chosen before its thread was written
+    /// (ADR 0085): the thread row names it, so a thread a mention started
+    /// never also queues a `[result for …]` turn, and the mention supervisor
+    /// is the one that writes the subbot's answer back.
+    pub fn record_with_id(&self, id: String, new: NewMention) -> MentionRow {
         let row = MentionRow {
-            id: format!("mention-{}", crate::new_id()),
+            id,
             bot_id: new.bot_id,
             bot_name: new.bot_name,
+            subbot_id: new.subbot_id,
+            subbot_name: new.subbot_name,
             handle: new.handle,
             mention_chat_id: new.mention_chat_id,
             bot_chat_id: new.bot_chat_id,
@@ -392,6 +411,21 @@ impl Supervisor {
         // The sidebar's preview, as a message of the person's would: the chat
         // moves when an answer arrives in it.
         self.workspace.note_message(&mention_chat.id, reply);
+        // The mention's thread has now reported: hand its row back to the
+        // ordinary result path, but mark this answer as already reported so
+        // the thread supervisor does not send the same words again. A later
+        // follow-up in the child reopens the thread with `result_turn_id`
+        // cleared, and its result comes home the ordinary way (ADR 0085).
+        if let Some(threads) = self.doc_host.bot_threads()
+            && let Some(thread) = threads.of_child(&row.bot_chat_id)
+        {
+            threads.update_thread(&thread.thread_id, |thread| {
+                if thread.mention_id.as_deref() == Some(row.id.as_str()) {
+                    thread.mention_id = None;
+                    thread.result_turn_id = Some(row.id.clone());
+                }
+            });
+        }
         // Marked with the write it describes: a crash before this line posts
         // the same entry again (the id check above skips it), never a second.
         self.mentions.mark_posted(&row.id);
@@ -426,6 +460,8 @@ pub fn reply_entry(
             bot_id: row.bot_id.clone(),
             bot_name: row.bot_name.clone(),
             handle: row.handle.clone(),
+            subbot_id: row.subbot_id.clone(),
+            subbot_name: row.subbot_name.clone(),
             text: reply.to_owned(),
         }],
         created_at,
@@ -509,6 +545,8 @@ mod tests {
             id: "mention-1".into(),
             bot_id: "ada".into(),
             bot_name: "Ada".into(),
+            subbot_id: None,
+            subbot_name: None,
             handle: "ada".into(),
             mention_chat_id: "thread".into(),
             bot_chat_id: "ada-chat".into(),
@@ -545,6 +583,8 @@ mod tests {
         NewMention {
             bot_id: "ada".into(),
             bot_name: "Ada".into(),
+            subbot_id: None,
+            subbot_name: None,
             handle: "ada".into(),
             mention_chat_id: "thread".into(),
             bot_chat_id: "ada-chat".into(),

@@ -2765,6 +2765,20 @@ impl Sessions {
                         "handle",
                         Value::from(m["typed"].as_str().unwrap_or_default()),
                     ),
+                    // A subbot mention started a thread as that identity
+                    // (ADR 0085): the page draws it by name when it reports.
+                    (
+                        "subbot",
+                        m["subbotId"]
+                            .as_str()
+                            .map_or(Value::Nil, Value::from),
+                    ),
+                    (
+                        "subbot_name",
+                        m["subbotName"]
+                            .as_str()
+                            .map_or(Value::Nil, Value::from),
+                    ),
                 ])
             })
             .collect();

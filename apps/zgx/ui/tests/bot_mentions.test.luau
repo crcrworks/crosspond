@@ -14,10 +14,14 @@ local ADA = { id = "ada", name = "Ada Lovelace", handle = "ada-lovelace", device
 local POND = { id = "pond", name = "Pond", handle = "pond", device = "here", here = true }
 local AWAY = { id = "away", name = "Away", handle = "away", device = "other", here = false }
 local BOTS = { ADA, POND, AWAY }
+local IMPLEMENTER = { id = "implementer", name = "Implementer", worker = false, done = false }
+local WORKER = { id = "ada:worker", name = "worker", worker = true, done = false }
+local RETIRED = { id = "old", name = "Old", worker = false, done = true }
+local SUBBOTS = { ada = { IMPLEMENTER, WORKER, RETIRED }, pond = {} }
 
 local function handles(draft: string): { string }
 	local out = {}
-	for _, m in BotMention.mentionable(draft, BOTS) do
+	for _, m in BotMention.mentionable(draft, BOTS, SUBBOTS) do
 		table.insert(out, m.handle)
 	end
 	return out
@@ -51,6 +55,36 @@ end)
 test("what is not a mention", function()
 	expect(handles("mail me at user@pond")).to_equal({})
 	expect(handles("@ pond")).to_equal({})
+end)
+
+test("a subbot is named through its parent, and only while it can run", function()
+	expect(handles("@ada-lovelace:implementer have a look")).to_equal({ "ada-lovelace:implementer" })
+	expect(handles("@AdaLovelace:Implementer have a look")).to_equal({ "ada-lovelace:implementer" })
+	-- (The worker is the bot's ordinary thread; a retired row starts no run.)
+	expect(handles("@ada-lovelace:worker look")).to_equal({})
+	expect(handles("@ada-lovelace:old look")).to_equal({})
+	-- (No parent named: not a subbot handle.)
+	expect(handles("@implementer look")).to_equal({})
+	-- (The parent alone still names the bot.)
+	expect(handles("@ada-lovelace look")).to_equal({ "ada-lovelace" })
+end)
+
+test("the composer offers each subbot as its parent bot's handle", function()
+	local rows = BotMention.section(BOTS, function(device: string?): string
+		return device or ""
+	end, SUBBOTS)
+	local found = {}
+	for _, row in rows do
+		if row.subbot then
+			table.insert(found, { row.value, row.label, row.detail, row.bot, row.subbot })
+		end
+	end
+	expect(#found).to_be(1)
+	expect(found[1][1]).to_be("ada-lovelace:implementer")
+	expect(found[1][2]).to_be("@ada-lovelace:implementer")
+	expect(found[1][3]).to_be("Ada Lovelace")
+	expect(found[1][4]).to_be("ada")
+	expect(found[1][5]).to_be("implementer")
 end)
 
 test("a name at a word's start, after punctuation, is a mention", function()

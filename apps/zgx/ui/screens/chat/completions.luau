@@ -73,13 +73,25 @@ local SECTIONS = {
 }
 
 function M.bind(b: Bind): { [string]: any }
-	-- The bots a message can name (`sessions.bots`, from the engine's
-	-- `WatchBots`): each by the handle the engine derives from its name, so
-	-- what the list offers is what the send resolves against. A bot on another
-	-- device is listed too and says where, because the engine only hands a
-	-- mention to a bot whose home is here.
+	-- The subbots each bot may run, by bot id (`subbots.of_bot` leaves out the
+	-- worker and retired rows). Read once here: the composer's `@` list and its
+	-- send check both ask, and a mention of `@ada:implementer` is meaningless
+	-- without knowing Implementer answers for Ada.
+	subbots.ensure()
+	local function subbots_by_bot(): { [string]: { any } }
+		local found: { [string]: { any } } = {}
+		for _, b in sessions.bots:get() do
+			found[b.id] = subbots.of_bot(b.id)
+		end
+		return found
+	end
+	-- The bots and their subbots a message can name (`sessions.bots`, from the
+	-- engine's `WatchBots`; `subbots` from the account's list): each by the
+	-- handle the engine derives, so what the list offers is what the send
+	-- resolves against. A bot on another device is listed too and says where,
+	-- because the engine only hands a mention to an identity whose home is here.
 	local function bots(): { any }
-		return BotMention.section(sessions.bots:get(), sessions.device_name)
+		return BotMention.section(sessions.bots:get(), sessions.device_name, subbots_by_bot())
 	end
 	-- What `@` offers: the bots, then the files of where it works, searched as
 	-- the mention is typed. (`/` and `$` come from the catalog, below.)
@@ -293,7 +305,7 @@ function M.bind(b: Bind): { [string]: any }
 		-- (for the page's send, `sessions.mention`): `ds/bot_mention`'s
 		-- `mentionable`, over the registry's bots.
 		mentionable = function(draft: string): { any }
-			return BotMention.mentionable(draft, sessions.bots:get())
+			return BotMention.mentionable(draft, sessions.bots:get(), subbots_by_bot())
 		end,
 		-- A command, skill or file picked: what its token stands for; one of
 		-- Crosspond's own runs (its token gone).

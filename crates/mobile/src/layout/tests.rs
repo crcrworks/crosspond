@@ -1857,7 +1857,15 @@ fn a_bot_conversation_keeps_the_persons_words_in_a_bubble() {
 }
 
 fn bot_reply_part(id: &str, body: &str) -> MessagePart {
-    MessagePart::BotReply { id: id.into(), bot_id: "bot1".into(), bot_name: "Hermes".into(), handle: "hermes".into(), text: body.into() }
+    MessagePart::BotReply {
+        id: id.into(),
+        bot_id: "bot1".into(),
+        bot_name: "Hermes".into(),
+        handle: "hermes".into(),
+        subbot_id: None,
+        subbot_name: None,
+        text: body.into(),
+    }
 }
 
 /// A bot's answer to a mention is an attributed card in the chat that named

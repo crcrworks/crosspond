@@ -156,6 +156,12 @@ struct DocPartJson {
     chat_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mail: Option<String>,
+    /// The subbot that acted (`kind: "botReply"`, additive, ADR 0085): absent
+    /// when the words are the bot's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subbot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subbot_name: Option<String>,
     /// An automation's card (`kind: "automation"`, additive, issue #31): the
     /// row it acts on, the bot it wakes, its name, what fires when, and which
     /// card it is (`automation`, `paused`, `ran`).
@@ -354,6 +360,8 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             bot_id,
             bot_name,
             handle,
+            subbot_id,
+            subbot_name,
             text,
         } => DocPartJson {
             id: id.clone(),
@@ -361,6 +369,8 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             bot_id: Some(bot_id.clone()),
             bot_name: Some(bot_name.clone()),
             bot_handle: Some(handle.clone()),
+            subbot_id: subbot_id.clone(),
+            subbot_name: subbot_name.clone(),
             text: Some(text.clone()),
             ..Default::default()
         },
@@ -491,6 +501,8 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             bot_id: p.bot_id.unwrap_or_default(),
             bot_name: p.bot_name.unwrap_or_default(),
             handle: p.bot_handle.unwrap_or_default(),
+            subbot_id: p.subbot_id,
+            subbot_name: p.subbot_name,
             text: p.text.unwrap_or_default(),
         },
         "botMail" => MessagePart::BotMail {
@@ -1875,6 +1887,8 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         ("chatId", &doc_part.chat_id),
         ("chatTitle", &doc_part.chat_title),
         ("mail", &doc_part.mail),
+        ("subbotId", &doc_part.subbot_id),
+        ("subbotName", &doc_part.subbot_name),
         ("automationId", &doc_part.automation_id),
         ("automationTrigger", &doc_part.automation_trigger),
         ("automationCard", &doc_part.automation_card),
@@ -3071,6 +3085,8 @@ mod tests {
             bot_id: "ada".into(),
             bot_name: "Ada".into(),
             handle: "ada".into(),
+            subbot_id: Some("implementer".into()),
+            subbot_name: Some("Implementer".into()),
             text: "the parser is fixed".into(),
         };
         doc.push_message(&SessionMessageEntry {

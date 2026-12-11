@@ -17,6 +17,7 @@ use serde_json::json;
 use zeron_engine::EngineCore;
 use zeron_engine::HarnessRegistry;
 use zeron_engine::bot_mentions::Timing as MentionTiming;
+use zeron_engine::bot_threads::Timing as ThreadTiming;
 use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
@@ -125,6 +126,12 @@ impl Rig {
                 tick: Duration::from_millis(25),
             });
         }
+        if let Some(threads) = core.doc_host.bot_threads() {
+            threads.set_timing(ThreadTiming {
+                tick: Duration::from_millis(50),
+                retry: Duration::from_millis(20),
+            });
+        }
         Self { core, prompts }
     }
 
@@ -187,6 +194,20 @@ impl Rig {
     ) -> Result<serde_json::Value, String> {
         self.rpc(methods::MENTION_BOTS, json!({ "chatId": chat_id, "text": text }))
             .await
+    }
+
+    async fn subbot(&self, params: serde_json::Value) {
+        self.rpc(methods::CREATE_SUBBOT, params)
+            .await
+            .expect("createSubbot");
+    }
+
+    async fn threads(&self, chat_id: &str) -> Vec<serde_json::Value> {
+        let listed = self
+            .rpc(methods::LIST_BOT_THREADS, json!({ "chatId": chat_id }))
+            .await
+            .expect("listBotThreads");
+        listed["threads"].as_array().cloned().unwrap_or_default()
     }
 
     fn ran(&self) -> Vec<String> {
@@ -391,6 +412,125 @@ async fn several_mentions_hand_it_to_each_bot() {
     let mut names: Vec<String> = rig.replies("thread").into_iter().map(|(n, _, _)| n).collect();
     names.sort();
     assert_eq!(names, vec!["Ada", "Pond"]);
+    rig.core.shutdown().await;
+}
+
+/// A subbot has no conversation of its own: `@ada:implementer` starts a thread
+/// as Implementer, parented by the conversation that named it, and the thread's
+/// words are posted back there as Implementer's answer — not as a `[result for
+/// …]` turn in Ada's chat (ADR 0085).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subbot_mention_starts_a_thread_as_that_subbot_and_answers_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let _ada_chat = rig.bot("ada", "Ada").await;
+    rig.subbot(json!({
+        "subbotId": "implementer",
+        "name": "Implementer",
+        "scope": "own",
+        "ownerBotId": "ada",
+        "memory": "off",
+    }))
+    .await;
+    rig.thread("pond", "the pond thread").await;
+
+    let answer = rig
+        .mention("pond", "@ada:implementer fix the failing parser test")
+        .await
+        .expect("mentionBots");
+    assert_eq!(answer["mentions"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(answer["mentions"][0]["botId"], "ada");
+    assert_eq!(answer["mentions"][0]["subbotId"], "implementer");
+    assert_eq!(answer["mentions"][0]["subbotName"], "Implementer");
+    assert!(answer["unresolved"].as_array().unwrap().is_empty(), "{answer}");
+
+    // One thread, started as Implementer, reporting through the mention rather
+    // than a result turn (its parent is the chat that named it).
+    let threads = rig.threads("pond").await;
+    assert_eq!(threads.len(), 1, "{threads:?}");
+    assert_eq!(threads[0]["subbotId"], "implementer");
+    assert_eq!(threads[0]["parentChatId"], "pond");
+    assert!(threads[0]["mentionId"].as_str().is_some(), "{threads:?}");
+
+    // Implementer ran with the person's words as its brief.
+    rig.wait_for("the subbot thread ran", |rig| {
+        rig.ran().iter().any(|p| p.contains("fix the failing parser test"))
+    })
+    .await;
+    let prompt = rig
+        .ran()
+        .into_iter()
+        .find(|p| p.contains("fix the failing parser test"))
+        .expect("the thread's run");
+    assert!(!prompt.contains("[mention in the pond thread]"), "not a mention turn: {prompt}");
+
+    // Its words come back to the conversation that named it, stamped with the
+    // subbot that acted.
+    rig.wait_for("the subbot's answer came back", |rig| !rig.replies("pond").is_empty())
+        .await;
+    let replies = rig.replies("pond");
+    assert_eq!(replies.len(), 1, "{replies:?}");
+    let part = rig
+        .entries("pond")
+        .iter()
+        .flat_map(|entry| entry.parts.clone())
+        .find_map(|part| match part {
+            zeron_doc::MessagePart::BotReply { subbot_id, subbot_name, handle, .. } => {
+                Some((subbot_id, subbot_name, handle))
+            }
+            _ => None,
+        })
+        .expect("a bot reply");
+    assert_eq!(part.0.as_deref(), Some("implementer"));
+    assert_eq!(part.1.as_deref(), Some("Implementer"));
+    assert_eq!(part.2, "ada:implementer");
+
+    // The thread never queues a `[result for …]` turn in the naming chat: its
+    // one answer is the mention's.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(
+        rig.core
+            .doc_host
+            .bot_turns()
+            .map(|t| t.pending().is_empty())
+            .unwrap_or(false),
+        "no result turn is waiting"
+    );
+    assert_eq!(rig.replies("pond").len(), 1);
+    // The thread's mention is settled and marked reported: a follow-up can
+    // reopen it into the ordinary result path without this answer being sent
+    // twice.
+    let threads = rig.threads("pond").await;
+    assert!(threads[0].get("mentionId").is_none(), "{threads:?}");
+    assert!(threads[0]["resultTurnId"].as_str().is_some(), "{threads:?}");
+    rig.core.shutdown().await;
+}
+
+/// A subbot mention in the bot's own conversation still starts a thread, but
+/// the answer is written back into that same conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subbot_mention_in_the_bots_chat_answers_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let ada_chat = rig.bot("ada", "Ada").await;
+    rig.subbot(json!({
+        "subbotId": "reviewer",
+        "name": "Reviewer",
+        "scope": "own",
+        "ownerBotId": "ada",
+        "memory": "off",
+        "readOnly": true,
+    }))
+    .await;
+
+    let answer = rig
+        .mention(&ada_chat, "@ada:reviewer look over the patch")
+        .await
+        .expect("mentionBots");
+    assert_eq!(answer["mentions"][0]["subbotId"], "reviewer");
+    rig.wait_for("the reviewer answered", |rig| !rig.replies(&ada_chat).is_empty())
+        .await;
+    assert_eq!(rig.replies(&ada_chat).len(), 1);
     rig.core.shutdown().await;
 }
 

@@ -151,6 +151,7 @@ impl EngineRpc {
         let thread = self
             .start_thread(
                 &bot, &parent, p.brief, p.title, p.project, p.device, p.subbot, p.worktree,
+                None,
             )
             .await?;
         RpcReply::value(&thread)
@@ -396,6 +397,11 @@ impl EngineRpc {
         // against that repository's own worktree list below. `None` cuts a fresh
         // `zeron/<name>` worktree, which is what every thread did before.
         worktree: Option<String>,
+        // The mention row this thread answers (ADR 0085), when a person named
+        // a subbot with `@bot:subbot`. Such a thread owes its words back to
+        // the conversation that named it through the mention supervisor, not
+        // as a `[result for …]` turn; every other spawn passes `None`.
+        mention_id: Option<String>,
     ) -> Result<BotThread, RpcError> {
         if brief.trim().is_empty() {
             return Err(RpcError::BadParams("a thread needs a brief".into()));
@@ -751,6 +757,7 @@ impl EngineRpc {
             updated_at: now,
             settled_at: None,
             result_turn_id: None,
+            mention_id,
         });
         Ok(thread)
     }

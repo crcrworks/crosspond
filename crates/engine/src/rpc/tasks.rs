@@ -180,6 +180,9 @@ impl EngineRpc {
                 // follow-up task on the work already in progress, rather than
                 // a second checkout of the same branch.
                 p.worktree,
+                // A task's thread reports to the bot that started it; it is not
+                // a mention's thread.
+                None,
             )
             .await?;
         // The thread runs on the model the role resolved to — this bot's

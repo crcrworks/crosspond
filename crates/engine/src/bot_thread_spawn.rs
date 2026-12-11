@@ -129,6 +129,7 @@ pub(crate) fn spawn_thread(
         updated_at: now,
         settled_at: None,
         result_turn_id: None,
+        mention_id: None,
     });
     let _ = sessions;
     Ok(thread)
