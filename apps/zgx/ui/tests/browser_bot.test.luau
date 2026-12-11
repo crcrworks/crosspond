@@ -182,6 +182,21 @@ test("browser bot: a page no panel tab shows is mounted in the window", function
 	end)).to_be(true)
 end)
 
+test("browser bot: a page the window kept from before a reload is mounted too", function()
+	local app = panel()
+	-- (A script reload empties this module's list of pages, but not the host's
+	-- tabs: a request for one of them finds its page through the shared
+	-- registry (`browser_api.web`). Found that way it must be mounted and
+	-- followed like a made one — otherwise its first script waits out the
+	-- deadline, answering nothing of what the page could tell.)
+	ask(app, { id = "r1", web = "bot-9", op = "eval", arg = "LIMIT = 400" })
+	expect(app:has("#browser-bot-host-bot-9")).to_be(true)
+	expect(eventually(app, function()
+		return answer(app, "r1") ~= nil
+	end)).to_be(true)
+	expect(answer(app, "r1").ok).to_be(true)
+end)
+
 test("browser bot: a page whose script never answers frees its turn", function()
 	local app = panel()
 	ask(app, { id = "", web = "bot-1", op = "make", arg = "https://a.test/" })

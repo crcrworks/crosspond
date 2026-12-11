@@ -90,7 +90,10 @@ local made: { [string]: any } = {}
 local generation = ui.state("browser_bot_pages", 0)
 
 -- The page `web_id` for a tab: the one made here, else the panel's (a tab
--- that is showing).
+-- that is showing), else the host's page of that id from before a script
+-- reload. A page found this way is followed like a made one (`M.follow`
+-- bumps `generation`), so the window mounts it: a page put in `made` without
+-- that would answer nothing until its deadline (issue #492).
 local function page(web_id: string): any
 	if made[web_id] then
 		return made[web_id]
@@ -100,7 +103,7 @@ local function page(web_id: string): any
 	end)
 	local web = if ok then found else nil
 	if web then
-		made[web_id] = web
+		M.follow(web_id, web)
 	end
 	return web
 end
