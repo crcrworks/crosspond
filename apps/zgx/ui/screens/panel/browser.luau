@@ -18,9 +18,15 @@
 -- rides with the tab (screens/panel/state), so a tab made again from a
 -- saved panel loads where it left off.
 --
---   Browser.Browser { key, tab, project, session, open_url }
+--   Browser.Browser { key, tab, project, session, open_url, open_bot }
 --   Browser.title(tab)        the page's title, else its host
 --   Browser.close(tab)        the tab's page let go
+--
+-- The start page (a tab with no page yet) is also where the person sees the
+-- pages bots have open (issue #561: one Browser, for the person and for the
+-- agents): the list is screens/panel/bot_browser, and a row opens the bot's
+-- own page in a browser tab of its own. The element picker, the address bar
+-- and every other part of the tab are the person's, unchanged.
 
 local ds = require("@ds")
 local Icon = require("@ds/icon")
@@ -39,6 +45,7 @@ local Bot = require("@app/screens/panel/browser_bot")
 local ContextMenu = require("@ds/context_menu")
 local SCRIPT = require("@app/screens/panel/annotate_script")
 local FIND_SCRIPT = require("@app/screens/panel/find_script")
+local BotBrowser = require("@app/screens/panel/bot_browser")
 -- The composer's cargo (screens/chat/shared), if the chat page is here (a
 -- fixture mounts the panel alone).
 local shared: any = nil
@@ -362,7 +369,7 @@ local function annotate_theme(): { [string]: any }
 	return t
 end
 
-export type Props = { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())?, profile: string?, [any]: any }
+export type Props = { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())?, open_bot: ((row: any) -> ())?, profile: string?, [any]: any }
 
 -- Which cookie profile each tab's page was made with, by tab id (kept over
 -- a reload, as the host keeps the page): a page made for another account
@@ -1611,21 +1618,39 @@ Page = ui.component(function(props: Props): Node
 		return if has_page(web) then "page" else "start"
 	end, function(which: string): Node
 		if which == "start" then
-			return ui.column {
+			-- (The Browser's new-tab page: where to go, and the pages bots
+			-- have open — one Browser for the person and for the agents,
+			-- issue #561. A thread's Browser lists its own bot tabs alone.)
+			local t = tab()
+			return ui.scroll {
 				id = `panel-browser-start-{id}`,
 				w_full = true,
 				grow = 1,
 				min_h = 0,
-				items = "center",
-				justify = "center",
-				p = "$space.4",
-				gap = "$space.4",
-				-- (The session's running ports are the panel's home's: its Ports.)
-				ds.EmptyState {
-					icon = "global",
-					size = "sm",
-					title = ui.t("panel.browser.start.browse_title") :: any,
-					body = ui.t("panel.browser.start.body") :: any,
+				overscroll = "contain",
+				fade = { 24, 24 },
+				fade_overflow = true,
+				ui.column {
+					w_full = true,
+					items = "center",
+					p = "$space.4",
+					ui.column {
+						w_full = true,
+						max_w = ui.theme.get("zeron.form.list") :: number?,
+						gap = "$space.5",
+						-- (The session's running ports are the panel's home's: its Ports.)
+						ds.EmptyState {
+							icon = "global",
+							size = "sm",
+							title = ui.t("panel.browser.start.browse_title") :: any,
+							body = ui.t("panel.browser.start.body") :: any,
+						},
+						BotBrowser.List {
+							id = id,
+							scope = if t then t.agent else nil,
+							open_bot = props.open_bot,
+						},
+					},
 				},
 			}
 		end

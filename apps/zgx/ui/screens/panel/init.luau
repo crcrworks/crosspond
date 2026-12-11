@@ -178,25 +178,6 @@ do
 	end
 end
 
--- A bot browser tab's viewer (screens/panel/bot_browser), loaded the same
--- way: it lists the pages bots have open, and a row mounts the page itself
--- (issue #535).
-type BotBrowserModule = {
-	title: () -> string,
-	BotBrowser: (props: { key: string, tab: string, project: any?, session: any?, open_bot: ((row: any) -> ())? }) -> Node,
-}
-local BotBrowser: BotBrowserModule? = nil
-do
-	local ok, found = pcall(function(): BotBrowserModule
-		return (require :: any)("@app/screens/panel/bot_browser")
-	end)
-	if ok then
-		BotBrowser = found
-	else
-		print(`zeron-zgx: the panel's bot browser viewer didn't load: {found}`)
-	end
-end
-
 -- A browser tab's view (screens/panel/browser), loaded the same way.
 type BrowserModule = {
 	title: (tab: state.Tab) -> string?,
@@ -204,7 +185,7 @@ type BrowserModule = {
 	has_keyboard: (tab: state.Tab) -> boolean,
 	open_find: (tab: state.Tab) -> (),
 	close: (tab: state.Tab) -> (),
-	Browser: (props: { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())? }) -> Node,
+	Browser: (props: { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())?, open_bot: ((row: any) -> ())? }) -> Node,
 }
 local Browser: BrowserModule? = nil
 do
@@ -671,10 +652,12 @@ function M.open_bot_tab(session: any, tab: { [string]: any }): boolean
 end
 
 -- A bot's browser tabs, listed so the person can watch one (issue #535):
--- the panel's Bot browser entry, and a thread footer's own action. A thread's
--- list is filtered to that chat; the panel's home lists every bot's tabs.
--- Selecting a row opens the actual page in a browser tab of `session`'s panel
--- (`open_bot_tab`), never a copy. Nothing here opens a tab by itself.
+-- the Browser's start page (issue #561: one Browser, for the person and for
+-- the agents), and a thread footer's own action. A thread's list is filtered
+-- to that chat; the Browser opened from the panel's home lists every bot's
+-- tabs. Selecting a row opens the actual page in a browser tab of
+-- `session`'s panel (`open_bot_tab`), never a copy. Nothing here opens a tab
+-- by itself: with `owner` a thread's Browser opens on its own bot tabs.
 function M.open_bot_browser(session: any, owner: string?): boolean
 	local k = state.key(session, nil)
 	if not k then
@@ -682,14 +665,14 @@ function M.open_bot_browser(session: any, owner: string?): boolean
 	end
 	local found: string? = nil
 	for _, t in state.of(k).tabs do
-		if t.kind == "bot_browser" and t.chat == owner then
+		if t.kind == "browser" and t.agent == owner and t.web == nil and t.url == nil then
 			found = t.id
 		end
 	end
 	if found then
 		state.activate(k, found)
 	else
-		state.open(k, "bot_browser", { chat = owner })
+		state.open(k, "browser", { agent = owner })
 	end
 	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
 	if set_files then
@@ -824,9 +807,6 @@ local function title_of(tab: Tab): (string, boolean)
 	if tab.kind == "browser" then
 		local t = if Browser then Browser.title(tab) else nil
 		return if t and t ~= "" then t else ui.t("panel.tab.browser"):get(), false
-	end
-	if tab.kind == "bot_browser" then
-		return if BotBrowser then BotBrowser.title() else ui.t("panel.tab.bot_browser"):get(), false
 	end
 	if tab.kind == "files" then
 		local path, dirty = Files.tab_file(tab.id)
@@ -1037,7 +1017,6 @@ M.Panel = ui.component(function(props: Props): Node
 					end
 					return ui.image { src = path, w = 14, h = 14, fit = "contain", rounded = "$radius.sm" }
 				end)
-			elseif tab.kind == "bot_browser" then Icon { name = "global", size = 14 }
 			elseif tab.kind == "plugin" then Icon { name = (tab.icon or "widget") :: any, size = 14 }
 			elseif tab.kind == "desktop" then Icon { name = "monitor", size = 14 }
 			elseif tab.kind == "bot_threads" then Icon { name = "side-chat", size = 14 }
@@ -1717,29 +1696,13 @@ M.Panel = ui.component(function(props: Props): Node
 					open_url = function(url: string)
 						state.open(k, "browser", { url = url })
 					end,
-				}
-			end
-			return ds.EmptyState {
-				icon = "global",
-				size = "sm",
-				fill = true,
-				title = ui.t("panel.broken.browser.title") :: any,
-				body = ui.t("panel.broken.browser.body") :: any,
-			}
-		end
-		if tab.kind == "bot_browser" then
-			if BotBrowser then
-				local chat = chat_of_key(k)
-				return BotBrowser.BotBrowser {
-					key = k,
-					tab = tab.id,
-					project = project,
-					session = session,
+					-- A bot tab picked on the start page (issue #561): the
+					-- page itself, in a browser tab, never a copy.
 					open_bot = function(row: any)
+						local chat = chat_of_key(k)
 						if chat then
 							-- (A page of another chat is watched, not owned: closing
-							-- this tab gives it back rather than closing the bot's
-							-- page.)
+							-- this tab gives it back rather than closing the bot's page.)
 							local tab = table.clone(row) :: any
 							tab.viewer = tostring(row.owner or "") ~= chat
 							M.open_bot_tab(chat, tab)

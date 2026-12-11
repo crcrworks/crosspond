@@ -3716,7 +3716,6 @@
       "close_right": "Close Tabs to the Right",
       "unsaved": "Unsaved changes",
       "bot_threads": "Bot threads",
-      "bot_browser": "Bot browser",
       "desktop": "Desktop"
     },
     "strip": {
@@ -3733,7 +3732,6 @@
       "side_chat": "Side chat",
       "fork": "Fork chat",
       "bot_threads": "Bot threads",
-      "bot_browser": "Bot browser",
       "desktop": "Desktop"
     },
     "plugin_off": "Its plugin isn't on right now.",
@@ -3810,7 +3808,7 @@
         "browse_title": "Browse beside the chat",
         "preview_body": "A dev server running in this project, or any website or localhost address above.",
         "looking": "Looking for dev servers in this project…",
-        "body": "Enter a website or a localhost address. Point at parts of a page to attach them to your message."
+        "body": "Enter a website or a localhost address. Point at parts of a page to attach them to your message; tabs a bot is working in show below."
       },
       "web_page": "Web page",
       "offline_title": "You're offline",
@@ -4082,13 +4080,10 @@
       }
     },
     "bot_browser": {
-      "title": "Bot browser tabs",
+      "title": "Bot tabs",
       "empty_title": "No bot is using the browser",
-      "empty_body": "A tab appears here while a bot is working in one. Nothing here opens a tab by itself.",
       "empty_thread_title": "This thread has no browser tab",
-      "empty_thread_body": "A tab appears here while this thread’s bot is working in one. Nothing here opens one.",
-      "error_title": "Could not read the bot browser tabs",
-      "error_body": "The engine did not answer, so no page is known to be open. This page asks again in a moment.",
+      "error_title": "Could not read the bot tabs",
       "task": "task",
       "thread": "thread"
     },
