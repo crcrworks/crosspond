@@ -71,7 +71,7 @@ final class SignInViewController: UIViewController {
         // A host this person runs themselves (ADR 0038): no account, no edge —
         // paste or approve what the host prints and the phone dials it
         // directly. It is the manual way in now (ADR 0083).
-        // Tailscale discovery needs an OAuth app a tailnet admin creates, so
+        // Tailscale discovery needs an OAuth client a tailnet admin creates, so
         // it is an opt-in beside the paste/approval path — never instead of it
         // (issue #525).
         let tailscale = CloudUI.plainButton("Connect with Tailscale") { [weak self] in

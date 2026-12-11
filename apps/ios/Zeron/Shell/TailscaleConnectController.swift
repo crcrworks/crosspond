@@ -1,17 +1,17 @@
 import UIKit
 
 /// "Connect with Tailscale": read the tailnet's device list through an
-/// OAuth app the tailnet admin created, ask each candidate whether it is a
-/// Crosspond host, and pair the one a person picks by approval (issue #525).
+/// OAuth client the tailnet admin created with the documented
+/// `devices:core:read` scope, ask each candidate whether it is a Crosspond
+/// host, and pair the one a person picks by approval (issue #525).
 ///
-/// Tailscale has no public OAuth app registration and its OAuth-app flow needs
-/// a client secret, so this is opt-in: the admin's app credentials live in the
-/// Keychain on this phone, never in the build. Every failure falls back to the
-/// manual address and pairing-string paths.
+/// Tailscale has no public app registration, so this is opt-in: the admin's
+/// OAuth client credentials live in the Keychain on this phone, never in the
+/// build. Every failure falls back to the manual address and pairing-string
+/// paths.
 final class TailscaleConnectController: UIViewController {
     private let app: AppModel
-    private let oauth = TailscaleOAuth()
-    private var configured: TailscaleOAuthApp?
+    private var configured: TailscaleClientCredentials?
     private var busy = false
 
     private let clientIdField = UITextField()
@@ -19,6 +19,8 @@ final class TailscaleConnectController: UIViewController {
     private var setupGroup: UIStackView!
     private var scanButton: UIButton!
     private var forgetButton: UIButton!
+    private let reachability = UILabel()
+    private var getTailscale: UIButton!
     private let status = UILabel()
     private let results = CloudCard(rows: [])
     private let scroll = UIScrollView()
@@ -43,7 +45,7 @@ final class TailscaleConnectController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = Palette.background
-        configured = TailscaleCredentialStore.app()
+        configured = TailscaleCredentialStore.client()
 
         let title = UILabel()
         title.text = "Connect with Tailscale"
@@ -58,12 +60,12 @@ final class TailscaleConnectController: UIViewController {
         blurb.numberOfLines = 0
 
         let setupTitle = UILabel()
-        setupTitle.text = "Tailnet OAuth app"
+        setupTitle.text = "Tailnet OAuth client"
         setupTitle.font = Fonts.ui(.sansMedium, 15)
         setupTitle.textColor = Palette.text
 
         let setupNote = UILabel()
-        setupNote.text = "Tailscale OAuth apps are created by a tailnet Owner or Admin for one tailnet, so there is no app built into Zeron. In the Tailscale admin console, create an OAuth app with redirect URI \(TailscaleOAuthConfig.redirectURI) and scope \(TailscaleOAuthConfig.scope). Paste its client ID and secret here — they stay in this phone's Keychain."
+        setupNote.text = "Tailscale has no public app registration, so a tailnet Owner or Admin creates this once in the admin console: Trust credentials → OAuth client, with Devices: Core → Read. It grants \(TailscaleOAuthConfig.scope), the documented read-only scope for listing devices. Paste its client ID and secret here — they stay in this phone's Keychain."
         setupNote.font = Fonts.ui(.sans, 13)
         setupNote.textColor = Palette.secondary
         setupNote.numberOfLines = 0
@@ -97,7 +99,7 @@ final class TailscaleConnectController: UIViewController {
         clientSecretField.textContentType = .password
 
         let docs = CloudUI.plainButton("Open Tailscale OAuth docs") {
-            guard let url = URL(string: "https://tailscale.com/docs/features/oauth-apps") else { return }
+            guard let url = URL(string: "https://tailscale.com/docs/features/oauth-clients") else { return }
             UIApplication.shared.open(url)
         }
         docs.accessibilityIdentifier = "tailscale-docs"
@@ -106,13 +108,23 @@ final class TailscaleConnectController: UIViewController {
         setupGroup.axis = .vertical
         setupGroup.spacing = 10
 
+        reachability.font = Fonts.ui(.sans, 13)
+        reachability.numberOfLines = 0
+        reachability.accessibilityIdentifier = "tailscale-reachability"
+
+        getTailscale = CloudUI.plainButton("Get Tailscale") {
+            guard let url = URL(string: "https://apps.apple.com/us/app/tailscale/id1470499037") else { return }
+            UIApplication.shared.open(url)
+        }
+        getTailscale.accessibilityIdentifier = "tailscale-get-app"
+
         status.font = Fonts.ui(.sans, 14)
         status.textColor = Palette.secondary
         status.numberOfLines = 0
         status.isHidden = true
         status.accessibilityIdentifier = "tailscale-status"
 
-        scanButton = CloudUI.primaryButton("Sign In with Tailscale") { [weak self] in self?.scanTapped() }
+        scanButton = CloudUI.primaryButton("Find My Hosts") { [weak self] in self?.scanTapped() }
         scanButton.accessibilityIdentifier = "tailscale-scan"
 
         forgetButton = CloudUI.plainButton("Forget Tailscale Access") { [weak self] in self?.forgetTapped() }
@@ -135,6 +147,8 @@ final class TailscaleConnectController: UIViewController {
         column.addArrangedSubview(title)
         column.addArrangedSubview(blurb)
         column.addArrangedSubview(setupGroup)
+        column.addArrangedSubview(reachability)
+        column.addArrangedSubview(getTailscale)
         column.addArrangedSubview(status)
         column.addArrangedSubview(scanButton)
         column.addArrangedSubview(results)
@@ -160,7 +174,7 @@ final class TailscaleConnectController: UIViewController {
         ])
 
         #if DEBUG
-        // The rigs cannot tap: allow filling the app credentials at launch.
+        // The rigs cannot tap: allow filling the OAuth client at launch.
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "-tailscale-client-id"), i + 1 < args.count {
             clientIdField.text = args[i + 1]
@@ -172,14 +186,32 @@ final class TailscaleConnectController: UIViewController {
         render()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshReachability()
+    }
+
     private func render() {
-        configured = TailscaleCredentialStore.app()
+        configured = TailscaleCredentialStore.client()
         setupGroup.isHidden = configured != nil
         forgetButton.isHidden = configured == nil
-        scanButton.configuration?.title = configured == nil ? "Save and Sign In" : "Find My Hosts"
+        scanButton.configuration?.title = configured == nil ? "Save and Find Hosts" : "Find My Hosts"
         if configured == nil {
             results.isHidden = true
         }
+        refreshReachability()
+    }
+
+    /// The Tailscale app has no deep link on iOS, so the guidance is what a
+    /// person can act on: open Tailscale, connect, come back. A Get Tailscale
+    /// link covers the not-installed case.
+    private func refreshReachability() {
+        let connected = TailscaleReachability.isConnected()
+        reachability.text = connected
+            ? "Tailscale is connected on this phone."
+            : "Tailscale doesn't look connected. Open the Tailscale app, connect to your tailnet, then come back."
+        reachability.textColor = connected ? Palette.secondary : Palette.danger
+        getTailscale.isHidden = connected
     }
 
     private func setBusy(_ on: Bool) {
@@ -199,25 +231,31 @@ final class TailscaleConnectController: UIViewController {
     private func scanTapped() {
         guard !busy else { return }
         if configured == nil {
-            let app = TailscaleOAuthApp(
+            let client = TailscaleClientCredentials(
                 clientId: clientIdField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
                 clientSecret: clientSecretField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             )
-            guard app.isComplete else {
-                say("Add the OAuth app's client ID and secret first.", error: true)
+            guard client.isComplete else {
+                say("Add the OAuth client's ID and secret first.", error: true)
                 return
             }
-            TailscaleCredentialStore.save(app: app)
-            configured = app
+            TailscaleCredentialStore.save(client: client)
+            configured = client
             render()
         }
         startScan()
     }
 
     private func startScan() {
+        refreshReachability()
+        guard TailscaleReachability.isConnected() else {
+            setBusy(false)
+            say("Tailscale isn't connected on this phone. Open the Tailscale app, connect to your tailnet, then try again.", error: true)
+            return
+        }
         setBusy(true)
         results.isHidden = true
-        say("Signing in to Tailscale…")
+        say("Getting a read-only Tailscale token…")
         Task { @MainActor in
             do {
                 let devices = try await devicesWithAToken()
@@ -267,9 +305,12 @@ final class TailscaleConnectController: UIViewController {
     private func accessToken() async throws -> TailscaleAccessToken {
         if let cached = TailscaleCredentialStore.token() { return cached }
         guard let configured else {
-            throw TailscaleError.configuration("Add the Tailscale OAuth app first.")
+            throw TailscaleError.configuration("Add the Tailscale OAuth client first.")
         }
-        let token = try await oauth.accessToken(app: configured, from: self)
+        let token = try await TailscaleAPI.clientCredentialsToken(
+            clientId: configured.clientId,
+            clientSecret: configured.clientSecret
+        )
         TailscaleCredentialStore.save(token: token)
         return token
     }

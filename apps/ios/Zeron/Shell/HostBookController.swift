@@ -2,7 +2,7 @@ import UIKit
 
 /// The hosts this phone works with (issue #436 §3, ADR 0081): every one it
 /// paired with, the one in use at the top, and the ways to add another —
-/// finding a Crosspond host through a tailnet OAuth app (issue #525), typing
+/// finding a Crosspond host through a tailnet OAuth client (issue #525), typing
 /// an address, or pasting the string a host prints.
 ///
 /// One authority at a time (ADR 0038) is what the *client* dials: switching
@@ -70,7 +70,7 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
         var found = Section(title: "On Your Tailnet", rows: [])
         found.rows.append(.addFromTailnet)
         var more = Section(title: "Another Way In", rows: [])
-        // A tailnet OAuth app is the one provider a phone can use (issue
+        // A tailnet OAuth client is the one provider a phone can use (issue
         // #525); an address someone tells you is the way in without one.
         more.rows.append(.addByAddress)
         if !app.directHostRows.isEmpty { more.rows.append(.addByString) }

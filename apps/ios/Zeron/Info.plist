@@ -32,14 +32,6 @@
 				<string>zeron</string>
 			</array>
 		</dict>
-		<dict>
-			<key>CFBundleURLName</key>
-			<string>sh.zeron.ios.tailscale</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>zeron-tailscale</string>
-			</array>
-		</dict>
 	</array>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
