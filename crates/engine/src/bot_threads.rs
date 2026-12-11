@@ -931,14 +931,11 @@ pub fn child_message(thread: &BotThread) -> String {
     );
     if thread.spawn_id.is_some() {
         // A mesh thread's home is a copy taken at spawn (ADR 0084 §5). The
-        // note is in the brief itself because the target queues this verbatim
-        // and the run must know its memory writes stay here.
-        message.push_str(&format!(
-            "\nThis thread is on `{}`. Its home is a copy taken at spawn: what you write there \
-does not reach the bot's home on the machine that started it. Durable findings belong in \
-your final report.\n",
-            thread.device_id
-        ));
+        // note is in the brief itself because the target queues this verbatim;
+        // the target replaces it with the same note carrying its own facts —
+        // the machine, when the copy was taken, and what it does not have.
+        let note = crate::spawn_bundle::thread_note(&thread.device_id, &thread.created_at, &[]);
+        message = crate::spawn_bundle::with_thread_note(&message, &note);
     }
     message
 }

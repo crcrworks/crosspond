@@ -241,6 +241,23 @@ pub fn private_skills(store: &BotStore, bot_id: &str, library: &SkillLibrary) ->
     names
 }
 
+/// What a run of `bot` sees in a home it did not create: the mesh thread's
+/// bounded copy (ADR 0084 §5). The bundle already materialized the private
+/// skills and the attached shared definitions, so this only reports them — a
+/// sync from this device's library would be a second identity.
+pub fn outcome_in_home(home: &Path, bot: &zeron_proto::Bot) -> SyncOutcome {
+    let root = home.join(SKILLS_DIR);
+    let mut outcome = SyncOutcome::default();
+    for id in &bot.skills {
+        if root.join(id).join(SKILL_FILE).is_file() {
+            outcome.linked.push(id.clone());
+        } else {
+            outcome.missing.push(id.clone());
+        }
+    }
+    outcome
+}
+
 /// Every `(name, path)` in a skills folder, sorted by name.
 fn entries(root: &Path) -> Vec<(String, PathBuf)> {
     let Ok(children) = std::fs::read_dir(root) else {

@@ -4348,6 +4348,16 @@ impl Inner {
     pub(super) fn sync_bot_skills(&self, chat_id: &str) -> Option<crate::bot_skills::SyncOutcome> {
         let store = lock(&self.bots).clone()?;
         let bot = self.capability_bot(chat_id)?;
+        // A mesh thread reads the skills its bundle carried (ADR 0084 §5): the
+        // private folders and the shared definitions were materialized by the
+        // spawn, so neither this device's library nor a seed may write into
+        // the copy — and the bot's home here is not the run's.
+        if let Some(home) = self
+            .doc_host()
+            .and_then(|host| host.spawn_home(chat_id))
+        {
+            return Some(crate::bot_skills::outcome_in_home(&home, &bot));
+        }
         self.seed_development(&store, &bot);
         self.seed_bundled_skills(&store, &bot);
         let library = crate::bot_skills::SkillLibrary::beside(&store);

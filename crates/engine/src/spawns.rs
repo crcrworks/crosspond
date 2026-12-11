@@ -17,16 +17,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use base64::Engine as _;
 use chrono::Utc;
-use sha2::{Digest, Sha256};
-use zeron_proto::spawn::{
-    BundleFile, BundleManifest, SPAWN_BUNDLE_MAX_BYTES, SPAWN_BUNDLE_MAX_FILES,
-    SPAWN_FILE_MAX_BYTES, SpawnBundle, SpawnIntent, SpawnReceipt,
-};
+use zeron_proto::spawn::{SpawnBundle, SpawnIntent, SpawnReceipt};
 
 use crate::EngineError;
 use crate::doc_host::DocHost;
+use crate::spawn_identity::SpawnIdentities;
 use crate::workspace_host::WorkspaceHost;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -120,6 +116,12 @@ struct Store {
     /// One lock per spawn id: recovery and a duplicate RPC serialize, so a
     /// duplicate arriving while recovery replays waits rather than racing it.
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// The identity records this device holds (S5), read at boot and written
+    /// when a copy verifies.
+    identities: SpawnIdentities,
+    /// This device's managed MCP servers, when it has them: what says whether
+    /// the intent's attached servers exist here.
+    mcp: Mutex<Option<Arc<crate::mcp_servers::McpServers>>>,
 }
 
 impl Spawns {
@@ -130,8 +132,21 @@ impl Spawns {
                 data_dir: data_dir.to_path_buf(),
                 device_id: device_id.into(),
                 locks: Mutex::new(HashMap::new()),
+                identities: SpawnIdentities::open(store_root),
+                mcp: Mutex::new(None),
             }),
         }
+    }
+
+    /// Wire this device's MCP servers, so an accept can name the ones it does
+    /// not have rather than dropping them silently.
+    pub fn set_mcp_servers(&self, mcp: Arc<crate::mcp_servers::McpServers>) {
+        *lock(&self.inner.mcp) = Some(mcp);
+    }
+
+    /// The identity records on disk, for boot assembly.
+    pub fn identities(&self) -> Vec<crate::spawn_identity::SpawnIdentity> {
+        self.inner.identities.all()
     }
 
     fn lock_for(&self, spawn_id: &str) -> Arc<Mutex<()>> {
@@ -145,7 +160,18 @@ impl Spawns {
         self.inner.root.join(spawn_id)
     }
 
+    /// Where a thread's identity copy lives on this device. A subbot whose
+    /// home is already on this target needs no copy: its own folder is the
+    /// thread's home.
     fn thread_home(&self, intent: &SpawnIntent) -> PathBuf {
+        if let Some(subbot) = intent
+            .subbot
+            .as_ref()
+            .filter(|subbot| !subbot.is_worker())
+            .filter(|subbot| subbot.device_id == self.inner.device_id)
+        {
+            return self.inner.data_dir.join("bots").join(&subbot.id);
+        }
         let owner = intent
             .subbot
             .as_ref()
@@ -234,6 +260,11 @@ impl Spawns {
     /// Replay every claim without a receipt. Runs at assembly, before the
     /// command drain.
     pub fn recover(&self, workspace: &WorkspaceHost, doc_host: &DocHost) {
+        // Every identity this device recorded, before the claims: a completed
+        // spawn's run must read its copy on the first turn after a restart.
+        for identity in self.inner.identities.all() {
+            doc_host.remember_spawn_identity(identity);
+        }
         let Ok(entries) = std::fs::read_dir(&self.inner.root) else {
             return;
         };
@@ -250,11 +281,7 @@ impl Spawns {
                 continue;
             };
             // A completed claim still needs its identity on later turns.
-            doc_host.remember_spawn_identity(
-                &format!("thread-{spawn_id}"),
-                intent.identity.clone(),
-                intent.subbot.clone(),
-            );
+            doc_host.remember_spawn_identity(self.identity_for(&intent));
             match workspace.spawn_receipt(&spawn_id) {
                 Ok(Some(_)) => continue,
                 Ok(None) => {}
@@ -290,7 +317,6 @@ impl Spawns {
         with_failpoints: bool,
     ) -> Result<SpawnReceipt, EngineError> {
         let chat_id = format!("thread-{}", intent.spawn_id);
-        doc_host.remember_spawn_identity(&chat_id, intent.identity.clone(), intent.subbot.clone());
         let queued = self.brief_already_queued(doc_host, &chat_id, &intent.message_id);
         // The deadline decides only the window before the queue exists. A run
         // already durable is accepted even late: a refusal there would be a
@@ -329,7 +355,29 @@ impl Spawns {
             },
         };
         let home = self.thread_home(intent);
-        if let Err(problem) = self.apply_identity(&home, &bundle) {
+        // The identity record: the one the first accept wrote when a replay
+        // has it (its `takenAt` and problems stay stable), else one taken now.
+        let recorded = self.inner.identities.read(&intent.spawn_id);
+        let problems = recorded
+            .as_ref()
+            .map(|identity| identity.problems.clone())
+            .unwrap_or_else(|| self.problems_for(intent));
+        let taken_at = recorded
+            .as_ref()
+            .map(|identity| identity.taken_at)
+            .unwrap_or_else(Utc::now);
+        let identity = crate::spawn_identity::SpawnIdentity {
+            chat_id: chat_id.clone(),
+            spawn_id: intent.spawn_id.clone(),
+            bot: intent.identity.clone(),
+            subbot: intent.subbot.clone(),
+            home: home.to_string_lossy().into_owned(),
+            source_home: intent.identity.home.clone(),
+            taken_at,
+            problems: problems.clone(),
+        };
+        doc_host.remember_spawn_identity(identity.clone());
+        if let Err(problem) = crate::spawn_bundle::apply(&home, &bundle) {
             return self.write_receipt(
                 workspace,
                 intent,
@@ -339,13 +387,24 @@ impl Spawns {
                 false,
             );
         }
+        if let Err(error) = self.inner.identities.write(&identity) {
+            // The copy is on disk and the run can start; the record is what a
+            // later turn reads, so a failure to write it is loud.
+            tracing::error!(spawn_id = %intent.spawn_id, %error, "writing the spawn identity failed");
+        }
         if with_failpoints && take_failpoint(&intent.spawn_id, SpawnFailpoint::AfterIdentity) {
             return Err(EngineError::Other(
                 "spawn failpoint: after the identity copy".into(),
             ));
         }
 
-        // The chat row, authored here because the target hosts it.
+        // The chat row, authored here because the target hosts it. Its folder
+        // is the copy a thread without a project works in — never the parent's
+        // home path the intent carried — and the checkout when it has one.
+        let chat_cwd = match intent.space {
+            Some(_) => intent.cwd.clone(),
+            None => Some(home.to_string_lossy().into_owned()),
+        };
         if workspace.chat(&chat_id)?.is_none() {
             let space_id = intent.space.as_ref().map(|space| space.id.clone());
             let config = crate::bots::conversation_config(&intent.binding);
@@ -356,7 +415,7 @@ impl Spawns {
                     Some(&self.inner.device_id),
                     Some(&self.inner.device_id),
                     Some(config),
-                    intent.cwd.clone(),
+                    chat_cwd,
                     Some(intent.parent_chat_id.clone()),
                     Some(zeron_proto::ChildKind::Subagent),
                 )
@@ -371,8 +430,12 @@ impl Spawns {
         // The one Run, under the intent's message id. A replay finds it and
         // does not queue a second.
         if !self.brief_already_queued(doc_host, &chat_id, &intent.message_id) {
-            let Some(request) = doc_host.request_from_chat_row(&chat_id, &intent.first_message)
-            else {
+            // One appended note, with the target's own facts: the machine, when
+            // the copy was taken, and what this machine does not have.
+            let note =
+                crate::spawn_bundle::thread_note(&self.inner.device_id, &taken_at, &problems);
+            let message = crate::spawn_bundle::with_thread_note(&intent.first_message, &note);
+            let Some(request) = doc_host.request_from_chat_row(&chat_id, &message) else {
                 return self.write_receipt(
                     workspace,
                     intent,
@@ -464,37 +527,6 @@ impl Spawns {
         serde_json::from_slice(&bytes).ok()
     }
 
-    /// Verify the manifest and every hash, then write the files into the
-    /// thread-scoped home. Re-running it re-verifies and overwrites the same
-    /// paths, so it is the idempotent first accept step.
-    fn apply_identity(&self, home: &Path, bundle: &SpawnBundle) -> Result<(), String> {
-        verify_bundle(bundle)?;
-        std::fs::create_dir_all(home).map_err(|error| error.to_string())?;
-        for file in &bundle.files {
-            let relative = safe_relative(&file.path)?;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&file.bytes)
-                .map_err(|error| format!("{} is not base64: {error}", file.path))?;
-            if bytes.len() > SPAWN_FILE_MAX_BYTES {
-                return Err(format!(
-                    "{} is {} bytes; the limit is {} KiB",
-                    file.path,
-                    bytes.len(),
-                    SPAWN_FILE_MAX_BYTES / 1024
-                ));
-            }
-            if sha256_hex(&bytes) != file.sha256 {
-                return Err(format!("{} failed its hash", file.path));
-            }
-            let path = home.join(relative);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            }
-            std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
-        }
-        Ok(())
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn write_receipt(
         &self,
@@ -513,11 +545,63 @@ impl Spawns {
             child_chat_id,
             thread_home: accepted.then(|| self.thread_home(intent).to_string_lossy().into_owned()),
             refusal,
-            problems: intent.bundle.problems.clone(),
+            problems: self.problems_for(intent),
             accepted_at: accepted.then(Utc::now),
         };
         workspace.upsert_spawn_receipt(&receipt)?;
         Ok(receipt)
+    }
+
+    /// The identity record to hold in memory at boot: the one on disk when the
+    /// accept wrote it, else one derived from the intent (the same identity the
+    /// accept would have written, with the intent's own birth time).
+    fn identity_for(&self, intent: &SpawnIntent) -> crate::spawn_identity::SpawnIdentity {
+        if let Some(identity) = self.inner.identities.read(&intent.spawn_id) {
+            return identity;
+        }
+        crate::spawn_identity::SpawnIdentity {
+            chat_id: format!("thread-{}", intent.spawn_id),
+            spawn_id: intent.spawn_id.clone(),
+            bot: intent.identity.clone(),
+            subbot: intent.subbot.clone(),
+            home: self.thread_home(intent).to_string_lossy().into_owned(),
+            source_home: intent.identity.home.clone(),
+            taken_at: intent.created_at,
+            problems: self.problems_for(intent),
+        }
+    }
+
+    /// The identity's MCP servers that this device does not have, and anything
+    /// the parent already flagged: the receipt's `problems`, and the thread
+    /// note's list. Named, never dropped silently.
+    fn problems_for(&self, intent: &SpawnIntent) -> Vec<String> {
+        let mut problems = intent.bundle.problems.clone();
+        let effective = match intent.subbot.as_ref() {
+            Some(subbot) if !subbot.is_worker() => {
+                crate::subbots::effective_bot(subbot, &intent.identity)
+                    .unwrap_or_else(|_| intent.identity.clone())
+            }
+            _ => intent.identity.clone(),
+        };
+        let known: std::collections::HashSet<String> = lock(&self.inner.mcp)
+            .as_ref()
+            .map(|mcp| {
+                mcp.snapshot()
+                    .servers
+                    .into_iter()
+                    .map(|server| server.id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in &effective.mcp_servers {
+            if !known.contains(id) {
+                problems.push(format!(
+                    "the MCP server `{id}` is not on `{}`",
+                    self.inner.device_id
+                ));
+            }
+        }
+        problems
     }
 }
 
@@ -525,161 +609,4 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
-}
-
-/// A home-relative path with no escape: no absolute, no `..`, no empty part.
-fn safe_relative(path: &str) -> Result<PathBuf, String> {
-    let candidate = Path::new(path);
-    if candidate.is_absolute() {
-        return Err(format!("{path} is absolute"));
-    }
-    let mut safe = PathBuf::new();
-    for part in candidate.components() {
-        match part {
-            std::path::Component::Normal(part) => safe.push(part),
-            _ => return Err(format!("{path} leaves the thread home")),
-        }
-    }
-    if safe.as_os_str().is_empty() {
-        return Err("a bundle file has an empty path".into());
-    }
-    Ok(safe)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    format!("{:x}", hasher.finalize())
-}
-
-fn digest_of(files: &[BundleFile]) -> String {
-    let mut hasher = Sha256::new();
-    let mut sorted: Vec<&BundleFile> = files.iter().collect();
-    sorted.sort_by(|a, b| a.path.cmp(&b.path));
-    for file in sorted {
-        hasher.update(file.path.as_bytes());
-        hasher.update([0]);
-        hasher.update(file.sha256.as_bytes());
-        hasher.update([0]);
-    }
-    format!("{:x}", hasher.finalize())
-}
-
-fn verify_bundle(bundle: &SpawnBundle) -> Result<(), String> {
-    let manifest = &bundle.manifest;
-    if bundle.files.len() > SPAWN_BUNDLE_MAX_FILES {
-        return Err(format!(
-            "the bundle holds {} files; the limit is {SPAWN_BUNDLE_MAX_FILES}",
-            bundle.files.len()
-        ));
-    }
-    let mut total: usize = 0;
-    for file in &bundle.files {
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&file.bytes)
-            .map_err(|error| format!("{} is not base64: {error}", file.path))?;
-        if bytes.len() > SPAWN_FILE_MAX_BYTES {
-            return Err(format!(
-                "{} is {} bytes; the limit is {} KiB",
-                file.path,
-                bytes.len(),
-                SPAWN_FILE_MAX_BYTES / 1024
-            ));
-        }
-        total += bytes.len();
-        if sha256_hex(&bytes) != file.sha256 {
-            return Err(format!("{} failed its hash", file.path));
-        }
-    }
-    if total > SPAWN_BUNDLE_MAX_BYTES {
-        return Err(format!(
-            "the bundle is {} bytes; the limit is {} MiB",
-            total,
-            SPAWN_BUNDLE_MAX_BYTES / (1024 * 1024)
-        ));
-    }
-    if total as u64 != manifest.bytes
-        || bundle.files.len() != manifest.files
-        || digest_of(&bundle.files) != manifest.digest
-    {
-        return Err("the bundle manifest does not match its files".into());
-    }
-    Ok(())
-}
-
-/// Compose the identity bundle from a bot's home (S4's minimal allow-list:
-/// `BOTS.md`, `MEMORY.md`, `memory/**/*.md`, and the private `skills/` and
-/// `workflows/` files; S5 owns the full composition and the MCP problems).
-pub fn compose_bundle(home: &Path) -> Result<SpawnBundle, String> {
-    let mut paths: Vec<PathBuf> = Vec::new();
-    for name in ["BOTS.md", "MEMORY.md"] {
-        let path = home.join(name);
-        if path.is_file() {
-            paths.push(path);
-        }
-    }
-    for folder in ["memory", "skills", "workflows"] {
-        collect_files(&home.join(folder), &mut paths)?;
-    }
-    let mut files: Vec<BundleFile> = Vec::new();
-    let mut total: usize = 0;
-    for path in paths {
-        if files.len() >= SPAWN_BUNDLE_MAX_FILES {
-            return Err(format!(
-                "the bundle holds more than {SPAWN_BUNDLE_MAX_FILES} files"
-            ));
-        }
-        let relative = path
-            .strip_prefix(home)
-            .map_err(|_| format!("{} is outside the home", path.display()))?
-            .to_string_lossy()
-            .into_owned();
-        let bytes = std::fs::read(&path).map_err(|error| format!("{relative}: {error}"))?;
-        if bytes.len() > SPAWN_FILE_MAX_BYTES {
-            return Err(format!(
-                "{relative} is {} KiB; a bundle file may be at most {} KiB",
-                bytes.len() / 1024,
-                SPAWN_FILE_MAX_BYTES / 1024
-            ));
-        }
-        total += bytes.len();
-        if total > SPAWN_BUNDLE_MAX_BYTES {
-            return Err(format!(
-                "the bundle is over {} MiB",
-                SPAWN_BUNDLE_MAX_BYTES / (1024 * 1024)
-            ));
-        }
-        files.push(BundleFile {
-            path: relative,
-            sha256: sha256_hex(&bytes),
-            bytes: base64::engine::general_purpose::STANDARD.encode(bytes),
-        });
-    }
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    let manifest = BundleManifest {
-        digest: digest_of(&files),
-        bytes: total as u64,
-        files: files.len(),
-        problems: Vec::new(),
-    };
-    Ok(SpawnBundle { manifest, files })
-}
-
-fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Ok(());
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let file_type = entry.file_type().map_err(|error| error.to_string())?;
-        if file_type.is_symlink() {
-            continue;
-        }
-        if file_type.is_dir() {
-            collect_files(&path, out)?;
-        } else if file_type.is_file() && path.extension().is_some_and(|ext| ext == "md") {
-            out.push(path);
-        }
-    }
-    Ok(())
 }

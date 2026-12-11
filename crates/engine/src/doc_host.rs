@@ -425,8 +425,9 @@ struct DocHostInner {
     spawns: OnceLock<crate::spawns::Spawns>,
     /// A mesh thread's identity snapshot, by child chat id (ADR 0084 §3.5):
     /// the run reads the bot (and subbot) it was born as, without waiting for
-    /// the target's replica of the parent's row.
-    spawn_identities: Mutex<HashMap<String, (zeron_proto::Bot, Option<zeron_proto::Subbot>)>>,
+    /// the target's replica of the parent's row. The record also names the
+    /// thread-scoped home the run stands in.
+    spawn_identities: Mutex<HashMap<String, crate::spawn_identity::SpawnIdentity>>,
     /// The device's shared bot default (engine assembly): `SetBotModelDefault`
     /// writes it, and every turn that resolves an unpinned binding reads it
     /// (issue #85, ADR 0026).
@@ -789,6 +790,9 @@ pub(crate) enum RunMemory {
     Folder(String),
     /// The run keeps no memory; the name is the subbot's, for the refusal.
     Off(String),
+    /// The memory is a mesh thread's copy, not a folder under the bots' root:
+    /// it is read from `home`, and nothing written there is the bot's.
+    SpawnCopy(std::path::PathBuf),
 }
 
 /// One open chat doc: the `SessionDoc`, its change plumbing, and the room client.
@@ -2205,14 +2209,14 @@ impl DocHost {
     /// belongs to the spawn and to the run's start, which raise it by name
     /// ([`Self::subbot_refusal`]).
     pub(crate) fn run_bot(&self, chat_id: &str) -> Option<zeron_proto::Bot> {
-        if let Some((bot, subbot)) = lock(&self.inner.spawn_identities).get(chat_id).cloned() {
+        if let Some(identity) = lock(&self.inner.spawn_identities).get(chat_id).cloned() {
             // A mesh thread reads the identity it was born with: the parent's
             // row snapshot, never a replica that may not have caught up.
-            return match subbot {
+            return match identity.subbot {
                 Some(subbot) if !subbot.is_worker() => {
-                    crate::subbots::effective_bot(&subbot, &bot).ok()
+                    crate::subbots::effective_bot(&subbot, &identity.bot).ok()
                 }
-                _ => Some(bot),
+                _ => Some(identity.bot),
             };
         }
         let workspace = self.workspace()?;
@@ -2228,14 +2232,28 @@ impl DocHost {
 
     /// Remember the identity a spawned child chat runs as (ADR 0084 §3.5):
     /// written when the target accepts (or replays) the spawn, so the queue
-    /// and the first turn read the snapshot the intent carried.
+    /// and the first turn read the snapshot the intent carried, and every run
+    /// of the chat stands in the copy it names.
     pub(crate) fn remember_spawn_identity(
         &self,
-        chat_id: &str,
-        bot: zeron_proto::Bot,
-        subbot: Option<zeron_proto::Subbot>,
+        identity: crate::spawn_identity::SpawnIdentity,
     ) {
-        lock(&self.inner.spawn_identities).insert(chat_id.to_string(), (bot, subbot));
+        lock(&self.inner.spawn_identities).insert(identity.chat_id.clone(), identity);
+    }
+
+    /// The identity a mesh thread was born with, when this chat is one.
+    pub(crate) fn spawn_identity(
+        &self,
+        chat_id: &str,
+    ) -> Option<crate::spawn_identity::SpawnIdentity> {
+        lock(&self.inner.spawn_identities).get(chat_id).cloned()
+    }
+
+    /// The thread-scoped home a mesh thread's runs stand in: the bounded copy
+    /// taken at spawn, never the bot's home on this device (ADR 0084 §5).
+    pub(crate) fn spawn_home(&self, chat_id: &str) -> Option<std::path::PathBuf> {
+        self.spawn_identity(chat_id)
+            .map(|identity| std::path::PathBuf::from(identity.home))
     }
 
     /// Why a run of `chat_id` may not start as the subbot it names, when it may
@@ -2266,6 +2284,18 @@ impl DocHost {
     /// `own` one. `Off` is a subbot that keeps no memory: a read of it is
     /// refused by name rather than answered with its parent's knowledge.
     pub(crate) fn run_memory(&self, chat_id: &str) -> Option<RunMemory> {
+        if let Some(identity) = self.spawn_identity(chat_id) {
+            // A mesh thread's memory is the copy it was born with: it travels
+            // in the bundle, and nothing written there reaches the bot's home.
+            if let Some(subbot) = identity.subbot.as_ref().filter(|subbot| !subbot.is_worker())
+                && subbot.memory_owner_id(&identity.bot).is_none()
+            {
+                return Some(RunMemory::Off(subbot.name.trim().to_string()));
+            }
+            return Some(RunMemory::SpawnCopy(std::path::PathBuf::from(
+                identity.home,
+            )));
+        }
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
         let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
@@ -2288,6 +2318,18 @@ impl DocHost {
     /// is the bot's home), and for a thread standing in one of the bot's project
     /// checkouts — a checkout is the work's place, and the row says so.
     pub(crate) fn subbot_home_cwd(&self, chat_id: &str) -> Option<String> {
+        if let Some(identity) = self.spawn_identity(chat_id) {
+            // A mesh thread stands in its copy — the bot's, or the subbot's —
+            // wherever the row's cwd (the parent's home) would otherwise say.
+            // A thread working in a project keeps the checkout the row names:
+            // a checkout is the work's place, and only the identity lives in
+            // the copy.
+            let in_project = self
+                .workspace()
+                .and_then(|workspace| workspace.chat(chat_id).ok().flatten())
+                .is_some_and(|chat| chat.space_id.is_some());
+            return (!in_project).then_some(identity.home);
+        }
         let workspace = self.workspace()?;
         let chat = workspace.chat(chat_id).ok().flatten()?;
         chat.subbot_id.as_ref()?;
@@ -2633,6 +2675,7 @@ impl DocHost {
                 .map(|rows| crate::subbots::for_bot(&rows, &bot)),
             false => None,
         };
+        let spawn_home = self.spawn_home(chat_id);
         let (prompt, problems) = if collaboration.is_some() {
             // A collaboration thread is a room the bot was invited into, not a
             // worker it started (issue #159, ADR 0036): the thread-started
@@ -2643,21 +2686,44 @@ impl DocHost {
                 workspace.bot(&bot_id).ok().flatten(),
                 workspace.subbot(&bot.id).ok().flatten(),
             ) {
-                (Some(parent), Some(subbot)) => {
-                    bots.prompt_as_subbot(&bot, &subbot, &parent, &projects, standing)
-                }
+                (Some(parent), Some(subbot)) => match spawn_home.as_deref() {
+                    Some(home) => bots.prompt_as_subbot_in_home(
+                        home, &bot, &subbot, &parent, &projects, standing,
+                    ),
+                    None => bots.prompt_as_subbot(&bot, &subbot, &parent, &projects, standing),
+                },
                 // A row that is gone (a peer deleted it mid-run): the bot's own
                 // prompt is the honest fallback, never a panicked turn.
-                _ => bots.prompt_with_links(&bot, main_conversation, &projects, standing),
+                _ => match spawn_home.as_deref() {
+                    Some(home) => bots.prompt_with_links_and_subbots_in_home(
+                        home,
+                        &bot,
+                        main_conversation,
+                        &projects,
+                        standing,
+                        subbots.as_deref(),
+                    ),
+                    None => bots.prompt_with_links(&bot, main_conversation, &projects, standing),
+                },
             }
         } else {
-            bots.prompt_with_links_and_subbots(
-                &bot,
-                main_conversation,
-                &projects,
-                standing,
-                subbots.as_deref(),
-            )
+            match spawn_home.as_deref() {
+                Some(home) => bots.prompt_with_links_and_subbots_in_home(
+                    home,
+                    &bot,
+                    main_conversation,
+                    &projects,
+                    standing,
+                    subbots.as_deref(),
+                ),
+                None => bots.prompt_with_links_and_subbots(
+                    &bot,
+                    main_conversation,
+                    &projects,
+                    standing,
+                    subbots.as_deref(),
+                ),
+            }
         };
         for path in problems {
             // One unreadable home file costs its section, not the bot: the
