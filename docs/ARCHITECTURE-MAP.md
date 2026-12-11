@@ -238,7 +238,7 @@ spaces (device+folder pairs, git checkout/repository identity), the chat index
 | --- | --- | --- |
 | transcript, commands, queue | the chat's host engine | session doc + `docs.sqlite3` snapshot |
 | live run status (working/idle/waiting), subagent count, background tasks | the host engine's sessions engine | `sessions` rows in the registry doc, heartbeat `SESSION_HEARTBEAT_MS` = 25 s (`crates/proto/src/view.rs`), checked every 5 s |
-| chat index, spaces, devices, presence | each device for its own rows; LWW sets for rename/archive | registry doc |
+| chat index, spaces, devices, presence | one writer per row: the device the row says it is on (ADR 0084); LWW only for presentation rows | registry doc, plus pull-only `registry-peer-<device>` replicas in a mesh |
 | run journal (every `AgentEvent`, resumable by `seq`) | the host | `<store root>/journals/<chatId>.jsonl` — profile-scoped, i.e. `profiles/local/journals/` or `orgs/<org>/<user>/journals/` (`crates/engine/src/lib.rs:310`) |
 | full tool inputs/outputs | the host | run journal (never synced) |
 | processed-command ledger | the host | `docs.sqlite3` (`DocsStore::mark_processed`) |
