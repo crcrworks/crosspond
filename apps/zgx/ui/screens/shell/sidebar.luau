@@ -473,10 +473,11 @@ end)
 
 -- The bots, as the sidebar's top section lists them (ADR 0009): each by
 -- its name and handle, and — where it has a chat this device has — that
--- chat's own state (the engine's working / waiting / asking) and how many of
--- its threads run (its subagents and its working side chats, the count an
--- activity row's pill carries: issue #24). A bot with no chat yet, or whose
--- chats are on a device that hasn't sent them, shows what it knows.
+-- chat's own state (the engine's working / waiting / asking). How many of
+-- its threads run is not the bot's row's (issue #545): the count belongs to
+-- the conversation that runs them, and that chat is a row under the bot, so
+-- the bot's row saying it too said one number twice. A bot with no chat yet,
+-- or whose chats are on a device that hasn't sent them, shows what it knows.
 --
 -- A bot's chats are the ones the *person* talks to it in (issue #180, and
 -- issue #425's Phase 3): every chat of its with `bot_kind = "chat"`, newest
@@ -557,11 +558,13 @@ local bots = ui.computed(function(): { any }
 				table.insert(row.chats, entry(c))
 			end
 		end
-		-- (The row itself speaks for its newest chat, as it did when a bot had
-		-- only one: its state, its unread count and its threads running. With
-		-- no chat at all, the row shows what it knows: the bot's name, and
-		-- whether it is working on its own account — its background chat's
-		-- state, which the Dashboard's automations and threads already show.)
+		-- (The row itself speaks for its newest chat's standing: its state and
+		-- its unread count. Not its threads running — the chat under it that
+		-- runs them says that, and the bot's row saying it too said one number
+		-- twice (issue #545).) With no chat at all, the row shows what it
+		-- knows: the bot's name, and whether it is working on its own account
+		-- — its background chat's state, which the Dashboard's automations and
+		-- threads already show.)
 		local lead: any = row.chats[1]
 		if lead == nil and b.conversation then
 			for _, c in now.chats do
@@ -573,7 +576,6 @@ local bots = ui.computed(function(): { any }
 		if lead then
 			row.status = lead.status
 			row.title = lead.title
-			row.subagents = lead.subagents
 			row.unread = lead.unread
 		end
 		table.insert(out, row)

@@ -72,8 +72,9 @@ fn texts(app: &mut TestApp, root: zgx::scene::NodeId) -> Vec<(String, zgx::scene
     out
 }
 
-/// The route's session, as `screens/shell/route` keeps it.
-fn route_session(app: &TestApp) -> Option<String> {
+/// The route's path, as `screens/shell/route` keeps it (`/bot/<id>`, a
+/// Dashboard; `/session/<id>`, a chat).
+fn route_path(app: &TestApp) -> Option<String> {
     app.host
         .states()
         .into_iter()
@@ -82,7 +83,6 @@ fn route_session(app: &TestApp) -> Option<String> {
             Value::Str(s) => Some(s.to_string()),
             _ => None,
         })
-        .and_then(|path| path.strip_prefix("/session/").map(str::to_owned))
 }
 
 #[test]
@@ -144,7 +144,8 @@ fn a_bot_row_is_one_line_tall_with_its_content_centred() {
 }
 
 /// The shell with the bots the row's layout is read on (`fixture.bot_rows`):
-/// one working and counting its threads, one idle, one with a long name.
+/// one working with threads running in its conversation, one idle, one with a
+/// long name.
 fn shell_with_bot_rows() -> TestApp {
     let mut app = shell();
     assert!(app.host.run_command("fixture.bot_rows"), "no command fixture.bot_rows");
@@ -153,9 +154,26 @@ fn shell_with_bot_rows() -> TestApp {
     app
 }
 
+/// The shell with a bot's chats hanging under its row (`fixture.bot_chats`):
+/// Sora's conversation and two of Umi's, each a row of its own.
+fn shell_with_bot_chats() -> TestApp {
+    let app = shell();
+    assert!(app.host.run_command("fixture.bot_chats"), "no command fixture.bot_chats");
+    app.frames(20);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    app
+}
+
 /// The selector of the row of the bot named `name`.
 fn row_of(name: &str) -> String {
     format!("#shell-sidebar >> #sidebar-bots >> role:button \"{name}\"")
+}
+
+/// The selector of a bot's chat row under its bot (`ds/bot_row`'s
+/// `#bot-chat-<id>`), which is where a chat's own marks — its unread count and
+/// the threads it runs — stand.
+fn chat_row_of(id: &str) -> String {
+    format!("#bot-chat-{id}")
 }
 
 /// The bot's name, where its row laid it out (issue #349: its name is its
@@ -200,18 +218,19 @@ fn a_bot_row_says_its_name_and_no_handle() {
             "{name}'s name stays in its row: {at:?} vs {row_at:?}"
         );
     }
-    // (The name has the head of the row to itself: Sora's working threads
-    // are still the row's last words, after its name and the free width.)
+    // (The name has the head of the row to itself: what trails it — its
+    // state's glyph, its unread count, its `+` — keeps the far edge.)
     let sora = name_at(&mut app, "Sora");
-    let count = app.bounds(&format!("{} >> \"3 subagents running\"", row_of("Sora")));
-    assert!(sora.x + sora.width <= count.x, "the name is before the count: {sora:?} vs {count:?}");
+    let plus = app.bounds(&format!("{sora_row} >> #bot-new-chat-sora", sora_row = row_of("Sora")));
+    assert!(sora.x + sora.width <= plus.x, "the name is before the `+`: {sora:?} vs {plus:?}");
 }
 
 #[test]
 fn a_bots_name_holds_the_head_of_its_row_through_every_state() {
     // (Issues #104, #349: idle, working, waiting, asking, failed, done, and
-    // with a running-thread count — each trails the row with words of its own
-    // width, and none of them moves the name off the row's head.)
+    // with threads running in its conversation — each trails the row with
+    // marks of its own width, and none of them moves the name off the row's
+    // head.)
     let mut app = shell_with_bot_rows();
     let umi = name_at(&mut app, "Umi");
     let mut seen = vec![];
@@ -327,14 +346,17 @@ fn a_bot_made_while_the_app_runs_becomes_a_row_without_a_restart() {
 }
 
 #[test]
-fn a_click_on_a_bot_opens_its_conversation() {
+fn a_click_on_a_bot_opens_its_dashboard() {
+    // (Issue #425, Phase 1 / ADR 0074: the row is the bot, not a chat, so a
+    // click opens its Dashboard (`/bot/:id`). Its conversations hang under
+    // the row since Phase 3, each a row of its own to open.)
     let mut app = shell_with_bots();
     assert!(row(&mut app, "Sora").is_some());
     app.click("#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"");
     app.frames(20);
     assert_eq!(
-        route_session(&app).as_deref(),
-        Some("bot-sora"),
+        route_path(&app).as_deref(),
+        Some("/bot/sora"),
         "{}\n{}",
         app.error().unwrap_or_default(),
         app.tree()
@@ -399,37 +421,39 @@ fn a_rows_state_is_its_conversations() {
 }
 
 #[test]
-fn a_bot_row_carries_how_many_threads_run() {
-    let mut app = shell_with_bots();
-    // (Issue #24. The count an activity row's pill carries: the bot's
-    // conversation's subagents and its working side chats.)
-    let sora = "#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"";
-    assert!(app.find(&format!("{sora} >> \"Subagent running\"")).is_none(), "nothing runs yet:\n{}", app.tree());
+fn a_bot_rows_threads_are_its_chats_to_say() {
+    // (Issue #545. Since #425's Phase 3 every chat of a bot is a row under it
+    // and the count of running threads belongs to the conversation that runs
+    // them, so the bot's row carries none: drawn on both, the same mark and
+    // the same number stood a few points apart and read as two pieces of work.)
+    let mut app = shell_with_bot_chats();
+    let sora = row_of("Sora");
+    assert!(
+        app.find(&format!("{sora} >> \"subagent running\"")).is_none(),
+        "no count on the bot's row:\n{}",
+        app.tree()
+    );
     assert!(app.host.run_command("fixture.sora_threads"), "no command fixture.sora_threads");
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
     assert!(
-        app.find(&format!("{sora} >> \"3 subagents running\"")).is_some(),
-        "the bot's running threads, beside its state:\n{}",
+        app.find(&format!("{sora} >> \"3 subagents running\"")).is_none(),
+        "the bot's row counts no threads of its own:\n{}",
         app.tree()
     );
-    // (Umi's conversation runs nothing: its row carries no pill.)
+    // (Its chat's row — the conversation that runs them — says the count.)
     assert!(
-        app.find("#shell-sidebar >> #sidebar-bots >> role:button \"Umi\" >> \"Subagent running\"").is_none(),
-        "only the bot with threads:\n{}",
+        app.find(&format!("{} >> \"3 subagents running\"", chat_row_of("bot-sora"))).is_some(),
+        "the chat row carries the count it runs:\n{}",
         app.tree()
     );
-    // (The badge stays inside the row, not over its corner.)
-    let row_at = row(&mut app, "Sora").expect("Sora's row");
-    let badge = app.bounds(&format!("{sora} >> \"3 subagents running\""));
-    assert!(badge.x >= row_at.x && badge.x + badge.width <= row_at.x + row_at.width + 1., "the pill sits in the row: {badge:?} vs {row_at:?}");
 }
 
 #[test]
 fn a_bot_rows_context_is_not_a_ring() {
     // (Issue #59. The open conversation reports its context, as the chat's
     // row carries it, and the bot's row wears no ring for it: the row is its
-    // avatar, name, state and running threads. The ring was the row's only
+    // avatar, name, state, unread count and `+`. The ring was the row's only
     // canvas; its state's glyph (a shader while working, an SVG when done)
     // and its badge stay.)
     let mut app = shell_with_bots();
@@ -589,9 +613,13 @@ fn a_bot_row_says_how_many_messages_wait_unread() {
 fn a_rows_thread_count_stands_beside_its_background_mark() {
     // (Issues #161, #233: the count of running threads is the numeral beside
     // the background's layered mark — one mark, waiting's own, never a second
-    // working ring.)
-    let mut app = shell_with_bot_rows();
-    let row = row_of("Sora");
+    // working ring. It is the chat's row that says it (issue #545): the bot's
+    // row above carries none.)
+    let mut app = shell_with_bot_chats();
+    assert!(app.host.run_command("fixture.sora_threads"), "no command fixture.sora_threads");
+    app.frames(20);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    let row = chat_row_of("bot-sora");
     let mark = format!("{row} >> \"3 subagents running\"");
     let id = app.find(&mark).unwrap_or_else(|| panic!("no thread count:\n{}", app.tree()));
     let svg = count_kind(&app, id, |kind| matches!(kind, zgx::scene::NodeKind::Svg(_)));
