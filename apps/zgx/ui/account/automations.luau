@@ -21,8 +21,8 @@
 -- in words; `status`: "active", "paused", "held" while the person is away, or
 -- "blocked" by a restart's settle). A row that the section opens carries the
 -- rest of its definition too: `prompt` (the goal it is asked to do), `kind`
--- ("recurring", "once" or "event"), `thread` ("child" or "main") and
--- `whenMissed` ("skip" or "catchUp").
+-- ("recurring", "once" or "event"), `surface` ("dashboard" or "chat", where
+-- its runs are read) and `whenMissed` ("skip" or "catchUp").
 --
 -- One automation is one row (issue #268): a list that arrives with the same id
 -- twice is kept once, and a pause or a delete moves the row it was pressed on
@@ -41,9 +41,10 @@ export type Row = {
 	trigger: string,
 	status: string,
 	paused: boolean,
-	-- Where a run works: "child" (a thread of its own) or "main" (the bot's
-	-- conversation).
-	thread: string?,
+	-- Where a run is read: "dashboard" (the Bot Dashboard, the default) or
+	-- "chat" (the chat that made it). `thread` is what the engine called this
+	-- before issue #425's Phase 3; the engine sends `surface` now.
+	surface: string?,
 	-- What a slot it was not awake for does: "skip" or "catchUp".
 	whenMissed: string?,
 	keepRunning: boolean,

@@ -1742,12 +1742,13 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         ("bot", words(&row["botId"])),
                         ("name", words(&row["name"])),
                         // What the run is asked to do, and how it is armed and
-                        // run: the detail the list's row opens onto (its
-                        // trigger in words, its next slot, the thread its work
-                        // happens in, and what a missed slot does).
+                        // read: the detail the list's row opens onto (its
+                        // trigger in words, its next slot, where its runs are
+                        // read — issue #425's Phase 3 — and what a missed slot
+                        // does).
                         ("prompt", words(&row["prompt"])),
                         ("kind", words(&row["trigger"]["kind"])),
-                        ("thread", words(&row["thread"])),
+                        ("surface", words(&row["surface"])),
                         ("whenMissed", words(&row["whenMissed"])),
                         ("trigger", words(&row["triggerText"])),
                         ("status", words(&row["status"])),

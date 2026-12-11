@@ -155,7 +155,7 @@ fn device_schema() -> Value {
 /// the index, the topic files are the knowledge.
 const MEMORY_SEARCH_DESCRIPTION: &str = "Search your own memory: the topic files under your home's `memory/` folder, ranked, with the file each passage came from. `MEMORY.md` is the index of what you know and stays short — the bodies live in `memory/`, one topic per file. This only reads: write and rewrite the topic files with your ordinary file tools (and list them in `MEMORY.md`), then they are searchable at once. Read the whole file when the snippet is not enough.";
 
-const AUTOMATION_DESCRIPTION: &str = "A standing wiring: when a schedule comes round, at one moment, or when an event arrives, wake yourself with a prompt. Use `create` for a reminder (`kind: once`, `at`), a recurring report (`kind: recurring`, `cron` + `timezone`), or a trigger on something outside (`kind: event`, `source` + `filters`). The `prompt` is written for your future self — a run with none of this conversation — so make it a goal (what to do and how you will know it is done) and link state instead of describing it. A run works in a thread of its own by default and comes back to this conversation as a `[result for …]` turn. `pause`, `resume` and `delete` act on one by name or id; `list` shows what you hold.";
+const AUTOMATION_DESCRIPTION: &str = "A standing wiring: when a schedule comes round, at one moment, or when an event arrives, wake yourself with a prompt. Use `create` for a reminder (`kind: once`, `at`), a recurring report (`kind: recurring`, `cron` + `timezone`), or a trigger on something outside (`kind: event`, `source` + `filters`). The `prompt` is written for your future self — a run with none of this conversation — so make it a goal (what to do and how you will know it is done) and link state instead of describing it. A run happens in the background by default and is recorded on the Bot Dashboard (its status, reason and result on `automation_runs`), with no card or turn in a conversation; `surface: chat` makes it read in the chat that made it instead (its card there, its result reported there). `pause`, `resume` and `delete` act on one by name or id; `list` shows what you hold.";
 
 const AUTOMATIONS_DESCRIPTION: &str = "The automations you hold: what each fires on (in words), its state (active, paused, held while the person is away, or blocked), when it fires next, and what its last run came to.";
 
@@ -836,7 +836,7 @@ fn catalog() -> Vec<ToolDef> {
                     "source": { "type": "string", "description": "For event: which intake this listens on (`mail`, `ci`)." },
                     "filters": { "type": "array", "description": "For event: declarative filters, all of which must match. Each is `{ field, is }` or `{ field, contains }`.", "items": { "type": "object", "properties": { "field": { "type": "string" }, "is": { "type": "string" }, "contains": { "type": "string" } }, "required": ["field"] } },
                     "whenMissed": { "type": "string", "enum": ["skip", "catchUp"], "description": "What to do about a slot the engine was off for, past 15 minutes late: `catchUp` fires once and tells you what the last successful run covered (the default for one-shot reminders, which should not be silently lost); `skip` lets it go (the default for periodic reports)." },
-                    "thread": { "type": "string", "enum": ["child", "main"], "description": "Where the run works: `child` (default) starts a thread of your own and its result comes back as a `[result for …]` turn; `main` wakes this conversation, for a run that needs its context." },
+                    "surface": { "type": "string", "enum": ["dashboard", "chat"], "description": "Where the run is read: `dashboard` (the default) records it on the Bot Dashboard and touches no conversation; `chat` surfaces it in the chat that made the automation — its card lives there and its result is reported there. (An older `thread` value is still accepted: `child` means dashboard, `main` means chat.)" },
                     "keepRunning": { "type": "boolean", "description": "Fire even while the person has not written for three days (automations are held then, so a bot does not talk to an empty room)." }
                 },
                 "required": ["action"]
@@ -5209,6 +5209,14 @@ mod tests {
         assert!(params.get("chatId").is_none(), "the engine pins the chat: {params}");
         assert_eq!(params["trigger"]["kind"], "once");
         assert_eq!(params["trigger"]["timezone"], "Asia/Tokyo");
+        // Issue #425's Phase 3: the run is recorded on the Bot Dashboard unless
+        // the caller asked for the chat surface; the retired `thread` word is
+        // not sent.
+        assert_eq!(
+            params["surface"], "dashboard",
+            "the background is the default: {params}"
+        );
+        assert!(params.get("thread").is_none(), "{params}");
     }
 
     #[tokio::test]
