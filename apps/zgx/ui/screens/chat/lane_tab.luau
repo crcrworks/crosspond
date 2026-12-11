@@ -146,14 +146,9 @@ local ThreadFooter = ui.component(function(props: {
 			return
 		end
 		-- (A fixture or an older engine may not offer the read: no action,
-		-- no error, and no Browser button.)
-		local ok, asked = pcall(function(): any
-			return BrowserApi.tabs()
-		end)
-		if not ok or type(asked) ~= "table" then
-			return
-		end
-		asked:after(function(got: any)
+		-- no error, and no Browser button. The promise is a userdata, so only
+		-- the call is guarded, never the promise's shape — issue #549.)
+		BrowserApi.tabs_after(function(got: any)
 			local any = false
 			if type(got) == "table" then
 				for _, row in got do

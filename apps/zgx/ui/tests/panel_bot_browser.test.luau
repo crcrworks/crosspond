@@ -84,3 +84,24 @@ test("a call the host has no handler for says so instead of showing only the hea
 	expect(app:wait("#panel-bot-browser-tab1", { timeout_ms = 5000 })).to_be(true)
 	expect(app:tree("#panel-bot-browser-tab1")).to_contain("Could not read the bot browser tabs")
 end)
+
+test("a read that failed once is read again, and rows come back", function()
+	-- (A real call holds a promise userdata, and the pane must never decide
+	-- from its shape that the host has no handler: it did, so a working read
+	-- showed the error state over a fine engine (issue #549). A failure is
+	-- only a failure until the next poll, which this follows.)
+	local app = mount("panel_fixture.luau")
+	app:resize(900, 640)
+	app:frames(10)
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:set_state("test_browser_tabs_failed", true)
+	app:command("test.open_bot_browser")
+	app:frames(10)
+	expect(app:wait("#panel-bot-browser-tab1", { timeout_ms = 5000 })).to_be(true)
+	expect(app:tree("#panel-bot-browser-tab1")).to_contain("Could not read the bot browser tabs")
+	app:set_state("test_browser_tabs_failed", false)
+	app:set_state("test_browser_tabs", {
+		{ id = "tab-1", web = "bot-chata-1", owner = "chat-a", title = "Thread A", url = "https://a.test/", pageTitle = "A" },
+	})
+	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 10000 })).to_be(true)
+end)

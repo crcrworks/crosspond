@@ -350,28 +350,37 @@ ui.command {
 local browser_rows = ui.state("test_browser_tabs", {} :: { any })
 local browser_rows_failed = ui.state("test_browser_tabs_failed", false)
 local browser_rows_throw = ui.state("test_browser_tabs_throw", false)
+-- A stand-in for what `ui.call` hands a script: the real promise is a
+-- userdata (`PromiseUd`), never a table, and a list that judged its shape
+-- read a working read as a missing handler (issue #549). So this is one too,
+-- with only `:after` on it, as the real one has.
+local function browser_promise(hear: ((any) -> (), ((any) -> ())?) -> ()): any
+	local promise = newproxy(true)
+	getmetatable(promise).__index = {
+		after = function(_self: any, ok: (any) -> (), failed: ((any) -> ())?)
+			hear(ok, failed)
+		end,
+	}
+	return promise
+end
 bapi.tabs = function(): any
 	if browser_rows_throw:peek() == true then
 		error("ui.call(\"BrowserTabs\"): nothing handled it")
 	end
 	if browser_rows_failed:peek() == true then
-		return {
-			after = function(_p: any, _ok: (any) -> (), failed: ((any) -> ())?)
-				ui.after(0, function()
-					if failed then
-						failed("the engine did not answer")
-					end
-				end)
-			end,
-		}
-	end
-	return {
-		after = function(_p: any, ok: (any) -> (), _failed: ((any) -> ())?)
+		return browser_promise(function(_ok: (any) -> (), failed: ((any) -> ())?)
 			ui.after(0, function()
-				ok(browser_rows:peek())
+				if failed then
+					failed("the engine did not answer")
+				end
 			end)
-		end,
-	}
+		end)
+	end
+	return browser_promise(function(ok: (any) -> (), _failed: ((any) -> ())?)
+		ui.after(0, function()
+			ok(browser_rows:peek())
+		end)
+	end)
 end
 
 -- The desktop tab's host, stood in for (ui/desktop_fixture.luau): a machine

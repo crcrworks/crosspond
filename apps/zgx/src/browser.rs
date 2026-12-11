@@ -475,6 +475,60 @@ mod tests {
     }
 
     #[test]
+    fn a_ui_calls_promise_is_userdata_so_the_list_is_never_judged_by_its_shape() {
+        // (Issue #547: the panel guarded `ui.call`'s answer with
+        // `type(promise) == "table"` before attaching handlers. A real call's
+        // promise is `PromiseUd`, a userdata — so a working host action was
+        // read as a missing handler, and the list showed its error state
+        // over an engine that had answered. This pins what `ui.call` hands
+        // a script: the call is guarded (it throws when no handler is
+        // registered), never the promise's shape.)
+        use zgx_script::testing::TestApp;
+        let mut app = TestApp::new(|runtime| {
+            let host = ScriptHost::inline(
+                runtime,
+                "app",
+                r#"
+                    local kind = ui.state("kind", "")
+                    local seen = ui.state("seen", "")
+                    local function ask()
+                        local ok, pending = pcall(function() return ui.call("BrowserTabs", {}) end)
+                        if not ok or pending == nil then
+                            seen:set("no handler")
+                            return
+                        end
+                        kind:set(type(pending))
+                        local attached = pcall(function()
+                            pending:after(function(rows)
+                                seen:set(rows[1].web)
+                            end, function(why)
+                                seen:set(why)
+                            end)
+                        end)
+                        if not attached then
+                            seen:set("no promise")
+                        end
+                    end
+                    ui.after(0, ask)
+                    return ui.text { function() return kind:get() .. ":" .. seen:get() end }
+                "#,
+            );
+            install_tabs(&host, || async {
+                Ok(json!([
+                    { "id": "tab-1", "web": "bot-chata-1", "owner": "chat-a", "title": "A", "url": "https://a.test/" }
+                ]))
+            });
+            host
+        });
+        assert!(
+            app.wait_until(|app| app.tree().contains("userdata:bot-chata-1")),
+            "the promise was not a userdata the list could use: {}",
+            app.tree()
+        );
+        assert!(app.error().is_none(), "{:?}", app.error());
+    }
+
+    #[test]
     fn a_page_snapshot_that_arrives_as_text_is_read_as_json() {
         // (`browser_bot.luau`'s `eval` answers with the page's JSON text, so
         // `browser.answers` holds a string. Reading that string as JSON —

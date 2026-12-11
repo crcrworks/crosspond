@@ -53,17 +53,18 @@ M.BotBrowser = ui.component(function(props: Props): Node
 	local asked = ui.use_state(false)
 	local failed = ui.use_state(false)
 
+	local function unavailable()
+		asked:set(true)
+		failed:set(true)
+	end
+
 	local function ask()
 		-- (A call the host never registered throws before it can answer; left
 		-- unguarded that made the page show its heading and nothing else,
-		-- forever, instead of the error state. Issue #541.)
-		local ok, pending = pcall(api.tabs)
-		if not ok or type(pending) ~= "table" or type(pending.after) ~= "function" then
-			asked:set(true)
-			failed:set(true)
-			return
-		end
-		pending:after(function(got: any)
+		-- forever, instead of the error state. Issue #541. What a real call
+		-- returns is a promise userdata, not a table, so the read is only
+		-- asked whether it threw — never what shape it has (issue #549).)
+		local attached = api.tabs_after(function(got: any)
 			local list: { any } = {}
 			local mine = only:peek()
 			if type(got) == "table" then
@@ -78,10 +79,10 @@ M.BotBrowser = ui.component(function(props: Props): Node
 			rows:set(list)
 			asked:set(true)
 			failed:set(false)
-		end, function()
-			asked:set(true)
-			failed:set(true)
-		end)
+		end, unavailable)
+		if not attached then
+			unavailable()
+		end
 	end
 
 	-- (The list follows while it shows: a bot opens, navigates and closes a
