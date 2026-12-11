@@ -1,4 +1,4 @@
-# 0082 — A bot has no main conversation
+# 0084 — A bot has no main conversation
 
 - Status: Accepted
 - Date: 2026-12-11

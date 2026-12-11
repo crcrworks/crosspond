@@ -1,6 +1,6 @@
 # 0045 — A bot's main conversation is the bot's row, not a row under it
 
-- Status: superseded by [ADR 0082](0082-a-bot-has-no-main-conversation.md)
+- Status: superseded by [ADR 0084](0084-a-bot-has-no-main-conversation.md)
   (issue #425's Phase 3: a bot has no main conversation at all; its row opens
   its Dashboard). Kept for the history of why the row was the conversation's.
 - Date: 2026-12-03
