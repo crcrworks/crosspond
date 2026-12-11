@@ -7899,11 +7899,25 @@ impl DocHost {
                 // minting another checkout.
                 let worktree_spec = request.worktree.take();
                 let fresh_worktree = match &worktree_spec {
-                    Some(spec) => {
-                        let (cwd, fresh) = self.materialize_worktree(chat_id, &spec).await?;
-                        request.cwd = cwd;
-                        fresh
-                    }
+                    Some(spec) => match self.materialize_worktree(chat_id, &spec).await {
+                        Ok((cwd, fresh)) => {
+                            request.cwd = cwd;
+                            fresh
+                        }
+                        // A worktree is isolation, not a precondition for the
+                        // work. A repository whose `HEAD` is unborn (no commit
+                        // yet), or a folder another process holds, must not
+                        // throw the send away: the run works in the project's
+                        // own folder, and the log says the isolation was lost
+                        // (a bot thread loses its whole first message
+                        // otherwise, issue #536).
+                        Err(err) => {
+                            tracing::warn!(chat = %chat_id, repo = %spec.repo_path,
+                                error = %err,
+                                "a worktree could not be made; the run works in the project's folder");
+                            None
+                        }
+                    },
                     None => None,
                 };
                 // Claim-on-first-command: a run for a chat with no workspace row
