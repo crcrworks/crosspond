@@ -959,6 +959,36 @@ final class AppModel {
         }
     }
 
+    /// One more conversation of the bot (`NewBotChat`, issue #180), for the
+    /// Dashboard's `+` (issue #496): a chat running the bot's identity, with
+    /// its own transcript and turn order. The bot's main conversation is not
+    /// touched. The new chat's row reaches this device with the next registry
+    /// frame, so this waits for it before answering, the way an open does.
+    /// `completion` gets nil when the host refused the call (an unknown or
+    /// archived bot, a leader that went away).
+    func newBotConversation(botId: String, completion: @escaping (String?) -> Void) {
+        guard let client, let bot = bots.first(where: { $0.id == botId }) else { return completion(nil) }
+        Task { @MainActor in
+            do {
+                let conversation = try await client.newBotConversation(
+                    deviceId: bot.deviceId,
+                    botId: bot.id,
+                    title: nil
+                )
+                self.refreshWorkspace()
+                for _ in 0..<12 {
+                    if self.client?.sessionRow(chatId: conversation.chatId) != nil { break }
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    self.refreshWorkspace()
+                }
+                completion(conversation.chatId)
+            } catch {
+                NSLog("new bot conversation failed: \(error)")
+                completion(nil)
+            }
+        }
+    }
+
     /// The bot's conversation: the one it has, or the one its host makes now
     /// (`OpenBotConversation`). A conversation made by this call lands here
     /// with the next registry frame, so the answer waits for its row rather

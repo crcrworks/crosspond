@@ -348,6 +348,45 @@ impl Client {
         decode(methods::OPEN_BOT_CONVERSATION, value)
     }
 
+    /// `NewBotChat {botId, title?}` → one more user-facing conversation of the
+    /// bot (issue #180), made on the device that runs it. The bot's main
+    /// conversation stays where it is (`Bot::conversation_chat_id`); this is
+    /// another chat of the same bot, with its own transcript, session and
+    /// turn order.
+    ///
+    /// No `chatId` is named: pressing `+` twice means two chats. The host
+    /// refuses by name an unknown or archived bot.
+    pub async fn new_bot_conversation(
+        &self,
+        device_id: &str,
+        bot_id: &str,
+        title: Option<&str>,
+    ) -> Result<BotConversation> {
+        let mut params = serde_json::Map::new();
+        params.insert("botId".into(), json!(bot_id));
+        if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+            params.insert("title".into(), json!(title));
+        }
+        let Some(value) = self
+            .host_call(device_id, methods::NEW_BOT_CHAT, Value::Object(params))
+            .await?
+        else {
+            return Err(ClientError::Unsupported(format!(
+                "no bot ledger in Demo mode (new chat of {bot_id})"
+            )));
+        };
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Answer {
+            chat_id: String,
+        }
+        let answer: Answer = decode(methods::NEW_BOT_CHAT, value)?;
+        Ok(BotConversation {
+            chat_id: answer.chat_id,
+            created: true,
+        })
+    }
+
     /// `ListBotThreads {botId? | chatId?}` → the threads a bot started.
     pub async fn list_bot_threads(
         &self,

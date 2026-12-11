@@ -73,6 +73,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             let route = args[i + 1]
             DispatchQueue.main.async {
                 if route.hasPrefix("chat:") { router.openSession(String(route.dropFirst(5))) }
+                // A bot's Dashboard (screenshots, UI tests): `-route bot:<id>`.
+                if route.hasPrefix("bot:") { router.openBot(String(route.dropFirst(4))) }
                 if route == "new" { router.presentNewSession(prompt: nil) }
                 if route == "more" { router.showSettings() }
                 if route == "search" { router.showSearch() }
