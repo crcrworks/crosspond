@@ -20,6 +20,9 @@ pub const KIND_SUBBOTS: &str = "subbots";
 pub const KIND_SPACES: &str = "spaces";
 pub const KIND_CHATS: &str = "chats";
 pub const KIND_SESSIONS: &str = "sessions";
+/// A remote spawn's receipt (ADR 0084 §3): the target engine authors it, so
+/// its authority is `targetDevice`.
+pub const KIND_SPAWN_RECEIPTS: &str = "spawnReceipts";
 
 pub const KIND_PREFERENCES: &str = "preferences";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
@@ -45,6 +48,7 @@ fn authority<'a>(kind: &str, field: impl Fn(&str) -> Option<&'a str>) -> Option<
     match kind {
         KIND_DEVICES => field("id"),
         KIND_BOTS | KIND_SUBBOTS | KIND_SPACES | KIND_CHATS | KIND_SESSIONS => field("deviceId"),
+        KIND_SPAWN_RECEIPTS => field("targetDevice"),
         _ => None,
     }
 }
@@ -85,6 +89,13 @@ mod tests {
                 "{kind}"
             );
         }
+        assert_eq!(
+            row_authority(
+                KIND_SPAWN_RECEIPTS,
+                &json!({"id": "s", "targetDevice": "machine-b"})
+            ),
+            Some("machine-b")
+        );
     }
 
     #[test]

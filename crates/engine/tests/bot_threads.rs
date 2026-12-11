@@ -1945,6 +1945,7 @@ async fn a_thread_whose_send_cannot_start_settles_failed_and_says_why() {
             status: BotThreadStatus::Running,
             message_id: "m-1".into(),
             continued: false,
+            spawn_id: None,
             sent_at: Some(now),
             created_at: now,
             updated_at: now,

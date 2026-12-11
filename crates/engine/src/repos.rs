@@ -208,7 +208,7 @@ pub struct Repos {
 }
 
 impl Repos {
-    pub(crate) fn data_dir(&self) -> &Path {
+    pub fn data_dir(&self) -> &Path {
         &self.inner.data_dir
     }
 

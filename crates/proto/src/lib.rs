@@ -39,6 +39,7 @@ pub mod run_errors;
 pub mod send_mode;
 pub mod sidebar_pins;
 pub mod skill;
+pub mod spawn;
 pub mod subbot;
 pub mod task;
 pub mod view;
@@ -73,6 +74,7 @@ pub use program_status::*;
 pub use send_mode::{SendMode, SendModeStatus};
 pub use sidebar_pins::*;
 pub use skill::{MAX_SHARED_SKILL_ID, SharedSkill, valid_shared_skill_id};
+pub use spawn::*;
 pub use subbot::{
     MAX_DESCRIPTION_BYTES, MAX_ROLE_BYTES, RoleBinding, Subbot, SubbotMemory, SubbotModel,
     SubbotScope,

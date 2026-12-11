@@ -840,7 +840,12 @@ impl EngineRpc {
         // cap is what bounds a runaway loop.)
         if let Some(threads) = self.doc_host.bot_threads() {
             let limits = self.resolved_thread_limits(&bot);
-            crate::bot_thread_spawn::admit_thread(&threads, &bot, &limits)
+            let pending_intents = self
+                .doc_host
+                .spawn_intents()
+                .map(|intents| intents.pending_of_bot(&bot.id))
+                .unwrap_or(0);
+            crate::bot_thread_spawn::admit_thread(&threads, &bot, &limits, pending_intents)
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
         }
         // Who reviews, and what it runs: through the one chain (issue #387) —
@@ -1386,6 +1391,7 @@ impl EngineRpc {
             status: BotThreadStatus::Queued,
             message_id: message_id.to_string(),
             continued: false,
+            spawn_id: None,
             sent_at: Some(now),
             created_at: now,
             updated_at: now,

@@ -249,6 +249,11 @@ pub struct BotThread {
     /// turn's outcome.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continued: bool,
+    /// A mesh thread (ADR 0084 §3): the child chat is on `device_id`, and its
+    /// first brief was queued there from a spawn intent. The presence of this
+    /// id means "the host owns the brief": the supervisor never sends it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spawn_id: Option<String>,
     /// When the brief was handed to the child's chat — written *before* the
     /// send, so a crash in that window is decided at boot (the message in the
     /// transcript means it went; nothing anywhere means it is sent once more)
@@ -431,6 +436,7 @@ mod tests {
             status,
             message_id: "m-1".into(),
             continued: false,
+            spawn_id: None,
             sent_at: None,
             created_at: now,
             updated_at: now,

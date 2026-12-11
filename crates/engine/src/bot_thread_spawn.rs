@@ -56,7 +56,11 @@ pub(crate) fn spawn_thread(
         ResolvedThreadLimits::resolve(&bot.thread_limits, &doc_host.thread_limit_settings());
     let parent_turn_id =
         crate::delegation::current_turn(doc_host, Some(sessions), parent_chat_id);
-    admit_thread(&threads, &bot, &limits)?;
+    let pending_intents = doc_host
+        .spawn_intents()
+        .map(|intents| intents.pending_of_bot(&bot.id))
+        .unwrap_or(0);
+    admit_thread(&threads, &bot, &limits, pending_intents)?;
     let title = title
         .map(str::trim)
         .filter(|title| !title.is_empty())
@@ -119,6 +123,7 @@ pub(crate) fn spawn_thread(
         // record that the brief went out, so a restart sends it once.
         message_id: crate::new_id(),
         continued: false,
+        spawn_id: None,
         sent_at: None,
         created_at: now,
         updated_at: now,
@@ -137,8 +142,12 @@ pub(crate) fn admit_thread(
     threads: &crate::bot_threads::BotThreads,
     bot: &zeron_proto::Bot,
     limits: &ResolvedThreadLimits,
+    // Spawn intents still in flight count as open: a burst of remote spawns
+    // must not pass the cap while their receipts have not come back
+    // (ADR 0084 §3.1).
+    pending_intents: usize,
 ) -> Result<(), crate::EngineError> {
-    let open = threads.open_of_bot(&bot.id);
+    let open = threads.open_of_bot(&bot.id) + pending_intents;
     if open as u32 >= limits.open_per_bot {
         return Err(crate::EngineError::Other(format!(
             "{} already has {open} threads running (the limit is {}): wait for one to come back before starting another",

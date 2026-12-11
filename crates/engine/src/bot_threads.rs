@@ -178,6 +178,15 @@ impl BotThreads {
             .cloned()
     }
 
+    /// The row a spawn intent became, if this parent already adopted one.
+    pub fn of_spawn(&self, spawn_id: &str) -> Option<BotThread> {
+        lock(&self.inner.state)
+            .threads
+            .iter()
+            .find(|thread| thread.spawn_id.as_deref() == Some(spawn_id))
+            .cloned()
+    }
+
     pub fn get(&self, thread_id: &str) -> Option<BotThread> {
         lock(&self.inner.state)
             .threads
@@ -527,6 +536,13 @@ impl Supervisor {
     /// can be hosted elsewhere: its rows come back over chat2, so a brief that
     /// went out can be missing here for a while.
     fn was_sent(&self, thread: &BotThread) -> bool {
+        // A mesh thread's brief is the target's: it queued the one `Run` from
+        // the receipt's intent, and its `sent_at` came from that receipt. This
+        // supervisor only watches it; replaying `child_message` here would run
+        // the work a second time.
+        if thread.spawn_id.is_some() {
+            return true;
+        }
         if thread.sent_at.is_none() {
             return false;
         }
@@ -908,11 +924,23 @@ fn running_or(thread: &BotThread) -> BotThreadStatus {
 /// The child's own message, as the engine writes it: the bot's brief, then the
 /// one thing the thread has to know about how its work returns.
 pub fn child_message(thread: &BotThread) -> String {
-    format!(
+    let mut message = format!(
         "{}\n\n{}\n",
         thread.brief.trim(),
         crate::bots::thread_brief_note()
-    )
+    );
+    if thread.spawn_id.is_some() {
+        // A mesh thread's home is a copy taken at spawn (ADR 0084 §5). The
+        // note is in the brief itself because the target queues this verbatim
+        // and the run must know its memory writes stay here.
+        message.push_str(&format!(
+            "\nThis thread is on `{}`. Its home is a copy taken at spawn: what you write there \
+does not reach the bot's home on the machine that started it. Durable findings belong in \
+your final report.\n",
+            thread.device_id
+        ));
+    }
+    message
 }
 
 #[cfg(test)]
@@ -941,6 +969,7 @@ mod tests {
             status: BotThreadStatus::Queued,
             message_id: "m-1".into(),
             continued: false,
+            spawn_id: None,
             sent_at: None,
             created_at: now,
             updated_at: now,

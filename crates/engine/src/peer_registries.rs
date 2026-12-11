@@ -165,6 +165,20 @@ impl PeerRegistries {
             .map(|entry| entry.doc.clone())
     }
 
+    /// Drop a peer's replica and its saved cursor, and let the refresh loop
+    /// build a fresh one. A direct room's sequence lives only as long as its
+    /// engine: a peer that restarted may have seeded rows below a cursor this
+    /// device saved, which a delta join would never ask for again.
+    #[doc(hidden)]
+    pub fn forget(&self, device: &str) {
+        if let Some(entry) = lock(&self.entries).remove(device) {
+            let _ = entry.stop.send(true);
+        }
+        let _ = self
+            .store
+            .delete_snapshot(&format!("{PEER_DOC_PREFIX}{device}"));
+    }
+
     /// Forward captured foreign writes to the device that owns each row.
     pub async fn forward_writes(&self, writes: Vec<RefusedRowWrite>) -> Result<(), EngineError> {
         let mut by_device: BTreeMap<String, Vec<zeron_doc::RowOp>> = BTreeMap::new();

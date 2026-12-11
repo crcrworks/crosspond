@@ -44,6 +44,7 @@ pub mod bot_model_default;
 pub mod bot_mentions;
 pub mod bot_skills;
 mod bot_thread_limits;
+pub mod bot_thread_intents;
 pub mod bot_thread_spawn;
 pub mod bot_threads;
 pub mod bot_turns;
@@ -105,6 +106,7 @@ pub mod settings_bot;
 pub mod sign_in_catalog;
 pub mod source_control;
 pub mod spaces;
+pub mod spawns;
 pub mod subbots;
 pub mod tasks;
 pub mod terminals;
@@ -528,6 +530,13 @@ impl EngineCore {
         )?;
         doc_host.set_workspace(workspace.clone());
         async_delegation.set_workspace(workspace.clone());
+        // Remote spawns (ADR 0084 §3): the parent's durable intents, and the
+        // target's accept state. Both exist before boot recovery, because a
+        // claim left by a crash is replayed *before* the command drain.
+        let spawn_intents = bot_thread_intents::SpawnIntents::open(profile.store_root());
+        doc_host.set_spawn_intents(spawn_intents.clone());
+        let spawns = spawns::Spawns::open(profile.store_root(), data_dir, &device_id);
+        doc_host.set_spawns(spawns.clone());
         // A Cloud machine is made for one chat: it runs each agent as the
         // person chose for Cloud, which the account's registry holds.
         if runner::is_cloud_platform() {
@@ -662,6 +671,9 @@ impl EngineCore {
                 Ok(recovered) => tracing::info!(recovered, "stale sessions recovered on boot"),
                 Err(err) => tracing::error!(error = %err, "stale-session recovery failed"),
             }
+            // A spawn claim without a receipt is completed here, before any
+            // command drains: identity, chat, queue, receipt.
+            spawns.recover(&workspace, &doc_host);
             doc_host.boot_recovery_finished();
         }
         doc_host.spawn_transcript_salvage(profile.store_root().join("journals"));
@@ -733,6 +745,14 @@ impl EngineCore {
             doc_host: doc_host.clone(),
             workspace: workspace.clone(),
             sessions: sessions.clone(),
+        }
+        .spawn();
+        // The parent side of a remote spawn: adopt a receipt that replicated
+        // back, and report an intent whose deadline left it with nothing.
+        bot_thread_intents::Supervisor {
+            intents: spawn_intents.clone(),
+            workspace: workspace.clone(),
+            doc_host: doc_host.clone(),
         }
         .spawn();
         // A mention's way back: a message that names a bot is handed to it, and
@@ -1223,6 +1243,9 @@ impl EngineCore {
         .with_mcp_servers(self.mcp_servers.clone());
         if let Some(links) = self.links() {
             rpc = rpc.with_links(links);
+        }
+        if let Some(links) = self.peer_links() {
+            rpc = rpc.with_peer_links(links);
         }
         if let Some(updater) = self.updater() {
             rpc = rpc.with_updater(updater);

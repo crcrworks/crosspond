@@ -22,6 +22,16 @@ max-threads = 1
 filter = 'binary_id(zeron-preview::discovery)'
 test-group = 'preview-discovery'
 
+# The two-engine mesh rig starts several real engines, listeners and chat
+# drains per test: run beside one another they starve each other's timers and
+# turn a working spawn into a timeout. One at a time, in the same binary.
+[test-groups.remote-threads-mesh]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'binary_id(zeron-engine::remote_threads_mesh)'
+test-group = 'remote-threads-mesh'
+
 # `ci`: pull requests and main (NEXTEST_PROFILE=ci). Leaves out slow and soak
 # tests, which the scheduled runs (default profile) still run:
 #   engine doc_host sync at 48-chat scale and against the real 30 s quantum /

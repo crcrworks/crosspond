@@ -72,6 +72,7 @@ mod remote_plugins;
 mod reply_expectations;
 mod rows;
 mod settings_bot;
+mod spawn;
 mod subbots;
 mod tasks;
 pub(crate) mod browser;
@@ -1019,6 +1020,9 @@ pub struct EngineRpc {
     agent_accounts: AgentAccounts,
     auth: Option<Auth>,
     links: Option<std::sync::Arc<LinkCache>>,
+    /// The pinned peer dialer (ADR 0084 §1): a remote spawn reaches the
+    /// target over this, not the account relay.
+    peer_links: Option<std::sync::Arc<crate::peer_links::PeerLinks>>,
     updater: Option<zeron_update::Updater>,
     harness_updates: Option<crate::harness_updates::HarnessUpdateCoordinator>,
     local_import: Option<crate::local_import::LocalImporter>,
@@ -1111,6 +1115,7 @@ impl EngineRpc {
             agent_accounts,
             auth: None,
             links: None,
+            peer_links: None,
             updater: None,
             harness_updates: None,
             local_import: None,
@@ -1233,6 +1238,17 @@ impl EngineRpc {
     pub fn with_links(mut self, links: std::sync::Arc<LinkCache>) -> Self {
         self.links = Some(links);
         self
+    }
+
+    /// Attach the pinned peer dialer (ADR 0084 §1).
+    pub fn with_peer_links(mut self, links: std::sync::Arc<crate::peer_links::PeerLinks>) -> Self {
+        self.peer_links = Some(links);
+        self
+    }
+
+    /// The pinned peer dialer this engine holds, when it has one.
+    pub(crate) fn peer_links(&self) -> Option<std::sync::Arc<crate::peer_links::PeerLinks>> {
+        self.peer_links.clone()
     }
 
     /// Attach the release checker (UpdateStatus stream + ApplyUpdate).
@@ -4400,6 +4416,7 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&serde_json::json!({}))
             }
+            methods::ACCEPT_SPAWN_INTENT => self.accept_spawn_intent(params),
             methods::APPLY_ROW_WRITE => self.apply_row_write(params),
             methods::FORK_SIDE_CHAT => {
                 #[derive(Deserialize)]

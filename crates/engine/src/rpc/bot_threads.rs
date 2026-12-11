@@ -32,6 +32,10 @@
 
 use chrono::Utc;
 use zeron_proto::bot_thread::{BotThread, BotThreadStatus, derived_title};
+use zeron_proto::spawn::{
+    SPAWN_ACCEPT_DEADLINE, SPAWN_ACCEPT_TIMEOUT, SPAWN_PROBE_TIMEOUT, SpawnBundle, SpawnIntent,
+    SpawnReceipt, SpawnSpace,
+};
 use zeron_proto::{Bot, Space};
 use zeron_rpc::{RpcError, RpcReply};
 
@@ -152,6 +156,24 @@ impl EngineRpc {
         RpcReply::value(&thread)
     }
 
+    /// One call to a paired engine over the pinned direct link (ADR 0084
+    /// §1). A spawn never uses the account relay: the target is a peer this
+    /// device holds a bearer for, or it is not a placement.
+    async fn call_peer(
+        &self,
+        device: &str,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
+        let Some(links) = self.peer_links() else {
+            return Err(RpcError::Failed(format!(
+                "cannot reach {device}: this engine has no peer links"
+            )));
+        };
+        let client = links.client(device).await?;
+        client.call(method, params).await
+    }
+
     /// The device a thread runs on (issue #90, ADR 0030): the one the spawn
     /// named, checked, or the parent conversation's own when it named none.
     ///
@@ -171,7 +193,7 @@ impl EngineRpc {
     ///   still choose another device or another plan. `last_seen_at` is the
     ///   same reading `list_devices` shows as `online` (a heartbeat within 70 s),
     ///   so the bot is refused by the fact it was shown.
-    fn placement_device(
+    async fn placement_device(
         &self,
         named: Option<&str>,
         parent: &zeron_proto::Chat,
@@ -244,6 +266,50 @@ impl EngineRpc {
                     .last_seen_at
                     .map(|seen| seen.to_rfc3339())
                     .unwrap_or_else(|| "never".to_string())
+            )));
+        }
+        if device.id == self.doc_host.device_id() {
+            return Ok(device.id);
+        }
+        // A remote placement is a mesh spawn (ADR 0084 §3.2): the target must
+        // run an engine that accepts one, be paired in this direction, and
+        // answer `/healthz` now. Every failure is a refusal by name, before an
+        // intent or a row exists, so the bot can choose another device.
+        if !device.supports(zeron_proto::capabilities::ENGINE_HOST) {
+            return Err(RpcError::Failed(format!(
+                "{} is not an engine host: a thread can only be placed on one of your computers that runs Crosspond",
+                device.name
+            )));
+        }
+        if !device.supports(zeron_proto::capabilities::MESH_SPAWN_V1) {
+            return Err(RpcError::Failed(format!(
+                "{} runs an older Crosspond that does not accept a remote spawn: update it there, or run the thread here",
+                device.name
+            )));
+        }
+        let Some(links) = self.peer_links() else {
+            return Err(RpcError::Failed(format!(
+                "{} is not paired with this engine: pair with it first (AddDirectHost), or run the thread here",
+                device.name
+            )));
+        };
+        let Some(pairing) = links.pairing(&device.id) else {
+            return Err(RpcError::Failed(format!(
+                "{} is not paired with this engine: pair with it first (AddDirectHost), or run the thread here",
+                device.name
+            )));
+        };
+        let Ok(paired) = zeron_sync::direct::Pairing::parse(&pairing) else {
+            return Err(RpcError::Failed(format!(
+                "{}'s pairing is unreadable: pair with it again",
+                device.name
+            )));
+        };
+        if !crate::direct_hosts::probe_pinned_within(&paired, SPAWN_PROBE_TIMEOUT).await {
+            return Err(RpcError::Failed(format!(
+                "{} is offline (it did not answer within {} ms): a thread placed there would not start — pick a device that is online, or omit `device` to run it here",
+                device.name,
+                SPAWN_PROBE_TIMEOUT.as_millis()
             )));
         }
         Ok(device.id)
@@ -357,7 +423,12 @@ impl EngineRpc {
         // built-in defaults — and a refusal that interpolates the number
         // actually enforced, not the constant.
         let limits = self.resolved_thread_limits(&bot);
-        crate::bot_thread_spawn::admit_thread(&threads, &bot, &limits)
+        let pending_intents = self
+            .doc_host
+            .spawn_intents()
+            .map(|intents| intents.pending_of_bot(&bot.id))
+            .unwrap_or(0);
+        crate::bot_thread_spawn::admit_thread(&threads, &bot, &limits, pending_intents)
             .map_err(|error| RpcError::Failed(error.to_string()))?;
         let title = title
             .as_deref()
@@ -369,7 +440,7 @@ impl EngineRpc {
         // device the spawn named, or the parent's. Everything below — the
         // project it may use, the child chat's host, the row — reads this, so
         // there is one answer rather than two spellings of it.
-        let placement = self.placement_device(device.as_deref(), parent)?;
+        let placement = self.placement_device(device.as_deref(), parent).await?;
         // Who runs it (ADR 0046): the subbot the spawn named, or the bot's
         // `worker`. Refused by name when the subbot is unknown, another bot's,
         // retired, or names a model configuration with no model in it. A
@@ -482,6 +553,129 @@ impl EngineRpc {
         let default = self.bot_default_binding();
         let binding =
             crate::subbots::worker_binding(&subbot, &bot, default.as_ref()).map_err(failed)?;
+        // Another device changes the shape (ADR 0084 §3): the parent writes a
+        // durable intent and one RPC, and the target authors the chat, the run
+        // and the receipt. Nothing below this branch writes a row in the
+        // target's name.
+        if placement != self.doc_host.device_id() {
+            let spawn_id = crate::new_id();
+            let message_id = crate::new_id();
+            let now = Utc::now();
+            let provisional = BotThread {
+                thread_id: crate::new_id(),
+                bot_id: bot.id.clone(),
+                parent_chat_id: parent_chat_id.clone(),
+                parent_turn_id: parent_turn_id.clone(),
+                chip_chat_id: None,
+                chip_turn_id: None,
+                child_chat_id: format!("thread-{spawn_id}"),
+                device_id: placement.clone(),
+                title: title.clone(),
+                brief: brief.clone(),
+                harness: binding.harness,
+                model: binding.model.clone(),
+                reasoning: binding.reasoning,
+                workspace: workspace.clone(),
+                subbot_id: distinctive.then(|| subbot.id.clone()),
+                status: BotThreadStatus::Queued,
+                message_id: message_id.clone(),
+                continued: false,
+                spawn_id: Some(spawn_id.clone()),
+                sent_at: None,
+                created_at: now,
+                updated_at: now,
+                settled_at: None,
+                result_turn_id: None,
+            };
+            let first_message = crate::bot_threads::child_message(&provisional);
+            let home_owner = if distinctive {
+                subbot.id.as_str()
+            } else {
+                bot.id.as_str()
+            };
+            let home = crate::bots::BotStore::new(self.repos.data_dir()).home(home_owner);
+            let bundle: SpawnBundle = crate::spawns::compose_bundle(&home).map_err(|error| {
+                RpcError::Failed(format!("cannot bundle {}'s home: {error}", bot.id))
+            })?;
+            let space = match (&project, &inherited) {
+                (Some(space), _) | (None, Some(space)) => Some(SpawnSpace {
+                    id: space.id.clone(),
+                    name: space.display_name().to_string(),
+                    path: space.path.clone(),
+                }),
+                (None, None) => None,
+            };
+            let intent = SpawnIntent {
+                spawn_id: spawn_id.clone(),
+                parent_device: self.doc_host.device_id().to_string(),
+                target_device: placement.clone(),
+                bot_id: bot.id.clone(),
+                subbot_id: distinctive.then(|| subbot.id.clone()),
+                parent_chat_id: parent_chat_id.clone(),
+                parent_turn_id,
+                brief,
+                first_message,
+                message_id,
+                title,
+                space,
+                cwd: child_cwd.clone(),
+                binding,
+                identity: bot.clone(),
+                subbot: distinctive.then(|| subbot.clone()),
+                bundle: bundle.manifest.clone(),
+                created_at: now,
+                deadline: now + SPAWN_ACCEPT_DEADLINE,
+            };
+            let Some(intents) = self.doc_host.spawn_intents() else {
+                return Err(RpcError::Failed(
+                    "the spawn intent store is not wired here".into(),
+                ));
+            };
+            // Durable before the network is touched: a lost reply is adopted
+            // from the target's receipt, never re-sent.
+            intents.insert(intent.clone());
+            let answered = match tokio::time::timeout(
+                SPAWN_ACCEPT_TIMEOUT,
+                self.call_peer(
+                    &placement,
+                    zeron_rpc::methods::ACCEPT_SPAWN_INTENT,
+                    serde_json::json!({ "intent": intent, "bundle": bundle }),
+                ),
+            )
+            .await
+            {
+                Ok(answered) => answered,
+                Err(_) => Err(RpcError::Failed(format!(
+                    "{} did not answer the spawn within {} s",
+                    placement,
+                    SPAWN_ACCEPT_TIMEOUT.as_secs()
+                ))),
+            };
+            let receipt: SpawnReceipt = match answered {
+                Ok(value) => serde_json::from_value(value).map_err(|error| {
+                    RpcError::Failed(format!(
+                        "{placement} answered a spawn the parent could not read: {error}"
+                    ))
+                })?,
+                Err(error) => {
+                    return Err(RpcError::Failed(format!(
+                        "the spawn intent {} for {placement} is durable, but its reply was lost ({error}): this engine will adopt the target's receipt when it arrives; do not start a second thread",
+                        spawn_id
+                    )));
+                }
+            };
+            if !receipt.accepted {
+                intents.mark_refused(&spawn_id, receipt.clone());
+                return Err(RpcError::Failed(receipt.refusal_message()));
+            }
+            intents.mark_accepted(&spawn_id, receipt.clone());
+            return Ok(match threads.of_spawn(&spawn_id) {
+                Some(row) => row,
+                None => threads.insert(crate::bot_thread_intents::thread_from_receipt(
+                    &intent, &receipt,
+                )),
+            });
+        }
         let child_chat_id = crate::new_id();
         // The child is the bot's: that binding is the child's config, its folder
         // is the project's checkout (the named one, else the parent's — the
@@ -547,6 +741,7 @@ impl EngineRpc {
             // record that the brief went out, so a restart sends it once.
             message_id: crate::new_id(),
             continued: false,
+            spawn_id: None,
             sent_at: None,
             created_at: now,
             updated_at: now,
@@ -846,9 +1041,9 @@ pub(super) fn calling_chat() -> Option<String> {
         // every other bot call: the gate here is about an agent's own run.
         // A task that lost its caller (`Unknown`) is not the app either: it
         // names no chat, so every gate above refuses it rather than guessing.
-        zeron_rpc::Caller::Local
-        | zeron_rpc::Caller::Peer { .. }
-        | zeron_rpc::Caller::Unknown => None,
+        zeron_rpc::Caller::Local | zeron_rpc::Caller::Peer { .. } | zeron_rpc::Caller::Unknown => {
+            None
+        }
     }
 }
 

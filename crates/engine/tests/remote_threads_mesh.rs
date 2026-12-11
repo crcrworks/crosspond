@@ -906,3 +906,897 @@ async fn the_peer_transcript_arrives_after_a_forced_socket_drop_without_duplicat
     a.shutdown().await;
     b.shutdown().await;
 }
+
+// ── S4: a spawn intent and an idempotent accept ─────────────────────────────
+
+const S4_BOT: &str = "ada";
+const S4_CONVERSATION: &str = "ada-chat";
+const S4_BRIEF: &str = "run the parser suite on the other computer";
+
+async fn rpc(
+    engine: &EngineRuntime,
+    method: &str,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    zeron_rpc::memory_client(engine.core().rpc_service())
+        .call(method, params)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The bot, its conversation, and an identity home with something to bundle.
+async fn s4_bot(engine: &EngineRuntime) {
+    rpc(
+        engine,
+        zeron_rpc::methods::CREATE_BOT,
+        json!({
+            "botId": S4_BOT,
+            "name": "Ada",
+            "backend": { "harness": "mock", "model": "mock-1" },
+            "conversationChatId": S4_CONVERSATION,
+        }),
+    )
+    .await
+    .expect("createBot");
+    rpc(
+        engine,
+        zeron_rpc::methods::MUTATE,
+        json!({
+            "op": "createChat",
+            "chatId": S4_CONVERSATION,
+            "deviceId": engine.core().device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat");
+    engine
+        .core()
+        .workspace
+        .rename_chat(S4_CONVERSATION, "Ada")
+        .expect("pre-title");
+    let home = engine.core().repos.data_dir().join("bots").join(S4_BOT);
+    std::fs::create_dir_all(home.join("memory")).expect("home");
+    std::fs::write(home.join("BOTS.md"), "You are Ada, a careful engineer.\n").expect("BOTS.md");
+    std::fs::write(home.join("MEMORY.md"), "- the parser lives in parser/\n").expect("MEMORY.md");
+    std::fs::write(home.join("memory").join("parser.md"), "Parser notes.\n").expect("memory");
+}
+
+fn bot_home(engine: &EngineRuntime, bot_id: &str) -> std::path::PathBuf {
+    engine.core().repos.data_dir().join("bots").join(bot_id)
+}
+
+fn thread_rows(engine: &EngineRuntime) -> Vec<zeron_proto::bot_thread::BotThread> {
+    engine
+        .core()
+        .doc_host
+        .bot_threads()
+        .map(|threads| threads.pending_dump())
+        .unwrap_or_default()
+}
+
+fn run_message_ids(engine: &EngineRuntime, chat: &str) -> Vec<String> {
+    engine
+        .core()
+        .doc_host
+        .open(chat)
+        .ok()
+        .and_then(|handle| handle.doc().read_commands().ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|command| match command.payload {
+            zeron_doc::SessionCommandPayload::Run { message_id, .. } => Some(message_id),
+            _ => None,
+        })
+        .collect()
+}
+
+fn user_briefs(engine: &EngineRuntime, chat: &str, brief: &str) -> usize {
+    entries(engine, chat)
+        .iter()
+        .filter(|entry| entry.role == zeron_doc::MessageRole::User)
+        .filter(|entry| {
+            entry.parts.iter().any(
+                |part| matches!(part, zeron_doc::MessagePart::Text { text, .. } if text.contains(brief)),
+            )
+        })
+        .count()
+}
+
+async fn wait_for_device(engine: &EngineRuntime, device: &str) {
+    wait_for_peer_sync(
+        || {
+            engine
+                .core()
+                .workspace
+                .read_devices()
+                .unwrap_or_default()
+                .iter()
+                .any(|row| {
+                    row.id == device
+                        && row.supports(zeron_proto::capabilities::ENGINE_HOST)
+                        && row.supports(zeron_proto::capabilities::MESH_SPAWN_V1)
+                })
+        },
+        "the target's device row with its mesh capabilities",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_spawn_on_a_paired_engine_makes_one_chat_and_runs_the_brief_once() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect("the spawn is accepted");
+    assert_eq!(spawned["deviceId"], "device-b");
+    let spawn_id = spawned["spawnId"]
+        .as_str()
+        .expect("a mesh thread carries its spawn id")
+        .to_string();
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    assert_eq!(child, format!("thread-{spawn_id}"));
+
+    wait_for_peer_sync(
+        || {
+            b.core()
+                .workspace
+                .chat(&child)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| {
+                    chat.device_id == "device-b"
+                        && chat.parent_chat_id.as_deref() == Some(S4_CONVERSATION)
+                        && chat.bot_id.as_deref() == Some(S4_BOT)
+                })
+        },
+        "the target to make the one child chat",
+    )
+    .await;
+    wait_for_peer_sync(
+        || user_briefs(&b, &child, S4_BRIEF) == 1,
+        "the target to run the brief",
+    )
+    .await;
+    wait_for_peer_sync(
+        || {
+            run_message_ids(&b, &child)
+                .into_iter()
+                .filter(|id| id == &spawned["messageId"].as_str().unwrap_or_default())
+                .count()
+                == 1
+        },
+        "the one Run the target queued",
+    )
+    .await;
+    assert_eq!(
+        user_briefs(&b, &child, S4_BRIEF),
+        1,
+        "the brief runs once on the target"
+    );
+
+    // A authored no row in the target's name and ran nothing for the brief.
+    assert!(
+        !a.core()
+            .workspace
+            .read_sessions()
+            .unwrap_or_default()
+            .iter()
+            .any(|session| session.chat_id == child && session.device_id == "device-a"),
+        "A never ran the target's thread"
+    );
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a)
+                .iter()
+                .any(|thread| thread.spawn_id.as_deref() == Some(spawn_id.as_str()))
+        },
+        "A to record its BotThread from the receipt",
+    )
+    .await;
+    let row = thread_rows(&a)
+        .into_iter()
+        .find(|thread| thread.spawn_id.as_deref() == Some(spawn_id.as_str()))
+        .expect("the mesh thread row");
+    assert_eq!(row.device_id, "device-b");
+    assert_eq!(row.child_chat_id, child);
+    assert!(row.sent_at.is_some(), "sent_at comes from the receipt");
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_offline_target_refuses_within_two_seconds_and_starts_nothing_when_it_returns() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+    let port = b.direct_server().unwrap().port();
+    // A crash drops the sockets with the process; closing them explicitly is
+    // the same signal to the parent's peer registry, without which its replica
+    // would keep reading a listener that is gone.
+    b.direct_server().unwrap().drop_connections();
+    b.shutdown().await;
+    drop(b);
+    a.core().peer_links().unwrap().invalidate("device-b");
+
+    let started = tokio::time::Instant::now();
+    let refused = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("an offline target refuses");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the refusal is fast: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        refused.contains("offline"),
+        "the refusal says the target is offline: {refused}"
+    );
+    let intents = a.core().doc_host.spawn_intents().expect("the parent store");
+    assert!(
+        intents.all().is_empty(),
+        "no intent is written for an offline target"
+    );
+    assert!(
+        !thread_rows(&a)
+            .iter()
+            .any(|row| row.device_id == "device-b"),
+        "no thread row is written either"
+    );
+
+    let b = assemble(b_dir.path(), "device-b", port).await;
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    assert!(
+        !b.core()
+            .workspace
+            .read_chats()
+            .unwrap_or_default()
+            .iter()
+            .any(|chat| chat.parent_chat_id.as_deref() == Some(S4_CONVERSATION)),
+        "nothing starts on the target when it comes back"
+    );
+    assert!(
+        b.core()
+            .workspace
+            .read_chats()
+            .unwrap_or_default()
+            .iter()
+            .all(|chat| run_message_ids(&b, &chat.id).is_empty()),
+        "and no run was queued for the spawn it never received"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_duplicate_intent_returns_the_same_receipt() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect("the first spawn");
+    let spawn_id = spawned["spawnId"].as_str().unwrap().to_string();
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+
+    let intent = a
+        .core()
+        .doc_host
+        .spawn_intents()
+        .unwrap()
+        .get(&spawn_id)
+        .expect("the parent's intent")
+        .intent;
+    let bundle = zeron_engine::spawns::compose_bundle(&bot_home(&a, S4_BOT)).expect("the bundle");
+    let first = call_peer(
+        &a,
+        &b.core().device_id,
+        zeron_rpc::methods::ACCEPT_SPAWN_INTENT,
+        json!({ "intent": intent, "bundle": bundle }),
+    )
+    .await
+    .expect("the duplicate is answered");
+    let second = call_peer(
+        &a,
+        &b.core().device_id,
+        zeron_rpc::methods::ACCEPT_SPAWN_INTENT,
+        json!({ "intent": intent, "bundle": bundle }),
+    )
+    .await
+    .expect("the second duplicate is answered");
+    assert_eq!(first["childChatId"], second["childChatId"]);
+    assert_eq!(first["childChatId"], json!(child));
+
+    // A restart of the target's store answers the same receipt from the row.
+    let port = b.direct_server().unwrap().port();
+    // A crash drops the sockets with the process; closing them explicitly is
+    // the same signal to the parent's peer registry, without which its replica
+    // would keep reading a listener that is gone.
+    b.direct_server().unwrap().drop_connections();
+    b.shutdown().await;
+    drop(b);
+    let b = assemble(b_dir.path(), "device-b", port).await;
+    a.core().peer_links().unwrap().invalidate("device-b");
+    let after_restart = call_peer(
+        &a,
+        &b.core().device_id,
+        zeron_rpc::methods::ACCEPT_SPAWN_INTENT,
+        json!({ "intent": intent, "bundle": bundle }),
+    )
+    .await
+    .expect("a reopened target answers from its receipt");
+    assert_eq!(after_restart["childChatId"], json!(child));
+
+    let chats = b.core().workspace.read_chats().unwrap();
+    assert_eq!(
+        chats
+            .iter()
+            .filter(|chat| chat.parent_chat_id.as_deref() == Some(S4_CONVERSATION))
+            .count(),
+        1,
+        "one child chat, however often the intent is delivered"
+    );
+    assert_eq!(
+        run_message_ids(&b, &child)
+            .into_iter()
+            .filter(|id| id == spawned["messageId"].as_str().unwrap())
+            .count(),
+        1,
+        "one run, however often the intent is delivered"
+    );
+    wait_for_peer_sync(
+        || {
+            a.core()
+                .workspace
+                .read_spawn_receipts()
+                .unwrap_or_default()
+                .iter()
+                .filter(|receipt| receipt.spawn_id == spawn_id)
+                .count()
+                == 1
+        },
+        "one replicated receipt",
+    )
+    .await;
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_refused_spawn_starts_no_run_and_names_the_reason() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    // A binding this device can store but the target cannot offer (S5/S7's
+    // harness refusal): set it on the row, past the create-time check.
+    let missing = zeron_proto::HarnessId::Registry(
+        zeron_proto::RegistryAgent::new("definitely-not-installed").expect("a registry id"),
+    );
+    let binding = zeron_proto::BotBinding {
+        harness: missing,
+        model: None,
+        reasoning: None,
+    };
+    a.core()
+        .workspace
+        .set_bot_backend(S4_BOT, &binding)
+        .expect("set the binding");
+    wait_for_device(&a, &b.core().device_id).await;
+
+    let refused = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("the target refuses a harness it does not offer");
+    assert!(
+        refused.contains("device-b") && refused.contains("harness"),
+        "the refusal names the device and the reason: {refused}"
+    );
+    assert!(
+        !thread_rows(&a)
+            .iter()
+            .any(|row| row.device_id == "device-b"),
+        "A wrote no BotThread for a refused spawn"
+    );
+
+    wait_for_peer_sync(
+        || {
+            a.core()
+                .workspace
+                .read_spawn_receipts()
+                .unwrap_or_default()
+                .iter()
+                .any(|receipt| !receipt.accepted && receipt.target_device == "device-b")
+        },
+        "the target's refused receipt",
+    )
+    .await;
+    assert!(
+        !b.core()
+            .workspace
+            .read_chats()
+            .unwrap_or_default()
+            .iter()
+            .any(|chat| chat.parent_chat_id.as_deref() == Some(S4_CONVERSATION)),
+        "a refusal makes no chat"
+    );
+    assert!(
+        b.core()
+            .workspace
+            .read_chats()
+            .unwrap_or_default()
+            .iter()
+            .all(|chat| run_message_ids(&b, &chat.id).is_empty()),
+        "and starts no run"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_accept_reply_is_adopted_from_the_receipt() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    // The target accepts and writes its receipt, then the reply is lost.
+    zeron_engine::spawns::set_spawn_failpoint_next("afterReceipt");
+    let lost = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("the lost reply is an error to the caller");
+    assert!(
+        lost.contains("receipt"),
+        "the error says what will happen: {lost}"
+    );
+    zeron_engine::spawns::clear_spawn_failpoints();
+
+    let entry = a
+        .core()
+        .doc_host
+        .spawn_intents()
+        .unwrap()
+        .all()
+        .into_iter()
+        .next()
+        .expect("the intent is durable");
+    let spawn_id = entry.intent.spawn_id.clone();
+    assert_eq!(
+        entry.status,
+        zeron_proto::spawn::SpawnIntentStatus::Pending,
+        "a lost reply leaves the intent pending"
+    );
+    wait_for_peer_sync(
+        || {
+            a.core()
+                .workspace
+                .read_spawn_receipts()
+                .unwrap_or_default()
+                .iter()
+                .any(|receipt| receipt.spawn_id == spawn_id && receipt.accepted)
+        },
+        "the receipt to replicate back",
+    )
+    .await;
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a)
+                .iter()
+                .any(|thread| thread.spawn_id.as_deref() == Some(spawn_id.as_str()))
+        },
+        "A to adopt the thread from the receipt",
+    )
+    .await;
+    let adopted = thread_rows(&a)
+        .into_iter()
+        .find(|thread| thread.spawn_id.as_deref() == Some(spawn_id.as_str()))
+        .expect("the adopted row");
+    assert_eq!(adopted.device_id, "device-b");
+    assert_eq!(
+        a.core()
+            .doc_host
+            .spawn_intents()
+            .unwrap()
+            .get(&spawn_id)
+            .unwrap()
+            .status,
+        zeron_proto::spawn::SpawnIntentStatus::Accepted
+    );
+    wait_for_peer_sync(
+        || user_briefs(&b, &adopted.child_chat_id, S4_BRIEF) == 1,
+        "the one run the receipt promised",
+    )
+    .await;
+    assert_eq!(
+        run_message_ids(&b, &adopted.child_chat_id)
+            .into_iter()
+            .filter(|id| id == &adopted.message_id)
+            .count(),
+        1,
+        "the adoption starts no second run"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crash_between_the_claim_and_the_run_is_completed_by_boot_recovery() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    zeron_engine::spawns::set_spawn_failpoint_next("afterClaim");
+    let _ = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("the simulated crash stops after the claim");
+    zeron_engine::spawns::clear_spawn_failpoints();
+    let entry = a
+        .core()
+        .doc_host
+        .spawn_intents()
+        .unwrap()
+        .all()
+        .into_iter()
+        .next()
+        .expect("the parent's intent");
+    let spawn_id = entry.intent.spawn_id.clone();
+    let child = format!("thread-{spawn_id}");
+    // The store root is the profile's; the claim is under it, whichever path
+    // the profile chose.
+    let claim = find_spawn_file(b_dir.path(), &spawn_id, "claim");
+    assert!(claim.is_some(), "the claim survived");
+    assert!(
+        b.core()
+            .workspace
+            .spawn_receipt(&spawn_id)
+            .unwrap()
+            .is_none(),
+        "no receipt before recovery"
+    );
+    assert!(
+        b.core().workspace.chat(&child).unwrap().is_none(),
+        "no chat"
+    );
+    let port = b.direct_server().unwrap().port();
+    // A crash drops the sockets with the process; closing them explicitly is
+    // the same signal to the parent's peer registry, without which its replica
+    // would keep reading a listener that is gone.
+    b.direct_server().unwrap().drop_connections();
+    b.shutdown().await;
+    drop(b);
+
+    let b = assemble(b_dir.path(), "device-b", port).await;
+    wait_for_peer_sync(
+        || {
+            b.core()
+                .workspace
+                .spawn_receipt(&spawn_id)
+                .ok()
+                .flatten()
+                .is_some_and(|receipt| receipt.accepted)
+        },
+        "boot recovery to write the accepted receipt",
+    )
+    .await;
+    // The target's registry room sequence lives only as long as its engine, so
+    // the cursor this parent saved can be ahead of the rows the restarted room
+    // seeded. Drop the replica and let it re-read the room.
+    if let Some(peers) = a.core().workspace.peer_registries() {
+        peers.forget("device-b");
+        peers.refresh();
+    }
+    let identity = b
+        .core()
+        .repos
+        .data_dir()
+        .join("bots")
+        .join(S4_BOT)
+        .join("spawns")
+        .join(&spawn_id);
+    wait_for_peer_sync(
+        || {
+            identity.join("BOTS.md").is_file()
+                && identity.join("MEMORY.md").is_file()
+                && identity.join("memory").join("parser.md").is_file()
+        },
+        "recovery to apply the identity copy",
+    )
+    .await;
+    wait_for_peer_sync(
+        || {
+            b.core()
+                .workspace
+                .chat(&child)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| chat.parent_chat_id.as_deref() == Some(S4_CONVERSATION))
+        },
+        "recovery to make the chat",
+    )
+    .await;
+    wait_for_peer_sync(
+        || user_briefs(&b, &child, S4_BRIEF) == 1,
+        "recovery to queue and run the brief once",
+    )
+    .await;
+    assert!(
+        entries(&b, &child)
+            .iter()
+            .any(|entry| entry.role == zeron_doc::MessageRole::User
+                && has_text(std::slice::from_ref(entry), "home is a copy taken at spawn")),
+        "the brief carries the home-copy note"
+    );
+    wait_for_peer_receipt(&a, "device-b", &spawn_id).await;
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a)
+                .iter()
+                .any(|thread| thread.spawn_id.as_deref() == Some(spawn_id.as_str()))
+        },
+        "A to adopt the recovered thread",
+    )
+    .await;
+
+    // Repeating the delivery returns the same receipt and runs nothing again.
+    let intent = a
+        .core()
+        .doc_host
+        .spawn_intents()
+        .unwrap()
+        .get(&spawn_id)
+        .unwrap()
+        .intent;
+    let bundle = zeron_engine::spawns::compose_bundle(&bot_home(&a, S4_BOT)).unwrap();
+    let again = call_peer(
+        &a,
+        &b.core().device_id,
+        zeron_rpc::methods::ACCEPT_SPAWN_INTENT,
+        json!({ "intent": intent, "bundle": bundle }),
+    )
+    .await
+    .expect("the repeat is answered from the receipt");
+    assert_eq!(again["childChatId"], json!(child));
+    assert_eq!(
+        run_message_ids(&b, &child)
+            .into_iter()
+            .filter(|id| id == &entry.intent.message_id)
+            .count(),
+        1
+    );
+    assert_eq!(user_briefs(&b, &child, S4_BRIEF), 1);
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crash_between_the_run_and_the_receipt_does_not_run_the_brief_twice() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    zeron_engine::spawns::set_spawn_failpoint_next("afterQueue");
+    let _ = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({ "botId": S4_BOT, "brief": S4_BRIEF, "device": "device-b" }),
+    )
+    .await
+    .expect_err("the simulated crash stops after the queue");
+    zeron_engine::spawns::clear_spawn_failpoints();
+    let entry = a
+        .core()
+        .doc_host
+        .spawn_intents()
+        .unwrap()
+        .all()
+        .into_iter()
+        .next()
+        .expect("the parent's intent");
+    let spawn_id = entry.intent.spawn_id.clone();
+    let child = format!("thread-{spawn_id}");
+    let message_id = entry.intent.message_id.clone();
+    wait_for_peer_sync(
+        || {
+            run_message_ids(&b, &child)
+                .iter()
+                .filter(|id| **id == message_id)
+                .count()
+                == 1
+        },
+        "the one queued command before recovery",
+    )
+    .await;
+    assert!(
+        b.core()
+            .workspace
+            .spawn_receipt(&spawn_id)
+            .unwrap()
+            .is_none(),
+        "no receipt before recovery"
+    );
+    assert!(
+        b.core()
+            .repos
+            .data_dir()
+            .join("bots")
+            .join(S4_BOT)
+            .join("spawns")
+            .join(&spawn_id)
+            .join("BOTS.md")
+            .is_file(),
+        "the identity copy was already applied"
+    );
+    let port = b.direct_server().unwrap().port();
+    // A crash drops the sockets with the process; closing them explicitly is
+    // the same signal to the parent's peer registry, without which its replica
+    // would keep reading a listener that is gone.
+    b.direct_server().unwrap().drop_connections();
+    b.shutdown().await;
+    drop(b);
+
+    let b = assemble(b_dir.path(), "device-b", port).await;
+    wait_for_peer_sync(
+        || {
+            b.core()
+                .workspace
+                .spawn_receipt(&spawn_id)
+                .ok()
+                .flatten()
+                .is_some_and(|receipt| receipt.accepted)
+        },
+        "recovery to write the receipt it owed",
+    )
+    .await;
+    if let Some(peers) = a.core().workspace.peer_registries() {
+        peers.forget("device-b");
+        peers.refresh();
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    wait_for_peer_sync(
+        || user_briefs(&b, &child, S4_BRIEF) == 1,
+        "the brief to run exactly once",
+    )
+    .await;
+    assert_eq!(
+        run_message_ids(&b, &child)
+            .into_iter()
+            .filter(|id| id == &message_id)
+            .count(),
+        1,
+        "recovery does not queue the same message again"
+    );
+    wait_for_peer_receipt(&a, "device-b", &spawn_id).await;
+    wait_for_peer_sync(
+        || {
+            thread_rows(&a)
+                .iter()
+                .any(|thread| thread.spawn_id.as_deref() == Some(spawn_id.as_str()))
+        },
+        "A to adopt the thread of the recovered receipt",
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(user_briefs(&b, &child, S4_BRIEF), 1);
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Wait for a receipt to replicate to the parent. Polled wider than the other
+/// waits: a replica's apply and a tight reader contend for the same lock, and
+/// the syncing actor must be given room to land the row.
+async fn wait_for_peer_receipt(engine: &EngineRuntime, device: &str, spawn_id: &str) {
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            if let Some(peers) = engine.core().workspace.peer_registries() {
+                if let Some(replica) = peers.replica(device) {
+                    let doc = replica.lock().unwrap();
+                    if doc
+                        .spawn_receipt(spawn_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|receipt| receipt.accepted)
+                    {
+                        return;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for the receipt on {device}"));
+}
+
+fn find_spawn_file(
+    data_dir: &std::path::Path,
+    spawn_id: &str,
+    name: &str,
+) -> Option<std::path::PathBuf> {
+    // The profile's store root sits beside the data dir; walk the test's own
+    // directories rather than guess the profile layout.
+    for entry in walkdir(data_dir) {
+        if entry.file_name().is_some_and(|file| file == name)
+            && entry
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .is_some_and(|file| file == spawn_id)
+        {
+            return Some(entry);
+        }
+    }
+    None
+}
+
+fn walkdir(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walkdir(&path));
+        } else {
+            out.push(path);
+        }
+    }
+    out
+}
