@@ -326,6 +326,10 @@ fn the_peer_method_list_and_capability_names_are_gated() {
         zeron_rpc::methods::APPLY_ROW_WRITE,
         &json!({})
     ));
+    assert!(zeron_rpc::peer_allowed(
+        zeron_rpc::methods::NUDGE_CHAT,
+        &json!({})
+    ));
     assert!(!zeron_rpc::peer_allowed(
         zeron_rpc::methods::GET_DIRECT_SYNC,
         &json!({})
@@ -613,4 +617,292 @@ async fn a_peer_registry_replica_keeps_its_cursor_and_rows_across_a_restart() {
     );
 
     a.shutdown().await;
+}
+
+// ── S3: chat2 follows the chat's host ──────────────────────────────────────
+
+/// The S3 checks run beside the whole mesh suite on a small worker pool; a
+/// peer chat2 join and a command drain may wait behind other engines' work,
+/// so their budget matches `direct_sync`'s reconnect test rather than the
+/// registry replica's 20 s.
+async fn wait_for_peer_sync(mut ready: impl FnMut() -> bool, what: &str) {
+    tokio::time::timeout(Duration::from_secs(90), async {
+        loop {
+            if ready() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+fn run_request(prompt: &str, message_id: &str) -> zeron_doc::SessionCommandPayload {
+    zeron_doc::SessionCommandPayload::Run {
+        request: zeron_proto::RunRequest {
+            reply_to: None,
+            mcp: None,
+            prompt: prompt.into(),
+            harness: None,
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: "/tmp".into(),
+            sandbox: zeron_proto::SandboxLevel::WorkspaceWrite,
+            auto_approve: true,
+            access: Default::default(),
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+        },
+        message_id: message_id.into(),
+    }
+}
+
+fn chat_config() -> zeron_proto::ChatConfig {
+    serde_json::from_value(json!({
+        "harness": "mock",
+        "model": null,
+        "reasoning": null,
+        "sandbox": "workspace-write"
+    }))
+    .unwrap()
+}
+
+fn entries(engine: &EngineRuntime, chat: &str) -> Vec<zeron_doc::SessionMessageEntry> {
+    engine
+        .core()
+        .doc_host
+        .open(chat)
+        .ok()
+        .and_then(|handle| handle.doc().read_entries().ok())
+        .unwrap_or_default()
+}
+
+fn has_text(entries: &[zeron_doc::SessionMessageEntry], needle: &str) -> bool {
+    entries.iter().any(|entry| {
+        entry.parts.iter().any(
+            |part| matches!(part, zeron_doc::MessagePart::Text { text, .. } if text.contains(needle)),
+        )
+    })
+}
+
+fn command_ids(engine: &EngineRuntime, chat: &str) -> Vec<String> {
+    engine
+        .core()
+        .doc_host
+        .open(chat)
+        .ok()
+        .and_then(|handle| handle.doc().read_commands().ok())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|command| command.id)
+        .collect()
+}
+
+async fn create_chat_on(engine: &EngineRuntime, chat: &str) {
+    let device = engine.core().device_id.clone();
+    engine
+        .core()
+        .workspace
+        .create_chat(chat, None, Some(&device), Some(chat_config()), Some("/tmp".into()))
+        .expect("create the chat on its host");
+}
+
+/// The host runs one turn so the peer has a transcript to follow.
+async fn host_runs(engine: &EngineRuntime, chat: &str, prompt: &str, message_id: &str) {
+    engine
+        .core()
+        .doc_host
+        .queue_command(chat, run_request(prompt, message_id))
+        .expect("queue the host's turn");
+    wait_for_peer_sync(
+        || has_text(&entries(engine, chat), prompt),
+        "the host's own turn in its transcript",
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_written_here_runs_once_on_the_peer_that_hosts_the_chat() {
+    const CHAT: &str = "thread-hosted-on-b";
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+
+    create_chat_on(&b, CHAT).await;
+    host_runs(&b, CHAT, "the host's first word", "msg-host-b-1").await;
+
+    // A learns the row through its S2 replica, then opens B's chat: chat2
+    // must dial B, not A's own empty room.
+    wait_for_peer_sync(
+        || {
+            a.core()
+                .workspace
+                .chat(CHAT)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| chat.device_id == "device-b")
+        },
+        "B's chat row to reach A's peer replica",
+    )
+    .await;
+    let a_handle = a.core().doc_host.open(CHAT).expect("A opens B's chat");
+    wait_for_peer_sync(
+        || has_text(&entries(&a, CHAT), "the host's first word"),
+        "B's transcript to arrive on A over the peer chat2 room",
+    )
+    .await;
+
+    // A command written on A is B's to drain. It travels as a chat2 row over
+    // the peer link; A never claims it in its own processed ledger.
+    let command = a
+        .core()
+        .doc_host
+        .queue_command(CHAT, run_request("a word from A", "msg-from-a"))
+        .expect("queue a command on the remote chat");
+    assert!(
+        !a.core()
+            .doc_host
+            .store()
+            .is_processed(&command)
+            .unwrap_or(false),
+        "A does not execute a command for a chat B hosts"
+    );
+    wait_for_peer_sync(
+        || {
+            has_text(&entries(&b, CHAT), "a word from A")
+                && b.core()
+                    .doc_host
+                    .store()
+                    .is_processed(&command)
+                    .unwrap_or(false)
+        },
+        "B to drain the command written on A",
+    )
+    .await;
+    // A read the row through its peer replica, so it never takes ownership
+    // and never runs the command itself. A "claim what my own doc lacks"
+    // check made this flip intermittently and the host then never saw it.
+    assert!(
+        !a.core()
+            .doc_host
+            .store()
+            .is_processed(&command)
+            .unwrap_or(false),
+        "the command ran on A instead of the chat's host"
+    );
+    assert_eq!(
+        a.core()
+            .workspace
+            .chat(CHAT)
+            .unwrap()
+            .unwrap()
+            .device_id,
+        "device-b",
+        "A keeps reading the chat as B's after the turn"
+    );
+    assert_eq!(
+        command_ids(&b, CHAT)
+            .into_iter()
+            .filter(|id| id == &command)
+            .count(),
+        1,
+        "the command entry reached B exactly once"
+    );
+    wait_for_peer_sync(
+        || has_text(&entries(&a, CHAT), "a word from A"),
+        "B's answer to arrive back on A",
+    )
+    .await;
+    assert!(
+        a_handle.doc().read_entries().unwrap().iter().any(|entry| {
+            entry.parts.iter().any(
+                |part| matches!(part, zeron_doc::MessagePart::Text { text, .. } if text.contains("a word from A")),
+            )
+        }),
+        "A's own copy caught up with the turn it asked for"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_peer_transcript_arrives_after_a_forced_socket_drop_without_duplicate_rows() {
+    const CHAT: &str = "thread-drop-on-b";
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+
+    create_chat_on(&b, CHAT).await;
+    host_runs(&b, CHAT, "before the drop", "msg-drop-before").await;
+    wait_for_peer_sync(
+        || {
+            a.core()
+                .workspace
+                .chat(CHAT)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| chat.device_id == "device-b")
+        },
+        "B's chat row to reach A's peer replica",
+    )
+    .await;
+    a.core().doc_host.open(CHAT).expect("A opens B's chat");
+    wait_for_peer_sync(
+        || has_text(&entries(&a, CHAT), "before the drop"),
+        "the first transcript on A",
+    )
+    .await;
+
+    // Cutting every socket on B is a network drop: A redials B's chat2 room,
+    // resyncs from B's checkpoint and rows, and holds each row once.
+    b.direct_server().unwrap().drop_connections();
+    b.core()
+        .doc_host
+        .queue_command(CHAT, run_request("after the drop", "msg-drop-after"))
+        .expect("B queues its post-drop turn");
+    wait_for_peer_sync(
+        || has_text(&entries(&a, CHAT), "after the drop"),
+        "the post-drop turn to arrive on A after the redial",
+    )
+    .await;
+
+    let host_entries = entries(&b, CHAT);
+    let host_ids: Vec<String> = host_entries.iter().map(|entry| entry.id.clone()).collect();
+    wait_for_peer_sync(
+        || {
+            let peer = entries(&a, CHAT);
+            host_ids
+                .iter()
+                .all(|id| peer.iter().any(|entry| &entry.id == id))
+        },
+        "the whole host transcript on A after the reconnect",
+    )
+    .await;
+
+    let peer = entries(&a, CHAT);
+    let mut ids: Vec<&str> = peer.iter().map(|entry| entry.id.as_str()).collect();
+    let total = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(total, ids.len(), "a row arrived twice across the reconnect: {ids:?}");
+    assert!(
+        peer.iter().any(|entry| entry.role == zeron_doc::MessageRole::Assistant),
+        "B's answer ran and reached A"
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
 }
