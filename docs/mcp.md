@@ -26,8 +26,10 @@ originating chat in the environment:
 
 `ZERON_SIDE_CHATS_ONLY=1`: the host device turned the provider's native
 subagents off (Settings → Providers), so `initialize` tells the agent to
-delegate with `create_chats`. Never set for a chat that has a parent, nor
-for one whose host doesn't know its parent yet.
+delegate with `create_chats` — or, in a bot's own conversation, to start a
+thread with `create_thread`/`start_task` (a child chat there reports nothing).
+Never set for a chat that has a parent, nor for one whose host doesn't know its
+parent yet.
 
 ### IPC authentication
 
