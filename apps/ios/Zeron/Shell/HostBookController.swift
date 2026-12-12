@@ -2,8 +2,8 @@ import UIKit
 
 /// The hosts this phone works with (issue #436 §3, ADR 0081): every one it
 /// paired with, the one in use at the top, and the ways to add another —
-/// sweeping the tailnet for a host that answers as Crosspond, or pasting the
-/// string a host prints.
+/// sweeping the tailnet for a host that answers as Crosspond, pasting the
+/// string a host prints, or scanning the QR code it shows (issue #531).
 ///
 /// One authority at a time (ADR 0038) is what the *client* dials: switching
 /// stops the live client and opens the other host, the same path a launch
@@ -22,6 +22,7 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
         case host(AppModel.DirectHostRow)
         case addFromTailnet
         case addByAddress
+        case addByCode
         case addByString
         case scanning(String)
         case discovered(DiscoveredHost)
@@ -86,8 +87,10 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
         }
         var more = Section(title: "Another Way In", rows: [])
         // A phone has no Tailscale CLI, so the sweep is empty on a device: an
-        // address someone tells you is the way in that needs no string.
+        // address someone tells you is the way in that needs no string, and
+        // the QR code is the string without the typing.
         more.rows.append(.addByAddress)
+        more.rows.append(.addByCode)
         if !app.directHostRows.isEmpty { more.rows.append(.addByString) }
         more.rows.append(.localNetwork("Direct connections reach a machine on your network. Android asks for Local Network access; iOS asks the first time this phone dials one."))
         rows = [hosts, found, more]
@@ -132,6 +135,12 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
             content.image = UIImage(systemName: "number")
             cell.accessoryType = .none
             cell.accessibilityIdentifier = "hosts-address"
+        case .addByCode:
+            content.text = "Scan Pairing Code…"
+            content.secondaryText = "Point the camera at the QR code on your Mac"
+            content.image = UIImage(systemName: "qrcode.viewfinder")
+            cell.accessoryType = .none
+            cell.accessibilityIdentifier = "hosts-scan-code"
         case .addByString:
             content.text = "Pair with a String…"
             content.secondaryText = "Paste the string from the host's Settings → Devices"
@@ -220,6 +229,8 @@ final class HostBookController: UIViewController, UITableViewDelegate, UITableVi
             sweep()
         case .addByAddress:
             addByAddress()
+        case .addByCode:
+            PairingScannerController.present(from: self, app: app)
         case .addByString:
             DirectHostPairingController.present(from: self, app: app)
         case let .discovered(host):

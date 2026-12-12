@@ -89,6 +89,16 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
                         DirectHostPairingController.present(from: welcome, app: self.app)
                     }
                 }
+                // The scanner over the welcome page (issue #531). A rig has no
+                // camera, so it shows its no-camera panel — the entry point is
+                // what the screenshot is of.
+                if route == "scan", let root = self.window?.rootViewController {
+                    let welcome = SignInViewController(app: self.app)
+                    welcome.modalPresentationStyle = .fullScreen
+                    root.present(welcome, animated: false) {
+                        PairingScannerController.present(from: welcome, app: self.app)
+                    }
+                }
                 // Unpair's whole path (client down, Keychain and store gone,
                 // root back to the welcome page) without a tap.
                 if route == "unpair" { self.app.unpair() }

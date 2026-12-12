@@ -283,6 +283,28 @@ local answers: { [string]: (arg: any) -> any } = {
 		direct_hosts:set(d)
 		return settled({ ok = true })
 	end,
+	-- The same string as QR modules (issue #531). A fixture's little code is
+	-- enough for the UI: a test never scans it.
+	["settings.direct_sync_qr"] = function()
+		local d = direct_sync:peek()
+		if d == "offline" then
+			return settled(nil, "offline")
+		elseif d == "outdated" then
+			return settled(nil, "outdated")
+		end
+		return settled({
+			width = 7,
+			rows = {
+				"1111111",
+				"1000001",
+				"1011101",
+				"1011101",
+				"1011101",
+				"1000001",
+				"1111111",
+			},
+		})
+	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
 		if string.sub(m, 1, 3) == "Set" then

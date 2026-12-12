@@ -91,6 +91,7 @@ const CALLS: &[&str] = &[
     "notifications.set",
     "settings.engine",
     "settings.direct_sync",
+    "settings.direct_sync_qr",
     "sessions.archive",
     "sessions.create",
     "sessions.delete",
@@ -171,6 +172,7 @@ fn fetches(name: &str) -> bool {
                 | "notifications.get"
                 | "settings.engine"
                 | "settings.direct_sync"
+                | "settings.direct_sync_qr"
                 | "about.check"
                 | "account.photo_file"
                 | "mcp.refresh"

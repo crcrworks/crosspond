@@ -73,7 +73,14 @@ final class SignInViewController: UIViewController {
         // directly. It is the only way in now (ADR 0083).
         let demo = CloudUI.plainButton("Explore the demo") { [weak self] in self?.startDemo() }
         demo.accessibilityIdentifier = "pair-host"
-        let bottom = UIStackView(arrangedSubviews: [demo, start])
+        // Scanning is the same pairing without the paste (issue #531): the
+        // code carries exactly the string the host shows.
+        let scan = CloudUI.plainButton("Scan Pairing Code") { [weak self] in
+            guard let self else { return }
+            PairingScannerController.present(from: self, app: app)
+        }
+        scan.accessibilityIdentifier = "scan-pair"
+        let bottom = UIStackView(arrangedSubviews: [demo, scan, start])
         bottom.axis = .vertical
         bottom.spacing = 8
         bottom.alignment = .fill

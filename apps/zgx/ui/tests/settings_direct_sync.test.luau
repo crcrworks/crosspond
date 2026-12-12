@@ -80,6 +80,23 @@ test("off, the row says so and what to set — and nothing is copyable", functio
 	-- (The connect section's own hint names the scheme; this host's section
 	-- says no string at all.)
 	expect(shows(app, "#setting-direct_sync", "crosspond-sync://")).to_be(false)
+	expect(app:has(`{PAGE} >> role:button "Show pairing QR code"`)).to_be(false)
+end)
+
+test("the pairing QR code is made only when it is asked for, and hides again", function()
+	local app = open("Devices")
+	-- (The string is a credential: nothing asks for a QR of it until the
+	-- person does.)
+	expect(asked(app, "settings.direct_sync_qr")).to_be(false)
+	expect(app:has("#settings-direct-sync-qr")).to_be(false)
+	app:click(`{PAGE} >> role:button "Show pairing QR code"`)
+	app:frames(10)
+	expect(asked(app, "settings.direct_sync_qr")).to_be(true)
+	expect(app:has("#settings-direct-sync-qr")).to_be(true)
+	expect(shows(app, PAGE, "Scan it with Crosspond on your phone, in Connect to a Host.")).to_be(true)
+	app:click(`{PAGE} >> role:button "Hide pairing QR code"`)
+	app:frames(10)
+	expect(app:has("#settings-direct-sync-qr")).to_be(false)
 end)
 
 test("a loopback address warns that a phone cannot reach it", function()

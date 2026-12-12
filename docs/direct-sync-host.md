@@ -69,12 +69,13 @@ read first:
 
 1. **Settings → Devices** in the Crosspond app (zgx), under "Direct sync": the
    state line (the address it advertises), the string masked until Revealed,
-   and Copy. The app asks the engine for it (`GetDirectSync`, a read-only
-   method answered over this device's own IPC only), so what it shows is built
-   from the live listener and the host it advertises — not a second reading of
-   the file, and not a host guessed later. A row that says the string names
-   `127.0.0.1` is warning that the advertised host is loopback: set
-   `ZERON_DIRECT_SYNC_HOST` and restart the engine before pairing a phone.
+   Copy, and a QR code of the same string on demand (issue #531). The app asks
+   the engine for it (`GetDirectSync`, a read-only method answered over this
+   device's own IPC only), so what it shows is built from the live listener and
+   the host it advertises — not a second reading of the file, and not a host
+   guessed later. A row that says the string names `127.0.0.1` is warning that
+   the advertised host is loopback: set `ZERON_DIRECT_SYNC_HOST` and restart the
+   engine before pairing a phone.
 2. **`<data dir>/direct/pairing.txt`** is the fallback: the same string, for a
    host with no app window open, read in a terminal (`cat` it; it is mode 0600).
    The file records the host the string was built with only inside the string

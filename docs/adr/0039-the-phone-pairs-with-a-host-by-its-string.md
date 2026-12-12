@@ -88,13 +88,16 @@ token is the credential — and `directHost` becomes the app's identity:
 
 `Connect to a Host` sits under the welcome tagline (above "Get started"), and
 opens a sheet: paste the string, Pair. The sheet probes (§2), shows the typed
-failure in place, and dismisses on success into the shell. Pasting is the whole
-of it — a QR scan is polish, not a requirement (#189).
+failure in place, and dismisses on success into the shell. Pasting was the
+whole of it here; a QR scan of the same string is the camera's version of the
+same entrance ([0085](0085-a-qr-code-carries-the-pairing-string.md)).
 
 The sheet is not a first-run-only door: Settings' Devices section carries
 `Pair a Host…` (unpaired) / `Pair Again…` (paired), which opens the same sheet
 from the shell — an account, the demo, or a paired phone whose host moved — so
-nobody has to reinstall or relaunch to pair again (#216).
+nobody has to reinstall or relaunch to pair again (#216). `Scan Pairing Code…`
+sits beside it, and in the HostBook's "Another Way In" (ADR 0082), and opens
+the camera scanner, which fills that sheet in.
 
 ### 5. Unpair deletes this phone's half
 

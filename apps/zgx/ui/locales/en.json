@@ -1868,7 +1868,7 @@
       "offline_title": "Can't show your devices",
       "direct_sync": {
         "title": "Direct sync",
-        "terms": "direct sync pairing string pair phone ios host listener token pin local network tailscale",
+        "terms": "direct sync pairing string pair phone ios host listener token pin local network tailscale qr code scan scanner camera",
         "search_label": "Direct sync pairing string",
         "on": "Listening on {host}:{port}",
         "off": "Off",
@@ -1878,8 +1878,13 @@
         "hide": "Hide the pairing string",
         "copy": "Copy pairing string",
         "copied": "Copied",
+        "qr_show": "Show pairing QR code",
+        "qr_hide": "Hide pairing QR code",
+        "qr_label": "Pairing QR code",
+        "qr_how": "Scan it with Crosspond on your phone, in Connect to a Host.",
+        "qr_failed": "Couldn't make the pairing QR code",
         "loopback": "This string names 127.0.0.1, so only this computer can use it. Set ZERON_DIRECT_SYNC_HOST to an address a phone can reach, then restart Crosspond.",
-        "how": "Paste it into Crosspond on the other device, in Connect to a Host.",
+        "how": "Paste it into Crosspond on the other device, in Connect to a Host, or scan its QR code.",
         "unavailable": "This computer is running an older Crosspond, which can't show the pairing string.",
         "failed": "Couldn't read the pairing string"
       },
