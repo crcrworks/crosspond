@@ -586,7 +586,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_chat",
-            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's Subagents and in its transcript's subagent block), a side chat (kind side: only when the person should treat it as a side conversation of their own), or a standalone session (kind chat, no parent). Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
+            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's Subagents and in its transcript's subagent block), a side chat (kind side: only when the person should treat it as a side conversation of their own), or a standalone session (kind chat, no parent). In a bot's own conversation this is not how work is handed off: use `create_thread`, because only a thread has a row and wakes the bot with a `[result for …]` turn; a child chat made here reports nothing. Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1179,7 +1179,7 @@ fn catalog() -> Vec<ToolDef> {
         (
             "create_chats",
             "create_chat",
-            "Create multiple chats concurrently: subagents of your chat by default, or side/standalone chats (kind per request, as create_chat). Put each chat's prompt in its request to start all work together. Prefer this for parallel delegation, including harnesses that execute tool calls sequentially. Each request has create_chat arguments; wait defaults to false. Results preserve request order and include per-request errors; successful requests are not rolled back.",
+            "Create multiple chats concurrently: subagents of your chat by default, or side/standalone chats (kind per request, as create_chat). Put each chat's prompt in its request to start all work together. Prefer this for parallel delegation, including harnesses that execute tool calls sequentially. In a bot's own conversation, work is a thread: use `create_thread` (or `start_task`) rather than an implicit child chat here, which reports nothing. Each request has create_chat arguments; wait defaults to false. Results preserve request order and include per-request errors; successful requests are not rolled back.",
         ),
         (
             "send_messages",
@@ -1931,6 +1931,19 @@ enum ChatKind {
     Chat,
     Side,
     Subagent,
+}
+
+/// Whether this `create_chat` would make an untracked child chat out of a
+/// bot's own conversation's work (issue #570). Such a child is in no
+/// `BotThread` row, so nothing queues its result turn. A side conversation is
+/// the person's, a standalone session is a top-level chat, a named parent and
+/// a collaboration thread are not the bot's own conversation, and each keeps
+/// the path it had.
+fn untracked_bot_child_chat(origin: &Origin, kind: ChatKind, explicit_parent: bool) -> bool {
+    origin_bot_id(origin).is_some()
+        && origin.collaboration.is_none()
+        && !explicit_parent
+        && kind == ChatKind::Subagent
 }
 
 #[derive(Deserialize, Default)]
@@ -2752,6 +2765,16 @@ impl Tools {
             (Some(ChatKind::Side), true) => ChatKind::Side,
             (_, true) => ChatKind::Subagent,
         };
+        // A bot's own conversation does not delegate into an ordinary child
+        // chat: that child is in no thread row, so its end queues no result
+        // turn and the bot has to poll instead. Work belongs in `create_thread`
+        // (issue #570). A side conversation is still the person's, and a
+        // standalone session is a new place they talk to the bot.
+        if untracked_bot_child_chat(self.zeron.origin(), kind, explicit_parent.is_some()) {
+            anyhow::bail!(
+                "A bot's own conversation does not start child chats: work belongs in `create_thread`, whose result comes back as a `[result for …]` turn. A child chat made here reports nothing. Use `kind: \"side\"` only for a side conversation of the person's, or `new_bot_conversation` for a new conversation of your own."
+            );
+        }
 
         // Delegation is one level deep: a chat that has a parent never
         // creates chats, and a new chat's parent is a top-level chat.
@@ -7726,6 +7749,97 @@ mod tests {
         }
     }
 
+    /// What the refusal is for, and what it must leave alone: only the bot's
+    /// own conversation making an implicit subagent chat. A side chat, a
+    /// standalone session, an explicitly parented chat and a collaboration
+    /// thread keep their path (issue #570).
+    #[test]
+    fn only_a_bots_own_implicit_child_chat_is_untracked_work() {
+        let own = Origin {
+            chat_id: Some("chat-ada".into()),
+            bot_id: Some("ada".into()),
+            ..Default::default()
+        };
+        assert!(untracked_bot_child_chat(&own, ChatKind::Subagent, false));
+        assert!(!untracked_bot_child_chat(&own, ChatKind::Side, false));
+        assert!(!untracked_bot_child_chat(&own, ChatKind::Chat, false));
+        assert!(!untracked_bot_child_chat(&own, ChatKind::Subagent, true));
+
+        let collaboration = Origin {
+            collaboration: Some("collaboration-1".into()),
+            ..own.clone()
+        };
+        assert!(!untracked_bot_child_chat(
+            &collaboration,
+            ChatKind::Subagent,
+            false
+        ));
+        let plain = Origin {
+            chat_id: Some("plain".into()),
+            ..Default::default()
+        };
+        assert!(!untracked_bot_child_chat(&plain, ChatKind::Subagent, false));
+    }
+
+    /// A caller that writes `text` (or `prompt`) instead of `brief` still
+    /// starts the thread it meant (issue #570). The slip used to be a schema
+    /// error, and the model that hit it reached for `create_chat`, where the
+    /// same work has no thread row and no `[result for …]` wake.
+    #[tokio::test]
+    async fn create_thread_accepts_text_and_prompt_as_the_brief() {
+        let world = Arc::new(World::default());
+        let bot = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        for field in ["text", "prompt"] {
+            let started = bot
+                .call("create_thread", json!({ field: "fix the failing parser test" }))
+                .await
+                .expect("a chat-shaped brief field is the brief");
+            assert_eq!(started["thread"]["childChatId"], "chat-child-9", "{started}");
+        }
+        let writes = world.writes.lock().unwrap();
+        let briefs: Vec<&str> = writes
+            .iter()
+            .filter(|(method, _)| method == methods::SPAWN_BOT_THREAD)
+            .filter_map(|(_, params)| params["brief"].as_str())
+            .collect();
+        assert_eq!(
+            briefs,
+            vec!["fix the failing parser test", "fix the failing parser test"],
+            "both aliases travel as `brief`"
+        );
+    }
+
+    /// A bot's own conversation cannot make an ordinary child chat out of
+    /// work: that child is in no thread row, so nothing queues its result and
+    /// the bot polls instead. The refusal names the right tool (issue #570).
+    #[tokio::test]
+    async fn a_bot_conversation_refuses_an_untracked_child_chat() {
+        let world = Arc::new(World::default());
+        let bot = agent_tools(
+            world,
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        for args in [
+            json!({ "prompt": "review the pull request" }),
+            json!({ "kind": "subagent", "prompt": "review the pull request" }),
+        ] {
+            let error = bot.call("create_chat", args).await.unwrap_err();
+            assert!(error.contains("create_thread"), "{error}");
+            assert!(error.contains("reports nothing"), "{error}");
+        }
+    }
+
     #[tokio::test]
     async fn a_bot_conversation_offers_create_thread_and_plain_chats_do_not() {
         let world = Arc::new(World::default());
@@ -7966,6 +8080,21 @@ mod tests {
             assert!(params.get("botId").is_none(), "{params}");
             assert!(params.get("parentChatId").is_none(), "{params}");
             assert_eq!(params["brief"], "Read it and list its bugs.");
+        }
+
+        // The same chat-shaped field (`text`) is the brief here too (issue
+        // #570): a task is a thread, so the alias has to reach the engine.
+        ada.call(
+            START_TASK,
+            json!({ "title": "audit the importer again", "text": "Read it once more." }),
+        )
+        .await
+        .expect("text is the brief");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::START_TASK);
+            assert_eq!(params["brief"], "Read it once more.");
         }
 
         // A workflow task requires its criteria, frozen with the task.

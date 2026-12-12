@@ -37,7 +37,9 @@ pub(super) struct StartTaskArgs {
     /// What this unit of work is, in one line: the header the person sees.
     title: String,
     /// The whole task for the thread that does it (the same discipline
-    /// `create_thread` asks for).
+    /// `create_thread` asks for). `text` and `prompt` are accepted as aliases
+    /// for the same reason `create_thread` takes them (issue #570).
+    #[serde(alias = "text", alias = "prompt")]
     brief: String,
     /// `development` to walk a procedure, omitted for a plain task.
     workflow: Option<String>,

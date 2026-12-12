@@ -67,6 +67,9 @@ build), call `wait_on_background` with its task id; never for a dev server or a 
 /// the host runs delegated work in the background ([`crate::Delegation`]).
 const PARALLEL: &str = "For parallel work, start every chat before waiting on any: `create_chats` or `send_messages` \
 (or `wait: false`, then `wait_for_turn`).";
+/// [`PARALLEL`] for a bot's own conversation: its work is threads, not chats.
+const PARALLEL_THREADS: &str = "For parallel work, start every thread before ending the turn: `create_thread`, one per \
+independent task.";
 const DELEGATES: &str = "Work you delegate runs in the background: put a whole task in `create_chat`'s (or, for several \
 at once, `create_chats`') `prompt`, carry on, and when there is nothing else to do, end your turn. Your chat reads as \
 waiting and Crosspond wakes you with the results in one message; don't wait for them or poll. Work with your own child \
@@ -80,6 +83,14 @@ itself, so make that reply complete, and don't message the other chat to report.
 const SIDE_CHATS_ONLY: &str = "\n\n\
 Your own subagent tools are turned off in Crosspond's settings: where you would start a \
 subagent, delegate through Crosspond chats instead, with `create_chats` (or `create_chat`).";
+
+/// [`SIDE_CHATS_ONLY`] for a bot's own conversation, where `create_chat` is
+/// refused for an implicit child: a bot's work is a thread, so its result is
+/// queued (issue #570).
+const SIDE_CHATS_ONLY_BOT: &str = "\n\n\
+Your own subagent tools are turned off in Crosspond's settings: where you would start a \
+subagent, start a thread instead, with `create_thread` (or `start_task` when the work is one \
+task to see through). A child chat made here reports nothing.";
 
 /// Appended to [`INSTRUCTIONS`] where the runtime keeps its own delegation
 /// tools that Crosspond cannot take away at launch (issue #283). A runtime's
@@ -128,21 +139,29 @@ pub(crate) fn instructions(
     harness: Option<HarnessId>,
     bot_conversation: bool,
 ) -> std::borrow::Cow<'static, str> {
-    let parallel = match delegation {
-        crate::Delegation::Off => PARALLEL,
-        crate::Delegation::Parent => DELEGATES,
-        crate::Delegation::Child => DELEGATE,
+    // A bot's own conversation hands work to threads, never to an implicit
+    // child chat (issue #570); every other shape keeps its own delegation
+    // rule.
+    let parallel = match (bot_conversation, delegation) {
+        (true, _) => PARALLEL_THREADS,
+        (false, crate::Delegation::Off) => PARALLEL,
+        (false, crate::Delegation::Parent) => DELEGATES,
+        (false, crate::Delegation::Child) => DELEGATE,
     };
     // The tool names only stand where the runtime kept those tools.
     let native = match side_chats_only {
         true => None,
         false => native_delegation_tools(harness),
     };
-    if !waits && !side_chats_only && native.is_none() && delegation == crate::Delegation::Off {
+    if !waits && !side_chats_only && native.is_none() && delegation == crate::Delegation::Off && !bot_conversation {
         return INSTRUCTIONS.into();
     }
     let waits = if waits { WAITS_ON_BACKGROUND } else { "" };
-    let side_chats = if side_chats_only { SIDE_CHATS_ONLY } else { "" };
+    let side_chats = match (side_chats_only, bot_conversation) {
+        (true, true) => SIDE_CHATS_ONLY_BOT,
+        (true, false) => SIDE_CHATS_ONLY,
+        (false, _) => "",
+    };
     let native = match native {
         Some(tools) => NATIVE_SUBAGENTS
             .replace("{tools}", tools)
@@ -155,7 +174,13 @@ pub(crate) fn instructions(
             ),
         None => String::new(),
     };
-    let base = INSTRUCTIONS.replace(PARALLEL, parallel);
+    let base = if bot_conversation {
+        INSTRUCTIONS
+            .replace("create chats to delegate work to", "start threads to delegate work to")
+            .replace(PARALLEL, parallel)
+    } else {
+        INSTRUCTIONS.replace(PARALLEL, parallel)
+    };
     format!("{base}{waits}{side_chats}{native}").into()
 }
 
@@ -693,6 +718,33 @@ mod tests {
         let side_chats = instructions(false, true, crate::Delegation::Off, None, false);
         assert!(side_chats.starts_with(INSTRUCTIONS));
         assert!(side_chats.ends_with("with `create_chats` (or `create_chat`)."));
+
+        // In a bot's own conversation the same switch names the tool the run
+        // is actually offered: work is a thread, and `create_chat` is refused
+        // for an implicit child (issue #570).
+        let bot = instructions(false, true, crate::Delegation::Off, None, true);
+        assert!(bot.contains("`create_thread`"), "{bot}");
+        assert!(!bot.contains("create_chat"), "{bot}");
+        assert!(!bot.contains("create_chats"), "{bot}");
+    }
+
+    #[test]
+    fn a_bot_conversations_instructions_never_send_it_to_create_chat() {
+        for waits in [false, true] {
+            for side_chats_only in [false, true] {
+                for delegation in [
+                    crate::Delegation::Off,
+                    crate::Delegation::Parent,
+                    crate::Delegation::Child,
+                ] {
+                    let text = instructions(waits, side_chats_only, delegation, None, true);
+                    assert!(text.contains("`create_thread`"), "{text}");
+                    assert!(!text.contains("create_chat"), "{text}");
+                    assert!(!text.contains("create_chats"), "{text}");
+                    assert!(!text.contains("delegate through Crosspond chats"), "{text}");
+                }
+            }
+        }
     }
 
     /// Issue #283: the bot's harness (Antigravity) keeps its own subagent tools
@@ -710,7 +762,7 @@ mod tests {
             Some(HarnessId::Antigravity),
             true,
         );
-        assert!(antigravity.starts_with(INSTRUCTIONS));
+        assert!(antigravity.contains("start threads to delegate work to"));
         assert!(antigravity.contains("`invoke_subagent` and `manage_subagents`"));
         assert!(antigravity.contains("never becomes a thread"));
         assert!(antigravity.contains("`create_thread`"), "the bot's own way out");
@@ -737,19 +789,26 @@ mod tests {
         assert!(devin.contains("`run_subagent`"));
         assert!(devin.contains("`create_chat`"));
         for harness in [HarnessId::ClaudeCode, HarnessId::Codex, HarnessId::Pi] {
-            for bot_conversation in [true, false] {
-                assert_eq!(
-                    instructions(
-                        false,
-                        false,
-                        crate::Delegation::Off,
-                        Some(harness),
-                        bot_conversation
-                    ),
-                    INSTRUCTIONS,
-                    "{harness:?}"
-                );
-            }
+            assert_eq!(
+                instructions(
+                    false,
+                    false,
+                    crate::Delegation::Off,
+                    Some(harness),
+                    false
+                ),
+                INSTRUCTIONS,
+                "{harness:?}"
+            );
+            let bot = instructions(
+                false,
+                false,
+                crate::Delegation::Off,
+                Some(harness),
+                true,
+            );
+            assert!(bot.contains("start threads to delegate work to"), "{bot}");
+            assert!(!bot.contains("create_chat"), "{bot}");
         }
         // A run whose tools the host did remove is never told to avoid them.
         let off = instructions(
