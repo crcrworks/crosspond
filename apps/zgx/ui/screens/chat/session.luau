@@ -417,6 +417,12 @@ local function Session(id: Id?): Node
 								store.retry(s, message)
 							end
 						end,
+						on_delete = function(message: string)
+							local s = which()
+							if s then
+								store.delete_message(s, message)
+							end
+						end,
 						on_attach = shared.attach_quote,
 						pictures = pictures,
 						sent_pictures = sent_pictures,

@@ -5611,6 +5611,30 @@ impl DocHost {
         rows
     }
 
+    /// Remove one of the person's messages from this chat's transcript. Only a
+    /// `User` entry goes: the person's own words, a failed send's copy once it
+    /// reached the doc. An assistant or machinery entry belongs to the run
+    /// that wrote it, and is settled or deleted with the chat. The removal is
+    /// a normal doc change (the transcript watch sends its `remove`, sync
+    /// carries it as a Loro list delete, and the saved snapshot keeps it).
+    pub fn delete_message(&self, chat_id: &str, message_id: &str) -> Result<bool, EngineError> {
+        let handle = self.open(chat_id)?;
+        let entries = handle.doc.read_entries_shared()?;
+        let Some(entry) = entries.iter().find(|entry| entry.id == message_id) else {
+            return Ok(false);
+        };
+        if entry.role != MessageRole::User {
+            return Err(EngineError::Other(
+                "only the person's messages can be deleted".into(),
+            ));
+        }
+        let removed = handle.doc.remove_message(message_id)?.is_some();
+        if removed {
+            handle.publish_messages();
+        }
+        Ok(removed)
+    }
+
     /// Drop a chat's doc unconditionally and delete its local snapshot — the
     /// chat is gone (DeleteChat / DeleteSpace cascade). Watchers see the
     /// stream end; a racing writer keeps its orphaned doc until the run ends.

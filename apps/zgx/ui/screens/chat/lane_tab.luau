@@ -1625,6 +1625,9 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		on_retry = function(message: string)
 			store.retry(chat, message)
 		end,
+		on_delete = function(message: string)
+			store.delete_message(chat, message)
+		end,
 		-- (A split's pane: the keys stay with this chat, in the window's composer.)
 		on_jump = if split
 			then function()

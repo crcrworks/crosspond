@@ -159,6 +159,11 @@ pub mod methods {
     pub const WATCH_QUEUE: &str = "WatchQueue";
     /// Append to the queue. `{ chatId, text, attachments?, holdForTurnEnd? }` → `{ id }`.
     pub const QUEUE_MESSAGE: &str = "QueueMessage";
+    /// Remove one of the person's messages from its transcript.
+    /// `{ chatId, messageId }` → `{ deleted }`. Assistant and machinery rows
+    /// are refused: only a `User` entry goes. The delete is an ordinary doc
+    /// change, so it syncs and survives a restart.
+    pub const DELETE_MESSAGE: &str = "DeleteMessage";
     /// Retype a queued message; empty text deletes it.
     /// `{ chatId, id, text }` → `{ changed }`.
     pub const UPDATE_QUEUED_MESSAGE: &str = "UpdateQueuedMessage";
