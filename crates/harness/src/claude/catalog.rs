@@ -56,7 +56,7 @@ pub(crate) fn to_effort(
         ReasoningLevel::Medium => "medium",
         ReasoningLevel::High => "high",
         ReasoningLevel::XHigh | ReasoningLevel::Ultracode => "xhigh",
-        ReasoningLevel::Max | ReasoningLevel::Ultra => "max",
+        ReasoningLevel::Max | ReasoningLevel::Ultra | ReasoningLevel::Persistent => "max",
     };
     if base == "xhigh" && !model.is_some_and(supports_xhigh) {
         return Some("max");
@@ -913,6 +913,10 @@ mod tests {
             Some("max")
         );
         // ultracode -> xhigh where supported…
+        assert_eq!(
+            to_effort(Some(ReasoningLevel::Persistent), Some("claude-fable-5")),
+            Some("max")
+        );
         assert_eq!(
             to_effort(Some(ReasoningLevel::Ultracode), Some("claude-fable-5")),
             Some("xhigh")
