@@ -1933,6 +1933,19 @@ enum ChatKind {
     Subagent,
 }
 
+/// Whether this `create_chat` would make an untracked child chat out of a
+/// bot's own conversation's work (issue #570). Such a child is in no
+/// `BotThread` row, so nothing queues its result turn. A side conversation is
+/// the person's, a standalone session is a top-level chat, a named parent and
+/// a collaboration thread are not the bot's own conversation, and each keeps
+/// the path it had.
+fn untracked_bot_child_chat(origin: &Origin, kind: ChatKind, explicit_parent: bool) -> bool {
+    origin_bot_id(origin).is_some()
+        && origin.collaboration.is_none()
+        && !explicit_parent
+        && kind == ChatKind::Subagent
+}
+
 #[derive(Deserialize, Default)]
 struct DeviceArgs {
     device: Option<String>,
@@ -2757,11 +2770,7 @@ impl Tools {
         // turn and the bot has to poll instead. Work belongs in `create_thread`
         // (issue #570). A side conversation is still the person's, and a
         // standalone session is a new place they talk to the bot.
-        if self.zeron.origin().bot_id.is_some()
-            && self.zeron.origin().collaboration.is_none()
-            && explicit_parent.is_none()
-            && kind == ChatKind::Subagent
-        {
+        if untracked_bot_child_chat(self.zeron.origin(), kind, explicit_parent.is_some()) {
             anyhow::bail!(
                 "A bot's own conversation does not start child chats: work belongs in `create_thread`, whose result comes back as a `[result for …]` turn. A child chat made here reports nothing. Use `kind: \"side\"` only for a side conversation of the person's, or `new_bot_conversation` for a new conversation of your own."
             );
@@ -7740,6 +7749,38 @@ mod tests {
         }
     }
 
+    /// What the refusal is for, and what it must leave alone: only the bot's
+    /// own conversation making an implicit subagent chat. A side chat, a
+    /// standalone session, an explicitly parented chat and a collaboration
+    /// thread keep their path (issue #570).
+    #[test]
+    fn only_a_bots_own_implicit_child_chat_is_untracked_work() {
+        let own = Origin {
+            chat_id: Some("chat-ada".into()),
+            bot_id: Some("ada".into()),
+            ..Default::default()
+        };
+        assert!(untracked_bot_child_chat(&own, ChatKind::Subagent, false));
+        assert!(!untracked_bot_child_chat(&own, ChatKind::Side, false));
+        assert!(!untracked_bot_child_chat(&own, ChatKind::Chat, false));
+        assert!(!untracked_bot_child_chat(&own, ChatKind::Subagent, true));
+
+        let collaboration = Origin {
+            collaboration: Some("collaboration-1".into()),
+            ..own.clone()
+        };
+        assert!(!untracked_bot_child_chat(
+            &collaboration,
+            ChatKind::Subagent,
+            false
+        ));
+        let plain = Origin {
+            chat_id: Some("plain".into()),
+            ..Default::default()
+        };
+        assert!(!untracked_bot_child_chat(&plain, ChatKind::Subagent, false));
+    }
+
     /// A caller that writes `text` (or `prompt`) instead of `brief` still
     /// starts the thread it meant (issue #570). The slip used to be a schema
     /// error, and the model that hit it reached for `create_chat`, where the
@@ -8039,6 +8080,21 @@ mod tests {
             assert!(params.get("botId").is_none(), "{params}");
             assert!(params.get("parentChatId").is_none(), "{params}");
             assert_eq!(params["brief"], "Read it and list its bugs.");
+        }
+
+        // The same chat-shaped field (`text`) is the brief here too (issue
+        // #570): a task is a thread, so the alias has to reach the engine.
+        ada.call(
+            START_TASK,
+            json!({ "title": "audit the importer again", "text": "Read it once more." }),
+        )
+        .await
+        .expect("text is the brief");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::START_TASK);
+            assert_eq!(params["brief"], "Read it once more.");
         }
 
         // A workflow task requires its criteria, frozen with the task.
