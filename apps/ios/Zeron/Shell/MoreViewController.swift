@@ -237,6 +237,14 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
             subtitle: app.directHost == nil ? "Paste the pairing string from your Mac" : "For a host that moved, or a new one",
             symbol: "link.badge.plus"
         ))
+        // The same pairing with the camera (issue #531): the code Settings →
+        // Devices on the host shows carries the same string.
+        devices.append(Row(
+            id: "scan-pair",
+            title: "Scan Pairing Code…",
+            subtitle: "Point the camera at the QR code on your Mac",
+            symbol: "qrcode.viewfinder"
+        ))
         devices += app.hostOptions.map { Row(id: "device:\($0.id)", title: $0.name, subtitle: $0.online ? "Online" : "Offline", symbol: "desktopcomputer", accessory: .dot($0.online)) }
         s.appendItems(devices)
         if app.voice.available {
@@ -284,6 +292,7 @@ final class MoreViewController: UIViewController, UICollectionViewDelegate {
         switch row.id {
         case "pair-host": DirectHostPairingController.present(from: self, app: app)
         case "hosts": HostBookController.present(from: self, app: app)
+        case "scan-pair": PairingScannerController.present(from: self, app: app)
         case "voice": navigationController?.pushViewController(VoiceViewController(app: app), animated: true)
         case "activity": navigationController?.pushViewController(ActivitySettingsViewController(app: app), animated: true)
         case "providers":

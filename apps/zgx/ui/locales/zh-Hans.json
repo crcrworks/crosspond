@@ -1898,7 +1898,7 @@
       "offline_title": "无法显示你的设备",
       "direct_sync": {
         "title": "直连同步",
-        "terms": "直连 同步 配对 字符串 手机 iOS 主机 监听 令牌 局域网 tailscale direct sync pairing string pair phone host listener token pin local network",
+        "terms": "直连 同步 配对 字符串 手机 iOS 主机 监听 令牌 局域网 tailscale qr 二维码 扫描 相机 direct sync pairing string pair phone host listener token pin local network",
         "search_label": "直连配对字符串",
         "on": "正在监听 {host}:{port}",
         "off": "已关闭",
@@ -1908,8 +1908,13 @@
         "hide": "隐藏配对字符串",
         "copy": "复制配对字符串",
         "copied": "已复制",
+        "qr_show": "显示配对二维码",
+        "qr_hide": "隐藏配对二维码",
+        "qr_label": "配对二维码",
+        "qr_how": "在手机上用 Crosspond 的“连接到主机”扫描它。",
+        "qr_failed": "无法生成配对二维码",
         "loopback": "该字符串使用 127.0.0.1，只有这台电脑能使用。请将 ZERON_DIRECT_SYNC_HOST 设为手机可访问的地址，然后重启 Crosspond。",
-        "how": "在另一台设备的 Crosspond 中，将它粘贴到“连接到主机”。",
+        "how": "在另一台设备的 Crosspond 中，将它粘贴到“连接到主机”，或扫描二维码。",
         "unavailable": "这台电脑运行的 Crosspond 版本较旧，无法显示配对字符串。",
         "failed": "无法读取配对字符串"
       },

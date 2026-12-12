@@ -60,6 +60,10 @@
 //!   account.rename_org({ organization_id, name })
 //!   settings.engine({ method, params })  one of the engine's settings
 //!                                         methods (ENGINE_METHODS), its answer
+//!   settings.direct_sync                this host's direct-sync pairing
+//!                                         string (ADR 0038), read-only
+//!   settings.direct_sync_qr             that string as QR modules, for a
+//!                                         phone to scan: { width, rows }
 //!   notifications.get / .set({ desktop?, background_only?, agent_updates? })
 //!                                       the banners the engine posts
 //!   sound.play(kind)                    a chime: done, request, attention
@@ -281,17 +285,24 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let allowed = crate::plugins::preview::refuse("settings.direct_sync");
         async move {
             allowed?;
-            engine::get()
-                .call("GetDirectSync", json!({}))
-                .await
-                .map(|answer| json_value(&answer))
-                .map_err(|error| {
-                    if error.to_ascii_lowercase().contains("unknown method") {
-                        "outdated".into()
-                    } else {
-                        engine::outcome(&error).into()
-                    }
-                })
+            direct_sync().await.map(|status| json_value(&status))
+        }
+    });
+    // The same string as a QR code (issue #531), for a phone to scan instead
+    // of pasting it: `{ width, rows }`, each row a string of "1" (dark) and
+    // "0". Asked for only while the page shows the code, built here rather
+    // than in the script so no QR encoder rides in the window, and never
+    // written to a file: the string is a credential.
+    host.async_action("settings.direct_sync_qr", |_| {
+        let allowed = crate::plugins::preview::refuse("settings.direct_sync_qr");
+        async move {
+            allowed?;
+            let status = direct_sync().await?;
+            let pairing = status
+                .get("pairing")
+                .and_then(Json::as_str)
+                .ok_or_else(|| "off".to_string())?;
+            pairing_qr(pairing).map(|qr| json_value(&qr))
         }
     });
     install_direct_sync(host);
@@ -444,6 +455,41 @@ fn install_direct_sync(host: &ScriptHost) {
                 .map_err(|error| engine_word(&error))
         }
     });
+}
+
+/// This device's own answer to `GetDirectSync`, with an engine too old for it
+/// said as `outdated` (the page's word for "update").
+async fn direct_sync() -> Result<Json, String> {
+    engine::get()
+        .call("GetDirectSync", json!({}))
+        .await
+        .map_err(|error| engine_word(&error))
+}
+
+/// A pairing string as QR modules: `{ width, rows }`, each row `width`
+/// characters of `1` (dark) and `0`. Error correction M holds the string at a
+/// size a phone scans from a laptop screen; the version follows the host's
+/// name, and a string no version holds is `invalid` (never a partial code).
+fn pairing_qr(pairing: &str) -> Result<Json, String> {
+    let code = qrcode::QrCode::with_error_correction_level(pairing.as_bytes(), qrcode::EcLevel::M)
+        .map_err(|_| "invalid".to_string())?;
+    let width = code.width();
+    let rows: Vec<String> = code
+        .to_colors()
+        .chunks(width)
+        .map(|row| {
+            row.iter()
+                .map(|module| {
+                    if *module == qrcode::Color::Dark {
+                        '1'
+                    } else {
+                        '0'
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    Ok(json!({ "width": width, "rows": rows }))
 }
 
 /// The largest background image taken.
@@ -745,6 +791,36 @@ fn snake(item: &Json) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pairing_string_becomes_qr_modules_a_phone_can_scan() {
+        // The host's real shape: a tailnet name, a long bearer and a pin.
+        let pairing = format!(
+            "crosspond-sync://mac-studio.example.ts.net:47821?token={}&pin={}",
+            "a".repeat(64),
+            "b".repeat(64)
+        );
+        let qr = pairing_qr(&pairing).unwrap();
+        let width = qr["width"].as_u64().unwrap() as usize;
+        let rows: Vec<&str> = qr["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row.as_str().unwrap())
+            .collect();
+        // Square, one character a module, and every row the same width.
+        assert_eq!(rows.len(), width);
+        assert!(rows.iter().all(|row| row.len() == width));
+        assert!(rows.iter().all(|row| row.bytes().all(|b| b == b'0' || b == b'1')));
+        // The three finder patterns: a 7-module square, dark at the corner,
+        // light inside it.
+        for (x, y) in [(0, 0), (width - 7, 0), (0, width - 7)] {
+            let at = |dx: usize, dy: usize| rows[y + dy].as_bytes()[x + dx] == b'1';
+            assert!(at(0, 0) && at(6, 0) && at(0, 6) && at(6, 6), "a finder's ring");
+            assert!(!at(1, 1) && !at(5, 5), "a finder's light gap");
+            assert!(at(3, 3), "a finder's centre");
+        }
+    }
 
     // Registering is everything short of sounding: the System Sound server
     // opens and accepts every sound zgx plays, from the file it's played

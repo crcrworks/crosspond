@@ -274,6 +274,53 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "pairing-from-settings")
     }
 
+    /// The camera entry sits beside the paste one (issue #531): from Settings
+    /// it opens the scanner, and the string stays one tap away. A simulator
+    /// has no camera, so the scanner says so and offers the sheet.
+    func testScanPairingFromSettings() {
+        let app = launch()
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        app.buttons["bottom-settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let row = app.cells["settings-scan-pair"]
+        for _ in 0..<6 where !row.exists || !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Scan Pairing Code"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["scan-close"].exists)
+        let manual = app.buttons["scan-manual"]
+        XCTAssertTrue(manual.waitForExistence(timeout: 5), "the string stays reachable")
+        snapshot(app, "scan-pairing")
+        manual.tap()
+        XCTAssertTrue(app.staticTexts["Connect to a Host"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews["pairing-string"].exists)
+    }
+
+    /// HostBook reaches the scanner too (issue #531): Settings → Devices →
+    /// Hosts → Scan Pairing Code, then the string stays one tap away.
+    func testScanPairingFromHostBook() {
+        let app = launch()
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        app.buttons["bottom-settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        let hosts = app.cells["settings-hosts"]
+        for _ in 0..<6 where !hosts.exists || !hosts.isHittable { app.swipeUp() }
+        XCTAssertTrue(hosts.waitForExistence(timeout: 5))
+        hosts.tap()
+        XCTAssertTrue(app.navigationBars["Hosts"].waitForExistence(timeout: 5))
+        let scan = app.cells["hosts-scan-code"]
+        for _ in 0..<6 where !scan.exists || !scan.isHittable { app.swipeUp() }
+        XCTAssertTrue(scan.waitForExistence(timeout: 5))
+        scan.tap()
+        XCTAssertTrue(app.staticTexts["Scan Pairing Code"].waitForExistence(timeout: 5))
+        let manual = app.buttons["scan-manual"]
+        XCTAssertTrue(manual.waitForExistence(timeout: 5), "the string stays reachable")
+        snapshot(app, "scan-pairing-host-book")
+        manual.tap()
+        XCTAssertTrue(app.staticTexts["Connect to a Host"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.textViews["pairing-string"].exists)
+    }
+
     /// A paired phone's Settings shows the host it is on and offers to unpair
     /// beside it — and the sheet stays reachable, since a host can move. The
     /// synthetic pairing string parses but points nowhere: `-pairing` skips

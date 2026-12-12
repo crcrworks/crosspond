@@ -92,8 +92,10 @@ rustc-hash = "2"
 # A tool's diff as the changes pane draws it (src/tool_details.rs): the
 # shipping app's own line diff.
 similar = "2"
-# (A conversation link's workspace locator, hashed as the shipping app does.)
 sha2 = "0.10"
+# The pairing string as a QR code (src/settings.rs): modules only, drawn by
+# the window on its own canvas — no image, no file, and nothing kept.
+qrcode = { version = "0.14", default-features = false }
 # A long chat's rows out of view, compressed (src/chat.rs `FoldedEntry`): the
 # version png and zip already bring.
 miniz_oxide = "0.8"

@@ -37,6 +37,18 @@ final class DirectHostTests: XCTestCase {
         XCTAssertEqual(DirectHost(paired()).address, "mac-studio.tail1a2b.ts.net:47821")
     }
 
+    /// A scanned code is the pairing string, once the same parser the paste
+    /// sheet uses has read it (issue #531): everything else is refused with
+    /// the camera still up.
+    func testAScannedCodeMustBeACrosspondPairingString() {
+        let pin = String(repeating: "ab", count: 32)
+        let pairing = "crosspond-sync://mac-studio.example:47821?token=test-token&pin=\(pin)"
+        XCTAssertEqual(PairingScannerController.pairingCode(from: "  \(pairing)\n"), pairing)
+        XCTAssertNil(PairingScannerController.pairingCode(from: "https://example.com/\(pairing)"))
+        XCTAssertNil(PairingScannerController.pairingCode(from: "crosspond-sync://mac-studio.example:47821?token=test-token"))
+        XCTAssertNil(PairingScannerController.pairingCode(from: ""))
+    }
+
     func testNothingDialedIsConnecting() {
         XCTAssertEqual(DirectHostState.read(nil), .connecting)
         XCTAssertEqual(DirectHostState.read(connectivity(.disabled)), .connecting)

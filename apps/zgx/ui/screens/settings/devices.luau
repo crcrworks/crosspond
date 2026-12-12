@@ -486,6 +486,14 @@ local direct_error = ui.state("settings_direct_sync_error", nil :: string?)
 -- Revealed for this visit only: off again on the next, and never kept.
 local direct_revealed = ui.state("settings_direct_sync_revealed", false)
 local direct_copied = ui.state("settings_direct_sync_copied", false)
+-- The string as a QR code (issue #531), asked for only while the page shows
+-- it: `{ width, rows }`, each row "1" (dark) and "0". The code is the same
+-- bearer secret as the string, so it is dropped when the visit ends rather
+-- than kept for the next one.
+local direct_qr_open = ui.state("settings_direct_sync_qr_open", false)
+local direct_qr = ui.state("settings_direct_sync_qr", nil :: any)
+local direct_qr_error = ui.state("settings_direct_sync_qr_error", nil :: string?)
+local direct_qr_busy = ui.state("settings_direct_sync_qr_busy", false)
 
 local function load_direct()
 	host.call("settings.direct_sync"):after(function(v: any)
@@ -494,6 +502,29 @@ local function load_direct()
 	end, function(err: any)
 		local word = if type(err) == "table" or type(err) == "userdata" then err.message else tostring(err)
 		direct_error:set(word)
+	end)
+end
+
+-- The same string as QR modules: the host builds them from the engine's own
+-- answer (`settings.direct_sync_qr`), never from the string this page holds,
+-- and only when it is asked for.
+local function load_qr()
+	if direct_qr_busy:peek() or direct_qr:peek() ~= nil then
+		return
+	end
+	direct_qr_busy:set(true)
+	direct_qr_error:set(nil)
+	host.call("settings.direct_sync_qr"):after(function(v: any)
+		ui.batch(function()
+			direct_qr_busy:set(false)
+			direct_qr:set(v)
+		end)
+	end, function(err: any)
+		local word = if type(err) == "table" or type(err) == "userdata" then err.message else tostring(err)
+		ui.batch(function()
+			direct_qr_busy:set(false)
+			direct_qr_error:set(word)
+		end)
 	end)
 end
 
@@ -528,6 +559,56 @@ local function small_text(text: Message | string): Node
 	}
 end
 
+-- The pairing string as a QR code (issue #531): the modules the host built,
+-- merged into runs a row at a time so a 33- or 45-module code is a few
+-- hundred rectangles, not thousands. Always black on white: a code drawn in
+-- the theme's own ink would be inverted on a dark surface and not scan.
+local QR_SIDE = 220
+local QR_QUIET = 4
+
+local function pairing_qr(rows_of: () -> { string }): Node
+	return ui.canvas {
+		id = "settings-direct-sync-qr",
+		w = QR_SIDE,
+		h = QR_SIDE,
+		label = locale.s("settings.devices.direct_sync.qr_label"),
+		draw = function(c: any, w: number, h: number)
+			local rows = rows_of()
+			local n = #rows
+			if n == 0 then
+				return
+			end
+			local side = math.min(w, h)
+			local cell = side / (n + QR_QUIET * 2)
+			local left = (w - side) / 2
+			local top = (h - side) / 2
+			-- (The quiet zone belongs to the code: the white card is it.)
+			c:rect(left, top, side, side, "#ffffff", 8)
+			for y = 1, n do
+				local row = rows[y]
+				local x = 1
+				while x <= n do
+					if string.sub(row, x, x) == "1" then
+						local from = x
+						repeat
+							x = x + 1
+						until x > n or string.sub(row, x, x) == "0"
+						c:rect(
+							left + (QR_QUIET + from - 1) * cell,
+							top + (QR_QUIET + y - 1) * cell,
+							(x - from) * cell,
+							cell,
+							"#000000"
+						)
+					else
+						x = x + 1
+					end
+				end
+			end
+		end,
+	}
+end
+
 -- Off: what to set, rather than an empty row or a string that would not work.
 local function direct_off(): Node
 	return ui.column {
@@ -539,7 +620,10 @@ local function direct_off(): Node
 end
 
 -- On: the string (masked until Revealed), Reveal, Copy, and the loopback
--- warning when the address a phone cannot reach is the one advertised.
+-- warning when the address a phone cannot reach is the one advertised. The
+-- string is also shown as a QR code, and only when asked for: it is the same
+-- bearer secret, so it is never on screen unasked and is dropped when the
+-- visit ends.
 local function direct_on(d: DirectSync, pairing: string): Node
 	return ui.column {
 		w_full = true,
@@ -609,6 +693,55 @@ local function direct_on(d: DirectSync, pairing: string): Node
 				end,
 			},
 		},
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			ds.Button {
+				function(): string
+					return if direct_qr_open:get()
+						then locale.s("settings.devices.direct_sync.qr_hide")
+						else locale.s("settings.devices.direct_sync.qr_show")
+				end,
+				tone = "secondary",
+				size = "sm",
+				busy = direct_qr_busy,
+				on_click = function()
+					local open = not direct_qr_open:peek()
+					direct_qr_open:set(open)
+					if open then
+						load_qr()
+					else
+						-- (Hidden is dropped, not just covered: the code is the
+						-- same bearer secret as the string.)
+						direct_qr:set(nil)
+						direct_qr_error:set(nil)
+					end
+				end,
+			},
+		},
+		ui.show(function(): boolean
+			return direct_qr_open:get()
+		end, ui.column {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			py = "$space.2",
+			ui.show(function(): boolean
+				return direct_qr:get() ~= nil
+			end, ui.column {
+				items = "center",
+				gap = "$space.2",
+				pairing_qr(function(): { string }
+					local qr = direct_qr:get()
+					return if qr then qr.rows else {}
+				end),
+				small_text(ui.t("settings.devices.direct_sync.qr_how")),
+			}),
+			ui.show(function(): boolean
+				return direct_qr:get() == nil and direct_qr_error:get() ~= nil
+			end, small_text(ui.t("settings.devices.direct_sync.qr_failed"))),
+		}),
 		small_text(ui.t("settings.devices.direct_sync.how")),
 	}
 end
@@ -1299,8 +1432,12 @@ function M.view(): Node
 		return true
 	end)
 	visits.once("devices", function()
-		-- (A string revealed on the last visit is masked again here.)
+		-- (A string revealed — or a QR code shown — on the last visit is
+		-- masked, and the code dropped, before this one asks again.)
 		direct_revealed:set(false)
+		direct_qr_open:set(false)
+		direct_qr:set(nil)
+		direct_qr_error:set(nil)
 		load_direct()
 		-- The host's devices and asks, and the hosts this device works with
 		-- (issue #436): both asked once a visit, and again after a decision.
