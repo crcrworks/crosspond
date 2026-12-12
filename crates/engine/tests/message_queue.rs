@@ -394,6 +394,71 @@ async fn queue_holds_during_a_turn_and_flushes_in_order_at_its_end() {
     core.shutdown().await;
 }
 
+/// Issue #573: a message the person deletes is removed from the transcript,
+/// not hidden here, so a restart (which reopens the saved doc) still lacks it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleted_message_is_gone_after_the_snapshot_is_reopened() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let (before_harness, _) = HeldHarness::new(SteeringMode::TurnBoundary);
+    let before = assemble_at(&data_dir, before_harness);
+    create_chat(&before).await;
+    let handle = before.doc_host.open(CHAT).unwrap();
+    let entry = |id: &str, text: &str, role: MessageRole| SessionMessageEntry {
+        answers: None,
+        speaker_bot_id: None,
+        reply_to: None,
+        id: id.into(),
+        role,
+        parts: vec![MessagePart::Text { id: format!("{id}-text"), text: text.into() }],
+        created_at: 1,
+        device_id: before.device_id.clone(),
+        status: Some(zeron_doc::MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    };
+    handle.doc().push_message(&entry("keep", "keep this", MessageRole::User)).unwrap();
+    handle.doc().push_message(&entry("gone", "delete this", MessageRole::User)).unwrap();
+    handle.doc().push_message(&entry("answer", "a reply", MessageRole::Assistant)).unwrap();
+
+    let client = zeron_rpc::memory_client(before.rpc_service());
+    let reply = client
+        .call(
+            zeron_rpc::methods::DELETE_MESSAGE,
+            serde_json::json!({ "chatId": CHAT, "messageId": "gone" }),
+        )
+        .await
+        .expect("delete the message");
+    assert_eq!(reply["deleted"], serde_json::json!(true));
+    let refused = client
+        .call(
+            zeron_rpc::methods::DELETE_MESSAGE,
+            serde_json::json!({ "chatId": CHAT, "messageId": "answer" }),
+        )
+        .await;
+    assert!(refused.is_err(), "an assistant row is not the person's to delete");
+    let ids = |core: &EngineCore| -> Vec<String> {
+        core.doc_host
+            .open(CHAT)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect()
+    };
+    assert_eq!(ids(&before), ["keep", "answer"]);
+
+    before.shutdown().await;
+    drop(before);
+
+    let (after_harness, _) = HeldHarness::new(SteeringMode::TurnBoundary);
+    let after = assemble_at(&data_dir, after_harness);
+    assert_eq!(ids(&after), ["keep", "answer"], "the reopened snapshot keeps the delete");
+    after.shutdown().await;
+}
+
 /// Quitting the host must neither release the queue through the interrupt's
 /// Idle transition nor release it when the persisted document is reopened.
 /// An explicit queue action remains the thaw gesture. (The turn the shutdown

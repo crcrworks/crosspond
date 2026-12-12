@@ -750,6 +750,10 @@
     },
     "transcript": {
       "copy_message": "拷贝消息",
+      "delete_message": "删除消息",
+      "delete_title": "删除这条消息？",
+      "delete_body": "这条消息会从所有设备的对话中移除。此操作无法撤销。",
+      "delete_failed_body": "这条消息尚未发送。删除后它将从对话中永久移除。",
       "switched": "已从 {from} 切换到 {to}",
       "message_from": "消息来自",
       "not_delivered": "未送达——重新发送",

@@ -1419,6 +1419,34 @@ impl SessionDoc {
         Err(DocError::Schema(format!("command {command_id} not found")))
     }
 
+    /// Remove one transcript entry by id. Returns the entry that went, or
+    /// `None` when no entry has that id (already removed, or another
+    /// device's row that never arrived here). The delete is an ordinary Loro
+    /// list change: it syncs as one, and a reopened snapshot does not bring
+    /// the row back.
+    pub fn remove_message(&self, message_id: &str) -> Result<Option<SessionMessageEntry>, DocError> {
+        let messages = self.doc.get_list("messages");
+        for i in 0..messages.len() {
+            let Some(loro::ValueOrContainer::Container(loro::Container::Map(map))) =
+                messages.get(i)
+            else {
+                continue;
+            };
+            let id_matches = matches!(
+                map.get("id"),
+                Some(loro::ValueOrContainer::Value(LoroValue::String(s))) if s.as_str() == message_id
+            );
+            if !id_matches {
+                continue;
+            }
+            let entry = entry_from_json(map.get_value().to_json_value()).ok();
+            messages.delete(i, 1)?;
+            self.commit();
+            return Ok(entry);
+        }
+        Ok(None)
+    }
+
     /// Stamp a terminal status on an existing message entry by id (recovery:
     /// abandoned `streaming` entries from a dead run are stamped `aborted`).
     /// Returns `false` when no entry with that id exists.
@@ -4133,6 +4161,29 @@ mod tests {
         );
         let entries = doc.read_entries().unwrap();
         assert_eq!(entries[0].status, Some(MessageStatus::Aborted));
+    }
+
+    #[test]
+    fn remove_message_deletes_the_row_and_a_reopened_snapshot_keeps_it_gone() {
+        let source = SessionDoc::init("chat-remove").unwrap();
+        source.push_message(&user_entry("m1", "keep")).unwrap();
+        source.push_message(&user_entry("m2", "delete me")).unwrap();
+
+        let removed = source.remove_message("m2").unwrap().expect("the row");
+        assert_eq!(removed.id, "m2");
+        assert_eq!(
+            source.read_entries().unwrap().iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["m1"]
+        );
+        assert!(source.remove_message("m2").unwrap().is_none(), "already gone");
+
+        let reopened = SessionDoc::from_doc(LoroDoc::new());
+        reopened.doc().import(&source.export_snapshot().unwrap()).unwrap();
+        assert_eq!(
+            reopened.read_entries().unwrap().iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["m1"],
+            "the snapshot holds the removal"
+        );
     }
 
     #[test]

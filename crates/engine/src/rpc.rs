@@ -194,6 +194,13 @@ struct TakeProjectActionSetupParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct DeleteMessageParams {
+    chat_id: String,
+    message_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct QueueMessageParams {
     chat_id: String,
     text: String,
@@ -3001,6 +3008,7 @@ fn forwardable(method: &str) -> bool {
             // it — same addressing as the command ledger next door.
             | methods::WATCH_QUEUE
             | methods::QUEUE_MESSAGE
+            | methods::DELETE_MESSAGE
             | methods::UPDATE_QUEUED_MESSAGE
             | methods::BEGIN_QUEUED_MESSAGE_EDIT
             | methods::RENEW_QUEUED_MESSAGE_EDIT
@@ -4645,6 +4653,14 @@ impl RpcService for EngineRpc {
                     self.note_collaboration_person_message(&p.chat_id, &p.text);
                 }
                 RpcReply::value(&serde_json::json!({ "id": id }))
+            }
+            methods::DELETE_MESSAGE => {
+                let p: DeleteMessageParams = parse_params(params)?;
+                let deleted = self
+                    .doc_host
+                    .delete_message(&p.chat_id, &p.message_id)
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                RpcReply::value(&serde_json::json!({ "deleted": deleted }))
             }
             methods::UPDATE_QUEUED_MESSAGE => {
                 let p: QueuedMessageParams = parse_params(params)?;

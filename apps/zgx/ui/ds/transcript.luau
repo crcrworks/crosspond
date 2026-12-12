@@ -67,6 +67,7 @@ local SelectionMenu = require("@self/selection_menu")
 local Rail = require("@self/rail")
 local motion = require("@self/motion")
 local locale = require("@self/locale")
+local Dialog = require("@self/dialog").Dialog
 
 export type Tool = Activity.Tool
 -- Who spoke (issue #55), as a row says it: a bot (its id where the engine has
@@ -219,6 +220,9 @@ export type Props = {
 	on_attach: ((q: Quote.Quote) -> ())?,
 	-- A prompt that wasn't delivered, sent again (by its id).
 	on_retry: ((id: string) -> ())?,
+	-- One of the person's messages deleted (its id): the screen takes it out
+	-- of the chat's doc, or out of this device's pending/outbox copy.
+	on_delete: ((id: string) -> ())?,
 	-- What an unfinished turn's foot says in its working word's place, when
 	-- there's no turn to speak of (its host gone, its machine asleep): the
 	-- caller's, for a message (nil: the working word). `sending`: a prompt
@@ -517,7 +521,7 @@ local function mechanical(row: Node, hovered: () -> boolean, on_reply: (() -> ()
 	}
 end
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on_reply: (() -> ())?): Node
+local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on_reply: (() -> ())?, on_delete: (() -> ())?): Node
 	local mine = m.role == "user"
 	local function set_copied(on: boolean)
 		local all = table.clone(COPIED:peek())
@@ -612,6 +616,32 @@ local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on
 						},
 					}
 				),
+				-- The person's own message: gone for good, asked once more.
+				ui.show(
+					function(): boolean
+						local now = row:get()
+						return on_delete ~= nil and mine and not now.streaming
+							and now.waiting ~= "sending" and now.waiting ~= "working"
+					end,
+					ui.button {
+						label = locale.t("ds.transcript.delete_message"),
+						tooltip = locale.s("ds.transcript.delete_message"),
+						w = 24,
+						h = 24,
+						p = 0,
+						items = "center",
+						justify = "center",
+						rounded = "$radius.md",
+						bg = "#00000000",
+						color = "$text.secondary",
+						hover = { bg = "$zeron.secondary.bg" },
+						active = { bg = "$zeron.secondary.hover" },
+						focus = control.ring,
+						cursor = "pointer",
+						on_click = on_delete,
+						Icon { name = "trash-bin-minimalistic", size = 14 },
+					}
+				),
 				-- Where plugins add a message's actions: beside Copy.
 				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
 			}
@@ -634,12 +664,12 @@ end
 -- A card's own lane, as a reply's is (issue #64): an overlay at the card's foot,
 -- pulled up under its words, so the card keeps the rhythm of the cards around it
 -- and its Reply costs the row no height. Issue #293.
-local function lane(m: Message, state: State<Message>, hovered: () -> boolean, on_reply: (() -> ())?): Node
+local function lane(m: Message, state: State<Message>, hovered: () -> boolean, on_reply: (() -> ())?, on_delete: (() -> ())?): Node
 	return ui.overlay {
 		w_full = true,
 		h = LANE,
 		mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
-		strip(m, state, hovered, on_reply),
+		strip(m, state, hovered, on_reply, on_delete),
 	}
 end
 
@@ -855,7 +885,7 @@ end
 -- word and clock, as Crosspond's working trailer (transcript.rs); not
 -- delivered, a line to send it again. The reply's own row takes over once
 -- it comes.
-local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?, turn_state: ((m: Message, sending: boolean) -> TurnLine?)?): Node
+local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?, turn_state: ((m: Message, sending: boolean) -> TurnLine?)?, on_delete: (() -> ())?): Node
 	local function said(): TurnLine?
 		local m = row:get()
 		return if turn_state and m.waiting and m.waiting ~= "failed" then turn_state(m, m.waiting == "sending") else nil
@@ -902,26 +932,47 @@ local function waiting_line(row: State<Message>, on_retry: ((id: string) -> ())?
 			}
 		end
 		if kind == "failed" then
-			return ui.button {
-				label = locale.t("ds.transcript.not_delivered"),
-				self = "start",
+			return ui.row {
+				gap = "$space.3",
+				items = "center",
 				mt = "$space.4",
-				p = 0,
-				bg = "#00000000",
-				active = { bg = "#00000000" },
-				hover = { bg = "#00000000", underline = true },
-				cursor = "pointer",
-				selectable = false,
-				text_size = "$font.size.sm",
-				color = "$danger",
-				on_click = function()
-					if on_retry then
-						on_retry(row:peek().id)
-					end
-				end,
-				on_press = function() end,
-				on_release = function() end,
-				locale.t("ds.transcript.not_delivered"),
+				ui.button {
+					label = locale.t("ds.transcript.not_delivered"),
+					self = "start",
+					p = 0,
+					bg = "#00000000",
+					active = { bg = "#00000000" },
+					hover = { bg = "#00000000", underline = true },
+					cursor = "pointer",
+					selectable = false,
+					text_size = "$font.size.sm",
+					color = "$danger",
+					on_click = function()
+						if on_retry then
+							on_retry(row:peek().id)
+						end
+					end,
+					on_press = function() end,
+					on_release = function() end,
+					locale.t("ds.transcript.not_delivered"),
+				},
+				if on_delete
+					then ui.button {
+						label = locale.t("ds.transcript.delete_message"),
+						p = 0,
+						bg = "#00000000",
+						active = { bg = "#00000000" },
+						hover = { bg = "#00000000", underline = true },
+						cursor = "pointer",
+						selectable = false,
+						text_size = "$font.size.sm",
+						color = "$text.tertiary",
+						on_click = on_delete,
+						on_press = function() end,
+						on_release = function() end,
+						locale.t("ds.transcript.delete_message"),
+					}
+					else nil,
 			}
 		end
 		return ui.row {
@@ -2843,6 +2894,23 @@ local function Transcript(props: Props): Node
 		end
 	end)
 
+	-- A delete asked for, and the one it would take: the dialog is the
+	-- transcript's, so a row only says which message (issue #573).
+	local delete_open = ui.use_state(false)
+	local delete_target = ui.use_state(nil :: { id: string, failed: boolean }?)
+	local function ask_delete(id: string, failed: boolean)
+		delete_target:set { id = id, failed = failed }
+		delete_open:set(true)
+	end
+	local function confirm_delete()
+		local target = delete_target:peek()
+		delete_target:set(nil)
+		delete_open:set(false)
+		if target and props.on_delete then
+			props.on_delete(target.id)
+		end
+	end
+
 	local function row(m: Message, index: State<number>, state: State<Message>): Node
 		local mine = m.role == "user"
 		-- The runway: the room under the newest prompt (and any provider-switch
@@ -2925,6 +2993,15 @@ local function Transcript(props: Props): Node
 		end
 		local function hovered(): boolean
 			return hover:get() == m.id
+		end
+		-- (A prompt still on its way isn't offered: it hasn't failed, and
+		-- deleting its local copy would only hide a send that still goes.)
+		local function choose_delete()
+			local now = state:peek()
+			if now.streaming or now.waiting == "sending" or now.waiting == "working" then
+				return
+			end
+			ask_delete(m.id, now.waiting == "failed")
 		end
 
 		-- What this row is, answered (issue #64): the entry's id and the
@@ -3311,8 +3388,8 @@ local function Transcript(props: Props): Node
 							pictures = props.sent_pictures,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						strip(m, state, hovered, answer),
-						waiting_line(state, props.on_retry, props.turn_state),
+						strip(m, state, hovered, answer, choose_delete),
+						waiting_line(state, props.on_retry, props.turn_state, choose_delete),
 					}
 					-- A bot's own reply (issue #55): its speaker card, with its work
 					-- and its one working state inside the same boundary.
@@ -3618,6 +3695,25 @@ local function Transcript(props: Props): Node
 			track = function(): number
 				return list.height or 0
 			end,
+		},
+		-- Deleting a person's message: asked once, then gone in the
+		-- transcript (and the doc, where every device and a restart keep it).
+		Dialog {
+			open = delete_open,
+			title = function(): string
+				return locale.s("ds.transcript.delete_title")
+			end,
+			body = function(): string
+				local target = delete_target:get()
+				return locale.s(if target and target.failed
+					then "ds.transcript.delete_failed_body"
+					else "ds.transcript.delete_body")
+			end,
+			tone = "danger",
+			confirm = {
+				label = locale.t("common.delete"),
+				on_click = confirm_delete,
+			},
 		},
 		-- What a selection offers.
 		ui.presence(function()

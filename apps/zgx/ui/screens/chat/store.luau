@@ -252,6 +252,15 @@ function M.remove_held(id: string, item: string, message: string?): any
 	return ui.call("chat.remove_held", { id = id, item = item, message = message })
 end
 
+-- One of the person's messages deleted: a failed prompt still pending here,
+-- or a message the chat's doc has (the engine removes it, so it syncs and a
+-- restart keeps it gone). A promise of whether it went.
+function M.delete_message(id: string, message: string): any
+	local call = ui.call("chat.delete_message", { id = id, message = message })
+	quietly(call)
+	return call
+end
+
 -- A prompt that wasn't delivered, sent again.
 function M.retry(id: string, message: string)
 	quietly(ui.call("chat.retry", { id = id, message = message }))

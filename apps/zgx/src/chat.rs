@@ -1538,6 +1538,14 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
         let v = pick(&args);
         { let allowed = crate::plugins::preview::refuse("chat.retry"); async move { allowed?; v.retry(args).await.map(|_| Value::Nil).map_err(String::from) } }
     });
+    // One of the person's messages deleted: `{ id, message }` → whether it
+    // went. A pending or outbox copy goes here; one the doc has is removed
+    // through `DeleteMessage`, so every device and a restart keep it gone.
+    let pick = which.clone();
+    host.async_action("chat.delete_message", move |args| {
+        let v = pick(&args);
+        { let allowed = crate::plugins::preview::refuse("chat.delete_message"); async move { allowed?; v.delete_message(args).await.map_err(String::from) } }
+    });
     // A send in this device's outbox (still uploading, or stopped) taken out
     // for good: `{ id, item, message? }` → whether it was there to take
     // ("unsupported": an engine from before it can).
@@ -3803,6 +3811,71 @@ impl View {
             self.publish_messages();
         }
         Ok(Value::Bool(removed))
+    }
+
+    /// Delete one of the person's messages. A prompt still pending here
+    /// (failed, or held in this device's outbox) goes without ever reaching
+    /// the transcript; one the doc already has is removed there, so the delete
+    /// syncs and survives a restart.
+    async fn delete_message(self: &Rc<Self>, args: Value) -> Result<Value, Outcome> {
+        let id = args.field("id").map(text).unwrap_or_default();
+        let message_id = args.field("message").map(text).unwrap_or_default();
+        if self.open_id().as_deref() != Some(&id) {
+            return Err("missing");
+        }
+        let held = {
+            let pending = self.pending.borrow();
+            pending
+                .get(&id)
+                .and_then(|prompts| prompts.iter().find(|p| p.id == message_id))
+                .is_some_and(|p| p.held)
+        };
+        if held {
+            // A send waiting in this device's outbox: take it out first, or
+            // it would come back the next time the outbox is followed.
+            let item = {
+                let open = self.open.borrow();
+                open.as_ref()
+                    .and_then(|open| {
+                        open.waiting
+                            .iter()
+                            .find(|w| w["message"].as_str() == Some(message_id.as_str()))
+                    })
+                    .and_then(|w| w["id"].as_str())
+                    .map(str::to_owned)
+            };
+            let Some(item) = item else {
+                return Err("missing");
+            };
+            let reply = engine::get()
+                .call("RemoveHeldSend", json!({ "chatId": id, "id": item }))
+                .await
+                .map_err(|e| held_removal_failure(&e))?;
+            if reply["removed"].as_bool() != Some(true) {
+                // It went out or was removed elsewhere; the outbox's next
+                // change tells the page where it stands.
+                return Ok(Value::Bool(false));
+            }
+        }
+        if self
+            .pending
+            .borrow()
+            .get(&id)
+            .is_some_and(|prompts| prompts.iter().any(|p| p.id == message_id))
+        {
+            self.forget_pending(&id, &message_id);
+            self.publish_messages();
+            return Ok(Value::Bool(true));
+        }
+        let reply = engine::get()
+            .call("DeleteMessage", json!({ "chatId": id, "messageId": message_id }))
+            .await
+            .map_err(|e| engine::outcome(&e))?;
+        let deleted = reply["deleted"].as_bool() == Some(true);
+        if deleted {
+            self.publish_messages();
+        }
+        Ok(Value::Bool(deleted))
     }
 
     /// A failed prompt sent again (its run as it was), sending meanwhile.
