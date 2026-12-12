@@ -40,6 +40,11 @@ pub(super) struct NewBotConversationArgs {
 
 #[derive(Deserialize)]
 pub(super) struct CreateThreadArgs {
+    /// `text` and `prompt` are accepted too: they are the field the other
+    /// chat-shaped tools take (`send_message` already aliases them), and a
+    /// caller that slips must not be pushed to `create_chat`, where the same
+    /// work gets no thread row and no result wake (issue #570).
+    #[serde(alias = "text", alias = "prompt")]
     brief: String,
     title: Option<String>,
     /// One of the bot's linked projects (id, unique id prefix, or its name):

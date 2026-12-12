@@ -586,7 +586,7 @@ fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: "create_chat",
-            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's Subagents and in its transcript's subagent block), a side chat (kind side: only when the person should treat it as a side conversation of their own), or a standalone session (kind chat, no parent). Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
+            description: "Create a child of your chat to delegate work to (kind subagent, the default when you speak from a chat or pass parent: listed under that chat's Subagents and in its transcript's subagent block), a side chat (kind side: only when the person should treat it as a side conversation of their own), or a standalone session (kind chat, no parent). In a bot's own conversation this is not how work is handed off: use `create_thread`, because only a thread has a row and wakes the bot with a `[result for …]` turn; a child chat made here reports nothing. Any connected provider works (see list_harnesses), whichever provider you run on. Delegation is one level deep: a chat that has a parent cannot create chats. With cloud, the chat runs on a Cloud machine of its own (any built-in agent), from a Cloud chat or a project with a GitHub repository. Select a project and/or device; catalogs are validated on that host. Optionally send a first prompt and wait for the reply. For parallel delegation use create_chats, or launch with wait=false and wait only after all chats have started.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -2752,6 +2752,20 @@ impl Tools {
             (Some(ChatKind::Side), true) => ChatKind::Side,
             (_, true) => ChatKind::Subagent,
         };
+        // A bot's own conversation does not delegate into an ordinary child
+        // chat: that child is in no thread row, so its end queues no result
+        // turn and the bot has to poll instead. Work belongs in `create_thread`
+        // (issue #570). A side conversation is still the person's, and a
+        // standalone session is a new place they talk to the bot.
+        if self.zeron.origin().bot_id.is_some()
+            && self.zeron.origin().collaboration.is_none()
+            && explicit_parent.is_none()
+            && kind == ChatKind::Subagent
+        {
+            anyhow::bail!(
+                "A bot's own conversation does not start child chats: work belongs in `create_thread`, whose result comes back as a `[result for …]` turn. A child chat made here reports nothing. Use `kind: \"side\"` only for a side conversation of the person's, or `new_bot_conversation` for a new conversation of your own."
+            );
+        }
 
         // Delegation is one level deep: a chat that has a parent never
         // creates chats, and a new chat's parent is a top-level chat.
@@ -7723,6 +7737,65 @@ mod tests {
             assert_eq!(method, methods::CANCEL_REPLY);
             // Signed by this conversation, whatever the model asked.
             assert_eq!(params["fromChatId"], "ada-chat");
+        }
+    }
+
+    /// A caller that writes `text` (or `prompt`) instead of `brief` still
+    /// starts the thread it meant (issue #570). The slip used to be a schema
+    /// error, and the model that hit it reached for `create_chat`, where the
+    /// same work has no thread row and no `[result for …]` wake.
+    #[tokio::test]
+    async fn create_thread_accepts_text_and_prompt_as_the_brief() {
+        let world = Arc::new(World::default());
+        let bot = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        for field in ["text", "prompt"] {
+            let started = bot
+                .call("create_thread", json!({ field: "fix the failing parser test" }))
+                .await
+                .expect("a chat-shaped brief field is the brief");
+            assert_eq!(started["thread"]["childChatId"], "chat-child-9", "{started}");
+        }
+        let writes = world.writes.lock().unwrap();
+        let briefs: Vec<&str> = writes
+            .iter()
+            .filter(|(method, _)| method == methods::SPAWN_BOT_THREAD)
+            .filter_map(|(_, params)| params["brief"].as_str())
+            .collect();
+        assert_eq!(
+            briefs,
+            vec!["fix the failing parser test", "fix the failing parser test"],
+            "both aliases travel as `brief`"
+        );
+    }
+
+    /// A bot's own conversation cannot make an ordinary child chat out of
+    /// work: that child is in no thread row, so nothing queues its result and
+    /// the bot polls instead. The refusal names the right tool (issue #570).
+    #[tokio::test]
+    async fn a_bot_conversation_refuses_an_untracked_child_chat() {
+        let world = Arc::new(World::default());
+        let bot = agent_tools(
+            world,
+            Origin {
+                chat_id: Some("chat-alpha-1".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        for args in [
+            json!({ "prompt": "review the pull request" }),
+            json!({ "kind": "subagent", "prompt": "review the pull request" }),
+        ] {
+            let error = bot.call("create_chat", args).await.unwrap_err();
+            assert!(error.contains("create_thread"), "{error}");
+            assert!(error.contains("reports nothing"), "{error}");
         }
     }
 
