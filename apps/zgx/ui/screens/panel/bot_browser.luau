@@ -12,11 +12,17 @@
 -- as they happen and can take the page over with the browser tab's own
 -- toggle.
 --
+-- A row's × ends the bot's tab itself (issue #565) — the page the bot works
+-- in, not a viewer of it: the person is the owner, so what they close is the
+-- tab. It is the call a bot's own `close` makes (`browser_api.close_tab`),
+-- and the bot's next call naming that tab is answered there is no such tab.
+--
 -- Nothing here opens a tab by itself: a row exists because a bot opened one.
 --
 --   BotBrowser.List { id, scope, open_bot }
 --   BotBrowser.title()   what the section is called
 
+local IconButton = require("@ds/icon_button").IconButton
 local PanelHome = require("@ds/panel_home")
 local api = require("@app/screens/panel/browser_api")
 
@@ -89,6 +95,77 @@ M.List = ui.component(function(props: Props): Node
 		end
 	end
 
+	-- (The person's × on a row: the bot's tab itself ends, not a viewer's copy
+	-- of it. The list asks again at once rather than waiting for its poll, so
+	-- the row goes as the close lands.)
+	local function close_row(row: any)
+		api.close_tab(row, function()
+			ask()
+		end)
+	end
+
+	-- One row: the page, whose thread or task it is, and the × that ends it.
+	-- (Its own component, through `ui.each`: what shows the × is that row's
+	-- own — the pointer's place or the keyboard's.)
+	local function tab_row(row: any): Node
+		local hovered = ui.use_state(false)
+		local close_focused = ui.use_state(false)
+		local owner = tostring(row.owner or "")
+		local title = if type(row.title) == "string" and row.title ~= "" then row.title else owner
+		local page = if type(row.pageTitle) == "string" and row.pageTitle ~= "" then row.pageTitle else nil
+		local url = if type(row.url) == "string" then row.url else ""
+		local site = api.host_of(url) or url
+		local kind = if row.isTask
+			then ui.t("panel.bot_browser.task"):get()
+			else ui.t("panel.bot_browser.thread"):get()
+		local web = tostring(row.web or row.id)
+		return PanelHome.Row {
+			id = `panel-bot-browser-tab-{web}`,
+			icon = "global",
+			label = if page then page else site,
+			trail = ui.row {
+				gap = "$space.1",
+				items = "center",
+				ui.text {
+					`{title} · {kind}`,
+					text_size = "$font.size.xs",
+					color = "$text.tertiary",
+					shrink = 0,
+				},
+				-- (The tab's own ×, standing where the panel's tab strip keeps
+				-- it: quiet, and there under the pointer or with the keyboard on
+				-- it, its box held either way so nothing moves.)
+				IconButton {
+					id = `panel-bot-browser-close-{web}`,
+					icon = "close",
+					label = ui.t("panel.bot_browser.close"),
+					tooltip_side = "left",
+					size = "sm",
+					tone = "quiet",
+					opacity = function(): number
+						return if hovered:get() or close_focused:get() then 1 else 0
+					end,
+					on_focus = function()
+						close_focused:set(true)
+					end,
+					on_blur = function()
+						close_focused:set(false)
+					end,
+					on_click = function()
+						close_row(row)
+					end,
+				},
+			},
+			tooltip = if url ~= "" then url else title,
+			on_hover = function(inside: boolean)
+				hovered:set(inside)
+			end,
+			on_click = function()
+				open_row(row)
+			end,
+		}
+	end
+
 	local function chooser(asked_now: boolean, list: { any }?, failed_now: boolean): Node
 		local box: { [any]: any } = {
 			id = `panel-bot-browser-{id}`,
@@ -127,32 +204,13 @@ M.List = ui.component(function(props: Props): Node
 			})
 			return ui.column(box)
 		end
-		for index, row in list or {} do
-			local owner = tostring(row.owner or "")
-			local title = if type(row.title) == "string" and row.title ~= "" then row.title else owner
-			local page = if type(row.pageTitle) == "string" and row.pageTitle ~= "" then row.pageTitle else nil
-			local url = if type(row.url) == "string" then row.url else ""
-			local site = api.host_of(url) or url
-			local kind = if row.isTask
-				then ui.t("panel.bot_browser.task"):get()
-				else ui.t("panel.bot_browser.thread"):get()
-			local web = tostring(row.web or row.id or index)
-			table.insert(box, PanelHome.Row {
-				id = `panel-bot-browser-tab-{web}`,
-				icon = "global",
-				label = if page then page else site,
-				trail = ui.text {
-					`{title} · {kind}`,
-					text_size = "$font.size.xs",
-					color = "$text.tertiary",
-					shrink = 0,
-				},
-				tooltip = if url ~= "" then url else title,
-				on_click = function()
-					open_row(row)
-				end,
-			})
-		end
+		table.insert(box, ui.each(list or {}, tab_row, {
+			key = function(row: any): string
+				return tostring(row.web or row.id)
+			end,
+			w_full = true,
+			gap = "$space.1",
+		}))
 		return ui.column(box)
 	end
 

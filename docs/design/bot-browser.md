@@ -152,6 +152,16 @@ hidden mount keeps it running (`browser_bot.luau`'s `host`), with the bot's
 work, which is what lets a bot's `snapshot` answer in a chat that is not in
 front (issue #492).
 
+A row's × ends the bot's own tab, not a viewer of it (issue #565): the person
+is the owner, so what they close is the page the bot works in. That is the
+same call a bot's own `close` makes — `Browser {action = "close"}`, asked of
+the app's registry through `browser.call` (`browser_api.close_tab`) — so
+there is one close path rather than a person's and a bot's. The page goes
+with the tab, and the bot's next call naming it is refused by name
+(`BrowserError::NoSuchTab`), which is how a bot learns the person closed it:
+the recovery is the one it already has for a page that is not there. The ×
+shows under the row's pointer, as the panel's tab strip shows its own.
+
 `BrowserTabs` is the app's read; an agent gets its own chat's `Browser` list
 and is refused the whole window. The door's `ALL_OWNERS` is only a name the
 app sends over the same bearer, so it grants nothing a bot's call can use.

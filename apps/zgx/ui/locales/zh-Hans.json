@@ -4117,6 +4117,7 @@
       "empty_title": "没有机器人在使用浏览器",
       "empty_thread_title": "这个线程没有浏览器标签页",
       "error_title": "无法读取机器人标签页",
+      "close": "关闭此机器人标签页",
       "task": "任务",
       "thread": "线程"
     },

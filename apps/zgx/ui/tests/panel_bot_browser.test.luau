@@ -59,6 +59,34 @@ test("a row opens the bot's own page with its owner in the list", function()
 	expect(calls(app)).never.to_contain("close:bot-chata-1")
 end)
 
+test("a row's × ends the bot's own tab, and its row goes", function()
+	local app = mount("panel_fixture.luau")
+	app:resize(900, 640)
+	app:frames(10)
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:set_state("test_browser_tabs", {
+		{ id = "tab-1", web = "bot-chata-1", owner = "chat-a", title = "Thread A", url = "https://a.test/", pageTitle = "A" },
+		{ id = "tab-2", web = "bot-chatb-1", owner = "chat-b", title = "Thread B", url = "https://b.test/", pageTitle = "B" },
+	})
+	app:command("test.open_bot_browser")
+	app:frames(10)
+	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 5000 })).to_be(true)
+	-- (The × is the row's own, there under the pointer as a panel tab's is;
+	-- what a person reaches once the row is hovered.)
+	app:hover("#panel-bot-browser-tab-bot-chata-1")
+	app:frames(4)
+	app:click("#panel-bot-browser-close-bot-chata-1")
+	app:frames(10)
+	-- (The bot's tab itself, not a viewer of it: the person is the owner, so
+	-- the × is the call the bot's own `close` makes, naming that tab.)
+	expect(app:state("test_browser_closed")).to_be("tab-1")
+	-- (And the row goes with it — the list is the tabs that exist — while
+	-- another chat's stays. Nothing was opened on the way.)
+	expect(app:has("#panel-bot-browser-tab-bot-chata-1")).to_be(false)
+	expect(app:has("#panel-bot-browser-tab-bot-chatb-1")).to_be(true)
+	expect(calls(app)).never.to_contain("web:bot-chata-1")
+end)
+
 test("a thread's list shows its own tabs alone", function()
 	local app = mount("panel_fixture.luau")
 	app:resize(900, 640)
