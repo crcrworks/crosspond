@@ -17,6 +17,15 @@
 --                                 with the task/thread each belongs to
 --                                 (the engine's `BrowserTabs`, issue #535):
 --                                 never opens or starts one
+--   api.tabs_after(on_rows, on_failure)  `api.tabs` with its answer's
+--                                 handlers attached; false when there was no
+--                                 promise to attach them to
+--   api.close_tab(row, on_closed)  the person ends one of the bots' tabs: the
+--                                 call a bot's own `close` makes
+--                                 (`Browser {action = "close"}`), asked of
+--                                 the app's registry; the page goes, and the
+--                                 bot's next call on that tab is told there
+--                                 is no such tab
 --   api.allowed(url)            an http(s) address with a host and no credentials
 --   api.host_of(url)            its host, for a title with none
 --   api.changed(web, url)       the page navigated, or its DOM moved on: the
@@ -242,6 +251,43 @@ function M.tabs_after(on_rows: (any) -> (), on_failure: ((any) -> ())?): boolean
 		pending:after(on_rows, on_failure)
 	end)
 	return attached
+end
+
+-- One of the bots' tabs ended by the person (the Browser start page's ×):
+-- the same call a bot's own `close` makes — `Browser {action = "close"}`,
+-- through the engine's door to the app's registry (`browser.call`) — so
+-- there is one close path, not a person's and a bot's. The tab's page ends
+-- with it, and the bot's next call naming that tab is answered
+-- `BrowserError::NoSuchTab`: how it learns the person closed it.
+--
+-- `on_closed` runs once the registry answered (an answer either way: the
+-- list asks again, and a close the host refused leaves its row). False when
+-- there was no call to make (a row with no owner or no id).
+function M.close_tab(row: any, on_closed: (() -> ())?): boolean
+	local owner = if type(row) == "table" and type(row.owner) == "string" then row.owner else ""
+	local tab = if type(row) == "table" and row.id ~= nil then tostring(row.id) else ""
+	if owner == "" or tab == "" then
+		return false
+	end
+	-- (A host with no `browser.call` handler throws from `ui.call` itself, as
+	-- `BrowserTabs` does (issue #541); the promise's shape says nothing.
+	-- Issue #549.)
+	local ok, pending = pcall(function()
+		return ui.call("browser.call", { owner = owner, action = "close", tab = tab })
+	end)
+	if not ok or pending == nil then
+		return false
+	end
+	if on_closed then
+		pcall(function()
+			pending:after(function()
+				on_closed()
+			end, function()
+				on_closed()
+			end)
+		end)
+	end
+	return true
 end
 
 function M.allowed(url: string): boolean

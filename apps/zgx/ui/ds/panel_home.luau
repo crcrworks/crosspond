@@ -8,7 +8,10 @@
 -- edit button) is cornered concentrically with it.
 --
 --   PanelHome.Row { icon = name | Node, label, trail?, on_click?, id?,
---                   tooltip?, tone? }     a row: interactive with `on_click`
+--                   tooltip?, tone?, on_hover? }     a row: interactive with
+--                                         `on_click`; `on_hover` tells it
+--                                         whether the pointer is on it (a
+--                                         row's × shows under the pointer)
 --   PanelHome.Choice { id, icon, label, key, on_click }   what opens here,
 --                                         its key's cap at its end
 --   PanelHome.Heading { label, trail? }   a part's title
@@ -80,6 +83,9 @@ export type RowProps = {
 	lead: Node?,
 	class: string?,
 	h: number?,
+	-- Whether the pointer is on the row: what shows under it (`trail`'s own
+	-- control, as a tab's × does).
+	on_hover: ((inside: boolean) -> ())?,
 }
 
 local function glyph(icon: (Icon.Name | Node)?, lead: Node?, muted: boolean): Node
@@ -137,6 +143,9 @@ function M.Row(props: RowProps): Node
 		end
 	else
 		box.label = props.name or props.label
+	end
+	if props.on_hover then
+		box.on_hover = props.on_hover
 	end
 	if props.tooltip then
 		box.tooltip = if type(props.tooltip) == "function" then Tooltip { props.tooltip :: any } else props.tooltip

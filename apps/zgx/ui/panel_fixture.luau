@@ -382,6 +382,25 @@ bapi.tabs = function(): any
 		end)
 	end)
 end
+-- A row's × (issue #565): what the person ended, and the list the next read
+-- answers — the tab it closed is not in it (`test_browser_closed` says which
+-- tab's id the page asked to close).
+local browser_closed = ui.state("test_browser_closed", "")
+bapi.close_tab = function(row: any, on_closed: (() -> ())?): boolean
+	local id = if type(row) == "table" then tostring(row.id or "") else ""
+	browser_closed:set(id)
+	local kept: { any } = {}
+	for _, r in browser_rows:peek() do
+		if tostring(r.id) ~= id then
+			table.insert(kept, r)
+		end
+	end
+	browser_rows:set(kept)
+	if on_closed then
+		on_closed()
+	end
+	return id ~= ""
+end
 
 -- The desktop tab's host, stood in for (ui/desktop_fixture.luau): a machine
 -- whose stage and size the test sets, and whose input calls it reads.

@@ -39,7 +39,9 @@ the contract; this is the loop it assumes and the habits that keep it short.
   retry with the ref it gives; a second failure means the page is not what you
   think it is — re-read the goal, not the snapshot.
 - A tab with no page (`NoPage`) wants `open` or `navigate` once, then a
-  snapshot. The page may have been closed by the person.
+  snapshot. A tab that is gone (`NoSuchTab`) may have been closed by the
+  person, from the Browser's Bot tabs list or a viewer: open a fresh one if the
+  work still needs a page, and say in the chat which one went.
 
 ## What is not yours
 

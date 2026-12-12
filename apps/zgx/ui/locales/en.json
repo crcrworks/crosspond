@@ -4087,6 +4087,7 @@
       "empty_title": "No bot is using the browser",
       "empty_thread_title": "This thread has no browser tab",
       "error_title": "Could not read the bot tabs",
+      "close": "Close this bot tab",
       "task": "task",
       "thread": "thread"
     },
