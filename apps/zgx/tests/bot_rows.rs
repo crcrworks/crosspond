@@ -1,8 +1,9 @@
 //! The bots' section of the sidebar renders its rows (ADR 0009), on the
 //! shell's own fixture (ui/shell_fixture.luau): a row per bot under the
 //! "Bots" heading for the bots there at start and for one made while the app
-//! runs, a click opening the bot's conversation, and the row wearing its
-//! conversation's state.
+//! runs, a click opening the bot's Dashboard, and every chat's state and
+//! unread count on its own chat row rather than copied onto the bot's row
+//! (issue #575).
 //!
 //! The shell hands `ds.Sidebar` a **computed** (`screens/shell/sidebar`'s
 //! `bots`, a `ui.computed`), which is a state userdata rather than a list:
@@ -113,9 +114,9 @@ fn the_bots_there_at_start_are_rows_in_the_bots_section() {
 fn a_bot_row_is_one_line_tall_with_its_content_centred() {
     let mut app = shell_with_bots();
     // (Issue #22. A bot's row is an activity row's height, not a session's
-    // two-line one, and what it holds — its name, its state's glyph, its
-    // corner — sits across its middle rather than at its top. Its name is
-    // its whole identity (issue #349): its handle is not beside it.)
+    // two-line one, and what it holds — its name, where it runs, its `+` —
+    // sits across its middle rather than at its top. Its name is its whole
+    // identity (issue #349): its handle is not beside it.)
     for name in ["Sora", "Umi"] {
         let at = row(&mut app, name).unwrap_or_else(|| panic!("no row for {name}:\n{}", app.tree()));
         let row_id = app
@@ -202,7 +203,7 @@ fn handles_in(app: &mut TestApp, name: &str) -> Vec<String> {
 fn a_bot_row_says_its_name_and_no_handle() {
     // (Issue #349. The `@handle` beside the name said the same bot again and
     // took the width the name needs: the row is its name, and what trails it
-    // — where it runs, its state, its unread count, its threads, its `+`.)
+    // — where it runs, its `+` (issues #545, #575).)
     let mut app = shell_with_bot_rows();
     for name in ["Sora", "Umi", "Nimbus Collective Archive Assistant"] {
         let at = name_at(&mut app, name);
@@ -218,8 +219,8 @@ fn a_bot_row_says_its_name_and_no_handle() {
             "{name}'s name stays in its row: {at:?} vs {row_at:?}"
         );
     }
-    // (The name has the head of the row to itself: what trails it — its
-    // state's glyph, its unread count, its `+` — keeps the far edge.)
+    // (The name has the head of the row to itself: what trails it — where it
+    // runs, its `+` — keeps the far edge.)
     let sora = name_at(&mut app, "Sora");
     let plus = app.bounds(&format!("{sora_row} >> #bot-new-chat-sora", sora_row = row_of("Sora")));
     assert!(sora.x + sora.width <= plus.x, "the name is before the `+`: {sora:?} vs {plus:?}");
@@ -228,9 +229,8 @@ fn a_bot_row_says_its_name_and_no_handle() {
 #[test]
 fn a_bots_name_holds_the_head_of_its_row_through_every_state() {
     // (Issues #104, #349: idle, working, waiting, asking, failed, done, and
-    // with threads running in its conversation — each trails the row with
-    // marks of its own width, and none of them moves the name off the row's
-    // head.)
+    // with threads running in its conversation — each is its chat's mark, and
+    // none of them moves the bot's name off the row's head.)
     let mut app = shell_with_bot_rows();
     let umi = name_at(&mut app, "Umi");
     let mut seen = vec![];
@@ -364,58 +364,60 @@ fn a_click_on_a_bot_opens_its_dashboard() {
 }
 
 #[test]
-fn a_rows_state_is_its_conversations() {
+fn a_bot_rows_state_is_its_chats() {
     let mut app = shell_with_bots();
-    // (Sora's conversation, made working: its own chat row, as the host
-    // publishes it. The row's corner wears its state's ring, and no word says
-    // it beside the glyph (issue #249) — the corner carries the state's name
-    // itself, as a chat row's corner does, so a reader still hears it.)
+    // (Issue #575: Sora's conversation is working, and that is its own chat
+    // row's state — not the bot's row's. The chat's corner wears the state's
+    // ring and names it for a reader that cannot see the glyph; the bot's row
+    // has no corner of its own.)
     assert!(app.host.run_command("fixture.sora_working"), "no command fixture.sora_working");
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
     assert!(row(&mut app, "Sora").is_some(), "{}", app.tree());
     let sora = row_of("Sora");
-    let corner = format!("{sora} >> #bot-corner-sora");
+    let chat = chat_row_of("bot-sora");
     assert!(
-        app.find(&format!("{sora} >> role:text \"Working\"")).is_none(),
+        app.find(&format!("{sora} >> #bot-corner-sora")).is_none(),
+        "the bot's row has no state corner:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find(&format!("{sora} >> role:group \"Working\"")).is_none(),
+        "the bot's row copies no state from its chat:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find(&format!("{chat} >> role:group \"Working\"")).is_some(),
+        "the chat row names the state it draws:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find(&format!("{chat} >> role:text \"Working\"")).is_none(),
         "the state is its glyph, not a word beside it:\n{}",
         app.tree()
     );
-    assert!(
-        app.find(&format!("{sora} >> role:group \"Working\"")).is_some(),
-        "the corner names the state it draws:\n{}",
-        app.tree()
-    );
-    let held = app
-        .find(&corner)
-        .unwrap_or_else(|| panic!("no corner on Sora's row:\n{}", app.tree()));
-    assert!(
-        !app.ui.scene.borrow().children(held).is_empty(),
-        "the working ring stands in the corner:\n{}",
-        app.tree()
-    );
-    // Asking, the row's corner says that instead — the state's own glyph in
-    // the same 14-point slot — and still no word.
+    // Asking, the chat's corner says that instead — the state's own glyph in
+    // the same 16-point slot — and still no word, on either row.
     assert!(app.host.run_command("fixture.sora_input"), "no command fixture.sora_input");
     app.frames(20);
     assert!(
-        app.find(&format!("{sora} >> role:text \"Input\"")).is_none(),
+        app.find(&format!("{chat} >> role:text \"Input\"")).is_none(),
         "the glyph follows the conversation, not a word:\n{}",
         app.tree()
     );
     assert!(
-        app.find(&format!("{corner} >> role:img")).is_some(),
-        "the asking glyph stands in the corner:\n{}",
+        app.find(&format!("{chat} >> role:group \"Awaiting Input\" >> role:img")).is_some(),
+        "the asking glyph stands in the chat's corner:\n{}",
         app.tree()
     );
     assert!(
-        app.find(&format!("{sora} >> role:group \"Awaiting Input\"")).is_some(),
-        "the corner's name follows the state:\n{}",
+        app.find(&format!("{sora} >> role:group \"Awaiting Input\"")).is_none(),
+        "the bot's row still says no state:\n{}",
         app.tree()
     );
     assert!(
-        (app.bounds(&corner).width - 14.).abs() < 1.,
-        "the corner keeps its 14-point slot:\n{}",
+        (app.bounds(&format!("{chat} >> role:group \"Awaiting Input\"")).width - 16.).abs() < 1.,
+        "the chat's corner keeps its 16-point slot:\n{}",
         app.tree()
     );
 }
@@ -451,11 +453,10 @@ fn a_bot_rows_threads_are_its_chats_to_say() {
 
 #[test]
 fn a_bot_rows_context_is_not_a_ring() {
-    // (Issue #59. The open conversation reports its context, as the chat's
-    // row carries it, and the bot's row wears no ring for it: the row is its
-    // avatar, name, state, unread count and `+`. The ring was the row's only
-    // canvas; its state's glyph (a shader while working, an SVG when done)
-    // and its badge stay.)
+    // (Issue #59. The open conversation reports its context, and the bot's row
+    // draws no ring for it: the row is its avatar, name, where it runs and its
+    // `+`. Since issues #545 and #575 the state and unread count are its
+    // chat's, not the bot row's.)
     let mut app = shell_with_bots();
     app.click("#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"");
     app.frames(20);
@@ -463,17 +464,14 @@ fn a_bot_rows_context_is_not_a_ring() {
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
     let sora = "#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"";
-    // (Its state is still the row's, drawn as its glyph alone: the corner's
-    // ring takes nothing else with it, and no word joins it (issue #249).)
-    let corner = format!("{sora} >> #bot-corner-sora");
     assert!(
-        app.find(&format!("{sora} >> role:text \"Working\"")).is_none(),
-        "no word says the state beside its glyph:\n{}",
+        app.find(&format!("{sora} >> #bot-corner-sora")).is_none(),
+        "the bot's row has no corner to draw a context ring on:\n{}",
         app.tree()
     );
     assert!(
-        (app.bounds(&corner).width - 14.).abs() < 1.,
-        "the corner's 14-point slot stands:\n{}",
+        app.find(&format!("{} >> role:group \"Working\"", chat_row_of("bot-sora"))).is_some(),
+        "its chat row still says the state:\n{}",
         app.tree()
     );
     let row_id = app.find(sora).unwrap_or_else(|| panic!("no row for Sora:\n{}", app.tree()));
@@ -502,16 +500,22 @@ fn a_bot_conversation_is_not_a_chat_of_the_activity_list() {
         .expect("the activity view's state");
     app.frames(40);
     assert!(app.error().is_none(), "{:?}", app.error());
-    let sidebar = "#shell-sidebar";
+    let sidebar = "#shell-sidebar >> #sidebar";
     for gone in ["Sora's conversation", "Umi's conversation"] {
         assert!(
             app.find(&format!("{sidebar} >> role:button \"{gone}\"")).is_none(),
-            "{gone} belongs to its bot's row only:\n{}",
+            "{gone} belongs under its bot's row, not in the Activity list:\n{}",
             app.tree()
         );
     }
-    // (The bots' own rows are there, and so is every ordinary chat.)
+    // (The bots' own rows are there, their chats hang under them, and so is
+    // every ordinary chat.)
     assert!(row(&mut app, "Sora").is_some(), "{}", app.tree());
+    assert!(
+        app.find(&chat_row_of("bot-sora")).is_some(),
+        "the bot's chat is under its row:\n{}",
+        app.tree()
+    );
     assert!(
         app.find(&format!("{sidebar} >> role:button \"Write the docs\"")).is_some(),
         "the person's chats are untouched:\n{}",
@@ -550,24 +554,26 @@ fn count_kind(app: &TestApp, root: zgx::scene::NodeId, kind: fn(&zgx::scene::Nod
 }
 
 #[test]
-fn a_bots_corner_glyph_follows_its_state_in_place() {
+fn a_bot_chats_corner_glyph_follows_its_state_in_place() {
     // (Issue #161: the corner read its kind once, as the row was built, so a
-    // bot first seen working wore its ring forever — done's check joined it
-    // and no word was needed for the change. The glyph follows the state
-    // now, and it is the row's only word on it (issue #249).)
+    // chat first seen working wore its ring forever — done's check joined it
+    // and no word was needed for the change. The glyph follows the state now,
+    // and it is the row's only word on it (issue #249). Since issue #575 it is
+    // the chat's own row, not the bot's above it.)
     let mut app = shell_with_bots();
-    let sora = row_of("Sora");
-    let id = app.find(&sora).unwrap_or_else(|| panic!("no row for Sora:\n{}", app.tree()));
+    let chat = chat_row_of("bot-sora");
+    let id = app.find(&chat).unwrap_or_else(|| panic!("no chat row for Sora:\n{}", app.tree()));
     let svg = |kind: &zgx::scene::NodeKind| matches!(kind, zgx::scene::NodeKind::Svg(_));
     let working = count_kind(&app, id, svg);
     assert!(app.host.run_command("fixture.sora_done"), "no command fixture.sora_done");
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
     assert!(
-        app.find(&format!("{sora} >> role:text \"Done\"")).is_none(),
+        app.find(&format!("{chat} >> role:text \"Done\"")).is_none(),
         "the check says done; no word joins it:\n{}",
         app.tree()
     );
+    let id = app.find(&chat).unwrap_or_else(|| panic!("no chat row for Sora after done:\n{}", app.tree()));
     let done = count_kind(&app, id, svg);
     assert_eq!(
         done,
@@ -578,26 +584,33 @@ fn a_bots_corner_glyph_follows_its_state_in_place() {
 }
 
 #[test]
-fn a_bot_row_says_how_many_messages_wait_unread() {
-    // (Issue #161: the engine counts a chat's unread messages on its row, so
-    // a bot's row says how many wait, clamped as every count pill clamps.)
+fn a_bot_rows_chats_say_how_many_messages_wait_unread() {
+    // (Issue #161: the engine counts a chat's unread messages on its row, and
+    // issue #575 says the chat row is where they are read — the bot's row
+    // copies none.)
     let mut app = shell_with_bots();
-    let sora = "#shell-sidebar >> #sidebar-bots >> role:button \"Sora\"";
+    let sora = row_of("Sora");
+    let chat = chat_row_of("bot-sora");
     assert!(
         app.find(&format!("{sora} >> \"unread message\"")).is_none(),
-        "nothing waits yet:\n{}",
+        "nothing waits yet, and no count on the bot's row:\n{}",
         app.tree()
     );
     assert!(app.host.run_command("fixture.unread"), "no command fixture.unread");
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
     assert!(
-        app.find(&format!("{sora} >> \"120 unread messages\"")).is_some(),
-        "the bot's unread count, beside its state:\n{}",
+        app.find(&format!("{sora} >> \"unread message\"")).is_none(),
+        "the bot's row copies no unread count:\n{}",
         app.tree()
     );
     assert!(
-        app.find(&format!("{sora} >> \"99+\"")).is_some(),
+        app.find(&format!("{chat} >> \"120 unread messages\"")).is_some(),
+        "the chat's unread count sits on the chat's row:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find(&format!("{chat} >> \"99+\"")).is_some(),
         "past 99 the pill says 99+, as every count does:\n{}",
         app.tree()
     );
@@ -640,24 +653,53 @@ fn a_rows_thread_count_stands_beside_its_background_mark() {
 }
 
 #[test]
-fn a_waiting_bot_wears_the_backgrounds_mark_not_the_working_ring() {
+fn a_waiting_bot_chat_wears_the_backgrounds_mark_not_the_working_ring() {
     // (Issue #233: a chat waiting on its background threads wears the
     // background treatment — a layered glyph in its own hue — where working
-    // keeps its ring.)
+    // keeps its ring. Since issue #575 the mark is the chat row's, not the
+    // bot row's above it.)
     let mut app = shell_with_bots();
-    let sora = row_of("Sora");
+    let chat = chat_row_of("bot-sora");
     assert!(app.host.run_command("fixture.sora_waiting"), "no command fixture.sora_waiting");
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
-    let corner = format!("{sora} >> #bot-corner-sora");
-    let id = app.find(&corner).unwrap_or_else(|| panic!("no corner on Sora's row:\n{}", app.tree()));
+    assert!(
+        app.find(&format!("{} >> #bot-corner-sora", row_of("Sora"))).is_none(),
+        "the bot's row has no state corner:\n{}",
+        app.tree()
+    );
+    let corner = format!("{chat} >> role:group \"Waiting\"");
+    let id = app.find(&corner).unwrap_or_else(|| panic!("no waiting corner on Sora's chat:\n{}", app.tree()));
     let svg = count_kind(&app, id, |kind| matches!(kind, zgx::scene::NodeKind::Svg(_)));
     let shader = count_kind(&app, id, draws_shader);
     assert_eq!(shader, 0, "waiting draws no working ring:\n{}", app.tree());
     assert_eq!(svg, 1, "waiting draws the background's glyph:\n{}", app.tree());
     assert!(
-        app.find(&format!("{sora} >> role:group \"Waiting\"")).is_some(),
-        "the corner still names the state:\n{}",
+        app.find(&format!("{chat} >> role:group \"Waiting\"")).is_some(),
+        "the chat's corner still names the state:\n{}",
         app.tree()
     );
+}
+
+#[test]
+fn a_bot_row_never_borrows_the_id_smallest_chats_state_or_unread() {
+    // (Issue #575. `fixture.bot_chat_order`'s id-smallest chat is the oldest
+    // and working with 7 unread; its newest is asking with 3. A bot row that
+    // copied `row.chats[1]` would show the old chat's marks, and after a
+    // sort-by-updated it might show the newest's. Under the preferred policy
+    // it shows neither: only the chat rows say state and unread.)
+    let mut app = shell();
+    assert!(app.host.run_command("fixture.bot_chat_order"), "no command fixture.bot_chat_order");
+    app.frames(20);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    let umi = row_of("Umi");
+    assert!(app.find(&format!("{umi} >> \"unread message\"")).is_none(), "the bot's row has no unread count:\n{}", app.tree());
+    assert!(app.find(&format!("{umi} >> #bot-corner-umi")).is_none(), "the bot's row has no state corner:\n{}", app.tree());
+    assert!(app.find(&format!("{umi} >> role:group \"Working\"")).is_none(), "the bot's row does not borrow the old chat's state:\n{}", app.tree());
+    assert!(app.find(&format!("{umi} >> role:group \"Awaiting Input\"")).is_none(), "the bot's row does not borrow the newest chat's state:\n{}", app.tree());
+    // (The chats themselves still say what they are.)
+    assert!(app.find(&format!("{} >> \"7 unread messages\"", chat_row_of("bot-umi"))).is_some(), "the oldest chat's own unread count:\n{}", app.tree());
+    assert!(app.find(&format!("{} >> role:group \"Working\"", chat_row_of("bot-umi"))).is_some(), "the oldest chat's own state:\n{}", app.tree());
+    assert!(app.find(&format!("{} >> \"3 unread messages\"", chat_row_of("bot-umi-3"))).is_some(), "the newest chat's own unread count:\n{}", app.tree());
+    assert!(app.find(&format!("{} >> role:group \"Awaiting Input\"", chat_row_of("bot-umi-3"))).is_some(), "the newest chat's own state:\n{}", app.tree());
 }

@@ -205,10 +205,13 @@ then removes the main conversation's role in a later phase.
     "Main conversation". The Dashboard's header loses its main-chat link
     (`#bot-dashboard-main-chat`), its chat list loses the `main` mark and the
     page data's `main` flag, and `sessions.open_bot` is documented as the
-    legacy lookup it is. The bot's row still speaks for the newest chat it has
-    (its state, unread count and running threads), as a single-chat bot always
-    did. The background chat appears in none of them; the Dashboard's Threads
-    list still shows the threads it holds, because those are the bot's work.
+    legacy lookup it is. The bot's row is its identity and the way into its
+    Dashboard, not a conversation: it carries no chat's state, unread count or
+    running threads (issues #545, #575). Every chat is a row under it and says
+    its own; a bot with no visible chat shows no state, and its work is read on
+    its Dashboard. The background chat appears in none of them; the Dashboard's
+    Threads list still shows the threads it holds, because those are the bot's
+    work.
 
 ## Consequences
 
@@ -248,7 +251,23 @@ then removes the main conversation's role in a later phase.
 Phase 3 makes every chat of a bot a row under it, so the count the row copied
 from its newest chat (item 14 above) was drawn twice a few points apart — the
 bot's row and the chat row under it saying the same number, which reads as two
-pieces of work. The bot's row keeps the state and the unread count it speaks
-for and drops the running-thread count: the count is the conversation's that
-runs the threads, so the row that carries it is that chat's (`ds/bot_row`'s
-chat row, `SessionRow.subagents`), never the bot's as well.
+pieces of work. The bot's row drops the running-thread count: the count is the
+conversation's that runs the threads, so the row that carries it is that chat's
+(`ds/bot_row`'s chat row, `SessionRow.subagents`), never the bot's as well.
+The state and unread count were left for the follow-up that became issue #575.
+
+## Amendment (issue #575): the bot's row keeps no chat's state or unread
+
+#545 left the row's copies of its lead chat's state and unread count, and the
+lead it copied was `row.chats[1]` — the id-lexicographically smallest chat,
+not the newest one item 14 promised. Since every chat is a row under the bot,
+that state glyph and unread badge were drawn a second time a few points from
+the chat row that owns them, and an old idle chat could lend its marks to the
+bot while the newest active chat sat below with different ones.
+
+The bot's row now duplicates neither mark. It is the bot's avatar, name and
+`+`: an identity and an entry point to its Dashboard, not a conversation. Every
+chat row says its own state, unread count and running threads. A bot with no
+visible chat shows no state at all; its background work is read on its
+Dashboard. The sidebar no longer picks a lead chat, by id order or by
+`updated`, so the id-smallest-chat bug cannot come back.
