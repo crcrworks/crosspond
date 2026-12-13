@@ -1,25 +1,29 @@
 import UIKit
 
-/// A bot's row on the home page: its monogram, name and `@handle`, where it
-/// runs (and how many threads it has under way), and — at the trailing edge —
-/// what it is doing and the one count that needs the person.
+/// A bot's row on the home page: its seed-drawn wash, name and `@handle`,
+/// where it runs (and how many threads it has under way), and — at the
+/// trailing edge — what it is doing.
+///
+/// The one count at a row's far edge belongs to the chat it is about, never
+/// to the bot's own row (issue #585): the desktop keeps its counts on chats,
+/// and the chats hanging under this row already say theirs. So a bot's row
+/// ends at its state, and no count is repeated here.
 ///
 /// Laid out by hand like `SessionCell` (fixed height, no Auto Layout solving,
 /// no per-cell measurement), so the Bots list costs the same to scroll as the
 /// chats under it. Its tone, type and glyphs are the app's own: `Palette`,
 /// `Fonts`, `TypeScale`, `StatusGlyph`.
 ///
-///   [HE]  Hermes  @hermes ··············· ⠿ Working
-///         claude-code @ MacBook Pro · 2 threads   (2)
+///   [◍]  Hermes @hermes ··············· ⠿ Working
+///        claude-code @ MacBook Pro · 2 threads
 final class BotCell: UICollectionViewListCell {
     static var height: CGFloat { (60 * TypeScale.factor).rounded() }
 
-    private let avatar = BotAvatarView()
+    private let avatar = WavesAvatarView()
     private let identity = FadingLabel()
     private let subline = FadingLabel()
     private let state = UILabel()
     private let glyph = StatusGlyph()
-    private let badge = BotBadgeView()
     private var vm: BotRowVM?
 
     override init(frame: CGRect) {
@@ -27,11 +31,12 @@ final class BotCell: UICollectionViewListCell {
         identity.textColor = Palette.text
         subline.textColor = Palette.tertiary
         state.textAlignment = .right
-        for v in [avatar, identity, subline, state, glyph, badge] as [UIView] { contentView.addSubview(v) }
+        for v in [avatar, identity, subline, state, glyph] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
-        // The monogram's tone is a resolved colour: redraw it in the new mode.
+        // The wash is drawn from its id and does not follow the theme; the
+        // state's tone and the words do.
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: BotCell, _) in
             if let vm = cell.vm { cell.configure(vm) }
         }
@@ -67,7 +72,7 @@ final class BotCell: UICollectionViewListCell {
 
     func configure(_ vm: BotRowVM) {
         self.vm = vm
-        avatar.configure(name: vm.name, initials: vm.initials, colorIndex: vm.colorIndex)
+        avatar.configure(id: vm.id)
         let nameFont = Fonts.ui(vm.needsYou ? .sansSemibold : .sansMedium, TypeScale.size(16.5))
         let handleFont = Fonts.ui(.sans, TypeScale.size(12.5))
         let text = NSMutableAttributedString(string: vm.name, attributes: [.font: nameFont, .foregroundColor: Palette.text])
@@ -90,18 +95,14 @@ final class BotCell: UICollectionViewListCell {
             glyph.kind = corner.glyph
             glyph.isHidden = false
         }
-        if let badge = vm.badge {
-            self.badge.configure(badge)
-            self.badge.isHidden = false
-        } else {
-            badge.isHidden = true
-        }
+        // (Only a chat row draws a count now: a bot's row ends at its state,
+        // issue #585.)
         // An offline host's row keeps its last words but steps back, and an
         // archived bot's row sits quieter still.
         let dim: CGFloat = vm.deviceOnline ? (vm.archived ? 0.55 : 1) : 0.5
-        [avatar, identity, subline, state, glyph, badge].forEach { $0.alpha = dim }
+        [avatar, identity, subline, state, glyph].forEach { $0.alpha = dim }
 
-        accessibilityLabel = [vm.name, "@" + vm.handle, corner.word, vm.badge.map { "\($0.count)" }]
+        accessibilityLabel = [vm.name, "@" + vm.handle, corner.word]
             .compactMap { $0 }.joined(separator: ", ")
         accessibilityIdentifier = "bot-\(vm.id)"
         setNeedsLayout()
@@ -123,15 +124,13 @@ final class BotCell: UICollectionViewListCell {
         let top = ((b.height - blockH) / 2).rounded()
 
         // The trailing column keeps the row's far edge at its own width: the
-        // state line above, the one badge below.
+        // state line, and nothing under it (a count is the chat's own, issue
+        // #585).
         let stateH = (15 * k).rounded()
-        let badgeSide = (20 * k).rounded()
         let stateWidth = ceil(state.sizeThatFits(CGSize(width: 160, height: stateH)).width)
         let glyphSide = glyph.isHidden ? 0 : (12 * k).rounded()
-        var column = stateWidth + glyphSide + (glyph.isHidden ? 0 : 5)
-        if !badge.isHidden { column = max(column, ceil(badge.intrinsicContentSize.width)) }
+        let column = stateWidth + glyphSide + (glyph.isHidden ? 0 : 5)
         let columnX = b.width - right - column
-        let badgeTop = top + nameH + (subH - badgeSide) / 2
         let stateY = top
 
         if glyph.isHidden {
@@ -140,52 +139,15 @@ final class BotCell: UICollectionViewListCell {
             glyph.frame = CGRect(x: columnX, y: stateY + (stateH - glyphSide) / 2, width: glyphSide, height: glyphSide)
             state.frame = CGRect(x: glyph.frame.maxX + 5, y: stateY + (stateH - state.font.lineHeight) / 2, width: stateWidth, height: stateH)
         }
-        if !badge.isHidden {
-            let w = ceil(badge.intrinsicContentSize.width)
-            badge.frame = CGRect(x: b.width - right - w, y: badgeTop, width: w, height: badgeSide)
-        }
         let textRight = columnX - 10
         identity.frame = CGRect(x: textX, y: top, width: max(0, textRight - textX), height: nameH)
         subline.frame = CGRect(x: textX, y: top + nameH, width: max(0, textRight - textX), height: subH)
     }
 }
 
-/// A bot's monogram: the desktop's project tile shape (a pale rounded square
-/// in its own tone, the letters over it), at the row's avatar size.
-final class BotAvatarView: UIView {
-    private let label = UILabel()
-    private var shown: (name: String, initials: String, colorIndex: Int)?
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        layer.cornerCurve = .continuous
-        label.textAlignment = .center
-        label.font = Fonts.ui(.monoMedium, TypeScale.size(13.5))
-        addSubview(label)
-        isUserInteractionEnabled = false
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(name: String, initials: String, colorIndex: Int) {
-        let next = (name, initials, colorIndex)
-        guard shown == nil || shown! != next else { return }
-        shown = next
-        let tone = Palette.projectDots[colorIndex % Palette.projectDots.count]
-        backgroundColor = tone.withAlphaComponent(0.14)
-        label.textColor = tone
-        label.text = initials
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        layer.cornerRadius = (10 * TypeScale.factor).rounded()
-        label.frame = bounds
-    }
-}
-
-/// The one count at a bot row's far edge: a pill, tinted by what it counts
+/// The one count at a chat row's far edge: a pill, tinted by what it counts
 /// (a question in the accent, a failure in danger, unseen and running calm).
+/// A bot's own row has none (issue #585): the count is the chat's.
 final class BotBadgeView: UIView {
     private let label = UILabel()
     private var size: CGFloat = 11.5

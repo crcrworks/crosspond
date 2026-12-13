@@ -296,18 +296,4 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(BotRows.row(input(threads: [thread("running")])).subline, "claude-code @ MacBook Pro · 1 thread")
         XCTAssertEqual(BotRows.row(input(threads: [thread("running"), thread("running")])).subline, "claude-code @ MacBook Pro · 2 threads")
     }
-
-    func testInitials() {
-        XCTAssertEqual(BotRows.row(input(name: "Hermes")).initials, "HE")
-        XCTAssertEqual(BotRows.row(input(name: "Anna Turing")).initials, "AT")
-        XCTAssertEqual(BotRows.row(input(name: "bot-7")).initials, "B7")
-        XCTAssertEqual(BotRows.row(input(name: "x")).initials, "X")
-    }
-
-    /// A bot keeps one tone for its monogram across launches.
-    func testColorIsStableAndInRange() {
-        let a = BotRows.colorIndex(for: "bot_abc")
-        XCTAssertEqual(a, BotRows.colorIndex(for: "bot_abc"))
-        XCTAssertTrue((0..<Palette.projectDots.count).contains(a))
-    }
 }
