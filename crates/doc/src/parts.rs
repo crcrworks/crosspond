@@ -398,6 +398,33 @@ pub enum MessagePart {
         handle: String,
         text: String,
     },
+    /// Mail a bot sent to another bot, recorded in the *sender's* transcript
+    /// (issue #580): the outbound half of #112's speaker card. The engine
+    /// writes it when `message_bot` queues the turn, so the person can read
+    /// what their bot actually sent — the words, who received them and which
+    /// chat they went to, including a hidden background chat. It is a
+    /// `system` entry because the sending bot is not the person and is not
+    /// answering here; the part carries the attribution and the destination,
+    /// so the UI never has to guess either from the words.
+    ///
+    /// `mail` is `message` for a new ask and `reply` for an answer.
+    /// `chat_title` is frozen at send time (a later rename does not rewrite
+    /// history), and `chat_id` is the way into the chat it names.
+    ///
+    /// Old desktop builds' unknown-kind fallback renders an invisible empty
+    /// text part; iOS drops unknown kinds.
+    #[serde(rename_all = "camelCase")]
+    BotMail {
+        id: String,
+        bot_id: String,
+        bot_name: String,
+        to_bot_id: String,
+        to_bot_name: String,
+        chat_id: String,
+        chat_title: String,
+        mail: String,
+        text: String,
+    },
     /// An automation, said in the conversation it was made from (issue #31,
     /// ADR 0017): the card says what fires when, and carries the automation's
     /// id, so the card's pause and delete act on the row itself. `ran` is the
@@ -431,6 +458,7 @@ impl MessagePart {
             | MessagePart::Fork { id, .. }
             | MessagePart::Switch { id, .. }
             | MessagePart::BotReply { id, .. }
+            | MessagePart::BotMail { id, .. }
             | MessagePart::Automation { id, .. } => id,
         }
     }
@@ -485,6 +513,26 @@ impl MessagePart {
                 text,
                 ..
             } => bot_id.len() + bot_name.len() + handle.len() + text.len(),
+            MessagePart::BotMail {
+                bot_id,
+                bot_name,
+                to_bot_id,
+                to_bot_name,
+                chat_id,
+                chat_title,
+                mail,
+                text,
+                ..
+            } => {
+                bot_id.len()
+                    + bot_name.len()
+                    + to_bot_id.len()
+                    + to_bot_name.len()
+                    + chat_id.len()
+                    + chat_title.len()
+                    + mail.len()
+                    + text.len()
+            }
             MessagePart::Automation {
                 automation_id,
                 bot_id,

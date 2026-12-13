@@ -31,6 +31,9 @@ ds.setup()
 local T = require("@ds/transcript")
 
 local streaming = ui.state("test_bot_card_streaming", false)
+-- (What the outbound mail row opened: the chat id and its title, so a test can
+-- see the target-chat link reach the app's own open-chat seam.)
+local opened = ui.state("test_bot_open_chat", "")
 
 local REPLY = [[The parser fix is in, and the fuzz run that failed yesterday passes.
 
@@ -145,6 +148,20 @@ local messages = ui.computed(function(): { any }
 			turn = "p2",
 		},
 		{
+			-- (Issue #580: the outbound half. Ada wrote to Pond, and the row is
+			-- Ada's own card saying so — the words, who received them, and the
+			-- hidden background chat they landed in. It stands before Pond's
+			-- reply, as the exchange reads.)
+			id = "s1",
+			role = "bot",
+			text = "Did the rename reach the notes?",
+			at = "9:13 AM",
+			copy = "Did the rename reach the notes?",
+			bot = { id = "Ada", name = "Ada" },
+			sent = { bot = "Pond", bot_id = "pond", chat = "bot-inbox-pond", title = "Background", mail = "message" },
+			turn = "s1",
+		},
+		{
 			id = "p3",
 			role = "user",
 			text = "Ping — anything else on the parser?",
@@ -242,6 +259,11 @@ return ui.column {
 			-- (Answerable as a real chat's transcript is: every settled row
 			-- offers its Reply in its lane. Issue #293.)
 			on_reply = function() end,
+			-- (The target-chat link's way out: the app opens a chat from the
+			-- transcript through this seam, including a hidden background one.)
+			open_sender = function(chat: string, title: string)
+				opened:set(`{chat}|{title}`)
+			end,
 			speaker = function(): T.Speaker?
 				return { kind = "bot", id = "Ada", name = "Ada", handle = "ada" }
 			end,

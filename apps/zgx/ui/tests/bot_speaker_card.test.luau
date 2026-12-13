@@ -49,7 +49,7 @@ test("its work and its status are inside the card, and it is one working state",
 	expect(app:has('.message-bot-speech >> "Working"')).to_be(true)
 	-- One card each (Ada's five replies, Umi's answer posted back, and Pond's two
 	-- mails): its work isn't a speaker, and neither is the machinery's traffic.
-	expect(app:count('.message-bot-speech')).to_be(8)
+	expect(app:count('.message-bot-speech')).to_be(9)
 	-- Settled, the status goes with the turn: the card keeps the words only.
 	app:set_state("test_bot_card_streaming", false)
 	app:frames(30)
@@ -66,12 +66,44 @@ test("mail from another bot is its sender's card, on the page with no disclosure
 	expect(app:has('.message-bot-speech >> "Pond"')).to_be(true)
 	expect(app:has('.message-bot-speech >> ~"the fixture needs the new name"')).to_be(true)
 	expect(app:has('.message-bot-speech >> ~"anything else on the parser"')).to_be(true)
-	expect(app:count('.message-bot-speech')).to_be(8)
+	expect(app:count('.message-bot-speech')).to_be(9)
 	expect(app:count('.message-user')).to_be(1)
 	expect(app:has('.message-backstage >> "wrote here"')).to_be(false)
 	expect(app:has('.message-backstage >> "replied here"')).to_be(false)
 	-- Only the machinery folds: three rows (a result, a wake, a failed result).
 	expect(app:count('.message-backstage')).to_be(3)
+	expect(app:error()).to_be(nil)
+end)
+
+test("mail the bot sent is its own card, saying where it went, and opens that chat", function()
+	local app = open()
+	-- (Issue #580: the outbound half of #112. Ada's card, by default — no
+	-- disclosure — with the words it actually sent, the bot it sent them to,
+	-- and a way into the chat they landed in: here a hidden background chat,
+	-- which has no sidebar row of its own.)
+	expect(app:has('.message-bot-speech >> ~"Did the rename reach the notes?"')).to_be(true)
+	expect(app:has('.message-bot-speech >> ~"sent to Pond"')).to_be(true)
+	expect(app:has('role:button "Open Background"')).to_be(true)
+	-- It reads as the question before Pond's answer, in that order.
+	expect(app:count('.message-bot-speech')).to_be(9)
+	local question_y: number? = nil
+	local answer_y: number? = nil
+	for i = 1, app:count(".message-bot-speech") do
+		local card: string = app:tree(`.message-bot-speech[{i}]`)
+		local first = string.match(card, "[^\n]+") or ""
+		local _, y = string.match(first, " (%-?[%d.]+),(%-?[%d.]+)")
+		if string.find(card, "Did the rename reach the notes?", 1, true) then
+			question_y = tonumber(y)
+		end
+		if string.find(card, "anything else on the parser", 1, true) then
+			answer_y = tonumber(y)
+		end
+	end
+	expect(question_y ~= nil and answer_y ~= nil).to_be(true)
+	expect((question_y :: number) < (answer_y :: number)).to_be(true)
+	app:click('role:button "Open Background"')
+	app:frames(10)
+	expect(app:state("test_bot_open_chat")).to_be("bot-inbox-pond|Background")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -147,15 +179,15 @@ test("backstage rows keep the cards' rhythm: 16 above a turn's row, 8 inside a t
 	app:frames(30)
 	local all = boxes(app)
 	-- In order: the result (opens a turn), Ada's answer, Pond's mail (opens
-	-- a turn), Ada's answer, Pond's reply (opens one), Ada's answer, Umi's
-	-- answer, the wake (opens one), Ada's answer, the failed result (opens
-	-- one), Ada's answer.
-	expect(#all).to_be(11)
+	-- a turn), Ada's answer, Ada's sent mail (opens one, issue #580), Pond's
+	-- reply (opens one), Ada's answer, Umi's answer, the wake (opens one),
+	-- Ada's answer, the failed result (opens one), Ada's answer.
+	expect(#all).to_be(12)
 	local gaps = {}
 	for i = 2, #all do
 		table.insert(gaps, all[i].y - (all[i - 1].y + all[i - 1].h))
 	end
-	local want = { 8, 16, 8, 16, 8, 8, 16, 8, 16, 8 }
+	local want = { 8, 16, 8, 16, 16, 8, 8, 16, 8, 16, 8 }
 	for i, gap in want do
 		expect(near(gaps[i], gap)).to_be(true)
 	end

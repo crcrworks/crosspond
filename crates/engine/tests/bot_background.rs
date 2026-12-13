@@ -441,3 +441,375 @@ async fn a_person_makes_a_chat_without_a_main_conversation() {
     let _ = binding();
     rig.core.shutdown().await;
 }
+
+/// Issue #579: the chat `message_bot` answers with is a usable handle. A bot
+/// nobody has talked to is addressed through its background chat, and naming
+/// that id on the follow-up (`createChat`, as the MCP tool sends it whenever a
+/// chat is named) must take the follow-up rather than reject the chat it made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_chat_a_background_message_named_takes_the_follow_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada", "Ada").await;
+    rig.bot("pond", "Pond").await;
+    let ada_chat = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
+
+    let first = rig
+        .as_agent(
+            &ada_chat,
+            methods::MESSAGE_BOT,
+            json!({ "bot": "pond", "text": "is the parser fix in?" }),
+        )
+        .await
+        .expect("the first message to a bot with no chat");
+    assert_eq!(first["chatId"], json!("bot-inbox-pond"));
+
+    // Exactly what the tool's note tells the sender to do: pass the answered
+    // chat back, with `createChat` set by the MCP layer.
+    let follow_up = rig
+        .as_agent(
+            &ada_chat,
+            methods::MESSAGE_BOT,
+            json!({
+                "bot": "pond",
+                "text": "and the fuzz target?",
+                "chat": first["chatId"].clone(),
+                "createChat": true,
+            }),
+        )
+        .await
+        .expect("the chat the tool answered with must take the follow-up");
+    assert_eq!(
+        follow_up["chatId"], first["chatId"],
+        "the follow-up continues in the same background chat"
+    );
+
+    // No chat the person reads was opened by either turn.
+    let people = rig.person_chats_of("pond");
+    assert!(people.is_empty(), "the mail opened a person chat: {people:?}");
+    rig.core.shutdown().await;
+}
+
+/// Issue #579: a question asked *from* a bot's background chat is answered
+/// there, even when the asker has more than one user-facing chat — the chat the
+/// question came from is the one the durable wait names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_to_a_background_ask_comes_back_to_the_background_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada", "Ada").await;
+    rig.bot("pond", "Pond").await;
+    // Ada has several user-facing chats, so the answer cannot be inferred from
+    // there being only one.
+    for _ in 0..2 {
+        rig.rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+            .await
+            .expect("newBotChat");
+    }
+    let ada = rig.core.workspace.bot("ada").unwrap().expect("Ada's row");
+    let inbox = zeron_engine::bot_inbox::ensure(&rig.core.workspace, &ada, None)
+        .expect("Ada's background chat");
+
+    let asked = rig
+        .as_agent(
+            &inbox,
+            methods::MESSAGE_BOT,
+            json!({
+                "bot": "pond",
+                "text": "is the parser fix in?",
+                "expectsReply": true,
+            }),
+        )
+        .await
+        .expect("a question from the background chat");
+    let expectation = asked["expectationId"].as_str().expect("a wait").to_string();
+    assert_eq!(asked["chatId"], json!("bot-inbox-pond"));
+
+    let answered = rig
+        .as_agent(
+            "bot-inbox-pond",
+            methods::MESSAGE_BOT,
+            json!({
+                "bot": "ada",
+                "text": "it is in",
+                "reply": true,
+                "expectationId": expectation,
+            }),
+        )
+        .await
+        .expect("the answer to a background ask is accepted");
+    assert_eq!(
+        answered["chatId"], json!(inbox),
+        "the answer returns to the chat the question came from"
+    );
+    rig.core.shutdown().await;
+}
+
+/// Issue #579: with exactly one user-facing chat, a background ask's answer
+/// still goes to the background chat — the single chat is not a fallback that
+/// silently moves the exchange into a conversation the person was reading.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_to_a_background_ask_does_not_land_in_a_person_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada", "Ada").await;
+    rig.bot("pond", "Pond").await;
+    let person_chat = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
+    let ada = rig.core.workspace.bot("ada").unwrap().expect("Ada's row");
+    let inbox = zeron_engine::bot_inbox::ensure(&rig.core.workspace, &ada, None)
+        .expect("Ada's background chat");
+
+    let asked = rig
+        .as_agent(
+            &inbox,
+            methods::MESSAGE_BOT,
+            json!({
+                "bot": "pond",
+                "text": "is the parser fix in?",
+                "expectsReply": true,
+            }),
+        )
+        .await
+        .expect("a question from the background chat");
+    let expectation = asked["expectationId"].as_str().expect("a wait").to_string();
+
+    let answered = rig
+        .as_agent(
+            "bot-inbox-pond",
+            methods::MESSAGE_BOT,
+            json!({
+                "bot": "ada",
+                "text": "it is in",
+                "reply": true,
+                "expectationId": expectation,
+            }),
+        )
+        .await
+        .expect("the answer to a background ask is accepted");
+    assert_eq!(
+        answered["chatId"], json!(inbox),
+        "the answer stays in the background chat"
+    );
+    assert_ne!(
+        answered["chatId"], json!(person_chat),
+        "the person's chat did not become the exchange's"
+    );
+    rig.core.shutdown().await;
+}
+
+/// Issue #579 keeps the refusal side too: widening routing to a bot's own chats
+/// does not admit a thread it started, another bot's chat, or an archived one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_chat_that_is_not_the_targets_own_is_still_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada", "Ada").await;
+    rig.bot("pond", "Pond").await;
+    rig.bot("cy", "Cy").await;
+    let ada_chat = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
+    let pond = rig.core.workspace.bot("pond").unwrap().expect("Pond's row");
+    let inbox = zeron_engine::bot_inbox::ensure(&rig.core.workspace, &pond, None)
+        .expect("Pond's background chat");
+    let pond_chat = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "pond" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
+    let cy_chat = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "cy" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
+
+    // A thread Pond started is not a chat mail may land in.
+    let thread = rig
+        .as_agent(&pond_chat, methods::SPAWN_BOT_THREAD, json!({ "brief": "sweep" }))
+        .await
+        .expect("spawnBotThread")["childChatId"]
+        .as_str()
+        .expect("a child chat")
+        .to_string();
+    let refused = rig
+        .as_agent(
+            &ada_chat,
+            methods::MESSAGE_BOT,
+            json!({ "bot": "pond", "text": "hi", "chat": thread }),
+        )
+        .await
+        .expect_err("a thread is not a mail destination");
+    assert!(refused.contains("no chat"), "{refused}");
+
+    // Another bot's chat is not Pond's.
+    let refused = rig
+        .as_agent(
+            &ada_chat,
+            methods::MESSAGE_BOT,
+            json!({ "bot": "pond", "text": "hi", "chat": cy_chat }),
+        )
+        .await
+        .expect_err("another bot's chat is refused");
+    assert!(refused.contains("no chat"), "{refused}");
+
+    // And an archived background chat is refused by name, not remade.
+    rig.core
+        .workspace
+        .set_chat_archived(&inbox, true)
+        .expect("archive the background chat");
+    let refused = rig
+        .as_agent(
+            &ada_chat,
+            methods::MESSAGE_BOT,
+            json!({ "bot": "pond", "text": "hi", "chat": inbox }),
+        )
+        .await
+        .expect_err("an archived chat takes no turns");
+    assert!(refused.contains("archived"), "{refused}");
+    rig.core.shutdown().await;
+}
+
+/// Issue #580: a delegation's question is in the sender's transcript, not only
+/// the target's — attributed to the sending bot, carrying the exact words and
+/// the chat they went to (here the target's hidden background chat).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_question_a_bot_sent_is_recorded_in_its_own_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada", "Ada").await;
+    rig.bot("pond", "Pond").await;
+    let ada_chat = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
+
+    let sent = rig
+        .as_agent(
+            &ada_chat,
+            methods::MESSAGE_BOT,
+            json!({ "bot": "pond", "text": "do not print secrets; check the setup" }),
+        )
+        .await
+        .expect("messageBot");
+    assert_eq!(sent["chatId"], json!("bot-inbox-pond"));
+
+    let entries = rig
+        .core
+        .doc_host
+        .open(&ada_chat)
+        .expect("the sender's transcript")
+        .doc()
+        .read_entries()
+        .expect("entries");
+    let mail = entries
+        .iter()
+        .flat_map(|entry| entry.parts.iter())
+        .find_map(|part| match part {
+            zeron_doc::MessagePart::BotMail {
+                bot_id,
+                bot_name,
+                to_bot_id,
+                to_bot_name,
+                chat_id,
+                chat_title,
+                mail,
+                text,
+                ..
+            } => Some((
+                bot_id.clone(),
+                bot_name.clone(),
+                to_bot_id.clone(),
+                to_bot_name.clone(),
+                chat_id.clone(),
+                chat_title.clone(),
+                mail.clone(),
+                text.clone(),
+            )),
+            _ => None,
+        })
+        .expect("the question is in the sender's transcript");
+    assert_eq!(mail.0, "ada");
+    assert_eq!(mail.1, "Ada");
+    assert_eq!(mail.2, "pond");
+    assert_eq!(mail.3, "Pond");
+    assert_eq!(mail.4, "bot-inbox-pond");
+    assert_eq!(mail.5, "Background");
+    assert_eq!(mail.6, "message");
+    assert_eq!(mail.7, "do not print secrets; check the setup");
+    // The person's own chat list is untouched: this is a record, not a turn
+    // the person started in the sender's chat.
+    assert!(
+        rig.person_chats_of("ada").len() == 1,
+        "only the chat the person made: {:?}",
+        rig.person_chats_of("ada")
+    );
+    rig.core.shutdown().await;
+}
+
+/// Issue #579's review: a target with one user-facing chat *and* its background
+/// inbox still has one obvious address for an unnamed delegation. The inbox is
+/// not a second candidate to refuse over — `bot_inbox::address` makes it the
+/// answer only when there is no user-facing chat at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unnamed_message_uses_the_single_person_chat_beside_the_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada", "Ada").await;
+    rig.bot("pond", "Pond").await;
+    let ada_chat = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
+    let pond_chat = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "pond" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
+    let pond = rig.core.workspace.bot("pond").unwrap().expect("Pond's row");
+    zeron_engine::bot_inbox::ensure(&rig.core.workspace, &pond, None)
+        .expect("Pond's background chat");
+
+    // No chat named, no pair history: the one chat the person reads is the
+    // address, not an ambiguity between it and the hidden inbox.
+    let sent = rig
+        .as_agent(
+            &ada_chat,
+            methods::MESSAGE_BOT,
+            json!({ "bot": "pond", "text": "is the parser fix in?" }),
+        )
+        .await
+        .expect("an unnamed delegation to a bot with a chat and an inbox");
+    assert_eq!(
+        sent["chatId"], json!(pond_chat),
+        "the single user-facing chat is the fallback"
+    );
+    rig.core.shutdown().await;
+}

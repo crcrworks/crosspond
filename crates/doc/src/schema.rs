@@ -143,6 +143,19 @@ struct DocPartJson {
     bot_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bot_handle: Option<String>,
+    /// Mail a bot sent (`kind: "botMail"`, additive, issue #580): who received
+    /// it, which chat it landed in and how it was addressed (`message` or
+    /// `reply`). The sender is `bot_id`/`bot_name`, as a mention's is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to_bot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    to_bot_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mail: Option<String>,
     /// An automation's card (`kind: "automation"`, additive, issue #31): the
     /// row it acts on, the bot it wakes, its name, what fires when, and which
     /// card it is (`automation`, `paused`, `ran`).
@@ -351,6 +364,29 @@ fn to_doc_part(part: &MessagePart) -> Result<DocPartJson, DocError> {
             text: Some(text.clone()),
             ..Default::default()
         },
+        MessagePart::BotMail {
+            id,
+            bot_id,
+            bot_name,
+            to_bot_id,
+            to_bot_name,
+            chat_id,
+            chat_title,
+            mail,
+            text,
+        } => DocPartJson {
+            id: id.clone(),
+            kind: "botMail".into(),
+            bot_id: Some(bot_id.clone()),
+            bot_name: Some(bot_name.clone()),
+            to_bot_id: Some(to_bot_id.clone()),
+            to_bot_name: Some(to_bot_name.clone()),
+            chat_id: Some(chat_id.clone()),
+            chat_title: Some(chat_title.clone()),
+            mail: Some(mail.clone()),
+            text: Some(text.clone()),
+            ..Default::default()
+        },
         MessagePart::Automation {
             id,
             automation_id,
@@ -455,6 +491,17 @@ fn from_doc_part(p: DocPartJson) -> MessagePart {
             bot_id: p.bot_id.unwrap_or_default(),
             bot_name: p.bot_name.unwrap_or_default(),
             handle: p.bot_handle.unwrap_or_default(),
+            text: p.text.unwrap_or_default(),
+        },
+        "botMail" => MessagePart::BotMail {
+            id: p.id,
+            bot_id: p.bot_id.unwrap_or_default(),
+            bot_name: p.bot_name.unwrap_or_default(),
+            to_bot_id: p.to_bot_id.unwrap_or_default(),
+            to_bot_name: p.to_bot_name.unwrap_or_default(),
+            chat_id: p.chat_id.unwrap_or_default(),
+            chat_title: p.chat_title.unwrap_or_default(),
+            mail: p.mail.unwrap_or_default(),
             text: p.text.unwrap_or_default(),
         },
         "automation" => MessagePart::Automation {
@@ -1823,6 +1870,11 @@ fn push_part(parts: &LoroList, part: &MessagePart) -> Result<(), DocError> {
         ("botId", &doc_part.bot_id),
         ("botName", &doc_part.bot_name),
         ("botHandle", &doc_part.bot_handle),
+        ("toBotId", &doc_part.to_bot_id),
+        ("toBotName", &doc_part.to_bot_name),
+        ("chatId", &doc_part.chat_id),
+        ("chatTitle", &doc_part.chat_title),
+        ("mail", &doc_part.mail),
         ("automationId", &doc_part.automation_id),
         ("automationTrigger", &doc_part.automation_trigger),
         ("automationCard", &doc_part.automation_card),
@@ -2970,6 +3022,41 @@ mod tests {
         assert_eq!(check(&doc, "nothing again"), 0);
     }
     use crate::parts::fold_event_into_parts;
+
+    #[test]
+    fn a_bots_sent_mail_round_trips_through_the_doc() {
+        // Issue #580: the outbound row keeps the sender, the recipient, the
+        // chat it landed in and the words across every device's read.
+        let doc = SessionDoc::init("mail").unwrap();
+        let seam = MessagePart::BotMail {
+            id: "mail-1-mail".into(),
+            bot_id: "ada".into(),
+            bot_name: "Ada".into(),
+            to_bot_id: "pond".into(),
+            to_bot_name: "Pond".into(),
+            chat_id: "bot-inbox-pond".into(),
+            chat_title: "Background".into(),
+            mail: "message".into(),
+            text: "is the parser fix in?".into(),
+        };
+        doc.push_message(&SessionMessageEntry {
+            answers: None,
+            speaker_bot_id: None,
+            reply_to: None,
+            duration_ms: None,
+            id: "mail-1".into(),
+            role: MessageRole::System,
+            parts: vec![seam.clone()],
+            created_at: 1,
+            device_id: "dev".into(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+        })
+        .unwrap();
+        let entries = doc.read_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].parts, vec![seam]);
+    }
 
     #[test]
     fn a_bots_reply_seam_round_trips_through_the_doc() {

@@ -248,6 +248,15 @@ local function default_home(id: string): Node
 				open_chat(id)
 			end,
 		},
+		-- (Issue #580: the background chat still takes no conversation row, but
+		-- it is no longer unreachable — this is the Dashboard's way into what
+		-- the bot did in it. Shown only once the chat exists.)
+		sections.Background {
+			bot = bot,
+			opening = function(id: string, _title: string)
+				open_chat(id)
+			end,
+		},
 		sections.Threads {
 			bot = bot,
 			opening = function(child: string, title: string)
