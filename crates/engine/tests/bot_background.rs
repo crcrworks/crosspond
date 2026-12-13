@@ -768,3 +768,48 @@ async fn the_question_a_bot_sent_is_recorded_in_its_own_transcript() {
     );
     rig.core.shutdown().await;
 }
+
+/// Issue #579's review: a target with one user-facing chat *and* its background
+/// inbox still has one obvious address for an unnamed delegation. The inbox is
+/// not a second candidate to refuse over — `bot_inbox::address` makes it the
+/// answer only when there is no user-facing chat at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unnamed_message_uses_the_single_person_chat_beside_the_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada", "Ada").await;
+    rig.bot("pond", "Pond").await;
+    let ada_chat = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "ada" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
+    let pond_chat = rig
+        .rpc(methods::NEW_BOT_CHAT, json!({ "botId": "pond" }))
+        .await
+        .expect("newBotChat")["chatId"]
+        .as_str()
+        .expect("a chat")
+        .to_string();
+    let pond = rig.core.workspace.bot("pond").unwrap().expect("Pond's row");
+    zeron_engine::bot_inbox::ensure(&rig.core.workspace, &pond, None)
+        .expect("Pond's background chat");
+
+    // No chat named, no pair history: the one chat the person reads is the
+    // address, not an ambiguity between it and the hidden inbox.
+    let sent = rig
+        .as_agent(
+            &ada_chat,
+            methods::MESSAGE_BOT,
+            json!({ "bot": "pond", "text": "is the parser fix in?" }),
+        )
+        .await
+        .expect("an unnamed delegation to a bot with a chat and an inbox");
+    assert_eq!(
+        sent["chatId"], json!(pond_chat),
+        "the single user-facing chat is the fallback"
+    );
+    rig.core.shutdown().await;
+}

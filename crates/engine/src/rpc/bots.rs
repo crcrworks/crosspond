@@ -1939,13 +1939,17 @@ impl EngineRpc {
                         // chat is addressed through its background chat — mail
                         // must not require a `conversation_chat_id`. A bot
                         // with several chats and no recorded pair is still an
-                        // ambiguity to name, never a guess.)
+                        // ambiguity to name, never a guess. "Alone" here means
+                        // no chat the person reads: an inbox beside a single
+                        // user-facing chat is not a second candidate — issue
+                        // #579's review found that widening this refused the
+                        // ordinary `pair_chat` fallback.)
                         let alone = self
                             .workspace
                             .read_chats()
                             .map_err(failed)?
                             .into_iter()
-                            .all(|chat| !chat.is_bot_own_chat_of(&target) || chat.archived);
+                            .all(|chat| !chat.is_bot_user_chat_of(&target) || chat.archived);
                         if alone {
                             crate::bot_inbox::address(&self.workspace, &target).map_err(
                                 |error| {
@@ -2222,6 +2226,12 @@ impl EngineRpc {
     /// sender owns. Failing that, the still-open ledger row of a question, then
     /// the single chat of the target's that exists, else `None`.
     ///
+    /// The single-chat fallback prefers a chat the person reads. A target with
+    /// one user-facing chat *and* its hidden background inbox has one obvious
+    /// address for an unnamed delegation — that chat; the inbox is the answer
+    /// only when there is no user-facing chat at all (issue #425's contract for
+    /// [`crate::bot_inbox::address`], kept here too — issue #579's review).
+    ///
     /// Never a chat this creates, and never a guessed id: a delegation with no
     /// record and more than one candidate says which chat it means, and
     /// `createChat` makes that one.
@@ -2283,10 +2293,29 @@ impl EngineRpc {
             .read_chats()
             .map_err(failed)?
             .into_iter()
-            .filter(|chat| chat.is_bot_own_chat_of(target) && !chat.archived)
+            .filter(|chat| !chat.archived)
             .collect();
-        match chats.as_slice() {
-            [one] => Ok(Some(one.id.clone())),
+        // What the person reads first: one such chat is the address, however
+        // many background chats sit beside it.
+        let people: Vec<&Chat> = chats
+            .iter()
+            .filter(|chat| chat.is_bot_user_chat_of(target))
+            .collect();
+        match people.as_slice() {
+            [one] => Ok(Some((*one).id.clone())),
+            [] => {
+                // No user-facing chat: only a bot with exactly its one
+                // background chat is addressed there; anything else is still an
+                // ambiguity to name.
+                let own: Vec<&Chat> = chats
+                    .iter()
+                    .filter(|chat| chat.is_bot_own_chat_of(target))
+                    .collect();
+                match own.as_slice() {
+                    [one] => Ok(Some((*one).id.clone())),
+                    _ => Ok(None),
+                }
+            }
             _ => Ok(None),
         }
     }
