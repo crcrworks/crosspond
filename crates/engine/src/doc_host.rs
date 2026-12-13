@@ -1455,6 +1455,63 @@ impl ChatDocHandle {
         Ok(true)
     }
 
+    /// Record mail this chat's bot sent to another bot (issue #580), in the
+    /// sender's transcript: a `system` row whose `BotMail` part carries the
+    /// words, who they went to and which chat they landed in. The mirror of
+    /// #112's incoming speaker card, so a person can audit what their bot
+    /// actually said, and open the chat the exchange happens in — including a
+    /// hidden background chat.
+    ///
+    /// Idempotent by `key` (the queued turn's id): a crashed send that is
+    /// retried writes one row, not two.
+    #[allow(clippy::too_many_arguments)] // the attribution is the row: each is named
+    pub(crate) fn push_bot_mail(
+        &self,
+        key: &str,
+        bot_id: &str,
+        bot_name: &str,
+        to_bot_id: &str,
+        to_bot_name: &str,
+        chat_id: &str,
+        chat_title: &str,
+        mail: &str,
+        text: &str,
+    ) -> Result<bool, DocError> {
+        if self
+            .doc
+            .read_entries_shared()?
+            .iter()
+            .any(|entry| entry.id == key)
+        {
+            return Ok(false);
+        }
+        self.doc.push_message(&SessionMessageEntry {
+            answers: None,
+            speaker_bot_id: None,
+            reply_to: None,
+            id: key.to_string(),
+            role: MessageRole::System,
+            parts: vec![MessagePart::BotMail {
+                id: format!("{key}-mail"),
+                bot_id: bot_id.to_owned(),
+                bot_name: bot_name.to_owned(),
+                to_bot_id: to_bot_id.to_owned(),
+                to_bot_name: to_bot_name.to_owned(),
+                chat_id: chat_id.to_owned(),
+                chat_title: chat_title.to_owned(),
+                mail: mail.to_owned(),
+                text: text.to_owned(),
+            }],
+            created_at: now_ms(),
+            device_id: self.device_id.clone(),
+            status: Some(MessageStatus::Complete),
+            continuation_of: None,
+            duration_ms: None,
+        })?;
+        self.publish_messages();
+        Ok(true)
+    }
+
     /// A turn ended with nothing in the transcript to say so (its reply never
     /// reached this disk, or it never got to run): write that it failed, so
     /// the chat doesn't just stop at the user's message. Idempotent per `key`.

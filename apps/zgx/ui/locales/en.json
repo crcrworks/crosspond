@@ -822,7 +822,11 @@
       "answering_unnamed_note": "answering a mention",
       "mail_label": "Message from {name}",
       "collaboration_label": "{name}, in this collaboration",
-      "invitation_label": "{name} invited you into this collaboration"
+      "invitation_label": "{name} invited you into this collaboration",
+      "sent_label": "Sent to {name}",
+      "sent_reply_label": "Reply sent to {name}",
+      "open_sent_chat": "Open {title}",
+      "sent_note": "sent to {name}"
     },
     "reply_picture": {
       "not_a_picture": "Not a picture this can show",
@@ -4163,7 +4167,9 @@
     "missing_body": "Its row left the sidebar, so its Dashboard has nothing to show.",
     "page_broken": "This bot's own Dashboard script couldn't be drawn, so the default one is shown.",
     "page_failed": "This bot's own Dashboard script threw, so the view it last drew is shown with the message below.",
-    "page_error": "The script's own message"
+    "page_error": "The script's own message",
+    "background": "Background work",
+    "background_body": "Automations, mail and mentions run here."
   },
   "files": {
     "name_fallback": "Files",

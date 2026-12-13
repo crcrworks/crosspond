@@ -822,7 +822,11 @@
       "answering_unnamed_note": "回答一个提及",
       "mail_label": "来自 {name} 的消息",
       "collaboration_label": "{name}，在这个协作中",
-      "invitation_label": "{name} 邀请你加入这个协作"
+      "invitation_label": "{name} 邀请你加入这个协作",
+      "sent_label": "Sent to {name}",
+      "sent_reply_label": "Reply sent to {name}",
+      "open_sent_chat": "Open {title}",
+      "sent_note": "sent to {name}"
     },
     "reply_picture": {
       "not_a_picture": "不是可显示的图片",
@@ -4193,7 +4197,9 @@
     "missing_body": "它的行已从侧栏离开，所以仪表盘没有可显示的内容。",
     "page_broken": "这个机器人自己的仪表盘脚本无法绘制，因此显示默认的仪表盘。",
     "page_failed": "这个机器人自己的仪表盘脚本出错了，因此显示它上次绘制的视图，并在下方给出消息。",
-    "page_error": "脚本本身的消息"
+    "page_error": "脚本本身的消息",
+    "background": "Background work",
+    "background_body": "Automations, mail and mentions run here."
   },
   "files": {
     "name_fallback": "文件",

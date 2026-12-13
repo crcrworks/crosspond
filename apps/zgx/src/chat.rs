@@ -685,7 +685,7 @@ fn plainly_has_row(entry: &Json) -> bool {
         // automation's card says a name and a trigger, so it is one too.
         Some("system") => entry["parts"].as_array().into_iter().flatten().any(|part| {
             match part["kind"].as_str() {
-                Some("botReply") => {
+                Some("botReply") | Some("botMail") => {
                     !part["text"].as_str().unwrap_or_default().trim().is_empty()
                 }
                 Some("automation") => !part["name"].as_str().unwrap_or_default().trim().is_empty(),
@@ -6437,6 +6437,44 @@ pub(crate) fn message_in(
                     ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
                 ]));
             }
+            // Mail this chat's bot sent another bot (issue #580): the
+            // outbound half of #112. Attributed to the sending bot — it wrote
+            // these words — and carrying the target chat as a link, including
+            // a hidden background chat. A `sent` record, never incoming mail:
+            // the row says which way it went.
+            if let Some(part) = entry["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["kind"].as_str() == Some("botMail"))
+            {
+                let text = part["text"].as_str().unwrap_or_default();
+                let created = entry["createdAt"].as_f64().unwrap_or(0.) / 1000.;
+                return Some(Value::record([
+                    ("id", Value::from(id)),
+                    ("role", Value::from("bot")),
+                    ("text", Value::from(text)),
+                    (
+                        "bot",
+                        Value::record([
+                            ("id", Value::from(part["botId"].as_str().unwrap_or_default())),
+                            ("name", Value::from(part["botName"].as_str().unwrap_or_default())),
+                        ]),
+                    ),
+                    (
+                        "sent",
+                        Value::record([
+                            ("bot", Value::from(part["toBotName"].as_str().unwrap_or_default())),
+                            ("bot_id", Value::from(part["toBotId"].as_str().unwrap_or_default())),
+                            ("chat", Value::from(part["chatId"].as_str().unwrap_or_default())),
+                            ("title", Value::from(part["chatTitle"].as_str().unwrap_or_default())),
+                            ("mail", Value::from(part["mail"].as_str().unwrap_or_default())),
+                        ]),
+                    ),
+                    ("copy", copy_value(text)),
+                    ("at", stamp(created as i64).map_or(Value::Nil, |at| Value::from(at.as_str()))),
+                ]));
+            }
             // An automation's card (issue #31): a row of its own saying what
             // fires when — nobody in this conversation said it, and it is not
             // prose the agent wrote.
@@ -9843,6 +9881,49 @@ mod tests {
         assert_eq!(refs, ["a", "b"]);
         assert_eq!(found[0].field("title").map(text).as_deref(), Some("first"));
         assert_eq!(found[1].field("at").and_then(Value::as_f64), Some(2.));
+    }
+
+    /// Mail this chat's bot sent another bot (issue #580): the outbound half
+    /// of #112 is the sender's own card, carrying the target chat so the UI
+    /// can name it and open it — including when that chat is a hidden
+    /// background chat.
+    #[test]
+    fn sent_mail_is_the_senders_row_with_the_chat_it_went_to() {
+        let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
+        let entry = json!({
+            "id": "bot-mail-turn-1",
+            "role": "system",
+            "createdAt": 1_766_000_000_000.0,
+            "parts": [{
+                "id": "bot-mail-turn-1-mail",
+                "kind": "botMail",
+                "botId": "ada",
+                "botName": "Ada",
+                "toBotId": "pond",
+                "toBotName": "Pond",
+                "chatId": "bot-inbox-pond",
+                "chatTitle": "Background",
+                "mail": "message",
+                "text": "is the parser fix in?"
+            }]
+        });
+        let m = message(&entry, None, Some("ada")).expect("a row");
+        assert!(is(m.field("role"), "bot"), "{m:?}");
+        assert!(is(m.field("text"), "is the parser fix in?"), "{m:?}");
+        assert!(is(m.field("copy"), "is the parser fix in?"), "{m:?}");
+        assert!(is(m.field("bot").and_then(|b| b.field("name")), "Ada"), "{m:?}");
+        let sent = m.field("sent").expect("the destination");
+        assert!(is(sent.field("bot"), "Pond"), "{sent:?}");
+        assert!(is(sent.field("chat"), "bot-inbox-pond"), "{sent:?}");
+        assert!(is(sent.field("title"), "Background"), "{sent:?}");
+        assert!(is(sent.field("mail"), "message"), "{sent:?}");
+        // An empty one has nothing to read, as an empty mention answer has not.
+        let mut blank = entry.clone();
+        blank["parts"][0]["text"] = Json::from("");
+        // (`plainly_has_row` is the fast path the fold uses: it must not claim
+        // a row a build would then hide.)
+        assert!(!plainly_has_row(&blank), "{blank:?}");
+        assert!(message(&blank, None, Some("ada")).is_some(), "building still makes the card");
     }
 
     #[test]

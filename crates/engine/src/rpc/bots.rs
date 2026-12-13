@@ -1779,9 +1779,10 @@ impl EngineRpc {
     /// Where it lands is the recipient's own **chat**, named outright (issue
     /// #470): one bot delegating to one bot is a chat of that bot's, not a
     /// collaboration thread and not an implicit main conversation. `chat`/
-    /// `chatId` picks it — a chat of the recipient, which the sender reuses for
-    /// every follow-up — and an answer goes back to the chat the question was
-    /// asked in. With no chat named, a message continues the pair's own exchange
+    /// `chatId` picks it — any chat of the recipient's, its hidden background
+    /// chat included (issue #579), which the sender reuses for every
+    /// follow-up — and an answer goes back to the chat the question was asked
+    /// in. With no chat named, a message continues the pair's own exchange
     /// ([`Self::pair_chat`]: the last chat the two used, else the single chat the
     /// target has), and fails by name rather than guessing — never a chat this
     /// creates.
@@ -1813,8 +1814,9 @@ impl EngineRpc {
             #[serde(default)]
             from_chat_id: Option<String>,
             /// The recipient's chat this lands in (issue #470): one of *its*
-            /// user-facing chats. Omitted, the pair chat this sender already
-            /// uses with that bot, else the bot's main conversation.
+            /// own chats — a user-facing one or its background chat (issue
+            /// #579). Omitted, the pair chat this sender already uses with
+            /// that bot, else the target's one own chat.
             #[serde(default)]
             chat: Option<String>,
             #[serde(default)]
@@ -1924,7 +1926,7 @@ impl EngineRpc {
                     .ok()
                     .flatten()
             })
-            .filter(|chat| chat.is_bot_user_chat_of(&target) && !chat.archived)
+            .filter(|chat| chat.is_bot_own_chat_of(&target) && !chat.archived)
             .map(|chat| chat.id);
         let chat_id = match answered_in {
             Some(chat_id) => chat_id,
@@ -1943,7 +1945,7 @@ impl EngineRpc {
                             .read_chats()
                             .map_err(failed)?
                             .into_iter()
-                            .all(|chat| !chat.is_bot_user_chat_of(&target) || chat.archived);
+                            .all(|chat| !chat.is_bot_own_chat_of(&target) || chat.archived);
                         if alone {
                             crate::bot_inbox::address(&self.workspace, &target).map_err(
                                 |error| {
@@ -2016,6 +2018,35 @@ impl EngineRpc {
         // `sender_chat`, so that direction is recorded too.
         turns.record_pair(&sender_chat, &target.id, &chat_id);
         turns.record_pair(&chat_id, &sender.id, &sender_chat);
+        // The outbound half of #112 (issue #580): the words the sender's bot
+        // actually sent, in the sender's own transcript, attributed to it and
+        // naming the chat they went to — including a hidden background chat,
+        // so the person can read both sides and open where it happened.
+        let sent_chat_title = chat
+            .title
+            .clone()
+            .filter(|title| !title.trim().is_empty())
+            .unwrap_or_else(|| target.name.clone());
+        match self.doc_host.open(&sender_chat) {
+            Ok(host) => {
+                if let Err(error) = host.push_bot_mail(
+                    &format!("bot-mail-{}", turn.id),
+                    &sender.id,
+                    &sender_name,
+                    &target.id,
+                    &display_name(&target),
+                    &chat_id,
+                    &sent_chat_title,
+                    if p.reply { "reply" } else { "message" },
+                    &subject,
+                ) {
+                    tracing::warn!(%error, chat = %sender_chat, turn = %turn.id,
+                        "the sent mail could not be recorded in the sender's transcript");
+                }
+            }
+            Err(error) => tracing::warn!(%error, chat = %sender_chat,
+                "the sender's transcript could not be opened to record its mail"),
+        }
         let mut opened = None;
         if let (Some(store), Some(id)) = (expectations.as_ref(), expectation_id.clone()) {
             match store.create_with_id(
@@ -2073,7 +2104,14 @@ impl EngineRpc {
     }
 
     /// The recipient's chat a `chat`/`chatId` name points at (issue #470): one
-    /// of *its* user-facing chats, by id, unique id prefix or exact title.
+    /// of *its* own chats — a user-facing chat or its background chat — by id,
+    /// unique id prefix or exact title.
+    ///
+    /// A background chat is included because it is where #425's Phase 3 puts
+    /// mail to a bot nobody has talked to, and `message_bot` answers with that
+    /// id: passing it back must be a usable handle (issue #579), not a chat
+    /// that only the send path knows. A thread the recipient started and an
+    /// archived chat are still refused by name.
     ///
     /// `create` is the first message of a delegation to a bot the sender has
     /// not written to yet: the named chat is made the way `NewBotChat` makes
@@ -2095,7 +2133,7 @@ impl EngineRpc {
             .read_chats()
             .map_err(failed)?
             .into_iter()
-            .filter(|chat| chat.is_bot_user_chat_of(target))
+            .filter(|chat| chat.is_bot_own_chat_of(target))
             .collect();
         let found = match chats.iter().find(|chat| chat.id == key).cloned() {
             Some(chat) => Some(chat),
@@ -2143,6 +2181,24 @@ impl EngineRpc {
                 target.id
             ))),
             Some(chat) => Ok(chat.id),
+            None if create && crate::bot_inbox::is_background(key) => {
+                // A background-shaped id is not a chat `NewBotChat` may make: it
+                // is the bot's one inbox, made the inbox's own way (issue #425,
+                // Phase 3), and an id belonging to another bot is refused rather
+                // than created as a malformed chat (issue #579).
+                if key != crate::bot_inbox::chat_id(&target.id) {
+                    return Err(RpcError::Failed(format!(
+                        "no chat {key} of {}: that is not its background chat",
+                        target.id
+                    )));
+                }
+                crate::bot_inbox::ensure(&self.workspace, target, None).map_err(|error| {
+                    RpcError::Failed(format!(
+                        "bot {} has no background chat to receive mail in: {error}",
+                        target.id
+                    ))
+                })
+            }
             None if create => {
                 // Main's own chat-making (issue #180/#455): the bot's device,
                 // binding and home, admission-controlled, marked a chat from its
@@ -2184,7 +2240,7 @@ impl EngineRpc {
                 .chat(&chat)
                 .ok()
                 .flatten()
-                .is_some_and(|chat| !chat.archived && chat.is_bot_user_chat_of(target))
+                .is_some_and(|chat| !chat.archived && chat.is_bot_own_chat_of(target))
         {
             return Ok(Some(chat));
         }
@@ -2227,7 +2283,7 @@ impl EngineRpc {
             .read_chats()
             .map_err(failed)?
             .into_iter()
-            .filter(|chat| chat.is_bot_user_chat_of(target) && !chat.archived)
+            .filter(|chat| chat.is_bot_own_chat_of(target) && !chat.archived)
             .collect();
         match chats.as_slice() {
             [one] => Ok(Some(one.id.clone())),

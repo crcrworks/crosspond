@@ -6,6 +6,10 @@
 --   BotSections.Conversations { bot = fn, opening = fn(id, title) }
 --       the bot's user-facing chats (`Chat::is_bot_user_chat_of`): its main
 --       conversation first, then the chats made under it, newest first.
+--   BotSections.Background { bot = fn, opening = fn(id, title) }
+--       the bot's hidden background chat, when this device has it (issue #580):
+--       the Dashboard's way into what the bot did there, without listing it as
+--       a conversation.
 --   BotSections.Threads { bot = fn, opening = fn(child, title) }
 --       the threads its chats started, running and settled, newest first.
 --   BotSections.Tasks { bot = fn, board = fn, opening = fn(task id) }
@@ -404,6 +408,30 @@ function M.chats_of(b: sessions.Bot): { sessions.Chat }
 	return out
 end
 
+-- The bot's hidden background chat, when this device has brought it (issue
+-- #425's Phase 3): where scheduled work, mail and mentions run. It takes no
+-- conversation row and no sidebar row, so this is the read that gives the
+-- Dashboard its own way in (issue #580) instead of leaving the chat
+-- unreachable. `nil` until something has made it.
+function M.background_of(b: sessions.Bot?): sessions.Chat?
+	if b == nil then
+		return nil
+	end
+	local inbox = `bot-inbox-{b.id}`
+	local now = sessions.now:get()
+	for _, c in now.chats or {} do
+		if c.id == inbox and ((c :: any).bot == nil or (c :: any).bot == b.id) then
+			return c
+		end
+	end
+	for _, c in now.archived or {} do
+		if c.id == inbox and ((c :: any).bot == nil or (c :: any).bot == b.id) then
+			return c
+		end
+	end
+	return nil
+end
+
 -- The chats a bot's work is read from: its conversations, plus its background
 -- chat when this device has brought it (issue #425's Phase 3 — an automation
 -- that runs there, or a thread it started, is still the bot's work and is
@@ -526,6 +554,85 @@ function M.Conversations(props: ConversationsProps): Node
 			w_full = true,
 		}),
 	})
+end
+
+export type BackgroundProps = {
+	bot: () -> sessions.Bot?,
+	opening: (id: string, title: string) -> (),
+}
+
+-- The bot's background chat, as the Dashboard's own way in (issue #580): one
+-- quiet row, shown only when the chat exists, naming what runs there and
+-- opening it. It stays out of Conversations and the sidebar — the person is
+-- not being invited to talk in it, only to read what the bot did.
+function M.Background(props: BackgroundProps): Node
+	local found = ui.computed(function(): sessions.Chat?
+		return M.background_of(props.bot())
+	end)
+	return ui.show(function(): boolean
+		return found:get() ~= nil
+	end, function(): Node
+		local b = props.bot()
+		local c = found:get()
+		if b == nil or c == nil then
+			return ui.div {}
+		end
+		return M.card("bot-dashboard-background-card", {
+			M.heading("bot-dashboard-background", locale.s("bot_dashboard.background"), nil),
+			M.rule(),
+			ui.button {
+				id = `bot-dashboard-inbox-{b.id}`,
+				class = "bot-dashboard-inbox",
+				w_full = true,
+				h = ROW,
+				px = CARD_PAD,
+				py = "$space.1",
+				gap = "$zeron.space.tight",
+				items = "center",
+				bg = "#00000000",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				focus = control.ring,
+				cursor = "pointer",
+				label = locale.s("bot_dashboard.open_chat", { title = c.title }),
+				on_click = function()
+					props.opening(c.id, c.title)
+				end,
+				ui.column {
+					grow = 1,
+					min_w = 0,
+					gap = "$zeron.space.hair",
+					ui.text {
+						c.title,
+						w_full = true,
+						truncate = true,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = "$text.primary",
+					},
+					ui.text {
+						locale.s("bot_dashboard.background_body"),
+						w_full = true,
+						wrap = true,
+						text_size = SUB,
+						color = "$text.tertiary",
+					},
+				},
+				ui.show(function(): boolean
+					return (c.unread or 0) > 0
+				end, function(): Node
+					return badge.Badge {
+						function(): string
+							return tostring(c.unread)
+						end,
+						tone = "accent",
+						size = "sm",
+						shape = "pill",
+					}
+				end),
+			},
+		})
+	end)
 end
 
 -- Every thread the bot's chats started, newest first, deduplicated: the same

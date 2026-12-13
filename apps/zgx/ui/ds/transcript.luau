@@ -174,6 +174,10 @@ export type Message = {
 	-- the sender's speaker card, by default (issue #112); not backstage, and
 	-- never the person's bubble. Issue #55.
 	mail: string?,
+	-- Mail this conversation's bot sent another bot (issue #580): the target
+	-- bot and the chat it went to, so the card names the destination and can
+	-- open it — including a hidden background chat.
+	sent: { bot: string?, bot_id: string?, chat: string, title: string, mail: string? }?,
 	-- Behind a backstage row, kept for the reader who opens it: what the bot
 	-- was given to read, and whether it wants the person (a message that
 	-- didn't land, a child's question). A thread's row keeps it for nothing to
@@ -3319,6 +3323,7 @@ local function Transcript(props: Props): Node
 				if m.role == "switch" then seam(m, hovered, answer)
 					elseif m.role == "bot" then BotMessage {
 						m = m,
+						open_chat = props.open_sender,
 						-- (Its foot, as a reply's card has one: the lane holding
 						-- its time, its Reply and its Copy. Issue #293.)
 						footer = function(): Node
@@ -3355,6 +3360,7 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						BotMessage {
 							m = m,
+							open_chat = props.open_sender,
 							footer = function(): Node
 								return lane(m, state, hovered, answer)
 							end,

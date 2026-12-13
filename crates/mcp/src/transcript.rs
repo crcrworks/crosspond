@@ -180,6 +180,23 @@ fn render_one(entry: &SessionMessageEntry, options: RenderOptions) -> RenderedMe
                     text_parts.push(text.as_str());
                 }
             }
+            // Mail this conversation's bot sent another bot (issue #580): the
+            // outbound half of a mail exchange, recorded as a speaker's line
+            // so an orchestrator reading the chat knows what went out where.
+            MessagePart::BotMail {
+                bot_name,
+                to_bot_name,
+                chat_title,
+                text,
+                ..
+            } => {
+                if !text.trim().is_empty() {
+                    tools.push(format!(
+                        "bot: {bot_name} → {to_bot_name} in {chat_title}"
+                    ));
+                    text_parts.push(text.as_str());
+                }
+            }
             // The fork seam is a transcript marker, not agent content: an
             // orchestrator reads the copied history as ordinary turns. An
             // automation's card is the same kind of thing (a row saying what

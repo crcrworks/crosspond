@@ -64,6 +64,24 @@ test("the Dashboard lists the bot's conversations, and each opens that chat", fu
 	expect(app:error()).to_be(nil)
 end)
 
+test("the background chat has its own way in, without becoming a conversation", function()
+	local app = dashboard(open())
+	-- (Issue #580: #425's Phase 3 keeps it out of the conversation list and the
+	-- sidebar, but what the bot did there — automations, mail, mentions — must
+	-- be reachable. A quiet card of its own is that way in.)
+	expect(app:has("#bot-dashboard-background-card")).to_be(true)
+	expect(app:has('#bot-dashboard-background >> ~"Background work"')).to_be(true)
+	expect(app:has("#bot-dashboard-inbox-umi")).to_be(true)
+	expect(app:has('#bot-dashboard-inbox-umi >> ~"Background"')).to_be(true)
+	-- (Still not one of the person's conversations.)
+	expect(app:has("#bot-dashboard-chat-bot-inbox-umi")).to_be(false)
+	app:click("#bot-dashboard-inbox-umi")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-inbox-umi")
+	expect(app:state("shell_route_path")).to_be("/session/bot-inbox-umi")
+	expect(app:error()).to_be(nil)
+end)
+
 test("there is no main-conversation link: the chats are opened from their own rows", function()
 	local app = dashboard(open())
 	-- (Issue #425's Phase 3 removes the role the link existed for: a bot's
