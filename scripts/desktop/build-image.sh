@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the GUI machine's base image (issue #412, #493).
+# Build the GUI machine's image (issues #412, #493 and #572).
 #
 # The image is **the OS floor**, not Crosspond's: a Wayland compositor (weston,
 # because it is in every distro's package set and needs no GPU-specific
@@ -16,6 +16,12 @@
 # The image is pinned: `IMAGE` carries a tag, and a machine boots exactly that.
 # Rebuilds must bump the tag, so a machine never silently changes underneath a
 # task that is mid-way through a login.
+#
+# **`FLAVOR=dev`** builds the floor plus a build toolchain (Rust, Node, a C
+# toolchain, sccache), derived from the floor image. It is the image a Linux
+# verification should boot, so a machine does not spend its first minutes
+# installing a toolchain. Its tag carries the toolchain version; bump it when
+# the toolchain moves. `FLAVOR=desktop` (the default) is unchanged.
 #
 # ## What it does (and no longer does)
 #
@@ -39,14 +45,37 @@
 #   scripts/desktop/build-image.sh [OUT]        # build, verify, write OUT
 #   PUSH=1 scripts/desktop/build-image.sh       # then load and push IMAGE
 #   SKIP_VERIFY=1 scripts/desktop/build-image.sh  # skip the boot check
+#   FLAVOR=dev scripts/desktop/build-image.sh   # floor + build toolchain
 #
-# OUT defaults to `dist/crosspond-desktop.tar`. IMAGE (the tag baked into the
-# archive) defaults to the engine's own pinned default.
+# OUT defaults to `dist/crosspond-desktop.tar` (`crosspond-desktop-dev.tar`
+# for the dev flavour). IMAGE (the tag baked into the archive) defaults to the
+# engine's own pinned default, or the versioned dev tag.
 set -eu
-IMAGE=${IMAGE:-ghcr.io/crcrworks/crosspond-desktop:1}
-BASE=${BASE:-alpine:3.21}
+FLAVOR=${FLAVOR:-desktop}
+case "$FLAVOR" in
+  desktop)
+    IMAGE=${IMAGE:-ghcr.io/crcrworks/crosspond-desktop:1}
+    BASE=${BASE:-alpine:3.21}
+    ;;
+  dev)
+    RUST_VERSION=${RUST_VERSION:-1.100.0}
+    NODE_VERSION=${NODE_VERSION:-22}
+    IMAGE=${IMAGE:-ghcr.io/crcrworks/crosspond-desktop-dev:1-rust${RUST_VERSION}-node${NODE_VERSION}}
+    # The dev image is derived from the floor: `smolvm` boots the floor image
+    # (imported already) and adds the toolchain, so the two do not drift.
+    BASE=${BASE:-ghcr.io/crcrworks/crosspond-desktop:1}
+    ;;
+  *)
+    echo "FLAVOR must be desktop or dev, not $FLAVOR" >&2
+    exit 1
+    ;;
+esac
 root=$(cd "$(dirname "$0")/../.." && pwd)
-out=${1:-"$root/dist/crosspond-desktop.tar"}
+if [ "$FLAVOR" = dev ]; then
+  out=${1:-"$root/dist/crosspond-desktop-dev.tar"}
+else
+  out=${1:-"$root/dist/crosspond-desktop.tar"}
+fi
 smolvm=${SMOLVM:-smolvm}
 machine=crosspond-desktop-build
 
@@ -120,6 +149,11 @@ mkdir -p /root/.config/crosspond/desktop
 printf 'user_pref("accessibility.force_disabled", -1);\n' \
   > /root/.config/crosspond/desktop/user.js
 
+# The dev flavour adds its layer only when this file is in the mount.
+if [ -f /build/dev.sh ]; then
+  /bin/sh /build/dev.sh || fail "dev toolchain"
+fi
+
 # What this build run wrote, not what the image should carry: the guest agent
 # writes its own resolv.conf, hostname and shell history on every boot, and
 # the package cache is not part of the floor.
@@ -137,6 +171,52 @@ echo "os floor installed"
 # export needs.
 exec sleep 7200
 FLOOR
+
+if [ "$FLAVOR" = dev ]; then
+  printf '%s\n' "$RUST_VERSION" > "$work/rust-version"
+  cat > "$work/dev.sh" <<'DEV'
+#!/bin/sh
+# The dev flavour's layer: a Rust and Node toolchain and what a build needs.
+# Versions are pinned by the image tag; `rustup` installs the real toolchain
+# binaries, and `/usr/local/bin` gets those binaries rather than rustup's
+# proxies, so a guest whose `RUSTUP_HOME` points at the shared cache still
+# finds the toolchain that is baked in.
+set -eu
+RUST_VERSION=$(cat /build/rust-version)
+echo "installing the dev toolchain"
+apk add --no-cache --no-progress \
+  build-base pkgconf cmake ninja perl python3 git curl ca-certificates \
+  openssl-dev zlib-dev sqlite-dev alsa-lib-dev \
+  nodejs npm > /tmp/dev-apk.log 2>&1 || { tail -60 /tmp/dev-apk.log; exit 1; }
+# sccache is optional: it is the one compiler cache that is safe to share
+# across machines, but a package set without it must not fail the build.
+apk add --no-cache --no-progress sccache > /tmp/dev-sccache.log 2>&1 \
+  || echo "sccache is not in this Alpine release; the cargo cache still works"
+
+export RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+  | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION" \
+      --component rustfmt --component clippy > /tmp/dev-rustup.log 2>&1 \
+  || { tail -80 /tmp/dev-rustup.log; exit 1; }
+# The toolchain's own binaries, not rustup's shims: they need no RUSTUP_HOME.
+toolchain=$(ls -1 /usr/local/rustup/toolchains | head -n 1)
+for binary in cargo rustc rustdoc rustfmt clippy-driver cargo-clippy clippy; do
+  if [ -x "/usr/local/rustup/toolchains/$toolchain/bin/$binary" ]; then
+    ln -sf "/usr/local/rustup/toolchains/$toolchain/bin/$binary" "/usr/local/bin/$binary"
+  fi
+done
+# `rustup` itself still works when the engine points RUSTUP_HOME at the cache.
+cat > /usr/local/bin/rustup <<'RUSTUP'
+#!/bin/sh
+RUSTUP_HOME=/usr/local/rustup exec /usr/local/cargo/bin/rustup "$@"
+RUSTUP
+chmod +x /usr/local/bin/rustup
+
+printf 'Rust %s, Node %s\n' "$(rustc -V)" "$(node -v)"
+touch /tmp/crosspond-dev-done
+DEV
+  chmod +x "$work/dev.sh"
+fi
 
 cat > "$work/pack.sh" <<'PACK'
 #!/bin/sh
@@ -177,10 +257,12 @@ echo "building the OS floor from $BASE in a smolvm machine"
   --cpus 4 --mem 4096 --image "$BASE" \
   -v "$work:/build:ro" -- /bin/sh /build/floor.sh >/dev/null
 
-echo "waiting for apk to finish"
+echo "waiting for the image's packages to finish"
+limit=120
+[ "$FLAVOR" = dev ] && limit=360
 status=
 missing=0
-for _ in $(seq 1 120); do
+for _ in $(seq 1 "$limit"); do
   status=$("$smolvm" machine exec --name "$machine" -- cat /tmp/build-status 2>/dev/null || true)
   case "$status" in
     ok | failed*) break ;;
@@ -202,12 +284,18 @@ done
 case "$status" in
   ok) ;;
   failed*)
-    echo "the floor did not install: ${status#failed: }" >&2
-    "$smolvm" machine exec --name "$machine" -- sh -c 'tail -40 /tmp/apk.log' 2>&1 | tail -40 >&2 || true
+    echo "the image did not install: ${status#failed: }" >&2
+    if [ "$FLAVOR" = dev ]; then
+      "$smolvm" machine exec --name "$machine" -- \
+        sh -c 'tail -40 /tmp/apk.log /tmp/dev-apk.log /tmp/dev-rustup.log /tmp/dev-sccache.log 2>/dev/null' \
+        2>&1 | tail -60 >&2 || true
+    else
+      "$smolvm" machine exec --name "$machine" -- sh -c 'tail -40 /tmp/apk.log' 2>&1 | tail -40 >&2 || true
+    fi
     exit 1
     ;;
   *)
-    echo "the floor did not finish installing within 10 minutes; the build machine" >&2
+    echo "the image did not finish installing within $((limit * 5 / 60)) minutes; the build machine" >&2
     echo "'$machine' is deleted as this script exits (set DEBUG_KEEP=1 to keep it)" >&2
     exit 1
     ;;
@@ -216,6 +304,12 @@ esac
   && "$smolvm" machine exec --name "$machine" -- test -x /usr/lib/firefox/firefox \
   && "$smolvm" machine exec --name "$machine" -- test -x /usr/libexec/at-spi-bus-launcher \
   || { echo "the floor installed but is missing weston, firefox or at-spi" >&2; exit 1; }
+if [ "$FLAVOR" = dev ]; then
+  "$smolvm" machine exec --name "$machine" -- cargo -V >/dev/null 2>&1 \
+    || { echo "the dev image has no cargo on PATH" >&2; exit 1; }
+  "$smolvm" machine exec --name "$machine" -- node -v >/dev/null 2>&1 \
+    || { echo "the dev image has no node on PATH" >&2; exit 1; }
+fi
 
 echo "packing the root filesystem (a minute or two)"
 arch=$("$smolvm" machine exec --name "$machine" -- uname -m)
@@ -257,12 +351,17 @@ echo "image: $(wc -c < "$out") bytes, layer sha256:$diff_id"
 # here.
 if [ "${SKIP_VERIFY:-0}" != 1 ]; then
   echo "verifying: booting the image once"
-  version=$("$smolvm" machine run --net --image "$out" -- sh -c '
+  verify_extra=true
+  if [ "$FLAVOR" = dev ]; then
+    verify_extra='command -v cargo >/dev/null || exit 1; command -v node >/dev/null || exit 1'
+  fi
+  version=$("$smolvm" machine run --net --image "$out" -- sh -c "
     command -v weston >/dev/null || exit 1
     command -v firefox >/dev/null || exit 1
     test -x /usr/libexec/at-spi-bus-launcher || exit 1
     test -f /usr/lib/firefox/defaults/pref/crosspond-a11y.js || exit 1
-    cat /etc/alpine-release')
+    $verify_extra
+    cat /etc/alpine-release")
   echo "verified: the image boots and carries the floor (Alpine $version)"
 fi
 
@@ -296,6 +395,12 @@ which needs a token with the write:packages scope logged in at ghcr.io:
 or the same thing in one command:
 
   PUSH=1 IMAGE=$IMAGE scripts/desktop/build-image.sh
+
+For the dev flavour, build the floor once, then this image (it is derived
+from it), and pin the versioned tag:
+
+  FLAVOR=dev scripts/desktop/build-image.sh
+  {"image": "$IMAGE"}
 
 Then a machine boots it by tag — the engine's own default, or {data
 dir}/desktop.json:

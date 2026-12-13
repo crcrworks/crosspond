@@ -53,6 +53,8 @@ never writes this file):
 ```json
 {
   "image": "ghcr.io/crcrworks/crosspond-desktop:1",
+  "cacheDir": "",
+  "cacheMaxBytes": 21474836480,
   "smolvm": "",
   "display": "1280x800",
   "cpus": 2,
@@ -157,11 +159,55 @@ download. Without `fetch` it never touches the network.
 A `smolvm` that is already installed keeps working untouched: `PATH` is the
 last lookup before the download, and an explicit `smolvm` beats everything.
 
+For Linux verification, pin the dev image instead:
+
+```json
+{
+  "image": "ghcr.io/crcrworks/crosspond-desktop-dev:1-rust1.100.0-node22"
+}
+```
+
+Its tag carries the toolchain version, so updating the toolchain means building
+and pinning a new tag; an old tag is never silently replaced.
+
+## The shared cache (issue #572)
+
+A machine is disposable; the **inputs** it needs are not. When
+`cacheMaxBytes` is non-zero, a host directory is mounted read-write at
+`/cache` and every command inside the machine gets:
+
+| variable | host directory | what is shared |
+| --- | --- | --- |
+| `CARGO_HOME` | `cargo/` | registry index and crate sources, git checkouts |
+| `RUSTUP_HOME` | `rustup/` | a toolchain installed by an agent in the base image |
+| `npm_config_cache` | `npm/` | npm's package store |
+| `YARN_CACHE_FOLDER` | `yarn/` | yarn's package store |
+| `SCCACHE_DIR` | `sccache/` | sccache's content-addressed objects |
+| `PATH` | `cargo/bin` | a base image's rustup-installed tools stay reachable |
+| (apk) | `apk/` | the start script links `/var/cache/apk` here |
+
+`cacheDir` empty means the dedicated `{data dir}/desktop/cache`; a relative
+path is taken from the data dir and `~` expands to the home folder. The home
+folder, the data dir itself and any parent of either are **refused**, and a
+path inside the home must be under the data dir: a cache holds public downloads
+and compiler output, never `~/.zeron`, a key or a provider credential.
+
+The machine's own disk, its process state, its logins and its windows are still
+discarded with the task. `/workspace` is still the explicit worktree mount, and
+`target/` stays inside each machine: cargo's lock does not cross a VM boundary,
+so sharing it could corrupt two concurrent builds. sccache is the deliberate
+exception — its objects are content-addressed and safe to write concurrently.
+
+Garbage collection keeps the cache under `cacheMaxBytes` by deleting the least
+recently modified files first. It runs only while no machine is live, so it
+cannot remove a file from under a build. A cache hit or miss changes speed
+only: tests are always executed, and a lock file change simply misses.
+
 ## The pieces
 
 | where | what |
 | --- | --- |
-| `crates/desktop` | the lifecycle (`supervisor`), the launch shape and start script (`environment`), the host's RFB reader (`rfb`), key/pointer input (`input`), the screenshot's crop and PNG (`image`) |
+| `crates/desktop` | the lifecycle (`supervisor`), the launch shape and start script (`environment`), the shared cache and its GC (`cache`), the host's RFB reader (`rfb`), key/pointer input (`input`), the screenshot's crop and PNG (`image`) |
 | `crates/desktop/helper` | the AT-SPI2 operation helper: a static musl arm64 binary, **not** in the image |
 | `crates/engine/src/rpc/desktop.rs` | `Desktop*` RPCs, the live stream, the takeover, ownership, the reaper, display tickets |
 | `apps/zgx/src/desktop_viewer.rs` | the app's half: the stream drawn into a `host:desktop:<tab>` picture, the state the pane shows, the person's input mapped to the guest's pixels |
@@ -173,8 +219,9 @@ last lookup before the download, and an explicit `smolvm` beats everything.
 - **Ownership**: the engine resolves the task (or thread) from the calling chat;
   an agent cannot reach another task's machine by naming it.
 - **Isolation**: a micro VM. Nothing of `~/.zeron`, no key, no credential, no
-  home folder; the only shares are the helper (read-only) and an explicitly
-  named `worktree` (read-write, `/workspace`).
+  home folder; the only shares are the helper (read-only), an explicitly named
+  `worktree` (read-write, `/workspace`), and the dedicated cache directory
+  (read-write, `/cache`, public downloads only).
 - **Display**: `SMOLVM_VNC` binds `127.0.0.1`; the port has no authentication
   (smolvm's own documentation says so), so a viewer and a screenshot go through
   a two-minute ticket the engine mints for a caller it has already
