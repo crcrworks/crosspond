@@ -425,6 +425,22 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              succeeded), and `abandon` gives up on the rest (`reason`). One fan-out per stage \
              visit."
         }
+        // The verdict is the longest workflow declaration, and the merge-mode
+        // sentences that issue #578 added to it left no room under the budget
+        // (issue #583): said briefly here, with both modes still named.
+        super::WORKFLOW_VERDICT => {
+            "The verdict on the stage this thread was opened for. `verdict`: `advance` (complete \
+             against the frozen criteria), `loopBack` (another round) or `escalate` (not judgeable \
+             here, or the person decides); a stage listing `outcomes` also takes `outcome`, one of \
+             its names, routing the next step. On a move that ends the run, `mergeMode` decides who \
+             says the last word: on `auto` this verdict or outcome finishes the run and lets the \
+             engine merge; on `confirm` it certifies the stage, and the run waits for the person's. \
+             Read the deliverables themselves, not summaries. `reason` says what you checked and \
+             found; `inputs` names the deliverables it rests on; `scores` is one row per criterion \
+             (`criterion`, `pass` or 0-100 `score`, `note`); leave it out only when they cannot be \
+             scored one by one, and say why. A verdict counts only from the run's recorded review \
+             thread; one from the working chat is refused by name."
+        }
         super::mcp_servers::REQUEST_MCP_CHANGE => {
             "Ask to change the person's MCP servers: `add` one (a `preset` by id, a remote server \
              by https `url`, or a `command` run on this device), `remove`, `enable` or `disable` \
