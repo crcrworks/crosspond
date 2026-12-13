@@ -14,7 +14,6 @@ local sora = {
 	handle = "sora",
 	here = true,
 	conversation = "bot-sora",
-	status = "working",
 }
 
 local function bot(): any

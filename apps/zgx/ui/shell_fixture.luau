@@ -621,8 +621,8 @@ ui.command {
 			{ id = "sora", name = "Sora", handle = "sora", device = "mac", here = true, conversation = "bot-sora", projects = { { spaceId = "atlas", linkedAt = "2026-01-02T03:04:05Z" } } },
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
-		table.insert(model.chats, { id = "bot-sora", title = "Sora's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude" })
-		table.insert(model.chats, { id = "bot-umi", title = "Umi's conversation", project = "atlas", device = "mac", status = "input", updated = NOW, created = NOW, agent = "claude" })
+		table.insert(model.chats, { id = "bot-sora", title = "Sora's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude", bot = "sora", bot_kind = "chat" })
+		table.insert(model.chats, { id = "bot-umi", title = "Umi's conversation", project = "atlas", device = "mac", status = "input", updated = NOW, created = NOW, agent = "claude", bot = "umi", bot_kind = "chat" })
 		publish()
 	end,
 }
@@ -633,7 +633,7 @@ ui.command {
 	title = "Fixture: a bot made while the app runs",
 	run = function()
 		table.insert(model.bots, { id = "kite", name = "Kite", handle = "kite", device = "mac", here = true, conversation = "bot-kite" })
-		table.insert(model.chats, { id = "bot-kite", title = "Kite's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude" })
+		table.insert(model.chats, { id = "bot-kite", title = "Kite's conversation", project = "atlas", device = "mac", status = "working", updated = NOW, created = NOW, agent = "claude", bot = "kite", bot_kind = "chat" })
 		publish()
 	end,
 }
@@ -900,7 +900,10 @@ ui.command {
 -- before it read the branch newest first. Two of them moved at the same
 -- moment, so the id is the tiebreak; the last one in the list is not even the
 -- newest, so neither the list's order nor a chat's place in it stands for
--- when it moved.
+-- when it moved. The oldest chat's id is the lexicographically smallest and
+-- the newest is not (issue #575), and they carry different states and unread
+-- counts, so a bot row that copied whichever chat sorted first would say the
+-- wrong one.
 ui.command {
 	id = "fixture.bot_chat_order",
 	title = "Fixture: a bot's chats in the order they were made",
@@ -909,10 +912,13 @@ ui.command {
 			{ id = "umi", name = "Umi", handle = "umi", device = "mac", here = true, conversation = "bot-umi" },
 		}
 		local chats = {
-			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat" },
+			-- (The id-smallest chat is the oldest and idle with unread
+			-- messages; the newest asks. A bot row copying `row.chats[1]`
+			-- would say the old chat's state and count — issue #575.)
+			{ id = "bot-umi", title = "Umi's conversation", bot = "umi", bot_kind = "chat", status = "working", unread = 7 },
 			{ id = "bot-umi-1", title = "Q&A 2", bot = "umi", bot_kind = "chat", updated = NOW - 3 * HOUR, created = NOW - 3 * HOUR },
 			{ id = "bot-umi-2", title = "Q&A 3", bot = "umi", bot_kind = "chat", updated = NOW - 2 * HOUR, created = NOW - 2 * HOUR },
-			{ id = "bot-umi-3", title = "Q&A 6", bot = "umi", bot_kind = "chat", updated = NOW - HOUR, created = NOW - HOUR },
+			{ id = "bot-umi-3", title = "Q&A 6", bot = "umi", bot_kind = "chat", updated = NOW - HOUR, created = NOW - HOUR, status = "input", unread = 3 },
 			{ id = "bot-umi-4", title = "Q&A 9", bot = "umi", bot_kind = "chat", updated = NOW - 2 * HOUR, created = NOW - 4 * HOUR },
 		}
 		for _, c in chats do

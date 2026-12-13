@@ -434,53 +434,53 @@ test("a done check steps aside where the unread count already says it", function
 	expect(done.w).to_be(16)
 	local whole = box(app, "#bot-chat-bot-umi-2")
 	expect(done.x + done.w).to_be(whole.x + whole.w - 8)
-	-- (The bot's own row keeps the same rule: its conversation done with
-	-- unread messages is the same news twice, so its corner's check steps
-	-- aside and the `+` it stands inside does not move.)
+	-- (The bot's row itself says none of it now (issue #575): the same rule
+	-- is the chat row's. Its conversation done with unread messages is the
+	-- same news twice, so that chat's corner's check steps aside and the bot
+	-- row's `+` does not move.)
 	local row = box(app, '#bot-branch-umi >> role:button "Umi"')
 	local plus = box(app, "#bot-new-chat-umi")
 	app:command("fixture.umi_main_done_unread")
 	app:frames(30)
-	expect(app:has('#bot-corner-umi >> role:group "Completed"')).to_be(false)
-	expect(image_y(app, "#bot-corner-umi", 14)).to_be(nil)
-	expect(app:has('#bot-branch-umi >> ~"2 unread messages"')).to_be(true)
-	expect(box(app, "#bot-corner-umi").w).to_be(14)
+	expect(app:has("#bot-corner-umi")).to_be(false)
+	expect(app:has('#bot-branch-umi >> role:button "Umi" >> ~"2 unread messages"')).to_be(false)
+	local chat = "#bot-chat-bot-umi"
+	expect(app:has(chat .. ' >> ~"2 unread messages"')).to_be(true)
+	expect(app:has(chat .. ' >> role:group "Completed"')).to_be(false)
 	local held = box(app, "#bot-new-chat-umi")
 	expect(held.x).to_be(plus.x)
 	expect(held.x + held.w).to_be(row.x + row.w - 8)
-	-- (Read, the check is the only mark that says the turn ended unseen.)
+	-- (Read, the chat's check is the only mark that says the turn ended
+	-- unseen.)
 	app:command("fixture.umi_main_done_read")
 	app:frames(30)
-	expect(image_y(app, "#bot-corner-umi", 14) ~= nil).to_be(true)
-	expect(box(app, "#bot-corner-umi").w).to_be(14)
+	expect(app:has(chat .. ' >> ~"2 unread messages"')).to_be(false)
+	expect(app:has(chat .. ' >> role:group "Completed"')).to_be(true)
 	expect(box(app, "#bot-new-chat-umi").x).to_be(plus.x)
 	expect(app:error()).to_be(nil)
 end)
 
-test("a bot's own spinner stands just inside the `+` that ends its row", function()
+test("a bot's row keeps no state corner, and its `+` ends at the trailing pad", function()
 	local app = shapes()
-	-- (Umi at rest: its corner is the empty slot just inside the `+` that
-	-- ends the row, and the `+` ends at the row's trailing pad.)
-	app:command("fixture.umi_main_resting")
-	app:frames(30)
+	-- (Issues #545, #575: Umi's state is its chat rows', never the bot row's.
+	-- The bot row is its name and its `+`, and the `+` ends at the line's
+	-- trailing pad whether a chat is at rest, working or unseen.)
 	local row = box(app, "#bot-branch-umi >> role:button \"Umi\"")
 	local plus = box(app, "#bot-new-chat-umi")
-	local rest = box(app, "#bot-corner-umi")
-	expect(rest.w).to_be(14)
+	app:command("fixture.umi_main_resting")
+	app:frames(30)
+	expect(app:has("#bot-corner-umi")).to_be(false)
+	expect(app:has('#bot-branch-umi >> role:button "Umi" >> ~"unread messages"')).to_be(false)
 	expect(plus.x + plus.w).to_be(row.x + row.w - 8)
-	-- (At work, its ring takes that corner — the row's own middle, just
-	-- inside the `+`, which has not moved (issue #222).)
+	-- (Working, the chat under it says so at its own corner; the bot's row
+	-- gains no mark and its `+` stays put.)
 	app:command("fixture.umi_main_working")
 	app:frames(30)
-	local corner = box(app, "#bot-corner-umi")
-	expect(corner.w).to_be(14)
-	expect(corner.x + corner.w).to_be(plus.x)
-	expect(corner.y + corner.h / 2).to_be(row.y + row.h / 2)
+	expect(app:has("#bot-corner-umi")).to_be(false)
+	expect(app:has('#bot-chat-bot-umi >> role:group "Working"')).to_be(true)
 	local working_plus = box(app, "#bot-new-chat-umi")
 	expect(working_plus.x).to_be(plus.x)
 	expect(working_plus.x + working_plus.w).to_be(row.x + row.w - 8)
-	-- (The slot is the same box at rest, so nothing beside it moved.)
-	expect(corner.x).to_be(rest.x)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -511,13 +511,14 @@ test("a bot's row counts no threads; the chat row that runs them does", function
 	app:frames(30)
 	expect(app:has(bot_count)).to_be(false)
 	expect(box(app, "#bot-new-chat-sora").x).to_be(plus.x)
-	expect(box(app, "#bot-corner-sora").w).to_be(14)
-	-- (Its unread count is a mark of the row too: it ends at the `+` as a
-	-- chat's count does, with no empty slot between.)
+	expect(app:has("#bot-corner-sora")).to_be(false)
+	-- (Its unread count is the chat row's mark too: the bot's row carries
+	-- neither, and its `+` does not move.)
 	app:command("fixture.umi_main_done_unread")
 	app:frames(30)
-	local badge = box(app, '#bot-branch-umi >> role:button "Umi" >> ~"2 unread messages"')
-	expect(badge.x + badge.w).to_be(box(app, "#bot-new-chat-umi").x)
+	expect(app:has('#bot-branch-umi >> role:button "Umi" >> ~"2 unread messages"')).to_be(false)
+	expect(app:has('#bot-chat-bot-umi >> ~"2 unread messages"')).to_be(true)
+	expect(box(app, "#bot-new-chat-umi").x).to_be(plus.x)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -529,14 +530,17 @@ end)
 -- (issue #545).
 test("a chat waiting on its background work wears the background mark, not the ring", function()
 	local app = open()
-	-- (Working: the ring is a shader, so no picture stands in its corner.)
-	expect(app:has('#bot-corner-sora >> role:img')).to_be(false)
+	-- (Working: the ring is a shader, so no picture stands in the chat
+	-- row's corner.)
+	expect(app:has('#bot-chat-bot-sora >> role:group "Working" >> role:img')).to_be(false)
 	app:command("fixture.sora_waiting")
 	app:frames(30)
 	-- (Waiting on its thread: the background's glyph, and its name, which a
-	-- reader hears where the picture says nothing.)
-	expect(app:has('#bot-corner-sora >> role:img')).to_be(true)
-	expect(app:tree('#bot-corner-sora'):find('Waiting', 1, true) ~= nil).to_be(true)
+	-- reader hears where the picture says nothing. The bot's row above says
+	-- neither (issue #575).)
+	expect(app:has("#bot-corner-sora")).to_be(false)
+	expect(app:has('#bot-chat-bot-sora >> role:group "Waiting" >> role:img')).to_be(true)
+	expect(app:tree('#bot-chat-bot-sora >> role:group "Waiting"'):find('Waiting', 1, true) ~= nil).to_be(true)
 	-- (The thread its chat runs is the mark's count: a glyph and its numeral,
 	-- on the chat row — the bot's row carries no count of its own, issue
 	-- #545.)
@@ -567,40 +571,20 @@ test("a bot child chat counts its running thread beside the background mark", fu
 	expect(app:error()).to_be(nil)
 end)
 
--- Its state is its corner's glyph alone (issue #249): the words a pill beside
--- it said were the glyph's news twice over, and what the row's end keeps is
--- the `+`, the last mark always.
-test("a bot's row says its state by its glyph alone, and its `+` is its last mark", function()
+-- The bot's row says no state of its own (issues #545, #575): every chat is a
+-- row under it, and each chat's corner is the one mark that says whether that
+-- conversation works, waits or asks. What the bot's row keeps at its end is
+-- its `+`, the last mark always.
+test("a bot's row says no state of its own; its chats' corners do", function()
 	local app = open()
-	-- (Sora is at work and counting a thread it runs; Umi asks. Neither says a
-	-- word about it: the corner's ring and its dot say it, once.)
-	local function words(branch: string, word: string): number
-		local n = 0
-		for line in app:tree(branch):gmatch("[^\n]+") do
-			if line:find(' text "' .. word .. '"', 1, true) then
-				n += 1
-			end
-		end
-		return n
-	end
-	expect(words("#bot-branch-sora", "Working")).to_be(0)
-	expect(words("#bot-branch-umi", "Input")).to_be(0)
-	-- (Not said, not unsaid either: the glyph is a picture and is hidden from
-	-- a reader, so the corner itself names the state it draws, as a chat
-	-- row's corner does (`SessionRow.state`), and the name moves with it.)
-	local function named(bot: string, name: string): boolean
-		local line = app:tree("#bot-corner-" .. bot):match("[^\n]*") or ""
-		return line:find('"' .. name .. '"', 1, true) ~= nil
-	end
-	expect(named("sora", "Working")).to_be(true)
-	expect(named("umi", "Awaiting Input")).to_be(true)
-	-- (Sora's chat still says what it does, in marks: a thread runs, and the
-	-- bot's 14-point corner holds its own state's glyph.)
-	expect(app:has('#bot-branch-sora >> ~"1 subagent running"')).to_be(true)
-	expect(box(app, "#bot-corner-sora").w).to_be(14)
-	-- (The `+` is the row's last mark, ending at the line's trailing pad,
-	-- whatever the row has to say — where it runs, its unread count, its
-	-- corner's glyph — none of which it stands before or pushes aside.)
+	-- (Sora is at work; Umi asks. Neither bot row wears a corner: the chat
+	-- rows under them do, in their own 16-point slots.)
+	expect(app:has("#bot-corner-sora")).to_be(false)
+	expect(app:has("#bot-corner-umi")).to_be(false)
+	expect(app:has('#bot-chat-bot-sora >> role:group "Working"')).to_be(true)
+	expect(app:has('#bot-chat-bot-umi >> role:group "Awaiting Input"')).to_be(true)
+	-- (The `+` is the bot row's last mark, ending at the line's trailing pad,
+	-- whatever its chats say.)
 	local function ends_at_pad(bot: string, name: string): number
 		local row = box(app, '#bot-branch-' .. bot .. ' >> role:button "' .. name .. '"')
 		local plus = box(app, "#bot-new-chat-" .. bot)
@@ -609,42 +593,34 @@ test("a bot's row says its state by its glyph alone, and its `+` is its last mar
 	end
 	local at_work = ends_at_pad("sora", "Sora")
 	local asking = ends_at_pad("umi", "Umi")
-	-- (At work, no word joins the corner's ring, and the `+` beside it is
-	-- where it was; the corner's name changed with the ring.)
+	-- (At work, the chat's corner changes with its state; the bot's `+` is
+	-- where it was.)
 	app:command("fixture.umi_main_working")
 	app:frames(30)
-	expect(words("#bot-branch-umi", "Working")).to_be(0)
-	expect(named("umi", "Working")).to_be(true)
+	expect(app:has('#bot-chat-bot-umi >> role:group "Working"')).to_be(true)
 	expect(ends_at_pad("umi", "Umi")).to_be(asking)
-	-- (Done and read, the corner's check is the one mark that says the turn
-	-- ended unseen, and its name says so too; the `+` still ends the row
-	-- where it did.)
+	-- (Done and read, the chat's check is the mark that says the turn ended
+	-- unseen; the bot's `+` still ends its row where it did.)
 	app:command("fixture.umi_main_done_read")
 	app:frames(30)
-	expect(image_y(app, "#bot-corner-umi", 14) ~= nil).to_be(true)
-	expect(words("#bot-branch-umi", "Done")).to_be(0)
-	expect(named("umi", "Completed")).to_be(true)
+	expect(app:has('#bot-chat-bot-umi >> role:group "Completed"')).to_be(true)
 	expect(ends_at_pad("umi", "Umi")).to_be(asking)
-	-- (Done with messages unseen, the count is what speaks and the corner's
-	-- check steps aside; the slot keeps no name either, so nothing says
-	-- "Completed" over the count now (ADR 0050), and the `+` still ends the
-	-- row where it did (#226).)
+	-- (Done with messages unseen, the chat's count speaks and its check steps
+	-- aside; the bot's row gains neither.)
 	app:command("fixture.umi_main_done_unread")
 	app:frames(30)
-	expect(words("#bot-branch-umi", "Done")).to_be(0)
-	expect(named("umi", "Completed")).to_be(false)
-	expect(app:has('#bot-branch-umi >> ~"2 unread messages"')).to_be(true)
+	expect(app:has("#bot-corner-umi")).to_be(false)
+	expect(app:has('#bot-branch-umi >> role:button "Umi" >> ~"2 unread messages"')).to_be(false)
+	expect(app:has('#bot-chat-bot-umi >> ~"2 unread messages"')).to_be(true)
+	expect(app:has('#bot-chat-bot-umi >> role:group "Completed"')).to_be(false)
 	expect(ends_at_pad("umi", "Umi")).to_be(asking)
-	-- (At rest, nothing takes the slot but the slot is held: nothing moves,
-	-- and there is no state's name to hear.)
+	-- (At rest, the chat's corner is empty; the bot's `+` has not moved.)
 	app:command("fixture.umi_main_resting")
 	app:frames(30)
-	expect(words("#bot-branch-umi", "Idle")).to_be(0)
-	expect(named("umi", "Idle")).to_be(false)
-	expect(image_y(app, "#bot-corner-umi", 14)).to_be(nil)
+	expect(app:has("#bot-corner-umi")).to_be(false)
+	expect(app:has('#bot-chat-bot-umi >> role:group "Idle"')).to_be(false)
 	expect(ends_at_pad("umi", "Umi")).to_be(asking)
-	-- (The working bot beside it has not moved for any of this: its own row's
-	-- `+` still ends at the pad.)
+	-- (The working chat beside it has not moved for any of this.)
 	expect(ends_at_pad("sora", "Sora")).to_be(at_work)
 	expect(app:error()).to_be(nil)
 end)

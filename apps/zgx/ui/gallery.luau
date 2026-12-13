@@ -714,7 +714,6 @@ local GROUPS: { Group } = {
 									name = "Ada Lovelace",
 									handle = "ada-lovelace",
 									here = true,
-									status = "working",
 									context = { tokens = 96000, window = 200000 },
 									conversation = "ada-main",
 									chats = {
@@ -722,7 +721,7 @@ local GROUPS: { Group } = {
 										{ id = "ada-wiki", title = "Wiki articles", unread = 2 },
 									},
 								},
-								{ id = "pond", name = "Pond", handle = "pond", here = true, status = "input" },
+								{ id = "pond", name = "Pond", handle = "pond", here = true },
 							},
 							on_bot = function()
 								chosen:set(nil)

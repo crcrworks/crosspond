@@ -16,7 +16,6 @@ local function bot(name: string): any
 		handle = name,
 		here = true,
 		conversation = "short",
-		status = "working",
 	}
 end
 

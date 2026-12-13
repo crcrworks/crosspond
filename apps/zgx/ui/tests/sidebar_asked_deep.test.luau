@@ -1,6 +1,6 @@
--- A bot's row says what the chats below its conversation ask of the person, at
--- every level (issue #382). A workflow's review thread is opened under the
--- implement thread that did the work (`open_review` in
+-- A bot's chat row says what the chats below its conversation ask of the
+-- person, at every level (issue #382). A workflow's review thread is opened
+-- under the implement thread that did the work (`open_review` in
 -- crates/engine/src/rpc/workflows.rs), so it is a grandchild of the bot's
 -- conversation: the sidebar's `asked_under` walked `sessions.children`, one
 -- level, so an approval the reviewer was blocked on raised nothing on the row
@@ -24,15 +24,20 @@ local function open(): any
 	return app
 end
 
--- The state a bot's row's corner names, as a reader that cannot see the glyph
--- hears it (ds/bot_row's `corner`): nil when the corner holds no state.
+-- The state a bot chat's corner names, as a reader that cannot see the glyph
+-- hears it (ds/session_row's corner, on the chat row): nil when the corner
+-- holds no state.
 local function state(app: any, bot: string): string?
-	local line = app:tree("#bot-corner-" .. bot):match("[^\n]*") or ""
-	local name = line:match('"([^"]+)"')
-	return name
+	local row = "#bot-chat-bot-" .. bot
+	for _, name in { "Working", "Waiting", "Awaiting Input", "Pending Approval", "Failed", "Completed" } do
+		if app:has(row .. ' >> role:group "' .. name .. '"') then
+			return name
+		end
+	end
+	return nil
 end
 
-test("a thread under a thread's approval is on the bot's row, as a child's is", function()
+test("a thread under a thread's approval is on the chat's row, as a child's is", function()
 	local app = open()
 	-- (Sora works: its own state, and nothing below it asks yet.)
 	expect(state(app, "sora")).to_be("Working")
@@ -40,12 +45,13 @@ test("a thread under a thread's approval is on the bot's row, as a child's is", 
 	app:frames(30)
 	-- (The reviewer is a grandchild of Sora's conversation and its parent
 	-- thread is done: only the walk below the conversation finds it, and the
-	-- approval is the person's to give.)
+	-- approval is the person's to give. The bot's row itself says no state
+	-- (issue #575); this is its conversation's chat row.)
 	expect(state(app, "sora")).to_be("Pending Approval")
 	expect(app:error()).to_be(nil)
 end)
 
-test("a thread under a thread's question is on the bot's row too, and its answer takes it away", function()
+test("a thread under a thread's question is on the chat's row too, and its answer takes it away", function()
 	local app = open()
 	app:command("deep_approval")
 	app:frames(30)
@@ -60,7 +66,7 @@ test("a thread under a thread's question is on the bot's row too, and its answer
 	expect(app:error()).to_be(nil)
 end)
 
-test("a side chat the person started raises nothing on the bot's row, at any depth", function()
+test("a side chat the person started raises nothing on the chat's row, at any depth", function()
 	local app = open()
 	app:command("deep_own_side")
 	app:frames(30)

@@ -472,12 +472,13 @@ route.narrowed_project(function(): string?
 end)
 
 -- The bots, as the sidebar's top section lists them (ADR 0009): each by
--- its name and handle, and — where it has a chat this device has — that
--- chat's own state (the engine's working / waiting / asking). How many of
--- its threads run is not the bot's row's (issue #545): the count belongs to
--- the conversation that runs them, and that chat is a row under the bot, so
--- the bot's row saying it too said one number twice. A bot with no chat yet,
--- or whose chats are on a device that hasn't sent them, shows what it knows.
+-- its name and handle, and the chats the person talks to it in. The bot's row
+-- itself carries no state, unread count or thread count (issues #545, #575):
+-- every chat is a row under it, so those marks belong to the chat rows and
+-- two readings of the same conversation a few points apart read as two pieces
+-- of work. A bot with no chat yet, or whose chats are on a device that hasn't
+-- sent them, shows its identity and its `+`; its work is read on its
+-- Dashboard.
 --
 -- A bot's chats are the ones the *person* talks to it in (issue #180, and
 -- issue #425's Phase 3): every chat of its with `bot_kind = "chat"`, newest
@@ -511,8 +512,8 @@ local bots = ui.computed(function(): { any }
 			here = b.here,
 			chats = {},
 		}
-		-- (One chat's row shape: what its own row says, and what the bot's row
-		-- says when it is the main conversation.)
+		-- (One chat's row shape: what its own row says. Its state and unread
+		-- count are said on the chat row, never copied onto the bot's.)
 		local function entry(c: any): any
 			return {
 				id = c.id,
@@ -551,33 +552,21 @@ local bots = ui.computed(function(): { any }
 		-- listed as a conversation, and the background chat is machinery.)
 		local seen: { [string]: boolean } = {}
 		for _, c in now.chats do
-			local theirs = c.bot == b.id
-				and (c.bot_kind == "chat" or (c.bot_kind == nil and c.id == b.conversation))
+			-- (A chat of its by kind, or the one a legacy row still names when
+			-- the row has no kind: the latter may carry no `bot` field, and is
+			-- the bot's by being the conversation its row points at.)
+			local theirs = (c.bot == b.id and c.bot_kind == "chat")
+				or (c.bot_kind == nil and c.id == b.conversation)
 			if theirs and not seen[c.id] then
 				seen[c.id] = true
 				table.insert(row.chats, entry(c))
 			end
 		end
-		-- (The row itself speaks for its newest chat's standing: its state and
-		-- its unread count. Not its threads running — the chat under it that
-		-- runs them says that, and the bot's row saying it too said one number
-		-- twice (issue #545).) With no chat at all, the row shows what it
-		-- knows: the bot's name, and whether it is working on its own account
-		-- — its background chat's state, which the Dashboard's automations and
-		-- threads already show.)
-		local lead: any = row.chats[1]
-		if lead == nil and b.conversation then
-			for _, c in now.chats do
-				if c.id == b.conversation then
-					lead = entry(c)
-				end
-			end
-		end
-		if lead then
-			row.status = lead.status
-			row.title = lead.title
-			row.unread = lead.unread
-		end
+		-- (The bot's row copies nothing from any chat: not a state, an unread
+		-- count, a thread count or a title (issues #545, #575). Each chat under
+		-- it says its own, and a bot with no visible chat says nothing rather
+		-- than borrowing whichever chat happens to sort first. The bot's work
+		-- is read on its Dashboard.)
 		table.insert(out, row)
 	end
 	return out
