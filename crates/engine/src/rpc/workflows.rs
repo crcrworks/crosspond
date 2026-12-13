@@ -3394,10 +3394,11 @@ fn evidence_complete(
         .all(|name| run.owed_artifact(&run.stage, name).is_some())
 }
 
-/// The sentence a stage's brief carries when that stage's completion is the
-/// run's last move (issue #578): who finishes, and what that means for the
-/// merge. It is generated from the frozen template's `mergeMode`, so the words
-/// the bot reads at the stage are the words the gate enforces.
+/// The sentence a stage's brief carries when a move out of that stage ends the
+/// run (issue #578): which word finishes, who says it, and what that means for
+/// the merge. It is generated from the frozen template's transitions and
+/// `mergeMode`, so the words the bot reads at the stage are the words the gate
+/// enforces — and a branching stage names only the outcome that concludes.
 ///
 /// `reviewer` is true for the reviewer's brief, where "your verdict" is the
 /// thing that moves the run; the worker's brief says "the judgment on this
@@ -3409,10 +3410,31 @@ fn finishing_note(
 ) -> Option<String> {
     let mode = template.finishing_mode(stage)?;
     let terminal = template.terminal.trim();
-    let subject = if reviewer {
-        "Your `advance` (or a declared outcome the template routes into the terminal stage)"
+    let transitions = template.finishing_transitions(stage);
+    let routes: Vec<String> = transitions
+        .iter()
+        .map(|step| match step.on {
+            zeron_proto::workflow::TransitionOn::Outcome => format!(
+                "the outcome `{}`",
+                step.outcome.as_deref().unwrap_or("(unnamed)")
+            ),
+            _ => "`advance`".to_string(),
+        })
+        .collect();
+    let only = match routes.as_slice() {
+        [one] => format!("Only {one} ends the run."),
+        many => format!("Only these moves end the run: {}.", many.join(", ")),
+    };
+    let when = if routes.len() == 1 {
+        "When it is taken"
     } else {
-        "The judgment on this stage (or the stage's completion, when it is not judged)"
+        "When one of them is taken"
+    };
+    let actor = if reviewer {
+        "A verdict on this stage can take one of those moves."
+    } else {
+        "The judgment on this stage can take one of those moves (or the stage completes \
+         it, when it is not judged)."
     };
     let merges = template
         .publishes(stage)
@@ -3422,40 +3444,56 @@ fn finishing_note(
         zeron_proto::workflow::MergeMode::Auto => {
             let closing = if merges {
                 format!(
-                    "the engine moves it to `{terminal}` and takes the declared `merge-pr` step, \
-                     merging the pull request this run published when it published one"
+                    "{when}, the engine moves it to `{terminal}` and takes the declared \
+                     `merge-pr` step, merging the pull request this run published when it \
+                     published one"
                 )
             } else {
                 format!(
-                    "the engine moves it to `{terminal}`; this stage declares no `merge-pr` step, \
-                     so no merge happens and the run ends on what it handed over"
+                    "{when}, the engine moves it to `{terminal}`; this stage declares no \
+                     `merge-pr` step, so no merge happens and the run ends on what it handed \
+                     over"
                 )
             };
             format!(
-                "**Who finishes:** `{stage}` is the run's last gate, and this template declares \
-                 `mergeMode: auto`. {subject} finishes the run: {closing}. No person's approval \
-                 is needed — an `auto` run is not waiting for one, so do not stop and ask the \
-                 person to approve or merge it. A proposal merely awaiting human approval is not \
-                 a reason to `escalate` here; there is no such wait. If a declared forge step is \
-                 refused, the engine records the refusal and wakes the chat that owes the next \
-                 step; otherwise the run is `done` when the move lands.\n"
+                "**Who finishes:** this template declares `mergeMode: auto`. {only} {actor} \
+                 {closing}. No person's approval is needed — an `auto` \
+                 run is not waiting for one, so do not stop and ask the person to approve or \
+                 merge it. A stage merely awaiting human approval is not a reason to `escalate` \
+                 here; there is no such wait. Every other move out of this stage continues the \
+                 walk. If a declared forge step is refused, the engine records the refusal and \
+                 wakes the chat that owes the next step; otherwise the run is `done` when the \
+                 move lands.\n"
             )
         }
         zeron_proto::workflow::MergeMode::Confirm => {
-            let decision = if merges {
-                "merge the pull request (the engine reads the merge as their verdict), ask for \
-                 another round, or stop"
+            if reviewer {
+                format!(
+                    "**Who finishes:** this template declares `mergeMode: confirm`. {only} \
+                     Taking it certifies the stage but does not finish the run: the move into \
+                     `{terminal}` waits for the person's own verdict, recorded from the app \
+                     (`RecordWorkflowVerdict`, `judge: \"person\"`). Record the verdict the \
+                     stage earns; the engine wakes the conversation that started the work to \
+                     ask the person. Do not `escalate` merely because that verdict is required — \
+                     `advance` is what certifies the stage and starts the wait. Every other move \
+                     out of this stage continues the walk.\n"
+                )
             } else {
-                "accept the work, ask for another round, or stop"
-            };
-            format!(
-                "**Who finishes:** `{stage}` is the run's last gate, and this template declares \
-                 `mergeMode: confirm`. {subject} certifies the stage but does not finish the run: \
-                 the move into `{terminal}` waits for the person's own verdict, recorded from the \
-                 app (`RecordWorkflowVerdict`, `judge: \"person\"`). Ask the person to decide — \
-                 {decision} — and do not move the run yourself; their word is the only one that \
-                 gate counts.\n"
-            )
+                let decision = if merges {
+                    "merge the pull request (the engine reads the merge as their verdict), ask \
+                     for another round, or stop"
+                } else {
+                    "accept the work, ask for another round, or stop"
+                };
+                format!(
+                    "**Who finishes:** this template declares `mergeMode: confirm`. {only} If \
+                     the judgment takes one of them, the run waits for the person's own verdict, \
+                     recorded from the app (`RecordWorkflowVerdict`, `judge: \"person\"`). Ask \
+                     the person to decide — {decision} — and do not move the run yourself; their \
+                     word is the only one that gate counts. Every other move out of this stage \
+                     continues the walk.\n"
+                )
+            }
         }
     })
 }

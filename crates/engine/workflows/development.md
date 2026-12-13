@@ -775,9 +775,11 @@ when one is already there — `implement` and `fix` both declare it, so a fix
 round's commits reach the pull request, with `Closes #<issue>` in the body when
 the run has an issue; `post-review`: the stage's unspent verdict is posted to
 that pull request as a `COMMENT` review; `merge-pr`: the pull request this run
-published is merged, `merge-proposal` declaring it so the person's approval is
-what merges it — a pull request already merged is left alone, and a merge the
-forge refuses refuses the move). The exception is the **entry** stage:
+published is merged on the move the template's decision allows — the reviewer's
+`advance` on an `auto` template, the person's verdict on `confirm`; the stage
+declaring it is what makes that move the merge — a pull request already merged
+is left alone, and a merge the forge refuses refuses the move). The exception is
+the **entry** stage:
 what it declares runs when the run **starts**, not when it is left — that is
 where `publish-issue` files (or adopts) the task's issue, and a step the forge
 refuses there refuses the start, so no run is written without the issue it was

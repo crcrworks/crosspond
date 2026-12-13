@@ -222,10 +222,7 @@ pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
     }
     for (name, body) in [
         (format!("{DEFAULT_WORKFLOW}.yaml"), seeded_template_text()),
-        (
-            format!("{DEFAULT_WORKFLOW}.md"),
-            seeded_skill_text(),
-        ),
+        (format!("{DEFAULT_WORKFLOW}.md"), seeded_skill_text()),
     ] {
         let path = dir.join(&name);
         if path.exists() {
@@ -4308,16 +4305,26 @@ mod tests {
         assert!(skill.contains("`mergeMode: auto`"));
         assert!(skill.contains("`mergeMode: confirm`"));
         assert!(skill.contains("Read `mergeMode` before you write"));
-        // The template's own shape says which stages finish a run, so a
-        // renamed last stage gets the same `auto`/`confirm` answer.
+        // The template's own shape says which moves finish a run, so a
+        // renamed last stage gets the same `auto`/`confirm` answer — and a
+        // branching stage is not mistaken for an unconditional last gate.
         assert_eq!(
             template.finishing_mode("merge-proposal"),
             Some(MergeMode::Auto)
         );
-        assert_eq!(template.finishing_mode("root-cause"), Some(MergeMode::Auto));
-        assert_eq!(template.finishing_mode("measure"), Some(MergeMode::Auto));
-        assert_eq!(template.finishing_mode("decide"), Some(MergeMode::Auto));
         assert_eq!(template.finishing_mode("review"), None);
+        let words = |stage: &str| {
+            template
+                .finishing_transitions(stage)
+                .into_iter()
+                .map(|step| step.outcome.as_deref().unwrap_or("advance"))
+                .collect::<Vec<&str>>()
+        };
+        assert_eq!(words("merge-proposal"), ["advance"]);
+        assert_eq!(words("root-cause"), ["no-change"]);
+        assert_eq!(words("measure"), ["budget-met"]);
+        assert_eq!(words("decide"), ["conclusion"]);
+        assert!(words("review").is_empty());
         let mut confirming = template.clone();
         confirming.merge_mode = MergeMode::Confirm;
         assert_eq!(
