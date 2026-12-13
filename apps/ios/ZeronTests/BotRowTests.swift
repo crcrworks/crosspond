@@ -42,13 +42,12 @@ final class BotRowTests: XCTestCase {
     func testWorkingWhenAThreadRuns() {
         let row = BotRows.row(input(threads: [thread("running")]))
         XCTAssertEqual(row.state, .working)
-        XCTAssertEqual(row.runningThreads, 1)
         XCTAssertEqual(row.stateLabel, "Working")
         XCTAssertFalse(row.needsYou)
     }
 
-    /// A question for the person outranks a failure in the bot row's *state*
-    /// column: the row is what they are being asked.
+    /// A question for the person outranks a failure in the bot's own *state*
+    /// (the section's summary): the bot is what they are being asked.
     func testNeedsInputOutranksFailedInState() {
         let row = BotRows.row(input(threads: [thread("awaitingInput"), thread("failed")]))
         XCTAssertEqual(row.state, .needsInput)
@@ -61,7 +60,6 @@ final class BotRowTests: XCTestCase {
     func testSettledIsIdle() {
         let row = BotRows.row(input(conversation: BotActivity(unseen: true)))
         XCTAssertEqual(row.state, .idle)
-        XCTAssertEqual(row.runningThreads, 0)
         XCTAssertFalse(row.needsYou)
     }
 
@@ -239,7 +237,6 @@ final class BotRowTests: XCTestCase {
         ]
         let row = BotRows.row(input(), chats: chats)
         XCTAssertEqual(row.state, .working)
-        XCTAssertEqual(row.runningThreads, 0)
         XCTAssertEqual(row.subline, "claude-code @ MacBook Pro")
     }
 
@@ -255,7 +252,6 @@ final class BotRowTests: XCTestCase {
         let row = BotRows.row(input(threads: [thread("running", chat: "chat_thread")]), chats: chats)
         XCTAssertTrue(row.children.isEmpty)
         XCTAssertEqual(row.state, .working)
-        XCTAssertEqual(row.runningThreads, 1)
     }
 
     /// Archiving an additional chat takes it out of the branch, as it does on
@@ -283,10 +279,11 @@ final class BotRowTests: XCTestCase {
 
     // MARK: Words
 
-    func testSublineNamesItsDeviceAndThreads() {
+    func testSublineNamesOnlyWhereItRuns() {
         XCTAssertEqual(BotRows.row(input()).subline, "claude-code @ MacBook Pro")
         XCTAssertEqual(BotRows.row(input(device: nil)).subline, "claude-code")
-        XCTAssertEqual(BotRows.row(input(threads: [thread("running")])).subline, "claude-code @ MacBook Pro · 1 thread")
-        XCTAssertEqual(BotRows.row(input(threads: [thread("running"), thread("running")])).subline, "claude-code @ MacBook Pro · 2 threads")
+        // Running threads are the chats' news, never the bot row's (issue #591).
+        XCTAssertEqual(BotRows.row(input(threads: [thread("running")])).subline, "claude-code @ MacBook Pro")
+        XCTAssertEqual(BotRows.row(input(threads: [thread("running"), thread("running")])).subline, "claude-code @ MacBook Pro")
     }
 }
