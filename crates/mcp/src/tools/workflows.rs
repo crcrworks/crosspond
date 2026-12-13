@@ -103,18 +103,16 @@ const ELSEWHERE_NOTE: &str = "No workflow run is walked here. A run belongs to a
      never report a stage, an artifact or a verdict as if a run existed.";
 
 const ACT_ON_VERDICT_NOTE: &str = "The engine spends this verdict: `advance` moves the run to the \
-     stage the template declares (`merge-proposal`, or `done` from `merge-proposal`) and `loopBack` \
-     sends it back to `fix` — and its reason is what the next round fixes. `escalate` moves nothing \
-     and wakes this chat: say what needs the person's decision and ask. On an `auto` template (the \
-     default) the reviewer's `advance` on the last judged stage is the finish. When the run's \
-     template says `mergeMode: confirm`, the move into the terminal stage also waits for the \
-     person's own `advance`, which is recorded from the app (`RecordWorkflowVerdict`, `judge: \
-     \"person\"`) — you cannot record it from here: the reviewer's pass certifies the work, it is not \
-     the finish, and a `loopBack` asks for another round. Merging the pull request the run published \
-     is that word: the engine reads the merge off the forge, records their verdict and takes the last \
-     step. Where the template declares `merge-pr` (the bundled `development` does, on \
-     `merge-proposal`), the engine also merges the pull request itself on the move that decision \
-     allows — never run `gh pr merge` yourself, and never ask them to confirm the same thing twice.";
+     stage the template declares (`merge-proposal`, or `done` from the last judged stage) and \
+     `loopBack` sends it back to `fix` — and its reason is what the next round fixes. `escalate` \
+     moves nothing and wakes this chat: say what needs the person's decision and ask. On a stage \
+     whose `advance` ends the run, the template's `mergeMode` decides who says the last word: \
+     `auto` (the default) takes the reviewer's `advance` as the finish and the engine merges the \
+     pull request the run published; `confirm` takes it as the certification only, and the run \
+     waits for the person's own verdict recorded from the app (`RecordWorkflowVerdict`, `judge: \
+     \"person\"`) — merging the pull request is that word, read off the forge. Never run `gh pr \
+     merge` yourself, and on `auto` never ask the person to approve a merge the engine already \
+     makes.";
 
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -966,7 +964,20 @@ impl Tools {
             )
             .await?;
         let run = reply.get("run").cloned().unwrap_or(Value::Null);
+        let finished = run
+            .get("finished")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let note = match reply.get("transition").and_then(|step| step.get("stage")) {
+            Some(stage) if !stage.is_null() && finished => format!(
+                "Recorded, with this review thread and the subbot it runs as as the identity that \
+                 produced it. The engine took the step the verdict allowed and the run is `done` \
+                 in `{}`. On an `auto` template the engine also took the declared merge step, so \
+                 report the result and do not ask the person to approve or merge it; on `confirm` \
+                 the person's own verdict is what allowed the move. The verdict is spent by the \
+                 move it allowed — a later round is a new review.",
+                stage.as_str().unwrap_or_default()
+            ),
             Some(stage) if !stage.is_null() => format!(
                 "Recorded, with this review thread and the subbot it runs as as the identity that \
                  produced it. The engine took the step it allowed: the run is in `{}` now, and the \

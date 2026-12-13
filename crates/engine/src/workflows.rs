@@ -121,10 +121,11 @@ pub const WORKFLOWS_DIR: &str = "workflows";
 /// The workflow a caller gets when it names none.
 pub const DEFAULT_WORKFLOW: &str = "development";
 
-/// The marker a seeded template carries: the checksum of the engine copy it was
+/// The marker a seeded file carries: the checksum of the engine copy it was
 /// written from (issue #420). It is what lets `workflow_templates` say a bot's
-/// `development.yaml` came from an older engine, rather than silently differing
-/// from the copy that would answer without it.
+/// `development.yaml` — or, since issue #578, its `development.md` — came from
+/// an older engine, rather than silently differing from the copy that would
+/// answer without it.
 pub const SEED_MARKER: &str = "# zeron-seed: ";
 
 /// The record that a home's `workflows/` was seeded once (issue #420). It is
@@ -139,6 +140,18 @@ pub fn development_checksum() -> &'static str {
     CHECKSUM.get_or_init(|| {
         use sha2::{Digest, Sha256};
         let digest = Sha256::digest(DEVELOPMENT_YAML.as_bytes());
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
+    })
+}
+
+/// The checksum of the shipped `development.md` (issue #578): the procedure is
+/// data too, so a seeded copy records the text it came from rather than being
+/// silently authoritative after the engine's prose moved.
+pub fn development_skill_checksum() -> &'static str {
+    static CHECKSUM: OnceLock<String> = OnceLock::new();
+    CHECKSUM.get_or_init(|| {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(DEVELOPMENT_SKILL.as_bytes());
         digest.iter().map(|byte| format!("{byte:02x}")).collect()
     })
 }
@@ -211,7 +224,7 @@ pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
         (format!("{DEFAULT_WORKFLOW}.yaml"), seeded_template_text()),
         (
             format!("{DEFAULT_WORKFLOW}.md"),
-            DEVELOPMENT_SKILL.to_string(),
+            seeded_skill_text(),
         ),
     ] {
         let path = dir.join(&name);
@@ -240,6 +253,27 @@ pub fn seeded_template_text() -> String {
         development_checksum(),
         DEVELOPMENT_YAML
     )
+}
+
+/// The shipped procedure as a bot's home file: the seed marker, then the
+/// asset's own text. The marker is a Markdown heading-safe comment line at the
+/// top, and [`strip_seed_marker`] removes it before the procedure is lent to a
+/// bot, so the file records where it came from without changing what is read.
+pub fn seeded_skill_text() -> String {
+    format!(
+        "{SEED_MARKER}{}\n{}",
+        development_skill_checksum(),
+        DEVELOPMENT_SKILL
+    )
+}
+
+/// The procedure text without the seed marker a seeded file carries. A file a
+/// person wrote has no marker and is returned exactly as it is.
+fn strip_seed_marker(text: &str) -> &str {
+    match text.strip_prefix(SEED_MARKER) {
+        Some(rest) => rest.split_once('\n').map(|(_, body)| body).unwrap_or(""),
+        None => text,
+    }
 }
 
 /// The checksum a template file records, when an engine seeded it.
@@ -278,6 +312,11 @@ pub struct TemplateEntry {
     /// engine's own copy having moved, which is the only drift a reader cannot
     /// see by opening the file).
     pub seeded_from: Option<String>,
+    /// The checksum the seeded procedure markdown records (issue #578). `None`
+    /// for the engine's own entry and for a file the person or a bot wrote by
+    /// hand, so a stale procedure is reported beside a stale template rather
+    /// than one silently answering for the other.
+    pub skill_seeded_from: Option<String>,
 }
 
 impl TemplateEntry {
@@ -452,6 +491,7 @@ impl TemplateLibrary {
                 skill_file: Some(format!("{DEFAULT_WORKFLOW}.md")),
                 bundled: true,
                 seeded_from: None,
+                skill_seeded_from: None,
             }],
             rejected: Vec::new(),
         }
@@ -545,13 +585,20 @@ impl TemplateLibrary {
                     // meant — so it leaves this false; what it reports is the
                     // one difference a reader cannot see from the home.
                     object.insert("seededFrom".into(), entry.seeded_from.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
+                    object.insert("skillSeededFrom".into(), entry.skill_seeded_from.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
+                    // The template and its procedure are one seeded pair: either
+                    // half coming from an older engine is drift a reader cannot
+                    // see from the home (issue #578).
                     object.insert(
                         "staleSeeded".into(),
-                        entry
+                        (entry
                             .seeded_from
                             .as_deref()
                             .is_some_and(|checksum| checksum != development_checksum())
-                            .into(),
+                            || entry.skill_seeded_from.as_deref().is_some_and(|checksum| {
+                                checksum != development_skill_checksum()
+                            }))
+                        .into(),
                     );
                 }
                 view
@@ -627,13 +674,16 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
             "`skill: {skill_file}` has to be a file name beside the template, not a path"
         ));
     }
-    let skill = std::fs::read_to_string(file.with_file_name(&skill_file)).ok();
+    let skill_text = std::fs::read_to_string(file.with_file_name(&skill_file)).ok();
+    let skill_seeded_from = skill_text.as_deref().and_then(seed_marker);
+    let skill = skill_text.map(|text| strip_seed_marker(&text).to_string());
     Ok(TemplateEntry {
         template,
         skill,
         skill_file: Some(skill_file),
         bundled: false,
         seeded_from: seed_marker(&text),
+        skill_seeded_from,
     })
 }
 
@@ -4253,6 +4303,27 @@ mod tests {
         ] {
             assert!(skill.contains(norm), "the skill never states `{norm}`");
         }
+        // Issue #578: the procedure speaks to both merge modes, so an `auto`
+        // run is not told to wait for a person who is not the gate.
+        assert!(skill.contains("`mergeMode: auto`"));
+        assert!(skill.contains("`mergeMode: confirm`"));
+        assert!(skill.contains("Read `mergeMode` before you write"));
+        // The template's own shape says which stages finish a run, so a
+        // renamed last stage gets the same `auto`/`confirm` answer.
+        assert_eq!(
+            template.finishing_mode("merge-proposal"),
+            Some(MergeMode::Auto)
+        );
+        assert_eq!(template.finishing_mode("root-cause"), Some(MergeMode::Auto));
+        assert_eq!(template.finishing_mode("measure"), Some(MergeMode::Auto));
+        assert_eq!(template.finishing_mode("decide"), Some(MergeMode::Auto));
+        assert_eq!(template.finishing_mode("review"), None);
+        let mut confirming = template.clone();
+        confirming.merge_mode = MergeMode::Confirm;
+        assert_eq!(
+            confirming.finishing_mode("merge-proposal"),
+            Some(MergeMode::Confirm)
+        );
         // Issue #301: the procedure no longer asks the bot to open the review —
         // the engine does, when the stage's deliverables are in.
         assert!(
@@ -4347,6 +4418,33 @@ mod tests {
             listed["templates"][0]["seededFrom"],
             serde_json::json!("0ld")
         );
+
+        // Issue #578: the procedure carries its own marker, so a stale
+        // markdown is reported even when the template half has not moved.
+        let current_yaml = seeded_template_text();
+        std::fs::write(workflows.join("development.yaml"), &current_yaml).unwrap();
+        let current_md = seeded_skill_text();
+        std::fs::write(
+            workflows.join("development.md"),
+            current_md.replace(development_skill_checksum(), "0ld"),
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        assert_eq!(
+            library.get("development").unwrap().skill.as_deref(),
+            Some(DEVELOPMENT_SKILL),
+            "the marker is not part of the procedure a bot reads"
+        );
+        let listed = library.view();
+        assert_eq!(
+            listed["templates"][0]["skillSeededFrom"],
+            serde_json::json!("0ld")
+        );
+        assert_eq!(
+            listed["templates"][0]["staleSeeded"],
+            serde_json::json!(true),
+            "the procedure came from another engine: {listed}"
+        );
     }
 
     /// Issue #420: the pair is seeded into a new home once, and a second seed —
@@ -4360,7 +4458,7 @@ mod tests {
         assert!(!first.recorded);
         let yaml = dir.path().join(WORKFLOWS_DIR).join("development.yaml");
         let md = dir.path().join(WORKFLOWS_DIR).join("development.md");
-        assert_eq!(std::fs::read_to_string(&md).unwrap(), DEVELOPMENT_SKILL);
+        assert_eq!(std::fs::read_to_string(&md).unwrap(), seeded_skill_text());
         assert_eq!(
             std::fs::read_to_string(&yaml).unwrap(),
             seeded_template_text()
@@ -4373,6 +4471,10 @@ mod tests {
         assert_eq!(entry.template, development_template());
         assert!(!entry.bundled);
         assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
+        assert_eq!(
+            entry.skill_seeded_from.as_deref(),
+            Some(development_skill_checksum())
+        );
         // A second call (a restart's `ensure_home`) writes nothing and says so.
         let second = seed_development(dir.path()).unwrap();
         assert!(second.is_empty());

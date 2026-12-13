@@ -1853,6 +1853,10 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
     .await;
     assert_eq!(moved["run"]["stage"], "merge-proposal", "{moved}");
     assert_eq!(moved["alreadyMoved"], true, "{moved}");
+    assert_eq!(
+        moved["run"]["contract"]["decides"], "person",
+        "the contract names the person on this confirm template: {moved}"
+    );
 
     // `merge-proposal` is judged too: the same reviewer reads it, and its
     // brief names the proposal rather than the review that passed.
@@ -1882,6 +1886,12 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
         .find(|(prompt, _)| prompt.contains("stage `merge-proposal` (visit 1)"))
         .expect("the proposal's brief");
     assert!(brief.contains("merge-proposal"), "{brief}");
+    assert!(
+        brief.contains("`mergeMode: confirm`")
+            && brief.contains("waits for the person's own verdict")
+            && !brief.contains("No person's approval is needed"),
+        "the reviewer is told that its advance certifies and waits: {brief}"
+    );
     call(
         &review,
         "workflow_verdict",
@@ -2067,6 +2077,10 @@ async fn the_engine_takes_the_happy_path_and_wakes_the_working_chat_only_for_the
     assert!(
         brief.contains("Do not ask for a review and do not call `advance`"),
         "the brief says the engine walks: {brief}"
+    );
+    assert!(
+        brief.contains("mergeMode: auto") && brief.contains("No person's approval is needed"),
+        "the brief says who finishes, in this template's mode: {brief}"
     );
 }
 
@@ -2551,6 +2565,27 @@ async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
     )
     .await;
     assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    assert_eq!(
+        proposing["run"]["contract"]["decides"], "reviewer",
+        "the contract names who finishes on this auto template: {proposing}"
+    );
+    rig.wait_for("the proposal's brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("stage `merge-proposal` (visit 1)"))
+    })
+    .await;
+    let (proposal_brief, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("stage `merge-proposal` (visit 1)"))
+        .expect("the proposal's brief");
+    assert!(
+        proposal_brief.contains("`mergeMode: auto`")
+            && proposal_brief.contains("finishes the run")
+            && proposal_brief.contains("merging the pull request"),
+        "the reviewer is told what its advance finishes: {proposal_brief}"
+    );
     let certified = call(
         &review,
         "workflow_verdict",
@@ -2577,6 +2612,31 @@ async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
         run.history.last().map(|step| step.edge.as_deref()),
         Some(Some("merge-done")),
         "the template's declared last step moved it: {run:?}"
+    );
+    // Issue #578: the move into `done` wakes the run's own chat with the merge
+    // it took, so the worker reports the finish instead of asking for it.
+    let merged = run
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("the run published a pull request");
+    rig.wait_for("the completion brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("has reached its terminal stage `done`") && prompt.contains(&merged)
+        })
+    })
+    .await;
+    let (completion, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("has reached its terminal stage `done`"))
+        .expect("the completion brief");
+    assert!(
+        completion.contains("merged the pull request") && completion.contains(&merged),
+        "the completion carries the merge row: {completion}"
+    );
+    assert!(
+        completion.contains("do not ask the person to approve or merge"),
+        "and says not to ask for a second decision: {completion}"
     );
 }
 
@@ -6455,6 +6515,16 @@ async fn a_run_with_nothing_to_merge_records_the_skip_and_finishes() {
         "the ledger says why nothing was merged: {row:?}"
     );
     assert!(row.url.is_none(), "{row:?}");
+    // The completion wake carries the skipped row's reason too (issue #578),
+    // so a run with no pull request still ends with a report, not a question.
+    rig.wait_for("the completion brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("has reached its terminal stage `done`")
+                && prompt.contains("was skipped")
+                && prompt.contains("skipped/no-repo")
+        })
+    })
+    .await;
 }
 
 /// A proposal that is sent back for another round merges nothing (issue #377,
@@ -6682,7 +6752,7 @@ async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
     assert!(seeded_yaml.contains("# zeron-seed: "), "{seeded_yaml}");
     assert_eq!(
         std::fs::read_to_string(&md).unwrap(),
-        zeron_engine::workflows::DEVELOPMENT_SKILL
+        zeron_engine::workflows::seeded_skill_text()
     );
     let tools = rig.tools(&chat);
 
@@ -6787,7 +6857,11 @@ async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy()
     let yaml = workflows.join("development.yaml");
     let md = workflows.join("development.md");
     let tools = rig.tools(&chat);
-    let seeded_skill = std::fs::read_to_string(&md).unwrap();
+    // The file carries the seed marker; the tool lends the procedure without
+    // it, so the engine's fallback and the seeded copy read the same (issue
+    // #578).
+    assert!(std::fs::read_to_string(&md).unwrap().starts_with("# zeron-seed: "));
+    let seeded_skill = zeron_engine::workflows::DEVELOPMENT_SKILL;
 
     // Deleted: the engine's copy answers, and the list says so. The engine
     // never writes the file back (issue #80).

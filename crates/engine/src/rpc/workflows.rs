@@ -1153,7 +1153,23 @@ impl EngineRpc {
             // own review and takes its own steps, as before issue #301.
             return;
         }
-        if template.is_finished(&run.stage) || run.live_fanout().is_some() {
+        if template.is_finished(&run.stage) {
+            // The move into `done` is a result the run's chat has to hear
+            // (issue #578): on an `auto` template the engine takes it on the
+            // reviewer's verdict, and without this wake the worker's last
+            // instruction is the stage brief from before the merge. A
+            // hand-driven move is answered by the caller that made it, so only
+            // the engine's own step wakes anyone.
+            if wake {
+                match self.brief_completion(run) {
+                    Ok(true) => driven.woke_chat = true,
+                    Ok(false) => {}
+                    Err(error) => self.attention(store, run, &error.to_string(), false, driven),
+                }
+            }
+            return;
+        }
+        if run.live_fanout().is_some() {
             return;
         }
         if template.is_judged(&run.stage) && evidence_complete(&template, run) {
@@ -1259,6 +1275,15 @@ impl EngineRpc {
     /// its stage is one prompt about the new stage and nothing else.
     fn brief_run_chat(&self, run: &WorkflowRun, from: &str) -> Result<bool, RpcError> {
         let prompt = stage_brief(run, &workflows::template_of(run), from);
+        self.push_prompt(run, &prompt)
+    }
+
+    /// Wake the run's own chat when the run has just reached its terminal stage
+    /// (issue #578): the chat that did the work is the one that reports it, and
+    /// it must not be left asking the person to approve a merge the engine has
+    /// already made.
+    fn brief_completion(&self, run: &WorkflowRun) -> Result<bool, RpcError> {
+        let prompt = completion_brief(run, &workflows::template_of(run));
         self.push_prompt(run, &prompt)
     }
 
@@ -1601,6 +1626,10 @@ impl EngineRpc {
                     )
                 }
             ));
+        }
+        if let Some(note) = finishing_note(&template, &run.stage, true) {
+            prompt.push('\n');
+            prompt.push_str(&note);
         }
         prompt.push_str(
             "\nWhen you have read them, call `workflow_verdict` once:\n\
@@ -3150,6 +3179,13 @@ impl EngineRpc {
             // Issue #419: the named outcomes this stage's judgment may use, so
             // a reviewer names one rather than meeting the refusal.
             "outcomes": template.outcomes(&run.stage),
+            // Issue #578: when completing this stage is the run's last move,
+            // who says the word that finishes it — so a reader does not have to
+            // combine `mergeMode` with the transition table itself.
+            "decides": template.finishing_mode(&run.stage).map(|mode| match mode {
+                zeron_proto::workflow::MergeMode::Auto => "reviewer",
+                zeron_proto::workflow::MergeMode::Confirm => "person",
+            }),
             // Issue #292: what the engine writes to the forge when this stage
             // is left, and what the gate does when there is nowhere to publish
             // to (ADR 0061) — so a reader sees the gate rather than meeting it
@@ -3358,6 +3394,132 @@ fn evidence_complete(
         .all(|name| run.owed_artifact(&run.stage, name).is_some())
 }
 
+/// The sentence a stage's brief carries when that stage's completion is the
+/// run's last move (issue #578): who finishes, and what that means for the
+/// merge. It is generated from the frozen template's `mergeMode`, so the words
+/// the bot reads at the stage are the words the gate enforces.
+///
+/// `reviewer` is true for the reviewer's brief, where "your verdict" is the
+/// thing that moves the run; the worker's brief says "the judgment on this
+/// stage", because the judgment is not its own to give.
+fn finishing_note(
+    template: &zeron_proto::workflow::WorkflowTemplate,
+    stage: &str,
+    reviewer: bool,
+) -> Option<String> {
+    let mode = template.finishing_mode(stage)?;
+    let terminal = template.terminal.trim();
+    let subject = if reviewer {
+        "Your `advance` (or a declared outcome the template routes into the terminal stage)"
+    } else {
+        "The judgment on this stage (or the stage's completion, when it is not judged)"
+    };
+    let merges = template
+        .publishes(stage)
+        .iter()
+        .any(|declared| declared.step == PublishStep::Merge);
+    Some(match mode {
+        zeron_proto::workflow::MergeMode::Auto => {
+            let closing = if merges {
+                format!(
+                    "the engine moves it to `{terminal}` and takes the declared `merge-pr` step, \
+                     merging the pull request this run published when it published one"
+                )
+            } else {
+                format!(
+                    "the engine moves it to `{terminal}`; this stage declares no `merge-pr` step, \
+                     so no merge happens and the run ends on what it handed over"
+                )
+            };
+            format!(
+                "**Who finishes:** `{stage}` is the run's last gate, and this template declares \
+                 `mergeMode: auto`. {subject} finishes the run: {closing}. No person's approval \
+                 is needed — an `auto` run is not waiting for one, so do not stop and ask the \
+                 person to approve or merge it. A proposal merely awaiting human approval is not \
+                 a reason to `escalate` here; there is no such wait. If a declared forge step is \
+                 refused, the engine records the refusal and wakes the chat that owes the next \
+                 step; otherwise the run is `done` when the move lands.\n"
+            )
+        }
+        zeron_proto::workflow::MergeMode::Confirm => {
+            let decision = if merges {
+                "merge the pull request (the engine reads the merge as their verdict), ask for \
+                 another round, or stop"
+            } else {
+                "accept the work, ask for another round, or stop"
+            };
+            format!(
+                "**Who finishes:** `{stage}` is the run's last gate, and this template declares \
+                 `mergeMode: confirm`. {subject} certifies the stage but does not finish the run: \
+                 the move into `{terminal}` waits for the person's own verdict, recorded from the \
+                 app (`RecordWorkflowVerdict`, `judge: \"person\"`). Ask the person to decide — \
+                 {decision} — and do not move the run yourself; their word is the only one that \
+                 gate counts.\n"
+            )
+        }
+    })
+}
+
+/// The brief the run's own chat gets when the run reaches its terminal stage
+/// (issue #578). It names the ledger row for the merge — the URL, or the reason
+/// the declared step skipped — and says the run is done, so the worker reports
+/// it instead of asking the person for a decision that no longer exists.
+fn completion_brief(
+    run: &WorkflowRun,
+    template: &zeron_proto::workflow::WorkflowTemplate,
+) -> String {
+    let mut prompt = format!(
+        "Workflow run {} (`{}` workflow) has reached its terminal stage `{}` (visit {}) and is \
+         done.\n\n",
+        run.id,
+        run.workflow,
+        run.stage,
+        run.visit_of(&run.stage)
+    );
+    if let Some(step) = run.history.last() {
+        prompt.push_str(&format!(
+            "The step it crossed: `{}` → `{}`",
+            step.from.as_deref().unwrap_or("?"),
+            step.to
+        ));
+        if let Some(edge) = step.edge.as_deref() {
+            prompt.push_str(&format!(" on edge `{edge}`"));
+        }
+        prompt.push_str(".\n");
+    }
+    match run
+        .publications
+        .iter()
+        .rev()
+        .find(|row| row.step == PublishStep::Merge)
+    {
+        Some(row) if row.published => prompt.push_str(&format!(
+            "The engine took the declared `merge-pr` step and merged the pull request: {}\n",
+            row.url.as_deref().unwrap_or(row.detail.as_str())
+        )),
+        Some(row) if row.skipped => prompt.push_str(&format!(
+            "No pull request was merged: the declared `merge-pr` step was skipped — {}\n",
+            row.detail
+        )),
+        Some(row) => prompt.push_str(&format!(
+            "The declared `merge-pr` step did not land: {}\n",
+            row.detail
+        )),
+        None => prompt.push_str(
+            "No `merge-pr` step ran for this run: this template declares none for its last \
+             move, or the run ended on a conclusion with nothing to merge.\n",
+        ),
+    }
+    prompt.push_str(&format!(
+        "\nThe run is done (`{}`, terminal stage `{}`). Report it in your own words — the result \
+         and where the work is (the pull request, or the artifact the run handed over) — and do \
+         not ask the person to approve or merge what the engine has already finished. Read \
+         `workflow_state` if you need the ledger's exact rows; do not move the run again.",
+        template.title, template.terminal
+    ));
+    prompt
+}
+
 /// The brief the run's own chat gets when the engine moves the run out of its
 /// stage (issue #301): the stage it is in now, what that stage hands over, and
 /// what the judgment that sent it here found. Nothing about the orchestration —
@@ -3446,12 +3608,17 @@ fn stage_brief(
              naming it as above (one call per deliverable).\n",
         );
     }
+    if let Some(note) = finishing_note(template, &run.stage, false) {
+        prompt.push('\n');
+        prompt.push_str(&note);
+    }
     prompt.push_str(
         "\nThe engine takes the next step itself: it sends the run to the next stage the template \
          declares when this stage's deliverables are recorded, and it opens and briefs the \
          reviewer for a judged stage. Do not ask for a review and do not call `advance` — the \
          position is read back with `workflow_state`, and the engine wakes you only when it \
-         cannot take the step (a loop cap, an escalated verdict, a decision that is the person's).",
+         cannot take the step (a loop cap, an escalated verdict, or a wait the template declares \
+         for the person).",
     );
     prompt
 }
