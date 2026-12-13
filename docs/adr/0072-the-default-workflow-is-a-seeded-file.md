@@ -98,7 +98,10 @@ and what a seeded file does when a later release changes the engine's copy.
 
    The seed writes the YAML behind a `# zeron-seed: <sha256>` comment and a
    short note saying the file is the bot's to edit. The marker is a YAML
-   comment, so the file is still a plain template.
+   comment, so the file is still a plain template. The procedure markdown
+   carries the same kind of marker, hashed over the markdown itself, and the
+   marker is stripped before `workflow_skill` lends the text (issue #578): a
+   prose correction is as visible as a stage-list correction.
 
 3. **The fallback is (a): the seeded file first, the engine's own copy as the
    last resort, and the reply says which.** This is deliberately the reading
@@ -123,9 +126,13 @@ and what a seeded file does when a later release changes the engine's copy.
 
 4. **Drift in the engine's copy is reported, never overwritten.** A seeded
    file records the checksum of the engine copy it came from. `workflow_templates`
-   adds `seededFrom` and `staleSeeded` to every entry: `seededFrom` is that
-   recorded checksum, and `staleSeeded: true` says the **engine's own copy has
-   moved** since this home was seeded.
+   adds `seededFrom`, `skillSeededFrom` and `staleSeeded` to every entry:
+   `seededFrom` and `skillSeededFrom` are the recorded template and procedure
+   checksums, and `staleSeeded: true` says **either engine copy has moved**
+   since this home was seeded. The two markers are separate because the YAML
+   and the prose can move independently (issue #578); a home seeded before the
+   procedure was marked reports no `skillSeededFrom`, and its stale template
+   marker is still the visible drift.
 
    An edit by the person or the bot is deliberately *not* reported as stale. It
    is the file they meant, the engine never overwrites it, and its content is in

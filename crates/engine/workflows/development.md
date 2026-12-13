@@ -486,7 +486,7 @@ that reports progress it did not make.
 
 ## 5. `merge-proposal` — hand over `merge-proposal`, then it is judged
 
-Write the proposal the person will actually decide on: the intent it serves,
+Write the proposal the run's last move will stand on: the intent it serves,
 what changed, why, what was verified (the commands and their output), what the
 review refuted, what remains uncertain or unproven, and the links (a pull
 request, a branch, a commit). Record it with `workflow_artifact`:
@@ -495,22 +495,38 @@ request, a branch, a commit). Record it with `workflow_artifact`:
 - `content`: the proposal itself;
 - `summary`: one line.
 
-The proposal is the decision the person is asked to make, so it carries what
-proves the change and not what argues for it: for each criterion, the check that
-showed it; the diff; and, named plainly, what is verified, what was refuted and
-what is still open. "Verified" means a run a reader can point at, not a judgement
-you formed after reading — and nothing is presented as agreed before they say so.
+It is a decision document addressed to whoever the template names as the last
+word: on `auto` the reviewer reading it, on `confirm` the person. Either way it
+carries what proves the change and not what argues for it: for each criterion,
+the check that showed it; the diff; and, named plainly, what is verified, what
+was refuted and what is still open. "Verified" means a run a reader can point
+at, not a judgement you formed after reading — and nothing is presented as
+agreed before the verdict the template's mode actually asks for.
 
-Do not merge anything yourself unless the person asked you to, and do not
-describe the proposal as already agreed. `merge-proposal` is judged too:
-recording the proposal is what opens its review, in the same reviewer thread, so
-it remembers the round it already read. On `advance` the reviewer has passed the
-proposal, and on an `auto` template that is also the last move: the engine takes
-`merge-done` and the run is `done` (read it back with `workflow_state`). On
-`loopBack`, the proposal is not ready — the engine sends the run back to `fix`
-for another round through `review`, with `fix-report` and its own review — or,
-when the person's decision is what is missing, `escalate` is the honest verdict
-and the walk stops there.
+**Read `mergeMode` before you write the closing sentence.** `merge-proposal` is
+judged: recording the proposal opens its review, in the same reviewer thread, so
+it remembers the round it already read. What the reviewer's `advance` then does
+depends on the template, not on this procedure's default:
+
+- on `auto`, that `advance` is the last move. The engine takes `merge-done`,
+  merges the pull request the run published (when it published one), and the run
+  is `done`; it wakes this chat with the merge result, so report what was
+  proposed and where — do not stop and ask the person to approve or merge it,
+  because no such wait exists;
+- on `confirm`, that `advance` certifies the proposal but does not finish the
+  run. The move into `done` waits for the person's own verdict, recorded from
+  the app (`RecordWorkflowVerdict`, `judge: "person"`). Ask them to decide —
+  merge the pull request (the engine reads the merge as their verdict), ask for
+  another round, or stop — and do not move the run yourself;
+- on either mode, `loopBack` means the proposal is not ready: the engine sends
+  the run back to `fix` for another round through `review`, with `fix-report`
+  and its own review. An `escalate` is a question for the person and stops the
+  walk there; on `auto` it is not how you ask for a merge approval, because
+  there is none to ask for.
+
+Do not run `gh pr merge` yourself in either mode: the merge is the engine's
+declared `merge-pr` step, and a merge outside the ledger is not the decision the
+run recorded.
 
 **The engine merges the pull request on the move that finishes the run.**
 `merge-proposal` declares `merge-pr` after its `post-review`, so the pull request
@@ -527,22 +543,28 @@ hand over a `fix-report` through the loop, and the retry merges. A run with no
 pull request (a task that never became one) records the step as skipped and
 finishes, so the default policy costs nothing.
 
-**It merges on the approval, not on leaving the stage.** `merge-pr` is the one
+**It merges on the decision, not on leaving the stage.** `merge-pr` is the one
 step that acts on the move rather than being part of it: it runs on the
 `advance` out of `merge-proposal` into the terminal stage, and not on the
-`loopBack` that sends the proposal back for another round. A rejected proposal
-merges nothing — the reviewer's `loopBack` and the person's alike — because the
-approval is what is being acted on, and a "no" is not one. So a `loopBack` here
-is a real refusal: the pull request stays open, the next round changes it, and
-the merge waits for an approval of the change that was actually made.
+`loopBack` that sends the proposal back for another round. That `advance` is
+whoever the mode names — the reviewer on `auto`, the person on `confirm`. A
+rejected proposal merges nothing — the reviewer's `loopBack` and the person's
+alike — because the decision is what is being acted on, and a "no" is not one.
+So a `loopBack` here is a real refusal: the pull request stays open, the next
+round changes it, and the merge waits for an approval of the change that was
+actually made.
 
 ## 6. `done` — on the reviewer's verdict (`auto`), or the person's (`confirm`)
 
 The `development` workflow is `mergeMode: auto`, and the engine keeps that
 sentence: the reviewer's `advance` on `merge-proposal` moves the run to `done`
-without anyone else's word. The proposal is what the person reads to decide
-about the pull request, not a question you have to ask them again — so say what
-was proposed and where, and do not invent a wait the run is not in.
+without anyone else's word, and the engine merges the pull request on that same
+move. The proposal is what the person reads to see what was done, not a question
+you have to ask them again — so say what was proposed and where, and do not
+invent a wait the run is not in. When the move lands, the engine wakes this chat
+with the completion notice and the `merge-pr` row (the merged URL, or why the
+step was skipped); report that, rather than discovering the finish on a later
+read.
 
 A template that declares `mergeMode: confirm` keeps the person's word: the run
 does not move to `done` until a verdict the person recorded is on it for
@@ -753,9 +775,11 @@ when one is already there — `implement` and `fix` both declare it, so a fix
 round's commits reach the pull request, with `Closes #<issue>` in the body when
 the run has an issue; `post-review`: the stage's unspent verdict is posted to
 that pull request as a `COMMENT` review; `merge-pr`: the pull request this run
-published is merged, `merge-proposal` declaring it so the person's approval is
-what merges it — a pull request already merged is left alone, and a merge the
-forge refuses refuses the move). The exception is the **entry** stage:
+published is merged on the move the template's decision allows — the reviewer's
+`advance` on an `auto` template, the person's verdict on `confirm`; the stage
+declaring it is what makes that move the merge — a pull request already merged
+is left alone, and a merge the forge refuses refuses the move). The exception is
+the **entry** stage:
 what it declares runs when the run **starts**, not when it is left — that is
 where `publish-issue` files (or adopts) the task's issue, and a step the forge
 refuses there refuses the start, so no run is written without the issue it was

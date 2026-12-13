@@ -167,10 +167,12 @@ contracts:
     role: reviewer
     produces: [merge-proposal]
     judged: true
-    # The proposal is one person's decision document, not a fan-out.
+    # The proposal is one decision document for the run's last gate, not a
+    # fan-out. Who decides is the template's `mergeMode`: `auto` (this file)
+    # finishes on the reviewer's verdict, and `confirm` waits for the person's.
     fanout: false
-    # The proposal's certification is posted too, and the merge the person
-    # approves is what merges the pull request (issue #377): leaving this stage
+    # The proposal's certification is posted too, and the merge the last move
+    # allows is what merges the pull request (issue #377): leaving this stage
     # for `done` is the move that carries out the decision, so the engine takes
     # the merge there rather than a bot running `gh pr merge` outside the
     # ledger. `on_unavailable: skip`, so a run that never published a pull

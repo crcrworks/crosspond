@@ -1471,7 +1471,7 @@ mod tests {
         assert!(md.is_file(), "the procedure is seeded beside it");
         assert_eq!(
             std::fs::read_to_string(&md).unwrap(),
-            crate::workflows::DEVELOPMENT_SKILL
+            crate::workflows::seeded_skill_text()
         );
         // A second ensure (a restart, a re-created row) changes nothing.
         let seeded = std::fs::read_to_string(&yaml).unwrap();

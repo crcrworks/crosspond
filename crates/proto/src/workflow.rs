@@ -777,6 +777,36 @@ impl WorkflowTemplate {
         }
     }
 
+    /// The declared moves out of `stage` that end the run (issue #578): an
+    /// `advance` or a named outcome routed into the terminal stage. A
+    /// `loopBack` is not one — it is the judgment rejecting the stage.
+    ///
+    /// A branching stage can have one move to the terminal and other moves that
+    /// continue the walk: `root-cause` ends only on `no-change`, while `defect`
+    /// goes to `fix`. The list is therefore the words that finish, not a claim
+    /// that every completion of the stage does.
+    ///
+    /// This is the template's own shape, not a stage name: a method whose last
+    /// gate is called `jury` gets the same answer as `development`'s
+    /// `merge-proposal`.
+    pub fn finishing_transitions(&self, stage: &str) -> Vec<&WorkflowTransition> {
+        self.transitions
+            .iter()
+            .filter(|step| {
+                step.from.eq_ignore_ascii_case(stage.trim())
+                    && matches!(step.on, TransitionOn::Advance | TransitionOn::Outcome)
+                    && self.is_finished(&step.to)
+            })
+            .collect()
+    }
+
+    /// Who says the last word for the moves out of `stage` that end the run:
+    /// `auto` takes the judgment, `confirm` waits for the person. `None` when
+    /// no declared move from this stage reaches the terminal stage.
+    pub fn finishing_mode(&self, stage: &str) -> Option<MergeMode> {
+        (!self.finishing_transitions(stage).is_empty()).then_some(self.merge_mode)
+    }
+
     /// Whether a run in `stage` is finished.
     pub fn is_finished(&self, stage: &str) -> bool {
         stage.eq_ignore_ascii_case(self.terminal.trim())

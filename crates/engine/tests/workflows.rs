@@ -1853,6 +1853,28 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
     .await;
     assert_eq!(moved["run"]["stage"], "merge-proposal", "{moved}");
     assert_eq!(moved["alreadyMoved"], true, "{moved}");
+    assert_eq!(
+        moved["run"]["contract"]["decides"], "person",
+        "the contract names the person on this confirm template: {moved}"
+    );
+    rig.wait_for("the confirm merge-proposal brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("into stage `merge-proposal` (visit 1)"))
+    })
+    .await;
+    let (stage_brief, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("into stage `merge-proposal` (visit 1)"))
+        .expect("the confirm merge-proposal brief");
+    assert!(
+        stage_brief.contains("`mergeMode: confirm`")
+            && stage_brief.contains("Only `advance` ends the run")
+            && stage_brief.contains("Ask the person to decide")
+            && stage_brief.contains("waits for the person's own verdict"),
+        "the worker is told the proposal waits for the person: {stage_brief}"
+    );
 
     // `merge-proposal` is judged too: the same reviewer reads it, and its
     // brief names the proposal rather than the review that passed.
@@ -1871,17 +1893,29 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
         .expect("the proposal's review");
     assert_eq!(proposal["thread"]["chatId"], review_chat.as_str());
     rig.wait_for("the proposal's brief", |rig| {
-        rig.runs()
-            .iter()
-            .any(|(prompt, _)| prompt.contains("stage `merge-proposal` (visit 1)"))
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `merge-proposal` (visit 1)")
+        })
     })
     .await;
     let (brief, _) = rig
         .runs()
         .into_iter()
-        .find(|(prompt, _)| prompt.contains("stage `merge-proposal` (visit 1)"))
+        .find(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `merge-proposal` (visit 1)")
+        })
         .expect("the proposal's brief");
     assert!(brief.contains("merge-proposal"), "{brief}");
+    assert!(
+        brief.contains("`mergeMode: confirm`")
+            && brief.contains("waits for the person's own verdict")
+            && brief.contains("engine wakes the conversation that started the work")
+            && !brief.contains("Ask the person to decide")
+            && !brief.contains("No person's approval is needed"),
+        "the reviewer is told that its advance certifies and waits: {brief}"
+    );
     call(
         &review,
         "workflow_verdict",
@@ -2067,6 +2101,10 @@ async fn the_engine_takes_the_happy_path_and_wakes_the_working_chat_only_for_the
     assert!(
         brief.contains("Do not ask for a review and do not call `advance`"),
         "the brief says the engine walks: {brief}"
+    );
+    assert!(
+        brief.contains("mergeMode: auto") && brief.contains("No person's approval is needed"),
+        "the brief says who finishes, in this template's mode: {brief}"
     );
 }
 
@@ -2551,6 +2589,31 @@ async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
     )
     .await;
     assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    assert_eq!(
+        proposing["run"]["contract"]["decides"], "reviewer",
+        "the contract names who finishes on this auto template: {proposing}"
+    );
+    rig.wait_for("the proposal's brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `merge-proposal` (visit 1)")
+        })
+    })
+    .await;
+    let (proposal_brief, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `merge-proposal` (visit 1)")
+        })
+        .expect("the proposal's brief");
+    assert!(
+        proposal_brief.contains("`mergeMode: auto`")
+            && proposal_brief.contains("Only `advance` ends the run")
+            && proposal_brief.contains("merging the pull request"),
+        "the reviewer is told what its advance finishes: {proposal_brief}"
+    );
     let certified = call(
         &review,
         "workflow_verdict",
@@ -2577,6 +2640,31 @@ async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
         run.history.last().map(|step| step.edge.as_deref()),
         Some(Some("merge-done")),
         "the template's declared last step moved it: {run:?}"
+    );
+    // Issue #578: the move into `done` wakes the run's own chat with the merge
+    // it took, so the worker reports the finish instead of asking for it.
+    let merged = run
+        .published_pull_request()
+        .and_then(|row| row.url.clone())
+        .expect("the run published a pull request");
+    rig.wait_for("the completion brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("has reached its terminal stage `done`") && prompt.contains(&merged)
+        })
+    })
+    .await;
+    let (completion, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("has reached its terminal stage `done`"))
+        .expect("the completion brief");
+    assert!(
+        completion.contains("merged the pull request") && completion.contains(&merged),
+        "the completion carries the merge row: {completion}"
+    );
+    assert!(
+        completion.contains("do not ask the person to approve or merge"),
+        "and says not to ask for a second decision: {completion}"
     );
 }
 
@@ -6456,6 +6544,16 @@ async fn a_run_with_nothing_to_merge_records_the_skip_and_finishes() {
         "the ledger says why nothing was merged: {row:?}"
     );
     assert!(row.url.is_none(), "{row:?}");
+    // The completion wake carries the skipped row's reason too (issue #578),
+    // so a run with no pull request still ends with a report, not a question.
+    rig.wait_for("the completion brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("has reached its terminal stage `done`")
+                && prompt.contains("was skipped")
+                && prompt.contains("skipped/no-repo")
+        })
+    })
+    .await;
 }
 
 /// A proposal that is sent back for another round merges nothing (issue #377,
@@ -6683,7 +6781,7 @@ async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
     assert!(seeded_yaml.contains("# zeron-seed: "), "{seeded_yaml}");
     assert_eq!(
         std::fs::read_to_string(&md).unwrap(),
-        zeron_engine::workflows::DEVELOPMENT_SKILL
+        zeron_engine::workflows::seeded_skill_text()
     );
     let tools = rig.tools(&chat);
 
@@ -6923,7 +7021,15 @@ async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy()
     let yaml = workflows.join("development.yaml");
     let md = workflows.join("development.md");
     let tools = rig.tools(&chat);
-    let seeded_skill = std::fs::read_to_string(&md).unwrap();
+    // The file carries the seed marker; the tool lends the procedure without
+    // it, so the engine's fallback and the seeded copy read the same (issue
+    // #578).
+    assert!(
+        std::fs::read_to_string(&md)
+            .unwrap()
+            .starts_with("# zeron-seed: ")
+    );
+    let seeded_skill = zeron_engine::workflows::DEVELOPMENT_SKILL;
 
     // Deleted: the engine's copy answers, and the list says so. The engine
     // never writes the file back (issue #80).
@@ -7092,6 +7198,23 @@ async fn a_bug_fix_run_reaches_done_on_no_change_without_entering_fix() {
         reproduced["run"]["contract"]["outcomes"],
         json!(["defect", "no-change", "escalate"])
     );
+    rig.wait_for("the root-cause brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("into stage `root-cause` (visit 1)"))
+    })
+    .await;
+    let (root_brief, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("into stage `root-cause` (visit 1)"))
+        .expect("the root-cause brief");
+    assert!(
+        root_brief.contains("Only the outcome `no-change` ends the run")
+            && root_brief.contains("Every other move out of this stage continues the walk")
+            && !root_brief.contains("`root-cause` is the run's last gate"),
+        "a branching stage names only the concluding outcome: {root_brief}"
+    );
 
     let rooted = call(
         &tools,
@@ -7191,6 +7314,22 @@ async fn a_perf_run_reaches_done_when_the_budget_is_already_met() {
     )
     .await;
     assert_eq!(evidence["run"]["stage"], "measure", "{evidence}");
+    rig.wait_for("the measure brief", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("into stage `measure` (visit 1)"))
+    })
+    .await;
+    let (measure_brief, _) = rig
+        .runs()
+        .into_iter()
+        .find(|(prompt, _)| prompt.contains("into stage `measure` (visit 1)"))
+        .expect("the measure brief");
+    assert!(
+        measure_brief.contains("Only the outcome `budget-met` ends the run")
+            && !measure_brief.contains("Only the outcome `improved` ends the run"),
+        "a branching stage does not mistake `improved` for the conclusion: {measure_brief}"
+    );
     let review_chat = evidence["run"]["threads"][1]["chatId"]
         .as_str()
         .expect("a review chat")
