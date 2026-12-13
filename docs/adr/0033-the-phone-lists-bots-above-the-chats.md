@@ -99,3 +99,26 @@ user-facing chats hang under it:
 
 The rest of this ADR stands: the phone makes no bot, and a bot's row is drawn
 from its registry row plus what this device already syncs.
+
+## Revision (2026-12-13, issue #585)
+
+The phone's bot tree is drawn the way the desktop sidebar's is, in the three
+places where the two had drifted apart:
+
+- **A count belongs to the chat, not to the bot's own row.** A bot row no
+  longer draws the trailing count (failure / question / unseen / running); it
+  ends at its state word. Its chats keep their counts, and the bot's row stops
+  repeating the one under it. The row model still works the count out — the
+  bot's own surfaces read the same facts — but the home row draws none.
+- **A bot's placeholder is a wash, not a monogram.** The row's avatar is the
+  desktop's seed-drawn gradient (`ds/avatar`): three neighbouring palette hues
+  in bending bands, drawn from an FNV-1a hash of the bot's id and the same
+  generator, so a bot is the same face on both platforms. It is a circle, and
+  the row no longer draws initials over it.
+- **The branch bends.** The hairline hanging a bot's chats off its row turns
+  with a rounded elbow (the desktop tree's 6-point bend, `ds/tree_line`)
+  instead of a square corner, and the trunk and arm are inked once so the
+  joint stays one even hairline.
+
+Not in this revision, and deliberately left for later: tapping a bot's row to
+open a Dashboard, and any widget surface.

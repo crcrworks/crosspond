@@ -20,9 +20,12 @@ struct BotRowVM: Hashable {
         case offline
     }
 
-    /// The one count at its far edge (the mock's badge): failure beats a
-    /// question, a question beats unseen, unseen beats work under way. Where
-    /// several apply, only the first is shown; where none do, no badge.
+    /// The one count at a chat row's far edge (the mock's badge): failure
+    /// beats a question, a question beats unseen, unseen beats work under way.
+    /// Where several apply, only the first is shown; where none do, no badge.
+    /// A bot's own row does not draw it (issue #585) — the count belongs to
+    /// the chat it is about — but the row model still works it out, as the
+    /// bot's chats under the row and its other surfaces read the same facts.
     enum Badge: Hashable {
         case failed(Int)
         case needsInput(Int)
@@ -55,8 +58,6 @@ struct BotRowVM: Hashable {
     let runningThreads: Int
     let state: State
     let badge: Badge?
-    /// Stable tone for its monogram (the registry carries no colour).
-    let colorIndex: Int
     /// Its additional user-facing chats, newest first: the rows the home
     /// tree hangs under the bot's row (ADR 0045, issue #227). The main
     /// conversation is never one of them, and neither is a thread it
@@ -75,15 +76,6 @@ struct BotRowVM: Hashable {
         return s
     }
 
-    /// The monogram on its tile (`HE`, `AT`): the first letters of its name's
-    /// first two words, or its first two letters.
-    var initials: String {
-        let words = name.split(whereSeparator: { $0 == " " || $0 == "-" || $0 == "_" })
-        if words.count > 1 {
-            return String(words.prefix(2).compactMap(\.first)).uppercased()
-        }
-        return String((words.first ?? Substring(name)).prefix(2)).uppercased()
-    }
 }
 
 extension BotRowVM.State {
@@ -265,7 +257,6 @@ enum BotRows {
             runningThreads: runningThreads,
             state: state,
             badge: badge,
-            colorIndex: colorIndex(for: input.botId),
             children: children
         )
     }
@@ -406,16 +397,5 @@ enum BotRows {
             return synced
         }
         return a
-    }
-
-    /// The monogram tone: the desktop's project palette, picked by a hash of
-    /// the bot's id so a bot keeps its colour across launches and devices.
-    static func colorIndex(for id: String) -> Int {
-        var hash: UInt32 = 2_166_136_261
-        for byte in id.utf8 {
-            hash ^= UInt32(byte)
-            hash = hash &* 16_777_619
-        }
-        return Int(hash % 8)
     }
 }

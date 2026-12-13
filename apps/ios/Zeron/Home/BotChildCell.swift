@@ -43,8 +43,7 @@ final class BotChildCell: UICollectionViewListCell {
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
-        // The state's tone and the monogram are resolved colours: redraw them
-        // in the new mode.
+        // The state's tone is a resolved colour: redraw it in the new mode.
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: BotChildCell, _) in
             if let vm = cell.vm { cell.configure(vm, last: cell.isLast) }
         }
@@ -228,10 +227,19 @@ final class BotMoreCell: UICollectionViewListCell {
 }
 
 /// The hairline that hangs a bot's chats off its row: a vertical line at the
-/// avatar's centre, and a short horizontal line into the child's text. The
-/// last row under a bot stops at its middle, so the branch closes rather than
-/// pointing at nothing.
+/// avatar's centre, and an arm curving off it into the child's text — the
+/// desktop tree's bend (`ds/tree_line`, 6), not a square elbow (issue #585).
+/// The last row under a bot stops at its middle, so the branch closes rather
+/// than pointing at nothing.
+///
+/// The trunk and the arm are stroked once under one alpha rather than filled
+/// as two shapes: where they overlap they would otherwise draw twice and the
+/// joint would read darker than the rest of the hairline.
 final class BranchLineView: UIView {
+    /// How far out the arm bends before it runs level, as the desktop's tree
+    /// bends.
+    static let bend: CGFloat = 6
+
     var isLast = true { didSet { if isLast != oldValue { setNeedsDisplay() } } }
 
     override init(frame: CGRect) {
@@ -245,10 +253,34 @@ final class BranchLineView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     override func draw(_ rect: CGRect) {
-        Palette.text.withAlphaComponent(0.12).setFill()
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
         let line: CGFloat = 1
         let mid = (bounds.midY).rounded()
-        UIBezierPath(rect: CGRect(x: 0, y: 0, width: line, height: isLast ? mid : bounds.height)).fill()
-        UIBezierPath(rect: CGRect(x: 0, y: mid - line / 2, width: 9, height: line)).fill()
+        // The trunk's own half: the hairline is centred on the pixel column
+        // the frame starts at.
+        let x = line / 2
+        let bend = min(Self.bend, max(0, mid))
+        let tip = bounds.width - line / 2
+        let path = UIBezierPath()
+        path.lineWidth = line
+        path.lineCapStyle = .butt
+        path.lineJoinStyle = .round
+        path.move(to: CGPoint(x: x, y: 0))
+        if isLast {
+            path.addLine(to: CGPoint(x: x, y: mid - bend))
+        } else {
+            // It goes on to the row under this one; the arm leaves it here.
+            path.addLine(to: CGPoint(x: x, y: bounds.maxY))
+            path.move(to: CGPoint(x: x, y: mid - bend))
+        }
+        path.addQuadCurve(to: CGPoint(x: x + bend, y: mid), controlPoint: CGPoint(x: x, y: mid))
+        path.addLine(to: CGPoint(x: tip, y: mid))
+        // The alpha is set on the context, not the colour: overlapping
+        // strokes then read as one hairline instead of two.
+        ctx.saveGState()
+        ctx.setAlpha(0.12)
+        Palette.text.setStroke()
+        path.stroke()
+        ctx.restoreGState()
     }
 }
