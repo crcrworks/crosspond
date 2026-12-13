@@ -145,59 +145,6 @@ final class BotCell: UICollectionViewListCell {
     }
 }
 
-/// The one count at a chat row's far edge: a pill, tinted by what it counts
-/// (a question in the accent, a failure in danger, unseen and running calm).
-/// A bot's own row has none (issue #585): the count is the chat's.
-final class BotBadgeView: UIView {
-    private let label = UILabel()
-    private var size: CGFloat = 11.5
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        layer.cornerCurve = .continuous
-        label.textAlignment = .center
-        addSubview(label)
-        isUserInteractionEnabled = false
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func configure(_ badge: BotRowVM.Badge) {
-        size = TypeScale.size(11.5)
-        label.text = "\(min(badge.count, 99))"
-        switch badge {
-        case .needsInput:
-            backgroundColor = Palette.accent
-            label.textColor = Palette.dual(UIColor(hex: 0xFFFFFF), UIColor(hex: 0x0B0B0C))
-            label.font = Fonts.ui(.sansBold, size)
-        case .failed:
-            backgroundColor = Palette.danger.withAlphaComponent(0.18)
-            label.textColor = Palette.danger
-            label.font = Fonts.ui(.sansBold, size)
-        case .unread:
-            backgroundColor = Palette.controlFill
-            label.textColor = Palette.text
-            label.font = Fonts.ui(.sansBold, size)
-        case .running:
-            backgroundColor = Palette.controlFill
-            label.textColor = Palette.secondary
-            label.font = Fonts.ui(.sansMedium, size)
-        }
-    }
-
-    override var intrinsicContentSize: CGSize {
-        let side = (20 * TypeScale.factor).rounded()
-        let w = ceil(label.sizeThatFits(CGSize(width: 120, height: side)).width)
-        return CGSize(width: max(side, w + (12 * TypeScale.factor).rounded()), height: side)
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
-        label.frame = bounds
-    }
-}
-
 /// A one-line note in place of rows (an empty Bots or Chats section).
 final class ListNoteCell: UICollectionViewListCell {
     static var height: CGFloat { (58 * TypeScale.factor).rounded() }

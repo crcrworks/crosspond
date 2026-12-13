@@ -42,45 +42,34 @@ final class BotRowTests: XCTestCase {
     func testWorkingWhenAThreadRuns() {
         let row = BotRows.row(input(threads: [thread("running")]))
         XCTAssertEqual(row.state, .working)
-        XCTAssertEqual(row.badge, .running(1))
         XCTAssertEqual(row.runningThreads, 1)
         XCTAssertEqual(row.stateLabel, "Working")
         XCTAssertFalse(row.needsYou)
     }
 
-    /// A question for the person outranks a failure in the *state* column (the
-    /// row is what they are being asked), while the badge puts the failure
-    /// first: a failed thread must not hide behind a question.
+    /// A question for the person outranks a failure in the bot row's *state*
+    /// column: the row is what they are being asked.
     func testNeedsInputOutranksFailedInState() {
         let row = BotRows.row(input(threads: [thread("awaitingInput"), thread("failed")]))
         XCTAssertEqual(row.state, .needsInput)
-        XCTAssertEqual(row.badge, .failed(1))
         XCTAssertTrue(row.needsYou)
     }
 
-    /// Leaving a status out of the ledger (`completed`) is idle, with no badge.
+    /// Leaving a status out of the ledger (`completed`) is idle, however many
+    /// of its threads the person has not read: unseen work is the chat's own
+    /// count (issue #585), never the bot row's.
     func testSettledIsIdle() {
         let row = BotRows.row(input(conversation: BotActivity(unseen: true)))
         XCTAssertEqual(row.state, .idle)
-        XCTAssertEqual(row.badge, .unread(1))
         XCTAssertEqual(row.runningThreads, 0)
+        XCTAssertFalse(row.needsYou)
     }
 
-    /// Unseen settles below a question, and a running count below unseen.
-    func testBadgePriority() {
-        XCTAssertEqual(BotRows.row(input(threads: [thread("failed", unseen: true)])).badge, .failed(1))
-        XCTAssertEqual(BotRows.row(input(threads: [thread("awaitingInput", unseen: true)])).badge, .needsInput(1))
-        XCTAssertEqual(BotRows.row(input(threads: [thread("completed", unseen: true), thread("running")])).badge, .unread(1))
-        XCTAssertEqual(BotRows.row(input(threads: [thread("running"), thread("running")])).badge, .running(2))
-        XCTAssertNil(BotRows.row(input()).badge)
-    }
-
-    /// An offline host keeps its last words but claims nothing: no badge, and
-    /// the row says it cannot be reached.
+    /// An offline host keeps its last words but claims nothing: the row says
+    /// it cannot be reached.
     func testOfflineHost() {
         let row = BotRows.row(input(online: false, threads: [thread("awaitingInput")]))
         XCTAssertEqual(row.state, .offline)
-        XCTAssertNil(row.badge)
         XCTAssertFalse(row.needsYou)
     }
 
@@ -196,6 +185,12 @@ final class BotRowTests: XCTestCase {
         let running = BotRows.row(input(), chats: [chat("chat_run", userChat: true, activity: BotActivity(working: true))])
         XCTAssertEqual(running.children.first?.state, .working)
         XCTAssertNil(running.children.first?.badge)
+
+        // A chat can carry both a question and a failure: the count shows the
+        // failure, so a failed chat cannot hide behind a question (the
+        // priority the bot row used to apply to the counts it kept).
+        let both = BotRows.row(input(), chats: [chat("chat_both", userChat: true, activity: BotActivity(needsInput: true, failed: true))])
+        XCTAssertEqual(both.children.first?.badge, .failed(1))
     }
 
     /// Its second line names where it runs and the chats reporting to it that
@@ -222,7 +217,7 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(child?.stateLabel, "Offline")
     }
 
-    /// Everything a bot owns counts on its row: its main conversation, its
+    /// Everything a bot owns decides its state: its main conversation, its
     /// additional chats and the threads it started.
     func testBotRowCountsItsChats() {
         let chats = [
@@ -232,7 +227,6 @@ final class BotRowTests: XCTestCase {
         ]
         let row = BotRows.row(input(), chats: chats)
         XCTAssertEqual(row.state, .needsInput)
-        XCTAssertEqual(row.badge, .needsInput(1))
         XCTAssertEqual(row.children.count, 2)
     }
 
@@ -245,7 +239,6 @@ final class BotRowTests: XCTestCase {
         ]
         let row = BotRows.row(input(), chats: chats)
         XCTAssertEqual(row.state, .working)
-        XCTAssertEqual(row.badge, .running(1))
         XCTAssertEqual(row.runningThreads, 0)
         XCTAssertEqual(row.subline, "claude-code @ MacBook Pro")
     }
@@ -275,7 +268,7 @@ final class BotRowTests: XCTestCase {
         ]
         let row = BotRows.row(input(), chats: chats)
         XCTAssertEqual(row.children.map(\.id), ["chat_live"])
-        XCTAssertEqual(row.badge, .needsInput(1))
+        XCTAssertEqual(row.state, .needsInput)
     }
 
     /// The Archived shelf keeps an additional bot chat, so archiving it does

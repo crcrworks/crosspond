@@ -20,25 +20,6 @@ struct BotRowVM: Hashable {
         case offline
     }
 
-    /// The one count at a chat row's far edge (the mock's badge): failure
-    /// beats a question, a question beats unseen, unseen beats work under way.
-    /// Where several apply, only the first is shown; where none do, no badge.
-    /// A bot's own row does not draw it (issue #585) — the count belongs to
-    /// the chat it is about — but the row model still works it out, as the
-    /// bot's chats under the row and its other surfaces read the same facts.
-    enum Badge: Hashable {
-        case failed(Int)
-        case needsInput(Int)
-        case unread(Int)
-        case running(Int)
-
-        var count: Int {
-            switch self {
-            case let .failed(n), let .needsInput(n), let .unread(n), let .running(n): n
-            }
-        }
-    }
-
     let id: String
     let name: String
     /// The `@handle` a mention resolves through.
@@ -57,7 +38,6 @@ struct BotRowVM: Hashable {
     /// Threads it started that run now (its ledger's, its child chats').
     let runningThreads: Int
     let state: State
-    let badge: Badge?
     /// Its additional user-facing chats, newest first: the rows the home
     /// tree hangs under the bot's row (ADR 0045, issue #227). The main
     /// conversation is never one of them, and neither is a thread it
@@ -98,6 +78,24 @@ extension BotRowVM.State {
 /// doing, whether it is unseen, how many threads it runs — but it is the bot's
 /// chat, not one of the person's own: it never appears in the Chats lists.
 struct BotChildRowVM: Hashable {
+    /// The one count at a chat row's far edge (the mock's badge): failure
+    /// beats a question, a question beats unseen, unseen beats work under way.
+    /// Where several apply, only the first is shown; where none do, no badge.
+    /// Only a chat row draws one (issue #585); a bot's own row ends at its
+    /// state word.
+    enum Badge: Hashable {
+        case failed(Int)
+        case needsInput(Int)
+        case unread(Int)
+        case running(Int)
+
+        var count: Int {
+            switch self {
+            case let .failed(n), let .needsInput(n), let .unread(n), let .running(n): n
+            }
+        }
+    }
+
     let id: String
     let title: String
     /// `harness @ device` and the threads it runs, or — on a host that cannot
@@ -106,7 +104,7 @@ struct BotChildRowVM: Hashable {
     let state: BotRowVM.State
     /// What its trailing edge counts: a failure, a question, or unseen work.
     /// Nothing on an offline host's row (that would claim live state).
-    let badge: BotRowVM.Badge?
+    let badge: Badge?
     let unseen: Bool
     /// Its own last-move label (`12m`), the idle row's corner.
     let timeLabel: String
@@ -194,9 +192,10 @@ enum BotRows {
         let threads = input.threads
         let conversation = input.conversation
         let children = children(of: input, chats: chats)
-        // Everything the bot owns counts on its row: its main conversation,
-        // the additional chats under it, and the threads it started (ADR
-        // 0033/0045).
+        // What the bot's own row needs: whether anything it owns is asking
+        // or has failed (its state word), and whether anything runs now. The
+        // counts themselves belong to the chats under it (issue #585), which
+        // work out their own.
         let asking = (conversation?.needsInput == true ? 1 : 0)
             + threads.filter(\.activity.needsInput).count
             + children.filter { $0.state == .needsInput }.count
@@ -208,18 +207,13 @@ enum BotRows {
         // The row's second line counts threads, not the chats under it: a
         // working chat is the chat's own state, not a thread of the bot's.
         let runningThreads = threads.filter(\.activity.working).count
-        let unseen = (conversation?.unseen == true ? 1 : 0)
-            + threads.filter(\.activity.unseen).count
-            + children.filter(\.unseen).count
         let workingNow = running > 0 || conversation?.working == true
 
         let state: BotRowVM.State
-        let badge: BotRowVM.Badge?
         if !input.deviceOnline {
             // A host that cannot be reached: its last state is history, and
             // nothing on the row can be acted on from here.
             state = .offline
-            badge = nil
         } else {
             if asking > 0 {
                 state = .needsInput
@@ -229,17 +223,6 @@ enum BotRows {
                 state = .working
             } else {
                 state = .idle
-            }
-            if failed > 0 {
-                badge = .failed(failed)
-            } else if asking > 0 {
-                badge = .needsInput(asking)
-            } else if unseen > 0 {
-                badge = .unread(unseen)
-            } else if running > 0 {
-                badge = .running(running)
-            } else {
-                badge = nil
             }
         }
 
@@ -256,7 +239,6 @@ enum BotRows {
             lastActivity: conversation?.lastActivity ?? 0,
             runningThreads: runningThreads,
             state: state,
-            badge: badge,
             children: children
         )
     }
@@ -300,7 +282,7 @@ enum BotRows {
             subline += " · \(running) thread\(running == 1 ? "" : "s")"
         }
         let state: BotRowVM.State
-        let badge: BotRowVM.Badge?
+        let badge: BotChildRowVM.Badge?
         if !online {
             // Nothing on an offline host's row can be acted on from here: no
             // count, and its second line says when it was last known.

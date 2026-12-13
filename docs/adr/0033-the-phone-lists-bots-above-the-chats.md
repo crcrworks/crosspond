@@ -108,8 +108,9 @@ places where the two had drifted apart:
 - **A count belongs to the chat, not to the bot's own row.** A bot row no
   longer draws the trailing count (failure / question / unseen / running); it
   ends at its state word. Its chats keep their counts, and the bot's row stops
-  repeating the one under it. The row model still works the count out — the
-  bot's own surfaces read the same facts — but the home row draws none.
+  repeating the one under it. The row model does not work the count out for a
+  bot either (issue #589): `BotRowVM` carries none, and `BotChildRowVM` — the
+  only row that draws one — owns the `Badge` enum.
 - **A bot's placeholder is a wash, not a monogram.** The row's avatar is the
   desktop's seed-drawn gradient (`ds/avatar`): three neighbouring palette hues
   in bending bands, drawn from an FNV-1a hash of the bot's id and the same
