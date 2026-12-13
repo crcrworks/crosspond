@@ -734,6 +734,57 @@ async fn an_agents_input_is_refused_while_the_person_has_the_machine() {
 }
 
 #[tokio::test]
+async fn a_machine_mounts_the_dedicated_cache_and_points_the_toolchains_at_it() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    let cache = std::fs::canonicalize(fake.dir.path().join("data/desktop/cache")).unwrap();
+    let calls = fake.calls();
+    assert!(
+        calls.contains(&format!("{}:/cache:rw", cache.display())),
+        "the cache is not mounted: {calls}"
+    );
+    supervisor
+        .run("task-a", "cargo build", Duration::from_secs(5))
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    assert!(calls.contains("CARGO_HOME=/cache/cargo"), "{calls}");
+    assert!(calls.contains("SCCACHE_DIR=/cache/sccache"), "{calls}");
+}
+
+#[tokio::test]
+async fn a_cache_turned_off_is_neither_mounted_nor_exported() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let mut settings = supervisor.settings().await;
+    settings.cache_max_bytes = 0;
+    supervisor.set_settings(settings).await.unwrap();
+    supervisor.ensure("task-a", true).await.unwrap();
+    let calls = fake.calls();
+    assert!(!calls.contains("/cache"), "{calls}");
+    supervisor
+        .run("task-a", "cargo build", Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert!(!fake.calls().contains("CARGO_HOME=/cache/cargo"));
+}
+
+#[tokio::test]
+async fn a_cache_that_would_expose_the_home_or_data_dir_is_refused() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let mut settings = supervisor.settings().await;
+    settings.cache_dir = "~".into();
+    let err = supervisor
+        .set_settings(settings)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("home folder"), "{err}");
+}
+
+#[tokio::test]
 async fn a_folder_named_before_the_first_start_is_mounted_on_it() {
     let fake = Fake::new();
     let supervisor = supervisor(&fake).await;

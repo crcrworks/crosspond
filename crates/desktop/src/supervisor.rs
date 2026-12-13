@@ -57,7 +57,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use crate::environment::{
-    DEFAULT_IMAGE, DesktopSettings, HELPER_BINARY, HELPER_MOUNT, LaunchSpec, START_SCRIPT,
+    CACHE_ENV, CACHE_MOUNT, DEFAULT_IMAGE, DesktopSettings, HELPER_BINARY, HELPER_MOUNT,
+    LaunchSpec, START_SCRIPT,
 };
 use crate::rfb::{Framebuffer, RfbClient};
 use crate::runtime::RuntimeStatus;
@@ -175,6 +176,9 @@ pub struct Supervisor {
     /// calls `share_worktree` before `ensure`), so the first start mounts it.
     /// A folder named for a *running* machine is mounted live instead.
     pending_worktrees: Mutex<HashMap<String, String>>,
+    /// Serializes cache garbage collection, which only runs while no machine is
+    /// live (issue #572).
+    cache_gc: Mutex<()>,
     /// Short-lived display tickets (issue #412: the display is unauthenticated,
     /// so a ticket stands in for Crosspond's authentication).
     tickets: Mutex<HashMap<String, Ticket>>,
@@ -254,6 +258,7 @@ impl Supervisor {
             helper_dir: data_dir.join("desktop").join("helper"),
             machines: Mutex::new(HashMap::new()),
             pending_worktrees: Mutex::new(HashMap::new()),
+            cache_gc: Mutex::new(()),
             starting: Mutex::new(()),
             tickets: Mutex::new(HashMap::new()),
             takeovers: Mutex::new(HashSet::new()),
@@ -275,6 +280,9 @@ impl Supervisor {
         std::fs::create_dir_all(&self.data_dir).map_err(|err| {
             DesktopError::Io(format!("can't write {}: {err}", self.data_dir.display()))
         })?;
+        // Refuse a cache that would expose the home or the data dir before it
+        // is written down, rather than at the next start.
+        crate::cache::resolve(&settings, &self.data_dir).map_err(DesktopError::refused)?;
         let bytes = serde_json::to_vec_pretty(&settings)
             .map_err(|err| DesktopError::Io(format!("settings are not JSON: {err}")))?;
         std::fs::write(DesktopSettings::path(&self.data_dir), bytes)
@@ -506,6 +514,17 @@ impl Supervisor {
             &program,
         );
         spec.vnc_port = slot;
+        // The inputs outlive the machine: package downloads and compiler caches
+        // live in a host directory mounted read-write at `/cache`. Only public
+        // artifacts belong there; the worktree and its `target/` stay the
+        // machine's own (issue #572).
+        if let Some(cache) =
+            crate::cache::resolve(&settings, &self.data_dir).map_err(DesktopError::refused)?
+        {
+            self.collect_cache(&cache, settings.cache_max_bytes).await;
+            let host = cache.display().to_string();
+            spec.share(&host, CACHE_MOUNT);
+        }
         // Only a folder a caller explicitly named: the machine has no other
         // view of this host. It may have been recorded on an earlier row (a
         // restart) or named before the first start (`share_worktree` then
@@ -790,6 +809,44 @@ impl Supervisor {
         }
     }
 
+    /// Bring the shared cache back under `max_bytes`, but only while no machine
+    /// is live: a build in progress must not have a file pulled from under it.
+    /// The walk happens off the async runtime.
+    async fn collect_cache(&self, dir: &Path, max_bytes: u64) {
+        let _guard = self.cache_gc.lock().await;
+        if self
+            .machines
+            .lock()
+            .await
+            .values()
+            .any(|machine| machine.state.live())
+        {
+            return;
+        }
+        let dir = dir.to_owned();
+        let _ = tokio::task::spawn_blocking(move || crate::cache::gc(&dir, max_bytes)).await;
+    }
+
+    /// What every command inside a machine is given: the display session, plus
+    /// the cache variables when a cache is mounted. The start script's own
+    /// environment is not inherited by a fresh `machine exec`, so this is the
+    /// only place the variables reach an agent's shell.
+    async fn guest_env(&self) -> Vec<(String, String)> {
+        let settings = self.settings().await;
+        let mut env: Vec<(String, String)> = crate::environment::GUEST_ENV
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect();
+        if settings.cache_max_bytes > 0 {
+            env.extend(
+                CACHE_ENV
+                    .iter()
+                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
+            );
+        }
+        env
+    }
+
     /// The machine `owner` has (`None` when it has none), without starting one.
     ///
     /// Only a **live** machine: a row that failed to start is not something a
@@ -843,6 +900,14 @@ impl Supervisor {
             .run_smolvm(&["machine", "delete", "--force", "--name", &machine.machine])
             .await;
         machine.state = State::Deleted;
+        // Once the last machine is gone the cache is safe to trim.
+        let settings = self.settings().await;
+        if let Some(cache) = crate::cache::resolve(&settings, &self.data_dir)
+            .ok()
+            .flatten()
+        {
+            self.collect_cache(&cache, settings.cache_max_bytes).await;
+        }
         Ok(())
     }
 
@@ -1361,11 +1426,8 @@ impl Supervisor {
             "--".to_owned(),
             "env".to_owned(),
         ];
-        args.extend(
-            crate::environment::GUEST_ENV
-                .iter()
-                .map(|(key, value)| format!("{key}={value}")),
-        );
+        let env = self.guest_env().await;
+        args.extend(env.iter().map(|(key, value)| format!("{key}={value}")));
         args.push(format!("{HELPER_MOUNT}/{HELPER_BINARY}"));
         args.push(argument);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -1403,11 +1465,8 @@ impl Supervisor {
             "--".to_owned(),
             "env".to_owned(),
         ];
-        args.extend(
-            crate::environment::GUEST_ENV
-                .iter()
-                .map(|(key, value)| format!("{key}={value}")),
-        );
+        let env = self.guest_env().await;
+        args.extend(env.iter().map(|(key, value)| format!("{key}={value}")));
         args.push("/bin/sh".to_owned());
         args.push("-c".to_owned());
         args.push(command.to_owned());

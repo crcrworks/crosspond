@@ -11,6 +11,7 @@
 //! to a task or a thread and to the `desktop` MCP tool, and this crate stays
 //! testable without one.
 
+pub mod cache;
 pub mod environment;
 pub mod image;
 pub mod input;

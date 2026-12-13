@@ -27,6 +27,29 @@ use serde::{Deserialize, Serialize};
 pub const HELPER_MOUNT: &str = "/run/crosspond";
 /// The helper's own name inside [`HELPER_MOUNT`].
 pub const HELPER_BINARY: &str = "zeron-atspi-helper";
+/// Where the host's shared cache is mounted in the guest (issue #572).
+/// Read-write, and nothing but public downloads and compiler caches belongs
+/// there.
+pub const CACHE_MOUNT: &str = "/cache";
+/// The environment that points package managers and compilers at
+/// [`CACHE_MOUNT`]. Passed only when a cache is mounted, so a machine without
+/// one behaves exactly as before. `RUSTUP_HOME` is here for a base image where
+/// the toolchain is installed on first use; the dev image's own toolchain does
+/// not need it (its `cargo` and `rustc` are the toolchain's own binaries).
+pub const CACHE_ENV: &[(&str, &str)] = &[
+    ("CARGO_HOME", "/cache/cargo"),
+    ("RUSTUP_HOME", "/cache/rustup"),
+    ("npm_config_cache", "/cache/npm"),
+    ("YARN_CACHE_FOLDER", "/cache/yarn"),
+    ("SCCACHE_DIR", "/cache/sccache"),
+    // A base image has no toolchain; an agent that installs one with rustup
+    // puts its binaries in CARGO_HOME, which is the cache. This makes the next
+    // shell in any machine find them without the agent exporting PATH again.
+    (
+        "PATH",
+        "/cache/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+    ),
+];
 /// What every command the engine runs in the guest is given: the session bus
 /// and runtime dir the start script made, and the toolkit variables that turn
 /// a11y bridges on. An `exec` is a fresh process, so nothing of the start
@@ -61,6 +84,14 @@ pub struct DesktopSettings {
     /// The OCI image the machine boots. Pinned (`name:tag`), rebuilt by
     /// `scripts/desktop/build-image.sh`.
     pub image: String,
+    /// Host directory shared read-write at `/cache` (issue #572). Empty: the
+    /// data dir's own `desktop/cache`, a dedicated area. Nothing but public
+    /// downloads and compiler caches belongs there; the home folder, the data
+    /// dir itself and their parents are refused.
+    pub cache_dir: String,
+    /// The cache's upper bound in bytes. `0` turns the shared cache off.
+    /// Garbage collection removes the least recently modified files first.
+    pub cache_max_bytes: u64,
     /// An explicit `smolvm` program (a path, or a word on `PATH`) that wins
     /// over everything else. Empty — the default — means the runtime the
     /// engine fetched under `{data dir}/runtime/smolvm-<version>` (issue
@@ -88,6 +119,8 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             image: DEFAULT_IMAGE.to_owned(),
+            cache_dir: String::new(),
+            cache_max_bytes: 20 * 1024 * 1024 * 1024,
             smolvm: String::new(),
             display: "1280x800".to_owned(),
             cpus: 2,
@@ -176,6 +209,20 @@ for device in /sys/class/input/event*; do
       printf 'c:%s:%s\nE:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\n' "$major" "$minor" > "/run/udev/data/c$major:$minor" ;;
   esac
 done
+
+# The host's shared cache, when one is mounted (issue #572): package downloads
+# and compiler caches only. apk has no environment variable for its directory,
+# so /var/cache/apk becomes a link into the volume. A start without a cache
+# leaves this exactly as it was.
+if [ -d /cache ]; then
+  mkdir -p /cache/apk /cache/cargo /cache/rustup /cache/npm /cache/yarn /cache/sccache
+  if [ -L /var/cache/apk ]; then
+    [ "$(readlink /var/cache/apk)" = /cache/apk ] || rm -f /var/cache/apk
+  elif [ -e /var/cache/apk ]; then
+    rm -rf /var/cache/apk
+  fi
+  [ -e /var/cache/apk ] || ln -s /cache/apk /var/cache/apk
+fi
 
 # A session bus (D-Bus needs a machine id, which a container lacks).
 #
@@ -454,6 +501,37 @@ mod tests {
             "/data/runtime/smolvm-1.40.4/smolvm",
         );
         assert_eq!(spec.program, "/data/runtime/smolvm-1.40.4/smolvm");
+    }
+
+    #[test]
+    fn the_start_script_links_apk_at_the_cache_only_when_one_is_mounted() {
+        assert!(
+            START_SCRIPT.contains("if [ -d /cache ]"),
+            "a machine without a cache must be unchanged"
+        );
+        assert!(
+            START_SCRIPT.contains("ln -s /cache/apk /var/cache/apk"),
+            "apk has no cache environment variable"
+        );
+    }
+
+    #[test]
+    fn the_cache_environment_names_the_guest_mount() {
+        for (key, value) in CACHE_ENV {
+            assert!(!key.is_empty() && !value.is_empty(), "{key}={value}");
+            if *key != "PATH" {
+                assert!(value.starts_with(CACHE_MOUNT), "{key}={value}");
+            }
+        }
+        let keys: Vec<&str> = CACHE_ENV.iter().map(|(key, _)| *key).collect();
+        for expected in [
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "npm_config_cache",
+            "SCCACHE_DIR",
+        ] {
+            assert!(keys.contains(&expected), "{expected} is missing: {keys:?}");
+        }
     }
 
     #[test]
