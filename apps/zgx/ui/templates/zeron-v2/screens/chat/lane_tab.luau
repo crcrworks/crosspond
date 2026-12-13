@@ -1151,8 +1151,6 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		return if s and s.state ~= "missing" then s else nil
 	end
 	local pictures = ReplyImages.for_session(lane_session)
-	-- (A thread's read-only footer is the whole foot under its transcript.)
-	local footer_room = Dock.footer_room()
 	local sent_pictures = ReplyImages.for_attachments(function(): any
 		local s = lane_session()
 		if s then
@@ -1218,6 +1216,11 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		measure = function(): number
 			return prefs.conversation_width:get()
 		end,
+		-- (A thread's lane: its read-only footer sits below the transcript's
+		-- viewport, so the last footer row's worth above that line is the
+		-- band what scrolls toward it fades out through — starting above
+		-- the footer's words, not at them. Issue #586.)
+		fade_lead = if tab.kind == "subagent" then Dock.GAP else nil,
 		messages = view.messages,
 		-- Who speaks a row: a lane's transcript names a speaker the engine
 		-- stamped with a bot's id (a collaboration thread's member, issue #159,
@@ -1238,11 +1241,13 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		draft = view.draft,
 		offset = offset,
 		keep = anchor,
-		-- (A thread's lane has no composer: its read-only footer is the whole
-		-- foot, and the conversation ends and fades at that line. A side
-		-- chat's is its composer's, docked over it.)
-		foot = if tab.kind == "subagent" then footer_room.foot else room.foot,
-		foot_target = if tab.kind == "subagent" then footer_room.foot_target else room.foot_target,
+		-- (A thread's lane has no composer and its read-only footer has no
+		-- band over the transcript: the lane's padding (`pb`) ends the
+		-- transcript at the footer's line, so nothing it draws is read
+		-- through the footer and there is no foot to hold. A side chat's
+		-- composer is docked over it, so its foot is the composer's.)
+		foot = if tab.kind == "subagent" then nil else room.foot,
+		foot_target = if tab.kind == "subagent" then nil else room.foot_target,
 		beside = if tab.kind == "subagent"
 			then nil
 			else function(): number?
@@ -1304,8 +1309,18 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			w_full = true,
 			min_h = 0,
 			relative = true,
-			transcript,
-			find.Bar(),
+			-- (The transcript to the read-only footer's line, as the chat page
+			-- runs its own to the composer footer's line: the footer is below
+			-- the viewport, never under what the transcript draws, and the
+			-- last footer row's worth above that line fades what scrolls
+			-- toward it (`fade_lead`). Issue #586.)
+			ui.column {
+				w_full = true,
+				h_full = true,
+				min_h = 0,
+				pb = Dock.page_pad(),
+				ui.column { w_full = true, grow = 1, min_h = 0, relative = true, transcript, find.Bar() },
+			},
 			ThreadFooter {
 				chat = chat,
 				view = view,
