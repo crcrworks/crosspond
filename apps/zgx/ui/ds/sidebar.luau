@@ -301,8 +301,9 @@ export type Props = {
 	-- A project group's menu, on its header (Rename…, Remove…), by its id.
 	project_menu: ((id: string) -> { ContextMenu.Entry }?)?,
 	-- The bots, as a section of its own at the top (ADR 0009): each a row
-	-- (ds/bot_row) whose state is its conversation's, from the engine's own
-	-- reading. None, the section isn't there at all (an installation with no
+	-- (ds/bot_row) of the bot's identity and its `+`; its chats hang under it
+	-- and each chat row carries its own state and unread count (issues #545,
+	-- #575). None, the section isn't there at all (an installation with no
 	-- bots has an ordinary sidebar).
 	bots: Live<{ any }>?,
 	-- A bot's row clicked (opening its conversation), and whether it is the
@@ -5319,7 +5320,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 		end
 		local function bot_row(b: any): Node
 			local function cur(): any
-				-- (Followed: the row's state moves as the bot's conversation does.
+				-- (Followed: the row's chats move as the bot's conversations do.
 				-- Read from `bot_list`, the plain table, never the prop itself.)
 				for _, now in bot_list:get() do
 					if now.id == b.id then
