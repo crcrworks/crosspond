@@ -1,42 +1,36 @@
 import UIKit
 
-/// A bot's row on the home page: its seed-drawn wash, name and `@handle`,
-/// where it runs (and how many threads it has under way), and — at the
-/// trailing edge — what it is doing.
-///
-/// The one count at a row's far edge belongs to the chat it is about, never
-/// to the bot's own row (issue #585): the desktop keeps its counts on chats,
-/// and the chats hanging under this row already say theirs. So a bot's row
-/// ends at its state, and no count is repeated here.
+/// A bot's row on the home page: its seed-drawn wash, name, `@handle` and
+/// where it runs. Nothing about what it is doing belongs here: a bot's row is
+/// its identity and its Dashboard entry, and the chat rows under it carry
+/// their own state, unread count and running threads (issues #545, #575, #585,
+/// #591). So the row ends at its words, with no trailing column.
 ///
 /// Laid out by hand like `SessionCell` (fixed height, no Auto Layout solving,
 /// no per-cell measurement), so the Bots list costs the same to scroll as the
-/// chats under it. Its tone, type and glyphs are the app's own: `Palette`,
-/// `Fonts`, `TypeScale`, `StatusGlyph`.
+/// chats under it. Its tone and type are the app's own: `Palette`, `Fonts`,
+/// `TypeScale`.
 ///
-///   [◍]  Hermes @hermes ··············· ⠿ Working
-///        claude-code @ MacBook Pro · 2 threads
+///   [◍]  Hermes @hermes
+///        claude-code @ MacBook Pro
 final class BotCell: UICollectionViewListCell {
     static var height: CGFloat { (60 * TypeScale.factor).rounded() }
 
     private let avatar = WavesAvatarView()
     private let identity = FadingLabel()
     private let subline = FadingLabel()
-    private let state = UILabel()
-    private let glyph = StatusGlyph()
     private var vm: BotRowVM?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         identity.textColor = Palette.text
         subline.textColor = Palette.tertiary
-        state.textAlignment = .right
-        for v in [avatar, identity, subline, state, glyph] as [UIView] { contentView.addSubview(v) }
+        for v in [avatar, identity, subline] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
         // The wash is drawn from its id and does not follow the theme; the
-        // state's tone and the words do.
+        // words do.
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (cell: BotCell, _) in
             if let vm = cell.vm { cell.configure(vm) }
         }
@@ -58,22 +52,10 @@ final class BotCell: UICollectionViewListCell {
         return attrs
     }
 
-    /// The state's word, tone and glyph (the desktop sidebar's tones, the
-    /// same `StatusTone` the chats use).
-    static func corner(_ state: BotRowVM.State) -> (word: String, color: UIColor, glyph: StatusGlyph.Kind) {
-        switch state {
-        case .working: return ("Working", StatusTone.working, .spinner)
-        case .needsInput: return ("Input", StatusTone.input, .dot(StatusTone.input))
-        case .failed: return ("Failed", StatusTone.failed, .dot(StatusTone.failed))
-        case .idle: return ("Idle", Palette.tertiary, .none)
-        case .offline: return ("Offline", Palette.tertiary, .none)
-        }
-    }
-
     func configure(_ vm: BotRowVM) {
         self.vm = vm
         avatar.configure(id: vm.id)
-        let nameFont = Fonts.ui(vm.needsYou ? .sansSemibold : .sansMedium, TypeScale.size(16.5))
+        let nameFont = Fonts.ui(.sansMedium, TypeScale.size(16.5))
         let handleFont = Fonts.ui(.sans, TypeScale.size(12.5))
         let text = NSMutableAttributedString(string: vm.name, attributes: [.font: nameFont, .foregroundColor: Palette.text])
         if !vm.handle.isEmpty {
@@ -83,26 +65,12 @@ final class BotCell: UICollectionViewListCell {
         subline.text = vm.subline
         subline.font = Fonts.ui(.sans, TypeScale.size(13.5))
 
-        let corner = Self.corner(vm.state)
-        state.text = corner.word
-        state.textColor = corner.color
-        state.font = Fonts.ui(.sansMedium, TypeScale.size(11.5))
-        switch vm.state {
-        case .idle, .offline:
-            glyph.kind = .none
-            glyph.isHidden = true
-        default:
-            glyph.kind = corner.glyph
-            glyph.isHidden = false
-        }
-        // (Only a chat row draws a count now: a bot's row ends at its state,
-        // issue #585.)
         // An offline host's row keeps its last words but steps back, and an
         // archived bot's row sits quieter still.
         let dim: CGFloat = vm.deviceOnline ? (vm.archived ? 0.55 : 1) : 0.5
-        [avatar, identity, subline, state, glyph].forEach { $0.alpha = dim }
+        [avatar, identity, subline].forEach { $0.alpha = dim }
 
-        accessibilityLabel = [vm.name, "@" + vm.handle, corner.word]
+        accessibilityLabel = [vm.name, "@" + vm.handle]
             .compactMap { $0 }.joined(separator: ", ")
         accessibilityIdentifier = "bot-\(vm.id)"
         setNeedsLayout()
@@ -123,23 +91,7 @@ final class BotCell: UICollectionViewListCell {
         let blockH = nameH + subH
         let top = ((b.height - blockH) / 2).rounded()
 
-        // The trailing column keeps the row's far edge at its own width: the
-        // state line, and nothing under it (a count is the chat's own, issue
-        // #585).
-        let stateH = (15 * k).rounded()
-        let stateWidth = ceil(state.sizeThatFits(CGSize(width: 160, height: stateH)).width)
-        let glyphSide = glyph.isHidden ? 0 : (12 * k).rounded()
-        let column = stateWidth + glyphSide + (glyph.isHidden ? 0 : 5)
-        let columnX = b.width - right - column
-        let stateY = top
-
-        if glyph.isHidden {
-            state.frame = CGRect(x: columnX, y: stateY + (stateH - state.font.lineHeight) / 2, width: stateWidth, height: stateH)
-        } else {
-            glyph.frame = CGRect(x: columnX, y: stateY + (stateH - glyphSide) / 2, width: glyphSide, height: glyphSide)
-            state.frame = CGRect(x: glyph.frame.maxX + 5, y: stateY + (stateH - state.font.lineHeight) / 2, width: stateWidth, height: stateH)
-        }
-        let textRight = columnX - 10
+        let textRight = b.width - right
         identity.frame = CGRect(x: textX, y: top, width: max(0, textRight - textX), height: nameH)
         subline.frame = CGRect(x: textX, y: top + nameH, width: max(0, textRight - textX), height: subH)
     }

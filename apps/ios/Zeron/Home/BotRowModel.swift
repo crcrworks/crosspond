@@ -4,14 +4,14 @@ import Foundation
 ///
 /// The Bots section is where a bot lives on the phone (ADR 0033): its
 /// conversation is not listed again among the chats, and neither are the
-/// threads it started. The row is the one place that answers "who is working,
-/// who needs me", from what the registry already carries (the bot's own row
-/// and its chats) and, when the host answers, its thread ledger.
+/// threads it started. The row itself is the bot's identity and where it runs;
+/// what it is doing is its chat rows' news, and the section's own summary
+/// reads the bot's state from the same facts (issues #575, #591).
 struct BotRowVM: Hashable {
-    /// What the row's trailing edge says, most urgent first: a question for
-    /// the person, a failure, work under way, nothing (idle), a host that
-    /// cannot be reached. An offline host's row keeps the last thing known
-    /// but reads `offline` — nothing on it can be acted on from here.
+    /// What the bot overall is doing, most urgent first: a question for the
+    /// person, a failure, work under way, nothing (idle), a host that cannot
+    /// be reached. A bot's row no longer draws it (issue #591); the section's
+    /// summary does.
     enum State: Hashable {
         case needsInput
         case failed
@@ -35,8 +35,6 @@ struct BotRowVM: Hashable {
     let archived: Bool
     /// Its conversation's last move, seconds since the epoch (0 without one).
     let lastActivity: TimeInterval
-    /// Threads it started that run now (its ledger's, its child chats').
-    let runningThreads: Int
     let state: State
     /// Its additional user-facing chats, newest first: the rows the home
     /// tree hangs under the bot's row (ADR 0045, issue #227). The main
@@ -49,13 +47,11 @@ struct BotRowVM: Hashable {
 
     var stateLabel: String { state.label }
 
-    /// Its second line: where it runs, and what it has under way.
+    /// Its second line: where it runs. What it has under way is its chats'
+    /// to say, not its identity row's (issue #591).
     var subline: String {
-        var s = deviceName.map { "\(harness) @ \($0)" } ?? harness
-        if runningThreads > 0 { s += " · \(runningThreads) thread\(runningThreads == 1 ? "" : "s")" }
-        return s
+        deviceName.map { "\(harness) @ \($0)" } ?? harness
     }
-
 }
 
 extension BotRowVM.State {
@@ -192,10 +188,10 @@ enum BotRows {
         let threads = input.threads
         let conversation = input.conversation
         let children = children(of: input, chats: chats)
-        // What the bot's own row needs: whether anything it owns is asking
-        // or has failed (its state word), and whether anything runs now. The
-        // counts themselves belong to the chats under it (issue #585), which
-        // work out their own.
+        // What the section's summary needs: whether anything the bot owns is
+        // asking or has failed, and whether anything runs now. The counts
+        // themselves belong to the chats under it (issue #585), which work out
+        // their own.
         let asking = (conversation?.needsInput == true ? 1 : 0)
             + threads.filter(\.activity.needsInput).count
             + children.filter { $0.state == .needsInput }.count
@@ -204,9 +200,6 @@ enum BotRows {
             + children.filter { $0.state == .failed }.count
         let running = threads.filter(\.activity.working).count
             + children.filter { $0.state == .working }.count
-        // The row's second line counts threads, not the chats under it: a
-        // working chat is the chat's own state, not a thread of the bot's.
-        let runningThreads = threads.filter(\.activity.working).count
         let workingNow = running > 0 || conversation?.working == true
 
         let state: BotRowVM.State
@@ -237,7 +230,6 @@ enum BotRows {
             conversationChatId: input.conversationChatId,
             archived: input.archived,
             lastActivity: conversation?.lastActivity ?? 0,
-            runningThreads: runningThreads,
             state: state,
             children: children
         )
