@@ -4532,6 +4532,14 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func send(request: SendRequest) throws  -> SendOutcome
     
     /**
+     * What a message sent here while a turn runs should do: the chat's bot
+     * row, the setting on the device that runs it, then the built-in default
+     * (Steer). Asked once per session open; a host that can't answer leaves
+     * that tier unset rather than failing.
+     */
+    func sendMode() async  -> SendMode
+    
+    /**
      * Deliver a queued row now (interrupting the live turn if needed).
      */
     func sendQueuedNow(id: String) async throws  -> Bool
@@ -4915,6 +4923,29 @@ open func send(request: SendRequest)throws  -> SendOutcome  {
         FfiConverterTypeSendRequest_lower(request),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * What a message sent here while a turn runs should do: the chat's bot
+     * row, the setting on the device that runs it, then the built-in default
+     * (Steer). Asked once per session open; a host that can't answer leaves
+     * that tier unset rather than failing.
+     */
+open func sendMode()async  -> SendMode  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_sessionhandle_send_mode(
+                        self.uniffiCloneHandle()
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSendMode_lift,
+            errorHandler: nil
+            
+        )
 }
     
     /**
@@ -19934,6 +19965,78 @@ public func FfiConverterTypeSearchField_lower(_ value: SearchField) -> RustBuffe
 
 
 
+/**
+ * What a message sent here while a turn runs does (ADR 0075, issue #428):
+ * the chat's bot row over the setting on the device that runs it over the
+ * built-in default (`Steer`, issue #482). The client resolves it; the host
+ * never promotes a queued row on its own.
+ */
+
+public enum SendMode: Equatable, Hashable {
+    
+    case queue
+    case steer
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension SendMode: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSendMode: FfiConverterRustBuffer {
+    typealias SwiftType = SendMode
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SendMode {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .queue
+        
+        case 2: return .steer
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SendMode, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .queue:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .steer:
+            writeInt(&buf, Int32(2))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSendMode_lift(_ buf: RustBuffer) throws -> SendMode {
+    return try FfiConverterTypeSendMode.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSendMode_lower(_ value: SendMode) -> RustBuffer {
+    return FfiConverterTypeSendMode.lower(value)
+}
+
+
+
 
 public enum SendOutcome: Equatable, Hashable {
     
@@ -25429,6 +25532,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_send() != 6874) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_send_mode() != 6348) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_send_queued_now() != 62831) {

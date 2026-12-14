@@ -24,8 +24,8 @@ use zeron_doc::{
 };
 use zeron_sync::attachment_store::{HeldBody, HeldPayload, HeldSend, HeldUpload};
 use zeron_proto::{
-    ChatIndicator, ContextUsage, ReplyTarget, RunRequest, SandboxLevel, UserInputAnswer,
-    WorktreeSpec,
+    ChatIndicator, ContextUsage, ReplyTarget, RunRequest, SandboxLevel, SendModeStatus,
+    UserInputAnswer, WorktreeSpec,
 };
 
 pub use snapshot::{
@@ -1500,6 +1500,34 @@ impl SessionHandle {
         if let Ok(client) = self.core.client() {
             client.mark_seen(&self.core.chat_id);
         }
+    }
+
+    /// What a message sent here while a turn runs does (ADR 0075):
+    /// this chat's bot row over the setting on the device that runs it over
+    /// the built-in default (Steer). Asking that device can fail (asleep,
+    /// offline, an engine before the setting); the tier is then unset, which
+    /// is the same answer as "nobody chose there" — never a failed send.
+    pub async fn send_mode(&self) -> zeron_proto::SendMode {
+        let Ok(client) = self.core.client() else {
+            return zeron_proto::SendMode::default();
+        };
+        let host = self.composer().host.device_id.clone();
+        let device = if host.is_empty() || zeron_proto::is_cloud_device(&host, "") {
+            None
+        } else {
+            self.queue_rpc(
+                zeron_rpc::methods::GET_SEND_MODE,
+                serde_json::json!({}),
+            )
+            .await
+            .ok()
+            .and_then(|value| serde_json::from_value::<SendModeStatus>(value).ok())
+            .and_then(|status| status.settings)
+        };
+        client
+            .workspace
+            .snapshot()
+            .send_mode(&self.core.chat_id, device)
     }
 
     /// Send a message: a new turn when idle; while the agent works, park it

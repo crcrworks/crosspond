@@ -90,7 +90,14 @@ import uniffi.zeron_core.UserInputAnswer
 import uniffi.zeron_core.fallbackModels
 import uniffi.zeron_core.reasoningLabel
 
-private enum class Delivery(val label: String) { Queue("Queue"), Steer("Steer"), Interrupt("Stop & send") }
+private enum class Delivery(val label: String) {
+    Queue("Queue"),
+    Steer("Steer"),
+    Interrupt("Stop & send");
+
+    /** What a send while a turn runs becomes: Steer when the agent takes it mid-turn, else the queue. */
+    fun whileBusy(canSteer: Boolean): Delivery = if (this == Steer && !canSteer) Queue else this
+}
 
 /**
  * The session composer: the shared surface plus this chat's context chips,
@@ -123,7 +130,22 @@ fun Composer(
     SessionModelPicker(client, c, row, picker, onDismiss = { picker = false })
     val focus = remember { FocusRequester() }
     var error by remember { mutableStateOf<String?>(null) }
-    var delivery by remember { mutableStateOf(Delivery.Queue) }
+    // Steer is the built-in default (ADR 0075 / #482). The core resolves the
+    // chat's bot row over the host's setting over that default (#494); the
+    // person's pick in the chip wins for this session and survives a send.
+    var resolvedDelivery by remember(c.chatId) { mutableStateOf(Delivery.Steer) }
+    var delivery by remember(c.chatId) { mutableStateOf(Delivery.Steer) }
+    var deliveryChosen by remember(c.chatId) { mutableStateOf(false) }
+    LaunchedEffect(c.chatId, c.host.deviceId) {
+        val resolved = runCatching { handle.sendMode() }.getOrNull()
+        resolvedDelivery = if (resolved == uniffi.zeron_core.SendMode.QUEUE) Delivery.Queue else Delivery.Steer
+        if (!deliveryChosen) delivery = resolvedDelivery
+    }
+    // Read the host's provider catalog so mid-turn steering is known, not
+    // only when the picker happens to open between turns (#494).
+    LaunchedEffect(c.host.deviceId) {
+        if (c.host.deviceId.isNotEmpty()) runCatching { client.listHarnesses(c.host.deviceId) }
+    }
     // A turn saved mid-stream with no path or no host reads as running, but a stop would
     // only wait in the doc and could land on a later turn.
     val running = c.live.turnRunning && c.live.canInterrupt
@@ -208,14 +230,15 @@ fun Composer(
         if (!beforeSend()) return
         val body = draft.encoded()
         try {
-            val queued = running && delivery == Delivery.Queue
+            val effective = if (running) delivery.whileBusy(canSteer) else delivery
+            val queued = running && effective == Delivery.Queue
             if (delivery == Delivery.Interrupt && running) handle.interrupt()
             handle.send(
                 SendRequest(
                     body,
                     draft.images.map { it.outgoing },
                     null,
-                    if (running && delivery == Delivery.Steer) BusyPolicy.STEER else BusyPolicy.QUEUE,
+                    if (running && effective == Delivery.Steer) BusyPolicy.STEER else BusyPolicy.QUEUE,
                     // (Answering an entry is iOS-only for now: Android sends a fresh turn.)
                     null,
                 ),
@@ -224,7 +247,8 @@ fun Composer(
             draft.clear()
             model.drafts.save(c.chatId, "")
             error = null
-            delivery = Delivery.Queue
+            // Stop-and-send is one-shot; Queue/Steer is the person's choice.
+            if (delivery == Delivery.Interrupt) delivery = resolvedDelivery
             // An immediate send gets the runway; one queued behind a live turn
             // takes it over once its bubble lands.
             if (queued) transcript.expectQueuedTurn() else transcript.beginOwnTurn()
@@ -280,7 +304,7 @@ fun Composer(
             attach = editingId == null,
             focusRequester = focus,
         ) {
-            if (running && editingId == null) DeliveryChip(delivery, canSteer) { delivery = it }
+            if (running && editingId == null) DeliveryChip(delivery, canSteer) { deliveryChosen = true; delivery = it }
             SessionChips(client, c, row, onOpenPicker = { picker = true })
         }
     }

@@ -19,10 +19,20 @@ final class CoreSessionSource: SessionSource {
     private var canSwitchProvider = false
     private var hostSwitchesProviders = false
     private var turnRunning = false
+    /// The send mode this chat resolved to (bot row over host setting over the
+    /// built-in default), and the host it was read for: one read per host, so
+    /// a composer send never waits on an RPC.
+    private var preferredDelivery: DeliveryMode = .steer
+    private var sendModeDevice = ""
+    private var sendModeLoading = false
     /// The host's providers, read ahead: a menu whose top level waits on the
     /// host doesn't open until it answers.
     private var hostHarnesses: [HarnessInfo] = []
     private var harnessesDevice = ""
+    /// When the catalog was last asked for: while steering is still unknown
+    /// (an offline host served the static fallback) it is asked again on this
+    /// cadence rather than on every refresh.
+    private var harnessesAskedAt = Date.distantPast
     /// What a chat with no model of its own runs: its host's default (the
     /// catalog's first model), by "device|harness". Seeded from the built-in
     /// list so the chip never shows a bare provider name, then the host's.
@@ -76,19 +86,32 @@ final class CoreSessionSource: SessionSource {
         // turn is about to start on the current provider).
         let sendPending = c.sendState == .sending || c.sendState == .queued
         canSwitchProvider = hostSwitchesProviders && !turnRunning && !sendPending
-        if canSwitchProvider, harnessesDevice != hostDevice {
+        // Read the host's catalog even when it can't switch providers, and
+        // while a turn runs: the composer's steering gate reads
+        // `midTurnSteering` from it, and waiting for an idle, switchable host
+        // left a busy chat queueing sends it could have steered (issue #494).
+        let steeringKnown = c.host.capabilities.midTurnSteering != nil
+        if !hostDevice.isEmpty,
+           harnessesDevice != hostDevice || (!steeringKnown && Date().timeIntervalSince(harnessesAskedAt) > 10) {
             let device = hostDevice
+            let harness = row?.harness ?? ""
             harnessesDevice = device
+            harnessesAskedAt = Date()
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let list = await self.client.listHarnesses(deviceId: device)
                 guard self.hostDevice == device else { return }
-                // Nothing back (offline, slow): ask again on the next refresh.
+                // Nothing back: ask again later.
                 guard !list.isEmpty else {
                     self.harnessesDevice = ""
                     return
                 }
                 self.hostHarnesses = list
+                // A static fallback (an offline host) leaves steering unknown:
+                // ask again later instead of pinning the answer for this host.
+                if !list.contains(where: { $0.id == harness && $0.supportsSteering != nil }) {
+                    self.harnessesDevice = ""
+                }
                 self.onChange?()
             }
         }
@@ -106,6 +129,22 @@ final class CoreSessionSource: SessionSource {
         next.hostOffline = hostOffline
         next.running = c.live.turnRunning && c.live.canInterrupt
         next.canSteer = c.host.capabilities.midTurnSteering ?? false
+        next.preferredDelivery = preferredDelivery
+        // The mode is read once per host (ADR 0075, issue #494): the bot's row
+        // over that device's setting, over the core's Steer default.
+        if !hostDevice.isEmpty, sendModeDevice != hostDevice, !sendModeLoading {
+            sendModeDevice = hostDevice
+            sendModeLoading = true
+            let device = hostDevice
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let mode = await self.handle.sendMode()
+                self.sendModeLoading = false
+                guard self.hostDevice == device else { return }
+                self.preferredDelivery = mode == .queue ? .queue : .steer
+                self.onChange?()
+            }
+        }
         next.placeholder = "Message \(row?.harnessLabel ?? "the agent")"
         var chips: [ComposerChip] = []
         // No model chip on a host that cannot answer its picker: the header

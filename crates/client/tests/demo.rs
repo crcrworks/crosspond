@@ -639,6 +639,25 @@ fn steering_while_busy_sends_a_steer_not_a_queue_row() {
 }
 
 #[test]
+fn a_chat_resolves_steer_when_nobody_chose() {
+    let (client, _dir) = demo(DemoOptions::default());
+    let session = client.open_session("chat-home").unwrap();
+    // The demo host predates `GetSendMode`, and the chat has no bot above it:
+    // the built-in default answers, which is Steer (issue #482). The phone's
+    // composer must default to the same thing (issue #494).
+    let mode = zeron_client::runtime::shared().block_on(session.send_mode());
+    assert_eq!(mode, zeron_proto::SendMode::Steer);
+
+    // A bot conversation reads its bot's row; this one chose nothing, so it
+    // follows that same default.
+    let bot_chat = client.open_session("chat-atlas").unwrap();
+    assert_eq!(
+        zeron_client::runtime::shared().block_on(bot_chat.send_mode()),
+        zeron_proto::SendMode::Steer
+    );
+}
+
+#[test]
 fn queueing_while_busy_at_realistic_speed() {
     let (client, _dir) = demo(DemoOptions::default());
     let session = client.open_session("chat-home").unwrap();

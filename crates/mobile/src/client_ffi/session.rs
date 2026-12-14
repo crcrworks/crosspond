@@ -16,6 +16,25 @@ pub enum BusyPolicy {
     Steer,
 }
 
+/// What a message sent here while a turn runs does (ADR 0075, issue #428):
+/// the chat's bot row over the setting on the device that runs it over the
+/// built-in default (`Steer`, issue #482). The client resolves it; the host
+/// never promotes a queued row on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SendMode {
+    Queue,
+    Steer,
+}
+
+impl From<zeron_proto::SendMode> for SendMode {
+    fn from(mode: zeron_proto::SendMode) -> Self {
+        match mode {
+            zeron_proto::SendMode::Queue => Self::Queue,
+            zeron_proto::SendMode::Steer => Self::Steer,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct OutgoingAttachment {
     pub name: String,
@@ -625,6 +644,17 @@ impl SessionHandle {
     /// Send: a new turn when idle; while working, queue (or steer per `busy`).
     pub fn send(&self, request: SendRequest) -> CoreResult<SendOutcome> {
         Ok(self.inner.send(request.into())?.into())
+    }
+
+    /// What a message sent here while a turn runs should do: the chat's bot
+    /// row, the setting on the device that runs it, then the built-in default
+    /// (Steer). Asked once per session open; a host that can't answer leaves
+    /// that tier unset rather than failing.
+    pub async fn send_mode(&self) -> SendMode {
+        let inner = self.inner.clone();
+        on_runtime(async move { Ok(inner.send_mode().await.into()) })
+            .await
+            .unwrap_or(SendMode::Steer)
     }
 
     /// The reply target for a transcript entry the person chose Reply on: the

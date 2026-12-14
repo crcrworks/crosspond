@@ -25,7 +25,7 @@
 use serde::{Deserialize, Serialize};
 
 /// What a mid-turn send does.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SendMode {
     /// Park it on the chat's queue until the turn ends.

@@ -11,12 +11,24 @@ struct StagedImage: Identifiable, Equatable {
 
 /// How a message sent during a running turn is delivered.
 enum DeliveryMode: String {
-    /// Waits in the shared queue for the turn to end (default).
+    /// Waits in the shared queue for the turn to end.
     case queue
-    /// Injected mid-turn when the harness supports it.
+    /// Injected mid-turn when the harness supports it (the default, issue
+    /// #482: a person typing while the agent works usually wants to redirect
+    /// it, and the core resolves the bot/host choice — issue #494).
     case steer
     /// Stops the turn, then sends.
     case interrupt
+
+    /// What this choice becomes for a send while a turn runs: the preference
+    /// when the agent reads input mid-turn, the safe queue otherwise (files,
+    /// a turn-boundary agent, or a harness whose capability is still unknown).
+    func whileBusy(canSteer: Bool) -> DeliveryMode {
+        switch self {
+        case .steer: canSteer ? .steer : .queue
+        case .queue, .interrupt: self
+        }
+    }
 }
 
 /// A context chip in the composer toolbar (model, effort, branch…).
@@ -70,7 +82,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     // State
     var running = false { didSet { if running != oldValue { refreshAction(animated: true) } } }
     var canSteer = false { didSet { refreshAction(animated: false) } }
-    var preferredDelivery: DeliveryMode = .queue { didSet { refreshAction(animated: false) } }
+    var preferredDelivery: DeliveryMode = .steer { didSet { refreshAction(animated: false) } }
     var placeholder = "Message" { didSet { placeholderLabel.text = placeholder } }
     var chips: [ComposerChip] = [] { didSet { if chips != oldValue { rebuildChips() } } }
     /// Chips with a menu open it on tap (native, glassy, lazily loaded).
@@ -689,7 +701,7 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         case .send:
             send(.queue)
         case .queue:
-            send(canSteer ? preferredDelivery : (preferredDelivery == .steer ? .queue : preferredDelivery))
+            send(preferredDelivery.whileBusy(canSteer: canSteer))
         }
     }
 
