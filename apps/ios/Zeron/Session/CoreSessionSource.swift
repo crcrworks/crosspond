@@ -12,7 +12,14 @@ final class CoreSessionSource: SessionSource {
     private var token: AnyObject?
     private var appToken: AnyObject?
     private var hostDevice = "" {
-        didSet { if hostDevice != oldValue { connectVisuals() } }
+        didSet {
+            guard hostDevice != oldValue else { return }
+            connectVisuals()
+            // A host change re-reads the mode: until it answers, the built-in
+            // default, never the previous host's choice.
+            sendModeDevice = ""
+            preferredDelivery = .steer
+        }
     }
     /// Between turns, on a host that switches providers, the model menu
     /// offers the other providers too.
