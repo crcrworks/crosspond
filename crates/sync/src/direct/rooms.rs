@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
@@ -375,6 +375,10 @@ struct ChatState {
 pub struct ChatRoom {
     state: Mutex<ChatState>,
     tx: broadcast::Sender<(Option<u64>, Vec<u8>)>,
+    /// Bumped when the room gains its **first** checkpoint. A reader that
+    /// joined the empty room has nothing to make it look again (the edge
+    /// closes sockets for the same reason): rejoin and import it.
+    first_checkpoint: watch::Sender<u64>,
 }
 
 impl Default for ChatRoom {
@@ -386,10 +390,17 @@ impl Default for ChatRoom {
 impl ChatRoom {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(1024);
+        let (first_checkpoint, _) = watch::channel(0);
         Self {
             state: Mutex::new(ChatState::default()),
             tx,
+            first_checkpoint,
         }
+    }
+
+    /// Fires once, when a room that had no checkpoint gets its first one.
+    fn first_checkpoint_watch(&self) -> watch::Receiver<u64> {
+        self.first_checkpoint.subscribe()
     }
 
     fn next_conn(&self) -> u64 {
@@ -561,6 +572,7 @@ impl ChatRoom {
             None => body,
         };
         let mut state = lock(&self.state);
+        let first = state.checkpoint.is_none();
         state.checkpoint = Some(Checkpoint {
             seq: seq_covered,
             frontier,
@@ -572,6 +584,10 @@ impl ChatRoom {
         let covered: Vec<u64> = state.rows.range(..=seq_covered).map(|(seq, _)| *seq).collect();
         for seq in covered {
             state.rows.remove(&seq);
+        }
+        drop(state);
+        if first {
+            self.first_checkpoint.send_modify(|bumped| *bumped += 1);
         }
         HttpReply::ok(Vec::new())
     }
@@ -691,6 +707,10 @@ where
 {
     let (mut sink, mut stream) = ws.split();
     let mut rx = room.tx.subscribe();
+    // Subscribed before the state frame: a checkpoint posted between the two
+    // must still close this socket, and `borrow_and_update` below drops only
+    // the ones the state frame already carried.
+    let mut first_checkpoint = room.first_checkpoint_watch();
     // Hello first: the client waits for a state frame before anything else.
     let hello = tokio::time::timeout(std::time::Duration::from_secs(15), async {
         loop {
@@ -701,6 +721,11 @@ where
                     };
                     if frame.kind == frame_type::HELLO {
                         return Some(frame);
+                    }
+                }
+                Some(Ok(WsMessage::Text(text))) if text == "ping" => {
+                    if sink.send(WsMessage::Text("pong".into())).await.is_err() {
+                        return None;
                     }
                 }
                 Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => return None,
@@ -723,15 +748,38 @@ where
         .get("cursor")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    // Mark the watch before reading the state: a checkpoint committed between
+    // the read and the send is then both carried by `state` (if before the
+    // read) or still fires `changed()` (if after the mark) — never marked seen
+    // without having been in the frame. The edge closes sockets for the same
+    // reason (a legacy reader only looks at the checkpoint when it joins).
+    first_checkpoint.borrow_and_update();
     let (state, _, _) = room.state_frame(cursor);
     if sink.send(WsMessage::Binary(state.into())).await.is_err() {
         return;
     }
     loop {
         tokio::select! {
+            changed = first_checkpoint.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                // Close so the client rejoins and imports it; there is no
+                // in-band "checkpoint updated" frame in this protocol.
+                return;
+            }
             frame = stream.next() => {
                 let bytes = match frame {
                     Some(Ok(WsMessage::Binary(bytes))) => bytes.to_vec(),
+                    // The client's keepalive (the edge answers the same pair
+                    // automatically). Without it an idle chat socket is silent,
+                    // and the client's 45 s lease tears every quiet room down.
+                    Some(Ok(WsMessage::Text(text))) if text == "ping" => {
+                        if sink.send(WsMessage::Text("pong".into())).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
                     Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => return,
                     Some(Ok(_)) => continue,
                 };

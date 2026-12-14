@@ -46,7 +46,7 @@ done
 # `misc` (harness, engine and preview): the small suites, one binary each.
 # The orb geometry tests live in zeron-orb's `geometry`. `restart_hook`
 # stays a binary of its own: the hook it checks is process-wide.
-for t in misc geometry session_publication restart_resume side_chats message_queue voice_runtime device_routing device_room plugin_services restart_hook; do
+for t in misc geometry session_publication restart_resume side_chats message_queue voice_runtime device_routing device_room plugin_services restart_hook direct_sync direct_viewer_engine; do
   tests+=(--test "$t")
 done
 
