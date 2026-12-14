@@ -46,6 +46,10 @@ struct SessionChrome: Equatable {
     var hostOffline = false
     var running = false
     var canSteer = false
+    /// What a send while a turn runs does here, resolved by the core from the
+    /// chat's bot row, the host's setting, then the built-in default (Steer):
+    /// see ADR 0075 and issue #494.
+    var preferredDelivery: DeliveryMode = .steer
     var placeholder = "Message"
     var chips: [ComposerChip] = []
     var banner: Banner = .none
@@ -90,6 +94,7 @@ struct SessionChrome: Equatable {
 
     static func == (a: SessionChrome, b: SessionChrome) -> Bool {
         a.title == b.title && a.subtitle == b.subtitle && a.hostOffline == b.hostOffline && a.running == b.running && a.canSteer == b.canSteer
+            && a.preferredDelivery == b.preferredDelivery
             && a.placeholder == b.placeholder && a.chips == b.chips && a.banner == b.banner
             && a.questions?.requestId == b.questions?.requestId && a.questions?.items == b.questions?.items
             && a.queue == b.queue && a.error == b.error && a.emptyNotice == b.emptyNotice

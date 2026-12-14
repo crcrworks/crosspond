@@ -1690,6 +1690,7 @@ fn bot_workspace_with_handle(handle: &str) -> Arc<zeron_client::workspace::Works
         harness: "claude-code".into(),
         model: None,
         reasoning: None,
+        send_mode: None,
         archived: false,
         created_at_ms: 0,
         updated_at_ms: None,

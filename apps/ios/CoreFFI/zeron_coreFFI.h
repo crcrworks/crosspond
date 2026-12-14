@@ -1183,6 +1183,11 @@ void uniffi_zeron_mobile_fn_method_sessionhandle_retry_delivery(uint64_t ptr, Ru
 RustBuffer uniffi_zeron_mobile_fn_method_sessionhandle_send(uint64_t ptr, RustBuffer request, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_MODE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_MODE
+uint64_t uniffi_zeron_mobile_fn_method_sessionhandle_send_mode(uint64_t ptr
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_QUEUED_NOW
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_SESSIONHANDLE_SEND_QUEUED_NOW
 uint64_t uniffi_zeron_mobile_fn_method_sessionhandle_send_queued_now(uint64_t ptr, RustBuffer id
@@ -3158,6 +3163,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_retry_delivery(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND
 uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_send(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND_MODE
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_SESSIONHANDLE_SEND_MODE
+uint16_t uniffi_zeron_mobile_checksum_method_sessionhandle_send_mode(void
     
 );
 #endif

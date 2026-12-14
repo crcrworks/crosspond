@@ -18,7 +18,7 @@ use zeron_doc::WorkspaceState;
 use zeron_proto::view::{attention_rank, display_status, project_key, representative_space};
 use zeron_proto::{
     ChangeRequestState, ChangeRequestSummary, Chat, ChatIndicator, CheckoutChangeRequestStatus,
-    Device, Session, SidebarPreferences, SleepState, Space, WaitingKind,
+    Device, SendMode, Session, SidebarPreferences, SleepState, Space, WaitingKind,
 };
 
 use crate::catalog;
@@ -238,6 +238,10 @@ pub struct BotView {
     pub model: Option<String>,
     /// Wire effort (`xhigh`).
     pub reasoning: Option<String>,
+    /// What a message sent while one of this bot's turns runs does (ADR 0075,
+    /// issue #428): its own row, over the device's setting, over the built-in
+    /// default. `None` = nobody chose here.
+    pub send_mode: Option<SendMode>,
     /// It steps aside: its conversation keeps working, its turns run without
     /// its identity, instructions or memory.
     pub archived: bool,
@@ -263,6 +267,7 @@ impl BotView {
                 .backend
                 .reasoning
                 .and_then(|r| serde_json::to_value(r).ok()?.as_str().map(str::to_owned)),
+            send_mode: bot.send_mode,
             archived: bot.is_archived(),
             created_at_ms: bot.created_at.timestamp_millis(),
             updated_at_ms: bot.updated_at.map(|t| t.timestamp_millis()),
@@ -343,6 +348,18 @@ impl WorkspaceSnapshot {
     /// A bot by id.
     pub fn bot(&self, bot_id: &str) -> Option<&BotView> {
         self.bots.iter().find(|b| b.id == bot_id)
+    }
+
+    /// The send mode a message sent in `chat_id` takes while a turn runs
+    /// (ADR 0075): the bot's own row, then `device` (the setting on the
+    /// device that runs the chat), then the built-in default (Steer).
+    pub fn send_mode(&self, chat_id: &str, device: Option<SendMode>) -> SendMode {
+        let bot = self
+            .session(chat_id)
+            .and_then(|row| row.bot_id.as_deref())
+            .and_then(|id| self.bot(id))
+            .and_then(|bot| bot.send_mode);
+        SendMode::resolve(bot, device)
     }
 
     /// A bot's conversations — the chats the person talks to it in — the main
@@ -1348,5 +1365,56 @@ mod tests {
         let row = snapshot.session("parent").unwrap();
         assert_eq!(row.indicator, ChatIndicator::Waiting);
         assert!(row.waiting_on.is_empty() && row.waiting_since_ms.is_some());
+    }
+
+    #[test]
+    fn send_mode_is_the_bot_over_the_device_over_the_default() {
+        let state: WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
+            "spaces": [],
+            "bots": [{
+                "id": "ada", "name": "Ada", "deviceId": "mac",
+                "backend": {"harness": "claude-code"},
+                "conversationChatId": "chat-ada",
+                "sendMode": "queue",
+                "createdAt": "2026-11-01T00:00:00Z"
+            }],
+            "chats": [
+                {"id": "chat-ada", "deviceId": "mac", "archived": false,
+                 "botId": "ada", "createdAt": "2026-11-02T00:00:00Z"},
+                {"id": "chat-mine", "deviceId": "mac", "archived": false,
+                 "createdAt": "2026-11-04T00:00:00Z"}
+            ],
+            "sessions": []
+        }))
+        .unwrap();
+        let presence = HashMap::new();
+        let snapshot = derive(
+            &state,
+            None,
+            &DeriveContext {
+                self_device_id: "phone",
+                now: Utc::now(),
+                presence: &presence,
+                change_requests: &[],
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+        // The bot chose Queue: it wins over the device and the default.
+        assert_eq!(snapshot.send_mode("chat-ada", None), SendMode::Queue);
+        assert_eq!(
+            snapshot.send_mode("chat-ada", Some(SendMode::Steer)),
+            SendMode::Queue
+        );
+        // The person's own chat has no bot tier: the device's choice, then
+        // the built-in default (Steer, issue #482).
+        assert_eq!(snapshot.send_mode("chat-mine", None), SendMode::Steer);
+        assert_eq!(
+            snapshot.send_mode("chat-mine", Some(SendMode::Queue)),
+            SendMode::Queue
+        );
+        assert_eq!(snapshot.send_mode("unknown", None), SendMode::Steer);
     }
 }

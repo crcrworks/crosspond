@@ -1033,6 +1033,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         renderEmptyNotice(c.emptyNotice)
         composer.running = c.running
         composer.canSteer = c.canSteer
+        composer.preferredDelivery = c.preferredDelivery
         composer.placeholder = c.placeholder
         composer.chips = c.chips
         composer.chipMenus = Dictionary(uniqueKeysWithValues: c.chips.map { chip in

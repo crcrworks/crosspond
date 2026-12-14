@@ -81,6 +81,11 @@ and says where the decision is made.
   where it is written, so a remote host is covered too.
 - Settings → General's row and the bot pane's row say which tier answered, with
   a reset on the bot's, so the tier is never a number (or mode) nobody can undo.
+- The phone resolves the same tiers through `SessionHandle::send_mode`
+  (`crates/client`): the chat's synced bot row, the setting on the device that
+  runs it, then the default. Its composer starts on Steer and falls back to
+  the queue for a harness that cannot steer
+  (issue [#494](https://github.com/crcrworks/crosspond/issues/494)).
 
 ## Amendment (2026-12-08): the built-in default is Steer (issue #477, for #291)
 
