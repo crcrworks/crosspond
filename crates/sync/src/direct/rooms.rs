@@ -748,12 +748,16 @@ where
         .get("cursor")
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    // Mark the watch before reading the state: a checkpoint committed between
+    // the read and the send is then both carried by `state` (if before the
+    // read) or still fires `changed()` (if after the mark) — never marked seen
+    // without having been in the frame. The edge closes sockets for the same
+    // reason (a legacy reader only looks at the checkpoint when it joins).
+    first_checkpoint.borrow_and_update();
     let (state, _, _) = room.state_frame(cursor);
     if sink.send(WsMessage::Binary(state.into())).await.is_err() {
         return;
     }
-    // Only a checkpoint that lands after this state frame is news.
-    first_checkpoint.borrow_and_update();
     loop {
         tokio::select! {
             changed = first_checkpoint.changed() => {
