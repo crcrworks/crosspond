@@ -626,6 +626,7 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: chat_key_schema(json!({
                 "text": { "type": "string" },
                 "mode": { "type": "string", "enum": ["auto", "run", "steer", "queue"], "default": "auto" },
+                "notice": { "type": "boolean", "default": false, "description": "A one-way note: no reply is asked for, and it does not reopen a settled thread. Use it for an acknowledgement; don't acknowledge a thread's result with an ordinary message." },
                 "wait": { "type": "boolean", "default": false },
                 "timeout_secs": { "type": "integer", "minimum": 1, "maximum": MAX_WAIT_SECS, "default": DEFAULT_WAIT_SECS, "description": "Seconds a wait blocks (a poll, not a session)." }
             })),
@@ -2040,6 +2041,10 @@ struct SendArgs {
     mode: Option<String>,
     #[serde(default)]
     wait: bool,
+    /// A one-way note: read, but no reply is asked for. Sent to a settled
+    /// thread it does not reopen that thread (issue #593).
+    #[serde(default)]
+    notice: bool,
     #[serde(default)]
     wake: delegation::Wake,
     /// The person asked for it, or it can't be done otherwise
@@ -3163,7 +3168,7 @@ impl Tools {
             "wait" => ("auto", true),
             mode => (mode, args.wait),
         };
-        let body = self.attribute(&chat, text).await;
+        let body = self.attribute(&chat, text, args.notice).await;
         let mut result = json!({
             "chatId": chat.id,
             "title": chat.title,
@@ -3863,7 +3868,7 @@ impl Tools {
     /// the receiving agent (and the human reading that transcript) can tell
     /// an agent-to-agent message from a typed one. Reply instructions always
     /// use the full id: display prefixes need not uniquely identify a chat.
-    async fn attribute(&self, target: &Chat, text: &str) -> String {
+    async fn attribute(&self, target: &Chat, text: &str, notice: bool) -> String {
         let Some(origin_id) = self.zeron.origin().chat_id.as_deref() else {
             return text.to_owned();
         };
@@ -3880,7 +3885,11 @@ impl Tools {
             }
             _ => short(origin_id).to_owned(),
         };
-        zeron_proto::agent_messages::agent_message(&label, origin_id, text)
+        if notice {
+            zeron_proto::agent_messages::notice_message(&label, origin_id, text)
+        } else {
+            zeron_proto::agent_messages::agent_message(&label, origin_id, text)
+        }
     }
 
     /// Pick and perform the delivery the composer would. The message is
@@ -6933,6 +6942,31 @@ mod tests {
             "the thread supervisor owns it: {written:?}"
         );
         assert!(written.contains(&methods::QUEUE_COMMAND.to_string()), "{written:?}");
+
+        // The thread itself cannot report its completion by message, even with
+        // async delegation off: its result returns through the supervisor, and
+        // a manual report is the duplicate that starts the acknowledgement
+        // loop (issue #593). Saying it must be heard is still allowed.
+        let from_thread = self::tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("chat-thread-1".into()),
+                device_id: Some("dev-local".into()),
+                ..Default::default()
+            },
+        );
+        let refused = from_thread
+            .call("send_message", json!({ "chat": "chat-alpha-1", "text": "done: 12 lines" }))
+            .await
+            .unwrap_err();
+        assert!(refused.contains("final reply goes back"), "{refused}");
+        from_thread
+            .call(
+                "send_message",
+                json!({ "chat": "chat-alpha-1", "text": "blocked on the schema", "peer": true }),
+            )
+            .await
+            .expect("a thread may speak up when it must");
 
         // A plain subagent of the same conversation is still a delegated task.
         let world = Arc::new(World {

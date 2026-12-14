@@ -55,6 +55,7 @@
 
 use serde_json::{Value, json};
 use zeron_proto::{AccessMode, Chat, SandboxLevel, agent_messages, cap_access};
+use zeron_proto::agent_messages::AgentMessageKind;
 use zeron_rpc::{Caller, RpcError, methods};
 
 use super::EngineRpc;
@@ -428,21 +429,52 @@ impl EngineRpc {
         }
         let chats = self.workspace.read_chats().unwrap_or_default();
         let calling = chat.as_deref().map(|id| self.calling(id, &chats));
+        let calling_chat = chat
+            .as_deref()
+            .and_then(|id| chats.iter().find(|chat| chat.id == id));
         let background = self.sessions.async_delegation().enabled();
         let attributed = |target: &str, text: &str| {
-            let delegated = background
-                && calling.as_ref().is_some_and(|c| {
-                    chats.iter().any(|chat| {
-                        chat.id == target
-                            && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
-                            && chat.parent_chat_id.as_deref() == Some(c.id.as_str())
-                    })
-                });
-            agent_messages::attributed(
+            // A bot's own thread is a delegation relationship whether or not
+            // async delegation is enabled: its result comes back through the
+            // thread supervisor, not through a tool call the child is asked to
+            // make. The old rule keyed this on the setting and left a parent
+            // telling its thread to report with `send_message` (issue #593).
+            let own_thread = calling.as_ref().is_some_and(|c| {
+                chats.iter().any(|chat| {
+                    chat.id == target
+                        && chat.bot_chat_kind == Some(zeron_proto::BotChatKind::Thread)
+                        && chat.parent_chat_id.as_deref() == Some(c.id.as_str())
+                })
+            });
+            // The other direction is a notice, not a question: a thread's
+            // message to the conversation that started it must not ask that
+            // conversation to answer, or a completion report and its "thanks"
+            // become a loop.
+            let from_thread = calling_chat.is_some_and(|c| {
+                c.bot_chat_kind == Some(zeron_proto::BotChatKind::Thread)
+                    && c.parent_chat_id.as_deref() == Some(target)
+            });
+            let delegated = own_thread
+                || (background
+                    && calling.as_ref().is_some_and(|c| {
+                        chats.iter().any(|chat| {
+                            chat.id == target
+                                && chat.child_kind == Some(zeron_proto::ChildKind::Subagent)
+                                && chat.parent_chat_id.as_deref() == Some(c.id.as_str())
+                        })
+                    }));
+            let kind = if from_thread {
+                AgentMessageKind::Notice
+            } else if delegated {
+                AgentMessageKind::Delegated
+            } else {
+                AgentMessageKind::Reply
+            };
+            agent_messages::attributed_with(
                 calling.as_ref().map(|c| (c.id.as_str(), c.label.as_str())),
                 target,
                 text,
-                delegated,
+                kind,
             )
         };
         if command {
@@ -1056,6 +1088,71 @@ mod tests {
         assert_eq!(request["extraMcp"], json!([]));
         let (sender, body) = agent_messages::agent_message_sender(request["prompt"].as_str().unwrap()).unwrap();
         assert_eq!((sender.chat_id.as_str(), body), ("careful", "go"));
+        core.sessions.shutdown().await;
+    }
+
+    /// A bot's thread and the conversation that started it never ask each
+    /// other for a tool reply, even with async delegation off (issue #593): the
+    /// parent's brief is delegated (the result returns by itself), and the
+    /// thread's message to its parent is a notice, so a completion report
+    /// cannot be answered with an acknowledgement that reopens the thread.
+    #[tokio::test]
+    async fn a_thread_and_its_parent_exchange_a_delegation_and_a_notice() {
+        let (_temp, core) = core().await;
+        chat(&core, "ada", "Ada", "workspace-write", "full-access").await;
+        let rpc = core.rpc_service();
+        with_caller(Caller::Local, async {
+            rpc.handle(
+                methods::MUTATE,
+                json!({"op":"createChat", "chatId":"thread-1", "deviceId":core.device_id,
+                    "parentChatId":"ada", "childKind":"subagent",
+                    "config":{"harness":"codex","sandbox":"workspace-write"}}),
+            )
+            .await
+        })
+        .await
+        .unwrap();
+        let mut thread = core.workspace.chat("thread-1").unwrap().unwrap();
+        thread.bot_id = Some("ada".into());
+        thread.bot_chat_kind = Some(zeron_proto::BotChatKind::Thread);
+        core.workspace.import_chat_row(&thread).unwrap();
+        // The Mac in the issue had async delegation off; the header must not
+        // depend on it any more.
+        core.sessions.async_delegation().set(false);
+        assert!(!core.sessions.async_delegation().enabled());
+
+        let send = |from: &str, to: &str, text: &str| {
+            let (from, to, text) = (from.to_owned(), to.to_owned(), text.to_owned());
+            let rpc = core.rpc_service();
+            async move {
+                with_caller(agent(&from), async {
+                    rpc.agent_gate(methods::QUEUE_MESSAGE, json!({"chatId":to, "text":text}))
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let to_thread = send("ada", "thread-1", "count the lines").await;
+        let prompt = to_thread["text"].as_str().unwrap();
+        assert_eq!(
+            agent_messages::agent_message_kind(prompt),
+            Some(agent_messages::AgentMessageKind::Delegated),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("send_message"), "the result returns by itself: {prompt}");
+
+        let to_parent = send("thread-1", "ada", "done: 12 lines").await;
+        let prompt = to_parent["text"].as_str().unwrap();
+        assert_eq!(
+            agent_messages::agent_message_kind(prompt),
+            Some(agent_messages::AgentMessageKind::Notice),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("send_message"), "a notice asks no answer: {prompt}");
+        assert!(prompt.contains("no reply is needed"), "{prompt}");
+        // The notice is still ordinary mail a reader can attribute.
+        let (sender, body) = agent_messages::agent_message_sender(prompt).unwrap();
+        assert_eq!((sender.chat_id.as_str(), body), ("thread-1", "done: 12 lines"));
         core.sessions.shutdown().await;
     }
 

@@ -170,7 +170,7 @@ impl Tools {
     /// An agent works with its children. Another
     /// chat is somebody else's to run: only when it says why it must.
     pub(super) async fn ensure_within_reach(&self, chat: &Chat, peer: bool) -> anyhow::Result<()> {
-        if peer || self.delegation() == Delegation::Off {
+        if peer {
             return Ok(());
         }
         let Some(origin) = self.origin_chat() else {
@@ -180,19 +180,25 @@ impl Tools {
             return Ok(());
         }
         // What a child came to reaches its parent by itself; a message says
-        // it again, in the middle of whatever the parent is doing.
-        if self.delegation() == Delegation::Child
-            && self
-                .zeron
-                .resolve_chat(origin)
-                .await
-                .ok()
-                .and_then(|own| own.parent_chat_id)
-                .is_some_and(|parent| parent == chat.id)
-        {
+        // it again, in the middle of whatever the parent is doing. A bot's
+        // thread is held to this whether or not async delegation is on: the
+        // thread supervisor returns its result, and a manual report is the
+        // duplicate that starts the acknowledgement loop (issue #593).
+        let own = self.zeron.resolve_chat(origin).await.ok();
+        let parent_by_relationship = own
+            .as_ref()
+            .and_then(|own| own.parent_chat_id.as_deref())
+            .is_some_and(|parent| parent == chat.id);
+        let is_thread = own
+            .as_ref()
+            .is_some_and(|own| own.bot_chat_kind == Some(zeron_proto::BotChatKind::Thread));
+        if parent_by_relationship && (is_thread || self.delegation() == Delegation::Child) {
             anyhow::bail!(
                 "That chat delegated this work to you, and your final reply goes back to it by itself: put your result there and end your turn. Set peer: true only if it must hear something before you can finish."
             );
+        }
+        if self.delegation() == Delegation::Off {
+            return Ok(());
         }
         anyhow::bail!(
             "{} isn't your child chat. Work with the chats you created (create_chat starts one). Set peer: true only if the person asked you to act on it, you're answering a message it sent you, or there is no other way.",
