@@ -1567,6 +1567,84 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_chat_socket_answers_the_keepalive_pair() {
+        let (server, _dir) = start().await;
+        let mut ws = dial(&server, "/chat2/c/ws", &server.token()).await;
+        ws.send(WsMessage::Binary(
+            chat_frames::encode(
+                frame_type::HELLO,
+                &json!({"device":"dev-a","cursor":0}),
+                &[],
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let state = next_binary(&mut ws).await;
+        assert_eq!(state.kind, frame_type::STATE);
+        // The client's pump sends this every 15 s; the edge answers the pair
+        // automatically. An unanswered chat socket goes silent past the 45 s
+        // lease, and every idle room is torn down and redialed.
+        ws.send(WsMessage::Text("ping".into())).await.unwrap();
+        let answer = loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+                .await
+                .expect("a keepalive answer within the deadline")
+            {
+                Some(Ok(WsMessage::Text(text))) => break text.to_string(),
+                Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_))) => continue,
+                other => panic!("socket ended without a pong: {other:?}"),
+            }
+        };
+        assert_eq!(answer, "pong");
+    }
+
+    #[tokio::test]
+    async fn a_first_checkpoint_closes_a_reader_that_joined_the_empty_room() {
+        let (server, _dir) = start().await;
+        let base = server.local_url();
+        let token = server.token();
+        let token = token.as_str();
+        let mut ws = dial(&server, "/chat2/c/ws", token).await;
+        ws.send(WsMessage::Binary(
+            chat_frames::encode(
+                frame_type::HELLO,
+                &json!({"device":"dev-b","cursor":0}),
+                &[],
+            )
+            .into(),
+        ))
+        .await
+        .unwrap();
+        let state = next_binary(&mut ws).await;
+        assert_eq!(state.kind, frame_type::STATE);
+        assert_eq!(state.header["checkpointSize"], 0);
+
+        // The host posts its checkpoint after the reader joined the empty
+        // room: it cannot be in the state frame, so the socket is closed to
+        // make it rejoin and import it (the edge does the same for a reset).
+        let http = pinned_http(server.fingerprint());
+        let res = http
+            .post(format!("{base}/chat2/c/checkpoint?seqCovered=1"))
+            .bearer_auth(token)
+            .header("x-chat2-frontier", "ZnJvbnRpZXI=")
+            .body(b"snapshot-bytes".to_vec())
+            .send()
+            .await
+            .unwrap();
+        assert!(res.status().is_success(), "{}", res.status());
+
+        let closed = loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), ws.next()).await {
+                Ok(Some(Ok(WsMessage::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => break true,
+                Ok(Some(Ok(_))) => continue,
+                Err(_) => break false,
+            }
+        };
+        assert!(closed, "the reader is told to rejoin for the new checkpoint");
+    }
+
+    #[tokio::test]
     async fn the_checkpoint_is_range_resumable_and_http_rows_match_the_socket() {
         let (server, _dir) = start().await;
         let base = server.local_url();
