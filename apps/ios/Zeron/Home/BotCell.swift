@@ -1,17 +1,18 @@
 import UIKit
 
-/// A bot's row on the home page: its seed-drawn wash, name, `@handle` and
-/// where it runs. Nothing about what it is doing belongs here: a bot's row is
+/// A bot's row on the home page: its seed-drawn wash, name, `@handle`,
+/// where it runs, and the `+` that starts one more conversation with it
+/// (issue #595). Nothing about what it is doing belongs here: a bot's row is
 /// its identity and its Dashboard entry, and the chat rows under it carry
 /// their own state, unread count and running threads (issues #545, #575, #585,
-/// #591). So the row ends at its words, with no trailing column.
+/// #591).
 ///
 /// Laid out by hand like `SessionCell` (fixed height, no Auto Layout solving,
 /// no per-cell measurement), so the Bots list costs the same to scroll as the
 /// chats under it. Its tone and type are the app's own: `Palette`, `Fonts`,
 /// `TypeScale`.
 ///
-///   [◍]  Hermes @hermes
+///   [◍]  Hermes @hermes                 +
 ///        claude-code @ MacBook Pro
 final class BotCell: UICollectionViewListCell {
     static var height: CGFloat { (60 * TypeScale.factor).rounded() }
@@ -19,13 +20,24 @@ final class BotCell: UICollectionViewListCell {
     private let avatar = WavesAvatarView()
     private let identity = FadingLabel()
     private let subline = FadingLabel()
+    /// The trailing `+`: one more conversation with this bot (issue #595).
+    /// The Dashboard's Conversations `+` keeps the same action; this is the
+    /// fast path from the row, as the desktop sidebar has it (issue #180).
+    let newConversationButton = UIButton(type: .system)
+    var onNewConversation: (() -> Void)?
     private var vm: BotRowVM?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         identity.textColor = Palette.text
         subline.textColor = Palette.tertiary
-        for v in [avatar, identity, subline] as [UIView] { contentView.addSubview(v) }
+        newConversationButton.setImage(
+            UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)),
+            for: .normal
+        )
+        newConversationButton.tintColor = Palette.secondary
+        newConversationButton.addTarget(self, action: #selector(newConversationPressed), for: .touchUpInside)
+        for v in [avatar, identity, subline, newConversationButton] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
@@ -64,11 +76,17 @@ final class BotCell: UICollectionViewListCell {
         identity.attributedText = text
         subline.text = vm.subline
         subline.font = Fonts.ui(.sans, TypeScale.size(13.5))
+        // A host the phone cannot reach cannot make the chat: the `+` stays
+        // visible (the row's shape does not move) and is disabled instead of
+        // failing after the press.
+        newConversationButton.isEnabled = vm.deviceOnline
+        newConversationButton.accessibilityLabel = "New conversation with \(vm.name)"
+        newConversationButton.accessibilityIdentifier = "bot-new-conversation-\(vm.id)"
 
         // An offline host's row keeps its last words but steps back, and an
         // archived bot's row sits quieter still.
         let dim: CGFloat = vm.deviceOnline ? (vm.archived ? 0.55 : 1) : 0.5
-        [avatar, identity, subline].forEach { $0.alpha = dim }
+        [avatar, identity, subline, newConversationButton].forEach { $0.alpha = dim }
 
         accessibilityLabel = [vm.name, "@" + vm.handle]
             .compactMap { $0 }.joined(separator: ", ")
@@ -81,9 +99,12 @@ final class BotCell: UICollectionViewListCell {
         let b = contentView.bounds
         let k = TypeScale.factor
         let left: CGFloat = 20
-        let right: CGFloat = 20
+        let right: CGFloat = 8
         let side = (38 * k).rounded()
         avatar.frame = CGRect(x: left, y: ((b.height - side) / 2).rounded(), width: side, height: side)
+
+        let plusSide = (44 * k).rounded()
+        newConversationButton.frame = CGRect(x: b.width - right - plusSide, y: ((b.height - plusSide) / 2).rounded(), width: plusSide, height: plusSide)
 
         let textX = avatar.frame.maxX + 12
         let nameH = (22 * k).rounded()
@@ -91,9 +112,14 @@ final class BotCell: UICollectionViewListCell {
         let blockH = nameH + subH
         let top = ((b.height - blockH) / 2).rounded()
 
-        let textRight = b.width - right
+        let textRight = newConversationButton.frame.minX - 8
         identity.frame = CGRect(x: textX, y: top, width: max(0, textRight - textX), height: nameH)
         subline.frame = CGRect(x: textX, y: top + nameH, width: max(0, textRight - textX), height: subH)
+    }
+
+    @objc private func newConversationPressed() {
+        guard newConversationButton.isEnabled else { return }
+        onNewConversation?()
     }
 }
 
