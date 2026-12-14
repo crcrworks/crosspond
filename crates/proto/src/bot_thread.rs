@@ -372,7 +372,10 @@ pub fn result_body(thread: &BotThread, reply: Option<&str>) -> String {
     body.push_str("\n</result>\n");
     body.push_str(
         "\nAnswer your person from this: they have not seen the thread, so what matters is the \
-         outcome in your own words. If it needs more work, start another thread or do it yourself.",
+         outcome in your own words. If it needs more work, start another thread or do it yourself. \
+         Do not send the thread an acknowledgement — its result is already here. A message to it \
+         is a follow-up that reopens it; use `notice: true` if something must be said without \
+         reopening.",
     );
     // The thread-completion half of the memory write-timing doctrine (issue 34):
     // the moment knowledge from a thread is ripe is here, on the result turn the

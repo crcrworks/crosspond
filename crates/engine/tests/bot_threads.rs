@@ -2702,6 +2702,63 @@ async fn a_follow_up_in_a_settled_thread_reopens_it_and_comes_back() {
     rig.core.shutdown().await;
 }
 
+/// An acknowledgement sent as a notice reaches a settled thread without making
+/// its result something to report again: the row stays completed under its
+/// first message and no second `[result for …]` is queued (issue #593). An
+/// ordinary follow-up keeps #409's reopen, exercised by the test above.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notice_to_a_settled_thread_does_not_reopen_or_report_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let spawned = rig.spawn("ada", "the first look").await;
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    let first_message = spawned["messageId"].as_str().unwrap().to_string();
+    rig.wait_for("the first result", |rig| {
+        rig.ran_containing("[result for the first look") == 1
+    })
+    .await;
+
+    let tools = rig.tools(&chat_id, "ada", Delegation::Parent);
+    let sent = tools
+        .call(
+            "send_message",
+            json!({ "chat": child, "text": "Thanks — received.", "notice": true }),
+        )
+        .await
+        .expect("send_message");
+    assert_eq!(sent["sent"]["delivery"], "run", "{sent}");
+    rig.wait_for("the notice reached the thread", |rig| {
+        rig.ran_containing("Thanks — received.") == 1
+    })
+    .await;
+
+    let row = rig
+        .core
+        .doc_host
+        .bot_threads()
+        .unwrap()
+        .of_child(&child)
+        .expect("the thread row");
+    assert_eq!(row.status, BotThreadStatus::Completed, "{row:?}");
+    assert_eq!(row.message_id, first_message, "a notice is not a new turn");
+    assert!(row.settled_at.is_some());
+    assert!(row.result_turn_id.is_some());
+
+    // Give the supervisor the same few looks a real one gets: it must not
+    // report the notice's turn as a second result.
+    for _ in 0..10 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        rig.ran_containing("[result for the first look"),
+        1,
+        "{:?}",
+        rig.ran()
+    );
+    rig.core.shutdown().await;
+}
+
 /// A steer that lands in a thread that is still working is part of the same
 /// turn: the result is what the child said *after* it, not the words before
 /// the bot's own message (issue #409).

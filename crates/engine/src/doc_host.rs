@@ -5809,7 +5809,11 @@ impl DocHost {
             // is reopened where it executes. A message an earlier Stop will
             // cancel is not a turn, and does not reopen anything.
             if self.cancelled_by_stop(&handle, &entry).is_none()
-                && let SessionCommandPayload::Run { message_id, .. } = &entry.payload
+                && let SessionCommandPayload::Run {
+                    message_id,
+                    request,
+                } = &entry.payload
+                && !Self::prompt_is_notice(&request.prompt)
             {
                 self.reopen_thread(chat_id, message_id);
             }
@@ -5829,6 +5833,12 @@ impl DocHost {
     /// host is another device is covered where the command lands as well as
     /// where it was written — reopening is idempotent.
     pub(crate) fn reopen_thread_for_turn(&self, chat_id: &str, payload: &SessionCommandPayload) {
+        if Self::payload_is_notice(payload) {
+            // A notice is not a follow-up: a settled thread stays settled, so
+            // an acknowledgement cannot reopen work or come back as a result
+            // (issue #593). #409's follow-up is an ordinary message.
+            return;
+        }
         let message_id = match payload {
             SessionCommandPayload::Run { message_id, .. } => message_id,
             SessionCommandPayload::Steer {
@@ -5838,6 +5848,21 @@ impl DocHost {
             _ => return,
         };
         self.reopen_thread(chat_id, message_id);
+    }
+
+    /// Whether a command's prompt is a one-way notice, as its routing header
+    /// says ([`zeron_proto::agent_messages::AgentMessageKind::Notice`]).
+    fn payload_is_notice(payload: &SessionCommandPayload) -> bool {
+        match payload {
+            SessionCommandPayload::Run { request, .. } => Self::prompt_is_notice(&request.prompt),
+            SessionCommandPayload::Steer { prompt, .. } => Self::prompt_is_notice(prompt),
+            _ => false,
+        }
+    }
+
+    fn prompt_is_notice(prompt: &str) -> bool {
+        zeron_proto::agent_messages::agent_message_kind(prompt)
+            == Some(zeron_proto::agent_messages::AgentMessageKind::Notice)
     }
 
     /// A new turn starts in `chat_id` under `message_id`: a settled bot
@@ -6856,7 +6881,9 @@ impl DocHost {
         // A queued row that becomes a fresh turn is a new turn in a bot
         // thread's chat too — a person typing into a finished thread is as
         // much a continuation as the bot's own `send_message` (issue #409).
-        self.reopen_thread(chat_id, &message_id);
+        if !Self::prompt_is_notice(&request.prompt) {
+            self.reopen_thread(chat_id, &message_id);
+        }
         self.dispatch_with_source_context(&sessions, chat_id, harness, request, Some(message_id))
             .await?;
         if let Some(cfg) = &item.config
