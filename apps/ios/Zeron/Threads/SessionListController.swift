@@ -35,6 +35,10 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     /// The bots whose whole branch is open (a tap on "N more"). Held for the
     /// process, as the mock decides: a restart shows the first three again.
     private var expandedBots = Set<String>()
+    /// Bots whose row `+` has a NewBotChat in flight: a second press while it
+    /// is out would make a second chat (the call is only idempotent when the
+    /// caller names the id).
+    private var makingBotConversations = Set<String>()
     private(set) var folders: [String: FolderRowVM] = [:]
     private var headers: [String: String] = [:]
     /// One-line notes drawn in place of a section's rows.
@@ -109,8 +113,9 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
             cell.accessories = self.reorderable ? [.reorder(displayed: .whenEditing)] : []
         }
         let botReg = UICollectionView.CellRegistration<BotCell, String> { [weak self] cell, _, id in
-            guard let vm = self?.botRows[id] else { return }
+            guard let self, let vm = self.botRows[id] else { return }
             cell.configure(vm)
+            cell.onNewConversation = { [weak self] in self?.newBotConversation(id) }
         }
         let botChildReg = UICollectionView.CellRegistration<BotChildCell, String> { [weak self] cell, _, id in
             guard let self, let vm = self.botChildren[id] else { return }
@@ -428,6 +433,27 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     }
 
     // MARK: Actions
+
+    /// The `+` on a bot's home row (issue #595): one more conversation of that
+    /// bot, then open it. The same `NewBotChat` the Dashboard's Conversations
+    /// `+` calls (issue #180/#496); this is only the shortcut from the row.
+    /// The footer's New session is left alone: it makes a project session,
+    /// which is another object and another picker.
+    private func newBotConversation(_ id: String) {
+        guard !makingBotConversations.contains(id),
+              let bot = botRows[id] ?? app.bots.first(where: { $0.id == id }) else { return }
+        makingBotConversations.insert(id)
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        app.newBotConversation(botId: bot.id) { [weak self] chatId in
+            guard let self else { return }
+            self.makingBotConversations.remove(id)
+            guard let chatId else {
+                Toast.show("Couldn't start a conversation with \(bot.name).", in: self.view.window)
+                return
+            }
+            self.openSession(chatId)
+        }
+    }
 
     private func sessionId(_ path: IndexPath) -> String? {
         if case let .session(id) = dataSource.itemIdentifier(for: path) { return id }
