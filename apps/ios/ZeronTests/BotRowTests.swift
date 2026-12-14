@@ -277,6 +277,38 @@ final class BotRowTests: XCTestCase {
         XCTAssertFalse(BotRows.listsAmongArchived(isBotConversation: false, isBotUserChat: false, isBotChildThread: true))
     }
 
+    // MARK: Row `+` (issue #595)
+
+    /// The row's trailing `+` is its own control: accessible, inside the row,
+    /// and it calls the list's NewBotChat action once. The Dashboard's own
+    /// `+` is unchanged; this is the shortcut from the home row.
+    func testABotRowOffersANewConversationButton() {
+        let cell = BotCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotCell.height))
+        cell.configure(BotRows.row(input()))
+        cell.layoutIfNeeded()
+        let button = cell.newConversationButton
+        XCTAssertEqual(button.accessibilityIdentifier, "bot-new-conversation-bot_1")
+        XCTAssertEqual(button.accessibilityLabel, "New conversation with Hermes")
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertTrue(cell.contentView.bounds.contains(button.frame), "the + stays inside the row")
+        var pressed = 0
+        cell.onNewConversation = { pressed += 1 }
+        button.sendActions(for: .touchUpInside)
+        XCTAssertEqual(pressed, 1)
+    }
+
+    /// An offline host cannot make the chat: the row keeps the button's shape
+    /// but does not pretend a press will work.
+    func testTheRowButtonIsDisabledOnAnOfflineHost() {
+        let cell = BotCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotCell.height))
+        cell.configure(BotRows.row(input(online: false)))
+        var pressed = 0
+        cell.onNewConversation = { pressed += 1 }
+        XCTAssertFalse(cell.newConversationButton.isEnabled)
+        cell.newConversationButton.sendActions(for: .touchUpInside)
+        XCTAssertEqual(pressed, 0)
+    }
+
     // MARK: Words
 
     func testSublineNamesOnlyWhereItRuns() {
