@@ -12,7 +12,8 @@
 //!   subbots.configure { subbot, name?, description?, clearDescription?,
 //!                       model?, memory?, readOnly? }
 //!                                      the row as it now reads
-//!   subbots.done { subbot, done }       the row, retired or back
+//!   subbots.archive { subbot, archived } the row, archived or back
+//!   subbots.done { subbot, done }       the old spelling of the same write
 //!   roles.list {}                     `{ roles }`: every role a template
 //!                                      names, the subbot bound to it and the
 //!                                      templates asking for it (#365)
@@ -121,17 +122,22 @@ pub fn install(host: &ScriptHost) {
         let saved = engine::get().call("ConfigureSubbot", params).await?;
         Ok(value(&saved))
     });
-    host.async_action("subbots.done", |arg| async move {
-        let subbot = arg.field("subbot").map(text).unwrap_or_default();
-        if subbot.trim().is_empty() {
-            return Err("no subbot".into());
-        }
-        let done = arg.field("done").map(text).as_deref() == Some("true");
-        let saved = engine::get()
-            .call("SetSubbotDone", json!({ "subbotId": subbot, "done": done }))
-            .await?;
-        Ok(value(&saved))
-    });
+    // Archive (or bring back) a subbot. The engine has kept this lifecycle as
+    // `SetSubbotDone` / `doneAt` since before the app called it Archive; the
+    // write is the same, and `subbots.done` stays as an old spelling.
+    for (action, field) in [("subbots.archive", "archived"), ("subbots.done", "done")] {
+        host.async_action(action, move |arg| async move {
+            let subbot = arg.field("subbot").map(text).unwrap_or_default();
+            if subbot.trim().is_empty() {
+                return Err("no subbot".into());
+            }
+            let flag = arg.field(field).map(text).as_deref() == Some("true");
+            let saved = engine::get()
+                .call("SetSubbotDone", json!({ "subbotId": subbot, "done": flag }))
+                .await?;
+            Ok(value(&saved))
+        });
+    }
     // The workflow-role bindings (ADR 0046 §5, issues #241, #310, #365 and
     // #387): every role the bots' templates name, the account's answer for it,
     // one bot's override, and — when a bot asked — what a run of it resolves to.

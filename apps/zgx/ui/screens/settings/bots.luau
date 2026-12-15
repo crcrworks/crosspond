@@ -158,6 +158,19 @@ local function device_name(id: string?): string?
 	return nil
 end
 
+-- Archive one bot (`SetBotArchived`): it leaves the Bots list and `@`, and
+-- stands in Settings → Archived until restored. WatchBots moves the row; a
+-- refusal (an offline engine) is said in the toast.
+local function archive_bot(id: string)
+	sessions.set_bot_archived(id, true):after(function() end, function(err: any)
+		toast.show {
+			title = ui.t("settings.bots.archive_failed"):get(),
+			body = said(err),
+			tone = "danger",
+		}
+	end)
+end
+
 -- Write one bot's binding: a pick of `value` ("" unpins the model: the
 -- agent's own default runs) and the effort it runs. The engine checks the
 -- agent, model and effort; its refusal is said, and `revert` puts the picker
@@ -284,7 +297,21 @@ local function bot_row(bot: sessions.Bot, now: State<sessions.Bot>): Node
 			local where = if device then ` · {device}` else ""
 			return `@{live.handle}{where}`
 		end,
-		control = model_picker(bot.id),
+		control = ui.row {
+			gap = "$space.2",
+			items = "center",
+			shrink = 0,
+			model_picker(bot.id),
+			ds.Button {
+				id = `settings-bots-archive-{bot.id}`,
+				ui.t("settings.bots.archive"),
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					archive_bot(bot.id)
+				end,
+			},
+		},
 	}
 end
 
@@ -693,13 +720,20 @@ function M.view(): Node
 					w_full = true,
 					gap = "$space.2",
 					-- (Rows keyed and built as they arrive: a bot made while the
-					-- app runs stands among the rest without the page rebuilding.)
-					ds.Settings.Each(sessions.bots, function(bot: sessions.Bot, _i: number, now: State<sessions.Bot>): Node
-						return bot_row(bot, now)
+					-- app runs stands among the rest without the page rebuilding.
+					-- Each bot is its own card, with the page's gap between them,
+					-- as the Subbots page's are.)
+					ui.each(sessions.bots, function(bot: sessions.Bot, _i: number, now: State<sessions.Bot>): Node
+						return ui.div {
+							id = `settings-bots-card-{bot.id}`,
+							w_full = true,
+							ds.Settings.Group { bot_row(bot, now) },
+						}
 					end, {
 						key = function(bot: sessions.Bot): string
 							return bot.id
 						end,
+						w_full = true,
 					}),
 					ui.show(function(): boolean
 						return #sessions.bots:get() == 0

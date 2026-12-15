@@ -1843,6 +1843,8 @@
         "failed": "模型没有改变"
       },
       "none": "这里还没有内容。",
+      "archive": "归档",
+      "archive_failed": "这个机器人没有归档",
       "limits": {
         "title": "线程上限",
         "terms": "线程 上限 并发 并行 扇出 回合 任务 thread limits fan out parallel turn task",
@@ -2211,8 +2213,16 @@
       "title": "已归档",
       "description": "{n, plural, other {# 个会话，恢复前不会显示在侧边栏中。}}",
       "description_none": "恢复前不会显示在侧边栏中。",
+      "description_items": "{items}，恢复前不会显示在侧边栏中。",
+      "count_sessions": "{n, plural, other {# 个会话}}",
+      "count_bots": "{n, plural, other {# 个机器人}}",
+      "count_subbots": "{n, plural, other {# 个子机器人}}",
+      "bots_title": "机器人",
+      "subbots_title": "子机器人",
+      "restore_item": "恢复",
+      "restore_failed": "恢复不了",
       "empty_title": "没有已归档的会话",
-      "empty_body": "在侧边栏中的会话菜单中归档会话。",
+      "empty_body": "在侧边栏中的会话菜单中归档会话，或在设置中归档机器人和子机器人。",
       "search": "搜索已归档的会话",
       "none_match": "没有与“{q}”匹配的已归档会话",
       "group": {
@@ -2867,15 +2877,12 @@
     "subbots": {
       "title": "子机器人",
       "terms": "子机器人 worker implementer reviewer 角色 身份",
-      "description": "机器人的线程以这些身份运行。它们只在线程里行动，从不和你说话：由一个机器人为它们负责，那个机器人能做什么，就是它们的上限。",
       "never": "不会和你说话",
-      "retire": "停用",
+      "archive": "归档",
+      "archive_failed": "这个子机器人没有归档",
       "restore": "恢复",
-      "retired": "已停用 {n} 个",
-      "done_failed": "这个子机器人没有改成",
       "row": {
-        "description": "{scope} · {model}",
-        "retired": "已停用 · {scope} · {model}"
+        "description": "{scope} · {model}"
       },
       "scope": {
         "everyone": "每个机器人",
@@ -2883,8 +2890,7 @@
       },
       "list": {
         "title": "这个配置里的子机器人",
-        "terms": "列表 子机器人 停用 恢复",
-        "description": "这个配置认识的每个子机器人，包括在另一台设备上运行的。每个都有自己的指示、技能、模型配置和记忆；它能做什么，以它所负责的机器人为上限。这里只放人建的子机器人——机器人的线程跑什么模型，在机器人自己的侧栏里设置。",
+        "terms": "列表 子机器人 归档 恢复",
         "empty": "还没有子机器人。在下面新建一个，或在机器人的侧栏里给角色指定一个。"
       },
       "model": {

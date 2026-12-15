@@ -13,7 +13,9 @@
 -- What a role runs is not decided here: that is Settings → Bots, where the
 -- account's workflow roles say which subbot fills `implementer`, `reviewer`, …
 -- (ADR 0046 §5, issue #365). This page is the account's list of the identities
--- themselves — make one, name it, give it a model, retire it.
+-- themselves — make one, name it, give it a model, archive it. Archived
+-- subbots leave this list and stand in Settings → Archived, where a name-level
+-- row restores them.
 --
 -- Every write is an engine call the settings bot makes too (`CreateSubbot`,
 -- `ConfigureSubbot`, `SetSubbotDone` over IPC/MCP): nothing here is UI-only, and
@@ -349,7 +351,7 @@ local function read_only_switch(id: string, fallback: subbots.Subbot): Node
 end
 
 -- One subbot: what it is, its model, what it may remember, its capability and
--- its name — and the way to retire it (kept as reference, starting no run).
+-- its name — and the way to archive it (kept as reference, starting no run).
 --
 -- Only the subbots a person made stand here (issue #316): a bot's `worker` is
 -- that bot's own identity, configured in the bot's own pane, so this page never
@@ -364,9 +366,12 @@ local function subbot_rows(s: subbots.Subbot): Node
 	local inherited = if owner
 		then ui.t("settings.subbots.model.inherited", { bot = bot_name(owner) })
 		else ui.t("settings.subbots.model.inherited_shared")
-	return ds.Settings.Group {
-		ds.Settings.Row {
-			lead = ds.Avatar {
+	return ui.div {
+		id = `settings-subbots-card-{s.id}`,
+		w_full = true,
+		ds.Settings.Group {
+			ds.Settings.Row {
+				lead = ds.Avatar {
 				seed = s.id,
 				size = 24,
 				label = function(): string
@@ -381,9 +386,7 @@ local function subbot_rows(s: subbots.Subbot): Node
 			description = function(): string
 				local now = live:get()
 				local words = { scope = subbots.scope_label(now), model = subbots.describe(now) }
-				local said = if now.done
-					then ui.t("settings.subbots.row.retired", words):get()
-					else ui.t("settings.subbots.row.description", words):get()
+				local said = ui.t("settings.subbots.row.description", words):get()
 				local hint = subbots.hint(now)
 				return if hint then `{hint} · {said}` else said
 			end,
@@ -392,18 +395,20 @@ local function subbot_rows(s: subbots.Subbot): Node
 				tone = "neutral",
 				size = "sm",
 			},
-			control = ds.Button {
+			control = ui.div {
+				-- (The old Retire button's id stays on the wrapper: a caller that
+				-- still reaches the row by it finds the Archive button.)
 				id = `settings-subbots-done-{s.id}`,
-				function(): string
-					return if live:get().done
-						then ui.t("settings.subbots.restore"):get()
-						else ui.t("settings.subbots.retire"):get()
-				end,
-				tone = "secondary",
-				size = "sm",
-				on_click = function()
-					write(subbots.done(s.id, not live:peek().done), ui.t("settings.subbots.done_failed"):get())
-				end,
+				shrink = 0,
+				ds.Button {
+					id = `settings-subbots-archive-{s.id}`,
+					ui.t("settings.subbots.archive"),
+					tone = "secondary",
+					size = "sm",
+					on_click = function()
+						write(subbots.archive(s.id, true), ui.t("settings.subbots.archive_failed"):get())
+					end,
+				},
 			},
 		},
 		ds.Settings.Row {
@@ -456,28 +461,14 @@ local function subbot_rows(s: subbots.Subbot): Node
 			stacked = true,
 			control = description_field(s.id),
 		},
-		ds.Settings.Row {
-			label = ui.t("settings.subbots.name.label"),
-			description = ui.t("settings.subbots.name.description"),
-			stacked = true,
-			control = name_field(s.id),
+			ds.Settings.Row {
+				label = ui.t("settings.subbots.name.label"),
+				description = ui.t("settings.subbots.name.description"),
+				stacked = true,
+				control = name_field(s.id),
+			},
 		},
 	}
-end
-
--- How many retired subbots there are, said beside the section's title: they
--- stay readable as reference, and nothing runs them until they are restored.
-local function retire_note(rows: { subbots.Subbot }): string
-	local n = 0
-	for _, s in rows do
-		if s.done then
-			n += 1
-		end
-	end
-	if n == 0 then
-		return ""
-	end
-	return ui.t("settings.subbots.retired", { n = n }):get()
 end
 
 local function add_form(): Node
@@ -659,31 +650,22 @@ function M.view(): Node
 		end
 	end)
 	local rows = ui.computed(function(): { subbots.Subbot }
-		return subbots.now:get().rows
+		return subbots.live()
 	end)
 	return ds.Settings.Page {
 		title = ui.t("settings.subbots.title"),
-		description = ui.t("settings.subbots.description"),
 		ds.Settings.Section {
 			title = ui.t("settings.subbots.list.title"),
-			description = ui.t("settings.subbots.list.description"),
-			trail = ui.text {
-				function(): string
-					return retire_note(rows:get())
-				end,
-				shrink = 0,
-				text_size = "$font.size.sm",
-				color = "$text.secondary",
-			},
 			search.anchor(
 				"list",
 				ui.column {
 					w_full = true,
 					gap = "$space.2",
-					ds.Settings.Each(rows, subbot_rows, {
+					ui.each(rows, subbot_rows, {
 						key = function(s: subbots.Subbot): string
 							return s.id
 						end,
+						w_full = true,
 					}),
 					ui.show(function(): boolean
 						return #rows:get() == 0

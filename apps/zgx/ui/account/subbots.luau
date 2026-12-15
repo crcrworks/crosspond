@@ -36,8 +36,8 @@
 --                                (`{layer, model, explanation, …}`), read
 --                                through `ListRoleBindings {bot}` (issue #387)
 --   subbots.pickable()           the subbots a role may pick: every bot's own
---                                and the shared ones, retired ones left out
---   subbots.create/configure/done  a promise of the row written
+--                                and the shared ones, archived ones left out
+--   subbots.create/configure/archive  a promise of the row written
 --   subbots.describe(s)          its model in the picker's spelling
 --
 -- Everything is written through the engine's own calls (`CreateSubbot`,
@@ -47,7 +47,9 @@
 -- never this store's.
 --
 -- A row: `{ id, name, description, scope, owner?, device, home?, model, memory,
--- readOnly, done, worker }`. `description` is when to use it, in the person's
+-- readOnly, done, archived, worker }`. `done` (the engine's `doneAt`) is the
+-- archived state: kept as reference, left out of pickers and lists, restored
+-- from Settings → Archived. `description` is when to use it, in the person's
 -- words (issue #452): the one line a bot reads beside the name when it decides
 -- where work belongs, so the pickers show it beside the name. `scope` is "own" (one bot's) or "shared" (every bot's);
 -- `model` is `{ inherit, harness?, model?, reasoning? }` — `inherit` meaning the
@@ -79,6 +81,7 @@ export type Subbot = {
 	memory: string,
 	readOnly: boolean,
 	done: boolean,
+	archived: boolean?,
 	worker: boolean,
 }
 
@@ -145,6 +148,12 @@ function M.is_worker(s: Subbot): boolean
 	return s.worker
 end
 
+-- Whether a subbot is archived (the engine's `doneAt`, the old Retire): kept
+-- with its settings as reference, but out of the Subbots list and every picker.
+function M.is_archived(s: Subbot): boolean
+	return s.done == true or (s.archived :: boolean?) == true
+end
+
 local function model_of(row: any): Model
 	local m = if type(row.model) == "table" then row.model else {}
 	local binding = if type(m.binding) == "table" then m.binding else {}
@@ -171,6 +180,7 @@ local function subbot(row: any): Subbot
 		memory = if type(row.memory) == "string" then row.memory else "inherit",
 		readOnly = row.readOnly == true,
 		done = type(row.doneAt) == "string",
+		archived = type(row.doneAt) == "string",
 		worker = string.sub(id, -#":worker") == ":worker",
 	}
 end
@@ -312,10 +322,33 @@ function M.get(id: string?): Subbot?
 	return nil
 end
 
+-- The account's live subbots (the Subbots list and every picker): archived
+-- ones are kept out of these, and read from `M.archived()` in Archived.
+function M.live(): { Subbot }
+	local out: { Subbot } = {}
+	for _, s in M.now:get().rows do
+		if not M.is_archived(s) then
+			table.insert(out, s)
+		end
+	end
+	return out
+end
+
+-- The account's archived subbots (Settings → Archived): names and restores.
+function M.archived(): { Subbot }
+	local out: { Subbot } = {}
+	for _, s in M.now:get().rows do
+		if M.is_archived(s) and not s.worker then
+			table.insert(out, s)
+		end
+	end
+	return out
+end
+
 -- The subbots `bot` may run: its own first, then the shared ones, by name —
--- the order the engine resolves them in. A retired one is left out of the
--- pickers (it starts no run), but stays in the list, where a person restores
--- it.
+-- the order the engine resolves them in. An archived one is left out of the
+-- pickers (it starts no run), and stands in Settings → Archived, where a person
+-- restores it.
 function M.of_bot(bot: string?): { Subbot }
 	if bot == nil or bot == "" then
 		return {}
@@ -323,7 +356,7 @@ function M.of_bot(bot: string?): { Subbot }
 	local own: { Subbot } = {}
 	local shared: { Subbot } = {}
 	for _, s in M.now:get().rows do
-		if not s.worker and not s.done then
+		if not s.worker and not M.is_archived(s) then
 			if s.scope == "own" and s.owner == bot then
 				table.insert(own, s)
 			elseif s.scope == "shared" then
@@ -338,13 +371,13 @@ function M.of_bot(bot: string?): { Subbot }
 end
 
 -- Every subbot this profile may pick for a workflow role — the account's, so
--- not scoped to one bot: its own rows and the shared ones, retired ones left
+-- not scoped to one bot: its own rows and the shared ones, archived ones left
 -- out (they start no run), by scope then name.
 function M.pickable(): { Subbot }
 	local own: { Subbot } = {}
 	local shared: { Subbot } = {}
 	for _, s in M.now:get().rows do
-		if not s.worker and not s.done then
+		if not s.worker and not M.is_archived(s) then
 			if s.scope == "own" then
 				table.insert(own, s)
 			else
@@ -612,10 +645,16 @@ function M.configure(id: string, write: {
 	})
 end
 
--- Retire a subbot, or bring it back (`SetSubbotDone`). A done subbot is kept —
--- its row, home and memory stay readable — and starts no run.
+-- Archive a subbot, or bring it back (`SetSubbotDone`): the engine's `doneAt`
+-- is the archived state. An archived subbot is kept — its row, home and memory
+-- stay — but it starts no run and stands in Settings → Archived.
+function M.archive(id: string, archived: boolean): any
+	return ui.call("subbots.archive", { subbot = id, archived = if archived then "true" else "false" })
+end
+
+-- The old name of the same write, kept for callers that still say `done`.
 function M.done(id: string, done: boolean): any
-	return ui.call("subbots.done", { subbot = id, done = if done then "true" else "false" })
+	return M.archive(id, done)
 end
 
 -- What a picker says beside a subbot's name: what it is for, when the person
@@ -666,8 +705,15 @@ end
 -- (A fixture's: the rows it was given, and no engine behind them.)
 function M.seed(rows: { Subbot })
 	loaded_at = os.time()
-	M.now:set({ state = "ready", rows = rows })
-	M.publish_names(rows)
+	local kept: { Subbot } = {}
+	for _, s in rows do
+		local row = table.clone(s)
+		row.done = s.done == true or (s.archived :: boolean?) == true
+		row.archived = row.done
+		table.insert(kept, row)
+	end
+	M.now:set({ state = "ready", rows = kept })
+	M.publish_names(kept)
 end
 
 return M

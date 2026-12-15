@@ -13,6 +13,7 @@ ds.setup()
 -- them, and private_text's turn hiding on themselves.
 ds.PrivateText.hidden:set(false)
 local sessions = require("@account/sessions")
+local subbots = require("@account/subbots")
 -- (Its start as it is, a new chat: not the launch's jump to the latest
 -- session, which its tests drive themselves.)
 require("@app/screens/shell/route").launched:set(true)
@@ -275,6 +276,8 @@ local model = {
 	-- says the engine has some. A bot made while the app runs is added
 	-- later.)
 	bots = {} :: { any },
+	-- (The archived bots, as WatchBots lists them with `archivedAt`.)
+	archived_bots = {} :: { any },
 }
 
 -- (`fixture.sessions_loading`: an engine that hasn't answered yet, nothing heard.)
@@ -309,6 +312,7 @@ local function publish()
 		-- (The bots above the sessions: ADR 0009's section, as `WatchBots`
 		-- streams them.)
 		bots = model.bots,
+		archived_bots = model.archived_bots or {},
 	} :: any)
 end
 
@@ -484,6 +488,49 @@ stub.rename_bot = function(bot: string, name: string): any
 	end
 	publish()
 	return settle(nil)
+end
+-- A bot archived or brought back (`SetBotArchived`): its row moves between
+-- the live list and the archived one, as WatchBots delivers it.
+stub.set_bot_archived = function(bot: string, archived: any): any
+	local flag = archived == true or archived == "true"
+	note(`bot_archive:{bot}:{tostring(flag)}`)
+	if flag then
+		for i, b in model.bots do
+			if b.id == bot then
+				local row = table.remove(model.bots, i)
+				row.archived_at = os.time()
+				table.insert(model.archived_bots, row)
+				break
+			end
+		end
+	else
+		for i, b in model.archived_bots do
+			if b.id == bot then
+				local row = table.remove(model.archived_bots, i)
+				row.archived_at = nil
+				table.insert(model.bots, row)
+				break
+			end
+		end
+	end
+	publish()
+	return answered(nil)
+end
+-- A subbot archived or brought back: its row stays, `done`/`archived` moves.
+subbots.archive = function(id: string, archived: any): any
+	local flag = archived == true or archived == "true"
+	note(`subbot_archive:{id}:{tostring(flag)}`)
+	local rows = {}
+	for _, s in subbots.now:peek().rows do
+		local row = table.clone(s)
+		if row.id == id then
+			row.done = flag
+			row.archived = flag
+		end
+		table.insert(rows, row)
+	end
+	subbots.now:set({ state = "ready", rows = rows })
+	return answered(nil)
 end
 -- Sleep, as the engine keeps it: until a time (none, awake).
 stub.sleep = function(id: string, until_at: number?): any
@@ -2038,6 +2085,23 @@ ui.command {
 	end,
 }
 -- Restored elsewhere (another device): the first archived session.
+-- Archived bots and subbots beside sessions, as Settings → Archived lists
+-- them: name-level rows in their own cards, restored from there.
+ui.command {
+	id = "archived_bots_subbots",
+	title = "Archived: bots and subbots beside sessions",
+	run = function()
+		model.archived_bots = {
+			{ id = "oldbot", name = "Old bot", handle = "oldbot", device = "mac", archived_at = NOW - 3600 },
+			{ id = "oldbot2", name = "Old bot two", handle = "oldbot2", device = "box", archived_at = NOW - 7200 },
+		}
+		subbots.seed({
+			{ id = "s1", name = "implementer", description = "Builds the change.", scope = "shared", device = "mac", model = { inherit = true }, memory = "own", readOnly = false, done = false, worker = false },
+			{ id = "oldsub", name = "Old subbot", description = "", scope = "shared", device = "mac", model = { inherit = true }, memory = "off", readOnly = true, done = true, worker = false },
+		})
+		publish()
+	end,
+}
 ui.command {
 	id = "archived_restored_elsewhere",
 	title = "Archived: the first restored on another device",

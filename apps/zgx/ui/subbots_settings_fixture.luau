@@ -60,9 +60,9 @@ chat_store.catalog:set(({
 }) :: any)
 
 -- The account's subbots: a shared implementer every bot may run, one of Umi's
--- own that follows a model of its own, and a retired draft (kept as reference,
--- starting no run). A `worker` is not here — it is its bot's own identity
--- (issue #316).
+-- own that follows a model of its own, and an archived draft (kept as reference,
+-- starting no run, and left out of the Subbots list for Settings → Archived).
+-- A `worker` is not here — it is its bot's own identity (issue #316).
 subbots.seed(({
 	{
 		id = "s1",
