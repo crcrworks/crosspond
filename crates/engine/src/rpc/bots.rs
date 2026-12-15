@@ -946,19 +946,9 @@ impl EngineRpc {
     ///
     /// It is `NewBotChat`'s control with the bot as the caller, so the chat is
     /// the same shape: the bot's identity, binding, home and `BotChatKind::Chat`.
-    /// What differs is what issue #425 requires of anything that opens chats
-    /// unattended — the admission here:
-    ///
-    /// - a bot may hold at most [`zeron_proto::MAX_BOT_CHATS`] user-facing
-    ///   chats at once (its main conversation is one of them), and
-    /// - it may open at most [`zeron_proto::CHATS_PER_DAY`] for itself in a
-    ///   rolling day.
-    ///
-    /// Both are refused by name with the number actually enforced, never
-    /// trimmed. A person's own `+` (`NewBotChat`) is neither counted nor
-    /// bounded: it is deliberate and visible, which is what the two limits
-    /// exist to stand in for. A named `chatId` is a retry — it is neither
-    /// created again nor counted.
+    /// There is no count or rate bound (ADR 0086, issue #652): a bot may open
+    /// as many conversations as it needs, just as the person's own `+` may. A
+    /// named `chatId` is a retry — it is neither created again nor counted.
     ///
     /// The new chat records `createdByChatId`: engine-stamped provenance, so
     /// the person can read which of the bot's chats opened it.
@@ -996,8 +986,8 @@ impl EngineRpc {
             .bot(&bot_id)
             .map_err(failed)?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
-        // A retry naming the chat it made: the admission it already passed is
-        // not asked again, and nothing new is counted.
+        // A retry naming the chat it made reports that chat rather than making
+        // a second one.
         let named = p
             .chat_id
             .as_deref()
@@ -1007,12 +997,6 @@ impl EngineRpc {
             Some(existing) => self.workspace.chat(existing).map_err(failed)?.is_none(),
             None => true,
         };
-        if created {
-            let held = self.bot_chats_in_order(&bot)?.len();
-            let opened = self.bot_chats_opened_by_bots(&bot)?;
-            zeron_proto::admit_bot_chat(held, opened)
-                .map_err(|refusal| RpcError::Failed(refusal.refuse(bot.name.trim())))?;
-        }
         let chat_id = self.make_bot_chat(&bot, p.title, named, Some(&creator_chat))?;
         RpcReply::value(&serde_json::json!({ "chatId": chat_id, "created": created }))
     }
@@ -1091,25 +1075,6 @@ impl EngineRpc {
             }
         }
         Ok(chat_id)
-    }
-
-    /// How many top-level conversations this bot opened *for itself* inside
-    /// [`zeron_proto::CHATS_PER_DAY_WINDOW`] (issue #455): the chats whose
-    /// `createdByChatId` is set and whose creation is still inside the window.
-    /// A person's own `+` records no creator and so never counts.
-    fn bot_chats_opened_by_bots(&self, bot: &Bot) -> Result<usize, RpcError> {
-        let cutoff = chrono::Utc::now() - zeron_proto::CHATS_PER_DAY_WINDOW;
-        Ok(self
-            .workspace
-            .read_chats()
-            .map_err(failed)?
-            .into_iter()
-            .filter(|chat| {
-                chat.is_bot_user_chat_of(bot)
-                    && chat.created_by_chat_id.is_some()
-                    && chat.created_at > cutoff
-            })
-            .count())
     }
 
     /// `SetBotInstructions {botId, text}` / `SetBotMemory {botId, text}`: write
