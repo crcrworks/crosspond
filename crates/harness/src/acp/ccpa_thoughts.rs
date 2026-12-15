@@ -154,14 +154,16 @@ fn is_disabled(run_env: &BTreeMap<String, String>) -> bool {
     )
 }
 
+/// The endpoint Crosspond itself supplied in `run_env`, if any. The parent
+/// process's `CLOUD_CODE_URL` / `AGY_ACP_CCPA_BASE_URL` is deliberately not
+/// consulted (#411): inside a parent Antigravity session it names that
+/// session's loopback proxy, which may be dead.
 fn configured_upstream(run_env: &BTreeMap<String, String>) -> Option<String> {
     [CLOUD_CODE_URL_ENV, CCPA_BASE_URL_ENV]
         .into_iter()
         .find_map(|key| {
             run_env
                 .get(key)
-                .cloned()
-                .or_else(|| std::env::var(key).ok())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
         })
@@ -611,6 +613,63 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ProxyState>) -> std
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn configured_upstream_comes_only_from_run_env() {
+        // #411: the parent process's CLOUD_CODE_URL / AGY_ACP_CCPA_BASE_URL
+        // (a parent Antigravity session's possibly-dead loopback proxy)
+        // must not become this proxy's fixed upstream. Re-run in a child
+        // process with those variables actually set in its parent env: with
+        // them unset, even the old parent-env fallback would pass.
+        if std::env::var_os("ZERON_TEST_CONFIGURED_UPSTREAM_PARENT").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "acp::ccpa_thoughts::tests::configured_upstream_comes_only_from_run_env",
+                    "--nocapture",
+                ])
+                .env("ZERON_TEST_CONFIGURED_UPSTREAM_PARENT", "1")
+                .env(CLOUD_CODE_URL_ENV, "http://127.0.0.1:50640")
+                .env(CCPA_BASE_URL_ENV, "http://127.0.0.1:50640")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        assert_eq!(
+            std::env::var(CLOUD_CODE_URL_ENV).ok().as_deref(),
+            Some("http://127.0.0.1:50640")
+        );
+        assert_eq!(configured_upstream(&BTreeMap::new()), None);
+
+        let mut run_env = BTreeMap::new();
+        run_env.insert(
+            CCPA_BASE_URL_ENV.into(),
+            " https://ccpa.example.test ".into(),
+        );
+        assert_eq!(
+            configured_upstream(&run_env).as_deref(),
+            Some("https://ccpa.example.test")
+        );
+        run_env.insert(
+            CLOUD_CODE_URL_ENV.into(),
+            "https://cloud.example.test".into(),
+        );
+        assert_eq!(
+            configured_upstream(&run_env).as_deref(),
+            Some("https://cloud.example.test")
+        );
+        run_env.insert(CLOUD_CODE_URL_ENV.into(), "  ".into());
+        assert_eq!(
+            configured_upstream(&run_env).as_deref(),
+            Some("https://ccpa.example.test")
+        );
+    }
 
     #[test]
     fn injects_include_thoughts_when_missing() {
