@@ -34,6 +34,7 @@ use super::Tools;
 
 pub(super) const CREATE_BOT: &str = "create_bot";
 pub(super) const READ_BOT_MODEL_DEFAULT: &str = "read_bot_model_default";
+pub(super) const SET_BOT_MODEL_DEFAULT_TOOL: &str = "set_bot_model_default";
 pub(super) const CONFIGURE_BOT_MODEL: &str = "configure_bot_model";
 pub(super) const CONFIGURE_BOT_CAPABILITIES: &str = "configure_bot_capabilities";
 pub(super) const LIST_SHARED_SKILLS: &str = "list_shared_skills";
@@ -57,6 +58,18 @@ pub(super) struct CreateBotArgs {
     /// Project ids (`list_projects`) the bot's threads may work in.
     #[serde(default)]
     projects: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SetBotModelDefaultArgs {
+    /// The harness the shared default runs on. Required unless `clear`.
+    harness: Option<zeron_proto::HarnessId>,
+    model: Option<String>,
+    reasoning: Option<zeron_proto::ReasoningLevel>,
+    /// Remove the shared default entirely; refuses to combine with a binding.
+    #[serde(default)]
+    clear: bool,
 }
 
 #[derive(Deserialize)]
@@ -204,10 +217,8 @@ impl Tools {
         }))
     }
 
-    /// Read the device's shared bot default: what an unpinned bot's own turns
-    /// run before the harness's own default. Read-only, and answered even when
-    /// none is set, so Settings can say which of the two cases it is.
-    pub(super) async fn read_bot_model_default(&self) -> anyhow::Result<Value> {
+    /// The shared default's `backend` as the engine answers it (null = none).
+    async fn shared_bot_default_backend(&self) -> anyhow::Result<Value> {
         let read = self
             .zeron
             .call_rpc(methods::GET_BOT_MODEL_DEFAULT, json!({}))
@@ -218,6 +229,14 @@ impl Tools {
                 ),
                 other => anyhow!("{other}"),
             })?;
+        Ok(read["backend"].clone())
+    }
+
+    /// Read the device's shared bot default: what an unpinned bot's own turns
+    /// run before the harness's own default. Answered even when none is set,
+    /// so Settings can say which of the two cases it is.
+    pub(super) async fn read_bot_model_default(&self) -> anyhow::Result<Value> {
+        let read = json!({ "backend": self.shared_bot_default_backend().await? });
         // `set` is the first distinction: no default at all (the harness's own
         // default decides) is not the same statement as a default that names a
         // harness and deliberately pins no model.
@@ -234,6 +253,58 @@ impl Tools {
             "set": set,
             "default": default,
             "note": note,
+        }))
+    }
+
+    /// Set or clear the device's shared bot default (issue #607). The engine
+    /// checks the binding exactly as a bot's own (`check_binding`): a harness
+    /// this device does not run, or a model/effort it does not declare, is
+    /// refused by name, never swapped. Clearing needs an explicit `clear` —
+    /// naming nothing is refused here rather than silently clearing.
+    pub(super) async fn set_bot_model_default(
+        &self,
+        args: SetBotModelDefaultArgs,
+    ) -> anyhow::Result<Value> {
+        let previous = self.shared_bot_default_backend().await?;
+        let backend = if args.clear {
+            anyhow::ensure!(
+                args.harness.is_none() && args.model.is_none() && args.reasoning.is_none(),
+                "`clear` removes the shared default and names no binding: drop harness/model/reasoning with it"
+            );
+            Value::Null
+        } else {
+            let Some(harness) = args.harness else {
+                anyhow::bail!(
+                    "nothing to change: name a `harness` (with its model/reasoning) to set the shared default, or `clear: true` to remove it"
+                );
+            };
+            let model = args
+                .model
+                .map(|model| model.trim().to_string())
+                .filter(|model| !model.is_empty());
+            json!({ "harness": harness, "model": model, "reasoning": args.reasoning })
+        };
+        let saved = self
+            .zeron
+            .call_rpc(methods::SET_BOT_MODEL_DEFAULT, json!({ "backend": backend }))
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to change the shared bot default: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        let default = saved["backend"].clone();
+        let set = !default.is_null();
+        Ok(json!({
+            "set": set,
+            "default": default,
+            "previous": previous,
+            "note": if set {
+                "Set. From its next turn, a bot that pins no model runs this binding; a bot with its own pinned model keeps it, and a turn already running finishes on the old one."
+            } else {
+                "Cleared. No shared bot default is stored now: from its next turn, a bot that pins no model runs its harness's own default again; a bot with its own pinned model keeps it, and a turn already running finishes on the old one."
+            },
         }))
     }
 

@@ -527,8 +527,9 @@ pub mod methods {
     /// model runs in its conversation, above the harness's own default.
     /// `backend` is absent when none is set (the harness decides, as before).
     /// Readable by the person's app and, through the settings bot's
-    /// `read_bot_model_default` tool, by agents (issue #108); writing it stays
-    /// the person's ([`Self::SET_BOT_MODEL_DEFAULT`]).
+    /// `read_bot_model_default` tool, by agents (issue #108); writing it is
+    /// the person's app's or the settings bot's `set_bot_model_default`
+    /// (issue #607, [`Self::SET_BOT_MODEL_DEFAULT`]).
     pub const GET_BOT_MODEL_DEFAULT: &str = "GetBotModelDefault";
     /// `SetBotModelDefault {backend?}` → `{backend}`: set the shared bot
     /// default, or clear it (no `backend`) so the harness's own default
@@ -1951,9 +1952,13 @@ pub fn agent_allowed(method: &str) -> bool {
             // The shared bot default (issue #85): the settings bot reads it
             // before it makes a bot, so it can say what an unpinned bot will
             // actually run instead of pinning a catalog model (issue #108).
-            // Reading a device-wide setting is not a wider reach; writing it
-            // (`SetBotModelDefault`) stays the person's, in Settings → Bots.
+            // Writing it (`SetBotModelDefault`, issue #607) is on the list for
+            // the same reason `SetBotBinding` is: the engine accepts it from
+            // the settings bot's own conversation only (`settings_writer`),
+            // so no other agent reaches it — the allow-list admits the
+            // method, the engine pins the caller.
             | methods::GET_BOT_MODEL_DEFAULT
+            | methods::SET_BOT_MODEL_DEFAULT
             | methods::RENAME_BOT
             | methods::DELETE_BOT
             // A bot's capability set: which shared skills and which MCP
@@ -2352,12 +2357,14 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_reads_the_shared_bot_default_but_only_the_person_writes_it() {
-        // Issue #108: Settings says what an unpinned bot will actually run, so
-        // the read is on the agent allow-list; the write is a settings change
-        // and stays the person's (in Settings → Bots), never every agent's.
+    fn a_bot_reads_and_the_settings_bot_writes_the_shared_bot_default() {
+        // Issues #108/#607: Settings says what an unpinned bot will actually
+        // run, so the read is on the agent allow-list; the write joins it
+        // exactly as `SetBotBinding` did — the engine's `settings_writer`
+        // accepts it only from the settings bot's own conversation, so
+        // admission here grants no other agent anything.
         assert!(agent_allowed(methods::GET_BOT_MODEL_DEFAULT));
-        assert!(!agent_allowed(methods::SET_BOT_MODEL_DEFAULT));
+        assert!(agent_allowed(methods::SET_BOT_MODEL_DEFAULT));
     }
 
     #[test]

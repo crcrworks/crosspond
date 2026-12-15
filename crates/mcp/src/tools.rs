@@ -50,7 +50,7 @@ use commitments::{
 use bots_admin::{
     CONFIGURE_BOT_CAPABILITIES, CONFIGURE_BOT_MODEL, CONFIGURE_SUBBOT, CREATE_BOT as CREATE_BOT_TOOL,
     CREATE_SUBBOT, DELETE_BOT as DELETE_BOT_TOOL, LIST_SHARED_SKILLS, LIST_SUBBOTS,
-    READ_BOT_MODEL_DEFAULT, RENAME_BOT, SET_ROLE_BINDING,
+    READ_BOT_MODEL_DEFAULT, RENAME_BOT, SET_BOT_MODEL_DEFAULT_TOOL, SET_ROLE_BINDING,
 };
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 use tasks::{
@@ -323,8 +323,10 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // every bot's (design 3.9): offered only in its conversation,
             // and the engine refuses any other caller as well.
             CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
-            | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
-            | SET_ROLE_BINDING => own == Some(zeron_proto::SETTINGS_BOT_ID),
+            | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | SET_BOT_MODEL_DEFAULT_TOOL
+            | CREATE_SUBBOT | CONFIGURE_SUBBOT | SET_ROLE_BINDING => {
+                own == Some(zeron_proto::SETTINGS_BOT_ID)
+            }
             _ => true,
         })
         .collect();
@@ -387,8 +389,8 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WORKFLOW_VERDICT => IN_REVIEW_THREAD,
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
-        | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | CREATE_SUBBOT | CONFIGURE_SUBBOT
-        | SET_ROLE_BINDING => IN_SETTINGS_BOT,
+        | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | SET_BOT_MODEL_DEFAULT_TOOL
+        | CREATE_SUBBOT | CONFIGURE_SUBBOT | SET_ROLE_BINDING => IN_SETTINGS_BOT,
         _ => return None,
     })
 }
@@ -1114,6 +1116,19 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
+            name: SET_BOT_MODEL_DEFAULT_TOOL,
+            description: SET_BOT_MODEL_DEFAULT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "harness": { "type": "string", "description": "The agent every unpinned bot runs on (see list_models). Required unless `clear` is true." },
+                    "model": { "type": "string", "description": "A model id that harness declares; omit/empty to pin a harness with no model. Never guess an id." },
+                    "reasoning": { "type": "string", "description": "An effort level that harness/model declares." },
+                    "clear": { "type": "boolean", "description": "Remove the shared default entirely (no backend). Refused together with harness/model/reasoning." }
+                }
+            }),
+        },
+        ToolDef {
             name: CONFIGURE_BOT_MODEL,
             description: CONFIGURE_BOT_MODEL_DESCRIPTION,
             input_schema: json!({
@@ -1323,7 +1338,12 @@ The device's shared bot default: the harness, model and effort an unpinned bot's
 the harness's own default (Settings → Bots → Bot default model). A bot's turns resolve, in order, its \
 pinned binding → this shared default → the harness's own default. `set: false` means no shared default \
 is stored and the harness decides; `set: true` with a null model means the default pins a harness and \
-lets that harness choose the model. Read-only: the person changes it in Settings → Bots.";
+lets that harness choose the model. Change it with set_bot_model_default.";
+
+const SET_BOT_MODEL_DEFAULT_DESCRIPTION: &str = "\
+Set or clear the device's shared bot default (the binding a bot pinning no model runs): `harness` plus \
+a model/effort that harness declares (the engine refuses an undeclared one by name), or `clear: true` \
+to remove it. Applies from the next turn to unpinned bots only; pinned bots keep theirs.";
 
 const CONFIGURE_BOT_MODEL_DESCRIPTION: &str = "\
 Read or change the model a bot runs on: its harness, an optional model id, an optional effort level. \
@@ -2315,6 +2335,7 @@ impl Tools {
             CANCEL_REPLY => self.cancel_reply(parse(args)?).await,
             CREATE_BOT_TOOL => self.create_bot(parse(args)?).await,
             READ_BOT_MODEL_DEFAULT => self.read_bot_model_default().await,
+            SET_BOT_MODEL_DEFAULT_TOOL => self.set_bot_model_default(parse(args)?).await,
             CONFIGURE_BOT_MODEL => self.configure_bot_model(parse(args)?).await,
             CONFIGURE_BOT_CAPABILITIES => self.configure_bot_capabilities(parse(args)?).await,
             LIST_SHARED_SKILLS => self.list_shared_skills().await,
@@ -4593,6 +4614,10 @@ mod tests {
                     self.reads.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({ "backend": self.bot_default.clone() }))
                 }
+                methods::SET_BOT_MODEL_DEFAULT => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "backend": params["backend"] }))
+                }
                 // The engine answers for whichever bot was named, and says
                 // whether it is the settings bot (the one a delete refuses).
                 methods::BOT_SETTINGS => {
@@ -6263,6 +6288,7 @@ mod tests {
             for name in [
                 CREATE_BOT_TOOL,
                 READ_BOT_MODEL_DEFAULT,
+                SET_BOT_MODEL_DEFAULT_TOOL,
                 CONFIGURE_BOT_MODEL,
                 CONFIGURE_BOT_CAPABILITIES,
                 RENAME_BOT,
@@ -6283,6 +6309,7 @@ mod tests {
         for name in [
             CREATE_BOT_TOOL,
             READ_BOT_MODEL_DEFAULT,
+            SET_BOT_MODEL_DEFAULT_TOOL,
             CONFIGURE_BOT_MODEL,
             CONFIGURE_BOT_CAPABILITIES,
             RENAME_BOT,
@@ -6409,6 +6436,46 @@ mod tests {
             "{read}"
         );
         assert!(open.writes.lock().unwrap().is_empty(), "reading writes nothing");
+
+        // Issue #607: set/clear the shared default through the tool. Naming
+        // nothing (and no `clear`) is refused before any write, as is
+        // `clear` beside a binding; a set carries the binding as given, an
+        // empty model becomes unpinned, and the previous value answers back.
+        for bad in [json!({}), json!({ "clear": true, "harness": "mock" })] {
+            let refused = open_settings.call(SET_BOT_MODEL_DEFAULT_TOOL, bad.clone()).await;
+            assert!(refused.is_err(), "{bad:?} must be refused: {refused:?}");
+        }
+        assert!(open.writes.lock().unwrap().is_empty(), "refusals write nothing");
+        let set = open_settings
+            .call(
+                SET_BOT_MODEL_DEFAULT_TOOL,
+                json!({ "harness": "mock", "model": "", "reasoning": "high" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(set["set"], json!(true), "{set}");
+        assert_eq!(set["default"]["harness"], json!("mock"), "{set}");
+        assert!(set["default"]["model"].is_null(), "empty model is unpinned: {set}");
+        assert_eq!(set["default"]["reasoning"], json!("high"), "{set}");
+        assert_eq!(set["previous"]["harness"], json!("mock"), "{set}");
+        {
+            let writes = open.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::SET_BOT_MODEL_DEFAULT);
+            assert_eq!(params["backend"]["harness"], json!("mock"));
+        }
+        let cleared = open_settings
+            .call(SET_BOT_MODEL_DEFAULT_TOOL, json!({ "clear": true }))
+            .await
+            .unwrap();
+        assert_eq!(cleared["set"], json!(false), "{cleared}");
+        assert!(cleared["default"].is_null(), "{cleared}");
+        {
+            let writes = open.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::SET_BOT_MODEL_DEFAULT);
+            assert!(params["backend"].is_null(), "clear sends no backend: {params}");
+        }
     }
 
     /// Issue #108: what a harness reads before it creates a bot. The schema may
@@ -6446,7 +6513,13 @@ mod tests {
             .into_iter()
             .find(|d| d.name == READ_BOT_MODEL_DEFAULT)
             .expect("listed");
-        assert!(read.description.contains("Read-only"), "{}", read.description);
+        assert!(read.description.contains("set_bot_model_default"), "{}", read.description);
+        let set = catalog()
+            .into_iter()
+            .find(|d| d.name == SET_BOT_MODEL_DEFAULT_TOOL)
+            .expect("listed");
+        assert!(set.description.contains("clear"), "{}", set.description);
+        assert_eq!(set.input_schema["properties"]["clear"]["type"], json!("boolean"));
         assert!(read.description.contains("set: false"), "{}", read.description);
         assert!(read.description.contains("null model"), "{}", read.description);
     }

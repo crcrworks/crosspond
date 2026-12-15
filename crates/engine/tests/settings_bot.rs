@@ -602,6 +602,18 @@ async fn only_the_settings_conversation_makes_bots() {
             assert!(error.contains("settings bot"), "{chat} -> {target}: {error}");
         }
 
+        // The shared bot default is Settings' to change too: another bot's
+        // conversation, and a plain chat, cannot repoint every unpinned bot.
+        let error = rig
+            .as_agent(
+                chat,
+                methods::SET_BOT_MODEL_DEFAULT,
+                json!({ "backend": { "harness": "mock", "model": "mock-narrow" } }),
+            )
+            .await
+            .expect_err("only Settings changes the shared bot default");
+        assert!(error.contains("settings bot"), "{chat}: {error}");
+
         // `rename-bot`: another bot's name is not an agent's to change.
         let error = rig
             .as_agent(
@@ -629,6 +641,11 @@ async fn only_the_settings_conversation_makes_bots() {
         let settings = rig.core.workspace.bot("settings").unwrap().unwrap();
         assert_eq!(settings.backend.model, None, "no bot repointed Settings");
         assert_eq!(rig.core.workspace.read_bots().unwrap().len(), 2);
+        let default = rig
+            .rpc(methods::GET_BOT_MODEL_DEFAULT, json!({}))
+            .await
+            .expect("getBotModelDefault");
+        assert!(default["backend"].is_null(), "no other bot set the default: {default}");
     }
     // The app's own caller is not this surface either: it has CreateBot.
     let app = rig
@@ -723,6 +740,32 @@ async fn the_settings_bot_reads_and_changes_a_binding() {
         .expect("botSettings");
     assert_eq!(own["settings"], json!(true));
     assert_eq!(own["id"], json!("settings"));
+
+    // The shared bot default (issue #607): Settings writes it from this
+    // conversation with the same binding check a bot's own gets, and clears it.
+    let set = rig
+        .as_agent(
+            &settings_chat,
+            methods::SET_BOT_MODEL_DEFAULT,
+            json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+        )
+        .await
+        .expect("setBotModelDefault from Settings");
+    assert_eq!(set["backend"]["model"], json!("mock-narrow"), "{set}");
+    let refused = rig
+        .as_agent(
+            &settings_chat,
+            methods::SET_BOT_MODEL_DEFAULT,
+            json!({ "backend": { "harness": "mock", "model": "mock-does-not-exist" } }),
+        )
+        .await
+        .expect_err("an undeclared model is refused for the default too");
+    assert!(refused.contains("mock-does-not-exist"), "{refused}");
+    let cleared = rig
+        .as_agent(&settings_chat, methods::SET_BOT_MODEL_DEFAULT, json!({}))
+        .await
+        .expect("clear the shared bot default from Settings");
+    assert!(cleared["backend"].is_null(), "{cleared}");
     rig.core.shutdown().await;
 }
 
