@@ -385,6 +385,43 @@ test("the Dashboard's `+` and the sidebar's make one chat between them", functio
 	expect(app:error()).to_be(nil)
 end)
 
+test("a `+` never reuses another device's empty chat (issue #605)", function()
+	local app = open()
+	-- (The Settings shape: one bot id on two devices. Umi's chats here are
+	-- Umi's row's own, none of them empty; the only empty one is another
+	-- device's, archived. `+` must make a new chat on this device instead
+	-- of opening the foreign one.)
+	app:command("fixture.bot_foreign_empty_chat")
+	app:frames(30)
+	app:click("#bot-new-chat-umi")
+	app:frames(30)
+	expect(app:state("calls")).to_contain("new_bot_chat:umi")
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	-- (The Dashboard's `+` keeps the same rule: the chat just made, on this
+	-- device, is the empty one it reopens — still not the foreign chat.)
+	app:command("router.back")
+	app:frames(30)
+	app:click(`{SIDE} >> role:button "Umi"`)
+	app:frames(30)
+	app:click("#bot-dashboard-new-chat")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	expect(app:error()).to_be(nil)
+end)
+
+test("a `+` still reuses this device's own archived empty chat (issue #605)", function()
+	local app = open()
+	app:command("fixture.bot_own_archived_empty_chat")
+	app:frames(30)
+	app:click("#bot-new-chat-umi")
+	app:frames(30)
+	-- (Pinned behavior: an empty chat on the bot row's own device is reused
+	-- archived or not — only another device's chat is refused.)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-own-archived-empty")
+	expect(app:state("calls") ~= nil and (app:state("calls") :: string):find("new_bot_chat", 1, true) ~= nil).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
 test("no chat leads the list by rule: a chat that moved is the first row", function()
 	local app = open()
 	app:command("fixture.bot_chat_order")

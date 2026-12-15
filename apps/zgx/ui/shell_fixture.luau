@@ -1018,6 +1018,51 @@ ui.command {
 		publish()
 	end,
 }
+-- Another device's empty, archived chat under Umi (issue #605): the Settings
+-- bot's shape — one bot id on two devices — where the other device's chat
+-- must never be the one this device's `+` opens. Umi's row here is on "mac";
+-- the chat sits on "box", archived, with nothing said in it.
+ui.command {
+	id = "fixture.bot_foreign_empty_chat",
+	title = "Fixture: a bot with another device's empty archived chat",
+	run = function()
+		table.insert(model.archived, {
+			id = "bot-umi-foreign-empty",
+			title = "Umi 9",
+			project = "atlas",
+			device = "box",
+			updated = NOW,
+			created = NOW,
+			agent = "claude",
+			bot = "umi",
+			bot_kind = "chat",
+			empty = true,
+		})
+		publish()
+	end,
+}
+-- This device's own empty, archived chat under Umi (issue #605): the pinned
+-- behavior is that `+` still reopens it — it is this device's chat, and
+-- archiving an empty one does not retire it from reuse.
+ui.command {
+	id = "fixture.bot_own_archived_empty_chat",
+	title = "Fixture: a bot with its own device's empty archived chat",
+	run = function()
+		table.insert(model.archived, {
+			id = "bot-umi-own-archived-empty",
+			title = "Umi 8",
+			project = "atlas",
+			device = "mac",
+			updated = NOW,
+			created = NOW,
+			agent = "claude",
+			bot = "umi",
+			bot_kind = "chat",
+			empty = true,
+		})
+		publish()
+	end,
+}
 -- A bot created after issue #425's Phase 3: `CreateBot` makes no chat, and
 -- `OpenBotConversation` no longer mints one, so its row has no `conversation`
 -- at all. Its automations still have to be read — they run in its background
