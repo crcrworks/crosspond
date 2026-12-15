@@ -101,6 +101,71 @@ struct SessionChrome: Equatable {
     }
 }
 
+/// The composer's send-mode read and write for one session: which host's
+/// choice `preferred` came from, whether a read is in flight, and which
+/// generation a late answer belongs to. A host change forgets the previous
+/// host's mode and invalidates every in-flight answer, so the old host's task
+/// cannot leave the new host's read latched or hidden (issue #614).
+struct SendModeReadState {
+    private(set) var preferred: DeliveryMode = .steer
+    private(set) var host = ""
+    private var requestedHost = ""
+    private var loading = false
+    private var generation = 0
+
+    /// The chat moved to `next`: fall back to the built-in default at once and
+    /// discard any read or write still in flight for the previous host.
+    mutating func hostChanged(_ next: String) {
+        guard next != host else { return }
+        host = next
+        requestedHost = ""
+        loading = false
+        generation += 1
+        preferred = .steer
+    }
+
+    /// A read to start for the current host, or nil when this host has already
+    /// been asked or its answer is still in flight. The token guards the answer
+    /// against a later host change or choice.
+    mutating func beginRead() -> Int? {
+        guard !host.isEmpty, requestedHost != host, !loading else { return nil }
+        requestedHost = host
+        loading = true
+        return generation
+    }
+
+    /// Apply a read's answer only when it still belongs to the current host.
+    /// Returns true when the preferred mode changed.
+    mutating func finishRead(_ mode: DeliveryMode, token: Int, host readHost: String) -> Bool {
+        guard readHost == host, token == generation, loading else { return false }
+        loading = false
+        let next: DeliveryMode = mode == .queue ? .queue : .steer
+        guard next != preferred else { return false }
+        preferred = next
+        return true
+    }
+
+    /// The person chose a mode: change at once and invalidate an older read.
+    /// The returned token guards the persistence write's answer.
+    mutating func choose(_ mode: DeliveryMode) -> Int {
+        generation += 1
+        loading = false
+        requestedHost = host
+        preferred = mode == .queue ? .queue : .steer
+        return generation
+    }
+
+    /// Apply the host's resolved mode after a persisted choice when no later
+    /// host change or choice superseded it. Returns true when it changed.
+    mutating func finishPersist(_ mode: DeliveryMode, token: Int, host writeHost: String) -> Bool {
+        guard writeHost == host, token == generation else { return false }
+        let next: DeliveryMode = mode == .queue ? .queue : .steer
+        guard next != preferred else { return false }
+        preferred = next
+        return true
+    }
+}
+
 /// A session's data + commands, independent of where it comes from.
 protocol SessionSource: AnyObject {
     var chrome: SessionChrome { get }
@@ -113,6 +178,10 @@ protocol SessionSource: AnyObject {
     /// False when the message wasn't taken (it stays in the composer).
     @discardableResult
     func send(text: String, images: [StagedImage], mode: DeliveryMode, replyTo: ReplyTarget?) -> Bool
+    /// Persist the person's chosen send mode on the chat's host (`SetSendMode`)
+    /// and apply the resolved mode it answers; Stop-and-send is one-shot and
+    /// never comes here.
+    func setPreferredDelivery(_ mode: DeliveryMode)
     /// The target for replying to a transcript entry (its Reply menu item).
     func replyTarget(_ entryId: String) -> ReplyTarget?
     /// Hand a sent message's `@handles` to the bots it names (`MentionBots`);
@@ -234,6 +303,10 @@ final class FixtureSessionSource: SessionSource {
         }
     }
 
+    func setPreferredDelivery(_ mode: DeliveryMode) {
+        guard mode == .queue || mode == .steer else { return }
+        update { $0.preferredDelivery = mode }
+    }
     func replyTarget(_ entryId: String) -> ReplyTarget? { nil }
     func deliverMentions(_ text: String) {}
 

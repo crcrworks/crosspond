@@ -836,6 +836,45 @@ async fn the_resolved_send_mode_decides_between_a_steer_and_a_queued_row() {
     core.shutdown().await;
 }
 
+/// A device send mode written through `SetSendMode` lands in the engine's
+/// data-file and is read back by a fresh engine on the same data directory —
+/// the shared host API's persistence path (#494/#614).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_mode_written_through_set_send_mode_survives_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+
+    let (before_harness, _) = HeldHarness::new(SteeringMode::TurnBoundary);
+    let before = assemble_at(&data_dir, before_harness);
+    let client = zeron_rpc::memory_client(before.rpc_service());
+    let saved = client
+        .call(
+            zeron_rpc::methods::SET_SEND_MODE,
+            serde_json::json!({ "mode": "queue" }),
+        )
+        .await
+        .expect("set send mode");
+    assert_eq!(saved["settings"], "queue");
+    assert_eq!(saved["resolved"], "queue");
+    before.shutdown().await;
+    drop(before);
+
+    let (after_harness, _) = HeldHarness::new(SteeringMode::TurnBoundary);
+    let after = assemble_at(&data_dir, after_harness);
+    let client = zeron_rpc::memory_client(after.rpc_service());
+    let loaded = client
+        .call(zeron_rpc::methods::GET_SEND_MODE, serde_json::json!({}))
+        .await
+        .expect("read send mode after restart");
+    assert_eq!(loaded["settings"], "queue");
+    assert_eq!(loaded["resolved"], "queue");
+    assert_eq!(
+        after.repos.send_mode_settings(),
+        Some(zeron_proto::SendMode::Queue)
+    );
+    after.shutdown().await;
+}
+
 /// A message sent mid-turn to an agent that reads input only between turns
 /// waits in the queue; a Stop leaves it there, paused with the person's own
 /// rows — never moved into the transcript unrun, where nothing would answer

@@ -1530,6 +1530,36 @@ impl SessionHandle {
             .send_mode(&self.core.chat_id, device)
     }
 
+    /// Persist this chat's device send mode through the shared host API
+    /// (`SetSendMode`), then answer what the chat now resolves to — the bot's
+    /// own row over the host's new setting over the built-in default. A host
+    /// that cannot be reached or refuses the write leaves the old setting in
+    /// place and answers with an error.
+    pub async fn set_send_mode(
+        &self,
+        mode: zeron_proto::SendMode,
+    ) -> Result<zeron_proto::SendMode> {
+        let client = self.core.client()?;
+        let host = self.composer().host.device_id.clone();
+        if host.is_empty() || zeron_proto::is_cloud_device(&host, "") {
+            return Err(ClientError::HostUnavailable(
+                "no host to hold the send mode".into(),
+            ));
+        }
+        let value = self
+            .queue_rpc(
+                zeron_rpc::methods::SET_SEND_MODE,
+                serde_json::json!({ "mode": mode }),
+            )
+            .await?;
+        let status: SendModeStatus = serde_json::from_value(value)
+            .map_err(|error| ClientError::HostError(error.to_string()))?;
+        Ok(client
+            .workspace
+            .snapshot()
+            .send_mode(&self.core.chat_id, status.settings))
+    }
+
     /// Send a message: a new turn when idle; while the agent works, park it
     /// on the shared queue (or steer, per `busy`). Attachments ride
     /// `pending://` refs; their bytes are escorted to the host.
