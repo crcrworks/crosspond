@@ -4832,6 +4832,74 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
         assert_eq!(result.unwrap().unwrap().number, 94);
     }
 
+    // An open pull request covers by its state alone (review pin): the
+    // forge pushes the branch before this lookup, so in production its head
+    // on GitHub is the current head, and the covering lookup does not
+    // re-litigate open pull requests against a `headRefOid` that may lag
+    // or be absent. Only a *merged* pull request needs the head-equality
+    // proof, because its head is frozen at merge time.
+    #[tokio::test]
+    async fn an_open_pull_request_covers_even_when_its_head_oid_is_not_the_current_head() {
+        let source = source("feature/status", "acme", Some("main"));
+        let head = "c".repeat(40);
+        let json = serde_json::to_vec(&vec![pull_request_at_head(
+            93,
+            "OPEN",
+            &"b".repeat(40),
+            "2026-08-15T10:00:00Z",
+        )])
+        .unwrap();
+
+        let result = covering_with(&source, command_success(json), &head).await;
+        let summary = result.unwrap().unwrap();
+        assert_eq!(summary.number, 93);
+        assert_eq!(summary.state, ChangeRequestState::Open);
+    }
+
+    // The covering lookup must not stop at a selector that covers nothing
+    // (review pin): the badge answers from the first selector naming any
+    // candidate, but a stale merged pull request under the first selector
+    // says nothing about the next one. Without the fall-through this
+    // returns `None` after a single `gh pr list`.
+    #[tokio::test]
+    async fn a_covering_lookup_moves_to_the_next_selector_when_the_first_covers_nothing() {
+        let mut source = source("feature/status", "acme", Some("main"));
+        source.branch.head_selectors =
+            vec!["feature/status".into(), "published/status".into()];
+        let head = "c".repeat(40);
+        let stale = serde_json::to_vec(&vec![pull_request_at_head(
+            91,
+            "MERGED",
+            &"b".repeat(40),
+            "2026-08-15T14:00:00Z",
+        )])
+        .unwrap();
+        let open = serde_json::to_vec(&vec![pull_request(
+            94,
+            "OPEN",
+            "acme",
+            "feature/status",
+            "2026-08-15T10:00:00Z",
+        )])
+        .unwrap();
+        let runner = FakeProcessRunner::with_responses([
+            command_success(stale),
+            command_success(open),
+            command_failure("no signals"),
+        ]);
+        let github = GitHubCli::with_runner(runner.clone());
+
+        let result = github.find_covering_for_branch(&source, &head).await.unwrap();
+
+        assert_eq!(result.unwrap().number, 94);
+        let requests = runner.requests();
+        assert_eq!(requests[0].args[3], "feature/status");
+        assert_eq!(
+            requests[1].args[3], "published/status",
+            "the first selector covered nothing, so the next was asked"
+        );
+    }
+
     #[tokio::test]
     async fn a_branch_without_a_pull_request_costs_one_gh_run() {
         // (It cost two: an `owner:branch` selector `gh` can't match, then the
