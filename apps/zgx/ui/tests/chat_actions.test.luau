@@ -3,6 +3,12 @@
 -- landing on it, answering an approval, a model chosen reaching the
 -- session, and Stop.
 
+-- Frames, not wall-clock waits: each delivered frame advances the
+-- harness's virtual clock by 1/60 s, firing due timers and stepping
+-- animations by that much, however busy the machine is. A former
+-- millisecond wait maps to a frame count by duration (300 ms is 18
+-- frames of virtual time); it is not the number of frames the old
+-- wait happened to deliver, which varied with real time.
 local function settle(app: any)
 	app:frames(30)
 end
@@ -434,7 +440,7 @@ test("an attached passage goes with the prompt, who said it and when, and shows 
 	expect(app:count('#chat-composer >> ~"GPT-5.5"')).to_be(1)
 	app:type('role:textbox "Message"', "Why this one?")
 	app:key("Enter")
-	app:wait('"never shown, only waited past"', { timeout_ms = 600 })
+	app:frames(36)
 	settle(app)
 	local calls = app:state("calls")
 	expect(calls).to_contain("send:s6:Why this one?\n\nSelected from this conversation:\n- GPT-5.5, Sep 8, 1:43 PM: Layout dominates on both machines")
@@ -458,7 +464,7 @@ test("an attached passage's × takes it off, and nothing of it is sent", functio
 	expect(app:has('#chat-composer >> ~"GPT-5.5"')).to_be(false)
 	app:type('role:textbox "Message"', "Plain")
 	app:key("Enter")
-	app:wait('"never shown, only waited past"', { timeout_ms = 600 })
+	app:frames(36)
 	settle(app)
 	expect(app:state("calls")).to_contain("send:s6:Plain")
 	expect(app:state("calls")).never.to_contain("Selected from this conversation")
