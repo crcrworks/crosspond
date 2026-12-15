@@ -518,6 +518,11 @@ struct PersistedDelta {
 /// (`zeron_sync::RegistryClient`) and the engine host drive it under a lock.
 pub struct RegistryDoc {
     device_id: String,
+    /// Which device's built-in Settings row `bot("settings")` / `read_bots`
+    /// resolve. `None` is this device (an engine keeps its own Settings); a
+    /// thin viewer (a paired phone) sets it to the paired host's device id so
+    /// it shows that host's Settings row instead of none (issue #603).
+    settings_device_id: Option<String>,
     /// kind → id → row (server truth).
     authoritative: HashMap<String, HashMap<String, RegistryRow>>,
     server_seq: u64,
@@ -567,6 +572,7 @@ impl RegistryDoc {
     pub fn new(device_id: impl Into<String>) -> Self {
         Self {
             device_id: device_id.into(),
+            settings_device_id: None,
             authoritative: HashMap::new(),
             server_seq: 0,
             server_instance: None,
@@ -640,6 +646,25 @@ impl RegistryDoc {
 
     pub fn device_id(&self) -> &str {
         &self.device_id
+    }
+
+    /// The device whose built-in Settings row this replica reads: this device
+    /// unless a thin viewer pointed it at its paired host (issue #603).
+    pub fn settings_device_id(&self) -> &str {
+        self.settings_device_id.as_deref().unwrap_or(&self.device_id)
+    }
+
+    /// Point the Settings row lookup at another device (a phone showing its
+    /// paired host's Settings). Changes what `bot("settings")` and `read_bots`
+    /// see, so the derived workspace is re-materialized on the next read.
+    pub fn set_settings_device_id(&mut self, device_id: impl Into<String>) {
+        let device_id = device_id.into();
+        if self.settings_device_id.as_deref() == Some(device_id.as_str()) {
+            return;
+        }
+        self.settings_device_id = Some(device_id);
+        self.generation += 1;
+        self.touch_everything();
     }
 
     /// Sync cursor: the last server seq this replica has fully applied.
@@ -1803,7 +1828,7 @@ impl RegistryDoc {
         if id != zeron_proto::SETTINGS_BOT_ID {
             return self.row_exists(KIND_BOTS, id).then(|| id.to_owned());
         }
-        let scoped = Self::settings_row_key(&self.device_id);
+        let scoped = Self::settings_row_key(self.settings_device_id());
         if self.row_exists(KIND_BOTS, &scoped) {
             return Some(scoped);
         }
@@ -1816,7 +1841,8 @@ impl RegistryDoc {
     fn settings_row_is_local(&self) -> bool {
         self.overlay_row(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID)
             .is_some_and(|row| {
-                row.fields.get("deviceId").and_then(Value::as_str) == Some(self.device_id.as_str())
+                row.fields.get("deviceId").and_then(Value::as_str)
+                    == Some(self.settings_device_id())
             })
     }
 
@@ -1828,7 +1854,8 @@ impl RegistryDoc {
         self.read_cached::<crate::workspace::RawBot, Bot>(KIND_BOTS, Bot::from)
             .into_iter()
             .any(|bot| {
-                bot.id == zeron_proto::SETTINGS_BOT_ID && bot.device_id != self.device_id
+                bot.id == zeron_proto::SETTINGS_BOT_ID
+                    && bot.device_id != self.settings_device_id()
             })
     }
 
@@ -1843,7 +1870,7 @@ impl RegistryDoc {
     /// Another device's plain row is left for its owner; a scoped row already
     /// here wins. Returns whether anything moved.
     pub fn migrate_local_settings_row(&mut self) -> Result<bool, DocError> {
-        let scoped = Self::settings_row_key(&self.device_id);
+        let scoped = Self::settings_row_key(self.settings_device_id());
         let scoped_exists = self.row_exists(KIND_BOTS, &scoped);
         if !self.settings_row_is_local() {
             return Ok(false);
@@ -1876,7 +1903,7 @@ impl RegistryDoc {
     /// id itself.
     fn bot_row_key(&self, id: &str) -> String {
         if id == zeron_proto::SETTINGS_BOT_ID {
-            Self::settings_row_key(&self.device_id)
+            Self::settings_row_key(self.settings_device_id())
         } else {
             id.to_owned()
         }
@@ -3015,6 +3042,38 @@ impl RegistryDoc {
                 ("lastMessageAt", json!(at.timestamp_millis())),
             ]),
         );
+        Ok(true)
+    }
+
+    /// Move a chat row (and its session-status row, and the child rows that
+    /// name it as parent) to a new id, preserving its content and fields. The
+    /// per-chat session doc is moved by the caller's docs store. `false` when
+    /// the source is missing or the destination already exists.
+    pub fn rekey_chat(&mut self, old_id: &str, new_id: &str) -> Result<bool, DocError> {
+        if old_id == new_id || self.row_exists(KIND_CHATS, new_id) {
+            return Ok(false);
+        }
+        let Some(mut chat) = self.chat(old_id)? else {
+            return Ok(false);
+        };
+        let sessions = self.read_sessions()?;
+        let session = sessions.into_iter().find(|row| row.chat_id == old_id);
+        let children: Vec<Chat> = self
+            .read_chats()?
+            .into_iter()
+            .filter(|row| row.parent_chat_id.as_deref() == Some(old_id))
+            .collect();
+        chat.id = new_id.to_owned();
+        self.upsert_chat(&chat)?;
+        self.delete_chat(old_id)?;
+        if let Some(mut session) = session {
+            session.chat_id = new_id.to_owned();
+            self.upsert_session(&session)?;
+        }
+        for mut child in children {
+            child.parent_chat_id = Some(new_id.to_owned());
+            self.upsert_chat(&child)?;
+        }
         Ok(true)
     }
 

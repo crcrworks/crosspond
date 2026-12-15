@@ -490,8 +490,8 @@ function M.chat_for_bot(bot: string?): string
 	local inbox = `bot-inbox-{bot}`
 	for _, list in { now.chats or {}, now.archived or {} } do
 		for _, c in list do
-			if c.id == inbox then
-				return inbox
+			if c.id == inbox or c.id:sub(1, #inbox + 1) == `{inbox}@` then
+				return c.id
 			end
 		end
 	end

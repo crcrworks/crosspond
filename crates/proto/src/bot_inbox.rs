@@ -35,9 +35,28 @@
 /// chat is a function of the bot rather than a row anything has to remember.
 pub const BOT_INBOX_CHAT_PREFIX: &str = "bot-inbox-";
 
-/// The id of `bot_id`'s background chat.
+/// Separator between a device-scoped bot's id and the device that owns its
+/// background chat. Every device seeds its own built-in Settings bot under the
+/// same id, so its inbox id carries the device too (ADR 0015 amendment).
+pub const BOT_INBOX_DEVICE_SEPARATOR: char = '@';
+
+/// The legacy (unscoped) id of `bot_id`'s background chat. Ordinary bots are
+/// unique across the workspace, so their inbox id stays this; the built-in
+/// Settings bot is per device and should use [`bot_inbox_chat_id_on`].
 pub fn bot_inbox_chat_id(bot_id: &str) -> String {
     format!("{BOT_INBOX_CHAT_PREFIX}{bot_id}")
+}
+
+/// The id of `bot_id`'s background chat on `device_id`. The built-in Settings
+/// bot exists once per device with the same id, so its inbox is scoped by the
+/// device whose row owns it (`bot-inbox-settings@<device>`); every other bot's
+/// id is already unique and stays unscoped.
+pub fn bot_inbox_chat_id_on(bot_id: &str, device_id: &str) -> String {
+    if bot_id == crate::SETTINGS_BOT_ID && !device_id.is_empty() {
+        format!("{BOT_INBOX_CHAT_PREFIX}{bot_id}{BOT_INBOX_DEVICE_SEPARATOR}{device_id}")
+    } else {
+        bot_inbox_chat_id(bot_id)
+    }
 }
 
 /// Whether `chat_id` is a background chat (any bot's). Read from the id, so a
@@ -51,7 +70,15 @@ pub fn is_bot_inbox_chat(chat_id: &str) -> bool {
 /// The bot whose background chat `chat_id` is, when it is one.
 pub fn bot_of_inbox_chat(chat_id: &str) -> Option<&str> {
     let bot_id = chat_id.strip_prefix(BOT_INBOX_CHAT_PREFIX)?;
-    (!bot_id.is_empty()).then_some(bot_id)
+    if bot_id.is_empty() {
+        return None;
+    }
+    if let Some((bot, device)) = bot_id.split_once(BOT_INBOX_DEVICE_SEPARATOR)
+        && bot == crate::SETTINGS_BOT_ID
+    {
+        return (!device.is_empty()).then_some(crate::SETTINGS_BOT_ID);
+    }
+    Some(bot_id)
 }
 
 /// What a background chat's row is titled. It has no sidebar row, so no person
@@ -76,5 +103,17 @@ mod tests {
         // A prefix with no bot names nobody, so it is not a background chat of
         // some empty-id bot.
         assert_eq!(bot_of_inbox_chat(BOT_INBOX_CHAT_PREFIX), None);
+        // The built-in Settings bot is per device: its inbox id carries the
+        // device, and still classifies as the one `settings` bot.
+        let scoped = bot_inbox_chat_id_on(crate::SETTINGS_BOT_ID, "host");
+        assert_eq!(scoped, "bot-inbox-settings@host");
+        assert!(is_bot_inbox_chat(&scoped));
+        assert_eq!(bot_of_inbox_chat(&scoped), Some(crate::SETTINGS_BOT_ID));
+        assert_eq!(
+            bot_inbox_chat_id_on("ada", "host"),
+            "bot-inbox-ada",
+            "an ordinary bot's id is already unique"
+        );
+        assert_eq!(bot_of_inbox_chat("bot-inbox-settings@"), None);
     }
 }

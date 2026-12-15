@@ -1057,15 +1057,30 @@ impl WorkspaceHost {
 
     /// Every bot row this profile knows (the bot layer's index; its content is
     /// plain files under each bot's home), including paired peers' rows.
+    ///
+    /// The built-in Settings bot is the one exception: its row is per device
+    /// (ADR 0015 amendment), so a peer replica's `settings` row is that peer's
+    /// and never becomes this device's (issue #616). Local Settings stays in
+    /// the list; each device sees only its own.
     pub fn read_bots(&self) -> Result<Vec<Bot>, EngineError> {
         let local = self.read(|doc| doc.read_bots())?;
-        self.merge_peer_rows(local, |bot| bot.id.clone(), |doc| doc.read_bots())
+        self.merge_peer_rows(local, |bot| bot.id.clone(), |doc| {
+            Ok(doc
+                .read_bots()?
+                .into_iter()
+                .filter(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID)
+                .collect())
+        })
     }
 
-    /// One bot row as currently known (overlay view), or a peer's row.
+    /// One bot row as currently known (overlay view), or a peer's row. Another
+    /// device's Settings row is never a fallback for this device's (issue #616).
     pub fn bot(&self, bot_id: &str) -> Result<Option<Bot>, EngineError> {
         if let Some(bot) = self.read(|doc| doc.bot(bot_id))? {
             return Ok(Some(bot));
+        }
+        if bot_id == zeron_proto::SETTINGS_BOT_ID {
+            return Ok(None);
         }
         self.read_peer_row(|doc| doc.bot(bot_id))
     }
@@ -2253,6 +2268,20 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.delete_chat(chat_id))??)
     }
 
+    /// Move a chat row to a new id, carrying its session doc and stored state
+    /// with it (used to migrate the legacy plain Settings background chat to
+    /// its device-scoped id, issue #603).
+    pub fn rekey_chat(&self, old_id: &str, new_id: &str) -> Result<bool, EngineError> {
+        let rekeyed = self.mutate(|doc| doc.rekey_chat(old_id, new_id))??;
+        if rekeyed {
+            self.inner
+                .store
+                .rename_snapshot(old_id, new_id)
+                .map_err(|error| EngineError::Other(format!("chat snapshot rename failed: {error}")))?;
+        }
+        Ok(rekeyed)
+    }
+
     pub fn rename_device(&self, device_id: &str, name: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_device(device_id, name))??)
     }
@@ -2456,7 +2485,11 @@ impl WorkspaceHostInner {
         let bots = changed(|v| v.bots).then(|| {
             let local = doc.read_bots()?;
             merge_replica_rows(local, &replicas, |bot| bot.id.clone(), |doc| {
-                doc.read_bots()
+                Ok(doc
+                    .read_bots()?
+                    .into_iter()
+                    .filter(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID)
+                    .collect())
             })
         });
         // Pins reconcile against the chats as they read now: just read, or

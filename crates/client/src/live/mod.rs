@@ -40,6 +40,11 @@ use crate::client::ClientInner;
 use crate::error::{ClientError, Result};
 use crate::{lock, now_ms};
 
+/// The paired host engine's device id, cached beside the direct store so a
+/// phone that is briefly offline still shows the host's Settings row (issue
+/// #603). Learnt from `/direct/self`'s `hostDeviceId`.
+pub(crate) const DIRECT_HOST_DEVICE_ID_FILE: &str = "direct-host-device-id";
+
 /// First-join retry curve (engine workspace_host JOIN_RETRY_*).
 pub(crate) const JOIN_RETRY_BASE: Duration = Duration::from_millis(500);
 pub(crate) const JOIN_RETRY_CAP: Duration = Duration::from_secs(16);
@@ -313,6 +318,9 @@ impl LiveBackend {
                 let _ = live.direct.set(direct::start(&inner));
             }
         });
+        if inner.config.direct.is_some() {
+            self.spawn_direct_identity(inner);
+        }
         self.spawn_registry(inner);
         self.spawn_registry_saver(inner);
         self.escorts.respawn(inner);
@@ -489,6 +497,75 @@ impl LiveBackend {
                 .await;
                 if cancel.is_cancelled() {
                     return;
+                }
+            }
+        });
+    }
+
+    /// Learn (and cache) the paired host engine's device id so the registry
+    /// replica reads that device's Settings row (issue #603). The host answers
+    /// `/direct/self` with `hostDeviceId`; a host that predates the field only
+    /// answers its own peer id, so an old host simply leaves this unset.
+    fn spawn_direct_identity(&self, inner: &Arc<ClientInner>) {
+        let Some(http) = inner.direct_http() else {
+            return;
+        };
+        let Some(token) = inner.credentials.direct_token().map(str::to_owned) else {
+            return;
+        };
+        let edge = inner.config.edge_base().to_owned();
+        let data_dir = inner.config.data_dir.clone();
+        let weak = Arc::downgrade(inner);
+        let cancel = self.cancel.clone();
+        crate::runtime::shared().spawn(async move {
+            loop {
+                if cancel.is_cancelled() {
+                    return;
+                }
+                let url = format!("{}/direct/self", edge.trim_end_matches('/'));
+                let learnt = async {
+                    let reply = http
+                        .get(&url)
+                        .bearer_auth(&token)
+                        .timeout(Duration::from_secs(8))
+                        .send()
+                        .await
+                        .ok()?;
+                    if !reply.status().is_success() {
+                        return None;
+                    }
+                    let body: serde_json::Value = reply.json().await.ok()?;
+                    let id = body
+                        .get("hostDeviceId")
+                        .or_else(|| body.get("deviceId"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty() && *id != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID)?
+                        .to_owned();
+                    Some(id)
+                }
+                .await;
+                if let Some(id) = learnt {
+                    let _ = std::fs::write(data_dir.join(DIRECT_HOST_DEVICE_ID_FILE), &id);
+                    if let Some(inner) = weak.upgrade() {
+                        let changed = inner.workspace.mutate(|doc| {
+                            if doc.settings_device_id() == id {
+                                false
+                            } else {
+                                doc.set_settings_device_id(id);
+                                true
+                            }
+                        });
+                        if changed {
+                            inner.registry_changed();
+                        }
+                    }
+                    return;
+                }
+                let wait = Duration::from_secs(5);
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(wait) => {}
                 }
             }
         });

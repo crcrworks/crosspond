@@ -2190,7 +2190,9 @@ impl EngineRpc {
                 // is the bot's one inbox, made the inbox's own way (issue #425,
                 // Phase 3), and an id belonging to another bot is refused rather
                 // than created as a malformed chat (issue #579).
-                if key != crate::bot_inbox::chat_id(&target.id) {
+                if key != crate::bot_inbox::chat_id_for(target)
+                    && key != crate::bot_inbox::chat_id(&target.id)
+                {
                     return Err(RpcError::Failed(format!(
                         "no chat {key} of {}: that is not its background chat",
                         target.id

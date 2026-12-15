@@ -65,8 +65,11 @@ a Settings row is repointed (row and conversation) when all of these hold:
   write, the person's model pick in the composer included, stamps it);
 - no model and no effort level are pinned, so no catalog entry the person chose
   is dropped;
-- its conversation is equally untouched and on the same harness (a chat config
-  naming another harness was set in the composer);
+- its conversation has no model or effort pinned either. Its harness may
+  differ from the row's: an older harness left on a reused conversation (issue
+  #615) is stale and is repaired with the row rather than read as a person's
+  composer choice. A reused Settings conversation's config is likewise brought
+  to the new binding when the row is seeded again;
 
 and the chosen harness differs from the row's. A binding the person wrote is
 never repointed, including a deliberate `claude-code` with nothing pinned: the

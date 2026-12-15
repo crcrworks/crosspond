@@ -20,10 +20,17 @@ use zeron_proto::{Bot, BotBinding, BotChatKind};
 use crate::bots::BotStore;
 use crate::workspace_host::WorkspaceHost;
 
-/// The bot's background chat id — [`zeron_proto::bot_inbox::bot_inbox_chat_id`],
-/// spelled here so callers of the engine do not each import the proto module.
+/// The bot's unscoped background chat id — the legacy form the built-in
+/// Settings bot used before its inbox id was scoped by device (ADR 0015).
 pub fn chat_id(bot_id: &str) -> String {
     zeron_proto::bot_inbox::bot_inbox_chat_id(bot_id)
+}
+
+/// The background chat id for this bot row: device-scoped for the built-in
+/// Settings bot (which exists once per device under the same id), unchanged for
+/// every ordinary bot.
+pub fn chat_id_for(bot: &Bot) -> String {
+    zeron_proto::bot_inbox::bot_inbox_chat_id_on(&bot.id, &bot.device_id)
 }
 
 /// Whether `chat_id` is a bot's background chat (any bot's).
@@ -44,8 +51,11 @@ pub fn ensure(
     bot: &Bot,
     default_binding: Option<&BotBinding>,
 ) -> Result<String, crate::EngineError> {
-    let chat_id = chat_id(&bot.id);
+    let chat_id = chat_id_for(bot);
     if workspace.chat(&chat_id)?.is_some() {
+        return Ok(chat_id);
+    }
+    if migrated_legacy_settings_chat(workspace, bot, &chat_id)? && workspace.chat(&chat_id)?.is_some() {
         return Ok(chat_id);
     }
     let binding = crate::bots::effective_binding(&bot.backend, default_binding);
@@ -66,6 +76,53 @@ pub fn ensure(
     workspace.set_chat_bot_as(&chat_id, &bot.id, BotChatKind::Background)?;
     workspace.rename_chat(&chat_id, zeron_proto::bot_inbox::BOT_INBOX_CHAT_TITLE)?;
     Ok(chat_id)
+}
+
+/// Migrate the legacy unscoped Settings background chat (`bot-inbox-settings`)
+/// to its device-scoped id on the device whose Settings row owns it.
+///
+/// A pre-scoping inbox was one row shared by every device's Settings bot; its
+/// messages stay in a background chat, so the row (and its stored transcript)
+/// moves to `bot-inbox-settings@<device>` rather than being abandoned. Another
+/// device's legacy row is left for its owner. Idempotent.
+pub fn migrate_legacy_settings_chat(
+    workspace: &WorkspaceHost,
+    bot: &Bot,
+) -> Result<Option<String>, crate::EngineError> {
+    if bot.id != zeron_proto::SETTINGS_BOT_ID {
+        return Ok(None);
+    }
+    let new_id = chat_id_for(bot);
+    if workspace.chat(&new_id)?.is_some() {
+        return Ok(Some(new_id));
+    }
+    if migrated_legacy_settings_chat(workspace, bot, &new_id)? {
+        return Ok(Some(new_id));
+    }
+    Ok(None)
+}
+
+fn migrated_legacy_settings_chat(
+    workspace: &WorkspaceHost,
+    bot: &Bot,
+    new_id: &str,
+) -> Result<bool, crate::EngineError> {
+    if bot.id != zeron_proto::SETTINGS_BOT_ID || new_id == chat_id(&bot.id) {
+        return Ok(false);
+    }
+    let old_id = chat_id(&bot.id);
+    let Some(legacy) = workspace.chat(&old_id)? else {
+        return Ok(false);
+    };
+    if legacy.device_id != bot.device_id {
+        // The row belongs to another device's Settings; its owner migrates it.
+        return Ok(false);
+    }
+    if workspace.chat(new_id)?.is_some() {
+        return Ok(true);
+    }
+    let rekeyed = workspace.rekey_chat(&old_id, new_id)?;
+    Ok(rekeyed)
 }
 
 /// Where a bot's unattended work is *addressed*: the chats a person reads are
@@ -130,5 +187,28 @@ mod tests {
         assert_eq!(chat_id("ada"), "bot-inbox-ada");
         assert!(is_background(&chat_id("ada")));
         assert!(!is_background("chat-1"));
+        let mut settings = Bot {
+            id: zeron_proto::SETTINGS_BOT_ID.into(),
+            name: "Settings".into(),
+            device_id: "device-a".into(),
+            home: None,
+            backend: BotBinding {
+                harness: zeron_proto::HarnessId::Mock,
+                model: None,
+                reasoning: None,
+            },
+            conversation_chat_id: None,
+            projects: Vec::new(),
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            thread_limits: Default::default(),
+            send_mode: None,
+            created_at: chrono::Utc::now(),
+            updated_at: None,
+            archived_at: None,
+        };
+        assert_eq!(chat_id_for(&settings), "bot-inbox-settings@device-a");
+        settings.id = "ada".into();
+        assert_eq!(chat_id_for(&settings), "bot-inbox-ada");
     }
 }

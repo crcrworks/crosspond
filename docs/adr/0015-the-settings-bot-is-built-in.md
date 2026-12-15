@@ -78,17 +78,29 @@ The row is still **one per profile and still id `settings`** — the id is what
 the MCP tools, the settings surface, deletion refusal and the bot inbox are
 gated on — but it is stored under a **device-scoped row key** (`settings@<device>`).
 `read_bots`/`bot` show a device only its own row; a legacy plain `settings` row
-is migrated to its owner's key on boot, and a row another device's sync replaced
-(a foreign Settings row is in the registry) is seeded again from this device's
-home and its existing Settings conversation. The original seeding rule still
-holds where nothing was replaced: a profile that has bots of its own and never
-had a Settings row is left alone.
-Ordinary (UUID) bots are unchanged: they sync as before and are not scoped.
+is migrated to its owner's key on boot. A row another device's sync replaced is
+seeded again from this device's home and its existing Settings conversation,
+but only when this profile actually had Settings before: a device-local marker
+(or the Settings home/conversation still being here) proves it. A foreign
+Settings row alone is not evidence of replacement — a profile that has bots of
+its own and never had a Settings row stays without one even when another
+device's Settings row is in its registry (issue #619). Ordinary (UUID) bots are
+unchanged: they sync as before and are not scoped, and a peer replica's
+Settings row is never merged into or used as a fallback for this device's
+(issue #616).
 
-A thin phone viewer, which has no profile of its own, shows no Settings row as a
-result (it showed the one synced row before). Whether it should follow the host
-it is paired with needs the pairing to carry that host's device id; that is a
-separate change.
+The Settings bot's **background inbox chat id** is device-scoped too
+(`bot-inbox-settings@<device>`, issue #603). The legacy unscoped
+`bot-inbox-settings` chat on the device whose Settings row owns it is migrated
+to that id with its transcript; another device's legacy row is left for its
+owner. `bot_of_inbox_chat` understands the device suffix, so the chat still
+classifies as the one `settings` bot's background chat.
+
+A thin phone viewer (the engine-free client) solves the device id from
+`/direct/self`'s `hostDeviceId` over its pinned link, caches it with its
+per-host store, and reads that host's `settings@<device>` row, so a phone shows
+the Settings bot of the host it is paired with. Desktop engines have their own
+profile and keep their own Settings row.
 
 ## Consequences
 

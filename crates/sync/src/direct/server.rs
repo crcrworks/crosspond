@@ -1077,6 +1077,10 @@ async fn serve_connection(
                 200,
                 &serde_json::json!({
                     "deviceId": self_id,
+                    // The host engine's own device id even for the host's own
+                    // viewer bearer, so a paired phone can find the host's
+                    // Settings row (issue #603) without becoming a peer.
+                    "hostDeviceId": identity.device_id,
                     "name": identity.name,
                     "platform": std::env::consts::OS,
                 }),

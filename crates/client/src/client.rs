@@ -775,7 +775,7 @@ impl Client {
         let tokens = TokenProvider::new(&credentials, config.edge_base(), events.clone());
         // Live: restore the registry replica + open the docs store first, so
         // the very first snapshot renders the cached workspace (instant).
-        let (registry, store) = if credentials.is_demo() {
+        let (mut registry, store) = if credentials.is_demo() {
             // Demo has no edge: nothing would ever ack a queued write, so the
             // replica folds writes straight into its rows (as the engine does
             // for edge-less profiles).
@@ -786,6 +786,19 @@ impl Client {
             let (store, registry) = LiveBackend::open(&config.data_dir, &config.device_id)?;
             (registry, Some(store))
         };
+        // A paired phone shows its host's built-in Settings row: restore the
+        // host device id learnt from `/direct/self` before the first snapshot,
+        // so an offline start still has it (issue #603).
+        if config.direct.is_some()
+            && let Ok(id) = std::fs::read_to_string(
+                config
+                    .data_dir
+                    .join(crate::live::DIRECT_HOST_DEVICE_ID_FILE),
+            )
+            && !id.trim().is_empty()
+        {
+            registry.set_settings_device_id(id.trim().to_owned());
+        }
         // A paired host (ADR 0038): one pin serves both halves of the host's
         // surface — the room sockets and the HTTPS pulls.
         let (direct_tls, direct_http) = match &config.direct {
