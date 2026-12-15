@@ -90,6 +90,11 @@ pub mod methods {
     /// minted, revoked or moved. The string carries this host's bearer, so it
     /// is answered over this device's local IPC only ([`crate::local_only`]).
     pub const GET_DIRECT_SYNC: &str = "GetDirectSync";
+    /// Settings → Devices' direct-sync toggle (issue #626): `{enabled}`
+    /// persists this device's explicit choice and returns the updated
+    /// status; it takes effect at the next engine start. This device's own
+    /// IPC only ([`crate::local_only`]), never a peer's or an agent's.
+    pub const SET_DIRECT_SYNC_ENABLED: &str = "SetDirectSyncEnabled";
     /// Which providers on this device run without their own subagents
     /// (`{switchable, off}`; set with `{harness, enabled}`).
     pub const GET_NATIVE_SUBAGENTS: &str = "GetNativeSubagents";
@@ -1642,6 +1647,7 @@ pub fn local_only(method: &str) -> bool {
             // paired peer asking through the relay would be handed the
             // credential the relay itself authenticates with.
             | methods::GET_DIRECT_SYNC
+            | methods::SET_DIRECT_SYNC_ENABLED
             // This device's paired hosts: every row is a host this device may
             // dial, and the book behind them is a credential store.
             | methods::LIST_DIRECT_HOSTS
@@ -2392,6 +2398,12 @@ mod tests {
             &serde_json::Value::Null
         ));
         assert!(!agent_allowed(methods::GET_DIRECT_SYNC));
+        assert!(local_only(methods::SET_DIRECT_SYNC_ENABLED));
+        assert!(peer_refused(
+            methods::SET_DIRECT_SYNC_ENABLED,
+            &serde_json::Value::Null
+        ));
+        assert!(!agent_allowed(methods::SET_DIRECT_SYNC_ENABLED));
     }
 
     #[test]

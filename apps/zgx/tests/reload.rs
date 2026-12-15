@@ -92,6 +92,7 @@ const CALLS: &[&str] = &[
     "settings.engine",
     "settings.direct_sync",
     "settings.direct_sync_qr",
+    "settings.set_direct_sync",
     "sessions.archive",
     "sessions.create",
     "sessions.delete",

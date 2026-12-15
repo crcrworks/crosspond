@@ -62,6 +62,9 @@
 //!                                         methods (ENGINE_METHODS), its answer
 //!   settings.direct_sync                this host's direct-sync pairing
 //!                                         string (ADR 0038), read-only
+//!   settings.set_direct_sync({ enabled })
+//!                                         persist the direct-sync ON/OFF
+//!                                         toggle choice (issue #626)
 //!   settings.direct_sync_qr             that string as QR modules, for a
 //!                                         phone to scan: { width, rows }
 //!   notifications.get / .set({ desktop?, background_only?, agent_updates? })
@@ -125,6 +128,7 @@ const ENGINE_METHODS: &[&str] = &[
     // 0038): read-only, answered by this device's own engine. The string is a
     // credential — the page masks it, and it never goes to a log.
     "GetDirectSync",
+    "SetDirectSyncEnabled",
     // Direct sync's other half (issue #436): the devices this host lets in and
     // the pairing asks waiting for a person, the hosts this device paired with
     // (and which one it works through), the tailnet's discovery sweep, and what
@@ -303,6 +307,25 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
                 .and_then(Json::as_str)
                 .ok_or_else(|| "off".to_string())?;
             pairing_qr(pairing).map(|qr| json_value(&qr))
+        }
+    });
+    // Settings → Devices' direct-sync ON/OFF toggle (issue #626): persist
+    // the explicit choice; the listener picks it up on the restart the page
+    // asks for right after. An explicit environment setting still wins.
+    host.async_action("settings.set_direct_sync", |args| {
+        let allowed = crate::plugins::preview::refuse("settings.set_direct_sync");
+        let enabled = match args.field("enabled") {
+            Some(Value::Bool(enabled)) => Some(*enabled),
+            _ => None,
+        };
+        async move {
+            allowed?;
+            let enabled = enabled.ok_or_else(|| "invalid".to_string())?;
+            engine::get()
+                .call("SetDirectSyncEnabled", json!({ "enabled": enabled }))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
         }
     });
     install_direct_sync(host);

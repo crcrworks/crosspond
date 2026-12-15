@@ -1504,24 +1504,49 @@ pub struct EngineRuntime {
 /// The advertised `host` comes back with the server: it is fixed here, at
 /// assembly, and [`direct_sync::DirectSyncStatus`] shows it rather than
 /// re-deriving it.
+enum DirectListenerError {
+    /// The identity/certificate/device material could not be opened.
+    Material(anyhow::Error),
+    /// The configured port is already taken (assembly continues without a
+    /// listener; the status says why — issue #626).
+    PortInUse { port: u16 },
+    /// Any other bind failure.
+    Bind(std::io::Error),
+}
+
+impl std::fmt::Display for DirectListenerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Material(error) => write!(f, "{error:#}"),
+            Self::PortInUse { port } => write!(f, "direct sync port {port} is already in use"),
+            Self::Bind(error) => write!(f, "direct sync listener could not start: {error}"),
+        }
+    }
+}
+
+impl std::fmt::Debug for DirectListenerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
 async fn start_direct_listener(
     config: &DirectServeConfig,
     data_dir: &std::path::Path,
     device_id: &str,
-) -> anyhow::Result<(zeron_sync::direct::DirectServer, String)> {
+) -> Result<(zeron_sync::direct::DirectServer, String), DirectListenerError> {
     // One name for this machine (issue #436 §4): the identity's default
     // device entry, the pairing string's `name=`, `/healthz` and every device
     // row all read it from here.
     let device_name = local_device_name(device_id);
     let mut identity =
-        zeron_sync::direct::DirectIdentity::load_or_create_named(data_dir, &device_name).map_err(
-            |e| {
-                anyhow::anyhow!(
+        zeron_sync::direct::DirectIdentity::load_or_create_named(data_dir, &device_name)
+            .map_err(|e| {
+                DirectListenerError::Material(anyhow::anyhow!(
                     "direct sync material under {}: {e}",
                     data_dir.display()
-                )
-            },
-        )?;
+                ))
+            })?;
     // `/direct/self` answers this engine's own device id, which is what a
     // peer's host book keys this machine by (ADR 0084 §1). The sync identity
     // itself does not know an engine's id, so the engine stamps it here.
@@ -1531,7 +1556,15 @@ async fn start_direct_listener(
         .iter()
         .map(|addr| std::net::SocketAddr::new(*addr, config.port))
         .collect();
-    let server = zeron_sync::direct::DirectServer::start_many(&binds, identity).await?;
+    let server = zeron_sync::direct::DirectServer::start_many(&binds, identity)
+        .await
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AddrInUse {
+                DirectListenerError::PortInUse { port: config.port }
+            } else {
+                DirectListenerError::Bind(error)
+            }
+        })?;
     let host = match config.host.clone() {
         Some(host) => host,
         None => advertise_host(config),
@@ -1900,14 +1933,70 @@ impl Engine {
                 .is_some_and(|token| !token.trim().is_empty()),
         };
         let device_id = load_or_create_device_id(profile.device_root())?;
-        // Direct sync (ADR 0038): this engine stands where the edge stood.
-        // Independent of sign-in — a local profile serves the same rooms.
-        let direct = match config.direct.as_ref() {
-            Some(direct) => {
-                let (server, host) =
-                    start_direct_listener(direct, &config.data_dir, &device_id).await?;
-                Some((Arc::new(server), host))
-            }
+        // Direct sync (ADR 0038, issue #626): an explicit environment setting
+        // or caller config always decides; with neither, the persisted
+        // Settings toggle choice applies (the current default stays OFF).
+        // A persisted ON never turns a viewer (a device with an existing
+        // paired host) or an edge runtime into a host (#625).
+        let env_decision = direct_sync::env_decision();
+        let env_override = match env_decision {
+            direct_sync::EnvDecision::Enabled => Some(true),
+            direct_sync::EnvDecision::Disabled => Some(false),
+            direct_sync::EnvDecision::Unset => None,
+        };
+        let preference = direct_sync::DirectSyncSettings::load(&config.data_dir).enabled();
+        let host_book_path = direct_hosts_book::HostBook::path_for(
+            &config.data_dir,
+            config.direct_hosts_file.as_deref(),
+        );
+        let has_paired_host = config
+            .direct_host
+            .as_deref()
+            .is_some_and(|pairing| !pairing.trim().is_empty())
+            || direct_hosts_book::HostBook::open(host_book_path)
+                .active_pairing()
+                .is_some();
+        let role_block = if has_paired_host {
+            Some(direct_sync::REASON_VIEWER)
+        } else if edge_enabled {
+            Some(direct_sync::REASON_EDGE)
+        } else {
+            None
+        };
+        let (direct_config, off_reason) = direct_sync::resolve_direct_config(
+            config.direct.as_ref(),
+            env_decision,
+            preference,
+            role_block,
+        );
+        // The listener is optional to assembly (issue #626): a port already
+        // in use (another engine on this machine) leaves the runtime working
+        // with direct sync OFF and the reason in `GetDirectSync`, instead of
+        // failing the whole engine.
+        let mut direct_failure: Option<(String, Option<u16>)> = None;
+        let direct = match direct_config.as_ref() {
+            Some(direct) => match start_direct_listener(direct, &config.data_dir, &device_id).await {
+                Ok((server, host)) => Some((Arc::new(server), host)),
+                Err(error) => {
+                    let (reason, port) = match &error {
+                        DirectListenerError::PortInUse { port } => (
+                            direct_sync::REASON_PORT_IN_USE.to_owned(),
+                            Some(*port),
+                        ),
+                        DirectListenerError::Material(_) | DirectListenerError::Bind(_) => (
+                            direct_sync::REASON_LISTENER_FAILED.to_owned(),
+                            None,
+                        ),
+                    };
+                    tracing::warn!(
+                        %error,
+                        reason = %reason,
+                        "direct sync listener did not start; continuing without it"
+                    );
+                    direct_failure = Some((reason, port));
+                    None
+                }
+            },
             None => None,
         };
         // A **viewer** device (issue #436 §3): this engine dials the host the
@@ -1988,9 +2077,25 @@ impl Engine {
         core.set_viewer(direct.is_none() && !edge_enabled);
         // What Settings → Devices reads (`GetDirectSync`): the listener started
         // above, with the host it advertises — never re-derived from the file.
-        if let Some((server, host)) = &direct {
-            core.set_direct_sync(direct_sync::DirectSyncStatus::from_server(server, host));
-        }
+        // Off says why when there is a reason (port in use, viewer, ...).
+        let status = if let Some((server, host)) = &direct {
+            direct_sync::DirectSyncStatus::from_server(server, host)
+        } else if let Some((reason, port)) = &direct_failure {
+            direct_sync::DirectSyncStatus::off_with(
+                Some(reason),
+                *port,
+                preference,
+                env_override,
+            )
+        } else {
+            direct_sync::DirectSyncStatus::off_with(
+                off_reason,
+                None,
+                preference,
+                env_override,
+            )
+        };
+        core.set_direct_sync(status.with_preference(preference).with_env_override(env_override));
         // Agents' commits credit Crosspond (always on Cloud, else per the
         // device's setting).
         core.registry
