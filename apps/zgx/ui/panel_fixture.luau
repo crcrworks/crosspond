@@ -416,7 +416,10 @@ local Workspace = require("@app/screens/files/workspace")
 -- The zeron-v2 template's copy of the panel (issue #563): mounted in place
 -- of the panel above when `test_panel_v2` is set, so its own wiring (not
 -- the base panel's) is what a test clicks through. Its other modules are
--- the base app's, as the template inherits them.
+-- the base app's, as the template inherits them. (A test that asks for
+-- it and gets the base panel instead would pass while proving nothing
+-- about the copy, so below it asserts the copy loaded rather than
+-- falling back silently.)
 local V2Panel: any = nil
 do
 	local ok, found = pcall(function(): any
@@ -642,7 +645,10 @@ return ui.column {
 				built = generation:peek()
 				Workspace.forget()
 			end
-			local mod = if panel_v2:peek() and V2Panel then V2Panel else Panel
+			local mod = Panel
+			if panel_v2:peek() then
+				mod = assert(V2Panel, "test_panel_v2 is set but the zeron-v2 panel copy did not load (see the require above)")
+			end
 			return mod.Panel {
 				visible = function(): boolean
 					return visible:get()
