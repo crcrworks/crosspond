@@ -15,6 +15,7 @@
 
 local files = require("@app/screens/files/api")
 local sessions = require("@account/sessions")
+local subbots = require("@account/subbots")
 local Carried = require("@app/screens/chat/carried")
 local ChatLinks = require("@app/screens/chat/chat_links")
 local locale = require("@ds/locale")
@@ -237,6 +238,12 @@ function M.bind(b: Bind): { [string]: any }
 		if not t or t.trigger ~= "@" then
 			return
 		end
+		-- (A just-created subbot is named here as surely as a bot is: the
+		-- account's subbot listing is a one-shot read with no watch behind it,
+		-- so asking again as `@` is typed is what lets a subbot made by a bot
+		-- or on another device appear without a restart. `ensure` itself
+		-- decides freshness, so this costs a peek per keystroke, issue #621.)
+		pcall(subbots.ensure)
 		local target: any = b.files()
 		if not target then
 			return
