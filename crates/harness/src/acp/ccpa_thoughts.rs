@@ -154,14 +154,16 @@ fn is_disabled(run_env: &BTreeMap<String, String>) -> bool {
     )
 }
 
+/// The endpoint Crosspond itself supplied in `run_env`, if any. The parent
+/// process's `CLOUD_CODE_URL` / `AGY_ACP_CCPA_BASE_URL` is deliberately not
+/// consulted (#411): inside a parent Antigravity session it names that
+/// session's loopback proxy, which may be dead.
 fn configured_upstream(run_env: &BTreeMap<String, String>) -> Option<String> {
     [CLOUD_CODE_URL_ENV, CCPA_BASE_URL_ENV]
         .into_iter()
         .find_map(|key| {
             run_env
                 .get(key)
-                .cloned()
-                .or_else(|| std::env::var(key).ok())
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty())
         })
@@ -611,6 +613,37 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ProxyState>) -> std
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn configured_upstream_comes_only_from_run_env() {
+        // #411: the parent process's CLOUD_CODE_URL / AGY_ACP_CCPA_BASE_URL
+        // (a parent Antigravity session's possibly-dead loopback proxy)
+        // must not become this proxy's fixed upstream.
+        assert_eq!(configured_upstream(&BTreeMap::new()), None);
+
+        let mut run_env = BTreeMap::new();
+        run_env.insert(
+            CCPA_BASE_URL_ENV.into(),
+            " https://ccpa.example.test ".into(),
+        );
+        assert_eq!(
+            configured_upstream(&run_env).as_deref(),
+            Some("https://ccpa.example.test")
+        );
+        run_env.insert(
+            CLOUD_CODE_URL_ENV.into(),
+            "https://cloud.example.test".into(),
+        );
+        assert_eq!(
+            configured_upstream(&run_env).as_deref(),
+            Some("https://cloud.example.test")
+        );
+        run_env.insert(CLOUD_CODE_URL_ENV.into(), "  ".into());
+        assert_eq!(
+            configured_upstream(&run_env).as_deref(),
+            Some("https://ccpa.example.test")
+        );
+    }
 
     #[test]
     fn injects_include_thoughts_when_missing() {

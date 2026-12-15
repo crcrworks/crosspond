@@ -2352,6 +2352,26 @@ struct ChildGuards {
 /// What `spawn_agent` hands a run.
 type Spawned = (ChildGuards, Child, crate::StderrTail, CancellationToken);
 
+/// An inherited variable that points an Antigravity child at its parent
+/// session's endpoint instead of Google's (#411).
+fn is_stale_parent_antigravity_env(key: &str) -> bool {
+    key == ccpa_thoughts::CLOUD_CODE_URL_ENV
+        || key == ccpa_thoughts::CCPA_BASE_URL_ENV
+        || key.starts_with("ANTIGRAVITY_")
+}
+
+/// Remove `parent_keys` that [`is_stale_parent_antigravity_env`] names from
+/// `cmd`. Crosspond's own environment is applied afterwards (`run_env`, the
+/// thoughts proxy, `configure_adapter_environment`), so a value Crosspond
+/// supplies explicitly still reaches the child.
+fn strip_inherited_antigravity_env(cmd: &mut Command, parent_keys: &[std::ffi::OsString]) {
+    for key in parent_keys {
+        if key.to_str().is_some_and(is_stale_parent_antigravity_env) {
+            cmd.env_remove(key);
+        }
+    }
+}
+
 fn lock_warm<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -2468,6 +2488,7 @@ impl AcpHarness {
             .arg(gemini_home)
             .args(["--app-data-dir", "antigravity-acp"]);
         crate::compose_child_path(&mut cmd, &exe);
+        self.strip_parent_antigravity_env(&mut cmd);
         self.configure_adapter_environment(&mut cmd, &exe);
         if let Some(home) = crate::executable::home_dir() {
             cmd.current_dir(home);
@@ -2770,6 +2791,7 @@ impl AcpHarness {
         let mut cmd = Command::new(&exe);
         cmd.args(args);
         crate::compose_child_path(&mut cmd, &exe);
+        self.strip_parent_antigravity_env(&mut cmd);
         self.configure_adapter_environment(&mut cmd, &exe);
         if let Some(home) = std::env::var_os("HOME") {
             cmd.current_dir(home);
@@ -3556,6 +3578,22 @@ impl AcpHarness {
         Ok(cmd)
     }
 
+    /// Strip the parent process's Antigravity endpoint overrides from a
+    /// child about to spawn: when the engine was launched inside an
+    /// Antigravity harness, the inherited `CLOUD_CODE_URL` /
+    /// `AGY_ACP_CCPA_BASE_URL` point at that parent session's loopback
+    /// thoughts proxy, which may be dead, and the child then fails
+    /// `loadCodeAssist` / `fetchAvailableModels` against it and falls back
+    /// to the static model catalog (#411). Must run before any of
+    /// Crosspond's own environment is applied to `cmd`.
+    fn strip_parent_antigravity_env(&self, cmd: &mut Command) {
+        if self.spec.id == HarnessId::Antigravity {
+            let parent_keys: Vec<std::ffi::OsString> =
+                std::env::vars_os().map(|(key, _)| key).collect();
+            strip_inherited_antigravity_env(cmd, &parent_keys);
+        }
+    }
+
     fn configure_adapter_environment(&self, cmd: &mut Command, executable: &Path) {
         if self.spec.id == HarnessId::Antigravity
             && let Some(parent) = executable.parent()
@@ -3601,6 +3639,7 @@ impl AcpHarness {
         cmd.args(extra_args);
         child::configure(&mut cmd);
         crate::compose_child_path(&mut cmd, &exe);
+        self.strip_parent_antigravity_env(&mut cmd);
         self.configure_adapter_environment(&mut cmd, &exe);
         if let Some(cwd) = cwd.filter(|c| !c.is_empty()) {
             cmd.current_dir(cwd);
@@ -8635,6 +8674,92 @@ mod tests {
         assert_eq!(selected_auth_in_home(&resolved), "oauth-business");
         let command_home = parent_cwd.path().join(&resolved);
         assert_eq!(selected_auth_in_home(&command_home), "oauth-business");
+    }
+
+    #[test]
+    fn antigravity_child_env_strips_inherited_parent_overrides() {
+        // The parent session's thoughts-proxy endpoints and ANTIGRAVITY_*
+        // variables are stale for a child (#411): they name the parent's
+        // loopback proxy, possibly dead, instead of Google's endpoint.
+        for key in [
+            "CLOUD_CODE_URL",
+            "AGY_ACP_CCPA_BASE_URL",
+            "ANTIGRAVITY_ACP_EXECUTABLE",
+            "ANTIGRAVITY_ANYTHING_ELSE",
+        ] {
+            assert!(is_stale_parent_antigravity_env(key), "{key}");
+        }
+        for key in ["GEMINI_HOME", "PATH", "HOME", "AGY_CLI_DISABLE_AUTO_UPDATE"] {
+            assert!(!is_stale_parent_antigravity_env(key), "{key}");
+        }
+
+        let mut cmd = Command::new("unused");
+        cmd.env("CLOUD_CODE_URL", "http://127.0.0.1:50640")
+            .env("AGY_ACP_CCPA_BASE_URL", "http://127.0.0.1:50640")
+            .env("ANTIGRAVITY_ACP_EXECUTABLE", "/parent/antigravity")
+            .env("ANTIGRAVITY_FOO", "stale")
+            .env("GEMINI_HOME", "/home/user")
+            .env("PATH", "/usr/bin");
+        let parent_keys: Vec<std::ffi::OsString> = [
+            "CLOUD_CODE_URL",
+            "AGY_ACP_CCPA_BASE_URL",
+            "ANTIGRAVITY_ACP_EXECUTABLE",
+            "ANTIGRAVITY_FOO",
+            "GEMINI_HOME",
+            "PATH",
+        ]
+        .iter()
+        .map(std::ffi::OsString::from)
+        .collect();
+        strip_inherited_antigravity_env(&mut cmd, &parent_keys);
+
+        let mut removed: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        removed.sort();
+        assert_eq!(
+            removed,
+            [
+                "AGY_ACP_CCPA_BASE_URL",
+                "ANTIGRAVITY_ACP_EXECUTABLE",
+                "ANTIGRAVITY_FOO",
+                "CLOUD_CODE_URL",
+            ]
+        );
+        // Everything else the child was given survives the strip.
+        for kept in [("GEMINI_HOME", "/home/user"), ("PATH", "/usr/bin")] {
+            assert_eq!(
+                cmd.as_std()
+                    .get_envs()
+                    .find(|(key, _)| *key == kept.0)
+                    .and_then(|(_, value)| value),
+                Some(std::ffi::OsStr::new(kept.1)),
+                "{}",
+                kept.0
+            );
+        }
+
+        // A value Crosspond supplies after the strip — `run_env` or the
+        // thoughts proxy — still reaches the child.
+        cmd.env("CLOUD_CODE_URL", "http://127.0.0.1:9")
+            .env("ANTIGRAVITY_HARNESS_PATH", "/adapter/localharness_external");
+        for explicit in [
+            ("CLOUD_CODE_URL", "http://127.0.0.1:9"),
+            ("ANTIGRAVITY_HARNESS_PATH", "/adapter/localharness_external"),
+        ] {
+            assert_eq!(
+                cmd.as_std()
+                    .get_envs()
+                    .find(|(key, _)| *key == explicit.0)
+                    .and_then(|(_, value)| value),
+                Some(std::ffi::OsStr::new(explicit.1)),
+                "{}",
+                explicit.0
+            );
+        }
     }
 
     #[test]
