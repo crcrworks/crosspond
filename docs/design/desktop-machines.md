@@ -183,6 +183,9 @@ A machine is disposable; the **inputs** it needs are not. When
 | `npm_config_cache` | `npm/` | npm's package store |
 | `YARN_CACHE_FOLDER` | `yarn/` | yarn's package store |
 | `SCCACHE_DIR` | `sccache/` | sccache's content-addressed objects |
+| `CARGO_TARGET_DIR` | *(guest-local)* `/tmp/crosspond-cargo-target` | compiled output; always set, cache or not, never `/workspace/target` |
+| `CARGO_INCREMENTAL` | *(guest)* `0` | incremental output is not sccache-cacheable |
+| `RUSTC_WRAPPER` | *(guest)* `/usr/local/bin/crosspond-rustc-wrapper` | shim the start script installs: execs `sccache` when executable (dev image), else plain rustc |
 | `PATH` | `cargo/bin` | a base image's rustup-installed tools stay reachable |
 | (apk) | `apk/` | the start script links `/var/cache/apk` here |
 
@@ -194,9 +197,16 @@ and compiler output, never `~/.zeron`, a key or a provider credential.
 
 The machine's own disk, its process state, its logins and its windows are still
 discarded with the task. `/workspace` is still the explicit worktree mount, and
-`target/` stays inside each machine: cargo's lock does not cross a VM boundary,
-so sharing it could corrupt two concurrent builds. sccache is the deliberate
-exception — its objects are content-addressed and safe to write concurrently.
+`target/` stays inside each machine at the fixed guest path
+`CARGO_TARGET_DIR=/tmp/crosspond-cargo-target`, whether or not a cache is
+mounted: without the pin a guest `cargo build` in `/workspace` would write the
+host worktree's `target/`, mixing host and guest artifacts. It is not under
+`/cache` either — cargo's lock and fingerprints are per-machine state, so
+sharing `target/` could corrupt two concurrent builds. sccache is the
+deliberate exception — its objects are content-addressed and safe to write
+concurrently — enabled through the start script's wrapper shim so a base image
+without sccache still builds (plain rustc fallback), with
+`CARGO_INCREMENTAL=0` because incremental compilations are not cacheable.
 
 Garbage collection keeps the cache under `cacheMaxBytes` by deleting the least
 recently modified files first. It runs only while no machine is live, so it

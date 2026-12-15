@@ -188,10 +188,18 @@ apk add --no-cache --no-progress \
   build-base pkgconf cmake ninja perl python3 git curl ca-certificates \
   openssl-dev zlib-dev sqlite-dev alsa-lib-dev \
   nodejs npm > /tmp/dev-apk.log 2>&1 || { tail -60 /tmp/dev-apk.log; exit 1; }
-# sccache is optional: it is the one compiler cache that is safe to share
-# across machines, but a package set without it must not fail the build.
-apk add --no-cache --no-progress sccache > /tmp/dev-sccache.log 2>&1 \
-  || echo "sccache is not in this Alpine release; the cargo cache still works"
+# sccache is optional at install time (a package set without it must not fail
+# the build), but never silent: presence and version are printed here, checked
+# again on the host after the install, and re-checkable at boot verification
+# (`sccache --version`). The engine enables it only through its guest shim
+# (/usr/local/bin/crosspond-rustc-wrapper, crates/desktop): the shim execs
+# sccache only when executable, so the base image -- no Rust, no sccache --
+# never sees a dangling RUSTC_WRAPPER=sccache.
+if apk add --no-cache --no-progress sccache > /tmp/dev-sccache.log 2>&1; then
+  echo "sccache: $(sccache --version)"
+else
+  echo "WARNING: sccache is not in this Alpine release; guest rustc falls back to plain rustc (the cargo cache still works)"
+fi
 
 export RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
@@ -213,6 +221,7 @@ RUSTUP
 chmod +x /usr/local/bin/rustup
 
 printf 'Rust %s, Node %s\n' "$(rustc -V)" "$(node -v)"
+if command -v sccache >/dev/null 2>&1; then printf 'sccache: %s\n' "$(sccache --version)"; fi
 touch /tmp/crosspond-dev-done
 DEV
   chmod +x "$work/dev.sh"
@@ -309,6 +318,13 @@ if [ "$FLAVOR" = dev ]; then
     || { echo "the dev image has no cargo on PATH" >&2; exit 1; }
   "$smolvm" machine exec --name "$machine" -- node -v >/dev/null 2>&1 \
     || { echo "the dev image has no node on PATH" >&2; exit 1; }
+  # Verified, not assumed (#572): report the baked sccache version. Absence is
+  # a warning, not a failed image -- the engine's wrapper shim falls back.
+  if "$smolvm" machine exec --name "$machine" -- sccache --version >/dev/null 2>&1; then
+    echo "dev image sccache: $("$smolvm" machine exec --name "$machine" -- sccache --version)"
+  else
+    echo "WARNING: dev image has no working sccache (sccache --version failed); guests will use plain rustc" >&2
+  fi
 fi
 
 echo "packing the root filesystem (a minute or two)"
@@ -353,7 +369,7 @@ if [ "${SKIP_VERIFY:-0}" != 1 ]; then
   echo "verifying: booting the image once"
   verify_extra=true
   if [ "$FLAVOR" = dev ]; then
-    verify_extra='command -v cargo >/dev/null || exit 1; command -v node >/dev/null || exit 1'
+    verify_extra='command -v cargo >/dev/null || exit 1; command -v node >/dev/null || exit 1; if command -v sccache >/dev/null 2>&1; then sccache --version || exit 1; else echo "sccache not present: wrapper falls back to plain rustc"; fi'
   fi
   version=$("$smolvm" machine run --net --image "$out" -- sh -c "
     command -v weston >/dev/null || exit 1

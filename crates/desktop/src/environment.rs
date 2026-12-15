@@ -31,6 +31,20 @@ pub const HELPER_BINARY: &str = "zeron-atspi-helper";
 /// Read-write, and nothing but public downloads and compiler caches belongs
 /// there.
 pub const CACHE_MOUNT: &str = "/cache";
+/// Where cargo writes compiled output inside a guest (issue #572, first slice).
+/// Fixed and machine-local on purpose: not under `/workspace` (the host
+/// worktree mount — cargo would otherwise leak macOS/Linux artifacts into the
+/// host's `target/`) and not under [`CACHE_MOUNT`] (shared across machines,
+/// so concurrent builds would race on cargo's lock/fingerprints). The guest
+/// disk is discarded with the machine, which is exactly the lifetime a
+/// `target/` should have.
+pub const CARGO_TARGET_DIR: &str = "/tmp/crosspond-cargo-target";
+/// The rustc wrapper every guest command is given (issue #572). It is a shim
+/// the start script writes into the guest, not `sccache` by name: only the dev
+/// image carries sccache, so naming it directly would break cargo on the base
+/// image (which has neither Rust nor sccache). The shim execs `sccache` when
+/// one is executable and otherwise execs its arguments (rustc) unchanged.
+pub const RUSTC_WRAPPER: &str = "/usr/local/bin/crosspond-rustc-wrapper";
 /// The environment that points package managers and compilers at
 /// [`CACHE_MOUNT`]. Passed only when a cache is mounted, so a machine without
 /// one behaves exactly as before. `RUSTUP_HOME` is here for a base image where
@@ -56,6 +70,13 @@ pub const CACHE_ENV: &[(&str, &str)] = &[
 /// script's environment is inherited — these are passed every time, or a
 /// browser started by an agent would publish no tree.
 pub const GUEST_ENV: &[(&str, &str)] = &[
+    // Always, cache or not (issue #572): the `/workspace/target` leak must be
+    // closed even on a machine with the shared cache turned off, and
+    // incremental compilation is never cacheable by sccache (and only bloats a
+    // disposable machine-local target), so it stays off.
+    ("CARGO_TARGET_DIR", CARGO_TARGET_DIR),
+    ("CARGO_INCREMENTAL", "0"),
+    ("RUSTC_WRAPPER", RUSTC_WRAPPER),
     ("XDG_RUNTIME_DIR", "/run/xdg"),
     ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/xdg/bus"),
     ("WAYLAND_DISPLAY", "wayland-0"),
@@ -192,6 +213,20 @@ export XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-weston}
 mkdir -p "$XDG_RUNTIME_DIR" /tmp/.X11-unix /dev/input /run/udev/data
 chmod 700 "$XDG_RUNTIME_DIR"
 chmod 1777 /tmp/.X11-unix
+
+# Cargo's target and rustc wrapper (issue #572): fixed machine-local paths, so
+# a guest build never writes the mounted worktree's target/. The wrapper is a
+# shim, not sccache by name -- the base image has no sccache (and no Rust), so
+# cargo there must fall through to plain rustc instead of failing to find it.
+mkdir -p /tmp/crosspond-cargo-target
+cat > /usr/local/bin/crosspond-rustc-wrapper <<'WRAPPER'
+#!/bin/sh
+if command -v sccache >/dev/null 2>&1; then
+  exec sccache "$@"
+fi
+exec "$@"
+WRAPPER
+chmod +x /usr/local/bin/crosspond-rustc-wrapper
 
 # /dev/input from sysfs.
 for device in /sys/class/input/event*; do
@@ -532,6 +567,50 @@ mod tests {
         ] {
             assert!(keys.contains(&expected), "{expected} is missing: {keys:?}");
         }
+    }
+
+    #[test]
+    fn guest_commands_never_write_target_into_the_worktree() {
+        // Issue #572: without CARGO_TARGET_DIR a guest `cargo build` in
+        // /workspace writes the host worktree's target/. The pin is always
+        // sent (GUEST_ENV, not the cache-gated CACHE_ENV), machine-local,
+        // and incremental stays off so sccache can actually hit.
+        let env: std::collections::HashMap<&str, &str> = GUEST_ENV.iter().copied().collect();
+        assert_eq!(env.get("CARGO_TARGET_DIR"), Some(&CARGO_TARGET_DIR));
+        assert!(
+            CARGO_TARGET_DIR.starts_with("/tmp/"),
+            "target must be machine-local, not the worktree or the shared cache: {CARGO_TARGET_DIR}"
+        );
+        assert!(
+            !CARGO_TARGET_DIR.starts_with("/workspace")
+                && !CARGO_TARGET_DIR.starts_with(CACHE_MOUNT)
+        );
+        assert_eq!(env.get("CARGO_INCREMENTAL"), Some(&"0"));
+        assert_eq!(env.get("RUSTC_WRAPPER"), Some(&RUSTC_WRAPPER));
+        assert!(
+            !CACHE_ENV.iter().any(|(key, _)| *key == "CARGO_TARGET_DIR"),
+            "the target pin must not be cache-gated"
+        );
+    }
+
+    #[test]
+    fn the_start_script_installs_a_falling_back_rustc_wrapper() {
+        assert!(
+            START_SCRIPT.contains("mkdir -p /tmp/crosspond-cargo-target"),
+            "the pinned target dir is created at start"
+        );
+        assert!(
+            START_SCRIPT.contains("cat > /usr/local/bin/crosspond-rustc-wrapper"),
+            "the wrapper GUEST_ENV names must exist in every guest"
+        );
+        assert!(
+            START_SCRIPT.contains("command -v sccache"),
+            "sccache is used only when executable (dev image)"
+        );
+        assert!(
+            START_SCRIPT.contains("exec \"$@\""),
+            "without sccache the shim must exec rustc unchanged, never fail"
+        );
     }
 
     #[test]
