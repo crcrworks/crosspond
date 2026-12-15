@@ -90,13 +90,62 @@ import uniffi.zeron_core.UserInputAnswer
 import uniffi.zeron_core.fallbackModels
 import uniffi.zeron_core.reasoningLabel
 
-private enum class Delivery(val label: String) {
+internal enum class Delivery(val label: String) {
     Queue("Queue"),
     Steer("Steer"),
     Interrupt("Stop & send");
 
     /** What a send while a turn runs becomes: Steer when the agent takes it mid-turn, else the queue. */
     fun whileBusy(canSteer: Boolean): Delivery = if (this == Steer && !canSteer) Queue else this
+}
+
+/**
+ * The composer's send-mode state for one session. A host change forgets the
+ * old host's resolved mode at once (Steer until the new host answers) and
+ * invalidates answers still in flight for that old host (issue #614).
+ */
+internal data class ComposerSendModeState(
+    val host: String = "",
+    val resolvedDelivery: Delivery = Delivery.Steer,
+    val delivery: Delivery = Delivery.Steer,
+    val deliveryChosen: Boolean = false,
+    val generation: Int = 0,
+) {
+    /** Follow the chat's current host; a different host starts from defaults. */
+    fun forHost(nextHost: String): ComposerSendModeState =
+        if (nextHost == host) this
+        else ComposerSendModeState(host = nextHost, generation = generation + 1)
+
+    /** Apply a host read's answer only when it still belongs to this host/generation. */
+    fun applyResolved(mode: Delivery?, generation: Int, host: String): ComposerSendModeState {
+        if (host != this.host || generation != this.generation) return this
+        val next = if (mode == Delivery.Queue) Delivery.Queue else Delivery.Steer
+        return copy(
+            resolvedDelivery = next,
+            delivery = if (deliveryChosen) delivery else next,
+        )
+    }
+
+    /** The person picked a mode in the chip; Queue/Steer invalidate older reads/writes. */
+    fun choose(mode: Delivery): ComposerSendModeState {
+        val persistent = mode == Delivery.Queue || mode == Delivery.Steer
+        return copy(
+            delivery = mode,
+            deliveryChosen = true,
+            generation = if (persistent) generation + 1 else generation,
+        )
+    }
+
+    /** Apply the host's resolved mode after a persisted choice for this same generation. */
+    fun applyPersisted(mode: Delivery?, generation: Int, host: String): ComposerSendModeState {
+        if (host != this.host || generation != this.generation) return this
+        val next = if (mode == Delivery.Queue) Delivery.Queue else Delivery.Steer
+        return copy(resolvedDelivery = next, delivery = next)
+    }
+
+    /** Stop-and-send is one-shot; Queue/Steer is the person's choice. */
+    fun afterInterrupt(): ComposerSendModeState =
+        if (delivery == Delivery.Interrupt) copy(delivery = resolvedDelivery) else this
 }
 
 /**
@@ -132,14 +181,34 @@ fun Composer(
     var error by remember { mutableStateOf<String?>(null) }
     // Steer is the built-in default (ADR 0075 / #482). The core resolves the
     // chat's bot row over the host's setting over that default (#494); the
-    // person's pick in the chip wins for this session and survives a send.
-    var resolvedDelivery by remember(c.chatId) { mutableStateOf(Delivery.Steer) }
-    var delivery by remember(c.chatId) { mutableStateOf(Delivery.Steer) }
-    var deliveryChosen by remember(c.chatId) { mutableStateOf(false) }
-    LaunchedEffect(c.chatId, c.host.deviceId) {
+    // person's pick in the chip persists through the shared host API and wins
+    // for this session, and a host change resets it before the new read (#614).
+    val hostId = c.host.deviceId
+    var sendModeState by remember(c.chatId) { mutableStateOf(ComposerSendModeState()) }
+    val currentSendMode = sendModeState.forHost(hostId)
+    LaunchedEffect(c.chatId, hostId) {
+        val request = sendModeState.forHost(hostId)
+        sendModeState = request
         val resolved = runCatching { handle.sendMode() }.getOrNull()
-        resolvedDelivery = if (resolved == uniffi.zeron_core.SendMode.QUEUE) Delivery.Queue else Delivery.Steer
-        if (!deliveryChosen) delivery = resolvedDelivery
+        val resolvedDelivery = when (resolved) {
+            uniffi.zeron_core.SendMode.QUEUE -> Delivery.Queue
+            uniffi.zeron_core.SendMode.STEER -> Delivery.Steer
+            null -> null
+        }
+        sendModeState = sendModeState.applyResolved(resolvedDelivery, request.generation, hostId)
+    }
+
+    fun chooseDelivery(next: Delivery) {
+        val chosen = sendModeState.forHost(hostId).choose(next)
+        sendModeState = chosen
+        if (next != Delivery.Queue && next != Delivery.Steer) return
+        val generation = chosen.generation
+        scope.launch {
+            val mode = if (next == Delivery.Queue) uniffi.zeron_core.SendMode.QUEUE else uniffi.zeron_core.SendMode.STEER
+            val saved = runCatching { handle.setSendMode(mode) }.getOrNull() ?: return@launch
+            val effective = if (saved == uniffi.zeron_core.SendMode.QUEUE) Delivery.Queue else Delivery.Steer
+            sendModeState = sendModeState.applyPersisted(effective, generation, hostId)
+        }
     }
     // Read the host's provider catalog so mid-turn steering is known, not
     // only when the picker happens to open between turns (#494).
@@ -230,6 +299,7 @@ fun Composer(
         if (!beforeSend()) return
         val body = draft.encoded()
         try {
+            val delivery = currentSendMode.delivery
             val effective = if (running) delivery.whileBusy(canSteer) else delivery
             val queued = running && effective == Delivery.Queue
             if (delivery == Delivery.Interrupt && running) handle.interrupt()
@@ -248,7 +318,9 @@ fun Composer(
             model.drafts.save(c.chatId, "")
             error = null
             // Stop-and-send is one-shot; Queue/Steer is the person's choice.
-            if (delivery == Delivery.Interrupt) delivery = resolvedDelivery
+            if (delivery == Delivery.Interrupt) {
+                sendModeState = sendModeState.forHost(hostId).afterInterrupt()
+            }
             // An immediate send gets the runway; one queued behind a live turn
             // takes it over once its bubble lands.
             if (queued) transcript.expectQueuedTurn() else transcript.beginOwnTurn()
@@ -304,7 +376,7 @@ fun Composer(
             attach = editingId == null,
             focusRequester = focus,
         ) {
-            if (running && editingId == null) DeliveryChip(delivery, canSteer) { deliveryChosen = true; delivery = it }
+            if (running && editingId == null) DeliveryChip(currentSendMode.delivery, canSteer) { chooseDelivery(it) }
             SessionChips(client, c, row, onOpenPicker = { picker = true })
         }
     }

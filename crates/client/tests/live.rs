@@ -21,7 +21,9 @@ use zeron_doc::{
     MessagePart, RegistryDoc, SessionCommandPayload, SessionCommandStatus, SessionDoc,
     SessionMessageEntry,
 };
-use zeron_proto::{Chat, ChatConfig, Device, HarnessId, SandboxLevel, Space};
+use zeron_proto::{
+    Chat, ChatConfig, Device, HarnessId, SandboxLevel, SendMode, SendModeStatus, Space,
+};
 use zeron_sync::RegistryClient;
 
 const HOST: &str = "dev-mac";
@@ -556,6 +558,7 @@ struct HostService {
     chunks: Mutex<std::collections::BTreeMap<(String, u64), String>>,
     committed: Mutex<Vec<(String, String, Vec<u8>)>>,
     spaces: Mutex<Vec<String>>,
+    send_mode: Mutex<Option<SendMode>>,
 }
 
 const HOST_IMAGE: &str = "/Users/dev/.zeron/uploads/host.png";
@@ -628,6 +631,17 @@ impl zeron_rpc::RpcService for HostService {
                     .unwrap()
                     .push(params["spaceId"].as_str().unwrap_or_default().to_owned());
                 json!({ "ok": true })
+            }
+            m::GET_SEND_MODE => {
+                serde_json::to_value(SendModeStatus::of(*self.send_mode.lock().unwrap())).unwrap()
+            }
+            m::SET_SEND_MODE => {
+                let mode: Option<SendMode> = serde_json::from_value(
+                    params.get("mode").cloned().unwrap_or(serde_json::Value::Null),
+                )
+                .map_err(|error| zeron_rpc::RpcError::Failed(error.to_string()))?;
+                *self.send_mode.lock().unwrap() = mode;
+                serde_json::to_value(SendModeStatus::of(mode)).unwrap()
             }
             m::WATCH_CHECKOUT_CHANGE_REQUEST => {
                 let item = json!({
@@ -767,6 +781,27 @@ async fn host_rpcs_ride_the_device_relay() {
         assert!(start.elapsed() < Duration::from_secs(5));
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // Send mode persists through the shared host API (`SetSendMode`) and a
+    // reload reads it back from the host (`GetSendMode`), issues #494/#614.
+    let s = session.clone();
+    let saved =
+        zeron_client::runtime::run(async move { s.set_send_mode(SendMode::Queue).await })
+            .await
+            .unwrap();
+    assert_eq!(saved, SendMode::Queue);
+    assert_eq!(*service.send_mode.lock().unwrap(), Some(SendMode::Queue));
+    let s = session.clone();
+    assert_eq!(
+        zeron_client::runtime::run(async move { Ok(s.send_mode().await) }).await.unwrap(),
+        SendMode::Queue,
+        "a fresh read follows the persisted host setting"
+    );
+    let s = session.clone();
+    let saved =
+        zeron_client::runtime::run(async move { s.set_send_mode(SendMode::Steer).await })
+            .await
+            .unwrap();
+    assert_eq!(saved, SendMode::Steer);
     session
         .send(SendRequest {
             text: "look at this".into(),

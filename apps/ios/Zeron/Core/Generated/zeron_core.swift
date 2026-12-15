@@ -4545,6 +4545,14 @@ public protocol SessionHandleProtocol: AnyObject, Sendable {
     func sendQueuedNow(id: String) async throws  -> Bool
     
     /**
+     * Persist this chat's device send mode on its host (`SetSendMode`), then
+     * answer what the chat resolves to after the write: the bot's own row,
+     * the host's new setting, then the built-in default. Errors when the host
+     * cannot be reached or refuses, leaving the previous setting alone.
+     */
+    func setSendMode(mode: SendMode) async throws  -> SendMode
+    
+    /**
      * A transcript view is on/off screen (marks seen on attach).
      */
     func setViewAttached(attached: Bool) 
@@ -4963,6 +4971,28 @@ open func sendQueuedNow(id: String)async throws  -> Bool  {
             completeFunc: ffi_zeron_mobile_rust_future_complete_i8,
             freeFunc: ffi_zeron_mobile_rust_future_free_i8,
             liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+    /**
+     * Persist this chat's device send mode on its host (`SetSendMode`), then
+     * answer what the chat resolves to after the write: the bot's own row,
+     * the host's new setting, then the built-in default. Errors when the host
+     * cannot be reached or refuses, leaving the previous setting alone.
+     */
+open func setSendMode(mode: SendMode)async throws  -> SendMode  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_zeron_mobile_fn_method_sessionhandle_set_send_mode(
+                        self.uniffiCloneHandle(),FfiConverterTypeSendMode_lower(mode)
+                )
+            },
+            pollFunc: ffi_zeron_mobile_rust_future_poll_rust_buffer,
+            completeFunc: ffi_zeron_mobile_rust_future_complete_rust_buffer,
+            freeFunc: ffi_zeron_mobile_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeSendMode_lift,
             errorHandler: FfiConverterTypeCoreError_lift
         )
 }
@@ -25538,6 +25568,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_send_queued_now() != 62831) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_sessionhandle_set_send_mode() != 15992) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_sessionhandle_set_view_attached() != 11843) {

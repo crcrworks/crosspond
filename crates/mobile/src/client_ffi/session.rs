@@ -35,6 +35,15 @@ impl From<zeron_proto::SendMode> for SendMode {
     }
 }
 
+impl From<SendMode> for zeron_proto::SendMode {
+    fn from(mode: SendMode) -> Self {
+        match mode {
+            SendMode::Queue => Self::Queue,
+            SendMode::Steer => Self::Steer,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct OutgoingAttachment {
     pub name: String,
@@ -655,6 +664,16 @@ impl SessionHandle {
         on_runtime(async move { Ok(inner.send_mode().await.into()) })
             .await
             .unwrap_or(SendMode::Steer)
+    }
+
+    /// Persist this chat's device send mode on its host (`SetSendMode`), then
+    /// answer what the chat resolves to after the write: the bot's own row,
+    /// the host's new setting, then the built-in default. Errors when the host
+    /// cannot be reached or refuses, leaving the previous setting alone.
+    pub async fn set_send_mode(&self, mode: SendMode) -> CoreResult<SendMode> {
+        let inner = self.inner.clone();
+        let mode: zeron_proto::SendMode = mode.into();
+        on_runtime(async move { Ok(inner.set_send_mode(mode).await?.into()) }).await
     }
 
     /// The reply target for a transcript entry the person chose Reply on: the

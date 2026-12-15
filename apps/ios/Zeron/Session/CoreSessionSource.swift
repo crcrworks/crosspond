@@ -15,10 +15,10 @@ final class CoreSessionSource: SessionSource {
         didSet {
             guard hostDevice != oldValue else { return }
             connectVisuals()
-            // A host change re-reads the mode: until it answers, the built-in
-            // default, never the previous host's choice.
-            sendModeDevice = ""
-            preferredDelivery = .steer
+            // A host change clears the latch and in-flight generation: the
+            // previous host's read can no longer keep the new host from being
+            // asked, and the built-in default answers until it does (#614).
+            sendMode.hostChanged(hostDevice)
         }
     }
     /// Between turns, on a host that switches providers, the model menu
@@ -27,11 +27,9 @@ final class CoreSessionSource: SessionSource {
     private var hostSwitchesProviders = false
     private var turnRunning = false
     /// The send mode this chat resolved to (bot row over host setting over the
-    /// built-in default), and the host it was read for: one read per host, so
-    /// a composer send never waits on an RPC.
-    private var preferredDelivery: DeliveryMode = .steer
-    private var sendModeDevice = ""
-    private var sendModeLoading = false
+    /// built-in default): one read per host, so a composer send never waits on
+    /// an RPC, and a host change resets it before the new read answers.
+    private var sendMode = SendModeReadState()
     /// The host's providers, read ahead: a menu whose top level waits on the
     /// host doesn't open until it answers.
     private var hostHarnesses: [HarnessInfo] = []
@@ -136,20 +134,19 @@ final class CoreSessionSource: SessionSource {
         next.hostOffline = hostOffline
         next.running = c.live.turnRunning && c.live.canInterrupt
         next.canSteer = c.host.capabilities.midTurnSteering ?? false
-        next.preferredDelivery = preferredDelivery
+        next.preferredDelivery = sendMode.preferred
         // The mode is read once per host (ADR 0075, issue #494): the bot's row
         // over that device's setting, over the core's Steer default.
-        if !hostDevice.isEmpty, sendModeDevice != hostDevice, !sendModeLoading {
-            sendModeDevice = hostDevice
-            sendModeLoading = true
+        if let token = sendMode.beginRead() {
             let device = hostDevice
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let mode = await self.handle.sendMode()
-                self.sendModeLoading = false
-                guard self.hostDevice == device else { return }
-                self.preferredDelivery = mode == .queue ? .queue : .steer
-                self.onChange?()
+                let delivery: DeliveryMode = mode == .queue ? .queue : .steer
+                if self.sendMode.finishRead(delivery, token: token, host: device) {
+                    self.chrome.preferredDelivery = self.sendMode.preferred
+                    self.onChange?()
+                }
             }
         }
         next.placeholder = "Message \(row?.harnessLabel ?? "the agent")"
@@ -233,6 +230,30 @@ final class CoreSessionSource: SessionSource {
         if next != chrome {
             chrome = next
             onChange?()
+        }
+    }
+
+    func setPreferredDelivery(_ mode: DeliveryMode) {
+        guard mode == .queue || mode == .steer else { return }
+        let token = sendMode.choose(mode)
+        if chrome.preferredDelivery != mode {
+            chrome.preferredDelivery = mode
+            onChange?()
+        }
+        let host = hostDevice
+        guard !host.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let saved = try? await self.handle.setSendMode(mode: mode == .queue ? .queue : .steer) else {
+                // Unreachable host: the choice still holds for this session.
+                return
+            }
+            let effective: DeliveryMode = saved == .queue ? .queue : .steer
+            if self.sendMode.finishPersist(effective, token: token, host: host),
+               self.chrome.preferredDelivery != self.sendMode.preferred {
+                self.chrome.preferredDelivery = self.sendMode.preferred
+                self.onChange?()
+            }
         }
     }
 

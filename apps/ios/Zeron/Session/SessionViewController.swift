@@ -181,6 +181,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             if queued { self.list.expectQueuedTurn() } else { self.list.beginOwnTurn() }
             return .sent
         }
+        composer.onDeliveryChange = { [weak self] mode in self?.source.setPreferredDelivery(mode) }
         composer.onStop = { [weak self] in self?.source.stop() }
         composer.text = Drafts.load(chatId)
         composer.mentionSearch = { [weak self] q in

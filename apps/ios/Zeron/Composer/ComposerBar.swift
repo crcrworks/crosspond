@@ -70,6 +70,8 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
     }
 
     var onSend: ((String, [StagedImage], DeliveryMode) -> SendResult)?
+    /// The person picked a persistent Queue/Steer preference (not stop-and-send).
+    var onDeliveryChange: ((DeliveryMode) -> Void)?
     var onStop: (() -> Void)?
     var attachMenu: (() -> UIMenu)?
     var onChipTap: ((String, UIView) -> Void)?
@@ -680,10 +682,10 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         // Long-press offers the other delivery modes mid-turn.
         if action == .queue {
             var items: [UIMenuElement] = [
-                UIAction(title: "Queue for next turn", image: UIImage(systemName: "text.line.last.and.arrowtriangle.forward")) { [weak self] _ in self?.send(.queue) },
+                UIAction(title: "Queue for next turn", image: UIImage(systemName: "text.line.last.and.arrowtriangle.forward")) { [weak self] _ in self?.choose(.queue) },
             ]
             if canSteer {
-                items.append(UIAction(title: "Steer now", subtitle: "Deliver into the running turn", image: UIImage(systemName: "arrow.turn.down.right")) { [weak self] _ in self?.send(.steer) })
+                items.append(UIAction(title: "Steer now", subtitle: "Deliver into the running turn", image: UIImage(systemName: "arrow.turn.down.right")) { [weak self] _ in self?.choose(.steer) })
             }
             items.append(UIAction(title: "Stop and send", image: UIImage(systemName: "stop.circle"), attributes: .destructive) { [weak self] _ in self?.send(.interrupt) })
             actionButton.menu = UIMenu(title: "While the agent works", children: items)
@@ -703,6 +705,13 @@ final class ComposerBar: UIView, UITextViewDelegate, UIGestureRecognizerDelegate
         case .queue:
             send(preferredDelivery.whileBusy(canSteer: canSteer))
         }
+    }
+
+    private func choose(_ mode: DeliveryMode) {
+        guard mode == .queue || mode == .steer else { return send(mode) }
+        preferredDelivery = mode
+        onDeliveryChange?(mode)
+        send(mode)
     }
 
     private func send(_ mode: DeliveryMode) {
