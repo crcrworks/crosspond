@@ -549,7 +549,10 @@ local bots = ui.computed(function(): { any }
 		-- could have more than one chat: only the one its row names is a chat
 		-- the person talks in, and that is read here too. A "thread" or a
 		-- "background" chat is never one — a legacy thread would otherwise be
-		-- listed as a conversation, and the background chat is machinery.)
+		-- listed as a conversation, and the background chat is machinery. A
+		-- row that names a device carries only that device's chats (issue
+		-- #618): a bot id can be shared across devices, as the Settings bot's
+		-- is; a legacy row with no device keeps the unscoped read.)
 		local seen: { [string]: boolean } = {}
 		for _, c in now.chats do
 			-- (A chat of its by kind, or the one a legacy row still names when
@@ -557,7 +560,8 @@ local bots = ui.computed(function(): { any }
 			-- the bot's by being the conversation its row points at.)
 			local theirs = (c.bot == b.id and c.bot_kind == "chat")
 				or (c.bot_kind == nil and c.id == b.conversation)
-			if theirs and not seen[c.id] then
+			local on_device = b.device == nil or b.device == "" or c.device == b.device
+			if theirs and on_device and not seen[c.id] then
 				seen[c.id] = true
 				table.insert(row.chats, entry(c))
 			end

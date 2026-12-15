@@ -335,6 +335,15 @@ function M.live_bot(id: string?): sessions.Bot?
 	return nil
 end
 
+-- Whether a chat stands on the bot row's own device (issue #618): a bot id can
+-- be shared across devices — the built-in Settings bot is `settings` on every
+-- one — so another device's chats are not this row's. A row whose device is
+-- not stated (modern rows always state it; a legacy row may not) keeps the
+-- unscoped read.
+local function on_bot_device(c: sessions.Chat, b: sessions.Bot): boolean
+	return b.device == nil or b.device == "" or c.device == b.device
+end
+
 -- The chat a `+` on a bot opens (issue #212): the newest of the chats it
 -- made that has nothing said in it yet, nil when there is none to reuse. One
 -- implementation for the sidebar's `+` and the Dashboard's, so pressing either
@@ -342,13 +351,13 @@ end
 -- no main conversation to leave out: `chats_of` lists only the ones the person
 -- talks to the bot in, and an empty one of those is exactly what `+` reuses.
 --
--- Only a chat on the bot row's own device (`b.device`) can be reused (issue
--- #605): a bot id can be shared across devices — the built-in Settings bot
--- is `settings` on every one — so another device's empty chat (archived or
--- not) must never be opened from this row. A row whose device is not stated
--- (one written before it was) keeps the old unscoped read. An own-device
--- archived empty chat is still reused, as it was: archiving it does not
--- change that it is this device's chat to open.
+-- Only a chat on the bot row's own device (`b.device`) can be reused (issues
+-- #605, #618): a bot id can be shared across devices — the built-in Settings
+-- bot is `settings` on every one — so another device's empty chat (archived or
+-- not) must never be opened from this row. `chats_of` scopes its chats to the
+-- row's device, and a row whose device is not stated keeps the old unscoped
+-- read. An own-device archived empty chat is still reused, as it was:
+-- archiving it does not change that it is this device's chat to open.
 function M.empty_chat(b: sessions.Bot?): sessions.Chat?
 	if b == nil then
 		return nil
@@ -356,7 +365,7 @@ function M.empty_chat(b: sessions.Bot?): sessions.Chat?
 	local newest: sessions.Chat? = nil
 	local newest_at = -1
 	for _, c in M.chats_of(b) do
-		if c.empty == true and (b.device == nil or b.device == "" or c.device == b.device) then
+		if c.empty == true then
 			local at = c.created or 0
 			if newest == nil or at > newest_at then
 				newest, newest_at = c, at
@@ -384,7 +393,9 @@ end
 -- moved (the id as the tiebreak) — the rule the sidebar's branch reads them by
 -- (issue #259), reused here so the Dashboard and the tree agree. There is no
 -- main conversation among them (issue #425's Phase 3): the row is the bot, and
--- what its own chats are is said by each chat's kind.
+-- what its own chats are is said by each chat's kind. When the bot row names a
+-- device, only that device's chats are its own (issue #618); a row with no
+-- device keeps the unscoped read.
 function M.chats_of(b: sessions.Bot): { sessions.Chat }
 	local now = sessions.now:get()
 	local out: { sessions.Chat } = {}
@@ -396,12 +407,12 @@ function M.chats_of(b: sessions.Bot): { sessions.Chat }
 		end
 	end
 	for _, c in now.chats or {} do
-		if (c :: any).bot == b.id and is_person_chat(c, b) then
+		if (c :: any).bot == b.id and is_person_chat(c, b) and on_bot_device(c, b) then
 			add(c)
 		end
 	end
 	for _, c in now.archived or {} do
-		if (c :: any).bot == b.id and is_person_chat(c, b) then
+		if (c :: any).bot == b.id and is_person_chat(c, b) and on_bot_device(c, b) then
 			add(c)
 		end
 	end

@@ -1063,6 +1063,54 @@ ui.command {
 		publish()
 	end,
 }
+-- Another device's non-empty chat under the same bot id (issue #618): the
+-- Settings shape — one bot id on two devices — where the other device's chat
+-- and its work must not appear in this device's sidebar branch, Dashboard
+-- Conversations or work scope. Umi's row here is on "mac"; the chat and the
+-- thread and task it carries sit on "box".
+ui.command {
+	id = "fixture.bot_foreign_chat",
+	title = "Fixture: a bot with another device's non-empty chat",
+	run = function()
+		if not find("bot-umi-foreign") then
+			table.insert(model.chats, {
+				id = "bot-umi-foreign",
+				title = "Foreign device chat",
+				project = "borealis",
+				device = "box",
+				status = "input",
+				updated = NOW,
+				created = NOW,
+				agent = "claude",
+				bot = "umi",
+				bot_kind = "chat",
+			})
+		end
+		local threads = require("@account/bot_threads")
+		local tasks = require("@account/tasks")
+		threads.seed("bot-umi-foreign", {
+			{ id = "t-foreign", bot = "umi", chat = "bot-umi-foreign-t1", parent = "bot-umi-foreign", turn = "xf", title = "Foreign thread", brief = "From box", device = "box", status = "running", created = NOW - 600, updated = NOW - 30, settled = 0 },
+		})
+		tasks.seed("bot-umi-foreign", {
+			{ id = "k-foreign", bot = "umi", chat = "bot-umi-foreign", title = "Foreign task", status = "open", open = true, criteria = {}, threads = {}, created = NOW - 400, updated = NOW - 300, closed = 0 },
+		})
+		publish()
+	end,
+}
+-- A legacy bot row with no device (issue #618): a row written before bots
+-- carried a device keeps the unscoped read, so its chats still list.
+ui.command {
+	id = "fixture.bot_legacy_row",
+	title = "Fixture: a legacy bot row with no device",
+	run = function()
+		for _, b in model.bots do
+			if b.id == "umi" then
+				b.device = ""
+			end
+		end
+		publish()
+	end,
+}
 -- A bot created after issue #425's Phase 3: `CreateBot` makes no chat, and
 -- `OpenBotConversation` no longer mints one, so its row has no `conversation`
 -- at all. Its automations still have to be read — they run in its background
