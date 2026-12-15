@@ -713,7 +713,7 @@ fn bench_layout_passes() {
             continuation_of: None,
             duration_ms: None,
         }));
-        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None, bot_id: None };
+        w.input = TranscriptInput { entries: e, pending: vec![], working: true, working_since_ms: None, streaming: true, workspace: None, bot_id: None, chat_id: None, threads: Vec::new() };
         let t = Instant::now();
         w.pass();
         total += t.elapsed();
@@ -1985,4 +1985,153 @@ fn a_reply_links_when_its_target_arrives_later() {
     let d = late.display(0).unwrap();
     assert!(d.links.iter().any(|l| l.url == "zeron-entry://jump?id=u1"), "{:?}", d.links);
     assert_eq!(late.index_of_entry("u1".into()), Some(2));
+}
+
+// ---- G2: thread chips at the foot of the reply that handed work out --------
+
+fn answered_entry(id: &str, body: &str, answers: &str) -> Arc<zeron_doc::schema::SessionMessageEntry> {
+    let mut e = (*entry(id, MessageRole::Assistant, vec![text("t0", body)], None)).clone();
+    e.answers = Some(answers.into());
+    Arc::new(e)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn thread(
+    id: &str,
+    parent_chat: &str,
+    parent_turn: &str,
+    chip_chat: Option<&str>,
+    chip_turn: Option<&str>,
+    child: &str,
+    title: &str,
+    status: &str,
+) -> ThreadChip {
+    ThreadChip {
+        thread_id: id.into(),
+        parent_chat_id: parent_chat.into(),
+        parent_turn_id: parent_turn.into(),
+        chip_chat_id: chip_chat.map(str::to_owned),
+        chip_turn_id: chip_turn.map(str::to_owned),
+        child_chat_id: child.into(),
+        title: title.into(),
+        brief: format!("{title} brief"),
+        status: status.into(),
+    }
+}
+
+/// A thread spawned by a turn is a chip at the foot of that turn's first
+/// reply (not the prompt, not a later reply in the same turn), and tapping it
+/// opens its child chat. A settled thread keeps its chip.
+#[test]
+fn a_thread_chip_rides_the_first_reply_of_its_turn() {
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![
+            entry("u1", MessageRole::User, vec![text("t0", "run the tests")], None),
+            answered_entry("a1", "Started the tests.", "u1"),
+            answered_entry("a2", "Still waiting on it.", "u1"),
+        ],
+        chat_id: Some("chat-main".into()),
+        threads: vec![thread("t1", "chat-main", "u1", None, None, "chat-child", "zgx ui tests", "running")],
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let chips: Vec<u32> = (0..frame.row_count())
+        .filter(|i| frame.placement(*i).unwrap().kind == RowKind::ThreadChip)
+        .collect();
+    assert_eq!(chips.len(), 1, "one chip, on the turn's first reply");
+    let chip = frame.display(chips[0]).unwrap();
+    assert!(chip.text.contains("zgx ui tests"), "{}", chip.text);
+    assert!(chip.links.iter().any(|l| l.url == "zeron-chat://open?id=chat-child"), "{:?}", chip.links);
+    // The reply it rides is the first assistant entry, above the second.
+    let reply = frame.index_of_entry("a1".into()).unwrap();
+    let later = frame.index_of_entry("a2".into()).unwrap();
+    assert!(chips[0] > reply && chips[0] < later, "chip sits at the first reply's foot");
+    // Tapping the pill's link area hits the child chat; the chip is a pill.
+    assert!(chip.boxes.iter().any(|b| b.color == display::ColorRole::ChipBackground));
+    assert!(chip.links[0].w > 0.0 && chip.links[0].h > 0.0);
+}
+
+/// A settled thread stays readable with its state word; a chip anchored to a
+/// conversation turn (`chip_chat` / `chip_turn`) stands there even when the
+/// thread is parented to the chat that did the work (a reviewer).
+#[test]
+fn a_settled_or_anchored_thread_chip_stands_on_its_chat_turn() {
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![answered_entry("a1", "Handed off the review.", "u3")],
+        chat_id: Some("chat-main".into()),
+        threads: vec![
+            thread("done", "chat-main", "u1", None, None, "chat-done", "Done task", "completed"),
+            thread("review", "chat-impl", "u9", Some("chat-main"), Some("u3"), "chat-review", "Review", "awaitingInput"),
+        ],
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let chips: Vec<_> = (0..frame.row_count())
+        .map(|i| frame.display(i).unwrap())
+        .filter(|d| d.copy_text == "Done task" || d.copy_text == "Review" || d.text.contains("Review"))
+        .collect();
+    assert!(!chips.is_empty());
+    let all: String = chips.iter().map(|d| d.text.clone()).collect();
+    // The completed thread's own turn is not in this transcript; only the
+    // anchored reviewer stands here, with its state word.
+    assert!(!all.contains("Done task"), "a chip for another turn is not drawn here: {all}");
+    assert!(all.contains("Review"), "{all}");
+    assert!(all.contains("Awaiting Input"), "{all}");
+
+    // A settled thread's chip stays once its reply exists.
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: vec![answered_entry("a1", "Finished.", "u1")],
+        chat_id: Some("chat-main".into()),
+        threads: vec![thread("done", "chat-main", "u1", None, None, "chat-done", "Done task", "completed")],
+        ..Default::default()
+    };
+    let frame = w.pass();
+    let chip = (0..frame.row_count())
+        .map(|i| frame.display(i).unwrap())
+        .find(|d| d.copy_text == "Done task")
+        .expect("settled chip remains");
+    assert!(chip.text.contains("Done"), "{}", chip.text);
+    assert!(chip.links.iter().any(|l| l.url == "zeron-chat://open?id=chat-done"));
+}
+
+/// Updating a thread's status or title rebuilds its chip in place; a chip
+/// anchored to another chat is not drawn here.
+#[test]
+fn a_thread_chip_moves_when_its_status_moves() {
+    let entries = vec![answered_entry("a1", "Started it.", "u1")];
+    let mut w = worker(390.0);
+    w.input = TranscriptInput {
+        entries: entries.clone(),
+        chat_id: Some("chat-main".into()),
+        threads: vec![thread("t1", "chat-main", "u1", None, None, "chat-child", "Build", "running")],
+        ..Default::default()
+    };
+    let first = w.pass();
+    let ix = (0..first.row_count())
+        .find(|i| first.placement(*i).unwrap().kind == RowKind::ThreadChip)
+        .expect("a chip");
+    let before = first.display(ix).unwrap();
+    assert_eq!(before.copy_text, "Build");
+    assert!(!before.text.contains("Failed"), "{}", before.text);
+
+    w.input = TranscriptInput {
+        entries,
+        chat_id: Some("chat-main".into()),
+        threads: vec![
+            thread("t1", "chat-main", "u1", None, None, "chat-child", "Build", "failed"),
+            thread("other", "chat-else", "u1", Some("chat-else"), None, "chat-other", "Elsewhere", "running"),
+        ],
+        ..Default::default()
+    };
+    let second = w.pass();
+    let chips: Vec<u32> = (0..second.row_count())
+        .filter(|i| second.placement(*i).unwrap().kind == RowKind::ThreadChip)
+        .collect();
+    assert_eq!(chips.len(), 1, "the other chat's chip is not drawn");
+    let after = second.display(chips[0]).unwrap();
+    assert!(after.text.contains("Failed"), "{}", after.text);
+    assert_ne!(before.version, after.version);
 }

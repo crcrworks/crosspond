@@ -43,6 +43,8 @@ pub enum RowKind {
     Automation,
     /// A bot conversation's machinery, folded to one openable line.
     Backstage,
+    /// A thread the bot started from the turn above, at its message's foot.
+    ThreadChip,
 }
 
 /// A user message awaiting its host echo (client-minted id = the echo's id).
@@ -50,6 +52,23 @@ pub enum RowKind {
 pub struct PendingUser {
     pub id: String,
     pub text: String,
+}
+
+/// A thread a bot started (`ListBotThreads`), as the transcript draws its chip
+/// and matches it to the turn that handed the work out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadChip {
+    pub thread_id: String,
+    pub parent_chat_id: String,
+    pub parent_turn_id: String,
+    pub chip_chat_id: Option<String>,
+    pub chip_turn_id: Option<String>,
+    pub child_chat_id: String,
+    pub title: String,
+    pub brief: String,
+    /// Wire status (`queued`, `running`, `awaitingInput`, `completed`,
+    /// `failed`, `cancelled`).
+    pub status: String,
 }
 
 /// What the row builder reads from a session snapshot.
@@ -67,6 +86,12 @@ pub struct TranscriptInput {
     /// The bot whose own conversation this is (the chat row's bot id): `Some`
     /// only there, where machinery folds backstage and turns group by speaker.
     pub bot_id: Option<String>,
+    /// The chat whose transcript this is, for a thread chip's `chipChatId`
+    /// anchor.
+    pub chat_id: Option<String>,
+    /// The threads whose chips may stand in this chat, as the host's ledger
+    /// has them now. Rows are rebuilt when their status or title moves.
+    pub threads: Vec<ThreadChip>,
 }
 
 /// The link an agent message's sender caption opens: that chat.
@@ -189,6 +214,19 @@ pub(crate) struct BackstageItem {
     pub text: PText,
 }
 
+/// One thread chip at the foot of the bot's reply that handed the work out.
+pub(crate) struct ThreadChipRow {
+    pub text: PText,
+    pub icon: Option<ThreadChipIcon>,
+    /// The child chat's `zeron-chat://` link.
+    pub open: String,
+}
+
+pub(crate) enum ThreadChipIcon {
+    Spinner,
+    Symbol(&'static str, ColorRole),
+}
+
 // Cores are built once and shared behind Arc; boxing variants only adds a hop.
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Content {
@@ -208,6 +246,7 @@ pub(crate) enum Content {
     BotReply(BotReplyCard),
     Automation(AutomationCard),
     Backstage(Backstage),
+    ThreadChip(ThreadChipRow),
 }
 
 /// A width-independent row: identity, top gap class and prepared content.
@@ -357,6 +396,7 @@ impl RowBuilder {
         let mut live_entries: HashSet<&str> = HashSet::with_capacity(input.entries.len());
         let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
+        let mut seen_turns: HashSet<String> = HashSet::new();
         for entry in &input.entries {
             // A collaboration thread runs several bots in one chat, so an entry
             // the engine stamped with its speaker groups under that member, not
@@ -372,7 +412,26 @@ impl RowBuilder {
                 .or_else(|| own_bot.clone());
             live_entries.insert(entry.id.as_str());
             let first = out.is_empty();
-            let sig = self.entry_sig(entry, first, prev_role, input.workspace.as_deref(), bot.as_ref(), &loaded);
+            // A thread chip rides the first reply of the turn that handed the
+            // work out (its assistant entry's `answers`), never the prompt it
+            // answered. A turn's later replies do not repeat it.
+            let chips: Vec<&ThreadChip> = if entry.role == MessageRole::Assistant {
+                entry
+                    .answers
+                    .as_deref()
+                    .filter(|turn| !turn.is_empty())
+                    .map(|turn| {
+                        if seen_turns.insert(turn.to_owned()) {
+                            thread_chips_for(turn, input.chat_id.as_deref(), &input.threads)
+                        } else {
+                            Vec::new()
+                        }
+                    })
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let sig = self.entry_sig(entry, first, prev_role, input.workspace.as_deref(), bot.as_ref(), &loaded, &chips);
             let reuse = self
                 .entries
                 .get(&entry.id)
@@ -388,7 +447,7 @@ impl RowBuilder {
                     rows
                 }
                 None => {
-                    let rows = self.entry_rows(ctx, entry, first, prev_role, bot.as_ref(), input.workspace.as_deref(), &loaded, &mut live_parts);
+                    let rows = self.entry_rows(ctx, entry, first, prev_role, bot.as_ref(), input.workspace.as_deref(), &loaded, &mut live_parts, &chips);
                     self.entries.insert(
                         entry.id.clone(),
                         EntryState {
@@ -467,6 +526,7 @@ impl RowBuilder {
     /// named), whether a reply's target is loaded (which decides its link), and
     /// what the workspace says about the bots the entry names (a rename, the
     /// conversation a card opens).
+    #[allow(clippy::too_many_arguments)]
     fn entry_sig(
         &self,
         entry: &SessionMessageEntry,
@@ -475,12 +535,23 @@ impl RowBuilder {
         workspace: Option<&WorkspaceSnapshot>,
         bot: Option<&BotConv>,
         loaded: &HashSet<&str>,
+        chips: &[&ThreadChip],
     ) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut base = std::collections::hash_map::DefaultHasher::new();
         ((first as u64) | ((prev.map_or(0, |r| r as u64 + 1)) << 1)).hash(&mut base);
         bot.map(|b| (b.name.as_str(), b.handle.as_str())).hash(&mut base);
         entry.reply_to.as_ref().map(|r| (r.id.as_str(), loaded.contains(r.id.as_str()))).hash(&mut base);
+        for chip in chips {
+            (
+                chip.thread_id.as_str(),
+                chip.title.as_str(),
+                chip.brief.as_str(),
+                chip.status.as_str(),
+                chip.child_chat_id.as_str(),
+            )
+                .hash(&mut base);
+        }
         for part in &entry.parts {
             let bot_id = match part {
                 MessagePart::BotReply { bot_id, .. } | MessagePart::Automation { bot_id, .. } => bot_id,
@@ -543,6 +614,7 @@ impl RowBuilder {
         workspace: Option<&WorkspaceSnapshot>,
         loaded: &HashSet<&str>,
         live_parts: &mut HashSet<String>,
+        chips: &[&ThreadChip],
     ) -> Vec<Placed> {
         let mut rows: Vec<Placed> = Vec::new();
         let gap_for = |rows: &Vec<Placed>, heading: bool| {
@@ -794,6 +866,10 @@ impl RowBuilder {
             }
         }
         flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, true);
+        for chip in chips {
+            let gap = if rows.is_empty() { gap_for(&rows, false) } else { Gap::Block };
+            rows.push(Placed { core: Arc::new(thread_chip_row(ctx, &entry.id, chip)), gap });
+        }
         rows
     }
 
@@ -1787,6 +1863,97 @@ pub(crate) fn column_width(px: Px, width: f32) -> f32 {
     (width - px.v(MARGIN_X) * 2.0).clamp(40.0, px.v(READING_WIDTH))
 }
 
+/// The threads whose chips belong at the foot of `turn` in `chat_id`: the
+/// turn that spawned them, or — a run's reviewer, parented to the chat that
+/// did the work — the `chipTurnId` anchor that names the conversation turn
+/// which handed the stage out (issue #352).
+fn thread_chips_for<'a>(turn: &str, chat_id: Option<&str>, threads: &'a [ThreadChip]) -> Vec<&'a ThreadChip> {
+    threads
+        .iter()
+        .filter(|thread| {
+            let here = thread.parent_turn_id == turn
+                && chat_id.is_none_or(|chat| thread.parent_chat_id == chat);
+            let anchored = thread.chip_turn_id.as_deref() == Some(turn)
+                && thread
+                    .chip_chat_id
+                    .as_deref()
+                    .is_none_or(|chip| chat_id.is_none_or(|chat| chip == chat));
+            here || anchored
+        })
+        .collect()
+}
+
+/// A chip's name: its title, the brief's first line when the title is empty,
+/// else a plain name (a chip never reads as nothing).
+fn thread_chip_title(chip: &ThreadChip) -> String {
+    let title = chip.title.trim();
+    if !title.is_empty() {
+        return title.to_owned();
+    }
+    let brief = chip
+        .brief
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    if brief.is_empty() { "A thread".to_owned() } else { brief.chars().take(72).collect() }
+}
+
+/// A thread's state as its chip draws it: the glyph, and the word for every
+/// state but working (the ring is its word). An unknown status claims nothing.
+fn thread_chip_state(status: &str) -> (Option<ThreadChipIcon>, Option<&'static str>) {
+    match status {
+        "running" => (Some(ThreadChipIcon::Spinner), None),
+        "awaitingInput" => (
+            Some(ThreadChipIcon::Symbol("questionmark.circle.fill", ColorRole::Warning)),
+            Some("Awaiting Input"),
+        ),
+        "failed" => (
+            Some(ThreadChipIcon::Symbol("xmark.circle.fill", ColorRole::Danger)),
+            Some("Failed"),
+        ),
+        "completed" => (
+            Some(ThreadChipIcon::Symbol("checkmark.circle.fill", ColorRole::Success)),
+            Some("Done"),
+        ),
+        "cancelled" => (
+            Some(ThreadChipIcon::Symbol("xmark.circle", ColorRole::TextTertiary)),
+            Some("Stopped"),
+        ),
+        "queued" => (
+            Some(ThreadChipIcon::Symbol("clock", ColorRole::TextTertiary)),
+            Some("Queued"),
+        ),
+        _ => (None, None),
+    }
+}
+
+/// The chip at the foot of the reply that handed out a thread: its state,
+/// title and state word, opening the child chat. It stays after the thread
+/// settles — the transcript's record of what was handed out.
+fn thread_chip_row(ctx: &mut Ctx, entry_id: &str, chip: &ThreadChip) -> RowCore {
+    let title = thread_chip_title(chip);
+    let (icon, word) = thread_chip_state(&chip.status);
+    let word_text = word.map(|word| format!("  {word}"));
+    let mut pieces: Vec<(&str, Weight, f32, ColorRole)> = vec![(&title, Weight::Medium, 12.5, ColorRole::Text)];
+    if let Some(word) = word_text.as_deref() {
+        pieces.push((word, Weight::Regular, 11.5, ColorRole::TextTertiary));
+    }
+    let text = line_text(ctx, &pieces, 17.0, None);
+    RowCore {
+        key: row_key(&format!("{entry_id}#thread.{}", chip.thread_id)),
+        version: next_version(),
+        kind: RowKind::ThreadChip,
+        entry_id: Arc::from(entry_id),
+        content: Content::ThreadChip(ThreadChipRow {
+            text,
+            icon,
+            open: format!("{OPEN_CHAT_SCHEME}://open?id={}", link_id(&chip.child_chat_id)),
+        }),
+        copy_text: title,
+    }
+}
+
 /// Lays out (and optionally paints) one row at `width` (full viewport width).
 /// `visual` is a visual row's measured height (its slot's, read with the
 /// frame's version).
@@ -1884,6 +2051,7 @@ pub(crate) fn place_row(
         Content::BotReply(c) => place_bot_reply(c, px, x, top, cw, out),
         Content::Automation(a) => place_automation(a, px, x, top, cw, out),
         Content::Backstage(b) => place_backstage(b, px, x, top, cw, out),
+        Content::ThreadChip(c) => place_thread_chip(c, px, x, top, cw, out),
         Content::Image { reference } => {
             let side = px.v(IMAGE).min(cw);
             if let Some(out) = out {
@@ -2066,6 +2234,48 @@ fn place_backstage(b: &Backstage, px: Px, x: f32, top: f32, cw: f32, mut out: Op
     bottom
 }
 
+/// A thread chip: one rounded pill, its state glyph, the title and its word.
+/// The whole pill opens the thread's child chat.
+fn place_thread_chip(c: &ThreadChipRow, px: Px, x: f32, top: f32, cw: f32, mut out: Option<&mut DisplayBuilder>) -> f32 {
+    let h = px.v(24.0);
+    let pad = px.v(8.0);
+    let icon_side = px.v(13.0);
+    let gap = px.v(6.0);
+    let max_w = cw.min(px.v(300.0));
+    let icon_space = if c.icon.is_some() { icon_side + gap } else { 0.0 };
+    let max_text = (max_w - pad * 2.0 - icon_space).max(px.v(24.0));
+    let text_w = c.text.p.max_content_width().ceil().min(max_text);
+    let w = (pad * 2.0 + icon_space + text_w).min(cw);
+    if let Some(out) = out.as_deref_mut() {
+        out.fill(x, top, w, h, h / 2.0, ColorRole::ChipBackground);
+        out.hairline(x, top, w, h, h / 2.0, ColorRole::Rule);
+        let mut tx = x + pad;
+        if let Some(icon) = &c.icon {
+            let iy = top + (h - icon_side) / 2.0;
+            match icon {
+                ThreadChipIcon::Spinner => {
+                    out.widget(WidgetKind::Spinner, (tx, iy, icon_side, icon_side), None);
+                }
+                ThreadChipIcon::Symbol(name, color) => {
+                    out.widget(WidgetKind::Icon { name: (*name).into(), color: *color }, (tx, iy, icon_side, icon_side), None);
+                }
+            }
+            tx += icon_side + gap;
+        }
+        let text_y = top + (h - c.text.lh) / 2.0;
+        place_text_lines(&c.text, tx, text_y, text_w.max(1.0), 1, px, out);
+        out.links.push(super::display::LinkHit {
+            x,
+            y: top,
+            w,
+            h,
+            url: c.open.clone(),
+            scroller: None,
+        });
+    }
+    h
+}
+
 pub(crate) fn place_text_lines(t: &PText, x: f32, y: f32, width: f32, max_lines: usize, px: Px, out: &mut DisplayBuilder) -> f32 {
     let runs_before = out.runs.len();
     let links_before = out.links.len();
@@ -2220,6 +2430,7 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
             a.name.p.heap_bytes() + a.trigger.p.heap_bytes() + a.state.p.heap_bytes() + a.bot.p.heap_bytes() + a.action.as_ref().map_or(0, |(_, l)| l.p.heap_bytes())
         }
         Content::Backstage(b) => b.summary.p.heap_bytes() + b.items.iter().map(|i| i.text.p.heap_bytes()).sum::<usize>(),
+        Content::ThreadChip(c) => c.text.p.heap_bytes() + c.open.len(),
         Content::Image { reference } => reference.len(),
         Content::Working { .. } | Content::Visual(_) => 0,
     }

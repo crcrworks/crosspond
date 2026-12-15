@@ -221,7 +221,10 @@ final class BotInfoViewController: UIViewController, UICollectionViewDelegate {
         loadCount += 1
         let count = loadCount
         Task { @MainActor in
-            let threads = try? await client.listBotThreads(deviceId: deviceId, botId: botId, chatId: chat)
+            // Threads belong to the chat this sheet was opened from (its
+            // parent, or a chip anchored there), not the bot's main chat when
+            // this is an additional chat (issue #651).
+            let threads = try? await client.listBotThreads(deviceId: deviceId, botId: botId, chatId: chatId)
             let tasks = try? await client.listTasks(deviceId: deviceId, botId: botId, chatId: chat, open: true)
             let automations = try? await client.listAutomations(deviceId: deviceId, botId: botId, chatId: chat)
             let expectations = try? await client.listReplyExpectations(deviceId: deviceId, chatId: chat, includeClosed: false, limit: 100)
@@ -233,7 +236,7 @@ final class BotInfoViewController: UIViewController, UICollectionViewDelegate {
             } else {
                 self.notice = nil
             }
-            if let threads { self.threads = threads }
+            if let threads { self.threads = BotThreadFilter.threads(threads, for: self.chatId) }
             if let tasks { self.tasks = tasks }
             if let automations { self.automations = automations }
             if let expectations { self.waits = self.waitRows(from: expectations, threads: self.threads, tasks: self.tasks) }

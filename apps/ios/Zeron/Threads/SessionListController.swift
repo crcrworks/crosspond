@@ -333,9 +333,9 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
         case let .bot(id):
             openBot(id)
         case let .botChild(id):
-            // A bot's additional chat opens its transcript directly (issue
-            // #227): the bot's row is its main conversation, these are the
-            // others.
+            // A bot's chat row — its main conversation or an additional one —
+            // opens its transcript directly (issue #227, #651). The bot's own
+            // row above it is the Dashboard entry, so the two taps stay apart.
             openSession(id)
         case let .botMore(id):
             // Opens that bot's branch only; the row itself is not a place.

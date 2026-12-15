@@ -926,6 +926,19 @@ pub struct BotThreadSummary {
     pub settled_at_ms: Option<i64>,
     /// The turn queued for the result, once it was.
     pub result_turn_id: Option<String>,
+    /// Where the transcript draws this thread's chip, when that is not the
+    /// parent turn above (issue #352). Absent reads as the spawn's own place.
+    pub chip_chat_id: Option<String>,
+    pub chip_turn_id: Option<String>,
+    /// The subbot this thread runs as, when one more specific than the bot's
+    /// default worker was named at birth.
+    pub subbot_id: Option<String>,
+    /// Wire effort (`xhigh`), when the thread was given its own.
+    pub reasoning: Option<String>,
+    /// The message id of the turn the child was started with.
+    pub message_id: String,
+    /// When the row last moved.
+    pub updated_at_ms: Option<i64>,
 }
 
 /// The checkout a bot thread ran in, as its row recorded it.
@@ -958,6 +971,12 @@ impl From<&zc::BotThreadSummary> for BotThreadSummary {
             created_at_ms: t.created_at.timestamp_millis(),
             settled_at_ms: t.settled_at.map(|at| at.timestamp_millis()),
             result_turn_id: t.result_turn_id.clone(),
+            chip_chat_id: t.chip_chat_id.clone(),
+            chip_turn_id: t.chip_turn_id.clone(),
+            subbot_id: t.subbot_id.clone(),
+            reasoning: t.reasoning.clone(),
+            message_id: t.message_id.clone(),
+            updated_at_ms: t.updated_at.map(|at| at.timestamp_millis()),
         }
     }
 }
@@ -1794,25 +1813,37 @@ mod tests {
             bot_id: "ada".into(),
             parent_chat_id: "chat-ada".into(),
             parent_turn_id: "turn-7".into(),
+            chip_chat_id: Some("chat-ada".into()),
+            chip_turn_id: Some("turn-3".into()),
             child_chat_id: "chat-work".into(),
             device_id: "mac".into(),
             title: "Fix the parser".into(),
             brief: "Fix the failing parser test.".into(),
             harness: Some("claude-code".into()),
             model: None,
+            reasoning: Some("xhigh".into()),
             workspace: Some(zc::BotThreadWorkspaceRow {
                 space_id: "pond".into(),
                 name: "pond".into(),
                 path: None,
             }),
+            subbot_id: Some("sub-review".into()),
             status: "running".into(),
+            message_id: "m-1".into(),
             created_at: at("2026-11-30T00:00:00Z"),
+            updated_at: Some(at("2026-11-30T00:01:00Z")),
             settled_at: None,
             result_turn_id: None,
         };
         let row = BotThreadSummary::from(&row);
         assert_eq!(row.child_chat_id, "chat-work");
+        assert_eq!(row.chip_chat_id.as_deref(), Some("chat-ada"));
+        assert_eq!(row.chip_turn_id.as_deref(), Some("turn-3"));
+        assert_eq!(row.reasoning.as_deref(), Some("xhigh"));
+        assert_eq!(row.subbot_id.as_deref(), Some("sub-review"));
+        assert_eq!(row.message_id, "m-1");
         assert_eq!(row.created_at_ms, 1_795_996_800_000);
+        assert_eq!(row.updated_at_ms, Some(1_795_996_860_000));
         assert_eq!(row.settled_at_ms, None);
         assert_eq!(
             row.workspace.as_ref().map(|w| w.space_id.as_str()),

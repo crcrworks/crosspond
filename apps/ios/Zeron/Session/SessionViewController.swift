@@ -310,12 +310,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     // MARK: Bot activity (tasks and running child threads)
 
-    /// A bot's own conversation carries its ledger above the transcript: what
-    /// it owes (task chips) and what it is running (child threads). The rows
-    /// are #135's typed host calls; nothing here writes a task — the phone
-    /// reads, taps through, and says when the host is away.
+    /// A bot's user chat — its main conversation or an additional one — carries
+    /// its ledger above the transcript: what it owes (task chips) and the
+    /// child threads it is running (issue #651). The rows are #135's typed host
+    /// calls; nothing here writes a task — the phone reads, taps through, and
+    /// says when the host is away.
     private func setUpBotActivity() {
-        guard let row = app.row(chatId), row.isBotConversation, let botId = row.botId,
+        guard let row = app.row(chatId), row.isBotUserChat, let botId = row.botId,
               let bot = app.client?.bots().first(where: { $0.botId == botId }) else { return }
         let store = BotActivityStore(app: app, bot: bot, chatId: chatId)
         let bar = BotActivityBar()
@@ -335,6 +336,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         botBar = bar
         botHeight = height
         store.onChange = { [weak self] in self?.applyBotActivity() }
+        pushBotThreadsToTranscript()
         botTokens = [
             // The ledgers are the host's, and a turn that files a task or
             // settles a thread moves the workspace revision.
@@ -359,8 +361,16 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
     }
 
+    /// The transcript draws a chip at the foot of each reply that handed out
+    /// a thread; the store holds the threads scoped to this chat, settled incl.
+    private func pushBotThreadsToTranscript() {
+        guard let store = botStore else { return }
+        engine.setBotThreads(threads: store.snapshot.threads)
+    }
+
     private func applyBotActivity() {
         guard let store = botStore, let bar = botBar else { return }
+        pushBotThreadsToTranscript()
         let threads = store.openThreads
         bar.apply(tasks: store.openTasks, threads: threads, online: store.deviceOnline, loaded: store.snapshot.loaded)
         // A bot with nothing running on a reachable host is an ordinary
@@ -537,10 +547,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         presentCompanion(TerminalViewController(app: app, chatId: chatId, tab: tabs.first(where: \.isLive)))
     }
 
-    /// The bot whose conversation this chat is. Viewer surfaces (the info
-    /// sheet) belong to it; every chat a person started has none.
+    /// The bot whose user chat this is (main or additional, issue #651).
+    /// Viewer surfaces (the info sheet) belong to it; every chat a person
+    /// started, and every child thread, has none.
     private var botId: String? {
-        guard let row = app.row(chatId), row.isBotConversation else { return nil }
+        guard let row = app.row(chatId), row.isBotUserChat else { return nil }
         return row.botId
     }
 

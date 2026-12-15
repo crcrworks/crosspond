@@ -5904,6 +5904,14 @@ public protocol TranscriptViewProtocol: AnyObject, Sendable {
     func frame()  -> LayoutFrame
     
     /**
+     * The threads whose chips belong in this transcript, read by the app
+     * from the host's ledger (`ListBotThreads`) for the open chat. The app
+     * scopes them to the chat (parent or `chipChatId`); rows rebuild on the
+     * next frame so a thread's state moves in place.
+     */
+    func setBotThreads(threads: [BotThreadSummary]) 
+    
+    /**
      * Feed markdown fixtures directly (demo screens, benchmarks, tests).
      */
     func setDebugEntries(entries: [DebugEntry], working: Bool) 
@@ -6063,6 +6071,21 @@ open func frame() -> LayoutFrame  {
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
+}
+    
+    /**
+     * The threads whose chips belong in this transcript, read by the app
+     * from the host's ledger (`ListBotThreads`) for the open chat. The app
+     * scopes them to the chat (parent or `chipChatId`); rows rebuild on the
+     * next frame so a thread's state moves in place.
+     */
+open func setBotThreads(threads: [BotThreadSummary])  {try! rustCall() {
+        uniffiCallStatus in
+    uniffi_zeron_mobile_fn_method_transcriptview_set_bot_threads(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceTypeBotThreadSummary.lower(threads),uniffiCallStatus
+    )
+}
 }
     
     /**
@@ -8638,6 +8661,29 @@ public struct BotThreadSummary: Equatable, Hashable {
      * The turn queued for the result, once it was.
      */
     public var resultTurnId: String?
+    /**
+     * Where the transcript draws this thread's chip, when that is not the
+     * parent turn above (issue #352). Absent reads as the spawn's own place.
+     */
+    public var chipChatId: String?
+    public var chipTurnId: String?
+    /**
+     * The subbot this thread runs as, when one more specific than the bot's
+     * default worker was named at birth.
+     */
+    public var subbotId: String?
+    /**
+     * Wire effort (`xhigh`), when the thread was given its own.
+     */
+    public var reasoning: String?
+    /**
+     * The message id of the turn the child was started with.
+     */
+    public var messageId: String
+    /**
+     * When the row last moved.
+     */
+    public var updatedAtMs: Int64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8660,7 +8706,24 @@ public struct BotThreadSummary: Equatable, Hashable {
          */status: String, createdAtMs: Int64, settledAtMs: Int64?, 
         /**
          * The turn queued for the result, once it was.
-         */resultTurnId: String?) {
+         */resultTurnId: String?, 
+        /**
+         * Where the transcript draws this thread's chip, when that is not the
+         * parent turn above (issue #352). Absent reads as the spawn's own place.
+         */chipChatId: String?, chipTurnId: String?, 
+        /**
+         * The subbot this thread runs as, when one more specific than the bot's
+         * default worker was named at birth.
+         */subbotId: String?, 
+        /**
+         * Wire effort (`xhigh`), when the thread was given its own.
+         */reasoning: String?, 
+        /**
+         * The message id of the turn the child was started with.
+         */messageId: String, 
+        /**
+         * When the row last moved.
+         */updatedAtMs: Int64?) {
         self.threadId = threadId
         self.botId = botId
         self.parentChatId = parentChatId
@@ -8676,6 +8739,12 @@ public struct BotThreadSummary: Equatable, Hashable {
         self.createdAtMs = createdAtMs
         self.settledAtMs = settledAtMs
         self.resultTurnId = resultTurnId
+        self.chipChatId = chipChatId
+        self.chipTurnId = chipTurnId
+        self.subbotId = subbotId
+        self.reasoning = reasoning
+        self.messageId = messageId
+        self.updatedAtMs = updatedAtMs
     }
 
     
@@ -8708,7 +8777,13 @@ public struct FfiConverterTypeBotThreadSummary: FfiConverterRustBuffer {
                 status: FfiConverterString.read(from: &buf), 
                 createdAtMs: FfiConverterInt64.read(from: &buf), 
                 settledAtMs: FfiConverterOptionInt64.read(from: &buf), 
-                resultTurnId: FfiConverterOptionString.read(from: &buf)
+                resultTurnId: FfiConverterOptionString.read(from: &buf), 
+                chipChatId: FfiConverterOptionString.read(from: &buf), 
+                chipTurnId: FfiConverterOptionString.read(from: &buf), 
+                subbotId: FfiConverterOptionString.read(from: &buf), 
+                reasoning: FfiConverterOptionString.read(from: &buf), 
+                messageId: FfiConverterString.read(from: &buf), 
+                updatedAtMs: FfiConverterOptionInt64.read(from: &buf)
         )
     }
 
@@ -8728,6 +8803,12 @@ public struct FfiConverterTypeBotThreadSummary: FfiConverterRustBuffer {
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
         FfiConverterOptionInt64.write(value.settledAtMs, into: &buf)
         FfiConverterOptionString.write(value.resultTurnId, into: &buf)
+        FfiConverterOptionString.write(value.chipChatId, into: &buf)
+        FfiConverterOptionString.write(value.chipTurnId, into: &buf)
+        FfiConverterOptionString.write(value.subbotId, into: &buf)
+        FfiConverterOptionString.write(value.reasoning, into: &buf)
+        FfiConverterString.write(value.messageId, into: &buf)
+        FfiConverterOptionInt64.write(value.updatedAtMs, into: &buf)
     }
 }
 
@@ -19721,6 +19802,10 @@ public enum RowKind: Equatable, Hashable {
      * A bot conversation's machinery, folded to one openable line.
      */
     case backstage
+    /**
+     * A thread the bot started from the turn above, at its message's foot.
+     */
+    case threadChip
 
 
 
@@ -19765,6 +19850,8 @@ public struct FfiConverterTypeRowKind: FfiConverterRustBuffer {
         case 11: return .automation
         
         case 12: return .backstage
+        
+        case 13: return .threadChip
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -19820,6 +19907,10 @@ public struct FfiConverterTypeRowKind: FfiConverterRustBuffer {
         
         case .backstage:
             writeInt(&buf, Int32(12))
+        
+        
+        case .threadChip:
+            writeInt(&buf, Int32(13))
         
         }
     }
@@ -25667,6 +25758,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_frame() != 19133) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_zeron_mobile_checksum_method_transcriptview_set_bot_threads() != 47022) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_transcriptview_set_debug_entries() != 54762) {

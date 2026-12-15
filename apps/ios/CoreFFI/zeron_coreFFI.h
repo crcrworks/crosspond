@@ -1468,6 +1468,11 @@ void uniffi_zeron_mobile_fn_method_transcriptview_close(uint64_t ptr, RustCallSt
 uint64_t uniffi_zeron_mobile_fn_method_transcriptview_frame(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_BOT_THREADS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_BOT_THREADS
+void uniffi_zeron_mobile_fn_method_transcriptview_set_bot_threads(uint64_t ptr, RustBuffer threads, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_DEBUG_ENTRIES
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_FN_METHOD_TRANSCRIPTVIEW_SET_DEBUG_ENTRIES
 void uniffi_zeron_mobile_fn_method_transcriptview_set_debug_entries(uint64_t ptr, RustBuffer entries, int8_t working, RustCallStatus *_Nonnull out_status
@@ -3378,6 +3383,12 @@ uint16_t uniffi_zeron_mobile_checksum_method_transcriptview_close(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_FRAME
 #define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_FRAME
 uint16_t uniffi_zeron_mobile_checksum_method_transcriptview_frame(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_SET_BOT_THREADS
+#define UNIFFI_FFIDEF_UNIFFI_ZERON_MOBILE_CHECKSUM_METHOD_TRANSCRIPTVIEW_SET_BOT_THREADS
+uint16_t uniffi_zeron_mobile_checksum_method_transcriptview_set_bot_threads(void
     
 );
 #endif
