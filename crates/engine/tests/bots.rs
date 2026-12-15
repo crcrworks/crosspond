@@ -1543,6 +1543,90 @@ async fn a_new_chat_of_an_unpinned_bot_carries_the_shared_default_on_its_row() {
     rig.core.shutdown().await;
 }
 
+/// Issue #372: ADR 0026 resolves the shared bot default per turn, but a chat
+/// row is written once at birth — so moving the default after a chat exists
+/// must re-resolve the unpinned bots' user-facing rows (its conversation and
+/// `+` chats alike), or the row keeps naming the old model while the next
+/// turn runs the new one. A bot that pins its own model is untouched, and
+/// clearing the default leaves no model pinned on the row either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changing_the_shared_default_re_resolves_unpinned_bots_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.unpinned_bot("ada").await;
+    let pinned_chat = rig.bot_chat("bea", "Bea").await;
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" } }),
+    )
+    .await
+    .expect("setBotModelDefault mock-1");
+    // A `+` chat born under default A carries A on its row.
+    let plus = rig.new_chat("ada").await;
+    let row = rig.core.workspace.chat(&plus).unwrap().expect("the new chat");
+    assert_eq!(
+        row.config.expect("its config").model.as_deref(),
+        Some("mock-1"),
+        "born under default A"
+    );
+
+    // Move the default: every unpinned row of Ada's follows, the pinned
+    // bot's conversation does not.
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault mock-narrow");
+    for chat_id in [&chat, &plus] {
+        let row = rig
+            .core
+            .workspace
+            .chat(chat_id)
+            .unwrap()
+            .expect("Ada's chat");
+        let config = row.config.expect("its config");
+        assert_eq!(
+            config.model.as_deref(),
+            Some("mock-narrow"),
+            "{chat_id} re-resolved to default B: {config:?}"
+        );
+        assert_eq!(config.reasoning, Some(ReasoningLevel::Minimal));
+    }
+    let row = rig
+        .core
+        .workspace
+        .chat(&pinned_chat)
+        .unwrap()
+        .expect("Bea's conversation");
+    let config = row.config.expect("its config");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-1"),
+        "a bot that pins its own model is untouched: {config:?}"
+    );
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+
+    // And the turn in the `+` chat runs what its re-resolved row says.
+    rig.send(&plus, "after the default moved").await;
+    let request = rig.last_run();
+    assert_eq!(request.model.as_deref(), Some("mock-narrow"));
+    assert_eq!(request.reasoning, Some(ReasoningLevel::Minimal));
+
+    // Clearing the default pins nothing again — no stale model left behind.
+    rig.rpc(methods::SET_BOT_MODEL_DEFAULT, json!({}))
+        .await
+        .expect("clearBotModelDefault");
+    let row = rig.core.workspace.chat(&plus).unwrap().expect("the new chat");
+    assert_eq!(
+        row.config.expect("its config").model.as_deref(),
+        None,
+        "a cleared default leaves the row unpinned"
+    );
+
+    rig.core.shutdown().await;
+}
+
 /// Issue #85: a chat created for a bot by a client (a composer's `createChat`,
 /// which names only the harness) is marked the bot's conversation and carries
 /// the shared bot default on its row, not an empty model.
