@@ -38,7 +38,8 @@ const GITHUB_REPOSITORY_QUERY: &str =
     "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner } }";
 const GITHUB_OUTPUT_LIMIT: usize = 1024 * 1024;
 const GITHUB_RESULT_LIMIT: &str = "20";
-const GITHUB_JSON_FIELDS: &str = "number,title,url,state,baseRefName,headRefName,updatedAt,isCrossRepository,headRepositoryOwner";
+const GITHUB_JSON_FIELDS: &str =
+    "number,title,url,state,baseRefName,headRefName,headRefOid,updatedAt,isCrossRepository,headRepositoryOwner";
 const GITHUB_SEARCH_QUERY: &str = "query($search: String!, $owner: String!, $name: String!, $after: String) { repository(owner: $owner, name: $name) { nameWithOwner } search(query: $search, type: ISSUE, first: 50, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { ... on PullRequest { author { login } headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts { totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } number title url state isDraft mergeable reviewDecision createdAt updatedAt additions deletions repository { nameWithOwner } } } } }";
 
 const GITHUB_PR_METADATA_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { viewer { login } repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid viewerDidAuthor viewerLatestReviewRequest { id } reviewRequests(first: 100) { nodes { id } pageInfo { hasNextPage } } statusCheckRollup { commit { oid } state contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } ... on StatusContext { context state targetUrl } } totalCount checkRunCountsByState { state count } statusContextCountsByState { state count } } } } } }";
@@ -1389,6 +1390,43 @@ impl ChangeRequestProvider for GitHubCli {
         &self,
         source: &CheckoutSourceContext,
     ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError> {
+        self.find_pull_request(source, None).await
+    }
+}
+
+impl GitHubCli {
+    /// The pull request `publish-pr` may adopt as standing for the branch's
+    /// *current* head (issue #601).
+    ///
+    /// Unlike [`ChangeRequestProvider::find_for_branch`] — the checkout
+    /// badge, which rightly shows a merged pull request when no open one
+    /// exists — adoption is narrower, because the ledger records the adopted
+    /// pull request as the run's publication and `merge-pr` later merges
+    /// *it*: a merged pull request the branch has since moved past cannot
+    /// carry the new commits, so adopting it would settle the run on a
+    /// merge that merged nothing. Only two states cover the branch:
+    ///
+    /// - an **open** pull request (the caller pushed first, so its head is
+    ///   the branch's current head), and
+    /// - a **merged** pull request whose head *is* `head_oid` — the resumed
+    ///   gate: the work already landed, no new commits exist, and adopting
+    ///   it idempotently finishes the step instead of opening a duplicate.
+    ///
+    /// A closed pull request never covers, merged or not: its head cannot
+    /// be merged by this run.
+    pub(crate) async fn find_covering_for_branch(
+        &self,
+        source: &CheckoutSourceContext,
+        head_oid: &str,
+    ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError> {
+        self.find_pull_request(source, Some(head_oid)).await
+    }
+
+    async fn find_pull_request(
+        &self,
+        source: &CheckoutSourceContext,
+        covering_head: Option<&str>,
+    ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError> {
         if source.branch.host.is_none()
             || source.branch.owner.is_none()
             || source.branch.repository.is_none()
@@ -1415,6 +1453,7 @@ impl ChangeRequestProvider for GitHubCli {
                 self.provider(),
                 source,
                 default_branch.as_deref(),
+                covering_head,
                 candidates,
             )?;
             // An open one's review and checks, asked of that one alone (the
@@ -1424,7 +1463,12 @@ impl ChangeRequestProvider for GitHubCli {
             {
                 summary.signals = self.signals_for(source, &summary.url).await;
             }
-            return Ok(found);
+            // The badge answers from the first selector that names any
+            // candidate. A covering lookup must not: a stale merged pull
+            // request under one selector says nothing about the next.
+            if covering_head.is_none() || found.is_some() {
+                return Ok(found);
+            }
         }
         Ok(None)
     }
@@ -1765,6 +1809,12 @@ struct GhPullRequest {
     state: GhPullRequestState,
     base_ref_name: String,
     head_ref_name: String,
+    /// The commit the pull request's head pointed at when GitHub answered.
+    /// `publish-pr` reads it to tell a merged pull request that *is* the
+    /// branch's current head (a resumed gate) from one the branch has moved
+    /// past (issue #601). Absent on older `gh` output.
+    #[serde(default)]
+    head_ref_oid: Option<String>,
     updated_at: DateTime<Utc>,
     is_cross_repository: bool,
     head_repository_owner: GhRepositoryOwner,
@@ -2103,6 +2153,11 @@ fn select_pull_request(
     provider: &str,
     source: &CheckoutSourceContext,
     default_branch: Option<&str>,
+    // `Some(head)`: only a pull request that covers that exact head may be
+    // selected — an open one, or a merged one whose head it is (the resumed
+    // gate). `None`: the badge's question, where the newest candidate of
+    // any state stands for the branch.
+    covering_head: Option<&str>,
     candidates: Vec<GhPullRequest>,
 ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError> {
     let expected_owner = source.branch.owner.as_deref();
@@ -2120,6 +2175,16 @@ fn select_pull_request(
         })
         .filter(|candidate| {
             !on_default_branch || matches!(candidate.state, GhPullRequestState::Open)
+        })
+        .filter(|candidate| {
+            covering_head.is_none_or(|head| {
+                matches!(candidate.state, GhPullRequestState::Open)
+                    || (matches!(candidate.state, GhPullRequestState::Merged)
+                        && candidate
+                            .head_ref_oid
+                            .as_deref()
+                            .is_some_and(|oid| oid.eq_ignore_ascii_case(head)))
+            })
         })
         .collect();
 
@@ -4670,6 +4735,169 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
 
         let (result, _) = resolve_with(&source, command_success(json)).await;
         assert_eq!(result.unwrap().unwrap().number, 97);
+    }
+
+    /// A pull request as `gh pr list` answers it with a head commit named:
+    /// the covering lookup's question is exactly whether that commit is the
+    /// branch's current head.
+    fn pull_request_at_head(
+        number: u64,
+        state: &str,
+        head: &str,
+        updated_at: &str,
+    ) -> serde_json::Value {
+        let mut value = pull_request(number, state, "acme", "feature/status", updated_at);
+        value["headRefOid"] = head.into();
+        value
+    }
+
+    async fn covering_with(
+        source: &CheckoutSourceContext,
+        response: Result<ProcessOutput, ProcessRunError>,
+        head: &str,
+    ) -> Result<Option<ChangeRequestSummary>, ChangeRequestError> {
+        // (An open one's signals are asked after: unanswered here.)
+        let runner = FakeProcessRunner::with_responses([response, command_failure("no signals")]);
+        let github = GitHubCli::with_runner(runner);
+        github.find_covering_for_branch(source, head).await
+    }
+
+    // Issue #601: the badge may show a merged pull request, but `publish-pr`
+    // must not adopt one the branch has moved past — the ledger would record
+    // it as the run's publication and `merge-pr` would merge nothing.
+    #[tokio::test]
+    async fn a_merged_pull_request_behind_the_head_does_not_cover_it() {
+        let source = source("feature/status", "acme", Some("main"));
+        let head = "c".repeat(40);
+        let json = serde_json::to_vec(&vec![pull_request_at_head(
+            91,
+            "MERGED",
+            &"b".repeat(40),
+            "2026-08-15T12:00:00Z",
+        )])
+        .unwrap();
+
+        let result = covering_with(&source, command_success(json), &head).await;
+        assert_eq!(result.unwrap(), None);
+    }
+
+    // The resumed-gate exception: the branch head *is* the merged pull
+    // request's head, so the work already landed and adoption finishes the
+    // step idempotently instead of opening a duplicate.
+    #[tokio::test]
+    async fn a_merged_pull_request_at_the_head_covers_it() {
+        let source = source("feature/status", "acme", Some("main"));
+        let head = "b".repeat(40);
+        let json = serde_json::to_vec(&vec![pull_request_at_head(
+            91,
+            "MERGED",
+            &head,
+            "2026-08-15T12:00:00Z",
+        )])
+        .unwrap();
+
+        let result = covering_with(&source, command_success(json), &head).await;
+        let summary = result.unwrap().unwrap();
+        assert_eq!(summary.number, 91);
+        assert_eq!(summary.state, ChangeRequestState::Merged);
+    }
+
+    #[tokio::test]
+    async fn a_closed_pull_request_never_covers_even_at_the_head() {
+        let source = source("feature/status", "acme", Some("main"));
+        let head = "b".repeat(40);
+        let json = serde_json::to_vec(&vec![pull_request_at_head(
+            92,
+            "CLOSED",
+            &head,
+            "2026-08-15T12:00:00Z",
+        )])
+        .unwrap();
+
+        let result = covering_with(&source, command_success(json), &head).await;
+        assert_eq!(result.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_stale_merged_pull_request_does_not_shadow_an_open_one() {
+        let source = source("feature/status", "acme", Some("main"));
+        let head = "c".repeat(40);
+        let json = serde_json::to_vec(&vec![
+            pull_request_at_head(91, "MERGED", &"b".repeat(40), "2026-08-15T14:00:00Z"),
+            pull_request(94, "OPEN", "acme", "feature/status", "2026-08-15T10:00:00Z"),
+        ])
+        .unwrap();
+
+        let result = covering_with(&source, command_success(json), &head).await;
+        assert_eq!(result.unwrap().unwrap().number, 94);
+    }
+
+    // An open pull request covers by its state alone (review pin): the
+    // forge pushes the branch before this lookup, so in production its head
+    // on GitHub is the current head, and the covering lookup does not
+    // re-litigate open pull requests against a `headRefOid` that may lag
+    // or be absent. Only a *merged* pull request needs the head-equality
+    // proof, because its head is frozen at merge time.
+    #[tokio::test]
+    async fn an_open_pull_request_covers_even_when_its_head_oid_is_not_the_current_head() {
+        let source = source("feature/status", "acme", Some("main"));
+        let head = "c".repeat(40);
+        let json = serde_json::to_vec(&vec![pull_request_at_head(
+            93,
+            "OPEN",
+            &"b".repeat(40),
+            "2026-08-15T10:00:00Z",
+        )])
+        .unwrap();
+
+        let result = covering_with(&source, command_success(json), &head).await;
+        let summary = result.unwrap().unwrap();
+        assert_eq!(summary.number, 93);
+        assert_eq!(summary.state, ChangeRequestState::Open);
+    }
+
+    // The covering lookup must not stop at a selector that covers nothing
+    // (review pin): the badge answers from the first selector naming any
+    // candidate, but a stale merged pull request under the first selector
+    // says nothing about the next one. Without the fall-through this
+    // returns `None` after a single `gh pr list`.
+    #[tokio::test]
+    async fn a_covering_lookup_moves_to_the_next_selector_when_the_first_covers_nothing() {
+        let mut source = source("feature/status", "acme", Some("main"));
+        source.branch.head_selectors =
+            vec!["feature/status".into(), "published/status".into()];
+        let head = "c".repeat(40);
+        let stale = serde_json::to_vec(&vec![pull_request_at_head(
+            91,
+            "MERGED",
+            &"b".repeat(40),
+            "2026-08-15T14:00:00Z",
+        )])
+        .unwrap();
+        let open = serde_json::to_vec(&vec![pull_request(
+            94,
+            "OPEN",
+            "acme",
+            "feature/status",
+            "2026-08-15T10:00:00Z",
+        )])
+        .unwrap();
+        let runner = FakeProcessRunner::with_responses([
+            command_success(stale),
+            command_success(open),
+            command_failure("no signals"),
+        ]);
+        let github = GitHubCli::with_runner(runner.clone());
+
+        let result = github.find_covering_for_branch(&source, &head).await.unwrap();
+
+        assert_eq!(result.unwrap().number, 94);
+        let requests = runner.requests();
+        assert_eq!(requests[0].args[3], "feature/status");
+        assert_eq!(
+            requests[1].args[3], "published/status",
+            "the first selector covered nothing, so the next was asked"
+        );
     }
 
     #[tokio::test]

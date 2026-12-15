@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use zeron_proto::workflow::PublishStep;
 
 use super::{
-    ChangeRequestError, ChangeRequestProvider, ChangeRequestResolver, GitCheckoutInspector,
+    ChangeRequestError, ChangeRequestResolver, GitCheckoutInspector,
     GitHubCli, ProcessRequest, ProcessRunner, classify_github_failure, classify_run_error,
     github_request, validated_pull_request_url,
 };
@@ -104,11 +104,17 @@ impl GitHubForge {
         // pull request the earlier `publish-pr` opened, because this step is
         // declared on `fix` too (ADR 0061 §2). `push_branch` is a no-op when the
         // remote already points at the branch's commit.
-        self.push_branch(cwd, &source, &branch).await?;
+        let head = self.push_branch(cwd, &source, &branch).await?;
         // A pull request for this branch is what the step would have opened:
         // adopt it rather than refuse, so a resumed gate (and a fix round)
-        // finishes instead of writing twice.
-        if let Some(found) = ChangeRequestProvider::find_for_branch(&self.resolver.github, &source)
+        // finishes instead of writing twice. Adoption is covering-only
+        // (issue #601): a merged pull request the branch has moved past does
+        // not carry these commits and cannot be this run's publication, so
+        // it falls through and a new pull request is opened for the head.
+        if let Some(found) = self
+            .resolver
+            .github
+            .find_covering_for_branch(&source, &head)
             .await
             .map_err(|error| match error {
                 // Defensive: the guard above already answered this, but a
@@ -205,13 +211,15 @@ impl GitHubForge {
     }
 
     /// Make the remote carry the branch's current commit: the push a pull
-    /// request needs, skipped when the remote already points at it.
+    /// request needs, skipped when the remote already points at it. Answers
+    /// with that commit, so the adoption that follows can ask whether a
+    /// pull request it finds covers this head (issue #601).
     async fn push_branch(
         &self,
         cwd: &Path,
         source: &super::CheckoutSourceContext,
         branch: &str,
-    ) -> Result<(), PublishFailure> {
+    ) -> Result<String, PublishFailure> {
         let remote = source
             .branch
             .remote_name
@@ -237,14 +245,14 @@ impl GitHubForge {
                     .filter(|sha| !sha.is_empty())
             });
         if remote_head.as_deref() == Some(head.as_str()) {
-            return Ok(());
+            return Ok(head);
         }
         self.resolver
             .inspector
             .git_required(cwd, &["push", "--set-upstream", &remote, branch])
             .await
             .map_err(|error| format!("`{branch}` could not be pushed to `{remote}`: {error}"))?;
-        Ok(())
+        Ok(head)
     }
 
     /// File the run's own words as an issue, or adopt the issue they already
@@ -1009,6 +1017,93 @@ mod tests {
         assert!(
             !ran.iter().any(|call| call.contains("POST")),
             "no second pull request is opened: {ran:?}"
+        );
+    }
+
+    /// A pull request `gh pr list` answers with a given state and head
+    /// commit (issue #601's merged-then-moved-past branch).
+    fn listed_pull_request_in(state: &str, head_ref_oid: &str) -> String {
+        json!([{
+            "number": 7,
+            "title": "Publish the work",
+            "url": PR,
+            "state": state,
+            "baseRefName": "main",
+            "headRefName": "feature/x",
+            "headRefOid": head_ref_oid,
+            "updatedAt": "2026-11-01T12:00:00Z",
+            "isCrossRepository": false,
+            "headRepositoryOwner": { "login": "acme" },
+        }])
+        .to_string()
+    }
+
+    /// Issue #601: a fix round pushed new commits to a branch whose pull
+    /// request was already merged. That merged pull request cannot carry the
+    /// new commits, so `publish-pr` must not adopt it as the run's
+    /// publication — it opens a new pull request for the current head
+    /// instead. A closed (unmerged) pull request is the same: never adopted.
+    #[tokio::test]
+    async fn a_publish_does_not_adopt_a_terminal_pull_request_behind_the_head() {
+        for (state, head_ref_oid) in [
+            ("MERGED", "2222222222222222222222222222222222222222"),
+            ("CLOSED", HEAD),
+        ] {
+            let runner = Arc::new(ScriptedForge {
+                listed: listed_pull_request_in(state, head_ref_oid),
+                remote_head: format!("{HEAD}\trefs/heads/feature/x\n"),
+                ..Default::default()
+            });
+            let forge = GitHubForge::with_runner(runner.clone());
+
+            let receipt = forge
+                .publish(request(PublishStep::PullRequest))
+                .await
+                .unwrap_or_else(|error| panic!("{state}: {error}"));
+            assert!(
+                receipt.detail.contains("opened"),
+                "{state}: a new pull request is opened, not the terminal one adopted: {}",
+                receipt.detail
+            );
+            assert!(
+                !receipt.detail.contains("already covered"),
+                "{state}: {}",
+                receipt.detail
+            );
+            let ran = runner.ran();
+            assert!(
+                ran.iter().any(|call| call.contains("POST") && call.contains("pulls")),
+                "{state}: the new pull request was posted: {ran:?}"
+            );
+        }
+    }
+
+    /// Issue #601's resumed gate: the branch head *is* the merged pull
+    /// request's head — the work already landed and no new commits exist —
+    /// so adoption finishes the step idempotently and nothing is opened.
+    #[tokio::test]
+    async fn a_publish_adopts_a_merged_pull_request_at_the_head() {
+        let runner = Arc::new(ScriptedForge {
+            listed: listed_pull_request_in("MERGED", HEAD),
+            remote_head: format!("{HEAD}\trefs/heads/feature/x\n"),
+            ..Default::default()
+        });
+        let forge = GitHubForge::with_runner(runner.clone());
+
+        let receipt = forge
+            .publish(request(PublishStep::PullRequest))
+            .await
+            .expect("the merged pull request at the head is adopted");
+        assert_eq!(receipt.url, PR);
+        assert!(
+            receipt.detail.contains("already covered"),
+            "{}",
+            receipt.detail
+        );
+        let ran = runner.ran();
+        assert!(
+            !ran.iter().any(|call| call.contains("POST")),
+            "nothing is opened beside the merged pull request: {ran:?}"
         );
     }
 
