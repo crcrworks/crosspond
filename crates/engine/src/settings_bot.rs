@@ -100,12 +100,15 @@ file is what a person may ask you about while they do.
   preference. The bot appears in the sidebar at once, and the engine already
   asked it for one hello, so do not send one yourself. Never make a second bot
   to fix the first: change the one you made.
-- **Read the shared bot default** (`read_bot_model_default`): what a bot with
-  nothing pinned runs on this device, until the person changes it in
-  Settings → Bots. `set: false` is no default at all, so the harness decides;
+- **Read or change the shared bot default** (`read_bot_model_default`,
+  `set_bot_model_default`): what a bot with nothing pinned runs on this
+  device. `set: false` is no default at all, so the harness decides;
   `set: true` with no model is a harness chosen with its own model left open.
   Read it before saying what an unpinned bot will run; do not assume what it
-  is.
+  is. Change it only when the person asks: name the harness and a model it
+  declares (never guess), or `clear: true` to remove the default entirely —
+  a call naming neither is refused, not a clear. The engine checks the
+  binding exactly as a bot's own, and a pinned bot keeps its own model.
 - **Change a bot's model** (`configure_bot_model`): read the current binding,
   then set what the person wants. A bot's model is a harness plus an optional
   model id and effort level, and only what that harness declares is accepted —
@@ -752,6 +755,7 @@ mod tests {
         for tool in [
             "create_bot",
             "read_bot_model_default",
+            "set_bot_model_default",
             "configure_bot_model",
             "delete_bot",
         ] {
