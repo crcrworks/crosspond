@@ -26,6 +26,9 @@ struct Recorder {
     id: HarnessId,
     prompts: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<RunRequest>>>,
+    /// When armed, a run pends on this `Notify` before emitting anything, so
+    /// a test can hold a turn in flight and release it when it chooses.
+    gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
 }
 
 #[async_trait]
@@ -77,6 +80,7 @@ impl Harness for Recorder {
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         self.prompts.lock().unwrap().push(request.prompt.clone());
         self.requests.lock().unwrap().push(request);
+        let gate = self.gate.lock().unwrap().clone();
         let events = vec![
             Ok(AgentEvent::TextDelta {
                 text: "noted".into(),
@@ -88,7 +92,14 @@ impl Harness for Recorder {
                 session_id: Some("bot-session".into()),
             }),
         ];
-        Ok(futures::stream::iter(events).boxed())
+        let gated = futures::stream::once(async move {
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
+            futures::stream::iter(events)
+        })
+        .flatten();
+        Ok(gated.boxed())
     }
 }
 
@@ -97,6 +108,8 @@ struct Rig {
     prompts: Arc<Mutex<Vec<String>>>,
     requests: Arc<Mutex<Vec<RunRequest>>>,
     codex_prompts: Arc<Mutex<Vec<String>>>,
+    /// The mock recorder's hold gate (see `Recorder::gate`).
+    mock_gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     data_dir: std::path::PathBuf,
 }
 
@@ -117,16 +130,19 @@ impl Rig {
         let codex_prompts = previous
             .map(|rig| rig.codex_prompts.clone())
             .unwrap_or_default();
+        let mock_gate = Arc::new(Mutex::new(None));
         let registry = HarnessRegistry::new();
         registry.register(Arc::new(Recorder {
             id: HarnessId::Mock,
             prompts: prompts.clone(),
             requests: requests.clone(),
+            gate: mock_gate.clone(),
         }));
         registry.register(Arc::new(Recorder {
             id: HarnessId::Codex,
             prompts: codex_prompts.clone(),
             requests: requests.clone(),
+            gate: Arc::new(Mutex::new(None)),
         }));
         let core = EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
@@ -136,6 +152,7 @@ impl Rig {
             prompts,
             requests,
             codex_prompts,
+            mock_gate,
             data_dir: dir.to_path_buf(),
         }
     }
@@ -233,6 +250,17 @@ impl Rig {
                 "the bot's turn never ran for {chat_id}"
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Hold the mock harness's next turn until `release_hold` is called.
+    fn arm_hold(&self) {
+        *self.mock_gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+    }
+
+    fn release_hold(&self) {
+        if let Some(gate) = self.mock_gate.lock().unwrap().as_ref() {
+            gate.notify_one();
         }
     }
 
@@ -1538,6 +1566,177 @@ async fn a_new_chat_of_an_unpinned_bot_carries_the_shared_default_on_its_row() {
         row.config.and_then(|config| config.model).as_deref(),
         Some("mock-narrow"),
         "a binding written with no model leaves the row on the shared default"
+    );
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #372: ADR 0026 resolves the shared bot default per turn, but a chat
+/// row is written once at birth — so moving the default after a chat exists
+/// must re-resolve the unpinned bots' user-facing rows (its conversation and
+/// `+` chats alike), or the row keeps naming the old model while the next
+/// turn runs the new one. A bot that pins its own model is untouched, and
+/// clearing the default leaves no model pinned on the row either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changing_the_shared_default_re_resolves_unpinned_bots_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.unpinned_bot("ada").await;
+    let pinned_chat = rig.bot_chat("bea", "Bea").await;
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" } }),
+    )
+    .await
+    .expect("setBotModelDefault mock-1");
+    // A `+` chat born under default A carries A on its row.
+    let plus = rig.new_chat("ada").await;
+    let row = rig.core.workspace.chat(&plus).unwrap().expect("the new chat");
+    assert_eq!(
+        row.config.expect("its config").model.as_deref(),
+        Some("mock-1"),
+        "born under default A"
+    );
+
+    // Move the default: every unpinned row of Ada's follows, the pinned
+    // bot's conversation does not.
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault mock-narrow");
+    for chat_id in [&chat, &plus] {
+        let row = rig
+            .core
+            .workspace
+            .chat(chat_id)
+            .unwrap()
+            .expect("Ada's chat");
+        let config = row.config.expect("its config");
+        assert_eq!(
+            config.model.as_deref(),
+            Some("mock-narrow"),
+            "{chat_id} re-resolved to default B: {config:?}"
+        );
+        assert_eq!(config.reasoning, Some(ReasoningLevel::Minimal));
+    }
+    let row = rig
+        .core
+        .workspace
+        .chat(&pinned_chat)
+        .unwrap()
+        .expect("Bea's conversation");
+    let config = row.config.expect("its config");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-1"),
+        "a bot that pins its own model is untouched: {config:?}"
+    );
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+
+    // And the turn in the `+` chat runs what its re-resolved row says.
+    rig.send(&plus, "after the default moved").await;
+    let request = rig.last_run();
+    assert_eq!(request.model.as_deref(), Some("mock-narrow"));
+    assert_eq!(request.reasoning, Some(ReasoningLevel::Minimal));
+
+    // Clearing the default pins nothing again — no stale model left behind,
+    // on the `+` chat or on the conversation.
+    rig.rpc(methods::SET_BOT_MODEL_DEFAULT, json!({}))
+        .await
+        .expect("clearBotModelDefault");
+    for chat_id in [&chat, &plus] {
+        let row = rig
+            .core
+            .workspace
+            .chat(chat_id)
+            .unwrap()
+            .expect("Ada's chat");
+        assert_eq!(
+            row.config.expect("its config").model.as_deref(),
+            None,
+            "{chat_id}: a cleared default leaves the row unpinned"
+        );
+    }
+
+    rig.core.shutdown().await;
+}
+
+/// Issue #372, the in-flight case: a chat with a turn running when the
+/// shared default moves keeps its row as it was — the same leave-alone rule
+/// `SetBotBinding` applies — and nothing repairs it once that turn ends.
+/// A chat with no turn in flight is re-resolved at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_default_change_leaves_an_in_flight_turns_row_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.unpinned_bot("ada").await;
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-1", "reasoning": "high" } }),
+    )
+    .await
+    .expect("setBotModelDefault mock-1");
+    let plus = rig.new_chat("ada").await;
+
+    // Start a turn in the `+` chat and hold it in flight.
+    rig.arm_hold();
+    rig.rpc(
+        methods::QUEUE_MESSAGE,
+        json!({ "chatId": plus, "text": "hold this turn" }),
+    )
+    .await
+    .expect("queueMessage");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !rig.core.sessions.turn_in_flight(&plus) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the held turn never started"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Move the default while the turn runs.
+    rig.rpc(
+        methods::SET_BOT_MODEL_DEFAULT,
+        json!({ "backend": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" } }),
+    )
+    .await
+    .expect("setBotModelDefault mock-narrow");
+
+    // The in-flight chat's row is untouched; the idle conversation follows.
+    let row = rig.core.workspace.chat(&plus).unwrap().expect("the new chat");
+    let config = row.config.expect("its config");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-1"),
+        "the in-flight turn's row is left alone: {config:?}"
+    );
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+    let row = rig.core.workspace.chat(&chat).unwrap().expect("the conversation");
+    assert_eq!(
+        row.config.expect("its config").model.as_deref(),
+        Some("mock-narrow"),
+        "the idle conversation is re-resolved"
+    );
+
+    // Let the turn finish: nothing re-resolves the skipped row afterwards
+    // (the `SetBotBinding` behaviour, kept deliberately — see the PR).
+    rig.release_hold();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while rig.core.sessions.turn_in_flight(&plus) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the held turn never finished"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let row = rig.core.workspace.chat(&plus).unwrap().expect("the new chat");
+    assert_eq!(
+        row.config.expect("its config").model.as_deref(),
+        Some("mock-1"),
+        "no repair follows the turn's end: the row stays as the skip left it"
     );
 
     rig.core.shutdown().await;
