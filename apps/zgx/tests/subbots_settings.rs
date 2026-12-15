@@ -39,7 +39,12 @@ fn page() -> (TestApp, Calls) {
             async move { Ok(answer) }
         });
         // Every write is noted; the engine's answer is the row it wrote.
-        for name in ["subbots.create", "subbots.configure", "subbots.done"] {
+        for name in [
+            "subbots.create",
+            "subbots.configure",
+            "subbots.archive",
+            "subbots.done",
+        ] {
             let seen = seen.clone();
             host.async_action(name, move |arg: Value| {
                 seen.borrow_mut().push((name.to_owned(), arg.to_json()));
@@ -97,24 +102,34 @@ fn open(app: &mut TestApp, handle: &str) {
 }
 
 #[test]
-fn the_page_lists_every_subbot_and_says_what_it_is() {
+fn the_page_lists_live_subbots_and_says_what_they_are() {
     let (mut app, _calls) = page();
     let tree = app.tree();
-    // The account's subbots, the retired one included (kept as reference).
+    // The live subbots stand; the archived one is out of this list (Settings →
+    // Archived holds it).
     assert!(tree.contains("implementer"), "{tree}");
     assert!(tree.contains("Umi's reviewer"), "{tree}");
-    assert!(tree.contains("draft"), "{tree}");
+    assert!(!tree.contains("draft"), "an archived subbot is not listed: {tree}");
     // What it is for (issue #452), then whose it is, and what each runs.
     assert!(
         tree.contains("Builds the change and runs the tests. \u{00b7} Every bot"),
         "the described one: {tree}"
     );
     // Whose each is, and what each runs.
-    assert!(tree.contains("Every bot \u{00b7} Follows the bot's model"), "the shared one: {tree}");
+    assert!(
+        app.find("#settings-subbots-model-s1 >> \"Follows the bot's model\"").is_some(),
+        "the shared one's model: {tree}"
+    );
     assert!(tree.contains("Umi \u{00b7} pi/plan"), "Umi's own, and the model it runs: {tree}");
     // The one thing every row says: it is not someone you message.
     assert!(tree.contains("Never talks to you"), "{tree}");
-    assert!(tree.contains("1 retired"), "the retired row is called out: {tree}");
+    // Retire is gone: the action is Archive, and the page no longer opens
+    // with its two long explanations.
+    assert!(tree.contains("Archive"), "{tree}");
+    assert!(!tree.contains("Retire"), "{tree}");
+    assert!(!tree.contains("1 retired"), "{tree}");
+    assert!(!tree.contains("The identities a bot's threads run as"), "{tree}");
+    assert!(!tree.contains("Every subbot this profile knows"), "{tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -136,10 +151,10 @@ fn the_page_holds_the_subbots_people_made_and_no_worker() {
     assert!(app.find("#settings-subbots-cannot-retire-Ada:worker").is_none(), "{tree}");
     assert!(app.find("#settings-subbots-read-only-Ada:worker").is_none(), "{tree}");
     assert!(app.find("#settings-subbots-done-Ada:worker").is_none(), "{tree}");
-    // What a person made is all that stands: the fixture's three.
+    // What a person made and is live is all that stands: the fixture's two.
     assert!(app.find("#settings-subbots-model-s1").is_some(), "{tree}");
     assert!(app.find("#settings-subbots-model-s2").is_some(), "{tree}");
-    assert!(app.find("#settings-subbots-model-s3").is_some(), "{tree}");
+    assert!(app.find("#settings-subbots-model-s3").is_none(), "archived is not here: {tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -242,36 +257,43 @@ fn a_subbot_s_description_is_written_in_place_and_can_be_emptied() {
 
     // An undescribed row's field starts empty, and putting something in it
     // writes a description.
-    app.fill("#settings-subbots-description-s3 >> role:textbox", "a draft nobody uses");
+    app.fill("#settings-subbots-description-s2 >> role:textbox", "a reviewer nobody uses");
     app.frames(10);
-    app.click("#settings-subbots-description-save-s3");
+    app.click("#settings-subbots-description-save-s2");
     app.frames(20);
-    assert!(waited_for(&mut app, &calls, "subbots.configure", "s3"), "{:?}", calls.borrow());
+    assert!(waited_for(&mut app, &calls, "subbots.configure", "s2"), "{:?}", calls.borrow());
     let wrote: Vec<_> = called(&calls, "subbots.configure")
         .into_iter()
-        .filter(|args| args["subbot"] == serde_json::json!("s3"))
+        .filter(|args| args["subbot"] == serde_json::json!("s2"))
         .collect();
-    assert_eq!(wrote[0]["description"], "a draft nobody uses");
+    assert_eq!(wrote[0]["description"], "a reviewer nobody uses");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
 #[test]
-fn a_retired_subbot_is_restored_and_a_live_one_retired() {
+fn a_live_subbot_is_archived_from_its_row() {
     let (mut app, calls) = page();
-    app.click("#settings-subbots-done-s1");
+    app.click("#settings-subbots-archive-s1");
     app.frames(20);
-    assert!(waited(&mut app, &calls, "subbots.done", 1), "not retired: {:?}", calls.borrow());
-    let wrote = called(&calls, "subbots.done");
+    assert!(
+        waited(&mut app, &calls, "subbots.archive", 1),
+        "not archived: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "subbots.archive");
     assert_eq!(wrote[0]["subbot"], "s1");
-    assert_eq!(wrote[0]["done"], "true");
-    // The retired row's button is the way back (the fixture's rows stay as they
-    // are, so this reads the row the page was seeded with).
-    app.click("#settings-subbots-done-s3");
-    app.frames(20);
-    assert!(waited(&mut app, &calls, "subbots.done", 2), "not restored: {:?}", calls.borrow());
-    let wrote = called(&calls, "subbots.done");
-    assert_eq!(wrote[1]["subbot"], "s3");
-    assert_eq!(wrote[1]["done"], "false");
+    assert_eq!(wrote[0]["archived"], "true");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// The subbot cards stand apart (the page's gap between them, not zero), each
+/// its own card.
+#[test]
+fn subbot_cards_are_spaced_apart() {
+    let (mut app, _calls) = page();
+    let a = app.bounds("#settings-subbots-card-s1");
+    let b = app.bounds("#settings-subbots-card-s2");
+    assert!(b.y > a.y + a.height, "s1 {a:?} / s2 {b:?}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -279,14 +301,14 @@ fn a_retired_subbot_is_restored_and_a_live_one_retired() {
 fn a_name_is_changed_in_place_and_a_new_subbot_is_made_from_the_form() {
     let (mut app, calls) = page();
     // A rename is written only when it differs from the row's own name.
-    app.fill("#settings-subbots-name-s3 >> role:textbox", "draft two");
+    app.fill("#settings-subbots-name-s2 >> role:textbox", "reviewer two");
     app.frames(10);
-    app.click("#settings-subbots-name-save-s3");
+    app.click("#settings-subbots-name-save-s2");
     app.frames(20);
     assert!(waited(&mut app, &calls, "subbots.configure", 1), "not renamed: {:?}", calls.borrow());
     let wrote = called(&calls, "subbots.configure");
-    assert_eq!(wrote[0]["subbot"], "s3");
-    assert_eq!(wrote[0]["name"], "draft two");
+    assert_eq!(wrote[0]["subbot"], "s2");
+    assert_eq!(wrote[0]["name"], "reviewer two");
     // The form makes one of the account's: a name, whose it is (every bot's,
     // while nobody is picked), and the capability it starts with.
     // (The description first: a field's commit is the form's own submit, so
@@ -315,6 +337,7 @@ fn with_no_subbots_the_page_says_so_and_offers_the_form() {
     let tree = app.tree();
     assert!(tree.contains("No subbots yet"), "{tree}");
     assert!(app.find("#settings-subbots-add").is_some(), "the form stands: {tree}");
-    assert!(!tree.contains("1 retired"), "nothing is retired: {tree}");
+    assert!(!tree.contains("Retire"), "no Retire action remains: {tree}");
+    assert!(!tree.contains("1 retired"), "nothing is archived: {tree}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }

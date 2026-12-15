@@ -60,6 +60,10 @@
 //!                                  `source` (`ForkSideChat`): its id, or the
 //!                                  engine's words for why not
 //!   sessions.archive(id), sessions.unarchive(id)
+//!   sessions.set_bot_archived(bot, archived)  archive a bot or bring it back
+//!                                  (`SetBotArchived`): it leaves the @ bots
+//!                                  list and the Bots page, and stands in
+//!                                  Settings → Archived until restored
 //!   sessions.rename({ id, title })  what the chat is called, on every device;
 //!                                  an emptied title is no name, so the chat
 //!                                  takes back the name the engine generates
@@ -1280,6 +1284,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         let answer = engine::get().call("RenameBot", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
+    // Archive a bot or bring it back (`SetBotArchived`): an archived bot is
+    // kept, steps aside from its turns and mentions, leaves the Bots list, and
+    // is restored from Settings → Archived. The app's call, not an agent's
+    // (issue #612).
+    host.async_action("sessions.set_bot_archived", move |args| async move {
+        let archived = args.field("archived").map(text).as_deref() == Some("true");
+        let params = json!({
+            "botId": args.field("bot").map(text).unwrap_or_default(),
+            "archived": archived,
+        });
+        let answer = engine::get().call("SetBotArchived", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
     // The projects a bot may work in (ADR 0013), from the bot's own settings
     // (issue #305): `LinkBotProject` / `UnlinkBotProject` take the app's
     // project by id, and the link lands on the bot's row — the same row its
@@ -2404,7 +2421,7 @@ impl Sessions {
             })
             .collect();
         let (chats, children, archived) = self.chat_lists(now, &known_spaces);
-        let bots = self.bots_value();
+        let (bots, archived_bots) = self.bots_values();
         let places = self.expected.borrow();
         let ids =
             |list: &[String]| Value::List(list.iter().map(|id| Value::from(id.as_str())).collect());
@@ -2426,6 +2443,7 @@ impl Sessions {
             ("devices", devices),
             ("projects", Value::List(projects.into())),
             ("bots", bots),
+            ("archived_bots", archived_bots),
             ("chats", chats),
             ("children", children),
             ("archived", archived),
@@ -2446,79 +2464,90 @@ impl Sessions {
         value
     }
 
-    /// The bots a message may name with `@handle`: each with the handle the
-    /// engine derives from its name (`zeron_proto::bot_mention::handle_of`),
-    /// its name, and which device runs it. An archived bot is left out — the
-    /// engine refuses a mention of one, so offering it here would be a list of
-    /// things that do not work.
-    fn bots_value(&self) -> Value {
+    /// The bots, split into the ones a message may name with `@handle` and the
+    /// archived ones (Settings → Archived): the live rows each with the handle
+    /// the engine derives from its name (`zeron_proto::bot_mention::handle_of`),
+    /// its name, and which device runs it; an archived bot is left out of the
+    /// live list — the engine refuses a mention of one, so offering it here
+    /// would be a list of things that do not work — and stands in the archived
+    /// one with the time it was put away.
+    fn bots_values(&self) -> (Value, Value) {
         let here = self.here.borrow().clone();
         let bots = self.bots.borrow();
-        let rows: Vec<Value> = bots
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|b| b["archivedAt"].is_null())
-            .map(|b| {
-                let id = b["id"].as_str().unwrap_or_default().to_owned();
-                let name = b["name"].as_str().unwrap_or_default().to_owned();
-                let device = b["deviceId"].as_str().unwrap_or_default().to_owned();
-                Value::record([
-                    ("id", Value::from(id.as_str())),
-                    ("name", Value::from(name.as_str())),
-                    (
-                        "handle",
-                        Value::from(zeron_proto::bot_mention::handle_of(&name, &id).as_str()),
-                    ),
-                    // (Where it runs: a mention is only handed over on the
-                    // device that holds the bot, so the composer says so.)
-                    ("device", Value::from(device.as_str())),
-                    (
-                        "here",
-                        Value::Bool(here.as_deref() == Some(device.as_str())),
-                    ),
-                    (
-                        "conversation",
-                        b["conversationChatId"]
-                            .as_str()
-                            .map_or(Value::Nil, Value::from),
-                    ),
-                    // What the bot's turns run (`BotBinding`: its harness, and
-                    // the model and effort it pins — absent meaning *not
-                    // pinned*, so the composer says so rather than naming one).
-                    // A bot's conversation runs this, not its chat's config,
-                    // and its model picker writes it (issue #18).
-                    (
-                        "backend",
-                        Value::from_json(&b["backend"].to_string()).unwrap_or(Value::Nil),
-                    ),
-                    // The projects this bot may work in (ADR 0013), as its row
-                    // keeps them: `{spaceId, role?, linkedAt}` each. A project's
-                    // name, folder and device are the projects' own (the
-                    // `sessions.projects` list), so its pane reads one list of
-                    // projects. Absent on a row with no link — said as an empty
-                    // list here, so a page reads one shape.
-                    (
-                        "projects",
-                        Value::from_json(
-                            &Json::Array(b["projects"].as_array().cloned().unwrap_or_default())
-                                .to_string(),
-                        )
-                        .unwrap_or(Value::List(vec![].into())),
-                    ),
-                    // This bot's own thread limits (issue #406, #453), over
-                    // this device's: `{openPerBot?, maxPerTask?}`, a field
-                    // absent meaning "the device's choice". One shape here
-                    // (an empty record when nothing is overridden), so the
-                    // pane's steppers read one thing.
-                    ("threadLimits", thread_limits_of(&b["threadLimits"])),
-                    // How a message sent while one of its turns runs reaches
-                    // it (issue #428): nil means this device's default holds.
-                    ("sendMode", send_mode_of(&b["sendMode"])),
-                ])
-            })
-            .collect();
-        Value::List(rows.into())
+        let mut live: Vec<Value> = Vec::new();
+        let mut archived: Vec<Value> = Vec::new();
+        for b in bots.as_array().into_iter().flatten() {
+            let id = b["id"].as_str().unwrap_or_default().to_owned();
+            let name = b["name"].as_str().unwrap_or_default().to_owned();
+            let device = b["deviceId"].as_str().unwrap_or_default().to_owned();
+            let archived_at = b["archivedAt"].as_str().and_then(unix_seconds);
+            let row = Value::record([
+                ("id", Value::from(id.as_str())),
+                ("name", Value::from(name.as_str())),
+                (
+                    "handle",
+                    Value::from(zeron_proto::bot_mention::handle_of(&name, &id).as_str()),
+                ),
+                // (Where it runs: a mention is only handed over on the
+                // device that holds the bot, so the composer says so.)
+                ("device", Value::from(device.as_str())),
+                (
+                    "here",
+                    Value::Bool(here.as_deref() == Some(device.as_str())),
+                ),
+                (
+                    "conversation",
+                    b["conversationChatId"]
+                        .as_str()
+                        .map_or(Value::Nil, Value::from),
+                ),
+                // What the bot's turns run (`BotBinding`: its harness, and
+                // the model and effort it pins — absent meaning *not
+                // pinned*, so the composer says so rather than naming one).
+                // A bot's conversation runs this, not its chat's config,
+                // and its model picker writes it (issue #18).
+                (
+                    "backend",
+                    Value::from_json(&b["backend"].to_string()).unwrap_or(Value::Nil),
+                ),
+                // The projects this bot may work in (ADR 0013), as its row
+                // keeps them: `{spaceId, role?, linkedAt}` each. A project's
+                // name, folder and device are the projects' own (the
+                // `sessions.projects` list), so its pane reads one list of
+                // projects. Absent on a row with no link — said as an empty
+                // list here, so a page reads one shape.
+                (
+                    "projects",
+                    Value::from_json(
+                        &Json::Array(b["projects"].as_array().cloned().unwrap_or_default())
+                            .to_string(),
+                    )
+                    .unwrap_or(Value::List(vec![].into())),
+                ),
+                // This bot's own thread limits (issue #406, #453), over
+                // this device's: `{openPerBot?, maxPerTask?}`, a field
+                // absent meaning "the device's choice". One shape here
+                // (an empty record when nothing is overridden), so the
+                // pane's steppers read one thing.
+                ("threadLimits", thread_limits_of(&b["threadLimits"])),
+                // How a message sent while one of its turns runs reaches
+                // it (issue #428): nil means this device's default holds.
+                ("sendMode", send_mode_of(&b["sendMode"])),
+                (
+                    "archived_at",
+                    archived_at.map_or(Value::Nil, |at| Value::from(at as f64)),
+                ),
+            ]);
+            if archived_at.is_some() || !b["archivedAt"].is_null() {
+                archived.push(row);
+            } else {
+                live.push(row);
+            }
+        }
+        (
+            Value::List(live.into()),
+            Value::List(archived.into()),
+        )
     }
 
     /// The scripts' `chats`, `children` and `archived` at `now`: built whole

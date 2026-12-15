@@ -1,12 +1,15 @@
--- Settings → Archived: the sessions put away, hidden from the sidebar until
--- restored (Crosspond's: crates/ui/src/settings/archived.rs). Searched from one
--- field and laid out by when each last moved (today, yesterday, this week,
--- earlier), each group a card of settings rows (as Plugins' are, washed
--- edge to edge under the pointer): its project's tile, its title, where it
--- ran, its harness and how long ago. Under the pointer a row's corner
--- restores it or deletes it; its menu has both and Open. Delete all, at the title's end, asks once more, naming how many
--- (and the Cloud machines that go with them), and deletes the ones archived
--- as it was asked: one restored meanwhile stays.
+-- Settings → Archived: the sessions, bots and subbots put away, hidden from
+-- the sidebar and their lists until restored (Crosspond's:
+-- crates/ui/src/settings/archived.rs). Archived bots and subbots stand above
+-- the sessions as name-level rows with Restore (their settings are not shown
+-- while archived). Sessions are searched from one field and laid out by when
+-- each last moved (today, yesterday, this week, earlier), each group a card
+-- of settings rows (as Plugins' are, washed edge to edge under the pointer):
+-- its project's tile, its title, where it ran, its harness and how long ago.
+-- Under the pointer a row's corner restores it or deletes it; its menu has
+-- both and Open. Delete all, at the title's end, asks once more, naming how
+-- many (and the Cloud machines that go with them), and deletes the ones
+-- archived as it was asked: one restored meanwhile stays.
 
 local ds = require("@ds")
 local SessionRow = require("@ds/session_row")
@@ -15,6 +18,7 @@ local Icon = require("@ds/icon")
 local ContextMenu = require("@ds/context_menu")
 local locale = require("@ds/locale")
 local sessions = require("@account/sessions")
+local subbots = require("@account/subbots")
 local route = require("@app/screens/shell/route")
 
 local M = {}
@@ -35,6 +39,18 @@ local busy = ui.state("settings_archived_busy", 0)
 
 local function all(): { sessions.Chat }
 	return sessions.now:get().archived or {}
+end
+local function archived_bots(): { sessions.Bot }
+	return sessions.archived_bots:get()
+end
+local function archived_subbots(): { subbots.Subbot }
+	return subbots.archived()
+end
+local function total(): number
+	return #all() + #archived_bots() + #archived_subbots()
+end
+local function q_of(): string
+	return string.lower(string.match(query:get(), "^%s*(.-)%s*$") or "")
 end
 local function device_of(id: string?): sessions.Device?
 	for _, d in sessions.devices:get() or {} do
@@ -94,7 +110,7 @@ function M.group_of(at: number, now: number): string
 end
 
 local matching = ui.computed(function(): { sessions.Chat }
-	local q = string.lower(string.match(query:get(), "^%s*(.-)%s*$") or "")
+	local q = q_of()
 	if q == "" then
 		return all()
 	end
@@ -102,6 +118,26 @@ local matching = ui.computed(function(): { sessions.Chat }
 	for _, c in all() do
 		if string.find(string.lower(`{c.title} {M.where(c)}`), q, 1, true) then
 			table.insert(out, c)
+		end
+	end
+	return out
+end)
+local bots_matching = ui.computed(function(): { sessions.Bot }
+	local q = q_of()
+	local out: { sessions.Bot } = {}
+	for _, b in archived_bots() do
+		if q == "" or string.find(string.lower(b.name or ""), q, 1, true) then
+			table.insert(out, b)
+		end
+	end
+	return out
+end)
+local subbots_matching = ui.computed(function(): { subbots.Subbot }
+	local q = q_of()
+	local out: { subbots.Subbot } = {}
+	for _, s in archived_subbots() do
+		if q == "" or string.find(string.lower(s.name or ""), q, 1, true) then
+			table.insert(out, s)
 		end
 	end
 	return out
@@ -288,6 +324,147 @@ local function group(g: Group, _i: number, now: State<any>): Node
 	}
 end
 
+-- An archived bot's row: its name-level line and Restore (no settings while
+-- put away — the Archived page is a list, not a second Bots page).
+local function archived_bot_row(bot: sessions.Bot, _i: number, now: State<sessions.Bot>): Node
+	local function name(): string
+		return now:get().name
+	end
+	return ui.div {
+		id = `archived-bot-{bot.id}`,
+		class = "archived-row",
+		role = "group",
+		label = name,
+		w_full = true,
+		ds.Settings.Row {
+			lead = ds.Avatar { seed = bot.id, size = 24, label = name },
+			label = name,
+			truncate = true,
+			control = ds.Button {
+				id = `archived-restore-bot-{bot.id}`,
+				ui.t("settings.archived.restore_item"),
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					sessions.set_bot_archived(bot.id, false):after(function() end, function(err: any)
+						ds.toast.show {
+							title = ui.t("settings.archived.restore_failed"):get(),
+							body = tostring(err),
+							tone = "danger",
+						}
+					end)
+				end,
+			},
+		},
+	}
+end
+
+-- An archived subbot's row, the same shape: its name and Restore.
+local function archived_subbot_row(s: subbots.Subbot, _i: number, now: State<subbots.Subbot>): Node
+	local function name(): string
+		return now:get().name
+	end
+	return ui.div {
+		id = `archived-subbot-{s.id}`,
+		class = "archived-row",
+		role = "group",
+		label = name,
+		w_full = true,
+		ds.Settings.Row {
+			lead = ds.Avatar { seed = s.id, size = 24, label = name },
+			label = name,
+			truncate = true,
+			control = ds.Button {
+				id = `archived-restore-subbot-{s.id}`,
+				ui.t("settings.archived.restore_item"),
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					subbots.archive(s.id, false):after(function()
+						subbots.load()
+					end, function(err: any)
+						ds.toast.show {
+							title = ui.t("settings.archived.restore_failed"):get(),
+							body = tostring(err),
+							tone = "danger",
+						}
+					end)
+				end,
+			},
+		},
+	}
+end
+
+-- Archived bots and subbots, above the sessions: cards of name-level rows,
+-- each with Restore. A section shows only while one matches the search.
+local function archived_entities(): Node
+	return ui.show(
+		function(): boolean
+			return #bots_matching:get() + #subbots_matching:get() > 0
+		end,
+		ui.column {
+			w_full = true,
+			gap = "$space.6",
+			ui.show(
+				function(): boolean
+					return #bots_matching:get() > 0
+				end,
+				ui.column {
+					id = "archived-bots",
+					w_full = true,
+					ds.Settings.Section {
+						title = ui.t("settings.archived.bots_title"),
+						ds.Settings.Each(bots_matching, archived_bot_row, {
+							key = function(b: sessions.Bot): string
+								return b.id
+							end,
+						}),
+					},
+				}
+			),
+			ui.show(
+				function(): boolean
+					return #subbots_matching:get() > 0
+				end,
+				ui.column {
+					id = "archived-subbots",
+					w_full = true,
+					ds.Settings.Section {
+						title = ui.t("settings.archived.subbots_title"),
+						ds.Settings.Each(subbots_matching, archived_subbot_row, {
+							key = function(s: subbots.Subbot): string
+								return s.id
+							end,
+						}),
+					},
+				}
+			),
+		}
+	)
+end
+
+-- The header's count line: what is archived, across sessions, bots and
+-- subbots.
+local function description(): string
+	local chats = #all()
+	local bots = #archived_bots()
+	local subs = #archived_subbots()
+	if chats == 0 and bots == 0 and subs == 0 then
+		return locale.s("settings.archived.description_none")
+	end
+	local parts: { string } = {}
+	if chats > 0 then
+		table.insert(parts, locale.s("settings.archived.count_sessions", { n = chats }))
+	end
+	if bots > 0 then
+		table.insert(parts, locale.s("settings.archived.count_bots", { n = bots }))
+	end
+	if subs > 0 then
+		table.insert(parts, locale.s("settings.archived.count_subbots", { n = subs }))
+	end
+	return locale.s("settings.archived.description_items", { items = table.concat(parts, ", ") })
+end
+
 -- Delete all's line: how many, and the Cloud machines that go with them.
 function M.delete_all_body(count: number, on_cloud: number): string
 	local what = locale.s("settings.archived.sessions", { n = count })
@@ -383,18 +560,22 @@ local function body(says: () -> string): Node
 end
 
 function M.view(): Node
+	-- Archived subbots come from the account's subbot store: read it once
+	-- when this page is opened without it (a first launch straight here).
+	ui.effect(function()
+		if subbots.now:get().state ~= "ready" then
+			pcall(subbots.load)
+		end
+	end)
 	return ds.Settings.Page {
 		title = ui.t("settings.archived.title"),
-		description = function(): string
-			local n = #all()
-			return if n == 0 then locale.s("settings.archived.description_none") else locale.s("settings.archived.description", { n = n })
-		end,
+		description = description,
 		trail = delete_all_button(),
 		-- (At the top right, on the title's line, as Plugins' is.)
 		trail_top = true,
 		ui.show(
 			function(): boolean
-				return #all() == 0
+				return total() == 0
 			end,
 			ui.column {
 				id = "archived-empty",
@@ -410,7 +591,7 @@ function M.view(): Node
 		),
 		ui.show(
 			function(): boolean
-				return #all() > 0
+				return total() > 0
 			end,
 			ds.SearchField {
 				id = "archived-search",
@@ -422,7 +603,7 @@ function M.view(): Node
 		),
 		ui.show(
 			function(): boolean
-				return #all() > 0 and #matching:get() == 0
+				return total() > 0 and #matching:get() + #bots_matching:get() + #subbots_matching:get() == 0
 			end,
 			ui.row {
 				id = "archived-none-match",
@@ -435,6 +616,7 @@ function M.view(): Node
 				},
 			}
 		),
+		archived_entities(),
 		ui.each(groups, group, {
 			key = function(g: Group): string
 				return g.key

@@ -89,6 +89,7 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
         for name in [
             "sessions.set_bot_binding",
             "sessions.rename_bot",
+            "sessions.set_bot_archived",
             "roles.set",
         ] {
             let seen = seen.clone();
@@ -211,6 +212,38 @@ fn every_bot_stands_with_the_model_it_runs() {
     // Its own model, in its row's picker: Ada's pinned, Umi's and Kite's not.
     assert!(tree.contains("Opus 4.5"), "{tree}");
     assert!(tree.contains("Agent default"), "{tree}");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// A bot is archived from its row on the Bots page (`SetBotArchived`): the
+/// button says Archive, writes the bot with archived true, and the live Bots
+/// list no longer carries a Retire action.
+#[test]
+fn a_bot_s_row_archives_the_bot() {
+    let (mut app, calls) = page();
+    let tree = app.tree();
+    assert!(!tree.contains("Retire"), "no Retire button remains: {tree}");
+    app.click("#settings-bots-archive-Ada");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_archived", 1),
+        "nothing was written: {:?}",
+        calls.borrow()
+    );
+    let wrote = called(&calls, "sessions.set_bot_archived");
+    assert_eq!(wrote[0]["bot"], "Ada");
+    assert_eq!(wrote[0]["archived"], "true");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// The bot cards stand apart on the page (the gap between them is the page's
+/// own, not zero), and each is its own card.
+#[test]
+fn bot_cards_are_spaced_apart() {
+    let (mut app, _calls) = page();
+    let a = app.bounds("#settings-bots-card-Ada");
+    let b = app.bounds("#settings-bots-card-Umi");
+    assert!(b.y > a.y + a.height, "Ada {a:?} / Umi {b:?}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 

@@ -1813,6 +1813,8 @@
         "failed": "The model wasn't changed"
       },
       "none": "Nothing here yet.",
+      "archive": "Archive",
+      "archive_failed": "That bot wasn't archived",
       "limits": {
         "title": "Thread limits",
         "terms": "threads limits fan out fanout parallel turn task open",
@@ -2173,8 +2175,16 @@
       "title": "Archived",
       "description": "{n, plural, one {# session, hidden from the sidebar until restored.} other {# sessions, hidden from the sidebar until restored.}}",
       "description_none": "Hidden from the sidebar until restored.",
+      "description_items": "{items}, hidden from the sidebar until restored.",
+      "count_sessions": "{n, plural, one {# session} other {# sessions}}",
+      "count_bots": "{n, plural, one {# bot} other {# bots}}",
+      "count_subbots": "{n, plural, one {# subbot} other {# subbots}}",
+      "bots_title": "Bots",
+      "subbots_title": "Subbots",
+      "restore_item": "Restore",
+      "restore_failed": "That couldn't be restored",
       "empty_title": "Nothing archived",
-      "empty_body": "Archive a session from its menu in the sidebar.",
+      "empty_body": "Archive a session from its menu in the sidebar, or a bot or subbot from its settings.",
       "search": "Search archived sessions",
       "none_match": "No archived sessions match “{q}”",
       "group": {
@@ -2829,15 +2839,12 @@
     "subbots": {
       "title": "Subbots",
       "terms": "subbot subbots worker implementer reviewer role roles identity description when to use",
-      "description": "The identities a bot's threads run as. They act in threads and never talk to you: a bot answers for them, and what that bot may do is the ceiling on what they may.",
       "never": "Never talks to you",
-      "retire": "Retire",
+      "archive": "Archive",
+      "archive_failed": "That subbot wasn't archived",
       "restore": "Restore",
-      "retired": "{n} retired",
-      "done_failed": "That subbot wasn't changed",
       "row": {
-        "description": "{scope} · {model}",
-        "retired": "Retired · {scope} · {model}"
+        "description": "{scope} · {model}"
       },
       "scope": {
         "everyone": "Every bot",
@@ -2845,8 +2852,7 @@
       },
       "list": {
         "title": "This profile's subbots",
-        "terms": "list subbots retire restore",
-        "description": "Every subbot this profile knows, here and on another device. Each has its own instructions, skills, model configuration and memory; what it may do is clamped to the bot it answers for. Only the subbots people made stand here — the model a bot's threads run is set in that bot's own pane.",
+        "terms": "list subbots archive restore",
         "empty": "No subbots yet. Make one below, or let a bot's pane name the one a role runs."
       },
       "model": {

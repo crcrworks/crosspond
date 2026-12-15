@@ -32,6 +32,9 @@
 --                          needs a chat and must not key on the legacy
 --                          `conversation` field
 --   sessions.archive(id), sessions.unarchive(id)
+--   sessions.set_bot_archived(bot, archived)  archive a bot or bring it back
+--                          (it leaves the Bots list and `@`, and stands in
+--                          Settings → Archived until restored)
 --   sessions.rename(id, title)  what the chat is called, everywhere; an
 --                          emptied title is no name at all, so the chat takes
 --                          back the name the engine generates for it (a bot's
@@ -197,8 +200,11 @@ export type Now = {
 	state: string,
 	here: string?,
 	-- The bots this profile knows, newest last; an archived one is left out
-	-- (the engine refuses a mention of one).
+	-- (the engine refuses a mention of one) and stands in `archived_bots`.
 	bots: { Bot },
+	-- The archived bots, for Settings → Archived: name-level rows that leave
+	-- the Bots list and `@` until restored (`SetBotArchived`).
+	archived_bots: { Bot }?,
 	devices: { Device },
 	projects: { Project },
 	chats: { Chat },
@@ -217,6 +223,7 @@ export type Now = {
 M.now = ui.shared("sessions", {
 	state = "loading",
 	bots = {},
+	archived_bots = {},
 	devices = {},
 	projects = {},
 	chats = {},
@@ -234,6 +241,9 @@ M.projects = ui.computed(function(): { Project }
 end)
 M.bots = ui.computed(function(): { Bot }
 	return M.now:get().bots or {}
+end)
+M.archived_bots = ui.computed(function(): { Bot }
+	return M.now:get().archived_bots or {}
 end)
 M.devices = ui.computed(function(): { Device }
 	return M.now:get().devices
@@ -365,6 +375,13 @@ end
 -- through `WatchBots`, as everything of a bot does.
 function M.rename_bot(bot: string, name: string): any
 	return ui.call("sessions.rename_bot", { bot = bot, name = name })
+end
+
+-- Archive a bot or bring it back (`SetBotArchived`): it leaves the Bots list
+-- and `@`, and stands in Settings → Archived until restored. The row moves
+-- through `WatchBots`; this reads again only for a fixture that does not.
+function M.set_bot_archived(bot: string, archived: boolean): any
+	return ui.call("sessions.set_bot_archived", { bot = bot, archived = if archived then "true" else "false" })
 end
 
 -- The projects a bot may work in (ADR 0013, issue #305), written from its own
