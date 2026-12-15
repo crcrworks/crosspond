@@ -1773,20 +1773,124 @@ impl RegistryDoc {
             ("updatedAt", opt_ms(bot.updated_at)),
             ("archivedAt", opt_ms(bot.archived_at)),
         ]);
-        self.write(KIND_BOTS, &bot.id.clone(), OpKind::Upsert, set);
+        self.write(KIND_BOTS, &Self::bot_write_key(bot), OpKind::Upsert, set);
         Ok(())
     }
 
-    pub fn bot(&self, id: &str) -> Result<Option<Bot>, DocError> {
+    /// The row key a bot is stored under. A normal bot is keyed by its id; the
+    /// built-in Settings bot is **per profile**, so every device seeds one
+    /// under the same id and they must not overwrite each other (ADR 0015 is
+    /// about this device's first launch). Keying it by its owning device keeps
+    /// each device's `settings` row its own while the id — which the MCP tools,
+    /// the settings surface and deletion refuse are gated on — stays `settings`.
+    fn bot_write_key(bot: &Bot) -> String {
+        if bot.id == zeron_proto::SETTINGS_BOT_ID {
+            Self::settings_row_key(&bot.device_id)
+        } else {
+            bot.id.clone()
+        }
+    }
+
+    fn settings_row_key(device_id: &str) -> String {
+        format!("{}@{}", zeron_proto::SETTINGS_BOT_ID, device_id)
+    }
+
+    /// The key this device's row for `id` lives under: the device-scoped key
+    /// for the Settings bot, or the legacy plain `settings` row when it is this
+    /// device's own (written before the row was scoped). `None` when this
+    /// device has no such row.
+    fn local_bot_row_key(&self, id: &str) -> Option<String> {
+        if id != zeron_proto::SETTINGS_BOT_ID {
+            return self.row_exists(KIND_BOTS, id).then(|| id.to_owned());
+        }
+        let scoped = Self::settings_row_key(&self.device_id);
+        if self.row_exists(KIND_BOTS, &scoped) {
+            return Some(scoped);
+        }
+        self.settings_row_is_local().then(|| id.to_owned())
+    }
+
+    /// Whether the unscoped plain `settings` row is this device's (the shape a
+    /// registry written before the row was scoped has), so a boot can migrate
+    /// it rather than hide it.
+    fn settings_row_is_local(&self) -> bool {
+        self.overlay_row(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID)
+            .is_some_and(|row| {
+                row.fields.get("deviceId").and_then(Value::as_str) == Some(self.device_id.as_str())
+            })
+    }
+
+    /// Whether the document holds a built-in Settings row that is **not** this
+    /// device's: another device's seed is in the shared registry, so a profile
+    /// boot that has no row of its own is looking at a replaced row and must
+    /// seed its own (rather than trusting a profile that merely has bots).
+    pub fn has_foreign_settings_row(&self) -> bool {
+        self.read_cached::<crate::workspace::RawBot, Bot>(KIND_BOTS, Bot::from)
+            .into_iter()
+            .any(|bot| {
+                bot.id == zeron_proto::SETTINGS_BOT_ID && bot.device_id != self.device_id
+            })
+    }
+
+    fn bot_at(&self, key: &str) -> Result<Option<Bot>, DocError> {
         Ok(self
-            .overlay_row(KIND_BOTS, id)
+            .overlay_row(KIND_BOTS, key)
             .and_then(|row| row_to::<crate::workspace::RawBot>(&row))
             .map(Bot::from))
+    }
+
+    /// Move this device's unscoped `settings` row to its device-scoped key.
+    /// Another device's plain row is left for its owner; a scoped row already
+    /// here wins. Returns whether anything moved.
+    pub fn migrate_local_settings_row(&mut self) -> Result<bool, DocError> {
+        let scoped = Self::settings_row_key(&self.device_id);
+        let scoped_exists = self.row_exists(KIND_BOTS, &scoped);
+        if !self.settings_row_is_local() {
+            return Ok(false);
+        }
+        if scoped_exists {
+            // A previous boot already wrote ours: the plain row is a leftover.
+            self.delete_row_ops(&[(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID)]);
+            return Ok(true);
+        }
+        let Some(bot) = self.bot_at(zeron_proto::SETTINGS_BOT_ID)? else {
+            return Ok(false);
+        };
+        self.upsert_bot(&bot)?;
+        self.delete_row_ops(&[(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID)]);
+        Ok(true)
+    }
+
+    pub fn bot(&self, id: &str) -> Result<Option<Bot>, DocError> {
+        let key = self.bot_row_key(id);
+        if let Some(bot) = self.bot_at(&key)? {
+            return Ok(Some(bot));
+        }
+        if id == zeron_proto::SETTINGS_BOT_ID && self.settings_row_is_local() {
+            return self.bot_at(id);
+        }
+        Ok(None)
+    }
+
+    /// The row key a read of `id` starts at: the scoped Settings key, else the
+    /// id itself.
+    fn bot_row_key(&self, id: &str) -> String {
+        if id == zeron_proto::SETTINGS_BOT_ID {
+            Self::settings_row_key(&self.device_id)
+        } else {
+            id.to_owned()
+        }
     }
 
     pub fn read_bots(&self) -> Result<Vec<Bot>, DocError> {
         let mut bots: Vec<Bot> =
             self.read_cached::<crate::workspace::RawBot, Bot>(KIND_BOTS, Bot::from);
+        // Another device's Settings row is in the shared document (each device
+        // seeds one under the same id): this device sees only its own.
+        bots.retain(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID);
+        if let Some(settings) = self.bot(zeron_proto::SETTINGS_BOT_ID)? {
+            bots.push(settings);
+        }
         bots.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(bots)
     }
@@ -1803,12 +1907,12 @@ impl RegistryDoc {
 
     /// LWW display name. `false` when no such row.
     pub fn rename_bot(&mut self, id: &str, name: &str) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
+        };
         self.write(
             KIND_BOTS,
-            id,
+            &key,
             OpKind::Update,
             fields([("name", json!(name)), ("updatedAt", json!(Self::now_ms()))]),
         );
@@ -1818,12 +1922,12 @@ impl RegistryDoc {
     /// LWW backend binding (harness + the model/effort the person pinned).
     /// `false` when no such row.
     pub fn set_bot_backend(&mut self, id: &str, binding: &BotBinding) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
+        };
         self.write(
             KIND_BOTS,
-            id,
+            &key,
             OpKind::Update,
             fields([
                 ("backend", serde_json::to_value(binding)?),
@@ -1835,12 +1939,12 @@ impl RegistryDoc {
 
     /// The bot's one conversation. `false` when no such row.
     pub fn set_bot_conversation(&mut self, id: &str, chat_id: &str) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
+        };
         self.write(
             KIND_BOTS,
-            id,
+            &key,
             OpKind::Update,
             fields([
                 ("conversationChatId", json!(chat_id)),
@@ -1859,12 +1963,12 @@ impl RegistryDoc {
         id: &str,
         projects: &[BotProject],
     ) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
+        };
         self.write(
             KIND_BOTS,
-            id,
+            &key,
             OpKind::Update,
             fields([
                 ("projects", serde_json::to_value(projects)?),
@@ -1878,12 +1982,12 @@ impl RegistryDoc {
     /// projects: attaching and detaching are the same write, so two devices
     /// editing at once end on one of their lists. `false` when no such row.
     pub fn set_bot_skills(&mut self, id: &str, skills: &[String]) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
+        };
         self.write(
             KIND_BOTS,
-            id,
+            &key,
             OpKind::Update,
             fields([
                 ("skills", serde_json::to_value(skills)?),
@@ -1901,12 +2005,12 @@ impl RegistryDoc {
         id: &str,
         limits: &zeron_proto::BotThreadLimits,
     ) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
+        };
         self.write(
             KIND_BOTS,
-            id,
+            &key,
             OpKind::Update,
             fields([
                 ("threadLimits", serde_json::to_value(limits)?),
@@ -1924,12 +2028,12 @@ impl RegistryDoc {
         id: &str,
         mode: Option<zeron_proto::SendMode>,
     ) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
+        };
         self.write(
             KIND_BOTS,
-            id,
+            &key,
             OpKind::Update,
             fields([
                 ("sendMode", serde_json::to_value(mode)?),
@@ -1942,12 +2046,12 @@ impl RegistryDoc {
     /// The MCP servers a bot may use, written whole (one list, LWW). `false`
     /// when no such row.
     pub fn set_bot_mcp_servers(&mut self, id: &str, servers: &[String]) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
+        };
         self.write(
             KIND_BOTS,
-            id,
+            &key,
             OpKind::Update,
             fields([
                 ("mcpServers", serde_json::to_value(servers)?),
@@ -1959,12 +2063,12 @@ impl RegistryDoc {
 
     /// Where the bot's home directory is. `false` when no such row.
     pub fn set_bot_home(&mut self, id: &str, home: &str) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
+        };
         self.write(
             KIND_BOTS,
-            id,
+            &key,
             OpKind::Update,
             fields([("home", json!(home)), ("updatedAt", json!(Self::now_ms()))]),
         );
@@ -1976,16 +2080,16 @@ impl RegistryDoc {
     /// while its row, home directory and conversation stay. `false` when no
     /// such row.
     pub fn set_bot_archived(&mut self, id: &str, archived: bool) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
+        };
         let at = match archived {
             true => json!(Self::now_ms()),
             false => Value::Null,
         };
         self.write(
             KIND_BOTS,
-            id,
+            &key,
             OpKind::Update,
             fields([("archivedAt", at), ("updatedAt", json!(Self::now_ms()))]),
         );
@@ -1996,10 +2100,10 @@ impl RegistryDoc {
     /// alone (the engine owns their cleanup; a chat is never deleted by
     /// deleting a bot). `false` when it was already gone.
     pub fn delete_bot(&mut self, id: &str) -> Result<bool, DocError> {
-        if !self.row_exists(KIND_BOTS, id) {
+        let Some(key) = self.local_bot_row_key(id) else {
             return Ok(false);
-        }
-        self.delete_row_ops(&[(KIND_BOTS, id)]);
+        };
+        self.delete_row_ops(&[(KIND_BOTS, &key)]);
         Ok(true)
     }
 

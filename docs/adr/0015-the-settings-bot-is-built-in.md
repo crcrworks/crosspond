@@ -66,6 +66,30 @@ writes the one binding a bot has — harness, model id, effort level — through
 `BotSettings` and `SetBotBinding`, and the engine still refuses a model the
 backend does not declare (native parity).
 
+## Amendment (2026-12-14): the row is per device, under a device-scoped key
+
+A workspace can be synced across devices (direct sync, ADR 0038), and every
+profile seeds its own `settings`. One row keyed by the id alone therefore had
+two writers for one row: the later device's seed replaced the other's
+`deviceId`, `home` and `conversationChatId`, so the host showed the paired
+device's Settings and its turns were routed there.
+
+The row is still **one per profile and still id `settings`** — the id is what
+the MCP tools, the settings surface, deletion refusal and the bot inbox are
+gated on — but it is stored under a **device-scoped row key** (`settings@<device>`).
+`read_bots`/`bot` show a device only its own row; a legacy plain `settings` row
+is migrated to its owner's key on boot, and a row another device's sync replaced
+(a foreign Settings row is in the registry) is seeded again from this device's
+home and its existing Settings conversation. The original seeding rule still
+holds where nothing was replaced: a profile that has bots of its own and never
+had a Settings row is left alone.
+Ordinary (UUID) bots are unchanged: they sync as before and are not scoped.
+
+A thin phone viewer, which has no profile of its own, shows no Settings row as a
+result (it showed the one synced row before). Whether it should follow the host
+it is paired with needs the pairing to carry that host's device id; that is a
+separate change.
+
 ## Consequences
 
 - The first launch has a conversation, not an empty sidebar, and a person who

@@ -395,6 +395,161 @@ fn program_activity_and_native_outcome_survive_replication_and_restart() {
     assert_eq!(viewer.read_sessions().unwrap(), vec![row]);
 }
 
+fn settings_bot_of(device: &str, home: &str, conversation: &str) -> zeron_proto::Bot {
+    zeron_proto::Bot {
+        id: zeron_proto::SETTINGS_BOT_ID.into(),
+        name: zeron_proto::SETTINGS_BOT_NAME.into(),
+        device_id: device.into(),
+        home: Some(home.into()),
+        backend: zeron_proto::BotBinding {
+            harness: HarnessId::ClaudeCode,
+            model: None,
+            reasoning: None,
+        },
+        conversation_chat_id: Some(conversation.into()),
+        projects: Vec::new(),
+        skills: Vec::new(),
+        mcp_servers: Vec::new(),
+        thread_limits: Default::default(),
+        send_mode: None,
+        created_at: ts(1_000),
+        updated_at: None,
+        archived_at: None,
+    }
+}
+
+fn ordinary_bot(id: &str, device: &str) -> zeron_proto::Bot {
+    zeron_proto::Bot {
+        id: id.into(),
+        name: id.into(),
+        ..settings_bot_of(device, "/home", "chat-x")
+    }
+}
+
+/// The built-in Settings bot is per profile, so every device seeds one under
+/// the same id. Two paired devices must each keep their own row — device, home
+/// and conversation — instead of the later writer replacing the other's.
+#[test]
+fn each_devices_settings_row_stays_its_own_across_a_sync() {
+    let mut host = RegistryDoc::new("host");
+    let mut viewer = RegistryDoc::new("viewer");
+    let host_settings = settings_bot_of("host", "/host/bots/settings", "chat-host");
+    let viewer_settings = settings_bot_of("viewer", "/viewer/bots/settings", "chat-viewer");
+    let ada = ordinary_bot("ada", "host");
+    host.upsert_bot(&host_settings).unwrap();
+    viewer.upsert_bot(&viewer_settings).unwrap();
+    host.upsert_bot(&ada).unwrap();
+
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+
+    // Each device reads its own Settings row on its own row id, while the id a
+    // tool gate sees stays `settings`.
+    let host_row = host.bot(zeron_proto::SETTINGS_BOT_ID).unwrap().expect("host settings");
+    let viewer_row = viewer.bot(zeron_proto::SETTINGS_BOT_ID).unwrap().expect("viewer settings");
+    assert_eq!(host_row.device_id, "host");
+    assert_eq!(host_row.home.as_deref(), Some("/host/bots/settings"));
+    assert_eq!(host_row.conversation_chat_id.as_deref(), Some("chat-host"));
+    assert_eq!(viewer_row.device_id, "viewer");
+    assert_eq!(viewer_row.home.as_deref(), Some("/viewer/bots/settings"));
+    assert_eq!(viewer_row.conversation_chat_id.as_deref(), Some("chat-viewer"));
+    assert_eq!(host.read_bots().unwrap().len(), 2, "own settings + ada");
+    assert_eq!(viewer.read_bots().unwrap().len(), 2, "own settings + ada");
+    // Every settings-row mutator resolves the scoped key, archive included.
+    assert!(host.set_bot_archived(zeron_proto::SETTINGS_BOT_ID, true).unwrap());
+    assert!(
+        host.bot(zeron_proto::SETTINGS_BOT_ID)
+            .unwrap()
+            .unwrap()
+            .is_archived()
+    );
+    assert!(host.set_bot_archived(zeron_proto::SETTINGS_BOT_ID, false).unwrap());
+    assert!(
+        !host.bot(zeron_proto::SETTINGS_BOT_ID)
+            .unwrap()
+            .unwrap()
+            .is_archived()
+    );
+    // An ordinary bot still syncs both ways, unchanged.
+    assert_eq!(viewer.bot("ada").unwrap(), Some(ada));
+
+    // A later write to the viewer's own Settings cannot touch the host's row.
+    let mut changed = viewer_settings.clone();
+    changed.home = Some("/viewer/moved".into());
+    changed.updated_at = Some(ts(9_000));
+    viewer.upsert_bot(&changed).unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    let host_row = host.bot(zeron_proto::SETTINGS_BOT_ID).unwrap().expect("host settings");
+    assert_eq!(host_row.home.as_deref(), Some("/host/bots/settings"));
+    assert_eq!(host_row.device_id, "host");
+    let viewer_row = viewer.bot(zeron_proto::SETTINGS_BOT_ID).unwrap().expect("viewer settings");
+    assert_eq!(viewer_row.home.as_deref(), Some("/viewer/moved"));
+}
+
+/// A registry written before the Settings row was scoped stores it under the
+/// plain id. A boot moves this device's own row (keeping the id tools gate on)
+/// and leaves another device's plain row for its owner.
+#[test]
+fn a_legacy_plain_settings_row_migrates_to_its_own_device_only() {
+    let mut host = RegistryDoc::new("host");
+    let legacy = settings_bot_of("host", "/host/bots/settings", "chat-host");
+    let row_fields = fields([
+        ("id", serde_json::json!(legacy.id)),
+        ("name", serde_json::json!(legacy.name)),
+        ("deviceId", serde_json::json!(legacy.device_id)),
+        ("home", serde_json::json!(legacy.home)),
+        ("backend", serde_json::to_value(&legacy.backend).unwrap()),
+        (
+            "conversationChatId",
+            serde_json::json!(legacy.conversation_chat_id),
+        ),
+        ("createdAt", serde_json::json!(legacy.created_at.timestamp_millis())),
+    ]);
+    host.write(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID, OpKind::Upsert, row_fields);
+    assert_eq!(host.bot(zeron_proto::SETTINGS_BOT_ID).unwrap(), Some(legacy.clone()));
+    assert!(host.migrate_local_settings_row().unwrap());
+    assert_eq!(host.bot(zeron_proto::SETTINGS_BOT_ID).unwrap(), Some(legacy));
+    assert!(!host.migrate_local_settings_row().unwrap(), "idempotent");
+    let mut viewer = RegistryDoc::new("viewer");
+    let own = settings_bot_of("viewer", "/viewer/bots/settings", "chat-viewer");
+    let row_fields = fields([
+        ("id", serde_json::json!(own.id)),
+        ("name", serde_json::json!(own.name)),
+        ("deviceId", serde_json::json!(own.device_id)),
+        ("home", serde_json::json!(own.home)),
+        ("backend", serde_json::to_value(&own.backend).unwrap()),
+        ("conversationChatId", serde_json::json!(own.conversation_chat_id)),
+        ("createdAt", serde_json::json!(own.created_at.timestamp_millis())),
+    ]);
+    viewer.write(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID, OpKind::Upsert, row_fields);
+    assert!(viewer.migrate_local_settings_row().unwrap());
+    assert_eq!(viewer.bot(zeron_proto::SETTINGS_BOT_ID).unwrap(), Some(own));
+
+    // Another device's plain row is not ours: a host boot must not consume it.
+    let mut viewer = RegistryDoc::new("viewer");
+    let foreign = settings_bot_of("viewer", "/viewer/bots/settings", "chat-viewer");
+    let row_fields = fields([
+        ("id", serde_json::json!(foreign.id)),
+        ("name", serde_json::json!(foreign.name)),
+        ("deviceId", serde_json::json!(foreign.device_id)),
+        ("home", serde_json::json!(foreign.home)),
+        ("backend", serde_json::to_value(&foreign.backend).unwrap()),
+        (
+            "conversationChatId",
+            serde_json::json!(foreign.conversation_chat_id),
+        ),
+        ("createdAt", serde_json::json!(foreign.created_at.timestamp_millis())),
+    ]);
+    host.write(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID, OpKind::Upsert, row_fields);
+    assert!(!host.migrate_local_settings_row().unwrap());
+    assert_eq!(
+        host.bot(zeron_proto::SETTINGS_BOT_ID).unwrap().map(|bot| bot.device_id),
+        Some("host".into()),
+        "the host still reads its own row, not the foreign plain one"
+    );
+}
+
 /// Stand-in for the server: applies every pushable batch from `docs` to a row
 /// table with the SAME merge fn, acks, and broadcasts merged rows to all.
 fn server_round(

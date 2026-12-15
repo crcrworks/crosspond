@@ -1080,6 +1080,20 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.upsert_bot(bot))??)
     }
 
+    /// Move this device's built-in Settings row to its device-scoped key (a
+    /// registry written before the row was scoped). Another device's plain row
+    /// is left alone; see [`RegistryDoc::migrate_local_settings_row`].
+    pub fn migrate_settings_bot(&self) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.migrate_local_settings_row())??)
+    }
+
+    /// Another device's built-in Settings row is in the shared registry, so
+    /// this profile has no row of its own because one was replaced (not
+    /// because it never had one).
+    pub fn has_foreign_settings_row(&self) -> Result<bool, EngineError> {
+        Ok(self.read(|doc| doc.has_foreign_settings_row()))
+    }
+
     pub fn rename_bot(&self, bot_id: &str, name: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_bot(bot_id, name))??)
     }
