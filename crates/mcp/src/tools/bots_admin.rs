@@ -43,7 +43,13 @@ pub(super) const DELETE_BOT: &str = "delete_bot";
 pub(super) const CREATE_SUBBOT: &str = "create_subbot";
 pub(super) const CONFIGURE_SUBBOT: &str = "configure_subbot";
 pub(super) const SET_ROLE_BINDING: &str = "set_role_binding";
+pub(super) const LIST_ROLE_BINDINGS: &str = "list_role_bindings";
 pub(super) const LIST_SUBBOTS: &str = "list_subbots";
+pub(super) const GET_SUBBOT: &str = "get_subbot";
+pub(super) const LINK_BOT_PROJECT: &str = "link_bot_project";
+pub(super) const UNLINK_BOT_PROJECT: &str = "unlink_bot_project";
+pub(super) const LIST_BOT_MODELS: &str = "list_bot_models";
+pub(super) const READ_BOT_SETTINGS: &str = "read_bot_settings";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,6 +87,9 @@ pub(super) struct ConfigureBotModelArgs {
     harness: Option<zeron_proto::HarnessId>,
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
+    /// False leaves the device-wide skill list and MCP server snapshot out of
+    /// the reply (issue #611); default true, as before.
+    include_available: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +103,9 @@ pub(super) struct ConfigureBotCapabilitiesArgs {
     /// MCP server ids (`list_mcp_servers`). Omitted: leave the server set
     /// alone. An empty list detaches every one.
     mcp_servers: Option<Vec<String>>,
+    /// False leaves the device-wide skill list and MCP server snapshot out of
+    /// the reply (issue #611); default true, as before.
+    include_available: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -185,6 +197,48 @@ pub(super) struct SetRoleBindingArgs {
 #[derive(Deserialize)]
 pub(super) struct ListSubbotsArgs {
     bot: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ListRoleBindingsArgs {
+    /// A bot whose resolved view to read; omitted is the account's answer.
+    bot: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct GetSubbotArgs {
+    /// A subbot's id, its unique name, `<botId>:worker`, or `worker` with `bot`.
+    subbot: String,
+    /// Qualifies a bare `worker` or scopes the lookup to one bot.
+    bot: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct LinkBotProjectArgs {
+    /// The bot to link, by id or exact name.
+    bot: String,
+    /// Project id, unique id prefix, or exact name (`list_projects`).
+    project: String,
+    /// What the bot is to that project, one short line; omit to clear the role.
+    role: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct UnlinkBotProjectArgs {
+    /// The bot to unlink, by id or exact name.
+    bot: String,
+    /// Project id, unique id prefix, or exact name.
+    project: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ReadBotSettingsArgs {
+    /// A bot's id, unique id prefix, or exact name; omitted is Settings itself.
+    bot: Option<String>,
+    /// True also returns the device-wide skill and MCP server listings.
+    include_available: Option<bool>,
 }
 
 impl Tools {
@@ -315,11 +369,12 @@ impl Tools {
         &self,
         args: ConfigureBotModelArgs,
     ) -> anyhow::Result<Value> {
+        let include_available = args.include_available.unwrap_or(true);
         let current = self
             .zeron
             .call(
                 methods::BOT_SETTINGS,
-                json!({ "bot": args.bot }),
+                json!({ "bot": args.bot, "includeAvailable": include_available }),
             )
             .await?;
         let Some(harness) = args.harness else {
@@ -377,9 +432,13 @@ impl Tools {
         &self,
         args: ConfigureBotCapabilitiesArgs,
     ) -> anyhow::Result<Value> {
+        let include_available = args.include_available.unwrap_or(true);
         let current = self
             .zeron
-            .call(methods::BOT_SETTINGS, json!({ "bot": args.bot }))
+            .call(
+                methods::BOT_SETTINGS,
+                json!({ "bot": args.bot, "includeAvailable": include_available }),
+            )
             .await?;
         let bot_id = current["id"]
             .as_str()
@@ -388,7 +447,11 @@ impl Tools {
         if args.skills.is_none() && args.mcp_servers.is_none() {
             return Ok(json!({
                 "bot": current,
-                "note": "Nothing changed: say what the bot holds now, and that `skills.available` is what this device could give it and `mcpServers.available` what it could attach. A bot with no attached server has no external MCP tools at all.",
+                "note": if include_available {
+                    "Nothing changed: say what the bot holds now, and that `skills.available` is what this device could give it and `mcpServers.available` what it could attach. A bot with no attached server has no external MCP tools at all."
+                } else {
+                    "Nothing changed: say what the bot holds now. The device-wide `available` lists were left out (includeAvailable: false); pass includeAvailable: true when the person asks what this device could offer it."
+                },
             }));
         }
         if let Some(skills) = args.skills.as_ref() {
@@ -656,31 +719,79 @@ impl Tools {
 
     /// `set_role_binding`: which subbot fills one workflow role, and what it
     /// runs — for the account, or for one bot on top of it (ADR 0046 §5,
-    /// issues #241, #310, #365 and #387). A role is one word the template names a
-    /// stage by; the account's answer is the default every bot inherits, and a
-    /// bot's is that bot's override.
+    /// issues #241, #310, #365, #387 and #608). A role is one word the template
+    /// names a stage by; the account's answer is the default every bot inherits,
+    /// and a bot's is that bot's override.
+    ///
+    /// Naming no change field at all is a read (issue #608): it calls
+    /// `ListRoleBindings` and changes nothing, never a silent clear. Clearing is
+    /// explicit: `clearSubbot` / `clearModel`, or naming the bot's `worker` as
+    /// the identity.
     pub(super) async fn set_role_binding(&self, args: SetRoleBindingArgs) -> anyhow::Result<Value> {
         let role = args.role.trim();
         anyhow::ensure!(!role.is_empty(), "name the role to fill, one word like `reviewer`");
+        let named_subbot = args
+            .subbot
+            .as_deref()
+            .map(str::trim)
+            .filter(|named| !named.is_empty());
         // Naming a bot's `worker` is the person saying "nobody in particular",
         // which the engine writes as no identity at all — and it refuses a worker
-        // as a subbot to bind, so it is normalized here rather than passed on to
-        // be refused.
-        let subbot = match args.subbot.as_deref().map(str::trim) {
-            Some(named) if !named.is_empty() => {
-                if named.eq_ignore_ascii_case(zeron_proto::WORKER_NAME)
-                    || named.ends_with(zeron_proto::WORKER_ID_SEPARATOR)
-                {
-                    None
-                } else {
-                    Some(self.resolve_subbot_id(named, None).await?)
-                }
-            }
-            _ => None,
-        };
+        // as a subbot to bind, so it is normalized here to an explicit clear.
+        let subbot_was_worker = named_subbot.is_some_and(|named| {
+            named.eq_ignore_ascii_case(zeron_proto::WORKER_NAME)
+                || named.ends_with(zeron_proto::WORKER_ID_SEPARATOR)
+        });
+        let sets_model =
+            args.harness.is_some() || args.model.is_some() || args.reasoning.is_some();
+        if named_subbot.is_some() && args.clear_subbot && !subbot_was_worker {
+            anyhow::bail!(
+                "subbot and clearSubbot say two things: name the subbot, or take the identity \
+                 away, not both"
+            );
+        }
+        if sets_model && args.clear_model {
+            anyhow::bail!(
+                "harness/model/reasoning and clearModel say two things: name the model, or take \
+                 it away, not both"
+            );
+        }
+        if args.harness.is_none() && (args.model.is_some() || args.reasoning.is_some()) {
+            anyhow::bail!("a role's model needs the agent it runs on: name `harness` with it");
+        }
         let scope = match args.bot.as_deref().map(str::trim).filter(|bot| !bot.is_empty()) {
             Some(bot) => Some(self.resolve_bot_id(bot).await?),
             None => None,
+        };
+        let writes_identity = named_subbot.is_some() || args.clear_subbot;
+        let writes_model = sets_model || args.clear_model;
+        if !writes_identity && !writes_model {
+            let mut params = json!({});
+            if let Some(bot) = scope.as_deref() {
+                params["bot"] = json!(bot);
+            }
+            let listed = self
+                .zeron
+                .call_rpc(methods::LIST_ROLE_BINDINGS, params)
+                .await
+                .map_err(|error| match error {
+                    zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                        "This device's running Crosspond is too old to read workflow role \
+                         bindings: update Crosspond and restart it"
+                    ),
+                    other => anyhow!("{other}"),
+                })?;
+            return Ok(json!({
+                "roles": listed["roles"],
+                "note": "Nothing changed: no subbot, model or clear flag was named, so the role \
+                         is as it was. Use clearSubbot or clearModel to take a fact away.",
+            }));
+        }
+        let subbot = match named_subbot {
+            Some(named) if !subbot_was_worker => {
+                Some(self.resolve_subbot_id(named, None).await?)
+            }
+            _ => None,
         };
         let mut params = json!({ "role": role });
         if let Some(bot) = scope.as_deref() {
@@ -688,7 +799,7 @@ impl Tools {
         }
         if let Some(subbot) = subbot {
             params["subbot"] = json!(subbot);
-        } else if args.clear_subbot || (args.harness.is_none() && args.model.is_none() && !args.clear_model) {
+        } else if subbot_was_worker || args.clear_subbot {
             params["clearSubbot"] = json!(true);
         }
         if args.clear_model {
@@ -704,8 +815,6 @@ impl Tools {
                 binding.insert("reasoning".into(), json!(reasoning));
             }
             params["model"] = Value::Object(binding);
-        } else if args.model.is_some() || args.reasoning.is_some() {
-            anyhow::bail!("a role's model needs the agent it runs on: name `harness` with it");
         }
         let saved = self.subbot_call(methods::SET_ROLE_BINDING, params).await?;
         Ok(json!({
@@ -717,6 +826,35 @@ impl Tools {
                 "Set. Every bot inherits it; a bot that overrode the role keeps its own answer. \
                  Naming no subbot leaves the role to each bot's worker."
             },
+        }))
+    }
+
+    /// `list_role_bindings {bot?}`: the account's workflow-role bindings, or
+    /// one bot's view with its override and what a run resolves to (issue #608).
+    /// Read-only: the safe way to answer "who fills `implementer`?" without
+    /// risking a write.
+    pub(super) async fn list_role_bindings(
+        &self,
+        args: ListRoleBindingsArgs,
+    ) -> anyhow::Result<Value> {
+        let mut params = json!({});
+        if let Some(bot) = args.bot.as_deref().map(str::trim).filter(|bot| !bot.is_empty()) {
+            params["bot"] = json!(self.resolve_bot_id(bot).await?);
+        }
+        let listed = self
+            .zeron
+            .call_rpc(methods::LIST_ROLE_BINDINGS, params)
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to read workflow role bindings: \
+                     update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "roles": listed["roles"],
+            "note": "Read-only. Without `bot` these are the account's bindings every bot inherits; with `bot` each role also says that bot's override and what a run resolves to. Omitted fields mean inherited, not cleared.",
         }))
     }
 
@@ -743,6 +881,152 @@ impl Tools {
             "note": "A bot's `worker` is its own identity: a bot's listing puts it first, and the \
                      listing with no bot is the subbots a person made, so no worker is among them. \
                      A retired subbot stays listed so old threads still name it.",
+        }))
+    }
+
+    /// `get_subbot {subbot, bot?}`: one subbot's current row without the whole
+    /// list (issue #609). The lookup runs against the listing the caller may
+    /// read — its own bot's, the named bot's, or Settings' profile — and returns
+    /// just that row.
+    pub(super) async fn get_subbot(&self, args: GetSubbotArgs) -> anyhow::Result<Value> {
+        let named = args.subbot.trim();
+        anyhow::ensure!(
+            !named.is_empty(),
+            "name the subbot: its id, its name, or `<bot>:worker`"
+        );
+        let mut params = json!({});
+        let mut scoped_bot = None;
+        if let Some(bot) = args.bot.as_deref().map(str::trim).filter(|bot| !bot.is_empty()) {
+            let id = self.resolve_bot_id(bot).await?;
+            params["botId"] = json!(id);
+            scoped_bot = Some(id);
+        } else if let Some(caller) = self
+            .zeron
+            .origin()
+            .bot_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && *id != zeron_proto::SETTINGS_BOT_ID)
+        {
+            params["botId"] = json!(caller);
+            scoped_bot = Some(caller.to_string());
+        }
+        let listed = self.subbot_call(methods::LIST_SUBBOTS, params).await?;
+        let rows = listed["subbots"].as_array().cloned().unwrap_or_default();
+        let row = find_subbot_row(&rows, named, scoped_bot.as_deref())?;
+        Ok(json!({
+            "subbot": row,
+            "note": "One subbot's current row: model, memory policy, skills, MCP servers, readOnly and whether it is retired. Its skills and servers are clamped to the bot's at run time.",
+        }))
+    }
+
+    /// `list_bot_models`: every bot's model binding in one light read (issue
+    /// #611): id, name, archived, device, backend and whether its model is
+    /// pinned. It carries no skill library or MCP server snapshot.
+    pub(super) async fn list_bot_models(&self) -> anyhow::Result<Value> {
+        let listed = self
+            .zeron
+            .call_rpc(methods::LIST_BOTS, json!({ "includeBackend": true }))
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to list bot models: update \
+                     Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "bots": listed["bots"],
+            "note": "Light read: each bot's backend and `pinned` (whether it pins its own model). A bot with pinned:false runs the device's shared bot default (read_bot_model_default) and only then its harness's own default.",
+        }))
+    }
+
+    /// `read_bot_settings`: one bot's configuration without the device-wide
+    /// skill and MCP server listings by default (issues #611, #612): binding,
+    /// projects, thread limits, send mode and archive state. Read-only; thread
+    /// limits, send mode and archive remain the person's to change.
+    pub(super) async fn read_bot_settings(
+        &self,
+        args: ReadBotSettingsArgs,
+    ) -> anyhow::Result<Value> {
+        let include_available = args.include_available.unwrap_or(false);
+        let bot = self
+            .zeron
+            .call_rpc(
+                methods::BOT_SETTINGS,
+                json!({ "bot": args.bot, "includeAvailable": include_available }),
+            )
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to read bot settings: update \
+                     Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "bot": bot,
+            "note": "Read-only. Thread limits and send mode are the person's settings: a bot cannot raise its own limits or choose how its turns are driven, and archiving is the person's too. Limits resolve the bot's own overrides → this device's defaults → built-in defaults; send mode resolves the bot's choice → this device's → steer. Change them only in Crosspond's Settings.",
+        }))
+    }
+
+    /// `link_bot_project {bot, project, role?}`: link an existing project to a
+    /// bot from the settings bot's conversation (issue #610). The engine pins
+    /// the caller to Settings; this widens where the bot's threads may run.
+    pub(super) async fn link_bot_project(&self, args: LinkBotProjectArgs) -> anyhow::Result<Value> {
+        let bot = args.bot.trim();
+        anyhow::ensure!(!bot.is_empty(), "name the bot to link: its id or exact name");
+        let project = args.project.trim();
+        anyhow::ensure!(!project.is_empty(), "name the project to link: its id or exact name");
+        let bot_id = self.resolve_bot_id(bot).await?;
+        let mut params = json!({ "botId": bot_id, "project": project });
+        if let Some(role) = args.role.as_ref() {
+            params["role"] = json!(role);
+        }
+        let linked = self
+            .zeron
+            .call_rpc(methods::LINK_BOT_PROJECT, params)
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to link a bot's projects: update \
+                     Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "bot": linked,
+            "note": "Linked. Only the settings bot's conversation may link projects to an existing bot — the person's judgement, because it widens where the bot's threads work. Threads already running keep their folder.",
+        }))
+    }
+
+    /// `unlink_bot_project {bot, project}`: remove a project link from an
+    /// existing bot from the settings bot's conversation (issue #610).
+    pub(super) async fn unlink_bot_project(
+        &self,
+        args: UnlinkBotProjectArgs,
+    ) -> anyhow::Result<Value> {
+        let bot = args.bot.trim();
+        anyhow::ensure!(!bot.is_empty(), "name the bot to unlink: its id or exact name");
+        let project = args.project.trim();
+        anyhow::ensure!(!project.is_empty(), "name the project to unlink: its id or exact name");
+        let bot_id = self.resolve_bot_id(bot).await?;
+        let unlinked = self
+            .zeron
+            .call_rpc(
+                methods::UNLINK_BOT_PROJECT,
+                json!({ "botId": bot_id, "project": project }),
+            )
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old to unlink a bot's projects: \
+                     update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "bot": unlinked,
+            "note": "Unlinked. Threads already running in that project keep their folder and recorded workspace; only new threads lose the choice.",
         }))
     }
 
@@ -877,6 +1161,61 @@ impl Tools {
             ),
         }
     }
+}
+
+/// One subbot row from a listing, by exact id, unique name, `<bot>:worker`, or
+/// `worker` qualified by `bot`. Ambiguity is refused, never guessed.
+fn find_subbot_row(
+    rows: &[Value],
+    named: &str,
+    bot_id: Option<&str>,
+) -> anyhow::Result<Value> {
+    if named.contains(zeron_proto::WORKER_ID_SEPARATOR) {
+        if let Some(row) = rows.iter().find(|row| row["id"] == json!(named)) {
+            return Ok(row.clone());
+        }
+    } else if named.eq_ignore_ascii_case(zeron_proto::WORKER_NAME) {
+        if let Some(bot) = bot_id {
+            let target = format!("{bot}{}", zeron_proto::WORKER_ID_SEPARATOR);
+            if let Some(row) = rows.iter().find(|row| row["id"] == json!(target)) {
+                return Ok(row.clone());
+            }
+        }
+        if let Some(row) = rows.iter().find(|row| {
+            row["id"]
+                .as_str()
+                .is_some_and(|id| id.ends_with(zeron_proto::WORKER_ID_SEPARATOR))
+        }) {
+            return Ok(row.clone());
+        }
+    } else {
+        if let Some(row) = rows.iter().find(|row| row["id"] == json!(named)) {
+            return Ok(row.clone());
+        }
+        let fits: Vec<&Value> = rows
+            .iter()
+            .filter(|row| {
+                row["name"]
+                    .as_str()
+                    .is_some_and(|name| name.trim().eq_ignore_ascii_case(named))
+            })
+            .collect();
+        match fits.as_slice() {
+            [row] => return Ok((*row).clone()),
+            several if several.len() > 1 => anyhow::bail!(
+                "several subbots are named {named}: name one by id ({})",
+                several
+                    .iter()
+                    .filter_map(|row| row["id"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            _ => {}
+        }
+    }
+    anyhow::bail!(
+        "no such subbot: {named} (list_subbots gives the ids; pass `bot` to name whose `worker` it is)"
+    )
 }
 
 /// A subbot's model as the engine reads one: `inherit` when nothing is named,

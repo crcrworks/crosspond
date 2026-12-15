@@ -248,6 +248,8 @@ impl EngineRpc {
         methods::DELETE_BOT,
         methods::SET_BOT_SKILLS,
         methods::SET_BOT_MCP_SERVERS,
+        methods::LINK_BOT_PROJECT,
+        methods::UNLINK_BOT_PROJECT,
     ];
 
     /// Methods whose subject is a chat **named by argument** — a transcript

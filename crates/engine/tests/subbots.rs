@@ -1765,17 +1765,43 @@ async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
     .await
     .expect("Bob's own subbot, for the account's role");
 
-    // Clearing the role — or binding a bot's own worker to it — is the same
-    // unbound role, and the next task runs the bot's worker again.
-    rig.rpc(methods::SET_ROLE_BINDING, json!({ "role": "implementer" }))
+    // Issue #608: a role-only call names no change and is a read — it must NOT
+    // silently clear the identity the role holds.
+    let read_only = rig
+        .rpc(methods::SET_ROLE_BINDING, json!({ "role": "implementer" }))
         .await
-    .expect("clear the binding");
-    rig.rpc(methods::SET_ROLE_BINDING, json!({ "role": "reviewer" }))
-        .await
-        .expect("clear the reviewer too");
+        .expect("role-only call reads instead of clearing");
+    let still = read_only["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "implementer")
+        .cloned()
+        .expect("implementer listed");
+    assert_eq!(still["subbotId"], json!("ada-impl"), "{read_only}");
+    assert_eq!(
+        rig.core.workspace.read_role_bindings().unwrap().len(),
+        2,
+        "role-only call did not clear either binding"
+    );
+
+    // Clearing is explicit (`clearSubbot`), and binding a bot's own worker to
+    // it is the same unbound role, so the next task runs the bot's worker again.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "clearSubbot": true }),
+    )
+    .await
+    .expect("clear the binding explicitly");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "reviewer", "clearSubbot": true }),
+    )
+    .await
+    .expect("clear the reviewer too");
     assert!(
         rig.core.workspace.read_role_bindings().unwrap().is_empty(),
-        "naming nobody clears the binding"
+        "explicit clear takes the bindings away"
     );
     rig.rpc(
         methods::SET_ROLE_BINDING,
@@ -1931,13 +1957,33 @@ async fn one_role_has_one_answer_whichever_workflow_asks() {
         .clone();
     assert_eq!(composer["templates"], json!([]), "{listed}");
 
-    // Clearing it removes it; a clear of a role nobody bound is a quiet no-op.
+    // Issue #608: a role-only call leaves the leftover role alone; clearing it
+    // is explicit (`clearSubbot`), and a clear of a role nobody bound is a
+    // quiet no-op.
     rig.rpc(methods::SET_ROLE_BINDING, json!({ "role": "composer" }))
         .await
-        .expect("clear the leftover role");
-    rig.rpc(methods::SET_ROLE_BINDING, json!({ "role": "composer" }))
-        .await
-        .expect("clearing an unbound role is a no-op");
+        .expect("role-only call changes nothing");
+    assert!(
+        rig.core
+            .workspace
+            .read_role_bindings()
+            .unwrap()
+            .iter()
+            .any(|binding| binding.role == "composer"),
+        "role-only call did not clear the leftover role"
+    );
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "composer", "clearSubbot": true }),
+    )
+    .await
+    .expect("clear the leftover role");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "composer", "clearSubbot": true }),
+    )
+    .await
+    .expect("clearing an unbound role is a no-op");
     assert!(
         rig.core
             .workspace
