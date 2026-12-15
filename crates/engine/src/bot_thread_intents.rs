@@ -234,6 +234,10 @@ pub fn thread_from_receipt(intent: &SpawnIntent, receipt: &SpawnReceipt) -> BotT
         updated_at: Utc::now(),
         settled_at: None,
         result_turn_id: None,
+        // A receipt's thread answers a spawn intent, and an intent names no
+        // mention row: a subbot mention is same-device only (the resolver
+        // refuses another device's subbot), so it never reaches this path.
+        mention_id: None,
     }
 }
 

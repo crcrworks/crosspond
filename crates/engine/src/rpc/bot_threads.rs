@@ -586,6 +586,7 @@ impl EngineRpc {
                 updated_at: now,
                 settled_at: None,
                 result_turn_id: None,
+                mention_id: mention_id.clone(),
             };
             let first_message = crate::bot_threads::child_message(&provisional);
             let home_owner = if distinctive {
