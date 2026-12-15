@@ -1620,6 +1620,12 @@ Page = ui.component(function(props: Props): Node
 	-- chat for `open_bot` to open the page in, so its rows would do
 	-- nothing either. Without both, the start page is the address and
 	-- "Browse beside the chat" alone — no dead rows.
+	-- (`session` here, not the panel key the panel's `open_bot` resolves
+	-- its chat from: `session` is the tracked prop, so a session arriving
+	-- or going on a mounted Browser changes `chat_id` and this presence
+	-- follows it; the key is a plain prop captured when the Browser was
+	-- made, and in a real mount the two are computed from the same route
+	-- values, so they agree.)
 	local function bot_list_shown(): boolean
 		return props.open_bot ~= nil and chat_id:get() ~= nil
 	end
