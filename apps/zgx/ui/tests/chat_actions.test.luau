@@ -3,6 +3,12 @@
 -- landing on it, answering an approval, a model chosen reaching the
 -- session, and Stop.
 
+-- Frames, not wall-clock waits: each delivered frame advances the
+-- harness's virtual clock by 1/60 s, firing due timers and stepping
+-- animations by that much, however busy the machine is. A former
+-- millisecond wait maps to a frame count by duration (300 ms is 18
+-- frames of virtual time); it is not the number of frames the old
+-- wait happened to deliver, which varied with real time.
 local function settle(app: any)
 	app:frames(30)
 end
@@ -193,7 +199,7 @@ test("@ lists the session's files as it's typed, and a pick lands in the draft",
 	app:resize(900, 700)
 	open(app, "s1")
 	app:type('role:textbox "Message"', "Look at @chat")
-	app:wait("#never-shown", { timeout_ms = 300 })
+	app:frames(18)
 	settle(app)
 	expect(app:state("calls")).to_contain("search:s1:chat")
 	expect(app:wait('role:option ~"chat.rs"', { timeout_ms = 2000 })).to_be(true)
@@ -208,7 +214,7 @@ test("an @ pick goes out as Crosspond's file mention", function()
 	app:resize(900, 700)
 	open(app, "s2")
 	app:type('role:textbox "Message"', "Look at @chat")
-	app:wait("#never-shown", { timeout_ms = 300 })
+	app:frames(18)
 	settle(app)
 	expect(app:wait('role:option ~"chat.rs"', { timeout_ms = 2000 })).to_be(true)
 	app:key("Enter")
@@ -219,7 +225,7 @@ test("an @ pick goes out as Crosspond's file mention", function()
 	settle(app)
 	-- (It goes to the host as its glide starts.)
 	expect(app:wait('~"Look at"', { timeout_ms = 1000 })).to_be(true)
-	app:wait("#never-shown", { timeout_ms = 100 })
+	app:frames(6)
 	-- (As crates/proto file_mentions.rs `local_file_link` writes it.)
 	expect(app:state("calls")).to_contain("send:s2:Look at [chat.rs](zeron-file:src/chat.rs)")
 end)
@@ -293,7 +299,7 @@ test("⌘↩ sends under \"mod_enter\", where ↩ breaks the line", function()
 	expect(app:text("role:textbox")).to_contain("\n")
 	app:key("cmd+Enter")
 	-- (A send glides first, then reaches the host.)
-	app:wait("#never-shown", { timeout_ms = 400 })
+	app:frames(24)
 	settle(app)
 	expect(app:state("calls")).to_contain("send:s2:Line one")
 	-- Back to "enter": ↩ sends.
@@ -301,7 +307,7 @@ test("⌘↩ sends under \"mod_enter\", where ↩ breaks the line", function()
 	settle(app)
 	app:type("role:textbox", "Two")
 	app:key("Enter")
-	app:wait("#never-shown", { timeout_ms = 400 })
+	app:frames(24)
 	settle(app)
 	expect(app:state("calls")).to_contain("send:s2:Two")
 end)
@@ -381,7 +387,9 @@ test("a model's name rolls into place: the chip eases once, and nothing moves as
 	local last_rolling: { [string]: number }? = nil
 	local settled_at: number? = nil
 	for f = 1, 90 do
-		app:wait("#never-shown", { timeout_ms = 16 })
+		-- (A frame a sample, as #331's glide: a wall-clock wait would
+		-- deliver however many frames fit in 16 ms of real time.)
+		app:frames(1)
 		local w, texts = chip(app)
 		table.insert(widths, w or 0)
 		if texts["O"] then
@@ -432,7 +440,7 @@ test("an attached passage goes with the prompt, who said it and when, and shows 
 	expect(app:count('#chat-composer >> ~"GPT-5.5"')).to_be(1)
 	app:type('role:textbox "Message"', "Why this one?")
 	app:key("Enter")
-	app:wait('"never shown, only waited past"', { timeout_ms = 600 })
+	app:frames(36)
 	settle(app)
 	local calls = app:state("calls")
 	expect(calls).to_contain("send:s6:Why this one?\n\nSelected from this conversation:\n- GPT-5.5, Sep 8, 1:43 PM: Layout dominates on both machines")
@@ -456,7 +464,7 @@ test("an attached passage's × takes it off, and nothing of it is sent", functio
 	expect(app:has('#chat-composer >> ~"GPT-5.5"')).to_be(false)
 	app:type('role:textbox "Message"', "Plain")
 	app:key("Enter")
-	app:wait('"never shown, only waited past"', { timeout_ms = 600 })
+	app:frames(36)
 	settle(app)
 	expect(app:state("calls")).to_contain("send:s6:Plain")
 	expect(app:state("calls")).never.to_contain("Selected from this conversation")
@@ -801,7 +809,7 @@ test("review comments go with the message as Crosspond's block", function()
 	app:click('role:textbox "Message"')
 	app:key("Enter")
 	settle(app)
-	app:wait("#never-shown", { timeout_ms = 300 })
+	app:frames(18)
 	settle(app)
 	expect(app:state("calls")).to_contain(
 		"send:s2:Address the review comments below.\n\nReview comments (each cites the workspace file and line it belongs to):\n- src/app.rs:12: Rename this.\n  It reads badly.\n- docs/guide.md:3: Typo here.\n  And here."
@@ -824,7 +832,7 @@ test("a chat mentioned (a session dropped from the sidebar) goes as production's
 	app:type('role:textbox "Message"', "Compare with")
 	app:key("Enter")
 	settle(app)
-	app:wait("#never-shown", { timeout_ms = 100 })
+	app:frames(6)
 	local calls = app:state("calls")
 	-- (In its block after the words, as an attachment: carried.luau.)
 	expect(calls).to_contain("send:s2:Compare with\n\nChats attached:\n- [")

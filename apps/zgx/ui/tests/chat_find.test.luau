@@ -10,16 +10,14 @@ local function long_chat(): any
 	app:frames(20)
 	app:command("long_reply")
 	app:frames(40)
-	app:wait("#never-shown", { timeout_ms = 60 })
-	app:frames(10)
+	app:frames(14)
 	return app
 end
 
 local function settle(app: any)
-	for _ = 1, 4 do
-		app:wait("#never-shown", { timeout_ms = 20 })
-		app:frames(5)
-	end
+	-- Frames, not wall-clock waits: each frame advances the test's
+	-- timers and animations by 1/60 s, however busy the machine is.
+	app:frames(25)
 end
 
 local function tally(app: any): string
