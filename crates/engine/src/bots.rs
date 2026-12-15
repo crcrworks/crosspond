@@ -224,6 +224,15 @@ pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
 /// The bot's durable knowledge (inherited by threads it spawns).
 pub const MEMORY_FILE: &str = "MEMORY.md";
 
+/// The soft budget for the copy of `MEMORY.md` injected into a prompt: past
+/// this, the longest index entries are shortened to their heading and path
+/// instead of injecting the whole file (issue 628).
+pub const MEMORY_SOFT_BUDGET_BYTES: usize = 8 * 1024;
+/// The hard ceiling for the injected memory index. Shortening normally brings
+/// a file under the soft budget; this ceiling bounds an index made of many
+/// short lines that still cannot be shortened enough (issue 628).
+pub const MEMORY_HARD_BUDGET_BYTES: usize = 25 * 1024;
+
 /// What a fresh `BOTS.md` says: a description of the file, nothing invented
 /// about the bot itself.
 const INSTRUCTIONS_TEMPLATE: &str = "\
@@ -283,9 +292,12 @@ const MEMORY_TEMPLATE: &str = "\
 # Memory
 
 This file is the index of what this bot knows, not the knowledge itself: it
-is read in full on every turn, so it stays short. The bodies live in the
-`memory/` folder beside it — one topic per file — and `memory_search` finds
-them by topic.
+is read in full on every turn, so it stays short. Keep it under 8 KB (8,192
+bytes; the engine's soft budget) and never past 25 KB (25,600 bytes; the hard
+ceiling): past 8 KB the engine shortens the longest entries to their heading
+and `memory/` path for a turn and asks you to rewrite the index. The bodies
+live in the `memory/` folder beside it — one topic per file — and
+`memory_search` finds them by topic, including by partial phrase.
 
 Keep here only:
 
@@ -295,12 +307,14 @@ Keep here only:
   topic),
 - lessons and gotchas.
 
-Write a topic body as `memory/<topic>.md`, and list it below so a future turn
-knows it exists. Write it when the thing is decided or learned, not in a batch
-at the end of the work. Rewrite a topic rather than appending to it; replace
-what a later decision superseded. Progress, task ids and commit hashes never go
-here — those live in threads and git. Delete a topic file when it is no longer
-true, and its line here.
+Write a topic body as `memory/<topic>.md`, and list it below as one short
+heading (about 120 characters or less) with its path — the details belong in
+the topic body, not in this index. Write it when the thing is decided or
+learned, not in a batch at the end of the work. Rewrite a topic rather than
+appending to it; replace what a later decision superseded, and merge or delete
+stale lines instead of piling them up. Progress, task ids and commit hashes
+never go here — those live in threads and git. Delete a topic file when it is
+no longer true, and its line here.
 
 ## This home
 
@@ -322,6 +336,15 @@ what each part is for, and rewrite them when the layout changes.
 /// dump at the end is low quality, and a compaction hook cannot promise that a
 /// turn runs before it. State recovery after compaction is the commitments
 /// layer's job; memory holds prose knowledge only.
+const MEMORY_BUDGET_NOTICE: &str = "\
+**`MEMORY.md` is over its prompt budget.** The copy above is shortened for this
+turn: the longest index entries became their heading and `memory/` path, and the
+file on disk was not changed. Rewrite `MEMORY.md` now — move the details into
+the `memory/` topic bodies, merge or delete old lines that repeat or no longer
+hold, and keep this index under 8 KB (8,192 bytes; hard ceiling 25 KB). The
+shortened entries above are pointers, not the whole index: open their topic
+files (or call `memory_search`) for the detail.";
+
 const MEMORY_WRITE_TIMING: &str = "\
 **Write while you work.** A decision goes in the moment it is made, with the
 reason for it — the reason is the part a later turn cannot reconstruct. A lesson
@@ -895,8 +918,17 @@ impl BotStore {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| self.home(&bot.id));
         let mut problems: Vec<PathBuf> = Vec::new();
+        let mut memory_downgraded = false;
         let memory = match memory_source {
-            Some(source) => self.section_in(&source.home, MEMORY_FILE, &mut problems),
+            Some(source) => {
+                let raw = self.section_in(&source.home, MEMORY_FILE, &mut problems);
+                let (fitted, downgraded) = fit_memory_index(&raw);
+                if downgraded {
+                    memory_downgraded = true;
+                    problems.push(source.home.join(MEMORY_FILE));
+                }
+                fitted
+            }
             None => String::new(),
         };
         let mut out = String::new();
@@ -978,6 +1010,9 @@ impl BotStore {
         if let Some(source) = memory_source {
             if !memory.trim().is_empty() {
                 out.push_str(&format!("\n## Your memory\n\n{}\n", memory.trim()));
+            }
+            if memory_downgraded {
+                out.push_str(&format!("\n{MEMORY_BUDGET_NOTICE}\n"));
             }
             self.memory_section(&mut out, source);
         } else if situation == Situation::Subbot {
@@ -1115,11 +1150,16 @@ impl BotStore {
         out.push_str(&format!(
             "\n## Memory\n\n\
              `{memory_path}` is the index of what you know, not the knowledge: it is read \
-             in full every turn, so it stays short. The bodies live in `memory/` beside it, \
-             one topic per file (sub-folders are fine). Read one with your file tools when \
-             you need the whole thing, or call `memory_search` to find the topic a question \
-             is about; keep `{memory_path}` listing what each file holds, and write new \
-             knowledge as a new topic file.\n",
+             every turn, so it has a budget — keep it under 8 KB (8,192 bytes, the soft \
+             budget) and never over 25 KB (25,600 bytes, the hard ceiling). Past the soft \
+             budget the engine shortens the longest entries to their heading and `memory/` \
+             path for the turn and asks you to rewrite the index; it never edits the file \
+             itself. List each topic as a short heading (about 120 characters or less) with \
+             its path, and move the detail into `memory/` beside it, one topic per file \
+             (sub-folders are fine); merge or delete lines that repeat or are stale. Read a \
+             topic with your file tools when you need the whole thing, or call \
+             `memory_search` to find it (plain and partial phrases match); write new knowledge \
+             as a new topic file.\n",
             memory_path = memory_path.display(),
         ));
         if let Some(scope) = &source.site_scope {
@@ -1144,6 +1184,370 @@ impl BotStore {
             }
         }
     }
+}
+
+/// Fit `MEMORY.md` into its prompt budget without cutting the whole file: pass
+/// it through unchanged when it is within the soft budget, else replace the
+/// longest index entries (one at a time, longest first) with a short heading
+/// plus path until the copy fits. Returns the copy and whether any entry was
+/// shortened. The file itself is never touched — the bot owns its memory.
+fn fit_memory_index(text: &str) -> (String, bool) {
+    if text.len() <= MEMORY_SOFT_BUDGET_BYTES {
+        return (text.to_string(), false);
+    }
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    if lines.is_empty() {
+        return (text.to_string(), false);
+    }
+    let blocks = memory_blocks(&lines);
+    let mut rendered: Vec<String> = blocks.iter().map(|block| block.text.clone()).collect();
+    let mut total = text.len();
+    let mut order: Vec<usize> = (0..blocks.len())
+        .filter(|&i| blocks[i].degradable)
+        .collect();
+    // Longest index entry first, as Antigravity's budget degradation does:
+    // the body-like lines pay before the short pointers and headings.
+    order.sort_by(|&a, &b| {
+        blocks[b]
+            .text
+            .len()
+            .cmp(&blocks[a].text.len())
+            .then_with(|| a.cmp(&b))
+    });
+    let mut shortened = false;
+    for i in order {
+        if total <= MEMORY_SOFT_BUDGET_BYTES && total <= MEMORY_HARD_BUDGET_BYTES {
+            break;
+        }
+        let Some(short) = shorten_index_entry(&blocks[i].text) else {
+            continue;
+        };
+        if short.len() < blocks[i].text.len() {
+            total = total.saturating_sub(blocks[i].text.len()).saturating_add(short.len());
+            rendered[i] = short;
+            shortened = true;
+        }
+    }
+    if total > MEMORY_SOFT_BUDGET_BYTES {
+        // Over the soft budget even if every remaining block is already short:
+        // the bot is still asked to rewrite the index, and the hard ceiling
+        // below guarantees the copy never grows unbounded.
+        shortened = true;
+    }
+    if total > MEMORY_HARD_BUDGET_BYTES {
+        // Many short entries can still sum past the hard ceiling after every
+        // entry is at its heading+path form. Keep whole entries from the top
+        // (never a mid-line cut) until the ceiling holds; the shortened notice
+        // still points the bot at the file and topics.
+        let mut kept = String::new();
+        for block in &rendered {
+            let next = kept.len() + block.len();
+            if next > MEMORY_HARD_BUDGET_BYTES && !kept.is_empty() {
+                break;
+            }
+            kept.push_str(block);
+        }
+        shortened = true;
+        return (kept, shortened);
+    }
+    (rendered.concat(), shortened)
+}
+
+/// One block of `MEMORY.md`: a heading, a list item (including its wrapped
+/// continuation lines), or a paragraph, with the newline(s) it had.
+struct MemoryBlock {
+    text: String,
+    degradable: bool,
+}
+
+fn memory_blocks(lines: &[&str]) -> Vec<MemoryBlock> {
+    let mut blocks = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            let mut text = line.to_string();
+            i += 1;
+            while i < lines.len() && lines[i].trim().is_empty() {
+                text.push_str(lines[i]);
+                i += 1;
+            }
+            blocks.push(MemoryBlock {
+                text,
+                degradable: false,
+            });
+            continue;
+        }
+        if line.starts_with('#') {
+            blocks.push(MemoryBlock {
+                text: line.to_string(),
+                degradable: false,
+            });
+            i += 1;
+            continue;
+        }
+        if line.trim_start().starts_with('|') {
+            // Table rows are index entries too, not one paragraph: each row
+            // degrades on its own so a table keeps its header and other rows.
+            blocks.push(MemoryBlock {
+                text: line.to_string(),
+                degradable: line.contains(".md"),
+            });
+            i += 1;
+            continue;
+        }
+        let is_list = {
+            let t = line.trim_start();
+            t.starts_with("- ")
+                || t.starts_with("* ")
+                || t.starts_with("+ ")
+                || t.split_once(". ")
+                    .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        };
+        let mut text = line.to_string();
+        i += 1;
+        if is_list {
+            while i < lines.len() {
+                let next = lines[i];
+                if next.trim().is_empty() || !next.starts_with(char::is_whitespace) {
+                    break;
+                }
+                if next.trim_start().starts_with('|') {
+                    break;
+                }
+                text.push_str(next);
+                i += 1;
+            }
+        } else {
+            while i < lines.len() {
+                let next = lines[i];
+                if next.trim().is_empty()
+                    || next.starts_with('#')
+                    || next.trim_start().starts_with('|')
+                {
+                    break;
+                }
+                let t = next.trim_start();
+                if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
+                    break;
+                }
+                text.push_str(next);
+                i += 1;
+            }
+        }
+        blocks.push(MemoryBlock {
+            text,
+            degradable: true,
+        });
+    }
+    blocks
+}
+
+/// Shorten one index entry to its heading and `memory/` path (or just its
+/// heading when it names no path). Returns `None` when it is already that
+/// short or carries no hook we can keep.
+fn shorten_index_entry(block: &str) -> Option<String> {
+    let ending = if block.ends_with('\n') { "\n" } else { "" };
+    let body = block.trim().trim_end_matches('\n');
+    if body.is_empty() {
+        return None;
+    }
+    if body.trim_start().starts_with('|') && body.trim_end().ends_with('|') {
+        return shorten_table_row(body, ending, block);
+    }
+    let bullet = body.starts_with("- ")
+        || body.starts_with("* ")
+        || body.starts_with("+ ")
+        || body
+            .split_once(". ")
+            .is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    // The list prefix stays on list entries; paragraphs become a plain line.
+    let (prefix, rest) = if bullet {
+        let split = body
+            .char_indices()
+            .find(|&(_, c)| c == ' ')
+            .map(|(idx, _)| idx + 1)
+            .unwrap_or(0);
+        (&body[..split], body[split..].trim())
+    } else {
+        ("", body)
+    };
+    let Some(found) = find_index_path(rest) else {
+        // A long line with no topic path still cannot be injected whole: keep
+        // its heading and let the rewrite notice say where the detail goes.
+        let heading = first_heading(rest).unwrap_or_else(|| rest.to_string());
+        let heading = truncate_chars(heading.trim(), 120);
+        if heading.is_empty() {
+            return None;
+        }
+        let shortened = format!("{prefix}{heading}{ending}");
+        return (shortened.len() < block.len()).then_some(shortened);
+    };
+    let path = found.path;
+    let path_text = format!("`memory/{path}`");
+    let heading = found
+        .label
+        .filter(|label| !label.trim().is_empty())
+        .or_else(|| {
+            let without_path = rest.replace(&found.original, " ");
+            let before_path = rest
+                .split(&found.original)
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches(['—', '-', ':', '：', '(', '（'])
+                .trim();
+            first_heading(before_path).or_else(|| {
+                // The mainstream index form puts the path first:
+                // `- `memory/x.md` — heading`. The heading is what follows
+                // the path, not the filename stem.
+                let after_path = without_path
+                    .trim_start_matches(|c: char| {
+                        c.is_whitespace() || matches!(c, '—' | '–' | '-' | ':' | '：' | '|')
+                    })
+                    .trim();
+                first_heading(after_path)
+            })
+        })
+        .unwrap_or_else(|| {
+            Path::new(&path)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone())
+        });
+    let heading = truncate_chars(heading.trim(), 80);
+    let heading = if heading.is_empty() {
+        Path::new(&path)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.clone())
+    } else {
+        heading
+    };
+    let line = format!("{prefix}{heading} — {path_text}");
+    let shortened = format!("{line}{ending}");
+    (shortened.len() < block.len()).then_some(shortened)
+}
+
+/// Shorten one `| path | summary |` row in place, keeping it a table row and
+/// its header/separator untouched.
+fn shorten_table_row(body: &str, ending: &str, block: &str) -> Option<String> {
+    let found = find_index_path(body)?;
+    let path = found.path;
+    let path_text = format!("`memory/{path}`");
+    let summary: Vec<&str> = body
+        .trim()
+        .trim_matches('|')
+        .split('|')
+        .map(str::trim)
+        .filter(|cell| !cell.is_empty() && !cell.contains(&found.original) && *cell != path_text)
+        .filter(|cell| !cell.eq_ignore_ascii_case("file") && *cell != "中身" && !cell.starts_with("---"))
+        .collect();
+    let joined = summary.join(" ");
+    let heading = found
+        .label
+        .filter(|label| !label.trim().is_empty())
+        .or_else(|| first_heading(&joined))
+        .unwrap_or_else(|| {
+            Path::new(&path)
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.clone())
+        });
+    let heading = truncate_chars(heading.trim(), 80);
+    let line = format!("| {path_text} | {heading} |");
+    let shortened = format!("{line}{ending}");
+    (shortened.len() < block.len()).then_some(shortened)
+}
+
+struct FoundIndexPath {
+    path: String,
+    /// The exact path token as it appeared, so the summary can be separated.
+    original: String,
+    /// A markdown link's display label, when the entry was a link.
+    label: Option<String>,
+}
+
+/// Find a topic path named in an index entry: a markdown link to `memory/...`,
+/// a backticked path ending in `.md` (e.g. `` `memory/foo.md` ``), or a bare
+/// `memory/...md` token.
+fn find_index_path(rest: &str) -> Option<FoundIndexPath> {
+    let mut search = rest;
+    while let Some(open) = search.find("](") {
+        let after = &search[open + 2..];
+        let Some(close) = after.find(')') else { break };
+        let target = after[..close].trim();
+        let path = target
+            .rsplit_once("memory/")
+            .map(|(_, tail)| tail)
+            .or_else(|| target.strip_prefix("memory/"));
+        if let Some(path) = path.filter(|p| p.ends_with(".md") && *p != MEMORY_FILE) {
+            let label_start = rest[..open].rfind('[').map(|i| i + 1);
+            let label = label_start.map(|i| rest[i..open].trim().to_string());
+            let original = format!("]({target})");
+            return Some(FoundIndexPath {
+                path: path.to_string(),
+                original,
+                label,
+            });
+        }
+        search = &after[close + 1..];
+    }
+    let mut search = rest;
+    while let Some(open) = search.find('`') {
+        let after = &search[open + 1..];
+        let Some(close) = after.find('`') else { break };
+        let inner = after[..close].trim();
+        if inner.ends_with(".md") && inner != MEMORY_FILE {
+            let path = inner.strip_prefix("memory/").unwrap_or(inner);
+            return Some(FoundIndexPath {
+                path: path.to_string(),
+                original: format!("`{inner}`"),
+                label: None,
+            });
+        }
+        search = &after[close + 1..];
+    }
+    for token in rest.split_whitespace() {
+        let token = token.trim_matches(|c: char| [',', ';', ')', '（', '）'].contains(&c));
+        if token.starts_with("memory/") && token.ends_with(".md") {
+            let path = token.trim_start_matches("memory/");
+            return Some(FoundIndexPath {
+                path: path.to_string(),
+                original: token.to_string(),
+                label: None,
+            });
+        }
+    }
+    None
+}
+
+fn first_heading(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut head = text;
+    for delimiter in [" — ", " - ", ": ", "："] {
+        if let Some((before, _)) = head.split_once(delimiter) {
+            head = before;
+        }
+    }
+    let head = head
+        .trim()
+        .trim_matches(|c: char| ['`', '(', '（', '—', '-', ':', '：'].contains(&c))
+        .trim();
+    (!head.is_empty()).then(|| head.to_string())
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars).collect();
+    out.push('…');
+    out
 }
 
 /// The subbots a bot's threads may run as, as its prompt lists them (issue
@@ -1563,6 +1967,135 @@ mod tests {
             !prompt.contains("the pond is at 51.5N"),
             "the bodies stay out of the prompt: it is the index, not the store"
         );
+        // The budget is part of the contract the bot is told (issue 628).
+        assert!(prompt.contains("8 KB"), "{prompt}");
+        assert!(prompt.contains("25 KB"), "{prompt}");
+    }
+
+    /// Issue #628: an oversized `MEMORY.md` is not injected whole and not cut
+    /// off mid-file either — the longest index entries become a heading plus
+    /// their `memory/` path, the bot is told to rewrite the index through the
+    /// problems route and in the prompt, and the file itself stays untouched.
+    #[test]
+    fn an_oversized_memory_index_is_shortened_to_headings_and_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let mut original = String::from("# Memory\n\n## Topics\n\n");
+        for n in 0..5 {
+            let body = "詳しい説明 ".repeat(800);
+            original.push_str(&format!(
+                "- Topic {n} — {body} `memory/topic-{n}.md`\n"
+            ));
+        }
+        std::fs::write(home.join(MEMORY_FILE), &original).unwrap();
+        let bot = bot_of("ada");
+        let (prompt, problems) = store.prompt_with_problems(&bot, true);
+        assert_eq!(problems, vec![home.join(MEMORY_FILE)]);
+        // The prompt carries pointers, not the repeated body.
+        assert!(prompt.contains("memory/topic-0.md"), "{prompt}");
+        assert!(prompt.contains("Topic 0"), "{prompt}");
+        assert!(!prompt.contains("詳しい説明 詳しい説明"), "{prompt}");
+        assert!(prompt.len() < original.len(), "{} vs {}", prompt.len(), original.len());
+        // The rewrite notice names both destinations and the old-line duty.
+        assert!(prompt.contains("over its prompt budget"), "{prompt}");
+        assert!(prompt.contains("`memory/` topic bodies"), "{prompt}");
+        assert!(prompt.contains("merge or delete old lines"), "{prompt}");
+        // The engine never edits the bot's file.
+        assert_eq!(
+            std::fs::read_to_string(home.join(MEMORY_FILE)).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn markdown_link_index_entries_keep_their_label_and_path_when_shortened() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let mut original = String::from("# Memory\n\n## Topics\n\n");
+        for n in 0..5 {
+            original.push_str(&format!(
+                "- [Topic {n}](memory/topic-{n}.md) — {}\n",
+                "detail ".repeat(1600)
+            ));
+        }
+        std::fs::write(home.join(MEMORY_FILE), &original).unwrap();
+        let bot = bot_of("ada");
+        let (prompt, problems) = store.prompt_with_problems(&bot, true);
+        assert_eq!(problems, vec![home.join(MEMORY_FILE)]);
+        assert!(prompt.contains("- Topic 0 — `memory/topic-0.md`"), "{prompt}");
+        assert!(!prompt.contains("detail detail detail detail"), "{prompt}");
+        assert_eq!(
+            std::fs::read_to_string(home.join(MEMORY_FILE)).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn path_first_index_entries_keep_the_heading_after_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let mut original = String::from("# Memory\n\n## Topics\n\n");
+        for n in 0..5 {
+            original.push_str(&format!(
+                "- `memory/topic-{n}.md` — 見出し{n}: {}\n",
+                "詳細 ".repeat(2000)
+            ));
+        }
+        std::fs::write(home.join(MEMORY_FILE), &original).unwrap();
+        let bot = bot_of("ada");
+        let (prompt, problems) = store.prompt_with_problems(&bot, true);
+        assert_eq!(problems, vec![home.join(MEMORY_FILE)]);
+        assert!(prompt.contains("- 見出し0 — `memory/topic-0.md`"), "{prompt}");
+        assert!(!prompt.contains("topic-0 —"), "not the filename stem as heading: {prompt}");
+        assert_eq!(
+            std::fs::read_to_string(home.join(MEMORY_FILE)).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn table_index_rows_are_shortened_individually() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let mut original = String::from("# Memory\n\n| File | 中身 |\n| --- | --- |\n");
+        for n in 0..5 {
+            original.push_str(&format!(
+                "| `memory/topic-{n}.md` | 見出し{n}: {} |\n",
+                "詳細 ".repeat(2000)
+            ));
+        }
+        std::fs::write(home.join(MEMORY_FILE), &original).unwrap();
+        let bot = bot_of("ada");
+        let (prompt, problems) = store.prompt_with_problems(&bot, true);
+        assert_eq!(problems, vec![home.join(MEMORY_FILE)]);
+        assert!(prompt.contains("| File | 中身 |"), "{prompt}");
+        assert!(prompt.contains("| --- | --- |"), "{prompt}");
+        assert!(prompt.contains("| `memory/topic-0.md` | 見出し0 |"), "{prompt}");
+        assert!(prompt.contains("| `memory/topic-4.md` | 見出し4 |"), "{prompt}");
+        assert!(!prompt.contains("詳細 詳細"), "{prompt}");
+        assert_eq!(
+            std::fs::read_to_string(home.join(MEMORY_FILE)).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn a_memory_index_within_budget_is_injected_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = BotStore::new(dir.path());
+        let home = store.ensure_home("ada").unwrap();
+        let original = format!("# Memory\n\n- pond — {}\n", "water ".repeat(100));
+        assert!(original.len() < MEMORY_SOFT_BUDGET_BYTES);
+        std::fs::write(home.join(MEMORY_FILE), &original).unwrap();
+        let bot = bot_of("ada");
+        let (prompt, problems) = store.prompt_with_problems(&bot, true);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(prompt.contains(&original.trim()), "{prompt}");
+        assert!(!prompt.contains("over its prompt budget"), "{prompt}");
     }
 
     #[test]
