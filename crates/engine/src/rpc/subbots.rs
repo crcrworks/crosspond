@@ -739,8 +739,9 @@ impl EngineRpc {
         // The worker is the fallback, not a binding of its own: naming one is
         // the person saying "nobody in particular", which is the unbound role.
         let subbot_named = subbot.is_some();
+        let subbot_was_worker = subbot.as_ref().is_some_and(|subbot| subbot.is_worker());
         let subbot = subbot.filter(|subbot| !subbot.is_worker());
-        if subbot_named && p.clear_subbot {
+        if subbot_named && !subbot_was_worker && p.clear_subbot {
             return Err(RpcError::BadParams(
                 "subbot and clearSubbot say two things: name the subbot, or take the identity \
                  away, not both"
@@ -757,14 +758,16 @@ impl EngineRpc {
             self.check_binding(model).await?;
         }
         // Whether the identity is written, and how (issue #608): a named subbot
-        // sets it, an explicit `clearSubbot` takes it away, and omitting both
-        // leaves it alone. Omission never means clear — a role-only call is a
-        // read, not a silent write.
-        let write_subbot: Option<Option<&str>> = match (subbot.as_ref(), p.clear_subbot) {
-            (Some(subbot), _) => Some(Some(subbot.id.as_str())),
-            (None, true) => Some(None),
-            (None, false) => None,
-        };
+        // sets it, an explicit `clearSubbot` or naming a `worker` takes it away,
+        // and omitting both leaves it alone. Omission never means clear — a
+        // role-only call is a read, not a silent write.
+        let write_subbot: Option<Option<&str>> =
+            match (subbot.as_ref(), p.clear_subbot, subbot_was_worker) {
+                (Some(subbot), _, _) => Some(Some(subbot.id.as_str())),
+                (None, true, _) => Some(None),
+                (None, false, true) => Some(None),
+                (None, false, false) => None,
+            };
         let write_model: Option<Option<&zeron_proto::BotBinding>> =
             match (p.model.as_ref(), p.clear_model) {
                 (Some(model), _) => Some(Some(model)),

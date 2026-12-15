@@ -6495,10 +6495,24 @@ mod tests {
             (json!({ "subbot": "Tester", "bot": "Ada" }), "sub-reviewer"),
             (json!({ "subbot": "sub-reviewer" }), "sub-reviewer"),
             (json!({ "subbot": "worker", "bot": "Ada" }), "ada:worker"),
+            (json!({ "subbot": "ada:worker" }), "ada:worker"),
         ] {
             let single = tools.call(GET_SUBBOT, args.clone()).await.expect("get_subbot");
             assert_eq!(single["subbot"]["id"], json!(expected), "{args}: {single}");
             assert!(single.get("subbots").is_none(), "one row, not the list: {single}");
+        }
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::LIST_SUBBOTS)
+                .expect("ListSubbots");
+            assert_eq!(
+                params["botId"],
+                json!("ada"),
+                "<botId>:worker scopes the listing to that bot: {params}"
+            );
         }
         let error = tools
             .call(GET_SUBBOT, json!({ "subbot": "Nobody", "bot": "Ada" }))

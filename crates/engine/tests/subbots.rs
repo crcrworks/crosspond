@@ -1803,12 +1803,21 @@ async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
         rig.core.workspace.read_role_bindings().unwrap().is_empty(),
         "explicit clear takes the bindings away"
     );
+    // Naming a bot's own `worker` is explicit intent to unbind, so it clears
+    // a bound role even though a role-only call does not.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "subbot": "ada-impl" }),
+    )
+    .await
+    .expect("bind implementer again");
+    assert_eq!(rig.core.workspace.read_role_bindings().unwrap().len(), 1);
     rig.rpc(
         methods::SET_ROLE_BINDING,
         json!({ "role": "implementer", "subbot": "worker" }),
     )
     .await
-    .expect("binding the worker");
+    .expect("binding the worker unbinds");
     assert!(
         rig.core.workspace.read_role_bindings().unwrap().is_empty(),
         "the worker is the fallback, not a binding of its own"

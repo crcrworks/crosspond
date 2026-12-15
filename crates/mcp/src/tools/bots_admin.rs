@@ -176,7 +176,8 @@ pub(super) struct SetRoleBindingArgs {
     /// The role, as a workflow template spells it (`implementer`, `reviewer`).
     role: String,
     /// The subbot that fills it, by id or unique name. Omitted keeps whatever
-    /// the role has (and, with nothing else named, clears it).
+    /// the role has; clearing is explicit with `clearSubbot` (or naming
+    /// `worker`). A role-only call reads and changes nothing (issue #608).
     subbot: Option<String>,
     /// The bot this is an override for, by id or exact name. Omitted: the
     /// account's answer, which every bot inherits.
@@ -909,6 +910,14 @@ impl Tools {
         {
             params["botId"] = json!(caller);
             scoped_bot = Some(caller.to_string());
+        } else if let Some(bot) = named
+            .strip_suffix(zeron_proto::WORKER_ID_SEPARATOR)
+            .filter(|bot| !bot.is_empty())
+        {
+            // `<botId>:worker` names whose worker it is: the account listing
+            // omits workers, so read that bot's own listing instead.
+            params["botId"] = json!(bot);
+            scoped_bot = Some(bot.to_string());
         }
         let listed = self.subbot_call(methods::LIST_SUBBOTS, params).await?;
         let rows = listed["subbots"].as_array().cloned().unwrap_or_default();
