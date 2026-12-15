@@ -1932,6 +1932,7 @@ async fn a_thread_whose_send_cannot_start_settles_failed_and_says_why() {
             updated_at: now,
             settled_at: None,
             result_turn_id: None,
+            mention_id: None,
         });
 
     rig.wait_for("the thread settles", |rig| {

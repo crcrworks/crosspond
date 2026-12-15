@@ -1422,6 +1422,7 @@ impl EngineRpc {
             updated_at: now,
             settled_at: None,
             result_turn_id: None,
+            mention_id: None,
         });
         // The per-task cap as the work's bot resolves it (issue #406): its own
         // override, else this device's, then the constant.

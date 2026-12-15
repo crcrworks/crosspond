@@ -396,6 +396,13 @@ pub enum MessagePart {
         bot_name: String,
         /// The handle the person typed, without the `@`.
         handle: String,
+        /// The subbot that acted, when the mention named one and the words
+        /// come from a thread running as it (ADR 0085). Absent for a bot's
+        /// own answer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subbot_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subbot_name: Option<String>,
         text: String,
     },
     /// Mail a bot sent to another bot, recorded in the *sender's* transcript
@@ -510,9 +517,18 @@ impl MessagePart {
                 bot_id,
                 bot_name,
                 handle,
+                subbot_id,
+                subbot_name,
                 text,
                 ..
-            } => bot_id.len() + bot_name.len() + handle.len() + text.len(),
+            } => {
+                bot_id.len()
+                    + bot_name.len()
+                    + handle.len()
+                    + subbot_id.as_deref().map_or(0, str::len)
+                    + subbot_name.as_deref().map_or(0, str::len)
+                    + text.len()
+            }
             MessagePart::BotMail {
                 bot_id,
                 bot_name,

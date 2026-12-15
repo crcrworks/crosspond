@@ -46,6 +46,7 @@ export type Message = {
 	id: string,
 	text: string,
 	bot: Bot?,
+	subbot: { id: string?, name: string? }?,
 	speaker: SpeakerCard.Speaker?,
 	mail: string?,
 	sent: Sent?,
@@ -55,8 +56,24 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)?, open_ch
 	local function bot(): Bot
 		return props.m.bot or props.m.speaker or {}
 	end
+	-- The subbot that acted wins the card when the engine stamped one (ADR
+	-- 0085): the answer came from Implementer's thread, and saying the parent
+	-- bot's name would credit the wrong identity. The note still carries the
+	-- handle the person typed.
+	local function speaker(): Bot
+		local parent = bot()
+		local sub = props.m.subbot
+		if not sub then
+			return parent
+		end
+		return {
+			id = if sub.id and sub.id ~= "" then sub.id else parent.id,
+			name = if sub.name and sub.name ~= "" then sub.name else parent.name,
+			handle = parent.handle,
+		}
+	end
 	local function name(): string
-		local said = bot().name
+		local said = speaker().name
 		return if said and said ~= "" then said else "A bot"
 	end
 	-- How it came to speak here, where that adds to the header: the handle
@@ -107,7 +124,7 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)?, open_ch
 		return locale.t("ds.bot_message.sent_label", { name = to })
 	end
 	return SpeakerCard {
-		speaker = bot(),
+		speaker = speaker(),
 		id = props.m.id,
 		-- Mail's header is its whole attribution, so it passes no note at all
 		-- (a `nil` note keeps the header to avatar and name).

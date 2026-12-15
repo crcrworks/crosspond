@@ -269,6 +269,13 @@ pub struct BotThread {
     /// can tell "reported" from "still to report".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_turn_id: Option<String>,
+    /// The mention row whose thread this is (ADR 0085): a subbot mentioned in
+    /// another conversation runs here, and its answer is written back by the
+    /// mention supervisor rather than queued as a `[result for …]` turn. The
+    /// row also keeps `result_turn_id` empty so a restart cannot report it
+    /// twice — or once, in the wrong voice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention_id: Option<String>,
 }
 
 impl BotThread {
@@ -278,9 +285,12 @@ impl BotThread {
         !self.status.is_settled()
     }
 
-    /// Settled, and its result has not been queued for the bot yet.
+    /// Settled, and its result has not been queued for the bot yet. A thread
+    /// started by a subbot mention owes its answer to the mention supervisor
+    /// instead, so it never queues a result turn in the conversation that
+    /// named it.
     pub fn owes_result(&self) -> bool {
-        self.status.is_settled() && self.result_turn_id.is_none()
+        self.status.is_settled() && self.result_turn_id.is_none() && self.mention_id.is_none()
     }
 }
 
@@ -445,6 +455,7 @@ mod tests {
             updated_at: now,
             settled_at: None,
             result_turn_id: None,
+            mention_id: None,
         }
     }
 

@@ -197,6 +197,22 @@ pub fn open_handle(draft: &str) -> Option<Handle> {
     })
 }
 
+/// A subbot one of a bot's mentions can reach, as the resolver needs it.
+///
+/// A subbot has no conversation of its own, so naming it is not a second kind
+/// of bot mention: it starts a thread of its parent bot, running as the subbot
+/// (`SpawnBotThread`'s `subbot`). The handle is composed from both handles
+/// (`ada:implementer`) because a shared subbot answers for more than one bot;
+/// the parent is what makes the target unambiguous.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MentionableSubbot {
+    pub id: String,
+    pub name: String,
+    /// The subbot's own handle, before the parent bot's is put in front.
+    pub handle: String,
+}
+
 /// A bot a mention can reach, as the resolver needs it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -204,9 +220,15 @@ pub struct MentionableBot {
     pub id: String,
     pub name: String,
     pub archived: bool,
+    /// The identities this bot may run a thread as, the ones a mention can
+    /// name as `@bot:subbot`. Empty on a bot with none configured (its
+    /// implicit `worker` is not listed: it is the bot's ordinary thread, not a
+    /// distinct identity a person would address).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subbots: Vec<MentionableSubbot>,
 }
 
-/// One mention resolved to exactly one bot.
+/// One mention resolved to exactly one target: a bot, or one of its subbots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Mention {
@@ -214,6 +236,19 @@ pub struct Mention {
     pub typed: String,
     pub bot_id: String,
     pub name: String,
+    /// The subbot this mention starts a thread as, when it named one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subbot_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subbot_name: Option<String>,
+}
+
+/// The full handle a person types for a subbot: the parent bot's handle, then
+/// the subbot's, around [`SUBBOT_SEPARATOR`].
+pub const SUBBOT_SEPARATOR: char = ':';
+
+pub fn subbot_handle_of(bot_handle: &str, subbot_handle: &str) -> String {
+    format!("{bot_handle}{SUBBOT_SEPARATOR}{subbot_handle}")
 }
 
 /// A handle that did not reach a bot. Every kind is a refusal, and every kind
@@ -299,22 +334,71 @@ impl Resolution {
 /// One handle naming one bot twice (`@ada @Ada`) is one mention: a message goes
 /// to a bot once however often it is named.
 pub fn resolve(handles: &[Handle], bots: &[MentionableBot]) -> Resolution {
-    let mut out = Resolution::default();
-    for handle in handles {
-        let named: Vec<&MentionableBot> = bots
-            .iter()
-            .filter(|bot| !bot.archived && matches(&handle.typed, &handle_of(&bot.name, &bot.id)))
-            .collect();
-        match named.as_slice() {
-            [bot] => {
-                if out.mentions.iter().any(|m| m.bot_id == bot.id) {
-                    continue;
-                }
-                out.mentions.push(Mention {
-                    typed: handle.typed.clone(),
+    #[derive(Clone)]
+    enum Target<'a> {
+        Bot(&'a MentionableBot),
+        Subbot(&'a MentionableBot, &'a MentionableSubbot),
+    }
+    impl Target<'_> {
+        fn mention(&self, typed: &str) -> Mention {
+            match self {
+                Target::Bot(bot) => Mention {
+                    typed: typed.to_string(),
                     bot_id: bot.id.clone(),
                     name: bot.name.clone(),
-                });
+                    subbot_id: None,
+                    subbot_name: None,
+                },
+                Target::Subbot(bot, subbot) => Mention {
+                    typed: typed.to_string(),
+                    bot_id: bot.id.clone(),
+                    name: bot.name.clone(),
+                    subbot_id: Some(subbot.id.clone()),
+                    subbot_name: Some(subbot.name.clone()),
+                },
+            }
+        }
+        fn label(&self) -> String {
+            match self {
+                Target::Bot(bot) => bot.name.clone(),
+                Target::Subbot(_bot, subbot) => subbot.name.clone(),
+            }
+        }
+        fn key(&self) -> (&str, Option<&str>) {
+            match self {
+                Target::Bot(bot) => (&bot.id, None),
+                Target::Subbot(bot, subbot) => (&bot.id, Some(&subbot.id)),
+            }
+        }
+    }
+    let mut out = Resolution::default();
+    for handle in handles {
+        let mut named: Vec<Target<'_>> = Vec::new();
+        for bot in bots.iter().filter(|bot| !bot.archived) {
+            let bot_handle = handle_of(&bot.name, &bot.id);
+            if matches(&handle.typed, &bot_handle) {
+                named.push(Target::Bot(bot));
+            }
+            for subbot in &bot.subbots {
+                if matches(
+                    &handle.typed,
+                    &subbot_handle_of(&bot_handle, &subbot.handle),
+                ) {
+                    named.push(Target::Subbot(bot, subbot));
+                }
+            }
+        }
+        match named.as_slice() {
+            [target] => {
+                let key = target.key();
+                if out
+                    .mentions
+                    .iter()
+                    .any(|m| m.bot_id == key.0 && m.subbot_id.as_deref() == key.1)
+                {
+                    continue;
+                }
+                out.mentions.push(target.mention(&handle.typed));
             }
             [] => out.unresolved.push(Unresolved {
                 typed: handle.typed.clone(),
@@ -325,7 +409,7 @@ pub fn resolve(handles: &[Handle], bots: &[MentionableBot]) -> Resolution {
             many => out.unresolved.push(Unresolved {
                 typed: handle.typed.clone(),
                 reason: UnresolvedReason::Ambiguous,
-                candidates: many.iter().map(|bot| bot.name.clone()).collect(),
+                candidates: many.iter().map(Target::label).collect(),
                 detail: None,
             }),
         }
@@ -369,7 +453,17 @@ mod tests {
             id: id.into(),
             name: name.into(),
             archived: false,
+            subbots: Vec::new(),
         }
+    }
+
+    fn with_subbot(mut bot: MentionableBot, id: &str, name: &str) -> MentionableBot {
+        bot.subbots.push(MentionableSubbot {
+            id: id.into(),
+            name: name.into(),
+            handle: handle_of(name, id),
+        });
+        bot
     }
 
     #[test]
@@ -415,6 +509,53 @@ mod tests {
             detail: None,
         };
         assert!(bare.describe().starts_with("@ada: "));
+    }
+
+    #[test]
+    fn a_subbot_is_named_through_its_parent_bot() {
+        let bots = vec![with_subbot(bot("b1", "Ada"), "s1", "Implementer")];
+        let found = resolve(&mentions_in("@ada:implementer fix the parser"), &bots);
+        assert_eq!(found.mentions.len(), 1);
+        let mention = &found.mentions[0];
+        assert_eq!(mention.bot_id, "b1");
+        assert_eq!(mention.subbot_id.as_deref(), Some("s1"));
+        assert_eq!(mention.subbot_name.as_deref(), Some("Implementer"));
+        // The parent alone still names the bot, and the worker is not a
+        // separately addressable identity (it is the bot's ordinary thread).
+        let found = resolve(&mentions_in("@ada look"), &bots);
+        assert_eq!(found.mentions[0].bot_id, "b1");
+        assert!(found.mentions[0].subbot_id.is_none());
+        let found = resolve(&mentions_in("@ada:worker look"), &bots);
+        assert_eq!(found.unresolved[0].reason, UnresolvedReason::Unknown);
+        // A subbot with no parent named is not a mention.
+        let found = resolve(&mentions_in("@implementer look"), &bots);
+        assert_eq!(found.unresolved[0].reason, UnresolvedReason::Unknown);
+    }
+
+    #[test]
+    fn a_subbot_handle_is_ambiguous_only_when_two_targets_fit_it() {
+        // A bot whose own handle is the composed one is as real a target as
+        // the subbot: neither is guessed between.
+        let bots = vec![
+            with_subbot(bot("b1", "Ada"), "s1", "Implementer"),
+            bot("b2", "Ada:Implementer"),
+        ];
+        let found = resolve(&mentions_in("@ada:implementer go"), &bots);
+        assert!(found.mentions.is_empty());
+        assert_eq!(found.unresolved[0].reason, UnresolvedReason::Ambiguous);
+        // Shared subbots are addressable through each bot they answer for.
+        let shared = MentionableSubbot {
+            id: "reviewer".into(),
+            name: "Reviewer".into(),
+            handle: "reviewer".into(),
+        };
+        let mut one = bot("b1", "Ada");
+        one.subbots.push(shared.clone());
+        let mut two = bot("b2", "Pond");
+        two.subbots.push(shared);
+        let found = resolve(&mentions_in("@pond:reviewer look"), &[one, two]);
+        assert_eq!(found.mentions[0].bot_id, "b2");
+        assert_eq!(found.mentions[0].subbot_id.as_deref(), Some("reviewer"));
     }
 
     #[test]

@@ -44,16 +44,54 @@ local function first_named(draft: string, handle: string): number?
 	end
 end
 
--- The bots `draft` names, out of `bots` as the shell lists them
--- (`sessions.bots`: `{ id, name, handle, device, here, conversation }`): as
--- `{ id, handle, label }`, in the draft's order, once each. Only the bots this
--- device runs: the engine refuses a mention of one another device holds.
-function M.mentionable(draft: string, bots: { any }): { any }
+-- The handle a subbot is named by: its parent bot's handle, `:`, and the
+-- subbot's own name as one token (`@ada:implementer`). The parent is part of
+-- the handle because a shared subbot answers for several bots; the engine's
+-- resolver composes the same string (`bot_mention::subbot_handle_of`).
+function M.subbot_handle(bot: any, subbot: any): string
+	-- (Lower-case, as the engine's `handle_of` derives its half: `@ada:Implementer`
+	-- still resolves, but the token the composer inserts is the canonical one.)
+	return `{bot.handle}:{string.lower(M.word(subbot.name))}`
+end
+
+-- The subbots one bot may run, out of the caller's table keyed by bot id
+-- (`@account/subbots`' `of_bot`, already leaving out the worker and retired
+-- rows). A missing table is a composer that has not read the listing: no
+-- subbot rows, and the bots behave as they always did.
+local function subbots_of(bot: any, subbots: { [string]: { any } }?): { any }
+	if type(subbots) ~= "table" then
+		return {}
+	end
+	return subbots[bot.id] or {}
+end
+
+-- The bots and subbots `draft` names, out of `bots` as the shell lists them
+-- (`sessions.bots`: `{ id, name, handle, device, here, conversation }`) and
+-- `subbots` keyed by bot id: as `{ id, subbot?, handle, label }`, in the
+-- draft's order, once each. Only identities this device runs: the engine
+-- refuses a mention of one another device holds.
+function M.mentionable(draft: string, bots: { any }, subbots: { [string]: { any } }?): { any }
 	local named = {}
 	for _, b in bots do
-		local at = if b.here then first_named(draft, b.handle) else nil
-		if at then
-			table.insert(named, { at = at, item = { id = b.id, handle = b.handle, label = "@" .. b.handle } })
+		if b.here then
+			local at = first_named(draft, b.handle)
+			if at then
+				table.insert(named, { at = at, item = { id = b.id, handle = b.handle, label = "@" .. b.handle } })
+			end
+			for _, s in subbots_of(b, subbots) do
+				-- (The worker is the bot's ordinary thread, and a retired row
+				-- starts no run: neither is a separate identity to address.)
+				if not s.worker and not s.done then
+					local handle = M.subbot_handle(b, s)
+					local at = first_named(draft, handle)
+					if at then
+						table.insert(named, {
+							at = at,
+							item = { id = b.id, subbot = s.id, handle = handle, label = "@" .. handle },
+						})
+					end
+				end
+			end
 		end
 	end
 	table.sort(named, function(a, b)
@@ -66,11 +104,17 @@ function M.mentionable(draft: string, bots: { any }): { any }
 	return out
 end
 
--- The bots `@` offers, as sections' rows: each by the handle the engine derives
--- from its name, so what the list offers is what a send resolves against. A bot
--- on another device is listed too and says where, because only a mention of a
--- bot whose home is here can be handed over.
-function M.section(bots: { any }, device_name: (string?) -> string): { any }
+-- The bots and subbots `@` offers, as sections' rows: each by the handle the
+-- engine derives from its name, so what the list offers is what a send resolves
+-- against. A subbot's row names its parent in the detail, so `@ada:implementer`
+-- reads as Ada's Implementer and not as another bot. A bot on another device is
+-- listed too and says where, because only a mention of an identity whose home
+-- is here can be handed over.
+function M.section(
+	bots: { any },
+	device_name: (string?) -> string,
+	subbots: { [string]: { any } }?
+): { any }
 	local rows = {}
 	for _, b in bots do
 		table.insert(rows, {
@@ -81,6 +125,20 @@ function M.section(bots: { any }, device_name: (string?) -> string): { any }
 			icon = "bot",
 			bot = b.id,
 		})
+		for _, s in subbots_of(b, subbots) do
+			if not s.worker and not s.done then
+				local handle = M.subbot_handle(b, s)
+				table.insert(rows, {
+					section = "bots",
+					value = handle,
+					label = "@" .. handle,
+					detail = if b.here then b.name else `{b.name} · {device_name(b.device)}`,
+					icon = "bot",
+					bot = b.id,
+					subbot = s.id,
+				})
+			end
+		end
 	end
 	return rows
 end

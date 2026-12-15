@@ -2440,7 +2440,10 @@ impl EngineRpc {
     /// The reply's way back is a row of its own ([`crate::bot_mentions`]),
     /// written as the turn is queued: the bot's answer is posted into `chatId`,
     /// attributed to the bot.
-    pub(super) fn mention_bots(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+    pub(super) async fn mention_bots(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
         #[derive(serde::Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Params {
@@ -2472,12 +2475,35 @@ impl EngineRpc {
         // and "@ada runs on the build box" is a better answer than "no bot by
         // that name" — and then refused by name when the turn would be queued.
         let rows = self.workspace.read_bots().map_err(failed)?;
+        // The identity a subbot mention addresses: each bot's own and the
+        // shared ones, never the implicit `worker` (that is the bot's ordinary
+        // thread, not a distinct person-facing identity). A retired subbot is
+        // left out: it starts no run, so its handle must not resolve.
+        let subbot_rows = self.subbot_rows()?;
         let bots: Vec<zeron_proto::bot_mention::MentionableBot> = rows
             .iter()
             .map(|bot| zeron_proto::bot_mention::MentionableBot {
                 archived: bot.is_archived(),
                 id: bot.id.clone(),
                 name: bot.name.clone(),
+                subbots: if bot.is_archived() {
+                    Vec::new()
+                } else {
+                    subbot_rows
+                        .iter()
+                        .filter(|subbot| {
+                            !subbot.is_worker() && !subbot.is_done() && subbot.serves(&bot.id)
+                        })
+                        .map(|subbot| zeron_proto::bot_mention::MentionableSubbot {
+                            id: subbot.id.clone(),
+                            name: subbot.name.clone(),
+                            handle: zeron_proto::bot_mention::handle_of(
+                                &subbot.name,
+                                &subbot.id,
+                            ),
+                        })
+                        .collect()
+                },
             })
             .collect();
         let found = zeron_proto::bot_mention::resolve(&handles, &bots);
@@ -2511,6 +2537,82 @@ impl EngineRpc {
                     &mention.typed,
                     format!("{} runs on another device — mention it there", mention.name),
                 ));
+                continue;
+            }
+            // A subbot has no conversation of its own: naming it starts a
+            // thread as that identity (the same thread `SpawnBotThread` makes
+            // when a bot names a `subbot`), parented by the conversation that
+            // named it. Its answer is written back by the mention supervisor,
+            // not queued as a `[result for …]` turn in someone else's chat.
+            if let Some(subbot_id) = mention.subbot_id.clone() {
+                let subbot = match subbot_rows
+                    .iter()
+                    .find(|subbot| subbot.id == subbot_id && subbot.serves(&bot.id) && !subbot.is_done())
+                {
+                    Some(subbot) => subbot,
+                    None => {
+                        unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                            &mention.typed,
+                            format!(
+                                "{} no longer runs for {}",
+                                mention
+                                    .subbot_name
+                                    .as_deref()
+                                    .unwrap_or("that subbot"),
+                                mention.name
+                            ),
+                        ));
+                        continue;
+                    }
+                };
+                if subbot.device_id != self.doc_host.device_id() {
+                    unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                        &mention.typed,
+                        format!(
+                            "{} runs on another device — mention it there",
+                            subbot.name.trim()
+                        ),
+                    ));
+                    continue;
+                }
+                let mention_id = format!("mention-{}", crate::new_id());
+                let thread = match self
+                    .start_thread(
+                        &bot,
+                        &chat,
+                        p.text.clone(),
+                        None,
+                        None,
+                        None,
+                        Some(subbot.id.clone()),
+                        None,
+                        Some(mention_id.clone()),
+                    )
+                    .await
+                {
+                    Ok(thread) => thread,
+                    Err(error) => {
+                        unresolved.push(zeron_proto::bot_mention::Unresolved::unavailable(
+                            &mention.typed,
+                            error.to_string(),
+                        ));
+                        continue;
+                    }
+                };
+                mentions.record_with_id(
+                    mention_id,
+                    crate::bot_mentions::NewMention {
+                        bot_id: bot.id.clone(),
+                        bot_name: bot.name.clone(),
+                        subbot_id: Some(subbot.id.clone()),
+                        subbot_name: Some(subbot.name.clone()),
+                        handle: mention.typed.clone(),
+                        mention_chat_id: chat.id.clone(),
+                        bot_chat_id: thread.child_chat_id.clone(),
+                        turn_id: thread.message_id.clone(),
+                    },
+                );
+                sent.push(mention);
                 continue;
             }
             // Where it answers: a chat the person already reads the bot in,
@@ -2555,6 +2657,8 @@ impl EngineRpc {
                 mentions.record(crate::bot_mentions::NewMention {
                     bot_id: bot.id.clone(),
                     bot_name: bot.name.clone(),
+                    subbot_id: None,
+                    subbot_name: None,
                     handle: mention.typed.clone(),
                     mention_chat_id: chat.id.clone(),
                     bot_chat_id,
