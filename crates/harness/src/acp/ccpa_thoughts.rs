@@ -618,7 +618,33 @@ mod tests {
     fn configured_upstream_comes_only_from_run_env() {
         // #411: the parent process's CLOUD_CODE_URL / AGY_ACP_CCPA_BASE_URL
         // (a parent Antigravity session's possibly-dead loopback proxy)
-        // must not become this proxy's fixed upstream.
+        // must not become this proxy's fixed upstream. Re-run in a child
+        // process with those variables actually set in its parent env: with
+        // them unset, even the old parent-env fallback would pass.
+        if std::env::var_os("ZERON_TEST_CONFIGURED_UPSTREAM_PARENT").is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "acp::ccpa_thoughts::tests::configured_upstream_comes_only_from_run_env",
+                    "--nocapture",
+                ])
+                .env("ZERON_TEST_CONFIGURED_UPSTREAM_PARENT", "1")
+                .env(CLOUD_CODE_URL_ENV, "http://127.0.0.1:50640")
+                .env(CCPA_BASE_URL_ENV, "http://127.0.0.1:50640")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "stdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        assert_eq!(
+            std::env::var(CLOUD_CODE_URL_ENV).ok().as_deref(),
+            Some("http://127.0.0.1:50640")
+        );
         assert_eq!(configured_upstream(&BTreeMap::new()), None);
 
         let mut run_env = BTreeMap::new();

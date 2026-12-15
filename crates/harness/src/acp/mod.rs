@@ -1070,6 +1070,11 @@ const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
 
 async fn confirm_reported_version(server: &Path, expected: &str) -> Result<(), HarnessError> {
     let mut command = Command::new(server);
+    // Not an ACP spawn, but the same stale parent endpoint overrides
+    // (#411) have no business reaching the downloaded binary either.
+    let parent_keys: Vec<std::ffi::OsString> =
+        std::env::vars_os().map(|(key, _)| key).collect();
+    strip_inherited_antigravity_env(&mut command, &parent_keys);
     command
         .arg("--version")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "1")

@@ -2049,6 +2049,173 @@ async fn antigravity_auth_path_subprocess() {
     .expect("configured business sign-in");
 }
 
+/// #411: run in a child process whose own environment carries a parent
+/// Antigravity session's stale endpoint overrides, so the strip is
+/// exercised against a real inherited environment instead of a simulated
+/// one. The fake server reports the environment it actually received.
+#[cfg(unix)]
+#[test]
+fn antigravity_child_does_not_inherit_stale_parent_endpoint_env() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = dir.path().join("env-report.json");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "antigravity_child_env_subprocess",
+            "--nocapture",
+        ])
+        .env("ZERON_TEST_AGY_ENV_SUBPROCESS", "1")
+        .env("ZERON_TEST_AGY_ENV_REPORT", &report)
+        .env("CLOUD_CODE_URL", "http://127.0.0.1:50640")
+        .env("AGY_ACP_CCPA_BASE_URL", "http://127.0.0.1:50640")
+        .env("ANTIGRAVITY_ACP_EXECUTABLE", "/stale/antigravity")
+        .env("ANTIGRAVITY_PARENT_MARKER", "stale")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_child_env_subprocess() {
+    let Ok(report_path) = std::env::var("ZERON_TEST_AGY_ENV_REPORT") else {
+        return;
+    };
+    // The parent env really is stale here (see the outer test).
+    assert_eq!(
+        std::env::var("CLOUD_CODE_URL").ok().as_deref(),
+        Some("http://127.0.0.1:50640")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_executable_script(
+        &dir,
+        "fake-agy-env.py",
+        r##"#!/usr/bin/env python3
+import json, os, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+KEYS = ["CLOUD_CODE_URL", "AGY_ACP_CCPA_BASE_URL", "ANTIGRAVITY_ACP_EXECUTABLE",
+        "ANTIGRAVITY_PARENT_MARKER", "ANTIGRAVITY_HARNESS_PATH",
+        "ZERON_ANTIGRAVITY_THOUGHTS_PROXY"]
+report = os.environ.get("ZERON_TEST_AGY_ENV_REPORT")
+if report:
+    with open(report, "w") as f:
+        json.dump({k: os.environ.get(k) for k in KEYS}, f)
+
+CONFIG = [
+    {"id": "model", "name": "Model", "category": "model", "type": "select",
+     "currentValue": "m1", "options": [{"value": "m1", "name": "Model 1"}]},
+    {"id": "mode", "name": "Session Mode", "category": "mode", "type": "select",
+     "currentValue": "default", "options": [{"value": "default", "name": "Default"},
+                                             {"value": "yolo", "name": "YOLO"}]},
+]
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "sessionId": "agy-env",
+            "models": {"currentModelId": "m1", "availableModels": [{"modelId": "m1", "name": "Model 1"}]},
+            "configOptions": CONFIG}})
+    elif method == "session/set_config_option":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": CONFIG}})
+    elif method == "session/prompt":
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "agy-env",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        break
+"##,
+    );
+    let read_report = || {
+        let text = std::fs::read_to_string(&report_path).expect("fake antigravity wrote a report");
+        serde_json::from_str::<serde_json::Value>(&text).expect("report is JSON")
+    };
+    let absent = |report: &serde_json::Value, key: &str| {
+        assert!(
+            report.get(key).is_none_or(|v| v.is_null()),
+            "{key} must not reach the child, got {report}"
+        );
+    };
+
+    // Model discovery against the stale parent env.
+    let harness = AcpHarness::antigravity().with_executable(&script);
+    let models = harness.models().await.expect("discovery");
+    assert!(
+        models.iter().any(|m| m.id == "m1"),
+        "discovery must still work: {models:?}"
+    );
+    let report = read_report();
+    for key in [
+        "CLOUD_CODE_URL",
+        "AGY_ACP_CCPA_BASE_URL",
+        "ANTIGRAVITY_ACP_EXECUTABLE",
+        "ANTIGRAVITY_PARENT_MARKER",
+        "ANTIGRAVITY_HARNESS_PATH",
+    ] {
+        absent(&report, key);
+    }
+
+    // A chat run whose run_env explicitly supplies the endpoint overrides
+    // (thoughts proxy disabled, as for a token refresh): they pass through.
+    let workspace = tempfile::tempdir().unwrap();
+    let mut req = request("hi");
+    req.model = None;
+    req.cwd = workspace.path().display().to_string();
+    req.env.insert("CLOUD_CODE_URL".into(), "http://explicit.example.test".into());
+    req.env.insert("ANTIGRAVITY_PARENT_MARKER".into(), "explicit".into());
+    req.env.insert(
+        "ANTIGRAVITY_HARNESS_PATH".into(),
+        "/explicit/localharness_external".into(),
+    );
+    req.env
+        .insert("ZERON_ANTIGRAVITY_THOUGHTS_PROXY".into(), "0".into());
+    let (controls_b, _steer_b, _token_b) = controls();
+    let events =
+        run_to_end(&AcpHarness::antigravity().with_executable(&script), req, controls_b).await;
+    assert_eq!(dones(&events), vec![(DoneStatus::Completed, None)], "{events:?}");
+    let report = read_report();
+    assert_eq!(report["CLOUD_CODE_URL"], "http://explicit.example.test", "{report}");
+    assert_eq!(report["ANTIGRAVITY_PARENT_MARKER"], "explicit", "{report}");
+    assert_eq!(
+        report["ANTIGRAVITY_HARNESS_PATH"],
+        "/explicit/localharness_external",
+        "{report}"
+    );
+    absent(&report, "AGY_ACP_CCPA_BASE_URL");
+    absent(&report, "ANTIGRAVITY_ACP_EXECUTABLE");
+
+    // A chat run with the thoughts proxy enabled: the child gets the
+    // proxy's own loopback URL, never the parent's stale one.
+    let mut req = request("hi");
+    req.model = None;
+    req.cwd = workspace.path().display().to_string();
+    let (controls_c, _steer_c, _token_c) = controls();
+    let events =
+        run_to_end(&AcpHarness::antigravity().with_executable(&script), req, controls_c).await;
+    assert_eq!(dones(&events), vec![(DoneStatus::Completed, None)], "{events:?}");
+    let report = read_report();
+    for key in ["CLOUD_CODE_URL", "AGY_ACP_CCPA_BASE_URL"] {
+        let url = report[key].as_str().unwrap_or_default();
+        assert!(
+            url.starts_with("http://127.0.0.1:") && url != "http://127.0.0.1:50640",
+            "{key} must be the thoughts proxy, got {report}"
+        );
+    }
+    absent(&report, "ANTIGRAVITY_PARENT_MARKER");
+}
+
 #[tokio::test]
 async fn antigravity_wedge_emits_one_interrupted_done() {
     let (controls, _steer, token) = controls();
