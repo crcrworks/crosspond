@@ -185,36 +185,40 @@ test("a lane of a thread running as a subbot names it, has a read-only footer an
 	expect(app:error()).to_be(nil)
 end)
 
+-- A node's box in the window, by a pattern on its line: { x, y, w, h }.
+local function box(app: any, target: string): { number }?
+	for line in app:tree(target):gmatch("[^\n]+") do
+		local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
+		if x then
+			return { tonumber(x) :: number, tonumber(y) :: number, tonumber(w) :: number, tonumber(h) :: number }
+		end
+	end
+	return nil
+end
+
 test("a thread's read-only footer keeps its own band: the conversation ends above it", function()
 	-- (Issue #478: the footer was drawn over the conversation and over the
-	-- jump-to-latest pill, both of which read straight through it. It keeps
-	-- the composer footer's band instead: 32 tall, 8 above the page's foot,
-	-- which the transcript's `foot` holds clear and fades out through.)
+	-- jump-to-latest pill, both of which read straight through it. The
+	-- transcript's viewport now ends at the footer's line, so nothing it
+	-- draws can read through the footer, and the band above that line
+	-- fades what scrolls toward it. Issue #586.)
 	local app = open()
 	app:command("subbot_lane")
 	app:frames(30)
 	app:command("thread_long")
 	app:frames(40)
-	local function box(target: string): { number }?
-		for line in app:tree(target):gmatch("[^\n]+") do
-			local x, y, w, h = line:match(" (%-?%d+),(%-?%d+) (%d+)x(%d+)")
-			if x then
-				return { tonumber(x) :: number, tonumber(y) :: number, tonumber(w) :: number, tonumber(h) :: number }
-			end
-		end
-		return nil
-	end
-	local lane, footer = box("#lane-tab1"), box("#thread-footer-sub-rev")
+	local lane, footer = box(app, "#lane-tab1"), box(app, "#thread-footer-sub-rev")
 	expect(lane).never.to_be_nil()
 	expect(footer).never.to_be_nil()
 	assert(lane and footer)
 	-- Its band: the page's foot less the footer and the 8 under it.
 	expect(footer[2] + footer[4] + 8).to_be(lane[2] + lane[4])
-	-- The list runs behind it (fading out through the band), never past it.
-	local list = box("#transcript")
+	-- The list's viewport ends at the footer's line: it clips what its rows
+	-- draw, so no row is ever read through the footer.
+	local list = box(app, "#transcript")
 	expect(list).never.to_be_nil()
 	assert(list)
-	expect(list[2] + list[4]).to_be(lane[2] + lane[4])
+	expect(list[2] + list[4]).to_be(footer[2])
 	-- At its end, the conversation's last row rests above the footer: what
 	-- the footer says is never read through the words it covers.
 	local last = nil
@@ -230,7 +234,60 @@ test("a thread's read-only footer keeps its own band: the conversation ends abov
 	-- Scrolled up, the way back to the latest stands above the footer.
 	app:scroll("#transcript", -600)
 	app:frames(40)
-	local pill = box('.subagent-tab >> role:button "Jump to latest"')
+	local pill = box(app, '.subagent-tab >> role:button "Jump to latest"')
+	expect(pill).never.to_be_nil()
+	assert(pill)
+	expect(pill[2] + pill[4] <= footer[2]).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a thread lane's streaming working row stands above its read-only footer", function()
+	-- (Issue #586: at the foot of a running thread the working row ("Puzzling…
+	-- 51s") was drawn in the footer's own row and read through its words.
+	-- The transcript's viewport now ends at the footer's line, so the row
+	-- rests above it as the settled rows do.)
+	local app = open()
+	app:command("subbot_lane")
+	app:frames(30)
+	local many = {}
+	for i = 1, 12 do
+		table.insert(many, { id = `long{i}`, role = "assistant", text = `Row {i} of the thread, long enough to wrap around the lane's column and take two lines of its own.` })
+	end
+	table.insert(many, {
+		id = "live",
+		role = "assistant",
+		text = "",
+		streaming = true,
+		started = os.time() - 51,
+		tools = {
+			{ id = "t1", kind = "read", verb = "Read", target = "input.js" },
+			{ id = "t2", kind = "read", verb = "Read", target = "input.js" },
+		},
+	})
+	app:set_state("chat.lane.tab1.messages", many)
+	app:frames(40)
+	local footer = box(app, "#thread-footer-sub-rev")
+	expect(footer).never.to_be_nil()
+	assert(footer)
+	-- At its end, its tools and its working row are above the footer's top,
+	-- not in its band.
+	for _, target in { '.subagent-tab >> "input.js"[1]', '.subagent-tab >> "Working"' } do
+		local at = box(app, target)
+		expect(at).never.to_be_nil()
+		assert(at)
+		expect(at[2] + at[4] <= footer[2]).to_be(true)
+	end
+	-- Scrolled up from the running turn (the way back, beside the running
+	-- dot): the viewport itself still ends at the footer's line, so no scroll
+	-- position can draw a row behind the footer. (The lane's list ran to the
+	-- lane's bottom before #586: the row read through the footer's words.)
+	app:scroll("#transcript", -900)
+	app:frames(40)
+	local list = box(app, "#transcript")
+	expect(list).never.to_be_nil()
+	assert(list)
+	expect(list[2] + list[4]).to_be(footer[2])
+	local pill = box(app, '.subagent-tab >> role:button "Jump to latest"') or box(app, '.subagent-tab >> role:button "New reply"')
 	expect(pill).never.to_be_nil()
 	assert(pill)
 	expect(pill[2] + pill[4] <= footer[2]).to_be(true)

@@ -17,11 +17,12 @@
 --                         as wide as the conversation's column, its height
 --                         measured into `height`; the page under it takes
 --                         the pointer elsewhere
---   Dock.footer_room()  the same band for a page whose foot is a footer
---                         alone (a thread's read-only one, with no composer
---                         over it): its transcript `foot`, so its end and
---                         the way back to the latest stand over the footer,
---                         which its rows fade out through
+--
+-- A page whose foot is a footer alone (a thread's read-only one, with no
+-- composer over it) takes `Dock.page_pad()` as its transcript's `pb`: its
+-- viewport ends at the footer's line, so nothing the conversation draws is
+-- read through the footer, and the band above that line (its transcript's
+-- `fade_lead`) washes out what scrolls toward it.
 
 local prefs = require("@app/screens/settings/prefs")
 
@@ -54,17 +55,7 @@ function M.page_pad(): any
 end
 
 -- A page whose foot holds a footer alone (a thread's read-only one, with no
--- composer over it): the transcript's `foot` is that footer's whole band, so
--- its last rows and the way back to the latest stand above it, and what
--- scrolls under it fades out through it.
-function M.footer_room(): { foot: () -> number, foot_target: (() -> number)? }
-	return {
-		foot = function(): number
-			return M.FOOTER + M.GAP
-		end,
-	}
-end
-
+-- composer over it) takes `page_pad()` as its `pb`; see above.
 function M.room(height: () -> number, target: (() -> number)?): { foot: () -> number, foot_target: (() -> number)? }
 	return {
 		-- (The viewport ends at the footer's line: what floats over it is the
