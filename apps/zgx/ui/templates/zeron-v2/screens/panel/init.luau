@@ -155,7 +155,7 @@ type BrowserModule = {
 	has_keyboard: (tab: state.Tab) -> boolean,
 	open_find: (tab: state.Tab) -> (),
 	close: (tab: state.Tab) -> (),
-	Browser: (props: { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())? }) -> Node,
+	Browser: (props: { key: string, tab: string, project: any?, session: any?, open_url: ((url: string) -> ())?, open_bot: ((row: any) -> ())? }) -> Node,
 }
 local Browser: BrowserModule? = nil
 do
@@ -533,6 +533,46 @@ function M.open_url(session: any, url: string?, project: any?, page: any?): bool
 		state.activate(k, found)
 	else
 		state.open(k, "browser", { url = url })
+	end
+	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
+	if set_files then
+		set_files(true)
+	end
+	return true
+end
+
+-- A bot's browser tab (issue #472): the page the host made
+-- (`bot-<owner>-<n>`), shown in `session`'s panel as a browser tab. The tab
+-- carries the page's id, so the panel mounts it (`screens/panel/browser`),
+-- a person can watch it and take it over, and the host's registry is the one
+-- the bot's tool reaches. (Kept with the panel copy this template carries:
+-- without it the Browser's start page list has nowhere to open a row,
+-- issue #563.)
+function M.open_bot_tab(session: any, tab: { [string]: any }): boolean
+	local k = state.key(session, tab.project, tab.page)
+	if not k then
+		return false
+	end
+	local web, owner = tab.web, tab.owner
+	if type(web) ~= "string" or web == "" then
+		return false
+	end
+	local found: string? = nil
+	for _, t in state.of(k).tabs do
+		if t.kind == "browser" and t.web == web then
+			found = t.id
+		end
+	end
+	if found then
+		state.activate(k, found)
+	else
+		state.open(k, "browser", {
+			url = tab.url,
+			web = web,
+			owner = owner,
+			title = tab.title,
+			viewer = tab.viewer,
+		})
 	end
 	local set_files = (if shell_view then shell_view.set_files else nil) :: ((boolean) -> ())?
 	if set_files then
@@ -1536,6 +1576,18 @@ M.Panel = ui.component(function(props: Props): Node
 					-- its own, beside it.
 					open_url = function(url: string)
 						state.open(k, "browser", { url = url })
+					end,
+					-- A bot tab picked on the start page (issue #561): the
+					-- page itself, in a browser tab, never a copy.
+					open_bot = function(row: any)
+						local chat = chat_of_key(k)
+						if chat then
+							-- (A page of another chat is watched, not owned: closing
+							-- this tab gives it back rather than closing the bot's page.)
+							local tab = table.clone(row) :: any
+							tab.viewer = tostring(row.owner or "") ~= chat
+							M.open_bot_tab(chat, tab)
+						end
 					end,
 				}
 			end
