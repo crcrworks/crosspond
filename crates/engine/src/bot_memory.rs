@@ -363,6 +363,13 @@ impl MemoryIndex {
     /// query FTS5 cannot parse (a lone `*`, a stray operator) is retried as one
     /// quoted literal, so a bot searching `results[0]` still finds the file
     /// that mentions it instead of getting an error.
+    ///
+    /// When the full-text hits are short of `limit` — notably for a partial
+    /// Japanese phrase, which the default tokenizer treats as one token — a
+    /// `body LIKE '%term%'` pass over the same bot scope fills the remaining
+    /// slots, merging and de-duplicating by `(bot, path)` (OpenBot's fallback;
+    /// issue 628). No trigram tokenizer is involved, so the index format and
+    /// rebuild stay unchanged.
     pub fn search(
         &self,
         bot_id: Option<&str>,
@@ -374,18 +381,37 @@ impl MemoryIndex {
             return Ok(Vec::new());
         }
         let limit = limit.unwrap_or(DEFAULT_HITS).clamp(1, MAX_HITS);
-        match self.query(bot_id, query, limit) {
-            Ok(hits) => Ok(hits),
-            Err(error @ rusqlite::Error::SqliteFailure(_, _)) => match self.query(
-                bot_id,
-                &format!("\"{}\"", query.replace('"', " ")),
-                limit,
-            ) {
-                Ok(hits) => Ok(hits),
-                Err(_) => Err(sqlite(error)),
-            },
-            Err(error) => Err(sqlite(error)),
+        let mut fts_error = None;
+        let mut hits = match self.query(bot_id, query, limit) {
+            Ok(hits) => hits,
+            Err(error @ rusqlite::Error::SqliteFailure(_, _)) => {
+                match self.query(
+                    bot_id,
+                    &format!("\"{}\"", query.replace('"', " ")),
+                    limit,
+                ) {
+                    Ok(hits) => hits,
+                    Err(_) => {
+                        fts_error = Some(error);
+                        Vec::new()
+                    }
+                }
+            }
+            Err(error) => return Err(sqlite(error)),
+        };
+        if hits.len() < limit {
+            let remaining = limit - hits.len();
+            let like_hits = self
+                .like_query(bot_id, query, &hits, remaining)
+                .map_err(sqlite)?;
+            hits.extend(like_hits);
         }
+        if hits.is_empty() {
+            if let Some(error) = fts_error {
+                return Err(sqlite(error));
+            }
+        }
+        Ok(hits)
     }
 
     fn query(
@@ -416,6 +442,85 @@ impl MemoryIndex {
                 bot_id,
                 path,
                 score: row.get(2)?,
+            });
+        }
+        Ok(hits)
+    }
+
+    /// The substring fallback: scan the indexed bodies within `bot_id`'s scope
+    /// with `LIKE`, skipping files the FTS pass already returned, and stop
+    /// after `remaining` new hits. Terms are whitespace-separated and all must
+    /// occur (the same AND shape FTS5 uses); `%` and `_` are escaped so a query
+    /// is literal text, not a wildcard.
+    fn like_query(
+        &self,
+        bot_id: Option<&str>,
+        query: &str,
+        existing: &[MemoryHit],
+        remaining: usize,
+    ) -> Result<Vec<MemoryHit>, rusqlite::Error> {
+        if remaining == 0 {
+            return Ok(Vec::new());
+        }
+        let terms: Vec<String> = query
+            .split_whitespace()
+            .map(|term| term.trim_matches('"'))
+            .filter(|term| !term.is_empty())
+            .map(str::to_string)
+            .collect();
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sql = String::from(
+            "SELECT bot, path, body FROM memory_fts WHERE (?1 IS NULL OR bot = ?1)",
+        );
+        let mut values: Vec<rusqlite::types::Value> = vec![match bot_id {
+            Some(id) => rusqlite::types::Value::Text(id.to_string()),
+            None => rusqlite::types::Value::Null,
+        }];
+        for (i, term) in terms.iter().enumerate() {
+            sql.push_str(&format!(
+                " AND body LIKE ?{} ESCAPE '\\'",
+                i + 2
+            ));
+            values.push(rusqlite::types::Value::Text(format!(
+                "%{}%",
+                escape_like(term)
+            )));
+        }
+        sql.push_str(" ORDER BY bot, path");
+        let db = lock(&self.inner.db);
+        let mut statement = db.prepare(&sql)?;
+        let mut rows = statement.query(rusqlite::params_from_iter(values))?;
+        let mut hits = Vec::new();
+        while let Some(row) = rows.next()? {
+            if hits.len() >= remaining {
+                break;
+            }
+            let bot: String = row.get(0)?;
+            let path: String = row.get(1)?;
+            if existing
+                .iter()
+                .any(|hit| hit.bot_id == bot && hit.path == path)
+                || hits
+                    .iter()
+                    .any(|hit: &MemoryHit| hit.bot_id == bot && hit.path == path)
+            {
+                continue;
+            }
+            let body: String = row.get(2)?;
+            hits.push(MemoryHit {
+                file: self
+                    .file_of(&bot, &path)
+                    .to_string_lossy()
+                    .into_owned(),
+                snippet: like_snippet(&body, &terms),
+                bot_id: bot,
+                path,
+                // Not a bm25 score: LIKE hits are appended after the ranked FTS
+                // hits, and a high finite score keeps that order if a caller
+                // sorts by score.
+                score: f64::MAX / 2.0,
             });
         }
         Ok(hits)
@@ -539,6 +644,55 @@ pub fn topics_under(dir: &Path) -> Vec<TopicFile> {
     out
 }
 
+fn escape_like(term: &str) -> String {
+    let mut out = String::with_capacity(term.len());
+    for c in term.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A short passage around the first matched term, char-boundary safe so a
+/// Japanese term is never split mid-sequence.
+fn like_snippet(body: &str, terms: &[String]) -> String {
+    let chars: Vec<char> = body.chars().collect();
+    let mut match_char = None;
+    for term in terms {
+        if let Some(byte) = find_term(body, term) {
+            let at = body[..byte].chars().count();
+            match_char = Some(match_char.map_or(at, |best: usize| best.min(at)));
+        }
+    }
+    let at = match_char.unwrap_or(0);
+    let start = at.saturating_sub(60);
+    let end = (at + 180).min(chars.len());
+    let window: String = chars[start..end].iter().collect();
+    let mut snippet = window.split_whitespace().collect::<Vec<_>>().join(" ");
+    if start > 0 {
+        snippet = format!("… {snippet}");
+    }
+    if end < chars.len() {
+        snippet.push_str(" …");
+    }
+    snippet.trim().to_string()
+}
+
+fn find_term(body: &str, term: &str) -> Option<usize> {
+    if let Some(at) = body.find(term) {
+        return Some(at);
+    }
+    let lower_body = body.to_lowercase();
+    let lower_term = term.to_lowercase();
+    if lower_body.len() == body.len() {
+        lower_body.find(&lower_term)
+    } else {
+        None
+    }
+}
+
 fn read_body(path: &Path) -> Option<String> {
     // A binary file under `memory/` is not memory: it is skipped rather than
     // mangled into the index.
@@ -657,6 +811,67 @@ mod tests {
         index.sync().unwrap();
         let hits = index.search(Some("ada"), "results[0]", None).unwrap();
         assert_eq!(hits.len(), 1, "{hits:?}");
+    }
+
+    #[test]
+    fn a_japanese_substring_falls_back_to_like_within_the_bot_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = MemoryIndex::in_memory(dir.path()).unwrap();
+        write(
+            dir.path(),
+            "ada",
+            "weather.md",
+            "# 天気\n\n東京都の天気予報を確認する手順。\n",
+        );
+        write(
+            dir.path(),
+            "bo",
+            "weather.md",
+            "# 天気\n\n東京都の天気予報はボーのもの。\n",
+        );
+        index.sync().unwrap();
+
+        // The default FTS5 tokenizer does not split this Japanese phrase; the
+        // LIKE fallback finds the partial substring inside the named bot only.
+        let hits = index.search(Some("ada"), "天気予", None).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].bot_id, "ada");
+        assert_eq!(hits[0].path, "weather.md");
+        assert!(hits[0].snippet.contains("天気予報"), "{}", hits[0].snippet);
+
+        // A later partial phrase is also found.
+        let hits = index.search(Some("ada"), "確認する", None).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].snippet.contains("確認する"), "{}", hits[0].snippet);
+    }
+
+    #[test]
+    fn like_fallback_merges_and_deduplicates_fts_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let index = MemoryIndex::in_memory(dir.path()).unwrap();
+        write(
+            dir.path(),
+            "ada",
+            "pond.md",
+            "the pond is brackish; the pond gate opens at dawn",
+        );
+        write(
+            dir.path(),
+            "ada",
+            "other.md",
+            "a pond appears once more",
+        );
+        index.sync().unwrap();
+        // FTS and LIKE both see pond.md, but a file is one hit.
+        let hits = index.search(Some("ada"), "pond", None).unwrap();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        let mut paths: Vec<_> = hits.iter().map(|hit| hit.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(paths, vec!["other.md", "pond.md"]);
+
+        let hits = index.search(Some("ada"), "brackish", None).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].path, "pond.md");
     }
 
     #[test]

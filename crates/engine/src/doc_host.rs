@@ -2785,12 +2785,22 @@ impl DocHost {
         for path in problems {
             // One unreadable home file costs its section, not the bot: the
             // identity and the rest still go out, and this is the only trace
-            // of what the model did not see.
-            tracing::warn!(
-                bot = %bot.id,
-                path = %path.display(),
-                "bot home file unreadable; the prompt is missing that section"
-            );
+            // of what the model did not see. A readable `MEMORY.md` in the
+            // list instead means its prompt copy was shortened to the budget
+            // and the prompt carries the rewrite notice.
+            if path.is_file() {
+                tracing::warn!(
+                    bot = %bot.id,
+                    path = %path.display(),
+                    "bot memory index over budget; the prompt carries a shortened index and rewrite notice"
+                );
+            } else {
+                tracing::warn!(
+                    bot = %bot.id,
+                    path = %path.display(),
+                    "bot home file unreadable; the prompt is missing that section"
+                );
+            }
         }
         Some(match collaboration {
             Some(row) => format!(
