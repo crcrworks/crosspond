@@ -39,12 +39,13 @@ impl EngineRpc {
     }
 
     /// The subbot `named` picks, resolved for `bot` — refused by name when it is
-    /// unknown, another bot's, retired, or ambiguous.
+    /// unknown, another bot's, retired, or ambiguous. `None` is the bot itself:
+    /// no name, or the legacy `worker` alias (issue #639).
     pub(super) fn resolve_subbot(
         &self,
         bot: &zeron_proto::Bot,
         named: Option<&str>,
-    ) -> Result<Subbot, RpcError> {
+    ) -> Result<Option<Subbot>, RpcError> {
         let rows = self.subbot_rows()?;
         subs::resolve(&rows, bot, named).map_err(failed)
     }
@@ -76,26 +77,20 @@ impl EngineRpc {
     ) -> Result<Subbot, RpcError> {
         let rows = self.subbot_rows()?;
         let subbot_id = subbot_id.trim();
-        let owned_by_id = subbot_id
-            .strip_suffix(zeron_proto::WORKER_ID_SEPARATOR)
-            .map(str::to_string)
-            .or_else(|| match surface {
-                Some(bot) if subbot_id == WORKER_NAME => Some(bot.id.clone()),
-                _ => None,
-            });
-        let subbot = match owned_by_id {
-            Some(owner) => {
-                let bot = self
-                    .workspace
-                    .bot(&owner)
-                    .map_err(failed)?
-                    .ok_or_else(|| RpcError::Failed(format!("no such bot: {owner}")))?;
-                subs::worker(&rows, &bot)
-            }
-            None => match rows.iter().find(|row| row.id == subbot_id) {
-                Some(row) => row.clone(),
-                None => return Err(RpcError::Failed(format!("no such subbot: {subbot_id}"))),
-            },
+        if subbot_id.eq_ignore_ascii_case(WORKER_NAME)
+            || subbot_id.ends_with(zeron_proto::WORKER_ID_SEPARATOR)
+        {
+            return Err(RpcError::Failed(format!(
+                "`{subbot_id}` is the legacy alias for the bot itself, not a subbot: its threads' \
+                 model and read-only setting is on the bot (`SetBotThreads`)"
+            )));
+        }
+        let subbot = match rows
+            .iter()
+            .find(|row| row.id == subbot_id && !row.is_worker())
+        {
+            Some(row) => row.clone(),
+            None => return Err(RpcError::Failed(format!("no such subbot: {subbot_id}"))),
         };
         // The settings bot is the surface that makes these rows (issue #306), so
         // it edits any of them, the app's footing; every other surface would be
@@ -507,19 +502,6 @@ impl EngineRpc {
         // was — not even the implicit worker's row, which the writes below make
         // when one is needed.
         let name = match p.name.as_deref() {
-            // The worker is a bot's reserved identity: its id and name are what
-            // every thread that names nothing resolves to. Renaming it would
-            // leave a row under the worker's id that no longer answers to the
-            // reserved name — a phantom subbot sharing the bot's home — so the
-            // name is refused like the worker's other fixed fields.
-            Some(_) if subbot.is_worker() => {
-                return Err(RpcError::Failed(format!(
-                    "the {WORKER_NAME} keeps its name: it is what a thread that names no subbot \
-                     runs, so renaming it would leave a second identity under {} — name a subbot \
-                     of its own instead",
-                    subbot.id
-                )));
-            }
             Some(name) => Some(subs::clean_name(name).map_err(failed)?),
             None => None,
         };
@@ -529,15 +511,6 @@ impl EngineRpc {
                  write one, not both"
                     .into(),
             ));
-        }
-        // The worker is the bot itself: its description would be the bot's own
-        // identity, and the prompt introduces the bot before it lists its
-        // specialists, so the worker is never one of them (issue #452).
-        if subbot.is_worker() && (p.description.is_some() || p.clear_description) {
-            return Err(RpcError::Failed(format!(
-                "the {WORKER_NAME} is the bot itself, so it needs no description: describe a \
-                 subbot of its own instead"
-            )));
         }
         let description = match (p.clear_description, p.description.as_deref()) {
             (true, _) => Some(None),
@@ -549,45 +522,14 @@ impl EngineRpc {
         if let Some(model) = p.model.as_ref() {
             self.check_model(ceiling.as_ref(), model).await?;
         }
-        if let Some(memory) = p.memory {
-            // The worker is the bot: its memory is the bot's own files, and a
-            // policy that pointed anywhere else would be a second memory for the
-            // same identity. Changing what the bot remembers is editing the bot.
-            if subbot.is_worker() && memory != SubbotMemory::Inherit {
-                return Err(RpcError::Failed(format!(
-                    "the {WORKER_NAME} remembers with its bot: its memory is the bot's own \
-                     `MEMORY.md` and `memory/` — edit those, or configure a subbot of its own"
-                )));
-            }
-        }
-        // The worker's skills and MCP servers are its parent bot's: it does not
-        // hold a list of its own to edit, so naming one is refused rather than
-        // written where nothing reads it.
         let skills = match p.skills.as_ref() {
-            Some(_) if subbot.is_worker() => {
-                return Err(RpcError::Failed(format!(
-                    "the {WORKER_NAME} runs with its bot's skills: configure the bot instead (`SetBotSkills`)"
-                )));
-            }
             Some(skills) => Some(self.check_skills(ceiling.as_ref(), skills)?),
             None => None,
         };
         let servers = match p.mcp_servers.as_ref() {
-            Some(_) if subbot.is_worker() => {
-                return Err(RpcError::Failed(format!(
-                    "the {WORKER_NAME} runs with its bot's MCP servers: configure the bot instead (`SetBotMcpServers`)"
-                )));
-            }
             Some(servers) => Some(self.check_mcp_servers(ceiling.as_ref(), servers)?),
             None => None,
         };
-        // The worker is implicit until somebody configures it: the first write
-        // makes its row, which is where the overrides live (its home, skills
-        // and MCP servers stay its parent bot's — only the model configuration
-        // and the capability flag are the worker's own).
-        if subbot.is_worker() && self.workspace.subbot(&subbot.id).map_err(failed)?.is_none() {
-            self.workspace.upsert_subbot(&subbot).map_err(failed)?;
-        }
         if let Some(name) = name.as_deref() {
             self.workspace
                 .rename_subbot(&subbot.id, name)
@@ -604,20 +546,18 @@ impl EngineRpc {
                 .map_err(failed)?;
         }
         if let Some(memory) = p.memory {
-            if !subbot.is_worker() {
-                self.workspace
-                    .set_subbot_memory(&subbot.id, memory)
+            self.workspace
+                .set_subbot_memory(&subbot.id, memory)
+                .map_err(failed)?;
+            // The folder follows the policy: `own`/`inherit` need the
+            // memory files a home is made with, and `off` should not sit
+            // next to an index inviting writes it forbids.
+            if memory != SubbotMemory::Off
+                && let Some(home) = subbot.home.as_deref()
+            {
+                self.bot_store()
+                    .ensure_memory(std::path::Path::new(home))
                     .map_err(failed)?;
-                // The folder follows the policy: `own`/`inherit` need the
-                // memory files a home is made with, and `off` should not sit
-                // next to an index inviting writes it forbids.
-                if memory != SubbotMemory::Off
-                    && let Some(home) = subbot.home.as_deref()
-                {
-                    self.bot_store()
-                        .ensure_memory(std::path::Path::new(home))
-                        .map_err(failed)?;
-                }
             }
         }
         if let Some(read_only) = p.read_only {
@@ -702,45 +642,52 @@ impl EngineRpc {
         // because a shared subbot answers for every bot and a worker belongs to
         // the one bot that named it. A shared subbot that no bot may run is
         // still bindable: every bot clamps it to its own capability at run time.
-        let subbot = match named {
+        let (subbot, subbot_was_worker) = match named {
             Some(named) => {
                 let rows = self.subbot_rows()?;
                 let bots = self.workspace.read_bots().map_err(failed)?;
-                let candidate = rows
-                    .iter()
-                    .find(|row| row.id == named || row.name.trim() == named)
-                    .or_else(|| {
-                        let prefix: Vec<&Subbot> =
-                            rows.iter().filter(|row| row.id.starts_with(named)).collect();
-                        match prefix.as_slice() {
-                            [one] => Some(*one),
-                            _ => None,
-                        }
-                    });
-                let owner = scope
-                    .as_deref()
-                    .and_then(|id| bots.iter().find(|bot| bot.id == id))
-                    .or_else(|| {
-                        candidate
-                            .and_then(|row| row.owner_bot_id.as_deref())
-                            .and_then(|owner| bots.iter().find(|bot| bot.id == owner))
-                    })
-                    .or_else(|| bots.first());
-                let Some(owner) = owner else {
-                    return Err(RpcError::Failed(
-                        "no bot is here to run a subbot: make a bot before binding its roles"
-                            .into(),
-                    ));
-                };
-                Some(subs::resolve(&rows, owner, Some(named)).map_err(failed)?)
+                let alias = named.eq_ignore_ascii_case(WORKER_NAME)
+                    || named == format!("{}{WORKER_ID_SEPARATOR}", scope.as_deref().unwrap_or(""))
+                    || (scope.is_none()
+                        && named.ends_with(WORKER_ID_SEPARATOR)
+                        && bots.iter().any(|bot| {
+                            named == format!("{}{}", bot.id, WORKER_ID_SEPARATOR)
+                        }));
+                if alias {
+                    (None, true)
+                } else {
+                    let candidate = rows
+                        .iter()
+                        .find(|row| row.id == named || row.name.trim() == named)
+                        .or_else(|| {
+                            let prefix: Vec<&Subbot> =
+                                rows.iter().filter(|row| row.id.starts_with(named)).collect();
+                            match prefix.as_slice() {
+                                [one] => Some(*one),
+                                _ => None,
+                            }
+                        });
+                    let owner = scope
+                        .as_deref()
+                        .and_then(|id| bots.iter().find(|bot| bot.id == id))
+                        .or_else(|| {
+                            candidate
+                                .and_then(|row| row.owner_bot_id.as_deref())
+                                .and_then(|owner| bots.iter().find(|bot| bot.id == owner))
+                        })
+                        .or_else(|| bots.first());
+                    let Some(owner) = owner else {
+                        return Err(RpcError::Failed(
+                            "no bot is here to run a subbot: make a bot before binding its roles"
+                                .into(),
+                        ));
+                    };
+                    (subs::resolve(&rows, owner, Some(named)).map_err(failed)?, false)
+                }
             }
-            None => None,
+            None => (None, false),
         };
-        // The worker is the fallback, not a binding of its own: naming one is
-        // the person saying "nobody in particular", which is the unbound role.
-        let subbot_named = subbot.is_some();
-        let subbot_was_worker = subbot.as_ref().is_some_and(|subbot| subbot.is_worker());
-        let subbot = subbot.filter(|subbot| !subbot.is_worker());
+        let subbot_named = subbot.is_some() || subbot_was_worker;
         if subbot_named && !subbot_was_worker && p.clear_subbot {
             return Err(RpcError::BadParams(
                 "subbot and clearSubbot say two things: name the subbot, or take the identity \
@@ -939,7 +886,8 @@ impl EngineRpc {
                 Ok(resolved) => {
                     out["resolved"] = serde_json::json!({
                         "layer": resolved.layer,
-                        "subbotId": resolved.subbot.id,
+                        "subbotId": resolved.subbot.as_ref().map(|subbot| subbot.id.clone()),
+                        "actorId": resolved.actor_id(bot),
                         "harness": resolved.binding.harness,
                         "model": resolved.binding.model,
                         "reasoning": resolved.binding.reasoning,
@@ -970,11 +918,6 @@ impl EngineRpc {
         let p: Params = super::parse_params(params)?;
         let surface = self.subbot_surface()?;
         let subbot = self.subbot_for_edit(surface.as_ref(), p.subbot_id.trim())?;
-        if subbot.is_worker() {
-            return Err(RpcError::Failed(format!(
-                "the {WORKER_NAME} cannot be done: it is what a thread that names no subbot runs"
-            )));
-        }
         self.workspace
             .set_subbot_done(&subbot.id, p.done)
             .map_err(failed)?;

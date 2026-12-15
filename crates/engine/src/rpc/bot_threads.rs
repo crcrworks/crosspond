@@ -439,18 +439,19 @@ impl EngineRpc {
         // project it may use, the child chat's host, the row — reads this, so
         // there is one answer rather than two spellings of it.
         let placement = self.placement_device(device.as_deref(), parent).await?;
-        // Who runs it (ADR 0046): the subbot the spawn named, or the bot's
-        // `worker`. Refused by name when the subbot is unknown, another bot's,
-        // retired, or names a model configuration with no model in it. A
-        // subbot's home is one folder on one device: a thread may run as it on
-        // that device, and on a mesh target when the home is on this engine —
-        // the home is then bundled like the bot's (ADR 0084 §5). A home on a
-        // third device still refuses by name.
+        // Who runs it (ADR 0046, issue #639): the named subbot the spawn
+        // asked for, or the bot itself when none is named (including the
+        // legacy `worker` alias). Refused by name when the subbot is unknown,
+        // another bot's, retired, or names a model configuration with no model
+        // in it. A subbot's home is one folder on one device: a thread may run
+        // as it on that device, and on a mesh target when the home is on this
+        // engine — the home is then bundled like the bot's (ADR 0084 §5). A
+        // home on a third device still refuses by name.
         let subbot = self.resolve_subbot(&bot, subbot.as_deref())?;
-        let distinctive = !subbot.is_worker();
-        if distinctive
+        let distinctive = subbot.is_some();
+        if let Some(subbot) = subbot.as_ref()
             && let Some(reason) = subbot_placement_refusal(
-                &subbot,
+                subbot,
                 &placement,
                 self.doc_host.device_id(),
             )
@@ -525,9 +526,10 @@ impl EngineRpc {
                 // its own identity files, its own memory. It inherits a checkout
                 // like any other child when there is one — a checkout is the
                 // work's place, and the row says so.
-                None if distinctive && child_space_id.is_none() => {
-                    Some(crate::subbots::home_cwd(&subbot, &bot))
-                }
+                None if distinctive && child_space_id.is_none() => Some(crate::subbots::home_cwd(
+                    subbot.as_ref().expect("distinctive means a named subbot"),
+                    &bot,
+                )),
                 None => parent.cwd.clone(),
             },
         };
@@ -544,15 +546,14 @@ impl EngineRpc {
             }
             (None, None) => None,
         };
-        // What it runs (ADR 0046): the subbot's model configuration decides —
-        // the parent's binding when it inherits (the `worker`, and every subbot
-        // nobody configured), its own when it does not. Resolved through the
-        // device's shared bot default when it pins no model, so the child's
-        // row and the thread ledger carry the model the turn will run rather
-        // than `null` (issue #85).
+        // What it runs (ADR 0046, issue #639): the named subbot's model
+        // configuration, or the bot's threads setting when the bot itself
+        // acts. Resolved through the device's shared bot default when it pins
+        // no model, so the child's row and the thread ledger carry the model
+        // the turn will run rather than `null` (issue #85).
         let default = self.bot_default_binding();
-        let binding =
-            crate::subbots::worker_binding(&subbot, &bot, default.as_ref()).map_err(failed)?;
+        let binding = crate::subbots::actor_binding(subbot.as_ref(), &bot, default.as_ref())
+            .map_err(failed)?;
         // Another device changes the shape (ADR 0084 §3): the parent writes a
         // durable intent and one RPC, and the target authors the chat, the run
         // and the receipt. Nothing below this branch writes a row in the
@@ -576,7 +577,7 @@ impl EngineRpc {
                 model: binding.model.clone(),
                 reasoning: binding.reasoning,
                 workspace: workspace.clone(),
-                subbot_id: distinctive.then(|| subbot.id.clone()),
+                subbot_id: subbot.as_ref().map(|subbot| subbot.id.clone()),
                 status: BotThreadStatus::Queued,
                 message_id: message_id.clone(),
                 continued: false,
@@ -589,20 +590,14 @@ impl EngineRpc {
                 mention_id: mention_id.clone(),
             };
             let first_message = crate::bot_threads::child_message(&provisional);
-            let home_owner = if distinctive {
-                subbot.id.as_str()
-            } else {
-                bot.id.as_str()
-            };
+            let home_owner = subbot
+                .as_ref()
+                .map_or(bot.id.as_str(), |subbot| subbot.id.as_str());
             let home = crate::bots::BotStore::new(self.repos.data_dir()).home(home_owner);
             // The effective identity carries the capability set that travels:
             // a subbot's skills and servers are clamped to its bot's, so the
             // bundle is composed from what the thread may actually use.
-            let identity = if distinctive {
-                crate::subbots::effective_bot(&subbot, &bot).map_err(failed)?
-            } else {
-                bot.clone()
-            };
+            let identity = crate::subbots::effective_bot(subbot.as_ref(), &bot).map_err(failed)?;
             let library = crate::bot_skills::SkillLibrary::new(self.repos.data_dir());
             let bundle: SpawnBundle = crate::spawn_bundle::compose(&identity, &home, &library)
                 .map_err(|error| {
@@ -621,7 +616,7 @@ impl EngineRpc {
                 parent_device: self.doc_host.device_id().to_string(),
                 target_device: placement.clone(),
                 bot_id: bot.id.clone(),
-                subbot_id: distinctive.then(|| subbot.id.clone()),
+                subbot_id: subbot.as_ref().map(|subbot| subbot.id.clone()),
                 parent_chat_id: parent_chat_id.clone(),
                 parent_turn_id,
                 brief,
@@ -632,7 +627,7 @@ impl EngineRpc {
                 cwd: child_cwd.clone(),
                 binding,
                 identity: bot.clone(),
-                subbot: distinctive.then(|| subbot.clone()),
+                subbot: subbot.clone(),
                 bundle: bundle.manifest.clone(),
                 created_at: now,
                 deadline: now + SPAWN_ACCEPT_DEADLINE,
@@ -701,7 +696,7 @@ impl EngineRpc {
         // the row and runs it there — starts from `ReadOnly` rather than from
         // the bot's.
         let mut config = crate::bots::conversation_config(&binding);
-        if subbot.read_only {
+        if crate::subbots::actor_read_only(subbot.as_ref(), &bot) {
             config.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         }
         self.workspace
@@ -722,7 +717,7 @@ impl EngineRpc {
         // The identity the chat runs as (ADR 0046): written on the row only
         // when it is more specific than the bot's `worker`, so a thread that
         // names none reads exactly as every thread did before subbots existed.
-        if distinctive {
+        if let Some(subbot) = subbot.as_ref() {
             self.workspace
                 .set_chat_subbot(&child_chat_id, Some(&subbot.id))
                 .map_err(failed)?;
@@ -746,7 +741,7 @@ impl EngineRpc {
             model: binding.model.clone(),
             reasoning: binding.reasoning,
             workspace,
-            subbot_id: distinctive.then(|| subbot.id.clone()),
+            subbot_id: subbot.as_ref().map(|subbot| subbot.id.clone()),
             status: BotThreadStatus::Queued,
             // The message the supervisor sends under: its id is the transcript's
             // record that the brief went out, so a restart sends it once.
@@ -1099,30 +1094,23 @@ mod placement_tests {
     use super::subbot_placement_refusal;
 
     fn subbot(device: &str) -> zeron_proto::Subbot {
-        let mut row = zeron_proto::Subbot::worker(&zeron_proto::Bot {
-            id: "ada".into(),
-            name: "Ada".into(),
-            device_id: "device-a".into(),
+        zeron_proto::Subbot {
+            id: "scout".into(),
+            name: "Scout".into(),
+            description: None,
+            scope: zeron_proto::SubbotScope::Own,
+            owner_bot_id: Some("ada".into()),
+            device_id: device.into(),
             home: None,
-            backend: zeron_proto::BotBinding {
-                harness: zeron_proto::HarnessId::Mock,
-                model: None,
-                reasoning: None,
-            },
-            conversation_chat_id: None,
-            projects: Vec::new(),
+            model: Default::default(),
+            memory: Default::default(),
             skills: Vec::new(),
             mcp_servers: Vec::new(),
-            thread_limits: Default::default(),
-            send_mode: None,
+            read_only: false,
+            done_at: None,
             created_at: chrono::Utc::now(),
             updated_at: None,
-            archived_at: None,
-        });
-        row.id = "scout".into();
-        row.name = "Scout".into();
-        row.device_id = device.into();
-        row
+        }
     }
 
     #[test]

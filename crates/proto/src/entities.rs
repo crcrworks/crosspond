@@ -454,6 +454,33 @@ pub struct BotBinding {
     pub reasoning: Option<ReasoningLevel>,
 }
 
+/// How a bot's threads run when they run as the bot itself (issue #639):
+/// the model binding its threads use instead of the bot's own binding, and
+/// whether those runs are clamped read-only.
+///
+/// It is a setting on the bot, not a subbot: a thread runs either as the bot
+/// itself or as a named subbot. Absent fields are the defaults — follow the
+/// bot's `backend` (then the device's shared bot default, then the harness's
+/// own), and write-capable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotThreads {
+    /// The model configuration the bot's own threads run; `None` follows
+    /// [`Bot::backend`]. Resolved through the device's shared bot default when
+    /// it pins no model, like any other binding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<BotBinding>,
+    /// Whether a thread running as the bot itself is clamped read-only.
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+impl BotThreads {
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && !self.read_only
+    }
+}
+
 /// The id of the one bot Crosspond ships with: the settings bot, seeded on a
 /// first launch and the way every other bot is made (design 3.9, issue 39).
 ///
@@ -527,6 +554,12 @@ pub struct Bot {
     /// exactly as it behaved, and a bot never has an "unlimited".
     #[serde(default, skip_serializing_if = "crate::BotThreadLimits::is_empty")]
     pub thread_limits: crate::BotThreadLimits,
+    /// What its threads run as the bot itself: the thread model binding and
+    /// the read-only capability (issue #639). Absent on rows written before
+    /// the setting existed, where a configured legacy `worker` row is migrated
+    /// into it.
+    #[serde(default, skip_serializing_if = "crate::BotThreads::is_empty")]
+    pub threads: crate::BotThreads,
     /// What a message sent while one of this bot's turns runs does (issue
     /// #428): queue it, or steer it into the live turn. Absent is *not
     /// chosen here* — this device's setting (`GetSendMode`/`SetSendMode`)

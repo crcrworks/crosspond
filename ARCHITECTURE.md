@@ -192,7 +192,7 @@ A bot hands work to threads of its own (ADR 0006). A thread is an ordinary chat 
 (this is the spawn the `model` refusal below is about: the parameter is gone —
 ADR 0054) (`bot-threads.json`, `crates/engine/src/bot_threads.rs`) before anything runs; one supervisor sends each brief (`sentAt` marked first, the `Run`'s `message_id` the thread's own, so a restart sends it once) and, when the child's turn ends, queues a `[result for …]` turn in the chat that started it through `BotTurns` — the same durable queue, so it defers while the bot is busy and arrives exactly once. A thread runs where it was placed at birth (ADR 0030, issue #90): `device` names another of the account's computers, and the child chat's row then carries that host, so *that* engine drains the brief and makes the worktree, while the row, the supervision and the result turn stay in the bot's engine. Omitted, the thread is hosted by the bot's own device, as before. A placement is checked when the row is written — the device must be known, not Cloud (deferred), not a phone (no engine runs there) and online within the 70 s window `list_devices` reports — and refused by name otherwise, so a bot learns an unreachable machine now instead of queueing a thread that may start someday. The send is the same durable local write either way (`queue_command`), carried to the host by chat2's rows or the peer escort and deduped there by the client-minted command id, and the supervisor reads the reply only once the child's transcript has caught up: a remote child's turn-ended signal (the registry) and its words (chat2) are different channels, and reading on the first alone reports an empty result. `create_thread` is the bot's tool, offered only where the engine stamps `ZERON_BOT_ID`, and it can start a thread only **as that bot**: both methods are on the agent token's allow-list (a bot's run has to reach them), and the engine replaces the caller's `botId` — and the conversation the result goes to — with the bot whose chat is calling, refusing any chat that is not a user-facing chat of that bot (a child thread carries the bot's `botId` but is not one, so a child starts no grandchild). The brief discipline (one paragraph, link state, leave the approach) rides the bot's prompt, not a parser. Fan-out is bounded and refuses by name: 6 threads open per bot, configurable per device and per bot (issue #406), and a settling thread gives its slot back. There is no per-turn cap (issue #453): it refused ordinary work — a thread restarted as another subbot, a `start_task` after a `create_thread` — and the open cap already bounds a runaway loop. `ListBotThreads` is what the archive (ADR 0016) and the composer's tray rows (ADR 0015) read.
 
-### A bot's subbots: an identity per role, and the `worker` it always has (ADR 0046)
+### A bot's subbots: named identities, and the bot itself (ADR 0046)
 A bot can act in a thread under a narrower identity than its own: a **subbot**
 (`crates/proto/src/subbot.rs`) — a bot-shaped entity that owns a home, a model
 configuration, a skills and MCP attachment set, instructions and memory, and that
@@ -224,12 +224,12 @@ and `subbots_listing` again at render): it sits on that same prompt line, so a
 name is one line too — collapsed rather than refused, since "Umi's reviewer" with
 a stray newline is still the name.
 It is the line a parent bot reads beside the name: `BotStore::assemble` lists the
-subbots a bot may run (its own and the shared ones, retired ones left out, the
-`worker` never among them) in its own conversation's prompt, with each one's
+subbots a bot may run (its own and the shared ones, retired ones left out;
+there is no synthetic worker) in its own conversation's prompt, with each one's
 `name`, `description` and `readOnly`, the same way skills introduce themselves —
 so a bot can name a specialist on `create_thread` instead of guessing from a
 name. `ConfigureSubbot {description}` writes one and `clearDescription` takes it
-away; the `worker` keeps none, being the bot itself.
+away.
 
 `SubbotScope` is ownership: `own` means the bot `ownerBotId` names may use it,
 `shared` means any bot may. Its model configuration is the explicit choice ADR
@@ -242,14 +242,21 @@ prefix or a name, and **refuses by name** — an unknown subbot, another bot's o
 a name that is ambiguous, a model configuration that names no model, a skills or
 MCP list past the parent's ceiling, a retired subbot — never a silent fallback.
 
-Every bot has an implicit **`worker`** subbot whether or not a row exists for it:
-id `<botId>:worker`, home and capability its bot's, model inheriting the bot's
-until somebody configures it (the first write makes its row, which is where the
-overrides live). A thread that names no subbot runs the worker — which is exactly
-what a plain bot thread always was, so `Chat.subbotId` is written only when the
-run is more specific than that, and an upgraded workspace behaves as it did.
+A thread runs **either as its bot itself or as a named subbot** (issue #639):
+there is no synthetic `worker` identity, no `Subbot::worker`, and no worker row
+in any subbot listing. A thread that names no subbot, or a workflow role that
+binds none, runs as the bot itself. What its threads run then is the bot's own
+`threads` setting (`Bot.threads`: an optional model binding that follows
+`bot.backend` when absent, and a `readOnly` flag), migrated once from any stored
+legacy `<botId>:worker` row's model/read-only fields and tombstoned. The
+`worker` name stays reserved as a **legacy alias for the bot itself**:
+`subbot: "worker"` (any case) and `<botId>:worker` resolve to no subbot in a
+spawn, clear a role binding's identity, and a worker id on an old chat reads as
+the bot's own words. A stored legacy worker row is skipped as a name and
+migrated away. `Chat.subbotId` is written only for a named subbot; absent means
+the bot itself.
 `SpawnBotThread {…, subbot?}` resolves the identity when the row is written:
-a non-`worker` subbot runs in its own home with its own instructions (its
+a named subbot runs in its own home with its own instructions (its
 `BOTS.md` is its identity, and it has no conversation to read them in), its own
 memory (memory writes route by actor — `DocHost::run_bot` is what the prompt,
 the sessions' capability check and `memory_search` read), and its own model
@@ -265,13 +272,13 @@ is made on its own device, and a thread placed elsewhere is refused by name.
 doc_host.rs`), so a chat row loosened later — or a run rebuilt from the row after
 another device takes it over — is still narrowed. The clamp only ever moves
 toward less capability, and nothing that reaches a chat can widen a read-only
-subbot's run. A bot's `worker` cannot be renamed either: its id and reserved name
-are what a thread that names nothing resolves to, so `ConfigureSubbot {name}` on
-it is refused by name rather than leaving a phantom row under the worker's id.
+subbot's run. A legacy `worker` row has no fields of its own to edit: issue #639
+moved its model/read-only into `Bot.threads` and tombstoned it, and the reserved
+`worker` name is a legacy alias for the bot itself rather than a configurable row.
 **Memory is part of the definition, not a property of its folder** (ADR 0046,
 amendment 2026-12-03): `SubbotMemory` is `inherit` (the parent bot's `MEMORY.md`
-and `memory/` — the `worker`'s and every unconfigured subbot's default, which is
-what a thread always read), `own` (its own home, kept across tasks; when it is
+and `memory/` — every unconfigured subbot's default, which is what a thread
+running as the bot itself always read), `own` (its own home, kept across tasks; when it is
 shared, what it learns about one bot's sites is filed under `memory/<botId>/` so
 it never follows the subbot to another bot), or `off` (nothing at all: a
 reviewer-type subbot, whose home is made without a memory index and whose prompt
@@ -279,9 +286,9 @@ says so rather than leaving it to read as an empty memory). The run's `cwd` stil
 follows the identity's home while its memory comes from `DocHost::run_memory`, so
 `memory_search` answers for the policy — the bot's memory for an inheriting run,
 the subbot's own for an `own` one, and a refusal **by name** for `off`, since an
-empty listing would claim it knows nothing. `ConfigureSubbot` refuses a memory
-policy on the `worker` (that is the bot's own files) and `CreateSubbot` accepts
-`memory` like `model`.
+empty listing would claim it knows nothing. `CreateSubbot` accepts `memory` like
+`model`; the legacy `worker` alias is refused by `ConfigureSubbot` because it is
+the bot itself (its threads setting is on the bot).
 **Done is a lifecycle, not a delete**: `SetSubbotDone` stamps `doneAt`, the row,
 its home and its memory stay as reference, and nothing new starts under it.
 `SetChatSubbot` carries the identity on the chat row, which is what a thread
@@ -501,22 +508,14 @@ and Settings → Bots binds them: the page reads the rows (`ListSubbots`) and th
 bindings (`ListRoleBindings`), and both write through the engine's own calls
 (`SetRoleBinding` below).
 
-**A bot's `worker` is read in that bot's pane, not in the account's list**
-(issues #307 and #316). It is the identity every bot has — a thread that names
-no subbot runs it — and it is a subbot with an id (`<botId>:worker`) and,
-whenever somebody configured it, a row of its own. `ListSubbots {botId}` names
-it first for its bot, and the bot's own pane shows it as the **Worker** half of
-its Model card (issue #365), with what the engine allows said plainly: no retire
-(a retired worker would leave the default missing), no name field (the name is
-reserved), no memory pick (the worker reads and writes its bot's memory) — each
-said in words instead, while its model and its read-only capability, which the
-engine does allow, stay editable. `ListSubbots` with no
-bot lists the identities people made: a worker row is the bot's own, so it is
-never one of them — an archived bot's included. Because the app draws no pane
-for an archived bot (archiving is not something the app offers; an API or MCP
-client makes that state), the archived bot's worker row stays in storage
-reachable only over RPC/MCP (`ListSubbots {botId}` still names it first), not
-on a screen.
+**A bot's thread model is the bot's own `threads` setting, not a subbot**
+(issues #307, #316 and #639). `ListSubbots {botId}` lists only the named
+subbots that bot may run, never a synthetic worker. The bot's pane shows the
+threads model and its read-only switch in its Model card (issue #365), reading
+and writing `SetBotThreads` on the bot row; no retire, name, memory, skill or
+MCP-server fields exist for it because it is a setting on the bot, not an
+entity. `Bot.threads` is migrated once from a stored legacy `<botId>:worker`
+row's model/read-only fields, and the row is tombstoned.
 
 Settings pages are built once, so the rows that come and go are live rather
 than a snapshot: `Settings.Each` over `sessions.bots` and over the account's
@@ -530,17 +529,18 @@ account's list (`roles/<role>`), which every bot inherits, or in a bot's overrid
 of one role (`roles/<botId>/<role>`). The two facts are inherited separately, so
 putting `implementer` on another model does not unassign the subbot that fills it:
 
-- **who acts**: the bot's override → the account's `subbotId` → the bot's `worker`;
+- **who acts**: the bot's override → the account's `subbotId` → the bot itself;
 - **what it runs**: the bot's override `model` → the account's `model` → the bot's
-  **thread model** (what a thread that names no role runs — the `worker`'s
-  configuration, resolved through the bot's binding → the device's shared bot
-  default → the harness's own) → the acting subbot's own configuration.
+  **thread model** (what a thread that names no role runs — `Bot.threads.model`
+  or `bot.backend`, resolved through the device's shared bot default → the
+  harness's own) → the acting subbot's own configuration.
 
 `subbots::resolve_role` is that chain in one place, `RoleResolution.layer` names
-the step that answered, and `explanation` is the one line a person or a ledger
-can quote (`implementer: bot override → mock/ada-model`). A role bound to a
-subbot this bot cannot run is still refused **by name** — which role, which
-subbot, what it lacks — never quietly swapped for the worker.
+the step that answered, `RoleResolution.subbot` is `None` when the bot itself
+acts, and `explanation` is the one line a person or a ledger can quote
+(`implementer: bot override → mock/ada-model`). A role bound to a subbot this
+bot cannot run is still refused **by name** — which role, which subbot, what it
+lacks — never quietly swapped for the bot itself.
 
 `SetRoleBinding {role, bot?, subbot?, model?, clearSubbot?, clearModel?}` writes
 one scope: no `bot` is the account's answer, a `bot` is that bot's override, and
@@ -555,23 +555,22 @@ and never identities or models (decision 5), and there is no per-template level
 this chain, and the thread's row takes the resolved model, so its ledger says
 what it runs.
 
-**A subbot is a nominated specialist, and the `worker` is a setting's row.** The
-implicit `worker` stays for compatibility — `<botId>:worker` rows, bindings naming
-`worker`, and `workflow_review` all resolve — but the settings surfaces present it
-as a model rather than an identity: a bot's pane calls its row **Threads** (the
-model a thread that names no role runs), and the account's Subbots page lists only
-the identities people made, saying that model belongs to the bot's own pane. The `worker`'s rules (no retire, no rename, the bot's
-memory) stay enforced and stay off those surfaces, since nothing there can change
-them. A subbot runs when a role names it, a thread names it, or a review names
-it — never implicitly as a default actor.
+**A subbot is a nominated specialist; the `worker` is only a legacy alias.**
+The alias stays for compatibility — `subbot: "worker"`, `<botId>:worker` rows,
+bindings naming `worker`, and `workflow_review` all resolve to the bot itself —
+but no synthetic identity is constructed or listed. A bot's pane calls its
+setting **Threads** (the model a thread that names no role runs, on the bot's
+row), and the account's Subbots page lists only the identities people made. A
+subbot runs when a role names it, a thread names it, or a review names it —
+never implicitly as a default actor.
 
 **The pane edits its model and its roles** (issues #106, #387; ADR 0028's rows say
 values, ADR 0034). Its Model group is one section in three parts, each a label and
 a value:
 
 - **Conversation** — `SetBotBinding`, what the bot's own chat runs;
-- **Threads** — the model a thread that names no role runs (the `worker`'s model
-  and read-only switch), which is the layer a role falls back to;
+- **Threads** — the model a thread that names no role runs (`Bot.threads.model`
+  and `readOnly`), which is the layer a role falls back to;
 - **Workflow roles** — the same items Settings → Bots shows for the account, per
   role, with the value a run of *this bot* resolves to and the layer that
   answered when the bot did not override. A row the bot overrode writes only this
@@ -698,9 +697,10 @@ issue #33).
 
 ### The registry is the device's model catalog (ADR 0021, ADR 0054)
 
-A thread runs the **subbot it was started as**, so the model it runs is that
-subbot's configuration — `inherit_parent`, or a harness, model and effort of its
-own (ADR 0046). Nothing resolves a thread through the registry, and a spawn,
+A thread runs the **named subbot it was started as** (or the bot itself with its
+`threads` setting), so the model it runs is that subbot's configuration —
+`inherit_parent`, or a harness, model and effort of its own (ADR 0046, issue
+#639). Nothing resolves a thread through the registry, and a spawn,
 task or fan-out child that names a `model` is refused by name: the call is told
 that a thread runs its subbot and that `ConfigureSubbot` is where the model is
 set ([ADR 0054](docs/adr/0054-the-registry-is-a-catalog-not-a-router.md)).
@@ -1482,9 +1482,8 @@ subbots, and the account's role bindings that put them in the template's stages
 are made in one sitting, with no clicks in between (`set_role_binding` takes the
 role and the subbot, never a bot — issue #365). Those tools mint the id and resolve a bot or subbot by the
 name the person used; everything else is the RPC's own — the parent bot as the
-ceiling, refusals by name, and `worker` as the unbound role (a bot's listing
-names it first, as that bot's own identity; the account's list holds no worker,
-issue #316).
+ceiling, refusals by name, and the bot itself as the unbound role (`worker` is
+accepted only as its legacy alias, issue #639; no listing holds a worker row).
 They do **not** retire a subbot: `SetSubbotDone` stays the app's, because a
 retired identity is the person's decision and old threads still resolve it.
 The settings bot ships a skill per job (`create-bot`, `configure-model`,

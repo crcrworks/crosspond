@@ -705,3 +705,38 @@ answer.
 account's role rows keep meaning the account's answer, and a bot has no override
 until somebody writes one. A workspace that opens after this reads exactly what it
 ran, and a role's `resolved` line says which layer that was.
+
+## Amendment (2026-12-15): no synthetic worker; the bot holds its threads setting (issue #639)
+
+Phase 1 of #634 removes the synthetic `worker` subbot identity and makes a
+thread's actor either **the bot itself** or a **named subbot**.
+
+- **`Subbot::worker` and `subbots::worker` are gone.** `Bot` gains a `threads`
+  setting (`BotThreads { model: Option<BotBinding>, read_only: bool }`): the
+  model binding its threads run when they run as the bot itself (`None` follows
+  `bot.backend`, then the shared bot default), and the read-only clamp for
+  those runs. `SetBotThreads` writes it; `ListSubbots` never synthesizes or
+  lists a worker row.
+- **Fallbacks are the bot itself.** A spawn with no `subbot`, an unbound
+  workflow role, and a review with no reviewer binding resolve to `None` (the
+  bot itself). `Chat.subbotId` is written only for a named subbot; its absence
+  means the bot. Role resolution, capability clamping and model binding all
+  branch on the optional named subbot.
+- **`subbot: "worker"` is a legacy alias for the bot itself.** Bare `worker`
+  (any case) and this bot's `<botId>:worker` id resolve to no subbot: a spawn
+  runs as the bot, a role binding naming it clears the role's identity, an old
+  chat id renders as the bot's own words, and a search for `<botId>:worker`
+  still reads the bot's memory. The name stays reserved so no backed row can
+  shadow the alias; another bot's `<other>:worker` is not an alias. A stored
+  legacy worker row is ignored as an identity.
+- **Migration is one-way and idempotent.** At workspace open,
+  `RegistryDoc::migrate_worker_subbots` reads every live stored worker row,
+  copies its `model` (an explicit binding becomes `threads.model`; inheriting
+  becomes `None`) and `read_only` onto its bot's `threads` setting when the bot
+  row does not already carry one, then tombstones the row. A bot row that
+  already has `threads` keeps it (a newer peer may have written it). Resolution
+  of identity, model and read-only flag before and after the migration is
+  equivalent and covered by tests (`subbots::tests`, `registry::tests`).
+- **Later phases are separate.** #640 introduces the preset entity, #641
+  removes live inheritance, and #642 reorganizes Settings into four sections.
+

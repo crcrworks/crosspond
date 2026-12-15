@@ -43,17 +43,17 @@ test("the threads model and its read-only switch write that row, and nothing els
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
-	-- The model its runs use: picked here, written as the worker's own binding
-	-- (`<bot>:worker`), not the bot's model and not a subbot's.
+	-- The model its runs use: picked here, written on the bot's threads setting
+	-- (issue #639), not the bot's own model and not a subbot's.
 	app:click("#panel-bot-info-worker-model >> role:button")
 	app:frames(20)
 	app:click('#panel-bot-info-worker-model >> role:option ~"Sonnet 5"')
 	app:frames(20)
-	expect(app:state("test_bot_pane_calls")).to_contain("configure:Ada:worker:modelInherit=false:harness=claude-code:model=sonnet-5")
-	-- Read-only: the same row, the one field the switch owns.
+	expect(app:state("test_bot_pane_calls")).to_contain("threads:Ada:modelInherit=false:harness=claude-code:model=sonnet-5")
+	-- Read-only: the same setting, the one field the switch owns.
 	app:click("#panel-bot-info-worker-read-only >> role:switch")
 	app:frames(20)
-	expect(app:state("test_bot_pane_calls")).to_contain("configure:Ada:worker:readOnly=true")
+	expect(app:state("test_bot_pane_calls")).to_contain("threads:Ada:readOnly=true")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -66,7 +66,7 @@ test("a threads model already configured shows, and what its rows write stays af
 	-- (The bug #371: the account's list holds no worker, so a pane that read
 	-- only that list showed nothing configured at all — the picker said the
 	-- inherited model and the switch stood off. The Model card now holds it.)
-	expect(app:tree("#panel-bot-info-worker-model")).to_contain("Follows Ada's model")
+	expect(app:tree("#panel-bot-info-worker-model")).to_contain("Follows the bot's model")
 	-- A model picked: the write lands, and the card reads it back — the listing
 	-- that follows the write answers with the row as written, so the group says
 	-- the model it now runs rather than the inherited one.
@@ -77,7 +77,7 @@ test("a threads model already configured shows, and what its rows write stays af
 	-- (The picker names the model as the catalog does; the row it wrote is what
 	-- the listing answers, and the inherited note goes with the inheritance.)
 	expect(app:tree("#panel-bot-info-worker-model")).to_contain("Sonnet 5")
-	expect(app:tree("#panel-bot-info-worker-model")).never.to_contain("Follows Ada's model")
+	expect(app:tree("#panel-bot-info-worker-model")).never.to_contain("Follows the bot's model")
 	-- Read-only: off on this row as the listing answers it, then on — and it
 	-- stays on after the write's re-read, which is where a card that lost its
 	-- worker (the bug) would fall back to off.
@@ -86,7 +86,7 @@ test("a threads model already configured shows, and what its rows write stays af
 	app:click(switch)
 	app:frames(20)
 	expect(app:tree(switch)).never.to_contain("unchecked")
-	expect(app:state("test_bot_pane_calls")).to_contain("configure:Ada:worker:readOnly=true")
+	expect(app:state("test_bot_pane_calls")).to_contain("threads:Ada:readOnly=true")
 	app:frames(20)
 	expect(app:tree(switch)).never.to_contain("unchecked")
 	expect(app:error()).to_be(nil)

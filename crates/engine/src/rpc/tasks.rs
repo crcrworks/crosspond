@@ -157,7 +157,7 @@ impl EngineRpc {
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 implements_note = Some(resolved.explanation(role));
                 implements_model = Some(resolved.binding);
-                Some(resolved.subbot)
+                resolved.subbot
             }
             None => None,
         };

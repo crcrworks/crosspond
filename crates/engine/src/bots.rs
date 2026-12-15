@@ -1596,12 +1596,12 @@ fn subbots_listing(subbots: &[Subbot]) -> String {
     }
     format!(
         "\n## Your subbots\n\n\
-         Your threads can run as one of these specialists instead of your `worker` \
+         Your threads can run as one of these specialists instead of as you \
          (`create_thread` with `subbot`):\n\n{lines}\n\
          Name one when a piece of work is that specialist's — a reviewer for a diff, a test \
          writer for a suite — and leave `subbot` out when it is your own work. A read-only \
          one cannot change what it reads, so never hand it work that has to be written. \
-         The `worker` is you, and it is what a thread runs when you name nothing.\n",
+         With no subbot named, the thread runs as you, with your threads settings.\n",
     )
 }
 
@@ -1743,6 +1743,7 @@ mod tests {
             skills: Vec::new(),
             mcp_servers: Vec::new(),
             thread_limits: Default::default(),
+            threads: Default::default(),
             send_mode: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -2596,16 +2597,25 @@ mod tests {
         store.ensure_home("ada").unwrap();
         let bot = bot_of("ada");
         let row = |id: &str, name: &str, description: Option<&str>, read_only: bool, done: bool| {
-            let mut subbot = Subbot::worker(&bot);
-            subbot.id = id.into();
-            subbot.name = name.into();
-            subbot.description = description.map(str::to_string);
-            subbot.read_only = read_only;
-            subbot.done_at = done.then(Utc::now);
-            subbot
+            Subbot {
+                id: id.into(),
+                name: name.into(),
+                description: description.map(str::to_string),
+                scope: zeron_proto::SubbotScope::Own,
+                owner_bot_id: Some(bot.id.clone()),
+                device_id: bot.device_id.clone(),
+                home: None,
+                model: Default::default(),
+                memory: zeron_proto::SubbotMemory::Inherit,
+                skills: Vec::new(),
+                mcp_servers: Vec::new(),
+                read_only,
+                done_at: done.then(Utc::now),
+                created_at: Utc::now(),
+                updated_at: None,
+            }
         };
         let rows = vec![
-            Subbot::worker(&bot),
             row(
                 "ada-impl",
                 "implementer",
@@ -2699,14 +2709,14 @@ mod tests {
             "a name cannot fabricate a section of the prompt: {named_prompt}"
         );
 
-        // A bot whose only identity is its `worker` has no section: there is
-        // nothing to choose between, so nothing is said about choosing.
+        // A bot with no named subbot has no section: there is nothing to
+        // choose between, so nothing is said about choosing.
         let (bare, _) = store.prompt_with_links_and_subbots(
             &bot,
             true,
             &[],
             None,
-            Some(&[Subbot::worker(&bot)]),
+            Some(&[]),
         );
         assert!(!bare.contains("## Your subbots"), "{bare}");
 

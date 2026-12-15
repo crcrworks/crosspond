@@ -21,16 +21,15 @@ test("a thread running as a subbot names it over its words", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("a thread that names no subbot says worker: the bot's implicit one", function()
+test("a thread that names no subbot is the bot itself (issue #639)", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(1000, 900)
 	app:command("go_z2")
 	app:frames(30)
-	-- Every bot has a `worker` (ADR 0046 §2), so the thread that names no
-	-- other subbot says `worker` — never the bot's name, which would read as
-	-- the bot itself speaking in a thread it handed out.
-	expect(app:has('.message-bot-speech >> "worker"')).to_be(true)
-	expect(app:has('.message-bot-speech >> "Ada"')).to_be(false)
+	-- A thread that names no subbot runs as the bot itself, so its words read
+	-- as the bot — never as a synthetic `worker` identity.
+	expect(app:has('.message-bot-speech >> "Ada"')).to_be(true)
+	expect(app:tree()).never.to_contain('>> "worker"')
 	expect(app:tree()).never.to_contain("A bot")
 	expect(app:error()).to_be(nil)
 end)

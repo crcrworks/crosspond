@@ -1,22 +1,25 @@
 //! Subbots: the identity a bot's thread runs as (ADR 0046, issue #239).
 //!
-//! A subbot is a bot entity that never talks to the person — it acts in
-//! threads, speaking to other bots. The engine keeps its two executors (a bot
-//! and a chat); a subbot adds no scheduler, queue or state machine. It is
+//! A thread runs either as the **bot itself** or as a **named subbot**. A
+//! subbot is a bot entity that never talks to the person — it acts in threads,
+//! speaking to other bots. It adds no scheduler, queue or state machine: it is
 //! identity and configuration, resolved into a run the same way a bot's
-//! identity already is:
+//! identity already is.
 //!
-//! - **Every bot has a `worker`**, synthesized by [`Subbot::worker`] and never
-//!   a row of its own unless somebody configures it. Its home is the parent
-//!   bot's, it inherits the parent's model and capability, and a chat that
-//!   names no other subbot runs it — which is exactly what a plain bot thread
-//!   already was, so an unconfigured bot behaves as it did before.
+//! - **No synthetic `worker` identity** (issue #639). When a spawn names no
+//!   subbot, or a workflow role binds none, the thread runs as the bot itself.
+//!   What its threads run — the thread model binding and whether they are
+//!   read-only — is the bot's own `threads` setting (`Bot.threads`).
 //! - **A chat carries the subbot it runs as** ([`zeron_proto::Chat::subbot_id`]),
-//!   absent meaning the bot's `worker`. That row is what a thread placed on
-//!   another device resolves its actor from ([`resolve_chat`]).
+//!   absent meaning the bot itself. That row is what a thread placed on another
+//!   device resolves its actor from ([`resolve_chat`]).
+//! - **`worker` is a legacy alias for the bot itself.** A caller that still
+//!   names `worker` (in any case) or `<botId>:worker` resolves to no subbot —
+//!   the bot itself — so old clients, role bindings and chat rows keep meaning
+//!   what they meant. The name stays reserved so no subbot can shadow it.
 //! - **Refusals are by name.** A run that names a subbot this bot may not use,
 //!   a retired one, or one whose model configuration names no model is refused
-//!   with the name in the error — never a silent fallback to `worker`.
+//!   with the name in the error — never a silent fallback to the bot itself.
 //!
 //! A subbot's home is bot-shaped and lives in the same root as the bots'
 //! (`{data}/bots/<id>`): `BOTS.md` (instructions), `MEMORY.md` (the index) and
@@ -27,42 +30,25 @@
 //! The parent bot stays the ceiling. A subbot's skills and MCP servers are
 //! intersected with the acting bot's ([`Subbot::skills_for`],
 //! [`Subbot::mcp_servers_for`]) so a shared subbot can never reach past the bot
-//! it runs for, and a read-only subbot's runs are clamped to
-//! `SandboxLevel::ReadOnly` at every dispatch (`DocHost::harness_for_turn`), so
-//! the capability is enforced rather than described.
+//! it runs for, and a read-only subbot's (or a read-only bot's thread) runs are
+//! clamped to `SandboxLevel::ReadOnly` at every dispatch
+//! (`DocHost::harness_for_turn`), so the capability is enforced rather than
+//! described.
 
-use zeron_proto::{Bot, BotBinding, Subbot, WORKER_NAME};
+use zeron_proto::{Bot, BotBinding, Subbot, WORKER_ID_SEPARATOR, WORKER_NAME};
 
 use crate::EngineError;
 use crate::bots::BotStore;
 
-/// The bot's implicit `worker`, with any configuration row's overrides applied.
-///
-/// A configured worker is the same identity with a model configuration (the
-/// explicit inherit-parent choice or a concrete binding) and a capability flag
-/// on top; its home, skills and MCP servers stay the parent's — configuring the
-/// worker to have *fewer* skills than its bot would be configuring the bot.
-pub fn worker(rows: &[Subbot], bot: &Bot) -> Subbot {
-    let mut worker = Subbot::worker(bot);
-    if let Some(row) = rows.iter().find(|row| row.id == worker.id) {
-        worker.model = row.model.clone();
-        worker.read_only = row.read_only;
-        worker.updated_at = row.updated_at;
-    }
-    worker
-}
-
-/// The subbots `bot` may use: its implicit `worker` first, then its own, then
-/// the shared ones, by name.
+/// The subbots `bot` may use: its own, then the shared ones, by name. Legacy
+/// `worker` rows are not identities and are left out.
 pub fn for_bot(rows: &[Subbot], bot: &Bot) -> Vec<Subbot> {
-    let mut out = vec![worker(rows, bot)];
-    for row in rows
+    let mut out: Vec<Subbot> = rows
         .iter()
         .filter(|row| !row.is_worker() && row.serves(&bot.id))
-    {
-        out.push(row.clone());
-    }
-    out[1..].sort_by(|a, b| {
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| {
         (a.scope != zeron_proto::SubbotScope::Own)
             .cmp(&(b.scope != zeron_proto::SubbotScope::Own))
             .then_with(|| a.name.cmp(&b.name))
@@ -71,44 +57,47 @@ pub fn for_bot(rows: &[Subbot], bot: &Bot) -> Vec<Subbot> {
     out
 }
 
-/// Resolve the subbot a caller named (`None` = the bot's `worker`): by id, by a
-/// unique id prefix, by name, or by the reserved name `worker` in any case.
+/// Resolve the subbot a caller named, where `None` means **the bot itself**:
+/// by id, by a unique id prefix, by name, or the legacy `worker` alias (bare
+/// `worker` in any case, or this bot's `<botId>:worker`), which is the bot
+/// itself.
 ///
 /// Refused by name, never guessed: a subbot this bot may not use, one that fits
 /// several names, one that is retired, and one whose model configuration names
-/// no model. The worker is always the fallback the caller asked for by naming
-/// nothing — never what a failed lookup becomes.
-pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot, EngineError> {
+/// no model. A failed lookup never falls back to the bot itself.
+pub fn resolve(
+    rows: &[Subbot],
+    bot: &Bot,
+    named: Option<&str>,
+) -> Result<Option<Subbot>, EngineError> {
     let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) else {
-        return Ok(worker(rows, bot));
+        return Ok(None);
     };
-    let worker_row = worker(rows, bot);
-    // The worker's id names one identity and no name can, so it is unambiguous
-    // as it stands.
-    if named == worker_row.id {
-        return Ok(worker_row);
+    // The legacy `worker` names the bot itself: old callers, role bindings and
+    // chat rows still resolve, but no subbot identity is synthesized.
+    if named == format!("{}{WORKER_ID_SEPARATOR}", bot.id) {
+        return Ok(None);
     }
     if named.eq_ignore_ascii_case(WORKER_NAME) {
         // `check_name` reserves the name in any case, so a row answering to
         // `Worker` should not exist; one that does — written before that rule,
         // or by an older device — must not become what `WORKER` silently
-        // resolves to. Only a row that would answer for this bot is a second
-        // identity here: another bot's own subbot and a retired one are refused
-        // by name further down, so they must not turn the worker's plain name
-        // into an error for a bot they cannot act for.
+        // resolves to. Only a row that would answer for this bot is an
+        // ambiguity here: another bot's own subbot and a retired one cannot act
+        // for this bot, so they do not turn the alias into an error for it.
         if let Some(impostor) = rows
             .iter()
             .filter(|row| !row.is_worker() && row.serves(&bot.id) && !row.is_done())
             .find(|row| row.name.trim().eq_ignore_ascii_case(WORKER_NAME))
         {
             return Err(EngineError::Other(format!(
-                "{named} names {}'s worker and subbot {} ({}) — use the id",
+                "{named} is the legacy alias for {} itself and subbot {} ({}) is named the same — use the id",
                 bot.name.trim(),
                 impostor.name.trim(),
                 impostor.id
             )));
         }
-        return Ok(worker_row);
+        return Ok(None);
     }
     let visible: Vec<&Subbot> = rows.iter().filter(|row| !row.is_worker()).collect();
     let found: Option<Subbot> = if let Some(exact) = visible.iter().find(|row| row.id == named) {
@@ -169,13 +158,12 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
         });
         let hint = if usable.is_empty() {
             format!(
-                "{} has no subbot to run but its worker; name nothing for the worker, or add one \
-                 before naming it",
+                "{} has no named subbot to run; name nothing to run as the bot itself, or add one                  before naming it",
                 bot.name.trim()
             )
         } else {
             format!(
-                "{} can run: {} (name none for its worker)",
+                "{} can run: {} (name none to run as the bot itself)",
                 bot.name.trim(),
                 usable
                     .iter()
@@ -209,40 +197,38 @@ pub fn resolve(rows: &[Subbot], bot: &Bot, named: Option<&str>) -> Result<Subbot
             subbot.name.trim()
         )));
     }
-    Ok(subbot)
+    Ok(Some(subbot))
 }
 
 /// What a workflow role runs, and why — the one inheritance chain a person can
 /// read in one line (issue #387).
 ///
-/// The chain is the same for every role and every bot:
-///
-/// 1. the bot's own override (`roles/<botId>/<role>`, its `model`);
-/// 2. the account's answer (`roles/<role>`, its `model`);
-/// 3. the bot's **thread model** — what a thread that names no role runs, which
-///    is the `worker`'s model configuration (itself: the bot's binding → the
-///    device's shared bot default → the harness's own);
-/// 4. nothing above it, so the harness decides.
-///
-/// Who acts is a separate chain on the same rows (the bot's `subbotId`, else the
-/// account's, else the bot's `worker`), so a bot may put `implementer` on another
-/// model without saying who fills it. A role this engine has no row for at all
-/// still runs the bot's thread model, which is what every role did before
-/// bindings existed.
+/// Who acts is a separate chain on the same rows: the bot's override `subbotId`
+/// → the account's `subbotId` → the bot itself (`None`, including the legacy
+/// `worker` alias). What it runs: the bot's override `model` → the account's
+/// `model` → the bot's thread model (`Bot.threads.model`, else `bot.backend`,
+/// through the shared bot default) when the bot itself acts, or the named
+/// subbot's own configuration.
 pub struct RoleResolution {
-    /// The subbot that acts, resolved as a named one is (refused by name when it
-    /// cannot run); the bot's `worker` when no layer named one.
-    pub subbot: Subbot,
-    /// What the run uses: the role's model when a layer set one, else the
-    /// subbot's own configuration.
+    /// The named subbot that acts, or `None` when the bot itself acts.
+    pub subbot: Option<Subbot>,
+    /// What the run uses: a role's model when a layer set one, else the acting
+    /// identity's configuration.
     pub binding: BotBinding,
     /// The layer the model came from: `bot override`, `account default`,
     /// `thread model`, or `its subbot` when the acting subbot's own
-    /// configuration answered (a named specialist with a model of its own).
+    /// configuration answered.
     pub layer: &'static str,
 }
 
 impl RoleResolution {
+    /// The id of the identity that acts: the named subbot's, or the bot's own.
+    pub fn actor_id<'a>(&'a self, bot: &'a Bot) -> &'a str {
+        self.subbot
+            .as_ref()
+            .map_or(bot.id.as_str(), |subbot| subbot.id.as_str())
+    }
+
     /// One line saying why the run uses this model, for a ledger or a settings
     /// row: `implementer: bot override → 2 layers above` is not this line; the
     /// line names the layer and the model.
@@ -281,13 +267,11 @@ pub fn resolve_role(
     let over = bindings
         .iter()
         .find(|binding| binding.overrides(&bot.id) && binding.answers(role));
-    // Who acts: the bot's override, else the account's, else the worker — each
-    // layer's identity, not the layer below it.
+    // Who acts: the bot's override, else the account's, else the bot itself —
+    // each layer's identity, not the layer below it.
     let named = over
         .filter(|binding| !binding.subbot_id.trim().is_empty())
-        .or_else(|| {
-            account.filter(|binding| !binding.subbot_id.trim().is_empty())
-        })
+        .or_else(|| account.filter(|binding| !binding.subbot_id.trim().is_empty()))
         .map(|binding| binding.subbot_id.as_str());
     let subbot = resolve(rows, bot, named).map_err(|error| match (error, named) {
         (EngineError::Other(message), Some(bound)) => EngineError::Other(format!(
@@ -299,29 +283,41 @@ pub fn resolve_role(
     })?;
     // What it runs: the first layer that names a model.
     if let Some(model) = over.and_then(|binding| binding.model.clone()) {
-        return Ok(RoleResolution { subbot, binding: model, layer: "bot override" });
+        return Ok(RoleResolution {
+            subbot,
+            binding: model,
+            layer: "bot override",
+        });
     }
     if let Some(model) = account.and_then(|binding| binding.model.clone()) {
-        return Ok(RoleResolution { subbot, binding: model, layer: "account default" });
+        return Ok(RoleResolution {
+            subbot,
+            binding: model,
+            layer: "account default",
+        });
     }
-    // No layer named a model: the acting subbot's own configuration decides,
-    // and when that inherits, the bot's thread model resolves the rest.
-    let binding = worker_binding(&subbot, bot, default)?;
-    let layer = if !subbot.is_worker() && !subbot.model.inherit_parent {
-        "its subbot"
-    } else {
-        "thread model"
+    // No layer named a model: the acting subbot's own configuration decides
+    // when it does not inherit; otherwise the bot's thread model resolves the
+    // rest. When the bot itself acts, its thread setting is the model.
+    let layer = match subbot.as_ref() {
+        Some(subbot) if !subbot.model.inherit_parent => "its subbot",
+        _ => "thread model",
     };
-    Ok(RoleResolution { subbot, binding, layer })
+    let binding = actor_binding(subbot.as_ref(), bot, default)?;
+    Ok(RoleResolution {
+        subbot,
+        binding,
+        layer,
+    })
 }
 
 /// The subbot a workflow role runs as (ADR 0046 §5, issues #241, #310, #365 and
 /// #387): the bot's override first, then the account's binding, resolved as a
 /// named subbot is — refused by name when the bound row is gone, another bot's,
-/// retired, or misconfigured, never quietly swapped for the worker.
+/// retired, or misconfigured, never quietly swapped for the bot itself.
 ///
-/// `None` when no layer names a subbot: the caller runs the bot's `worker`,
-/// which is precisely what every role did before bindings existed.
+/// `None` when no layer names a subbot: the caller runs as the bot itself.
+/// A binding or alias naming `worker` also answers `None`.
 pub fn role(
     rows: &[Subbot],
     bindings: &[zeron_proto::RoleBinding],
@@ -341,9 +337,7 @@ pub fn role(
     let Some(bound) = named.map(|binding| binding.subbot_id.as_str()) else {
         return Ok(None);
     };
-    resolve(rows, bot, Some(bound))
-        .map(Some)
-        .map_err(|error| match error {
+    resolve(rows, bot, Some(bound)).map_err(|error| match error {
         EngineError::Other(message) => EngineError::Other(format!(
             "{} fills its `{}` role with {bound}, which it cannot run: {message}",
             bot.name.trim(),
@@ -354,7 +348,8 @@ pub fn role(
 }
 
 /// The subbot the chat runs as, resolved on the device that executes it: its
-/// `subbot_id`, or the bot's `worker` when it names none.
+/// `subbot_id`, or `None` for the bot itself when it names none (or names the
+/// legacy `worker` alias).
 ///
 /// The block a done or misconfigured subbot raises here is what makes a placed
 /// thread's host refuse the same run its spawner would have.
@@ -362,7 +357,7 @@ pub fn resolve_chat(
     rows: &[Subbot],
     bot: &Bot,
     subbot_id: Option<&str>,
-) -> Result<Subbot, EngineError> {
+) -> Result<Option<Subbot>, EngineError> {
     resolve(rows, bot, subbot_id)
 }
 
@@ -378,49 +373,58 @@ pub fn binding(subbot: &Subbot, bot: &Bot) -> Result<BotBinding, EngineError> {
     })
 }
 
-/// [`binding`](Self::binding) for a row being born: what the subbot *would* run,
-/// resolved through the device's shared bot default when its binding pins no
-/// model (issue #85).
-///
-/// The distinction from [`binding`] is what a chat row needs rather than what a
-/// turn needs. A turn re-resolves the bot's binding on every dispatch
-/// (`DocHost::harness_for_turn`), so a row with an empty model still ran the
-/// default; but the row is written once, and every reader of it — a new chat's
-/// composer, a thread born from it, the thread ledger's `model` — showed
-/// `null` while the turn ran something else. Resolving here, at birth, keeps
-/// the ledger and the composer saying what the thread actually runs.
-pub fn worker_binding(
-    subbot: &Subbot,
+/// The binding a bot's own threads run under: its `threads.model` when set,
+/// else `bot.backend`, resolved through the device's shared bot default when
+/// it pins no model (issue #85, #639).
+pub fn bot_threads_binding(bot: &Bot, default: Option<&BotBinding>) -> BotBinding {
+    let binding = bot.threads.model.as_ref().unwrap_or(&bot.backend);
+    crate::bots::effective_binding(binding, default)
+}
+
+/// The binding the resolved actor runs under — the named subbot's own
+/// configuration, or the bot's thread setting when `subbot` is `None` — with
+/// the device's shared bot default applied when no model is pinned.
+pub fn actor_binding(
+    subbot: Option<&Subbot>,
     bot: &Bot,
     default: Option<&BotBinding>,
 ) -> Result<BotBinding, EngineError> {
-    let binding = binding(subbot, bot)?;
-    Ok(crate::bots::effective_binding(&binding, default))
+    match subbot {
+        Some(subbot) => {
+            let binding = binding(subbot, bot)?;
+            Ok(crate::bots::effective_binding(&binding, default))
+        }
+        None => Ok(bot_threads_binding(bot, default)),
+    }
 }
 
-/// The folder a run of this subbot works in when it works in no project: the
-/// worker's home is the parent bot's, every other subbot's is its own.
+/// Whether the resolved actor's runs are clamped read-only: a subbot's own
+/// flag, or the bot's thread setting when the bot itself acts.
+pub fn actor_read_only(subbot: Option<&Subbot>, bot: &Bot) -> bool {
+    subbot.map_or(bot.threads.read_only, |subbot| subbot.read_only)
+}
+
+/// The folder a run of this subbot works in when it works in no project: its
+/// own home.
 pub fn home_cwd(subbot: &Subbot, bot: &Bot) -> String {
     BotStore::home_cwd(subbot.home_owner_id(bot))
 }
 
-/// The identity a run of `subbot` actually uses when it acts for `bot`: the bot
-/// itself for the implicit `worker` (byte for byte — a bot that never configured
-/// a subbot runs precisely as it did before the entity existed), and the subbot
-/// otherwise.
+/// The identity a run actually uses when it acts for `bot`: the bot itself
+/// when `subbot` is `None` (byte for byte), and an effective bot carrying the
+/// subbot's identity and clamped capability otherwise.
 ///
 /// The effective bot is the seam every piece of run machinery already reads: its
-/// `id` is whose home the prompt files, the cwd and the memory index come from
-/// (the parent's for the worker, the subbot's own otherwise), its `name` is what
-/// the prompt says the run is, its `backend` is the model configuration resolved
-/// for it, and its `skills` / `mcp_servers` are the clamped lists of
-/// [`Subbot::skills_for`] / [`Subbot::mcp_servers_for`]. A subbot does not gain
-/// the parent's projects twice: it may work in the bot's linked checkouts, so
-/// those ride along unchanged.
-pub fn effective_bot(subbot: &Subbot, bot: &Bot) -> Result<Bot, EngineError> {
-    if subbot.is_worker() {
+/// `id` is whose home the prompt files, the cwd and the memory index come from,
+/// its `name` is what the prompt says the run is, its `backend` is the model
+/// configuration resolved for it, and its `skills` / `mcp_servers` are the
+/// clamped lists of [`Subbot::skills_for`] / [`Subbot::mcp_servers_for`]. A
+/// subbot does not gain the parent's projects twice: it may work in the bot's
+/// linked checkouts, so those ride along unchanged.
+pub fn effective_bot(subbot: Option<&Subbot>, bot: &Bot) -> Result<Bot, EngineError> {
+    let Some(subbot) = subbot else {
         return Ok(bot.clone());
-    }
+    };
     let backend = binding(subbot, bot)?;
     Ok(Bot {
         id: subbot.id.clone(),
@@ -437,6 +441,7 @@ pub fn effective_bot(subbot: &Subbot, bot: &Bot) -> Result<Bot, EngineError> {
         // The bot’s own thread limits ride its row (issue #406), and so does
         // how a mid-turn send reaches it (issue #428).
         thread_limits: bot.thread_limits,
+        threads: bot.threads.clone(),
         send_mode: bot.send_mode,
         // A subbot binds no roles of its own: roles are the parent bot's
         // (ADR 0046 §5), and a run of a subbot is already the actor.
@@ -447,17 +452,13 @@ pub fn effective_bot(subbot: &Subbot, bot: &Bot) -> Result<Bot, EngineError> {
 }
 
 /// The subbot a chat runs as, from its own row: `None` when the row names no
-/// subbot at all (a chat of no bot, or every chat written before subbots
-/// existed).
+/// subbot (or names the legacy `worker` alias) — the bot itself.
 pub fn of_chat(
     rows: &[Subbot],
     bot: &Bot,
     chat: &zeron_proto::Chat,
 ) -> Result<Option<Subbot>, EngineError> {
-    match chat.subbot_id.as_deref() {
-        None => Ok(None),
-        named => Ok(Some(resolve_chat(rows, bot, named)?)),
-    }
+    resolve_chat(rows, bot, chat.subbot_id.as_deref())
 }
 
 /// A subbot's name as the row keeps it: one line
@@ -477,7 +478,7 @@ pub fn clean_name(name: &str) -> Result<String, EngineError> {
     }
     if name.eq_ignore_ascii_case(WORKER_NAME) {
         return Err(EngineError::Other(format!(
-            "{WORKER_NAME} is reserved: every bot has that subbot already, and it cannot be replaced"
+            "{WORKER_NAME} is reserved: it is the legacy alias for the bot itself, and no subbot may take it"
         )));
     }
     Ok(name)
@@ -494,7 +495,7 @@ pub fn check_name(name: &str) -> Result<(), EngineError> {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use zeron_proto::{HarnessId, SubbotModel, SubbotScope};
+    use zeron_proto::{BotThreads, HarnessId, SubbotModel, SubbotScope};
 
     fn bot() -> Bot {
         Bot {
@@ -512,6 +513,7 @@ mod tests {
             skills: vec!["rust".into()],
             mcp_servers: vec!["github".into()],
             thread_limits: Default::default(),
+            threads: Default::default(),
             send_mode: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -539,19 +541,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn naming_nothing_is_the_worker() {
-        let bot = bot();
-        let resolved = resolve(&[], &bot, None).unwrap();
-        assert!(resolved.is_worker());
-        assert_eq!(home_cwd(&resolved, &bot), BotStore::home_cwd("ada"));
-        assert_eq!(binding(&resolved, &bot).unwrap(), bot.backend);
+    fn model(name: &str) -> BotBinding {
+        BotBinding {
+            harness: HarnessId::Mock,
+            model: Some(name.into()),
+            reasoning: None,
+        }
     }
 
     #[test]
-    fn a_bot_sees_its_worker_its_own_and_the_shared() {
+    fn naming_nothing_is_the_bot_itself() {
         let bot = bot();
+        let resolved = resolve(&[], &bot, None).unwrap();
+        assert!(resolved.is_none());
+        assert_eq!(effective_bot(None, &bot).unwrap().id, "ada");
+        assert_eq!(
+            bot_threads_binding(&bot, Some(&model("device-default")))
+                .model
+                .as_deref(),
+            Some("mock-1")
+        );
+        assert!(!actor_read_only(None, &bot));
+    }
+
+    #[test]
+    fn a_bot_sees_its_own_and_the_shared_but_no_worker() {
+        let bot = bot();
+        let mut legacy = subbot("ada:worker", "worker", SubbotScope::Own, Some("ada"));
+        legacy.description = None;
         let rows = vec![
+            legacy,
             subbot("mine", "implementer", SubbotScope::Own, Some("ada")),
             subbot("theirs", "reviewer", SubbotScope::Own, Some("bob")),
             subbot("shared", "auditor", SubbotScope::Shared, None),
@@ -560,21 +579,82 @@ mod tests {
             .into_iter()
             .map(|row| row.name)
             .collect();
-        // The worker, then the bot's own, then the shared ones: what a bot
-        // reaches for most, first.
-        assert_eq!(names, vec!["worker", "implementer", "auditor"]);
+        assert_eq!(names, vec!["implementer", "auditor"]);
         assert_eq!(
-            resolve(&rows, &bot, Some("implementer")).unwrap().id,
+            resolve(&rows, &bot, Some("implementer"))
+                .unwrap()
+                .unwrap()
+                .id,
             "mine"
         );
-        assert_eq!(resolve(&rows, &bot, Some("auditor")).unwrap().id, "shared");
         assert_eq!(
-            resolve(&rows, &bot, Some("worker")).unwrap().id,
-            "ada:worker"
+            resolve(&rows, &bot, Some("auditor"))
+                .unwrap()
+                .unwrap()
+                .id,
+            "shared"
         );
-        assert_eq!(
-            resolve(&rows, &bot, Some("ada:worker")).unwrap().id,
-            "ada:worker"
+    }
+
+    /// `subbot: "worker"` is the legacy alias for the bot itself — in any
+    /// case, and by this bot's `<botId>:worker` id. No subbot is synthesized,
+    /// and another bot's worker id is not this bot's alias.
+    #[test]
+    fn the_worker_alias_resolves_to_the_bot_itself() {
+        let bot = bot();
+        let rows = vec![subbot("mine", "implementer", SubbotScope::Own, Some("ada"))];
+        for named in ["worker", "Worker", "WORKER", " worker ", "ada:worker"] {
+            assert!(
+                resolve(&rows, &bot, Some(named)).unwrap().is_none(),
+                "{named}"
+            );
+        }
+        // Another bot's worker id is not an alias for Ada, and not a subbot.
+        let error = resolve(&rows, &bot, Some("bob:worker"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no such subbot: bob:worker"), "{error}");
+
+        // A row that answers to `Worker` anyway (one written before the name
+        // was reserved in every case) is an ambiguity, not the actor the alias
+        // silently becomes — so long as it would answer for this bot.
+        let shadow = subbot("shadow", "Worker", SubbotScope::Own, Some("ada"));
+        let error = resolve(&[shadow], &bot, Some("WORKER"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("legacy alias for Ada itself")
+                && error.contains("subbot Worker (shadow)"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn another_bots_worker_named_row_does_not_shadow_the_alias() {
+        let bot = bot();
+        let foreign = subbot("bob-workerish", "Worker", SubbotScope::Own, Some("bob"));
+        for named in ["worker", "WORKER"] {
+            assert!(
+                resolve(std::slice::from_ref(&foreign), &bot, Some(named))
+                    .unwrap()
+                    .is_none(),
+                "{named}"
+            );
+        }
+        let mut retired_shared = subbot("shared-old", "Worker", SubbotScope::Shared, None);
+        retired_shared.done_at = Some(Utc::now());
+        assert!(
+            resolve(&[retired_shared], &bot, Some("WORKER"))
+                .unwrap()
+                .is_none()
+        );
+        let shared = subbot("shared", "Worker", SubbotScope::Shared, None);
+        let error = resolve(&[shared], &bot, Some("WORKER"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("subbot Worker (shared)") && error.contains("use the id"),
+            "{error}"
         );
     }
 
@@ -613,49 +693,160 @@ mod tests {
             inherit_parent: false,
             binding: None,
         };
-        let resolved = resolve(&[row], &bot, Some("reviewer")).unwrap();
+        let resolved = resolve(&[row], &bot, Some("reviewer"))
+            .unwrap()
+            .unwrap();
         let error = binding(&resolved, &bot).unwrap_err().to_string();
         assert!(error.contains("reviewer"), "{error}");
     }
 
+    /// Issue #639's migration equivalence: a legacy configured `worker` row's
+    /// model and read-only flag, resolved before the migration exactly as it
+    /// was, equal the bot-itself resolution after moving them to
+    /// `Bot.threads`.
     #[test]
-    fn a_configured_worker_keeps_its_parents_home_and_capability() {
-        let bot = bot();
-        let mut row = Subbot::worker(&bot);
-        row.model = SubbotModel {
+    fn migrating_a_worker_rows_settings_preserves_identity_model_and_read_only() {
+        let mut old_bot = bot();
+        // A configured worker row: its own model and read-only flag.
+        let mut legacy_worker = subbot("ada:worker", "worker", SubbotScope::Own, Some("ada"));
+        legacy_worker.model = SubbotModel {
             inherit_parent: false,
-            binding: Some(BotBinding {
-                harness: HarnessId::Mock,
-                model: Some("mock-narrow".into()),
-                reasoning: None,
-            }),
+            binding: Some(model("thread-model")),
         };
-        row.read_only = true;
-        let resolved = worker(&[row], &bot);
-        assert_eq!(home_cwd(&resolved, &bot), BotStore::home_cwd("ada"));
-        assert_eq!(resolved.skills_for(&bot), bot.skills);
+        legacy_worker.read_only = true;
+        let default = model("device-default");
+
+        // Before migration: the old resolution ignored the worker's row as an
+        // identity (the actor was always the bot itself), ran the worker row's
+        // own binding (or bot.backend when it inherited), and clamped on its
+        // read-only flag.
+        let old_identity = old_bot.clone();
+        let old_binding = legacy_worker
+            .binding(&old_bot)
+            .cloned()
+            .map(|binding| crate::bots::effective_binding(&binding, Some(&default)))
+            .unwrap();
+        let old_read_only = legacy_worker.read_only;
+
+        // Migration moves the row's model/readOnly to the bot's threads setting.
+        old_bot.threads = BotThreads {
+            model: if legacy_worker.model.inherit_parent {
+                None
+            } else {
+                legacy_worker.model.binding.clone()
+            },
+            read_only: legacy_worker.read_only,
+        };
+
+        // After migration: no subbot acts; the bot itself does, with its
+        // threads setting.
+        let new_actor = resolve(&[], &old_bot, None).unwrap();
+        assert!(new_actor.is_none());
+        let new_identity = effective_bot(new_actor.as_ref(), &old_bot).unwrap();
+        let new_binding = actor_binding(new_actor.as_ref(), &old_bot, Some(&default)).unwrap();
+        let new_read_only = actor_read_only(new_actor.as_ref(), &old_bot);
+
+        assert_eq!(new_identity.id, old_identity.id);
+        assert_eq!(new_identity.name, old_identity.name);
+        assert_eq!(new_identity.home, old_identity.home);
+        assert_eq!(new_binding, old_binding);
+        assert_eq!(new_read_only, old_read_only);
+
+        // And an inheriting worker row migrates to no model binding and keeps
+        // following the bot's backend through the shared default.
+        let mut inheriting = legacy_worker.clone();
+        inheriting.model = SubbotModel::default();
+        inheriting.read_only = false;
+        let mut per_bot = bot();
+        per_bot.threads = BotThreads {
+            model: if inheriting.model.inherit_parent {
+                None
+            } else {
+                inheriting.model.binding.clone()
+            },
+            read_only: inheriting.read_only,
+        };
         assert_eq!(
-            binding(&resolved, &bot).unwrap().model.as_deref(),
-            Some("mock-narrow")
+            bot_threads_binding(&per_bot, Some(&default)),
+            crate::bots::effective_binding(&per_bot.backend, Some(&default))
         );
-        assert!(resolved.read_only);
     }
 
-    /// A bot's role bindings (ADR 0046 §5, issues #241 and #310): the bound
-    /// subbot when there is one, the worker — `None` here, meaning "the caller's
-    /// default" — when there is not, and a refusal by name when the bound one
-    /// cannot run. The binding is the account's and keyed by role alone (issue
-    /// #365): one answer per role, whichever workflow asks.
+    /// End-to-end migration equivalence (issue #639): a workspace whose bot
+    /// predates `threads` and whose legacy `worker` row carries a model and
+    /// read-only flag resolves to the same identity, model and capability
+    /// before the migration and after it.
     #[test]
-    fn a_role_resolves_to_its_binding_or_to_the_worker() {
+    fn legacy_worker_migration_keeps_the_resolved_identity_model_and_read_only() {
+        use std::collections::BTreeMap;
+        use zeron_doc::{RegistryDoc, RegistryRow};
+
+        let mut doc = RegistryDoc::new("dev-a");
+        let mut fields = BTreeMap::new();
+        fields.insert("id".to_string(), serde_json::json!("ada"));
+        fields.insert("name".to_string(), serde_json::json!("Ada"));
+        fields.insert("deviceId".to_string(), serde_json::json!("dev-a"));
+        fields.insert(
+            "backend".to_string(),
+            serde_json::json!({ "harness": "mock", "model": "mock-1" }),
+        );
+        fields.insert("createdAt".to_string(), serde_json::json!(1_000));
+        let row = RegistryRow {
+            kind: "bots".into(),
+            id: "ada".into(),
+            seq: 0,
+            deleted: false,
+            del_hlc: None,
+            fields,
+            clocks: BTreeMap::new(),
+        };
+        let _ = doc.apply_rows(1, vec![row]);
+
+        let mut legacy_worker = subbot("ada:worker", "worker", SubbotScope::Own, Some("ada"));
+        legacy_worker.model = SubbotModel {
+            inherit_parent: false,
+            binding: Some(model("mock-narrow")),
+        };
+        legacy_worker.read_only = true;
+        doc.upsert_subbot(&legacy_worker).unwrap();
+
+        // Before migration: the old resolution treated the worker row as the
+        // bot itself and took its model and read-only flag from the row.
+        let old_bot = doc.bot("ada").unwrap().expect("Ada before migration");
+        let default = model("device-default");
+        let old_binding = legacy_worker
+            .binding(&old_bot)
+            .cloned()
+            .map(|binding| crate::bots::effective_binding(&binding, Some(&default)))
+            .unwrap();
+        let old_read_only = legacy_worker.read_only;
+
+        assert_eq!(doc.migrate_worker_subbots(), 1);
+        assert_eq!(doc.migrate_worker_subbots(), 0, "idempotent");
+        assert!(doc.subbot("ada:worker").unwrap().is_none());
+
+        let bot = doc.bot("ada").unwrap().expect("Ada after migration");
+        let rows = doc.read_subbots().unwrap();
+        let actor = resolve(&rows, &bot, Some("worker")).unwrap();
+        assert!(actor.is_none(), "the legacy alias is the bot itself");
+        let identity = effective_bot(actor.as_ref(), &bot).unwrap();
+        let binding = actor_binding(actor.as_ref(), &bot, Some(&default)).unwrap();
+        let read_only = actor_read_only(actor.as_ref(), &bot);
+
+        assert_eq!(identity.id, "ada");
+        assert_eq!(identity.name, old_bot.name);
+        assert_eq!(binding, old_binding);
+        assert_eq!(read_only, old_read_only);
+    }
+
+    #[test]
+    fn a_role_resolves_to_its_binding_or_to_the_bot_itself() {
         let bot = bot();
         let rows = vec![
             subbot("mine", "implementer", SubbotScope::Own, Some("ada")),
             subbot("shared", "auditor", SubbotScope::Shared, None),
             subbot("theirs", "bob-reviewer", SubbotScope::Own, Some("bob")),
         ];
-        // Unassigned: no binding, so the caller runs the worker — what every
-        // role did before bindings existed.
         assert!(role(&rows, &[], &bot, "implementer").unwrap().is_none());
         let mut bindings = vec![
             zeron_proto::RoleBinding {
@@ -664,8 +855,8 @@ mod tests {
                 bot_id: None,
                 model: None,
             },
-            // By the reserved name, and by the id it spells: both are the worker,
-            // so the fallback and the binding say the same thing.
+            // By the legacy worker name: the bot itself, so the binding and
+            // the unbound fallback say the same thing.
             zeron_proto::RoleBinding {
                 role: "reviewer".into(),
                 subbot_id: "worker".into(),
@@ -680,7 +871,6 @@ mod tests {
                 .id,
             "mine"
         );
-        // The role name is matched as a person types it.
         assert_eq!(
             role(&rows, &bindings, &bot, " Implementer ")
                 .unwrap()
@@ -688,14 +878,9 @@ mod tests {
                 .id,
             "mine"
         );
-        assert!(
-            role(&rows, &bindings, &bot, "reviewer")
-                .unwrap()
-                .unwrap()
-                .is_worker()
-        );
-        // One role, one answer: there is no per-template level, so the same
-        // binding answers whichever workflow asks for the role.
+        assert!(role(&rows, &bindings, &bot, "reviewer")
+            .unwrap()
+            .is_none());
         assert_eq!(
             role(&rows, &bindings, &bot, "implementer")
                 .unwrap()
@@ -703,8 +888,6 @@ mod tests {
                 .id,
             "mine"
         );
-        // A binding to a subbot this bot cannot run is refused, and says which
-        // role the refusal is about.
         bindings[1].subbot_id = "theirs".into();
         let error = role(&rows, &bindings, &bot, "reviewer")
             .unwrap_err()
@@ -715,24 +898,12 @@ mod tests {
         );
     }
 
-    fn model(name: &str) -> BotBinding {
-        BotBinding {
-            harness: HarnessId::Mock,
-            model: Some(name.into()),
-            reasoning: None,
-        }
-    }
-
-    /// The one chain (issue #387): a bot's override wins, the account's answer
-    /// is inherited by every other bot, and neither needs a subbot named — a
-    /// model-only row overrides what the role runs and nothing else.
     #[test]
     fn a_role_runs_the_first_layer_that_names_a_model() {
         let ada = bot();
         let mut bob = bot();
         bob.id = "bob".into();
         bob.name = "Bob".into();
-        // A role every bot inherits must be filled by a subbot every bot may run.
         let rows = vec![
             subbot("mine", "implementer", SubbotScope::Shared, None),
             subbot("shared", "auditor", SubbotScope::Shared, None),
@@ -744,7 +915,6 @@ mod tests {
                 bot_id: None,
                 model: Some(model("account-model")),
             },
-            // Ada's own: another model, and nobody else's implementer moves.
             zeron_proto::RoleBinding {
                 role: "implementer".into(),
                 subbot_id: String::new(),
@@ -752,13 +922,10 @@ mod tests {
                 model: Some(model("ada-model")),
             },
         ];
-        let ada_impl =
-            resolve_role(&rows, &bindings, &ada, "implementer", None).unwrap();
+        let ada_impl = resolve_role(&rows, &bindings, &ada, "implementer", None).unwrap();
         assert_eq!(ada_impl.binding.model.as_deref(), Some("ada-model"));
         assert_eq!(ada_impl.layer, "bot override");
-        // The identity is the account's: the override named no subbot, so the
-        // role still runs as the subbot the account bound to it.
-        assert_eq!(ada_impl.subbot.id, "mine");
+        assert_eq!(ada_impl.subbot.as_ref().unwrap().id, "mine");
         assert!(ada_impl
             .explanation("implementer")
             .starts_with("implementer: bot override → mock/ada-model"));
@@ -767,36 +934,29 @@ mod tests {
         assert_eq!(bob_impl.binding.model.as_deref(), Some("account-model"));
         assert_eq!(bob_impl.layer, "account default");
 
-        // A layer that names a model does not have to name a subbot; a role no
-        // layer mentions runs the bot's thread model, which is the worker's
-        // configuration resolved through the bot's binding and the shared
-        // default.
+        // A role no layer mentions runs the bot's thread model: `threads.model`
+        // when set, else the bot's backend through the shared default.
         bob.backend = BotBinding {
             harness: HarnessId::Mock,
             model: None,
             reasoning: None,
         };
-        let plain = resolve_role(&rows, &bindings, &bob, "reviewer", Some(&model("device-default")))
-            .unwrap();
+        let plain =
+            resolve_role(&rows, &bindings, &bob, "reviewer", Some(&model("device-default")))
+                .unwrap();
         assert_eq!(plain.binding.model.as_deref(), Some("device-default"));
         assert_eq!(plain.layer, "thread model");
-        assert!(plain.subbot.is_worker());
+        assert!(plain.subbot.is_none());
 
-        // A bot's thread model that pins a model answers before the shared
-        // default does — the worker's own configuration is the layer.
-        let mut configured = Subbot::worker(&bob);
-        configured.model = SubbotModel {
-            inherit_parent: false,
-            binding: Some(model("thread-model")),
-        };
-        let with_worker = resolve_role(&[configured], &bindings, &bob, "reviewer", Some(&model("device-default")))
-            .unwrap();
-        assert_eq!(with_worker.binding.model.as_deref(), Some("thread-model"));
-        assert_eq!(with_worker.layer, "thread model");
+        bob.threads.model = Some(model("thread-model"));
+        let configured =
+            resolve_role(&rows, &bindings, &bob, "reviewer", Some(&model("device-default")))
+                .unwrap();
+        assert_eq!(configured.binding.model.as_deref(), Some("thread-model"));
+        assert_eq!(configured.layer, "thread model");
+        assert!(configured.subbot.is_none());
     }
 
-    /// A subbot with a model of its own keeps it when no role layer names one:
-    /// the role's model chain stops at the acting subbot, not at the bot.
     #[test]
     fn a_specialists_own_model_is_the_layer_when_no_role_names_one() {
         let bot = bot();
@@ -812,7 +972,7 @@ mod tests {
             model: None,
         }];
         let resolved = resolve_role(&[specialist], &bindings, &bot, "editor", None).unwrap();
-        assert_eq!(resolved.subbot.id, "writer");
+        assert_eq!(resolved.subbot.unwrap().id, "writer");
         assert_eq!(resolved.binding.model.as_deref(), Some("editor-model"));
         assert_eq!(resolved.layer, "its subbot");
     }
@@ -820,17 +980,12 @@ mod tests {
     #[test]
     fn the_reserved_worker_name_cannot_be_taken() {
         assert!(check_name("worker").is_err());
-        // The name `resolve` reads without case is reserved the same way, or a
-        // `Worker` row would shadow the worker (issue #443).
         assert!(check_name("Worker").is_err());
         assert!(check_name(" WORKER ").is_err());
         assert!(check_name("  ").is_err());
         assert!(check_name("reviewer").is_ok());
     }
 
-    /// A name is one line (issue #452): it sits beside the description in the
-    /// bot's own prompt, so a newline and a heading in it must not become a
-    /// section there. Whitespace is collapsed, as for a description.
     #[test]
     fn a_name_is_one_line() {
         assert_eq!(
@@ -846,97 +1001,27 @@ mod tests {
     }
 
     #[test]
-    fn the_worker_answers_to_its_name_in_any_case() {
-        let bot = bot();
-        let rows = vec![subbot("mine", "implementer", SubbotScope::Own, Some("ada"))];
-        for named in ["worker", "Worker", "WORKER", " worker "] {
-            assert_eq!(
-                resolve(&rows, &bot, Some(named)).unwrap().id,
-                "ada:worker",
-                "{named}"
-            );
-        }
-        // Its id still names it, and is not the name: no case folding there.
-        assert_eq!(
-            resolve(&rows, &bot, Some("ada:worker")).unwrap().id,
-            "ada:worker"
-        );
-
-        // A row that answers to `Worker` anyway (one written before the name
-        // was reserved in every case) is an ambiguity, not the actor `WORKER`
-        // silently becomes — so long as it would answer for this bot.
-        let shadow = subbot("shadow", "Worker", SubbotScope::Own, Some("ada"));
-        let error = resolve(&[shadow], &bot, Some("WORKER"))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("names Ada's worker and subbot Worker (shadow)") && error.contains("use the id"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn another_bots_worker_named_row_does_not_shadow_this_bots_worker() {
-        let bot = bot();
-
-        // Another bot's own `Worker` answers for that bot only: Ada's plain
-        // `worker` is still her own worker, not an error about a row she could
-        // never run (issue #443, review round 2).
-        let foreign = subbot("bob-workerish", "Worker", SubbotScope::Own, Some("bob"));
-        for named in ["worker", "WORKER"] {
-            assert_eq!(
-                resolve(std::slice::from_ref(&foreign), &bot, Some(named))
-                    .unwrap()
-                    .id,
-                "ada:worker",
-                "{named}"
-            );
-        }
-
-        // A retired one does not shadow either — it takes no run at all.
-        let mut retired_foreign = foreign.clone();
-        retired_foreign.id = "bob-old".into();
-        retired_foreign.done_at = Some(Utc::now());
-        for named in ["worker", "WORKER"] {
-            assert_eq!(
-                resolve(std::slice::from_ref(&retired_foreign), &bot, Some(named))
-                    .unwrap()
-                    .id,
-                "ada:worker",
-                "{named}"
-            );
-        }
-
-        // A retired shared `Worker` is likewise not an identity to refuse for.
-        let mut retired_shared = subbot("shared-old", "Worker", SubbotScope::Shared, None);
-        retired_shared.done_at = Some(Utc::now());
-        assert_eq!(
-            resolve(&[retired_shared], &bot, Some("WORKER")).unwrap().id,
-            "ada:worker"
-        );
-
-        // A live shared `Worker` does answer for Ada, so it is the ambiguity.
-        let shared = subbot("shared", "Worker", SubbotScope::Shared, None);
-        let error = resolve(&[shared], &bot, Some("WORKER"))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("subbot Worker (shared)") && error.contains("use the id"),
-            "{error}"
-        );
-    }
-
-    #[test]
     fn resolve_matches_names_case_insensitively_and_reports_ambiguity() {
         let bot = bot();
         let rows = vec![
             subbot("res-1", "Researcher", SubbotScope::Shared, None),
             subbot("imp-1", "implementer", SubbotScope::Own, Some("ada")),
         ];
-        assert_eq!(resolve(&rows, &bot, Some("researcher")).unwrap().id, "res-1");
-        assert_eq!(resolve(&rows, &bot, Some("IMPLEMENTER")).unwrap().id, "imp-1");
+        assert_eq!(
+            resolve(&rows, &bot, Some("researcher"))
+                .unwrap()
+                .unwrap()
+                .id,
+            "res-1"
+        );
+        assert_eq!(
+            resolve(&rows, &bot, Some("IMPLEMENTER"))
+                .unwrap()
+                .unwrap()
+                .id,
+            "imp-1"
+        );
 
-        // Two rows whose names differ only by case take the existing ambiguous error path.
         let dup_rows = vec![
             subbot("res-1", "Researcher", SubbotScope::Shared, None),
             subbot("res-2", "researcher", SubbotScope::Own, Some("ada")),
@@ -945,7 +1030,9 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("names 2 subbots") && error.contains("res-1") && error.contains("res-2"),
+            error.contains("names 2 subbots")
+                && error.contains("res-1")
+                && error.contains("res-2"),
             "{error}"
         );
     }
@@ -953,19 +1040,16 @@ mod tests {
     #[test]
     fn no_such_subbot_lists_only_subbots_serving_this_bot() {
         let bot = bot();
-        // Another bot's own subbot must not make Ada look like she has subbots.
         let other_only = vec![subbot("theirs", "reviewer", SubbotScope::Own, Some("bob"))];
         let error = resolve(&other_only, &bot, Some("ghost"))
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("has no subbot to run but its worker"),
+            error.contains("has no named subbot to run"),
             "{error}"
         );
         assert!(!error.contains("reviewer"), "{error}");
 
-        // Shared subbots (and own subbots) serving Ada are listed cleanly, and
-        // a retired one is not — naming it would meet a second refusal.
         let mut retired_own = subbot("archivist", "archivist", SubbotScope::Own, Some("ada"));
         retired_own.done_at = Some(Utc::now());
         let mut retired_shared = subbot("old", "Archivist2", SubbotScope::Shared, None);

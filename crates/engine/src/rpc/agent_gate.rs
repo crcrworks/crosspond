@@ -244,6 +244,7 @@ impl EngineRpc {
         methods::NEW_BOT,
         methods::BOT_SETTINGS,
         methods::SET_BOT_BINDING,
+        methods::SET_BOT_THREADS,
         methods::RENAME_BOT,
         methods::DELETE_BOT,
         methods::SET_BOT_SKILLS,

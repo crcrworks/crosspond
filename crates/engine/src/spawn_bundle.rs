@@ -435,6 +435,7 @@ mod tests {
             skills: skills.iter().map(|id| (*id).to_string()).collect(),
             mcp_servers: Vec::new(),
             thread_limits: Default::default(),
+            threads: Default::default(),
             send_mode: None,
             created_at: Utc::now(),
             updated_at: None,

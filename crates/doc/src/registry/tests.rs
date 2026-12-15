@@ -411,6 +411,7 @@ fn settings_bot_of(device: &str, home: &str, conversation: &str) -> zeron_proto:
         skills: Vec::new(),
         mcp_servers: Vec::new(),
         thread_limits: Default::default(),
+        threads: Default::default(),
         send_mode: None,
         created_at: ts(1_000),
         updated_at: None,
@@ -1138,6 +1139,90 @@ fn subbots_round_trip_through_every_mutator() {
     assert!(!ws.rename_subbot("nope", "x").unwrap());
     assert!(!ws.set_subbot_done("nope", true).unwrap());
     assert!(ws.subbot("nope").unwrap().is_none());
+}
+
+/// Issue #639: a stored legacy `worker` row's model and read-only flag move
+/// onto its bot's `threads` setting, and the row is tombstoned. A bot row that
+/// already carries a newer `threads` field keeps it.
+#[test]
+fn legacy_worker_rows_move_to_bot_threads_once() {
+    let mut doc = RegistryDoc::new("dev-a");
+    // A bot row written before `threads` existed: no `threads` field.
+    let legacy_bot = RowOp {
+        kind: KIND_BOTS.into(),
+        id: "ada".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("ada")),
+            ("name", json!("Ada")),
+            ("deviceId", json!("dev-a")),
+            ("backend", json!({ "harness": "mock", "model": "mock-1" })),
+            ("createdAt", json!(1_000)),
+        ])),
+        hlc: hlc(1_000),
+        clocks: None,
+    };
+    let newer_bot = RowOp {
+        kind: KIND_BOTS.into(),
+        id: "bo".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("bo")),
+            ("name", json!("Bo")),
+            ("deviceId", json!("dev-a")),
+            ("backend", json!({ "harness": "mock", "model": "mock-1" })),
+            (
+                "threads",
+                json!({ "model": { "harness": "mock", "model": "mock-narrow" }, "readOnly": false }),
+            ),
+            ("createdAt", json!(1_000)),
+        ])),
+        hlc: hlc(1_000),
+        clocks: None,
+    };
+    let _ = doc.apply_rows(
+        1,
+        vec![applied(None, &legacy_bot), applied(None, &newer_bot)],
+    );
+
+    let mut worker = subbot("ada:worker", "worker", zeron_proto::SubbotScope::Own);
+    worker.owner_bot_id = Some("ada".into());
+    worker.model = zeron_proto::SubbotModel {
+        inherit_parent: false,
+        binding: Some(zeron_proto::BotBinding {
+            harness: zeron_proto::HarnessId::Mock,
+            model: Some("mock-thread".into()),
+            reasoning: None,
+        }),
+    };
+    worker.read_only = true;
+    doc.upsert_subbot(&worker).unwrap();
+    let mut bo_worker = subbot("bo:worker", "worker", zeron_proto::SubbotScope::Own);
+    bo_worker.owner_bot_id = Some("bo".into());
+    bo_worker.read_only = true;
+    doc.upsert_subbot(&bo_worker).unwrap();
+
+    assert_eq!(doc.migrate_worker_subbots(), 2);
+    assert_eq!(doc.migrate_worker_subbots(), 0, "idempotent");
+    assert!(doc.subbot("ada:worker").unwrap().is_none());
+    assert!(doc.subbot("bo:worker").unwrap().is_none());
+    assert!(doc.read_subbots().unwrap().is_empty());
+
+    let ada = doc.bot("ada").unwrap().expect("Ada");
+    assert_eq!(
+        ada.threads.model.as_ref().and_then(|b| b.model.as_deref()),
+        Some("mock-thread")
+    );
+    assert!(ada.threads.read_only);
+
+    // Bo already had a newer threads setting: the row is removed but the
+    // setting it carries is not overwritten.
+    let bo = doc.bot("bo").unwrap().expect("Bo");
+    assert_eq!(
+        bo.threads.model.as_ref().and_then(|b| b.model.as_deref()),
+        Some("mock-narrow")
+    );
+    assert!(!bo.threads.read_only);
 }
 
 #[test]
@@ -3958,6 +4043,7 @@ fn bot_row(id: &str, device: &str) -> Bot {
         skills: Vec::new(),
         mcp_servers: Vec::new(),
         thread_limits: Default::default(),
+        threads: Default::default(),
         send_mode: None,
         created_at: ts(1_000),
         updated_at: None,

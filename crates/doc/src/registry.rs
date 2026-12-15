@@ -1791,6 +1791,9 @@ impl RegistryDoc {
             // The thread limits are a whole setting too (issue #406): an upsert
             // re-asserts them, so a bot with nothing overridden keeps nothing.
             ("threadLimits", serde_json::to_value(bot.thread_limits)?),
+            // The model and capability of the threads that run as the bot
+            // itself (issue #639).
+            ("threads", serde_json::to_value(&bot.threads)?),
             // And so is what a mid-turn send does (issue #428): whole, so a
             // bot with no choice of its own keeps following the device.
             ("sendMode", serde_json::to_value(bot.send_mode)?),
@@ -2047,6 +2050,29 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// The model binding and read-only capability of this bot's threads when
+    /// they run as the bot itself (issue #639), written whole. `false` when no
+    /// such row.
+    pub fn set_bot_threads(
+        &mut self,
+        id: &str,
+        threads: &zeron_proto::BotThreads,
+    ) -> Result<bool, DocError> {
+        let Some(key) = self.local_bot_row_key(id) else {
+            return Ok(false);
+        };
+        self.write(
+            KIND_BOTS,
+            &key,
+            OpKind::Update,
+            fields([
+                ("threads", serde_json::to_value(threads)?),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
     /// What a message sent while this bot's turn runs does (issue #428),
     /// written whole: one field, and `None` hands the choice back to this
     /// device's setting. `false` when no such row.
@@ -2132,6 +2158,85 @@ impl RegistryDoc {
         };
         self.delete_row_ops(&[(KIND_BOTS, &key)]);
         Ok(true)
+    }
+
+    /// Move every stored legacy `worker` subbot row's model and read-only
+    /// capability onto its bot's `threads` setting, then tombstone the row
+    /// (issue #639). Idempotent: after the row is gone it does nothing, and a
+    /// bot whose row already carries a `threads` field keeps it (a newer peer
+    /// may have written it).
+    ///
+    /// A worker row's `model` was `{inheritParent, binding?}`. Inheriting the
+    /// parent becomes `threads.model = None` (which follows `bot.backend`);
+    /// an explicit binding becomes `Some(binding)`. A malformed row that
+    /// refused its parent and named no binding cannot be represented by a
+    /// binding option; it migrates to `None` with a warning rather than
+    /// leaving the row as a phantom identity.
+    pub fn migrate_worker_subbots(&mut self) -> usize {
+        let mut worker_rows: Vec<(String, zeron_proto::Subbot)> = Vec::new();
+        for row in self.overlay_rows(KIND_SUBBOTS) {
+            if row.deleted {
+                continue;
+            }
+            let Some(subbot) = row_to::<crate::workspace::RawSubbot>(&row)
+                .map(zeron_proto::Subbot::from)
+            else {
+                continue;
+            };
+            if !subbot.is_worker() {
+                continue;
+            }
+            worker_rows.push((row.id.clone(), subbot));
+        }
+        worker_rows.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut moved = 0usize;
+        for (row_id, row) in worker_rows {
+            let bot_id = row
+                .owner_bot_id
+                .clone()
+                .or_else(|| {
+                    row_id
+                        .strip_suffix(zeron_proto::WORKER_ID_SEPARATOR)
+                        .map(str::to_string)
+                });
+            let mut converted: Option<(String, zeron_proto::BotThreads)> = None;
+            if let Some(bot_id) = bot_id.as_deref()
+                && let Ok(Some(bot)) = self.bot(bot_id)
+            {
+                let has_threads = self
+                    .local_bot_row_key(&bot.id)
+                    .and_then(|key| self.overlay_row(KIND_BOTS, &key))
+                    .is_some_and(|raw| raw.fields.contains_key("threads"));
+                if !has_threads {
+                    let model = if row.model.inherit_parent {
+                        None
+                    } else {
+                        if row.model.binding.is_none() {
+                            tracing::warn!(
+                                bot = %bot.id,
+                                "a legacy worker row refused its parent model and named none; migrating as inherit"
+                            );
+                        }
+                        row.model.binding.clone()
+                    };
+                    converted = Some((
+                        bot.id.clone(),
+                        zeron_proto::BotThreads {
+                            model,
+                            read_only: row.read_only,
+                        },
+                    ));
+                }
+            }
+            if let Some((bot_id, threads)) = converted {
+                let _ = self.set_bot_threads(&bot_id, &threads);
+            }
+            // The row is no longer an identity: tombstone it so peers
+            // converge on the bot row holding the setting.
+            self.delete_row_ops(&[(KIND_SUBBOTS, row_id.as_str())]);
+            moved += 1;
+        }
+        moved
     }
 
     // ── subbots ─────────────────────────────────────────────────────────────

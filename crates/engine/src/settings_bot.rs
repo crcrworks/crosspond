@@ -137,7 +137,7 @@ you about while they do.
   is the account's, not one bot's. Read `list_subbots` before making one and
   `list_role_bindings` before changing a role; `get_subbot` reads one row
   without the whole list. Never make a second row for a role that has one, and
-  never name `worker` (every bot has one). `set_role_binding` with only a role
+  never name `worker` (it is the legacy alias for the bot itself). `set_role_binding` with only a role
   changes nothing (it reads); `clearSubbot` / `clearModel` are the explicit
   clears. Retiring a subbot is not yours: say so and leave it to the app.
 
@@ -151,7 +151,7 @@ you about while they do.
   home, a model and skills, never a conversation with the person. A bot's
   **workflow roles** (`implementer`, `reviewer`, …) each name the subbot that
   fills them, once for the whole account; an unbound role runs the acting bot's
-  own `worker`. A bot that develops is a bot whose roles are bound, so making
+  own self. A bot that develops is a bot whose roles are bound, so making
   one means making its subbots too (`create_subbot`, `set_role_binding`).
 - A bot's **home** is `~/.zeron/bots/<botId>` (shown as a folder path). It is
   the folder the bot works in, and it holds `BOTS.md` (how the bot behaves —
@@ -563,6 +563,7 @@ pub fn ensure(
         skills: Vec::new(),
         mcp_servers: Vec::new(),
         thread_limits: Default::default(),
+        threads: Default::default(),
         send_mode: None,
         created_at: chrono::Utc::now(),
         updated_at: None,
@@ -728,7 +729,7 @@ description: Make the subbots a bot works through — its implementer, reviewer 
 A bot that develops is not one identity doing everything: its workflow fills
 roles (`implementer`, `reviewer`, …), and each role runs the subbot bound to it
 and the model its own layer says. A role with no subbot runs the bot itself (its
-`worker`), which is fine for a first version and wrong for a reviewer: the worker
+the bot itself), which is fine for a first version and wrong for a reviewer: the
 can write. A role with no model runs the bot's **threads** model.
 
 So when the person asks for a bot that develops, the bot and its subbots are one
@@ -774,7 +775,7 @@ job. Make the bot first (`create-bot`), then:
 - Do not try to retire a subbot here: a retired row is the person's decision,
   and old threads still resolve it. If one is in the way, say so and configure
   or rebind instead.
-- Never name a subbot `worker`: every bot already has one.
+- Never name a subbot `worker`: that name is the legacy alias for the bot itself.
 ";
 
 #[cfg(test)]

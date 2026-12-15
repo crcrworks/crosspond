@@ -1224,9 +1224,9 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
         .expect("a review chat")
         .to_string();
     assert_ne!(review_chat, chat, "a different context, by construction");
-    assert_eq!(
-        thread["subbotId"], "ada:worker",
-        "an unassigned role falls back to the worker: {thread}"
+    assert!(
+        thread["subbotId"].is_null(),
+        "an unassigned role falls back to the bot itself: {thread}"
     );
     let row = rig
         .core
@@ -1240,7 +1240,7 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
         Some("ada"),
         "it runs as the bot's subbot"
     );
-    assert_eq!(row.subbot_id.as_deref(), Some("ada:worker"));
+    assert_eq!(row.subbot_id, None);
     let config = row.config.clone().expect("a configuration");
     assert_eq!(config.sandbox, zeron_proto::SandboxLevel::ReadOnly);
     assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
@@ -1339,7 +1339,7 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
     assert_eq!(verdict["stage"], "review");
     assert_eq!(verdict["judge"], review_chat);
     assert_eq!(verdict["thread"], review_chat);
-    assert_eq!(verdict["subbot"], "ada:worker");
+    assert!(verdict["subbot"].is_null(), "{verdict}");
     assert_eq!(verdict["inputs"], json!(["implementation-report"]));
 
     // And the work chat moves on it, spending it: the step names the verdict.

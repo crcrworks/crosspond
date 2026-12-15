@@ -527,6 +527,16 @@ impl WorkspaceHost {
         if lifted > 0 {
             tracing::info!(lifted, "lifted saved role bindings into the account's list");
         }
+        // A workspace saved before issue #639 may have configured a bot's
+        // implicit `worker` as a subbot row: move its model and read-only flag
+        // onto the bot's own `threads` setting and tombstone the row.
+        let moved = doc.migrate_worker_subbots();
+        if moved > 0 {
+            tracing::info!(
+                moved,
+                "moved configured worker rows into their bot's threads settings"
+            );
+        }
         let state = doc.read_all()?;
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
@@ -1271,6 +1281,23 @@ impl WorkspaceHost {
         description: Option<&str>,
     ) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.set_subbot_description(subbot_id, description))??)
+    }
+
+    /// The model binding and read-only capability of this bot's threads when
+    /// they run as the bot itself (issue #639), written whole.
+    pub fn set_bot_threads(
+        &self,
+        bot_id: &str,
+        threads: &zeron_proto::BotThreads,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_threads(bot_id, threads))??)
+    }
+
+    /// Move legacy stored `worker` subbot rows onto their bots' `threads`
+    /// settings (issue #639). Runs at open; exposed so tests can exercise the
+    /// migration on a workspace already assembled.
+    pub fn migrate_worker_subbots(&self) -> Result<usize, EngineError> {
+        Ok(self.mutate(|doc| Ok::<_, zeron_doc::DocError>(doc.migrate_worker_subbots()))??)
     }
 
     /// The subbot's model configuration, written whole (`ConfigureSubbot`): the

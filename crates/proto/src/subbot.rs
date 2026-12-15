@@ -8,12 +8,11 @@
 //! given, speaking to other bots. It owns no user-facing chat and is never a
 //! row of the sidebar.
 //!
-//! Every bot carries a default subbot, `worker`, that cannot be removed. It is
-//! **implicit**: [`Subbot::worker`] synthesizes it, its home is the parent
-//! bot's, it inherits the parent's model and capability, and a thread that
-//! names no other subbot runs it — which is what an ordinary bot thread already
-//! does. A bot that never configures a subbot therefore reads as it did before
-//! the entity existed.
+//! There is no synthetic `worker` subbot (issue #639): a thread runs either as
+//! the bot itself — with its `BotThreads` setting — or as a named subbot. The
+//! reserved name `worker` and the `<botId>:worker` id are kept only as legacy
+//! aliases for the bot itself; `is_worker` recognizes a stored legacy row so
+//! migration and listings can skip it.
 //!
 //! Ownership is scope, the same shared/own split a model choice used to have in
 //! the removed catalog (ADR 0079): a bot's
@@ -25,7 +24,7 @@
 //!
 //! Retiring is a lifecycle, not a delete: [`Subbot::done_at`] keeps the row,
 //! its home and its memory readable as reference, and a run that names a done
-//! subbot is refused by name rather than quietly falling back to `worker`.
+//! subbot is refused by name rather than quietly falling back to the bot.
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -58,7 +57,7 @@ pub const MAX_DESCRIPTION_BYTES: usize = 500;
 /// - **who acts** (`subbot_id`): a bot's binding → the account's → the bot's
 ///   own [`WORKER_NAME`];
 /// - **what it runs** (`model`): a bot's binding → the account's → the bot's
-///   thread model (`worker`), which itself inherits the bot's binding → the
+///   thread model (`Bot.threads` / the bot's binding) → the
 ///   device's shared bot default → the harness's own.
 ///
 /// `bot_id` is what makes a row an override: `None` is the account's answer,
@@ -71,7 +70,8 @@ pub struct RoleBinding {
     /// The role, as a template spells it (`implementer`).
     pub role: String,
     /// The subbot that fills it: a bot's own, a shared one, or a bot's implicit
-    /// worker (`<botId>:worker`). Empty on a row that overrides only the model.
+    /// legacy worker alias (`<botId>:worker`, meaning the bot itself). Empty on
+    /// a row that overrides only the model.
     #[serde(default)]
     pub subbot_id: String,
     /// The bot this row overrides the account's answer for, or `None` on the
@@ -127,8 +127,8 @@ impl RoleBinding {
 /// The name of the subbot every bot has and none can remove.
 pub const WORKER_NAME: &str = "worker";
 
-/// The separator between a bot's id and its implicit worker's id
-/// (`<botId>:worker`): the worker is per bot, so its id is too.
+/// The legacy suffix for a bot's `<botId>:worker` alias (issue #639: it names
+/// the bot itself; no synthetic worker is constructed).
 pub const WORKER_ID_SEPARATOR: &str = ":worker";
 
 /// Who a subbot answers for.
@@ -310,31 +310,6 @@ pub struct Subbot {
 }
 
 impl Subbot {
-    /// The default `worker` subbot of `bot`: implicit, unremovable, inheriting
-    /// the bot's home, model and capability. Never a stored row by itself —
-    /// [`Self::is_worker`] is how the rest of the engine recognizes it, and a
-    /// configured worker is this row re-asserted with overrides on top.
-    pub fn worker(bot: &Bot) -> Self {
-        Self {
-            id: Self::worker_id(&bot.id),
-            name: WORKER_NAME.to_owned(),
-            description: None,
-            scope: SubbotScope::Own,
-            owner_bot_id: Some(bot.id.clone()),
-            device_id: bot.device_id.clone(),
-            // The worker's home is the parent bot's: one folder, one memory.
-            home: bot.home.clone(),
-            model: SubbotModel::default(),
-            memory: SubbotMemory::Inherit,
-            skills: Vec::new(),
-            mcp_servers: Vec::new(),
-            read_only: false,
-            done_at: None,
-            created_at: bot.created_at,
-            updated_at: None,
-        }
-    }
-
     /// A description as one line: every run of whitespace — a newline, a tab,
     /// the blank line before a heading — becomes one space.
     ///
@@ -373,11 +348,6 @@ impl Subbot {
             ));
         }
         Ok(Some(description))
-    }
-
-    /// The id of `bot_id`'s implicit worker.
-    pub fn worker_id(bot_id: &str) -> String {
-        format!("{bot_id}{WORKER_ID_SEPARATOR}")
     }
 
     /// Whether this is a bot's default `worker` — the reframing of today's
@@ -487,6 +457,7 @@ mod tests {
             skills: vec!["rust".into()],
             mcp_servers: vec!["github".into()],
             thread_limits: Default::default(),
+            threads: Default::default(),
             send_mode: None,
             created_at: Utc::now(),
             updated_at: None,
@@ -497,8 +468,24 @@ mod tests {
     #[test]
     fn a_model_inherits_the_parent_unless_it_says_otherwise() {
         let bot = bot();
-        let worker = Subbot::worker(&bot);
-        assert_eq!(worker.binding(&bot), Some(&bot.backend));
+        let mut subbot = Subbot {
+            id: "reviewer".into(),
+            name: "reviewer".into(),
+            description: None,
+            scope: SubbotScope::Own,
+            owner_bot_id: Some("ada".into()),
+            device_id: "device-1".into(),
+            home: None,
+            model: SubbotModel::default(),
+            memory: SubbotMemory::Inherit,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            read_only: false,
+            done_at: None,
+            created_at: Utc::now(),
+            updated_at: None,
+        };
+        assert_eq!(subbot.binding(&bot), Some(&bot.backend));
         let inherited: SubbotModel = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(inherited.inherit_parent);
         let owned = SubbotModel {
@@ -506,20 +493,33 @@ mod tests {
             binding: None,
         };
         assert_eq!(owned.resolve(&bot), None, "refused, never guessed");
+        subbot.model = owned;
+        assert_eq!(subbot.binding(&bot), None);
     }
 
     #[test]
-    fn the_worker_is_per_bot_and_owns_the_parents_home() {
-        let bot = bot();
-        let worker = Subbot::worker(&bot);
-        assert_eq!(worker.id, "ada:worker");
-        assert_eq!(Subbot::worker_id("bob"), "bob:worker");
-        assert!(worker.is_worker());
-        assert!(worker.serves("ada"));
-        assert!(!worker.serves("bob"));
-        assert_eq!(worker.home_owner_id(&bot), "ada");
-        assert_eq!(worker.skills_for(&bot), vec!["rust".to_string()]);
-        assert_eq!(worker.mcp_servers_for(&bot), vec!["github".to_string()]);
+    fn a_legacy_worker_row_is_recognized_by_its_id_or_reserved_name() {
+        let legacy_worker = Subbot {
+            id: "ada:worker".into(),
+            name: "worker".into(),
+            description: None,
+            scope: SubbotScope::Own,
+            owner_bot_id: Some("ada".into()),
+            device_id: "device-1".into(),
+            home: None,
+            model: SubbotModel::default(),
+            memory: SubbotMemory::Inherit,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            read_only: false,
+            done_at: None,
+            created_at: Utc::now(),
+            updated_at: None,
+        };
+        assert!(legacy_worker.is_worker());
+        assert!(legacy_worker.serves("ada"));
+        assert!(!legacy_worker.serves("bob"));
+        assert_eq!(legacy_worker.home_owner_id(&bot()), "ada");
     }
 
     #[test]
@@ -551,19 +551,30 @@ mod tests {
     #[test]
     fn memory_is_part_of_the_definition_and_defaults_to_the_parents() {
         let bot = bot();
-        // The worker, and any subbot nobody configured: one knowledge base with
-        // the bot, which is what a plain thread always read (amendment
-        // 2026-12-03).
-        assert_eq!(Subbot::worker(&bot).memory, SubbotMemory::Inherit);
-        assert_eq!(Subbot::worker(&bot).memory_owner_id(&bot), Some("ada"));
+        // Any subbot nobody configured inherits the bot's knowledge base, which
+        // is what a thread always read (amendment 2026-12-03).
         let unconfigured: SubbotMemory =
             serde_json::from_value(serde_json::json!(null)).unwrap_or_default();
         assert_eq!(unconfigured, SubbotMemory::Inherit);
 
-        let mut subbot = Subbot::worker(&bot);
-        subbot.id = "implementer".into();
-        subbot.name = "implementer".into();
-        subbot.scope = SubbotScope::Shared;
+        let mut subbot = Subbot {
+            id: "implementer".into(),
+            name: "implementer".into(),
+            description: None,
+            scope: SubbotScope::Shared,
+            owner_bot_id: None,
+            device_id: "device-1".into(),
+            home: None,
+            model: SubbotModel::default(),
+            memory: SubbotMemory::Inherit,
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            read_only: false,
+            done_at: None,
+            created_at: Utc::now(),
+            updated_at: None,
+        };
+        assert_eq!(subbot.memory_owner_id(&bot), Some("ada"));
         subbot.memory = SubbotMemory::Own;
         // Its own memory, and — because it is shared — site knowledge kept
         // apart per bot it works for.

@@ -2269,11 +2269,9 @@ impl DocHost {
         if let Some(identity) = lock(&self.inner.spawn_identities).get(chat_id).cloned() {
             // A mesh thread reads the identity it was born with: the parent's
             // row snapshot, never a replica that may not have caught up.
-            return match identity.subbot {
-                Some(subbot) if !subbot.is_worker() => {
-                    crate::subbots::effective_bot(&subbot, &identity.bot).ok()
-                }
-                _ => Some(identity.bot),
+            return match identity.subbot.as_ref().filter(|subbot| !subbot.is_worker()) {
+                Some(subbot) => crate::subbots::effective_bot(Some(subbot), &identity.bot).ok(),
+                None => Some(identity.bot),
             };
         }
         let workspace = self.workspace()?;
@@ -2283,8 +2281,8 @@ impl DocHost {
             return Some(bot);
         }
         let rows = workspace.read_subbots().ok()?;
-        let subbot = crate::subbots::of_chat(&rows, &bot, &chat).ok().flatten()?;
-        crate::subbots::effective_bot(&subbot, &bot).ok()
+        let subbot = crate::subbots::of_chat(&rows, &bot, &chat).ok()?;
+        crate::subbots::effective_bot(subbot.as_ref(), &bot).ok()
     }
 
     /// Remember the identity a spawned child chat runs as (ADR 0084 §3.5):
@@ -2360,7 +2358,10 @@ impl DocHost {
             return Some(RunMemory::Folder(bot.id.clone()));
         }
         let rows = workspace.read_subbots().ok()?;
-        let subbot = crate::subbots::of_chat(&rows, &bot, &chat).ok().flatten()?;
+        let Some(subbot) = crate::subbots::of_chat(&rows, &bot, &chat).ok().flatten() else {
+            // No subbot (including the legacy `worker` alias): the bot itself.
+            return Some(RunMemory::Folder(bot.id.clone()));
+        };
         Some(match subbot.memory_owner_id(&bot) {
             Some(owner) => RunMemory::Folder(owner.to_string()),
             None => RunMemory::Off(subbot.name.trim().to_string()),
@@ -7686,14 +7687,14 @@ impl DocHost {
         let Ok(rows) = workspace.read_subbots() else {
             return;
         };
-        // The actor the row names, or the bot's implicit `worker` (which may
-        // itself have been configured read-only). A subbot this build cannot
+        // The actor the row names, or the bot itself when it names none
+        // (including the legacy `worker` alias). A subbot this build cannot
         // resolve raises its own refusal elsewhere; there is nothing to narrow.
         let Ok(subbot) = crate::subbots::resolve_chat(&rows, &bot, chat.subbot_id.as_deref())
         else {
             return;
         };
-        if subbot.read_only {
+        if crate::subbots::actor_read_only(subbot.as_ref(), &bot) {
             request.sandbox = zeron_proto::SandboxLevel::ReadOnly;
         }
     }
@@ -7766,7 +7767,8 @@ impl DocHost {
             else {
                 return;
             };
-            let Ok(binding) = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
+            let Ok(binding) =
+                crate::subbots::actor_binding(subbot.as_ref(), &bot, default.as_ref())
             else {
                 return;
             };
