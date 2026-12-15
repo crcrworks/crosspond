@@ -421,19 +421,29 @@ end
 -- conversation row and no sidebar row, so this is the read that gives the
 -- Dashboard its own way in (issue #580) instead of leaving the chat
 -- unreachable. `nil` until something has made it.
+local function is_inbox_of(b: sessions.Bot, id: string): boolean
+	local inbox = `bot-inbox-{b.id}`
+	-- The built-in Settings bot is per device, so its inbox id carries the
+	-- device (`bot-inbox-settings@<device>`, issue #603); an older row may
+	-- still hold the unscoped id.
+	if b.device ~= nil and b.device ~= "" then
+		return id == inbox or id == `{inbox}@{b.device}`
+	end
+	return id == inbox or id:sub(1, #inbox + 1) == `{inbox}@`
+end
+
 function M.background_of(b: sessions.Bot?): sessions.Chat?
 	if b == nil then
 		return nil
 	end
-	local inbox = `bot-inbox-{b.id}`
 	local now = sessions.now:get()
 	for _, c in now.chats or {} do
-		if c.id == inbox and ((c :: any).bot == nil or (c :: any).bot == b.id) then
+		if is_inbox_of(b, c.id) and ((c :: any).bot == nil or (c :: any).bot == b.id) then
 			return c
 		end
 	end
 	for _, c in now.archived or {} do
-		if c.id == inbox and ((c :: any).bot == nil or (c :: any).bot == b.id) then
+		if is_inbox_of(b, c.id) and ((c :: any).bot == nil or (c :: any).bot == b.id) then
 			return c
 		end
 	end
@@ -447,7 +457,6 @@ end
 function M.scope_of(b: sessions.Bot): { string }
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
-	local inbox = `bot-inbox-{b.id}`
 	for _, c in M.chats_of(b) do
 		if not seen[c.id] then
 			seen[c.id] = true
@@ -455,7 +464,7 @@ function M.scope_of(b: sessions.Bot): { string }
 		end
 	end
 	for _, c in sessions.now:get().chats or {} do
-		if c.id == inbox and not seen[c.id] then
+		if is_inbox_of(b, c.id) and not seen[c.id] then
 			seen[c.id] = true
 			table.insert(out, c.id)
 		end

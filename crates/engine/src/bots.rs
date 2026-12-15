@@ -507,6 +507,25 @@ impl BotStore {
         self.root.join(sanitize(bot_id))
     }
 
+    /// Device-local marker that this profile has had its built-in Settings
+    /// bot. Kept outside the synced registry, so a profile that never had
+    /// Settings stays distinguishable from one whose row another device's
+    /// sync replaced (issue #619).
+    fn settings_seeded_marker(&self) -> PathBuf {
+        self.root.join(".settings-bot-seeded")
+    }
+
+    pub fn settings_was_seeded(&self) -> bool {
+        self.settings_seeded_marker().is_file()
+    }
+
+    pub fn mark_settings_seeded(&self) -> Result<(), EngineError> {
+        std::fs::create_dir_all(&self.root)?;
+        std::fs::write(self.settings_seeded_marker(), b"1
+")?;
+        Ok(())
+    }
+
     /// The same folder as a chat cwd: home-relative, `~/.zeron/bots/<name>`.
     ///
     /// A row's cwd is stored this way because the creating device cannot know

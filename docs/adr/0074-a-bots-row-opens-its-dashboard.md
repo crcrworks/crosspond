@@ -148,8 +148,10 @@ then removes the main conversation's role in a later phase.
 ## Phase 3 — scheduled work runs in a background chat, and the main conversation is retired
 
 11. **A bot has one background chat, made lazily and never again.** Its id is a
-    function of the bot (`bot-inbox-<botId>`, `crates/proto/src/bot_inbox.rs`),
-    so it is *find or make* rather than something to remember: two racing
+    function of the bot (`bot-inbox-<botId>`, `crates/proto/src/bot_inbox.rs`;
+    the built-in Settings bot is per device, so its id is
+    `bot-inbox-settings@<deviceId>`, ADR 0015), so it is *find or make* rather
+    than something to remember: two racing
     callers make one row, a deleted one is made again on the next wake, and a
     bot with ten automations and a hundred wakes still holds exactly one. It is
     a chat like any other — same runs, same turn queue, same transcript, same

@@ -460,10 +460,12 @@ pub fn ensure(
     // Every device has its own Settings (ADR 0015 is about *this profile's*
     // first launch); `read_bots` shows only this device's row. Other bots are
     // not the settings bot and are never replaced by it.
-    if bots
+    if let Some(own) = bots
         .iter()
-        .any(|bot| is_settings(&bot.id) && bot.device_id == device_id)
+        .find(|bot| is_settings(&bot.id) && bot.device_id == device_id)
     {
+        store.mark_settings_seeded()?;
+        crate::bot_inbox::migrate_legacy_settings_chat(workspace, own)?;
         // It keeps its row: only its skills and a seeded binding follow the
         // engine, so a new build's guidance reaches the bot that was seeded by
         // an older one.
@@ -471,14 +473,40 @@ pub fn ensure(
         repair_seeded_binding(workspace, &bots, default_harness, available)?;
         return Ok(false);
     }
+    // A device whose row was replaced by another device's still has its own
+    // conversation (a user-facing chat carrying `settings` on this device, not
+    // the background inbox): keep it rather than making a second one.
+    let existing = workspace
+        .read_chats()?
+        .into_iter()
+        .filter(|chat| {
+            chat.device_id == device_id
+                && chat.bot_id.as_deref() == Some(ID)
+                && chat.parent_chat_id.is_none()
+                && !chat.archived
+                && !chat.is_bot_background_chat()
+        })
+        .max_by_key(|chat| {
+            (
+                chat.title.as_deref() == Some(NAME),
+                chat.last_message_at.or(Some(chat.created_at)),
+            )
+        })
+        .map(|chat| chat.id);
     // ADR 0015's old rule still holds for a profile that never had a Settings
     // row and has bots of its own: do not add one to a list someone already
     // chose. A row that another device's sync *replaced* is the exception —
-    // there is a foreign Settings row in the registry, and this device's own
-    // home and conversation are still here to seed from.
-    let replaced = workspace.has_foreign_settings_row()?;
+    // there is a foreign Settings row in the registry and this profile had
+    // Settings before (its local marker, home, or conversation is still here).
+    // A foreign row alone is not evidence of replacement: a profile synced
+    // with another device's Settings but that never had its own stays alone
+    // (issue #619).
+    let had_local_settings = store.settings_was_seeded()
+        || store.home(ID).exists()
+        || existing.is_some();
+    let replaced = workspace.has_foreign_settings_row()? && had_local_settings;
     let has_own_bots = bots.iter().any(|bot| bot.device_id == device_id);
-    if !replaced && has_own_bots {
+    if has_own_bots && !replaced {
         return Ok(false);
     }
     let available = available();
@@ -526,26 +554,6 @@ pub fn ensure(
     // idempotent. The row is written first and names the chat, which is what
     // `create_chat_hosted` reads to apply the marker, the binding and the home
     // cwd while it makes the chat.
-    // A device whose row was replaced by another device's still has its own
-    // conversation (a user-facing chat carrying `settings` on this device, not
-    // the background inbox): keep it rather than making a second one.
-    let existing = workspace
-        .read_chats()?
-        .into_iter()
-        .filter(|chat| {
-            chat.device_id == device_id
-                && chat.bot_id.as_deref() == Some(ID)
-                && chat.parent_chat_id.is_none()
-                && !chat.archived
-                && !chat.is_bot_background_chat()
-        })
-        .max_by_key(|chat| {
-            (
-                chat.title.as_deref() == Some(NAME),
-                chat.last_message_at.or(Some(chat.created_at)),
-            )
-        })
-        .map(|chat| chat.id);
     let reused = existing.is_some();
     let chat_id = existing.unwrap_or_else(crate::new_id);
     bot.conversation_chat_id = Some(chat_id.clone());
@@ -562,7 +570,25 @@ pub fn ensure(
             None,
         )?;
         workspace.rename_chat(&chat_id, NAME)?;
+    } else if let Some(chat) = workspace.chat(&chat_id)? {
+        // A reused conversation keeps its id and transcript, but follows the
+        // new binding: its old harness/config must not pin the Settings bot to
+        // the device's previous seed (issue #615).
+        let mut config = chat
+            .config
+            .clone()
+            .unwrap_or_else(|| crate::bots::conversation_config(&binding));
+        config.harness = binding.harness;
+        config.model = binding.model.clone();
+        config.reasoning = binding.reasoning;
+        workspace.set_chat_config(&chat_id, &config)?;
+        let home_cwd = BotStore::home_cwd(ID);
+        if chat.cwd.as_deref() != Some(home_cwd.as_str()) {
+            workspace.set_chat_cwd(&chat_id, &home_cwd)?;
+        }
     }
+    store.mark_settings_seeded()?;
+    crate::bot_inbox::migrate_legacy_settings_chat(workspace, &bot)?;
     Ok(true)
 }
 
@@ -579,8 +605,10 @@ pub fn ensure(
 ///   choice — including a deliberate `claude-code` with no model pinned;
 /// - no model and no effort level are pinned, so no model the person chose is
 ///   dropped;
-/// - its conversation is equally untouched and on the same harness, because a
-///   chat config naming anything else was set in the composer.
+/// - its conversation has no model or effort pinned either. Its harness may
+///   differ from the row's: an old harness left on the chat by a reused seed
+///   (issue #615) is stale, not a person's choice, and is repaired with the
+///   row rather than skipping both.
 ///
 /// Everything else is the person's and is left alone: a seeded bot they know
 /// how to fix by hand (its model picker, or `configure_bot_model`) is repaired
@@ -602,28 +630,40 @@ fn repair_seeded_binding(
         (chat_id, config)
     });
     let untouched = conversation.as_ref().is_none_or(|(_, config)| {
-        config.as_ref().is_none_or(|config| {
-            config.harness == bot.backend.harness
-                && config.model.is_none()
-                && config.reasoning.is_none()
-        })
+        config
+            .as_ref()
+            .is_none_or(|config| config.model.is_none() && config.reasoning.is_none())
     });
     if !untouched {
         return Ok(());
     }
     let harness = seed_harness(default_harness, &available());
-    if harness == bot.backend.harness {
+    let row_needs_repair = harness != bot.backend.harness;
+    let chat_needs_repair = matches!(
+        &conversation,
+        Some((_, Some(config))) if config.harness != harness
+    );
+    if !row_needs_repair && !chat_needs_repair {
         return Ok(());
     }
-    let binding = BotBinding {
-        harness,
-        model: None,
-        reasoning: None,
-    };
-    workspace.set_bot_backend(ID, &binding)?;
+    if row_needs_repair {
+        let binding = BotBinding {
+            harness,
+            model: None,
+            reasoning: None,
+        };
+        workspace.set_bot_backend(ID, &binding)?;
+    }
     if let Some((chat_id, Some(mut config))) = conversation {
-        config.harness = harness;
-        workspace.set_chat_config(chat_id, &config)?;
+        if config.harness != harness
+            || config.model.is_some()
+            || config.reasoning.is_some()
+        {
+            config.harness = harness;
+            config.model = None;
+            config.reasoning = None;
+            workspace.set_chat_config(chat_id, &config)?;
+        }
     }
     tracing::info!(
         from = bot.backend.harness.as_str(),

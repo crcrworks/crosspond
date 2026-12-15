@@ -187,6 +187,26 @@ async fn a_client_pairs_with_this_engine_and_syncs_both_ways() {
         Some("Direct chat".to_owned())
     );
 
+    // Issue #603: a paired phone viewer follows the host's device id and shows
+    // that host's built-in Settings row, rather than hiding it as "not mine".
+    let host_device = core.device_id.clone();
+    wait_for(
+        || {
+            client
+                .workspace()
+                .bot(zeron_proto::SETTINGS_BOT_ID)
+                .is_some_and(|bot| bot.device_id == host_device)
+        },
+        "the host's Settings row on the phone",
+    )
+    .await;
+    let snapshot = client.workspace();
+    let phone_settings = snapshot
+        .bot(zeron_proto::SETTINGS_BOT_ID)
+        .expect("the host's Settings row is listed");
+    assert_eq!(phone_settings.id, zeron_proto::SETTINGS_BOT_ID);
+    assert_eq!(phone_settings.device_id, host_device);
+
     // The hosted chat opens, with the turn the host ran.
     client.open_session(CHAT).expect("open the hosted chat");
     wait_for(

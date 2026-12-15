@@ -487,67 +487,80 @@ fn each_devices_settings_row_stays_its_own_across_a_sync() {
     assert_eq!(viewer_row.home.as_deref(), Some("/viewer/moved"));
 }
 
+fn write_plain_settings_row(doc: &mut RegistryDoc, bot: &zeron_proto::Bot) {
+    let row_fields = fields([
+        ("id", serde_json::json!(bot.id)),
+        ("name", serde_json::json!(bot.name)),
+        ("deviceId", serde_json::json!(bot.device_id)),
+        ("home", serde_json::json!(bot.home)),
+        ("backend", serde_json::to_value(&bot.backend).unwrap()),
+        ("conversationChatId", serde_json::json!(bot.conversation_chat_id)),
+        ("createdAt", serde_json::json!(bot.created_at.timestamp_millis())),
+    ]);
+    doc.write(
+        KIND_BOTS,
+        zeron_proto::SETTINGS_BOT_ID,
+        OpKind::Upsert,
+        row_fields,
+    );
+}
+
 /// A registry written before the Settings row was scoped stores it under the
-/// plain id. A boot moves this device's own row (keeping the id tools gate on)
-/// and leaves another device's plain row for its owner.
+/// plain id. A boot moves this device's own row (keeping the id tools gate on).
 #[test]
 fn a_legacy_plain_settings_row_migrates_to_its_own_device_only() {
     let mut host = RegistryDoc::new("host");
     let legacy = settings_bot_of("host", "/host/bots/settings", "chat-host");
-    let row_fields = fields([
-        ("id", serde_json::json!(legacy.id)),
-        ("name", serde_json::json!(legacy.name)),
-        ("deviceId", serde_json::json!(legacy.device_id)),
-        ("home", serde_json::json!(legacy.home)),
-        ("backend", serde_json::to_value(&legacy.backend).unwrap()),
-        (
-            "conversationChatId",
-            serde_json::json!(legacy.conversation_chat_id),
-        ),
-        ("createdAt", serde_json::json!(legacy.created_at.timestamp_millis())),
-    ]);
-    host.write(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID, OpKind::Upsert, row_fields);
+    write_plain_settings_row(&mut host, &legacy);
     assert_eq!(host.bot(zeron_proto::SETTINGS_BOT_ID).unwrap(), Some(legacy.clone()));
     assert!(host.migrate_local_settings_row().unwrap());
     assert_eq!(host.bot(zeron_proto::SETTINGS_BOT_ID).unwrap(), Some(legacy));
+    assert!(!host.row_exists(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID));
     assert!(!host.migrate_local_settings_row().unwrap(), "idempotent");
+
     let mut viewer = RegistryDoc::new("viewer");
     let own = settings_bot_of("viewer", "/viewer/bots/settings", "chat-viewer");
-    let row_fields = fields([
-        ("id", serde_json::json!(own.id)),
-        ("name", serde_json::json!(own.name)),
-        ("deviceId", serde_json::json!(own.device_id)),
-        ("home", serde_json::json!(own.home)),
-        ("backend", serde_json::to_value(&own.backend).unwrap()),
-        ("conversationChatId", serde_json::json!(own.conversation_chat_id)),
-        ("createdAt", serde_json::json!(own.created_at.timestamp_millis())),
-    ]);
-    viewer.write(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID, OpKind::Upsert, row_fields);
+    write_plain_settings_row(&mut viewer, &own);
     assert!(viewer.migrate_local_settings_row().unwrap());
     assert_eq!(viewer.bot(zeron_proto::SETTINGS_BOT_ID).unwrap(), Some(own));
+    assert!(!viewer.row_exists(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID));
+}
 
-    // Another device's plain row is not ours: a host boot must not consume it.
-    let mut viewer = RegistryDoc::new("viewer");
-    let foreign = settings_bot_of("viewer", "/viewer/bots/settings", "chat-viewer");
-    let row_fields = fields([
-        ("id", serde_json::json!(foreign.id)),
-        ("name", serde_json::json!(foreign.name)),
-        ("deviceId", serde_json::json!(foreign.device_id)),
-        ("home", serde_json::json!(foreign.home)),
-        ("backend", serde_json::to_value(&foreign.backend).unwrap()),
-        (
-            "conversationChatId",
-            serde_json::json!(foreign.conversation_chat_id),
-        ),
-        ("createdAt", serde_json::json!(foreign.created_at.timestamp_millis())),
-    ]);
-    host.write(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID, OpKind::Upsert, row_fields);
+/// A scoped row and a legacy plain row of the same device coexisting: the
+/// scoped row wins and the plain leftover is cleaned up.
+#[test]
+fn a_legacy_plain_row_beside_its_scoped_row_is_cleaned_up() {
+    let mut host = RegistryDoc::new("host");
+    let legacy = settings_bot_of("host", "/host/bots/settings-old", "chat-old");
+    write_plain_settings_row(&mut host, &legacy);
+    let scoped = settings_bot_of("host", "/host/bots/settings", "chat-host");
+    host.upsert_bot(&scoped).unwrap();
+    assert!(host.migrate_local_settings_row().unwrap());
+    assert_eq!(host.bot(zeron_proto::SETTINGS_BOT_ID).unwrap(), Some(scoped));
+    assert!(!host.row_exists(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID));
     assert!(!host.migrate_local_settings_row().unwrap());
-    assert_eq!(
-        host.bot(zeron_proto::SETTINGS_BOT_ID).unwrap().map(|bot| bot.device_id),
-        Some("host".into()),
-        "the host still reads its own row, not the foreign plain one"
+}
+
+/// A host with no scoped row and no own legacy row — only another device's
+/// plain Settings row — reads no Settings at all, and migration leaves it
+/// alone (issue #617).
+#[test]
+fn a_host_with_only_a_foreign_plain_settings_row_reads_none() {
+    let mut host = RegistryDoc::new("host");
+    let foreign = settings_bot_of("macbook", "/macbook/bots/settings", "chat-macbook");
+    write_plain_settings_row(&mut host, &foreign);
+    assert_eq!(host.bot(zeron_proto::SETTINGS_BOT_ID).unwrap(), None);
+    assert!(!host.migrate_local_settings_row().unwrap());
+    assert!(
+        !host
+            .read_bots()
+            .unwrap()
+            .iter()
+            .any(|bot| bot.id == zeron_proto::SETTINGS_BOT_ID),
+        "a foreign plain Settings row never leaks into read_bots"
     );
+    // The plain row is still in the document for its owner to migrate.
+    assert!(host.row_exists(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID));
 }
 
 /// Stand-in for the server: applies every pushable batch from `docs` to a row

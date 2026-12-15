@@ -1127,6 +1127,116 @@ impl DocsStore {
         Ok(())
     }
 
+    /// Move every stored row on `from`'s doc id to `to`'s (a chat id changed
+    /// key, its transcript and pending sync state move with it). When `to`
+    /// already has a snapshot, the destination wins and `from`'s copy is
+    /// dropped; the caller only renames onto an id that is not live.
+    pub fn rename_snapshot(&self, from: &str, to: &str) -> Result<(), StoreError> {
+        if from == to {
+            return Ok(());
+        }
+        store_blocking(|| {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let from_exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM snapshots WHERE doc_id=?1)",
+                    params![from],
+                    |row| row.get(0),
+                )?;
+            let to_exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM snapshots WHERE doc_id=?1)",
+                    params![to],
+                    |row| row.get(0),
+                )?;
+            if from_exists && !to_exists {
+                tx.execute(
+                    "UPDATE snapshots SET doc_id=?2 WHERE doc_id=?1",
+                    params![from, to],
+                )?;
+                tx.execute(
+                    "UPDATE snapshot_deltas SET doc_id=?2 WHERE doc_id=?1",
+                    params![from, to],
+                )?;
+                tx.execute(
+                    "UPDATE row_deltas SET doc_id=?2 WHERE doc_id=?1",
+                    params![from, to],
+                )?;
+            } else if from_exists {
+                tx.execute("DELETE FROM snapshots WHERE doc_id=?1", params![from])?;
+                tx.execute("DELETE FROM snapshot_deltas WHERE doc_id=?1", params![from])?;
+                tx.execute("DELETE FROM row_deltas WHERE doc_id=?1", params![from])?;
+            } else {
+                // No snapshot, but pending state may still be keyed by the old
+                // id; carry it over.
+                tx.execute(
+                    "UPDATE snapshot_deltas SET doc_id=?2 WHERE doc_id=?1",
+                    params![from, to],
+                )?;
+                tx.execute(
+                    "UPDATE row_deltas SET doc_id=?2 WHERE doc_id=?1",
+                    params![from, to],
+                )?;
+            }
+            tx.execute(
+                "UPDATE chat_outbox SET doc_id=?2 WHERE doc_id=?1",
+                params![from, to],
+            )?;
+            let initialized: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM chat_outbox_initialized WHERE doc_id=?1)",
+                    params![from],
+                    |row| row.get(0),
+                )?;
+            if initialized {
+                tx.execute(
+                    "INSERT OR IGNORE INTO chat_outbox_initialized(doc_id) VALUES (?1)",
+                    params![to],
+                )?;
+                tx.execute(
+                    "DELETE FROM chat_outbox_initialized WHERE doc_id=?1",
+                    params![from],
+                )?;
+            }
+            tx.execute(
+                "UPDATE chat_inbox SET doc_id=?2 WHERE doc_id=?1",
+                params![from, to],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO chat_sync_jobs(doc_id, kind, version, cursor)
+                 SELECT ?2, kind, version, cursor FROM chat_sync_jobs WHERE doc_id=?1",
+                params![from, to],
+            )?;
+            tx.execute(
+                "DELETE FROM chat_sync_jobs WHERE doc_id=?1",
+                params![from],
+            )?;
+            tx.execute(
+                "UPDATE held_sends SET chat_id=?2 WHERE chat_id=?1",
+                params![from, to],
+            )?;
+            tx.commit()?;
+            self.bases
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(from);
+            self.bases
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(to);
+            self.loaded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(from);
+            self.loaded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(to);
+            Ok(())
+        })
+    }
+
     /// Whether a snapshot row exists for `doc_id` — presence only, no blob read.
     pub fn has_snapshot(&self, doc_id: &str) -> Result<bool, StoreError> {
         store_blocking(|| self.has_snapshot_blocking(doc_id))

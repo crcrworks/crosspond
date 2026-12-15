@@ -416,7 +416,13 @@ impl Supervisor {
     /// person can see it — but a conversation waiting on the person is live
     /// activity, so nothing new is queued over it.
     fn owner_is_live(&self, row: &Commitment, live: &HashSet<String>) -> bool {
-        if live.contains(&crate::bot_inbox::chat_id(&row.bot_id)) {
+        let inbox_live = self
+            .workspace
+            .bot(&row.bot_id)
+            .ok()
+            .flatten()
+            .is_some_and(|bot| live.contains(&crate::bot_inbox::chat_id_for(&bot)));
+        if inbox_live || live.contains(&crate::bot_inbox::chat_id(&row.bot_id)) {
             return true;
         }
         row.chat_ids().iter().any(|chat| live.contains(*chat))
