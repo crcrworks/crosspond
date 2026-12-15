@@ -824,29 +824,18 @@ local SendMode = ui.component(function(props: { bot: string }): Node
 	}
 end)
 
--- What **threads** run (issues #307, #316, #365 and #387). This is the setting
--- the `worker` subbot holds underneath, and the pane says it the way a person
--- looks for it: a thread's model, not an entity. It stands in the Model group
--- beside the bot's own conversation model, and it is the layer a workflow role
--- falls back to.
+-- What **threads** run (issues #307, #316, #365, #387 and #639). This is the
+-- bot's own `threads` setting — the model its threads run when they run as the
+-- bot itself, and whether they are read-only — not a subbot entity. It stands
+-- in the Model group beside the bot's own conversation model, and it is the
+-- layer a workflow role falls back to.
 --
--- Its model and read-only capability are the person's to set. What the engine
--- refuses (it holds the bot's memory and name) is not a row here: nothing a
--- person can change, and no word for an entity the pane is not about.
+-- Its model and read-only capability are the person's to set through
+-- `SetBotThreads`. A thread either runs as the bot itself or as a named subbot,
+-- so there is no worker entity to read or configure.
 local WorkerCard = ui.component(function(props: { bot: string }): Node
-	local live = ui.computed(function(): subbots.Subbot?
-		return subbots.worker(props.bot)
-	end)
-	-- (Asked per bot: a pane that moves to another bot's settings reads that
-	-- bot's worker too, rather than keeping the one it first looked at.)
-	local asked = ui.use_state("")
-	ui.effect(function()
-		local bot = props.bot
-		if bot == "" or asked:peek() == bot then
-			return
-		end
-		asked:set(bot)
-		pcall(subbots.load_bot, bot)
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
 	end)
 	-- The switch is its own until the engine's row answers (a pick on its way),
 	-- as the page's controls are.
@@ -854,17 +843,17 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 	local seen = ui.use_state("")
 	ui.effect(function()
 		local now = live:get()
-		local want = if now == nil then "" else tostring(now.readOnly)
+		local want = if now == nil or now.threads == nil then "" else tostring(now.threads.readOnly == true)
 		if want == seen:peek() then
 			return
 		end
 		seen:set(want)
-		read_only:set(now ~= nil and now.readOnly)
+		read_only:set(now ~= nil and now.threads ~= nil and now.threads.readOnly == true)
 	end)
 	local function failed(): (any) -> ()
 		return function(err: any)
-			local now = subbots.worker(props.bot)
-			read_only:set(now ~= nil and now.readOnly)
+			local now = live_bot(props.bot)
+			read_only:set(now ~= nil and now.threads ~= nil and now.threads.readOnly == true)
 			toast.show {
 				title = locale.s("panel.bot_info.worker.failed"),
 				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
@@ -872,12 +861,35 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 			}
 		end
 	end
-	-- Each write is followed by the bot's own listing (the row it wrote), so the
-	-- card reads what the engine holds rather than a guess.
+	-- A model as the threads row reads it: inherited while the bot names none.
+	local function threads_model(): { inherit: boolean, harness: string?, model: string?, reasoning: string? }
+		local now = live:get()
+		local m = if now ~= nil and now.threads ~= nil then now.threads.model else nil
+		if m == nil then
+			return { inherit = true }
+		end
+		return { inherit = false, harness = m.harness, model = m.model, reasoning = m.reasoning }
+	end
+	local function threads_subbot(): subbots.Subbot?
+		local now = live:get()
+		if now == nil then
+			return nil
+		end
+		return {
+			id = now.id,
+			name = now.name,
+			description = "",
+			scope = "own",
+			device = now.device,
+			model = threads_model(),
+			memory = "inherit",
+			readOnly = now.threads ~= nil and now.threads.readOnly == true,
+			done = false,
+			worker = false,
+		} :: any
+	end
 	local function write(promise: any)
-		promise:after(function()
-			subbots.load_bot(props.bot)
-		end, failed())
+		promise:after(function() end, failed())
 	end
 	return ui.column {
 		w_full = true,
@@ -895,11 +907,11 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 			py = "$space.1",
 			ds.ModelSetting {
 				model = function(): string
-					return subbot_model(live:get())
+					return subbot_model(threads_subbot())
 				end,
 				effort = function(): string?
 					local now = live:get()
-					return if now then now.model.reasoning else nil
+					return if now and now.threads and now.threads.model then now.threads.model.reasoning else nil
 				end,
 				none = locale.s("panel.bot_info.worker.inherited"),
 				label = locale.s("panel.bot_info.field.model"),
@@ -918,27 +930,27 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 					if now == nil then
 						return
 					end
-					write(subbots.configure(now.id, { model = subbot_model_of_pick(value, effort, now.model.harness) }))
+					local harness = if now.threads and now.threads.model and now.threads.model.harness then now.threads.model.harness else nil
+					write(sessions.set_bot_threads({
+						bot = now.id,
+						model = subbot_model_of_pick(value, effort, harness),
+					}))
 				end,
 				on_clear = function(_revert: (() -> ())?)
 					local now = live:peek()
 					if now == nil then
 						return
 					end
-					write(subbots.configure(now.id, { model = { inherit = true } }))
+					write(sessions.set_bot_threads({ bot = now.id, model = { inherit = true } }))
 				end,
 			},
-			-- Whose model it follows while it inherits one, said once (issue
-			-- #371: a worker configured in a previous visit reads as what it
-			-- runs, and one that follows the bot's says so rather than leaving
-			-- the picker's "the bot's model" to explain itself).
 			ui.show(function(): boolean
 				local now = live:get()
-				return now ~= nil and now.model.inherit
+				return now ~= nil and threads_model().inherit
 			end, ui.text {
 				function(): string
-					local now = live:get()
-					return if now then subbots.describe(now) else ""
+					local s = threads_subbot()
+					return if s then subbots.describe(s) else ""
 				end,
 				w_full = true,
 				wrap = true,
@@ -980,7 +992,7 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 						if now == nil then
 							return
 						end
-						write(subbots.configure(now.id, { readOnly = value }))
+						write(sessions.set_bot_threads({ bot = now.id, readOnly = value }))
 					end,
 				},
 			},

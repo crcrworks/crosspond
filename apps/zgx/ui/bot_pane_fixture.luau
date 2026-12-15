@@ -73,18 +73,38 @@ ui.actions {
 			end
 		end
 		note(`configure:{subbot}:{table.concat(said, ":")}`)
-		if subbot == WORKER.id and type(arg) == "table" then
-			if arg.readOnly ~= nil then
-				WORKER.readOnly = arg.readOnly == "true"
-			end
-			-- (A model named with `modelInherit` false is the row's own; one
-			-- inheriting is the bot's, as the engine keeps it.)
-			if arg.modelInherit ~= nil then
-				WORKER.model = if arg.modelInherit == "false"
-					then { inheritParent = false, binding = { harness = arg.harness, model = arg.model, reasoning = arg.reasoning } }
-					else { inheritParent = true }
+	end,
+	-- A bot's threads setting (issue #639): noted and written onto the bot row,
+	-- as `WatchBots` would bring it back.
+	["sessions.set_bot_threads"] = function(arg: any)
+		local bot = if type(arg) == "table" and type(arg.bot) == "string" then arg.bot else ""
+		local said = {}
+		for _, field in { "modelInherit", "harness", "model", "reasoning", "readOnly" } do
+			local value = if type(arg) == "table" then arg[field] else nil
+			if value ~= nil then
+				table.insert(said, `{field}={value}`)
 			end
 		end
+		note(`threads:{bot}:{table.concat(said, ":")}`)
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if row.id == bot then
+				local t = table.clone(row.threads or {})
+				if arg.readOnly ~= nil then
+					t.readOnly = arg.readOnly == "true"
+				end
+				if arg.modelInherit ~= nil then
+					t.model = if arg.modelInherit == "false"
+						then { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
+						else nil
+				end
+				row.threads = t
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+		return { after = function(_, ok: (any) -> ()) ui.after(0, function() ok(bot) end) end }
 	end,
 }
 

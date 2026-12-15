@@ -294,15 +294,14 @@ test("a thread lane's streaming working row stands above its read-only footer", 
 	expect(app:error()).to_be(nil)
 end)
 
-test("a lane of a worker thread says worker, not the bot", function()
+test("a lane of a thread with no subbot is the bot itself", function()
 	local app = open()
 	app:command("worker_lane")
 	app:frames(30)
-	-- A thread that names no other subbot runs its bot's `worker` (ADR 0046),
-	-- and its lane says that — never the bot, whose name would read as the
-	-- conversation itself speaking (issue #385).
-	expect(app:has('.message-bot-speech >> "worker"')).to_be(true)
-	expect(app:has('.message-bot-speech >> "Ada"')).to_be(false)
+	-- A thread that names no subbot runs as the bot itself (issue #639), so
+	-- its lane reads as the bot, never as a synthetic `worker` identity.
+	expect(app:has('.message-bot-speech >> "Ada"')).to_be(true)
+	expect(app:tree()).never.to_contain('>> "worker"')
 	expect(app:tree()).never.to_contain("A bot")
 	expect(app:error()).to_be(nil)
 end)

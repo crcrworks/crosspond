@@ -244,10 +244,10 @@ stub_lanes.watch = function(slot: string, id: string?, frozen: boolean?, _chat: 
 			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", subbot = "s11", bot_thread = true, device = "d", project = "p1", branch = "main", access = "supervised", harness = "claude-code", model = "claude-code/opus-5.5", effort = "high", cwd = "/proj", context_tokens = 52000, context_window = 200000, running = false })
 			lanes.view(slot).messages:set({ { id = "rv1", role = "assistant", text = "The criteria hold." } } :: any)
 		end
-		-- (A thread that names no other subbot runs its bot's `worker`: its
-		-- lane names that, never the bot. Issue #385.)
+		-- (A thread that names no subbot runs as the bot itself (issue #639):
+		-- its lane names the bot, never a synthetic `worker`.)
 		if id == "sub-worker" then
-			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", subbot = "bot-ada:worker", bot_thread = true, device = "d", project = "p1", branch = "main", access = "supervised", harness = "claude-code", model = "claude-code/opus-5.5", effort = "high", cwd = "/proj", running = false })
+			lanes.view(slot).session:set({ id = id, state = "ready", bot = "bot-ada", bot_thread = true, device = "d", project = "p1", branch = "main", access = "supervised", harness = "claude-code", model = "claude-code/opus-5.5", effort = "high", cwd = "/proj", running = false })
 			lanes.view(slot).messages:set({ { id = "wk1", role = "assistant", text = "The fuzz target is in." } } :: any)
 		end
 		-- (A collaboration thread (issue #159), as the engine publishes it: a
@@ -274,8 +274,13 @@ ui.command { id = "subbot_lane", title = "A reviewer subbot's thread opens", run
 	})
 	require("@app/screens/chat/lanes").open("chat-1", { kind = "subagent", id = "sub-rev", title = "Review · review · the pond fix" })
 end }
--- A thread's lane that runs the bot's `worker` (issue #385).
-ui.command { id = "worker_lane", title = "A worker thread opens", run = function()
+-- A thread's lane that names no subbot (runs as the bot itself, issue #639).
+ui.command { id = "worker_lane", title = "A bot thread opens", run = function()
+	bots = {
+		{ id = "bot-ada", name = "Ada", handle = "ada", device = "d", here = true, conversation = "chat-1" },
+		{ id = "bot-bo", name = "Bo", handle = "bo", device = "d", here = true },
+	}
+	publish()
 	require("@app/screens/chat/lanes").open("chat-1", { kind = "subagent", id = "sub-worker", title = "Audit the parser" })
 end }
 -- A thread's GUI machine, as the desktop host publishes one (issues #515,

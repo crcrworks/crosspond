@@ -311,6 +311,7 @@ impl EngineRpc {
             "local": bot.device_id == self.doc_host.device_id(),
             "settings": settings_bot::is_settings(&bot.id),
             "backend": bot.backend,
+            "threads": bot.threads,
             "conversationChatId": bot.conversation_chat_id,
             "projects": projects,
             "threadLimits": {

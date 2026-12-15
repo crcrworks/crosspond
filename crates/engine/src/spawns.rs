@@ -578,7 +578,7 @@ impl Spawns {
         let mut problems = intent.bundle.problems.clone();
         let effective = match intent.subbot.as_ref() {
             Some(subbot) if !subbot.is_worker() => {
-                crate::subbots::effective_bot(subbot, &intent.identity)
+                crate::subbots::effective_bot(Some(subbot), &intent.identity)
                     .unwrap_or_else(|_| intent.identity.clone())
             }
             _ => intent.identity.clone(),

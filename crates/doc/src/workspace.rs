@@ -898,6 +898,11 @@ pub(crate) struct RawBot {
     /// does not know it: the device's default, then the built-in one.
     #[serde(default)]
     thread_limits: zeron_proto::BotThreadLimits,
+    /// The model its threads run as the bot itself, and whether they are
+    /// read-only (issue #639). Absent on rows written before the setting
+    /// existed, where a legacy worker row is migrated into it.
+    #[serde(default)]
+    threads: zeron_proto::BotThreads,
     /// How a message sent while this bot's turn runs reaches it (issue #428).
     /// Absent is not chosen here: this device's setting, then the built-in
     /// default (steer). An unknown word from a newer peer is no choice either
@@ -926,6 +931,7 @@ impl From<RawBot> for Bot {
             skills: raw.skills,
             mcp_servers: raw.mcp_servers,
             thread_limits: raw.thread_limits,
+            threads: raw.threads,
             send_mode: raw.send_mode,
             created_at: dt(raw.created_at),
             updated_at: raw.updated_at.map(dt),

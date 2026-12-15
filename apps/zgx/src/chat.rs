@@ -9253,10 +9253,10 @@ mod tests {
         assert!(!is_thread(&chats), "an ordinary child is nobody's thread");
     }
 
-    /// A thread says which subbot its words are (issue #385): the one it was
-    /// started as, or — naming none — the bot's implicit `worker`, whose id is
-    /// `<botId>:worker`. The bot's own conversation and a side chat carry
-    /// none, so the bot's name is the whole answer there.
+    /// A thread says which named subbot its words are (issue #385): the one it
+    /// was started as. A thread that names none runs as the bot itself (issue
+    /// #639), so its words read as the bot, as do a legacy `worker` id, the
+    /// bot's own conversation and a side chat.
     #[test]
     fn a_thread_says_the_subbot_it_runs_as() {
         let chats = Chats::default();
@@ -9280,9 +9280,20 @@ mod tests {
                     "parentChatId": "ada-chat", "config": { "harness": "pi" } }),
         );
         assert_eq!(
-            subbot(&chats).as_deref(),
-            Some("ada:worker"),
-            "a thread that names no subbot runs the bot's worker, and says so"
+            subbot(&chats),
+            None,
+            "a thread that names no subbot runs as the bot itself"
+        );
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "botId": "ada", "botChatKind": "thread",
+                    "parentChatId": "ada-chat", "subbotId": "ada:worker",
+                    "config": { "harness": "pi" } }),
+        );
+        assert_eq!(
+            subbot(&chats),
+            None,
+            "a legacy worker id is the bot itself"
         );
         chats.chats.borrow_mut().insert(
             "c".into(),
@@ -9303,9 +9314,9 @@ mod tests {
                     "config": { "harness": "pi" } }),
         );
         assert_eq!(
-            subbot(&chats).as_deref(),
-            Some("ada:worker"),
-            "a row written before the kind existed was a thread when it had a parent"
+            subbot(&chats),
+            None,
+            "a row written before the kind existed was a thread when it had a parent, and runs as the bot itself"
         );
     }
 

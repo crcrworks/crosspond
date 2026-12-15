@@ -781,14 +781,14 @@ impl EngineRpc {
             if let Some(named) = subbot {
                 let bot = self.review_bot(run)?;
                 let resolved = self.resolve_subbot(&bot, Some(named))?;
-                if existing.subbot_id.as_deref() != Some(resolved.id.as_str()) {
+                if existing.subbot_id.as_deref() != resolved.as_ref().map(|s| s.id.as_str()) {
                     return Err(RpcError::Failed(format!(
                         "run {} already reviews in thread {} as `{}`: a review thread is not \
-                         swapped for another subbot mid-run — the reviewer remembers the \
+                         swapped for another identity mid-run — the reviewer remembers the \
                          findings it has to verify",
                         run.id,
                         existing.chat_id,
-                        existing.subbot_id.as_deref().unwrap_or("the bot's worker")
+                        existing.subbot_id.as_deref().unwrap_or("the bot itself")
                     )));
                 }
             }
@@ -856,8 +856,9 @@ impl EngineRpc {
         let (subbot, binding) = match subbot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(named) => {
                 let subbot = self.resolve_subbot(&bot, Some(named))?;
-                let binding = crate::subbots::worker_binding(&subbot, &bot, default.as_ref())
-                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let binding =
+                    crate::subbots::actor_binding(subbot.as_ref(), &bot, default.as_ref())
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
                 (subbot, binding)
             }
             None => {
@@ -909,11 +910,11 @@ impl EngineRpc {
             self.workspace
                 .set_chat_bot(&review_chat_id, &bot.id)
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
-            // Written even for the `worker`: the ledger records the identity
-            // the thread runs as, so the verdict's identity check compares
-            // subbots rather than trusting a chat id alone.
+            // Written only when a named subbot acts: the ledger records the
+            // identity the thread runs as, so the verdict's identity check
+            // compares subbots rather than trusting a chat id alone.
             self.workspace
-                .set_chat_subbot(&review_chat_id, Some(&subbot.id))
+                .set_chat_subbot(&review_chat_id, subbot.as_ref().map(|s| s.id.as_str()))
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
             self.workspace
                 .rename_chat(
@@ -930,7 +931,7 @@ impl EngineRpc {
         let assigned = match store.begin_review(
             &run.id,
             &review_chat_id,
-            Some(subbot.id.clone()),
+            subbot.as_ref().map(|s| s.id.clone()),
             Utc::now(),
         ) {
             Ok(assigned) => assigned,
@@ -950,7 +951,7 @@ impl EngineRpc {
             &assigned,
             &parent,
             &bot,
-            &subbot,
+            subbot.as_ref(),
             &binding,
             &review_chat_id,
             &message_id,
@@ -959,8 +960,9 @@ impl EngineRpc {
             .mark_thread_sent(&assigned.id, REVIEWER_ROLE, Utc::now())
             .map_err(RpcError::Failed)?;
         let thread = run.thread(REVIEWER_ROLE).cloned().unwrap_or(thread);
-        tracing::info!(run = %run.id, review = %review_chat_id, subbot = %subbot.id,
-            stage = %run.stage, "a workflow review was opened in the reviewer subbot's thread");
+        tracing::info!(run = %run.id, review = %review_chat_id,
+            subbot = subbot.as_ref().map_or("-", |s| s.id.as_str()),
+            stage = %run.stage, "a workflow review was opened in the reviewer's thread");
         Ok(ReviewOpen::Opened { run, thread })
     }
 
@@ -1368,7 +1370,7 @@ impl EngineRpc {
         run: &WorkflowRun,
         parent: &zeron_proto::Chat,
         bot: &zeron_proto::Bot,
-        subbot: &zeron_proto::Subbot,
+        subbot: Option<&zeron_proto::Subbot>,
         binding: &zeron_proto::BotBinding,
         review_chat_id: &str,
         message_id: &str,
@@ -1412,7 +1414,7 @@ impl EngineRpc {
             model: binding.model.clone(),
             reasoning: binding.reasoning,
             workspace,
-            subbot_id: (!subbot.is_worker()).then(|| subbot.id.clone()),
+            subbot_id: subbot.map(|subbot| subbot.id.clone()),
             status: BotThreadStatus::Queued,
             message_id: message_id.to_string(),
             continued: false,
@@ -1475,7 +1477,7 @@ impl EngineRpc {
                     .ok()?;
                 let default = self.bot_default_binding();
                 let binding =
-                    crate::subbots::worker_binding(&subbot, &bot, default.as_ref()).ok()?;
+                    crate::subbots::actor_binding(subbot.as_ref(), &bot, default.as_ref()).ok()?;
                 Some((parent, bot, subbot, binding))
             });
             let Some((parent, bot, subbot, binding)) = healed else {
@@ -1487,7 +1489,7 @@ impl EngineRpc {
                 run,
                 &parent,
                 &bot,
-                &subbot,
+                subbot.as_ref(),
                 &binding,
                 &thread.chat_id,
                 message_id,

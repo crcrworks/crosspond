@@ -240,6 +240,10 @@ pub mod methods {
     /// with. Refuses a model or effort the backend does not declare (native
     /// parity: never guessed, never swapped).
     pub const SET_BOT_BINDING: &str = "SetBotBinding";
+    /// `SetBotThreads {botId, model?, clearModel?, readOnly?}` → the bot row:
+    /// what its threads run when they run as the bot itself — the thread model
+    /// binding and the read-only capability flag (issue #639).
+    pub const SET_BOT_THREADS: &str = "SetBotThreads";
     /// `CreateSubbot {subbotId, name, description?, scope, ownerBotId?,
     /// deviceId?, model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot
     /// row (ADR 0046): an identity that acts in threads and never talks to the
@@ -1965,6 +1969,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::NEW_BOT
             | methods::BOT_SETTINGS
             | methods::SET_BOT_BINDING
+            | methods::SET_BOT_THREADS
             // The shared bot default (issue #85): the settings bot reads it
             // before it makes a bot, so it can say what an unpinned bot will
             // actually run instead of pinning a catalog model (issue #108).

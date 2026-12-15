@@ -1441,17 +1441,14 @@ async fn a_bot_chat_runs_the_bots_binding_not_its_workers() {
     // Worker) to `mock-narrow`/`minimal`.
     let chat = rig.bot_with_instructions("ada", "Be terse.").await;
     rig.rpc(
-        methods::CONFIGURE_SUBBOT,
+        methods::SET_BOT_THREADS,
         json!({
-            "subbotId": "ada:worker",
-            "model": {
-                "inheritParent": false,
-                "binding": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
-            },
+            "botId": "ada",
+            "model": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
         }),
     )
     .await
-    .expect("configure the worker");
+    .expect("configure the bot's threads");
 
     // Writing the bot's own binding again must keep the bot's model on the
     // conversation's row — not take the worker's.
@@ -1497,17 +1494,14 @@ async fn an_unpinned_bots_chat_row_agrees_with_the_turn_not_the_worker() {
     .await
     .expect("setBotModelDefault");
     rig.rpc(
-        methods::CONFIGURE_SUBBOT,
+        methods::SET_BOT_THREADS,
         json!({
-            "subbotId": "ada:worker",
-            "model": {
-                "inheritParent": false,
-                "binding": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
-            },
+            "botId": "ada",
+            "model": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
         }),
     )
     .await
-    .expect("configure the worker");
+    .expect("configure the bot's threads");
 
     let plus = rig.new_chat("ada").await;
     let row = rig.core.workspace.chat(&plus).unwrap().expect("the new chat");
@@ -1799,17 +1793,14 @@ async fn a_worker_with_its_own_model_is_what_a_thread_row_and_ledger_carry() {
     let rig = Rig::new(dir.path());
     let chat = rig.unpinned_bot("ada").await;
     rig.rpc(
-        methods::CONFIGURE_SUBBOT,
+        methods::SET_BOT_THREADS,
         json!({
-            "subbotId": "ada:worker",
-            "model": {
-                "inheritParent": false,
-                "binding": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
-            },
+            "botId": "ada",
+            "model": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
         }),
     )
     .await
-    .expect("configure the worker");
+    .expect("configure the bot's threads");
 
     let thread = rig
         .as_agent(&chat, methods::SPAWN_BOT_THREAD, json!({ "brief": "sweep" }))
@@ -1858,17 +1849,14 @@ async fn a_thread_row_that_pins_no_model_runs_the_workers_at_dispatch() {
     let rig = Rig::new(dir.path());
     let chat = rig.unpinned_bot("ada").await;
     rig.rpc(
-        methods::CONFIGURE_SUBBOT,
+        methods::SET_BOT_THREADS,
         json!({
-            "subbotId": "ada:worker",
-            "model": {
-                "inheritParent": false,
-                "binding": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
-            },
+            "botId": "ada",
+            "model": { "harness": "mock", "model": "mock-narrow", "reasoning": "minimal" },
         }),
     )
     .await
-    .expect("configure the worker");
+    .expect("configure the bot's threads");
 
     // A thread's chat as a legacy row has it: the bot's, marked a thread, and
     // no model on its config.

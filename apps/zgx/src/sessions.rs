@@ -865,39 +865,25 @@ fn child_row(
     );
 }
 
-/// The subbot a bot-owned chat's words belong to (ADR 0046, issue #385): the
-/// identity the row names, or — for a thread that names none — the bot's
-/// implicit `worker`, whose id is `<botId>:worker`.
+/// The named subbot a bot-owned chat's words belong to (ADR 0046, issue #385).
+/// A thread that names none runs as the bot itself (issue #639), so it carries
+/// none and its words read as the bot.
 ///
-/// `None` where the chat's words are not a thread's: the person's own chats, a
-/// side chat, a collaboration thread (whose entries name each member) and a
-/// bot's user-facing conversations, where the bot speaks in its own right.
-/// Those keep the bot's name; a worker thread says `worker`, because that is
-/// who ran it — the same identity the engine resolves the run as.
+/// `None` where the chat's words are not a named subbot's: the person's own
+/// chats, a side chat, a collaboration thread (whose entries name each member),
+/// a bot's user-facing conversations, and every thread running as the bot
+/// itself — including a legacy `worker` id (`<botId>:worker`), which is the
+/// bot itself.
 pub(crate) fn thread_identity(chat: &Json) -> Option<String> {
     if let Some(subbot) = chat["subbotId"].as_str().filter(|id| !id.is_empty()) {
+        if subbot.eq_ignore_ascii_case(zeron_proto::WORKER_NAME)
+            || subbot.ends_with(zeron_proto::WORKER_ID_SEPARATOR)
+        {
+            return None;
+        }
         return Some(subbot.to_owned());
     }
-    let bot_id = chat["botId"].as_str().filter(|id| !id.is_empty())?;
-    // (What the chat is to its bot. Absent on rows written before the kind
-    // existed, where only a chat with a parent could be a thread.)
-    match chat["botChatKind"].as_str() {
-        Some("thread") => {}
-        Some(_) => return None,
-        None if chat["parentChatId"]
-            .as_str()
-            .is_some_and(|parent| !parent.is_empty()) => {}
-        None => return None,
-    }
-    // (A collaboration is a shared transcript the host invited members into:
-    // its entries say who spoke, and its fallback is the host bot, not a
-    // worker under it.)
-    if chat["childKind"].as_str() == Some("collaboration")
-        || chat["childKind"].as_str() == Some("side")
-    {
-        return None;
-    }
-    Some(zeron_proto::Subbot::worker_id(bot_id))
+    None
 }
 
 /// A top-level chat as scripts see it (side chats and a voice call's
@@ -1238,6 +1224,35 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             "backend": Json::Object(backend),
         });
         let answer = engine::get().call("SetBotBinding", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
+    // The model binding and read-only flag a bot's threads run with when they
+    // run as the bot itself (issue #639): `SetBotThreads`.
+    host.async_action("sessions.set_bot_threads", move |args| async move {
+        let mut params = json!({ "botId": args.field("bot").map(text).unwrap_or_default() });
+        match args.field("modelInherit").map(text).as_deref() {
+            Some("true") => {
+                params["clearModel"] = Json::from(true);
+            }
+            Some("false") => {
+                let mut model = serde_json::Map::new();
+                model.insert(
+                    "harness".into(),
+                    Json::from(args.field("harness").map(text).unwrap_or_default()),
+                );
+                for key in ["model", "reasoning"] {
+                    if let Some(v) = args.field(key).map(text).filter(|v| !v.trim().is_empty()) {
+                        model.insert(key.into(), Json::from(v));
+                    }
+                }
+                params["model"] = Json::Object(model);
+            }
+            _ => {}
+        }
+        if let Some(read_only) = args.field("readOnly").map(text) {
+            params["readOnly"] = Json::from(read_only == "true");
+        }
+        let answer = engine::get().call("SetBotThreads", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
     // A bot's own thread limits (issue #406, revised by #453), from its
@@ -2530,6 +2545,17 @@ impl Sessions {
                 // (an empty record when nothing is overridden), so the
                 // pane's steppers read one thing.
                 ("threadLimits", thread_limits_of(&b["threadLimits"])),
+                // The model and read-only flag its threads run with when they
+                // run as the bot itself (issue #639). Nil on a row before the
+                // setting existed, which means "follow the bot and write".
+                (
+                    "threads",
+                    if b["threads"].is_object() {
+                        Value::from_json(&b["threads"].to_string()).unwrap_or(Value::Nil)
+                    } else {
+                        Value::Nil
+                    },
+                ),
                 // How a message sent while one of its turns runs reaches
                 // it (issue #428): nil means this device's default holds.
                 ("sendMode", send_mode_of(&b["sendMode"])),

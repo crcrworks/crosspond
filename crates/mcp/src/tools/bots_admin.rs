@@ -656,6 +656,92 @@ impl Tools {
         &self,
         args: ConfigureSubbotArgs,
     ) -> anyhow::Result<Value> {
+        // The legacy `worker` name is the bot itself (issue #639), not a
+        // subbot: its thread model and read-only flag are the bot's
+        // `threads` setting (`SetBotThreads`). Keep old callers working by
+        // routing those two fields there, and refuse anything a subbot owns.
+        let raw = args.subbot.trim();
+        if raw.eq_ignore_ascii_case(zeron_proto::WORKER_NAME)
+            || raw.ends_with(zeron_proto::WORKER_ID_SEPARATOR)
+        {
+            if args.name.is_some()
+                || args.description.is_some()
+                || args.clear_description
+                || args.memory.is_some()
+                || args.skills.is_some()
+                || args.mcp_servers.is_some()
+            {
+                anyhow::bail!(
+                    "`{raw}` is the legacy alias for the bot itself; name, description, memory, \
+                     skills and MCP servers belong to the bot or a named subbot, not a worker"
+                );
+            }
+            let bot = match args.bot.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+                Some(bot) => self.resolve_bot_id(bot).await?,
+                None => {
+                    if let Some(id) = raw
+                        .strip_suffix(zeron_proto::WORKER_ID_SEPARATOR)
+                        .filter(|id| !id.is_empty())
+                    {
+                        self.resolve_bot_id(id).await?
+                    } else {
+                        self.zeron
+                            .origin()
+                            .bot_id
+                            .clone()
+                            .filter(|id| !id.is_empty())
+                            .unwrap_or_else(|| zeron_proto::SETTINGS_BOT_ID.to_string())
+                    }
+                }
+            };
+            let mut params = json!({ "botId": bot });
+            let sets_model =
+                args.harness.is_some() || args.model.is_some() || args.reasoning.is_some();
+            if args.inherit_model.unwrap_or(false) {
+                anyhow::ensure!(
+                    !sets_model,
+                    "inheritModel and harness/model/reasoning say two things: ask for the bot's \
+                     own model, or name a threads model, not both"
+                );
+                params["clearModel"] = json!(true);
+            } else if sets_model {
+                let Some(harness) = args.harness else {
+                    anyhow::bail!(
+                        "a threads model names the harness it runs (list_models); leave harness, \
+                         model and reasoning all out to keep the one it has"
+                    );
+                };
+                params["model"] = json!({
+                    "harness": harness,
+                    "model": args.model,
+                    "reasoning": args.reasoning,
+                });
+            }
+            if let Some(read_only) = args.read_only {
+                params["readOnly"] = json!(read_only);
+            }
+            anyhow::ensure!(
+                params.as_object().is_some_and(|fields| fields.len() > 1),
+                "nothing to change: name a threads model (harness/model/reasoning or \
+                 inheritModel) or readOnly"
+            );
+            let saved = self
+                .zeron
+                .call_rpc(methods::SET_BOT_THREADS, params)
+                .await
+                .map_err(|error| match error {
+                    zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                        "This device's running Crosspond is too old for a bot's threads setting: \
+                         update Crosspond and restart it"
+                    ),
+                    other => anyhow!("{other}"),
+                })?;
+            return Ok(json!({
+                "bot": saved,
+                "note": "Saved on the bot's threads setting. A running thread keeps what it started \
+                         with; the next thread that runs as the bot itself uses this.",
+            }));
+        }
         let id = self
             .resolve_subbot_id(args.subbot.trim(), args.bot.as_deref())
             .await?;
@@ -879,9 +965,9 @@ impl Tools {
         let listed = self.subbot_call(methods::LIST_SUBBOTS, params).await?;
         Ok(json!({
             "subbots": listed["subbots"],
-            "note": "A bot's `worker` is its own identity: a bot's listing puts it first, and the \
-                     listing with no bot is the subbots a person made, so no worker is among them. \
-                     A retired subbot stays listed so old threads still name it.",
+            "note": "These are the named subbots a bot may run (its own and shared); a bot has no \
+                     synthetic worker row (issue #639). A retired subbot stays listed so old threads \
+                     still name it.",
         }))
     }
 
@@ -893,7 +979,12 @@ impl Tools {
         let named = args.subbot.trim();
         anyhow::ensure!(
             !named.is_empty(),
-            "name the subbot: its id, its name, or `<bot>:worker`"
+            "name the subbot: its id or unique name"
+        );
+        anyhow::ensure!(
+            !(named.eq_ignore_ascii_case(zeron_proto::WORKER_NAME)
+                || named.ends_with(zeron_proto::WORKER_ID_SEPARATOR)),
+            "`{named}` is the legacy alias for the bot itself, not a subbot: its threads model and readOnly live on the bot row (read_bot_settings shows them)"
         );
         let mut params = json!({});
         let mut scoped_bot = None;
@@ -910,15 +1001,8 @@ impl Tools {
         {
             params["botId"] = json!(caller);
             scoped_bot = Some(caller.to_string());
-        } else if let Some(bot) = named
-            .strip_suffix(zeron_proto::WORKER_ID_SEPARATOR)
-            .filter(|bot| !bot.is_empty())
-        {
-            // `<botId>:worker` names whose worker it is: the account listing
-            // omits workers, so read that bot's own listing instead.
-            params["botId"] = json!(bot);
-            scoped_bot = Some(bot.to_string());
         }
+
         let listed = self.subbot_call(methods::LIST_SUBBOTS, params).await?;
         let rows = listed["subbots"].as_array().cloned().unwrap_or_default();
         let row = find_subbot_row(&rows, named, scoped_bot.as_deref())?;
@@ -1124,9 +1208,9 @@ impl Tools {
         }
     }
 
-    /// A subbot's id from what the person called it: its id, its unique name,
-    /// `<botId>:worker`, or `worker` with `bot` naming whose. The engine
-    /// resolves ids the same way again, so this only spares a person a UUID.
+    /// A subbot's id from what the person called it: its id or unique name.
+    /// The legacy `worker` alias is the bot itself (issue #639), handled by
+    /// callers before a named lookup.
     async fn resolve_subbot_id(
         &self,
         named: &str,

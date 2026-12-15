@@ -189,6 +189,10 @@ export type Bot = {
 	-- holds. `@account/limits` is where they are read and written; the row
 	-- here is the engine's, unchanged.
 	threadLimits: { openPerBot: number?, maxPerTask: number? }?,
+	-- What its threads run when they run as the bot itself (issue #639): the
+	-- thread model binding (absent: follows `backend`) and whether they are
+	-- read-only. The setting lives on the bot row, not a subbot.
+	threads: { model: BotBinding?, readOnly: boolean? }?,
 	-- How a message sent while one of this bot's turns runs reaches it
 	-- (issue #428): "queue" or "steer", absent meaning this device's default
 	-- holds. `@account/send_mode` is where it is read and written; the row
@@ -332,8 +336,9 @@ function M.subbot_speaker(id: string?, fallback: Speaker?): Speaker?
 	if known ~= nil and known.name ~= "" then
 		return { kind = "bot", id = known.id, name = known.name }
 	end
-	if string.sub(id, -#M.WORKER_SUFFIX) == M.WORKER_SUFFIX then
-		return { kind = "bot", id = id, name = "worker" }
+	if id == "worker" or string.sub(id, -#M.WORKER_SUFFIX) == M.WORKER_SUFFIX then
+		-- Legacy `worker` ids are the bot itself (issue #639).
+		return fallback
 	end
 	return fallback
 end
@@ -369,6 +374,25 @@ end
 -- `model` and `reasoning` left out mean *not pinned*, never a guess.
 function M.set_bot_binding(req: { bot: string, harness: string, model: string?, reasoning: string? }): any
 	return ui.call("sessions.set_bot_binding", req)
+end
+
+-- What a bot's threads run when they run as the bot itself (issue #639):
+-- `{ bot, model?: { inherit, harness?, model?, reasoning? }, readOnly? }`,
+-- written through `SetBotThreads`. A model with `inherit = true` clears the
+-- thread binding so it follows the bot's own; readOnly sets the clamp.
+function M.set_bot_threads(req: {
+	bot: string,
+	model: { inherit: boolean, harness: string?, model: string?, reasoning: string? }?,
+	readOnly: boolean?,
+}): any
+	return ui.call("sessions.set_bot_threads", {
+		bot = req.bot,
+		modelInherit = if req.model ~= nil then (if req.model.inherit then "true" else "false") else nil,
+		harness = if req.model ~= nil then req.model.harness else nil,
+		model = if req.model ~= nil then req.model.model else nil,
+		reasoning = if req.model ~= nil then req.model.reasoning else nil,
+		readOnly = if req.readOnly ~= nil then (if req.readOnly then "true" else "false") else nil,
+	})
 end
 
 -- The bot's name as its pane edits it (`RenameBot`): its row comes back

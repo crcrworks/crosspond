@@ -4727,6 +4727,7 @@ mod tests {
             skills: Vec::new(),
             mcp_servers: Vec::new(),
             thread_limits: Default::default(),
+            threads: Default::default(),
             send_mode: None,
             created_at: chrono::Utc::now(),
             updated_at: None,
