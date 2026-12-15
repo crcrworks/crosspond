@@ -341,6 +341,14 @@ end
 -- twice in a row makes one chat, not two. Since issue #425's Phase 3 there is
 -- no main conversation to leave out: `chats_of` lists only the ones the person
 -- talks to the bot in, and an empty one of those is exactly what `+` reuses.
+--
+-- Only a chat on the bot row's own device (`b.device`) can be reused (issue
+-- #605): a bot id can be shared across devices — the built-in Settings bot
+-- is `settings` on every one — so another device's empty chat (archived or
+-- not) must never be opened from this row. A row whose device is not stated
+-- (one written before it was) keeps the old unscoped read. An own-device
+-- archived empty chat is still reused, as it was: archiving it does not
+-- change that it is this device's chat to open.
 function M.empty_chat(b: sessions.Bot?): sessions.Chat?
 	if b == nil then
 		return nil
@@ -348,7 +356,7 @@ function M.empty_chat(b: sessions.Bot?): sessions.Chat?
 	local newest: sessions.Chat? = nil
 	local newest_at = -1
 	for _, c in M.chats_of(b) do
-		if c.empty == true then
+		if c.empty == true and (b.device == nil or b.device == "" or c.device == b.device) then
 			local at = c.created or 0
 			if newest == nil or at > newest_at then
 				newest, newest_at = c, at
