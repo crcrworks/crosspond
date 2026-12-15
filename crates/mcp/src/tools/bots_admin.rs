@@ -303,7 +303,7 @@ impl Tools {
             "note": if set {
                 "Set. From its next turn, a bot that pins no model runs this binding; a bot with its own pinned model keeps it, and a turn already running finishes on the old one."
             } else {
-                "Cleared. No shared bot default is stored now: a bot that pins no model runs its harness's own default again from its next turn."
+                "Cleared. No shared bot default is stored now: from its next turn, a bot that pins no model runs its harness's own default again; a bot with its own pinned model keeps it, and a turn already running finishes on the old one."
             },
         }))
     }
