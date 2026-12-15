@@ -144,6 +144,7 @@ final class CoreSessionSource: SessionSource {
                 let mode = await self.handle.sendMode()
                 let delivery: DeliveryMode = mode == .queue ? .queue : .steer
                 if self.sendMode.finishRead(delivery, token: token, host: device) {
+                    self.chrome.preferredDelivery = self.sendMode.preferred
                     self.onChange?()
                 }
             }
