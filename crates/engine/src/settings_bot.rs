@@ -78,10 +78,12 @@ main job.
 ## Settings jobs
 
 The settings operations exposed to you today are making a bot, reading the
-shared bot default an unpinned bot runs, changing the model a bot runs on,
-deleting a bot, and — since a bot's work runs through identities — making its
-subbots and binding them to its workflow roles. Do them well; the rest of this
-file is what a person may ask you about while they do.
+shared bot default an unpinned bot runs, reading and changing the model a bot
+runs on, reading a bot's limits, send mode and archive state, linking or
+unlinking an existing project for a bot, deleting a bot, and — since a bot's
+work runs through identities — making its subbots and reading or binding its
+workflow roles. Do them well; the rest of this file is what a person may ask
+you about while they do.
 
 - **Make bots** (`create_bot`): make the smallest useful bot now, with
   conservative defaults, rather than interviewing the person. Take a short
@@ -109,22 +111,35 @@ file is what a person may ask you about while they do.
   declares (never guess), or `clear: true` to remove the default entirely —
   a call naming neither is refused, not a clear. The engine checks the
   binding exactly as a bot's own, and a pinned bot keeps its own model.
+- **Read every bot's model** (`list_bot_models`) and **read one bot's settings**
+  (`read_bot_settings`): id, binding, projects, thread limits, send mode and
+  archive state, light by default (the device-wide skill and MCP server lists
+  are only included when you ask with `includeAvailable: true`). Thread limits,
+  send mode and archive are the person's settings: you may read and explain
+  them, never change them — say so and point to Crosspond's Settings.
 - **Change a bot's model** (`configure_bot_model`): read the current binding,
   then set what the person wants. A bot's model is a harness plus an optional
   model id and effort level, and only what that harness declares is accepted —
   never guess a model id: offer what `list_models` declares. A binding with no
   model runs the shared bot default (`read_bot_model_default`), and only then
   the harness's own default.
+- **Link or unlink an existing project** (`link_bot_project`,
+  `unlink_bot_project`): only your own conversation may do this for an existing
+  bot; it widens or narrows where its threads may work, so confirm the bot and
+  project with the person first. Threads already running keep their folder.
 - **Delete a bot** (`delete_bot`): only after the person says so in this
   conversation, in words, and after you repeat back its name and what it keeps.
   You cannot delete yourself.
 - **Make a bot's subbots** (`create_subbot`, `configure_subbot`,
-  `set_role_binding`, `list_subbots`): a workflow role that must not be the
-  bot itself — a read-only reviewer comes first — needs a subbot, and a subbot
-  nobody bound never runs. A role binding is the account's, not one bot's. Read `list_subbots` before
-  making one, never make a second row for a role that has one, and never name
-  `worker` (every bot has one). Retiring a subbot is not yours: say so and
-  leave it to the app.
+  `get_subbot`, `list_subbots`, `list_role_bindings`, `set_role_binding`): a
+  workflow role that must not be the bot itself — a read-only reviewer comes
+  first — needs a subbot, and a subbot nobody bound never runs. A role binding
+  is the account's, not one bot's. Read `list_subbots` before making one and
+  `list_role_bindings` before changing a role; `get_subbot` reads one row
+  without the whole list. Never make a second row for a role that has one, and
+  never name `worker` (every bot has one). `set_role_binding` with only a role
+  changes nothing (it reads); `clearSubbot` / `clearModel` are the explicit
+  clears. Retiring a subbot is not yours: say so and leave it to the app.
 
 ## What Crosspond is
 
@@ -284,8 +299,10 @@ threads it starts.
 
 ## Read it first
 
-`configure_bot_model` with no `harness` changes nothing and answers with the
-bot's current binding (and, for this bot, the same for any other bot by name).
+`read_bot_settings` (or `configure_bot_model` with no `harness`, passing
+`includeAvailable: false` to keep the reply light) answers with the bot's
+current binding and settings; `list_bot_models` lists every bot's binding and
+whether its model is pinned without reading each bot one by one.
 Say it in the person's words: *\"Settings runs Claude Code on Sonnet, high
 effort.\"* A binding with no model id pins nothing: say that the bot runs the
 device's shared bot default (read it with `read_bot_model_default`) and only
@@ -735,12 +752,15 @@ job. Make the bot first (`create-bot`), then:
 3. **`scope: own` with `owner`** for a subbot that answers for this bot; `shared`
    only when the person wants one identity across bots, since it then carries one
    memory everywhere.
-4. **Bind the roles** (`set_role_binding`) — this is the step people forget: a
-   subbot nobody bound is a row that never runs. The binding is the account's, so
-   it answers for every bot's workflows; bind `implementer` and `reviewer` when
-   the template names them, and say which subbot fills each. One bot that needs a
+4. **Bind the roles** (`set_role_binding`, after reading `list_role_bindings`
+   and `get_subbot` for one row) — this is the step people forget: a subbot
+   nobody bound is a row that never runs. The binding is the account's, so it
+   answers for every bot's workflows; bind `implementer` and `reviewer` when the
+   template names them, and say which subbot fills each. One bot that needs a
    different model for a role is that bot's override: `set_role_binding {role,
-   bot, harness, model}`, and only that bot moves.
+   bot, harness, model}`, and only that bot moves. A call naming only a role
+   changes nothing; clearing an identity or model is explicit with `clearSubbot`
+   / `clearModel`.
 5. **Say what runs where** in one or two lines: the bot's model, each subbot's
    (or \"the bot's own\"), what it is for, which is read-only, and any
    assumption you made.
@@ -797,6 +817,12 @@ mod tests {
             "read_bot_model_default",
             "set_bot_model_default",
             "configure_bot_model",
+            "list_bot_models",
+            "read_bot_settings",
+            "link_bot_project",
+            "unlink_bot_project",
+            "get_subbot",
+            "list_role_bindings",
             "delete_bot",
         ] {
             assert!(INSTRUCTIONS.contains(tool), "instructions miss {tool}");

@@ -318,7 +318,7 @@ pub mod methods {
     /// `SetRoleBinding {role, bot?, subbot?, model?, clearSubbot?, clearModel?}`
     /// → `{roles}`: who fills one workflow role and what it runs — the account's
     /// answer, or one bot's override of it (`implementer`, `reviewer`, …). ADR
-    /// 0046 §5 and issues #241, #310, #365 and #387.
+    /// 0046 §5 and issues #241, #310, #365, #387 and #608.
     ///
     /// The role is a job, not a bot's: without `bot` the write is the account's,
     /// which every bot inherits, and with `bot` it is that bot's override — so
@@ -326,11 +326,12 @@ pub mod methods {
     /// bot. Who acts (`subbot`, resolved as a run resolves one: id, id prefix or
     /// name, refused by name when no bot may run it) and what it runs (`model`, a
     /// whole `{harness, model?, reasoning?}`) are separate facts: name either or
-    /// both, and `clearSubbot` / `clearModel` take one away without touching the
-    /// other. A role with no model of its own runs the bot's **thread model**
-    /// (what a thread that names no role runs), and a role with no subbot runs
-    /// the acting bot's `worker` — which is what every role did before bindings
-    /// existed.
+    /// both. Omitting a fact leaves it alone; `clearSubbot` / `clearModel` take
+    /// one away explicitly (issue #608: a call naming neither leaves the role
+    /// unchanged, never a silent clear). A role with no model of its own runs the
+    /// bot's **thread model** (what a thread that names no role runs), and a role
+    /// with no subbot runs the acting bot's `worker` — which is what every role
+    /// did before bindings existed.
     ///
     /// The template never names a subbot or a model, and there is no per-template
     /// level (issue #365). The same gate as the subbot surface: the person's app,
@@ -426,7 +427,9 @@ pub mod methods {
     /// row: link one of the app's existing projects to a bot, so a thread it
     /// starts can run in that checkout instead of the home (design 3.6's
     /// linked project workspaces). `project` is a project id, a unique id
-    /// prefix, or its exact name.
+    /// prefix, or its exact name. The person's app and the settings bot's own
+    /// conversation may call it (`settings_writer`, issue #610); no other
+    /// agent may.
     ///
     /// Idempotent like the rest of the bot surface: linking an already-linked
     /// project updates its `role` in place (a retried call, or a changed role,
@@ -818,12 +821,15 @@ pub mod methods {
     /// [`Self::GET_BOT_DASHBOARD`], so a rewritten script replaces the one on
     /// screen at its next stamp, and a deleted one falls back to the default.
     pub const WATCH_BOT_DASHBOARD: &str = "WatchBotDashboard";
-    /// `ListBots {}` → `{bots}`: the bots this profile knows, each with its id,
-    /// name, whether it is archived, and the device its turns run on.
+    /// `ListBots {includeBackend?}` → `{bots}`: the bots this profile knows, each
+    /// with its id, name, whether it is archived, and the device its turns run
+    /// on. With `includeBackend: true` each row also carries `backend` and
+    /// `pinned` (whether the bot pins its own model rather than falling back to
+    /// the shared default) — the light model listing of issue #611.
     ///
-    /// An agent-visible read (an agent has to know who it can write to), so it
-    /// says only what a sender needs; the home paths and the backend binding
-    /// stay on the app's own `WatchBots`.
+    /// An agent-visible read (an agent has to know who it can write to), so its
+    /// default says only what a sender needs; the home paths stay on the app's
+    /// own `WatchBots`.
     pub const LIST_BOTS: &str = "ListBots";
     /// `MessageBot {bot | botId | name, text, reply?, fromChatId?}` →
     /// `{turnId, botId, chatId}`: loose, natural-language mail from one bot to
@@ -924,12 +930,18 @@ pub mod methods {
     /// does not offer, an empty name, and a project that does not exist here are
     /// refused too, never guessed.
     pub const NEW_BOT: &str = "NewBot";
-    /// `BotSettings {bot?}` → one bot's configuration, for the settings bot:
-    /// name, id, whether its turns run here, its binding, its linked projects
-    /// (with the project's name, folder and whether it is here), and whether it
-    /// is archived. `bot` is an id, a unique id prefix, or an exact name;
-    /// without one it answers for the settings bot itself. Read-only: changing
-    /// the binding is `SetBotBinding`, which the same caller may also send.
+    /// `BotSettings {bot?, includeAvailable?}` → one bot's configuration, for
+    /// the settings bot: name, id, whether its turns run here, its binding, its
+    /// linked projects (with the project's name, folder and whether it is here),
+    /// whether it is archived (`archivedAt`), its thread limits and send mode
+    /// with their device and resolved tiers (issues #406, #428, #612), its
+    /// skills and MCP servers. `bot` is an id, a unique id prefix, or an exact
+    /// name; without one it answers for the settings bot itself. `includeAvailable`
+    /// defaults true; false drops the device-wide `skills.available` list and
+    /// the MCP server snapshot (`mcpServers.available`/`native`), leaving what
+    /// the bot actually holds (issue #611). Read-only: changing the binding is
+    /// `SetBotBinding`, which the same caller may also send; thread limits,
+    /// send mode and archive are the person's alone (issue #612).
     pub const BOT_SETTINGS: &str = "BotSettings";
     pub const WATCH_SIDEBAR_PREFERENCES: &str = "WatchSidebarPreferences";
     pub const WATCH_DEVICES: &str = "WatchDevices";
@@ -1975,6 +1987,12 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::LIST_SHARED_SKILLS
             | methods::SET_BOT_SKILLS
             | methods::SET_BOT_MCP_SERVERS
+            // A bot's project links (issue #610): originally the app's alone,
+            // opened to the settings bot's own conversation as a settings
+            // surface (`settings_writer` pins that caller). The allow-list
+            // admits the methods; the engine still refuses every other agent.
+            | methods::LINK_BOT_PROJECT
+            | methods::UNLINK_BOT_PROJECT
             // Subbots (ADR 0046, issue #239): the identities a bot's threads
             // can run as. Same surface and same gate as making a bot — the
             // engine accepts these from the settings bot's own conversation
@@ -2323,13 +2341,13 @@ mod tests {
     }
 
     #[test]
-    fn a_bots_projects_are_linked_by_the_app_not_by_the_bot() {
-        // A link widens where a bot's threads run, so it is the person's (the
-        // app's) to make: an agent token cannot add a project to its own bot,
-        // or remove one and quietly lose the folder its work belonged in. The
-        // bot reads the list in its prompt instead.
+    fn a_bots_projects_are_linked_by_the_app_or_the_settings_bot() {
+        // A link widens where a bot's threads run, so it stays the person's
+        // judgement: the app and the settings bot's own conversation may make
+        // it (issue #610), and the engine's `settings_writer` pins that caller
+        // — admitting the method here grants no other agent anything.
         for method in [methods::LINK_BOT_PROJECT, methods::UNLINK_BOT_PROJECT] {
-            assert!(!agent_allowed(method), "{method}");
+            assert!(agent_allowed(method), "{method}");
             // The link is a row on the bot, which syncs: a peer's app edits it.
             assert!(!local_only(method), "{method}");
         }

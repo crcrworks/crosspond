@@ -882,6 +882,12 @@ mod tests {
             bots_admin::CREATE_SUBBOT,
             bots_admin::CONFIGURE_SUBBOT,
             bots_admin::SET_ROLE_BINDING,
+            bots_admin::LIST_ROLE_BINDINGS,
+            bots_admin::GET_SUBBOT,
+            bots_admin::LINK_BOT_PROJECT,
+            bots_admin::UNLINK_BOT_PROJECT,
+            bots_admin::LIST_BOT_MODELS,
+            bots_admin::READ_BOT_SETTINGS,
         ] {
             assert!(
                 only_the_settings_bot.contains(name),

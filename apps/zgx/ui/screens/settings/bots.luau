@@ -521,7 +521,10 @@ local RoleRow = ui.component(function(props: { row: subbots.RoleRow }): Node
 	end
 	local function set_subbot(value: string)
 		local next = if value == "" then nil else value
-		subbots.set_role(props.row.role, { subbot = next }):after(function()
+		-- Clearing is explicit (`clearSubbot`, issue #608): omitting `subbot`
+		-- leaves the identity as it was, never clears it.
+		local write = if next then { subbot = next } else { clear_subbot = true }
+		subbots.set_role(props.row.role, write):after(function()
 			subbots.load_roles()
 		end, failed)
 	end

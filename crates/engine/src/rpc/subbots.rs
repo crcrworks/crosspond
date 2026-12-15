@@ -643,7 +643,7 @@ impl EngineRpc {
     /// `SetRoleBinding {role, subbot?, model?, bot?, clearSubbot?, clearModel?}`
     /// → `{roles}`: who fills one workflow role, and what it runs — for the
     /// account, or for one bot on top of it (ADR 0046 §5, issues #241, #310,
-    /// #365 and #387).
+    /// #365, #387 and #608).
     ///
     /// `bot` names the bot an override is for; omitted, the write is the
     /// account's, which every bot inherits. `subbot` names the one that fills
@@ -654,8 +654,10 @@ impl EngineRpc {
     /// other, and an unset role inherits the layer below: the bot's thread
     /// model, and the bot's own `worker` for the identity.
     ///
-    /// The legacy shape (`subbot` omitted, nothing else named) still means what
-    /// it did before this scope existed: the account's role loses its subbot.
+    /// A call naming none of `subbot`, `model`, `clearSubbot` or `clearModel`
+    /// changes nothing and answers the current roles (issue #608): omission is
+    /// not a clear, so a caller checking a role can never drop its identity.
+    /// Clearing is explicit through `clearSubbot` / `clearModel`.
     pub(super) async fn set_role_binding(
         &self,
         params: serde_json::Value,
@@ -736,29 +738,47 @@ impl EngineRpc {
         };
         // The worker is the fallback, not a binding of its own: naming one is
         // the person saying "nobody in particular", which is the unbound role.
+        let subbot_named = subbot.is_some();
+        let subbot_was_worker = subbot.as_ref().is_some_and(|subbot| subbot.is_worker());
         let subbot = subbot.filter(|subbot| !subbot.is_worker());
+        if subbot_named && !subbot_was_worker && p.clear_subbot {
+            return Err(RpcError::BadParams(
+                "subbot and clearSubbot say two things: name the subbot, or take the identity \
+                 away, not both"
+                    .into(),
+            ));
+        }
+        if p.model.is_some() && p.clear_model {
+            return Err(RpcError::BadParams(
+                "model and clearModel say two things: name the model, or take it away, not both"
+                    .into(),
+            ));
+        }
         if let Some(model) = p.model.as_ref() {
             self.check_binding(model).await?;
         }
-        // Whether the identity is written, and how: a named subbot sets it, an
-        // explicit clear takes it away, and naming neither keeps it — except in
-        // the legacy call, which meant "the account's role, unbound".
-        let write_subbot: Option<Option<&str>> = match (subbot.as_ref(), p.clear_subbot) {
-            (Some(subbot), _) => Some(Some(subbot.id.as_str())),
-            (None, true) => Some(None),
-            (None, false) => {
-                if p.model.is_none() && !p.clear_model && scope.is_none() {
-                    Some(None)
-                } else {
-                    None
-                }
-            }
-        };
-        let write_model: Option<Option<&zeron_proto::BotBinding>> = match (p.model.as_ref(), p.clear_model) {
-            (Some(model), _) => Some(Some(model)),
-            (None, true) => Some(None),
-            (None, false) => None,
-        };
+        // Whether the identity is written, and how (issue #608): a named subbot
+        // sets it, an explicit `clearSubbot` or naming a `worker` takes it away,
+        // and omitting both leaves it alone. Omission never means clear — a
+        // role-only call is a read, not a silent write.
+        let write_subbot: Option<Option<&str>> =
+            match (subbot.as_ref(), p.clear_subbot, subbot_was_worker) {
+                (Some(subbot), _, _) => Some(Some(subbot.id.as_str())),
+                (None, true, _) => Some(None),
+                (None, false, true) => Some(None),
+                (None, false, false) => None,
+            };
+        let write_model: Option<Option<&zeron_proto::BotBinding>> =
+            match (p.model.as_ref(), p.clear_model) {
+                (Some(model), _) => Some(Some(model)),
+                (None, true) => Some(None),
+                (None, false) => None,
+            };
+        if write_subbot.is_none() && write_model.is_none() {
+            return RpcReply::value(&serde_json::json!({
+                "roles": self.role_binding_views(scope.as_deref())
+            }));
+        }
         self.workspace
             .write_role_binding(scope.as_deref(), &role, write_subbot, write_model)
             .map_err(failed)?;

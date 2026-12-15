@@ -5262,8 +5262,17 @@ impl RpcService for EngineRpc {
             methods::OPEN_BOT_CONVERSATION => self.open_bot_conversation(params),
             methods::NEW_BOT_CHAT => self.new_bot_chat(params),
             methods::NEW_BOT_CONVERSATION => self.new_bot_conversation(params),
-            methods::LINK_BOT_PROJECT => self.link_bot_project(params),
-            methods::UNLINK_BOT_PROJECT => self.unlink_bot_project(params),
+            // A bot's project links: the app's judgement, and — since issue
+            // #610 — the settings bot's own conversation's as the settings
+            // surface; `settings_writer` refuses every other agent.
+            methods::LINK_BOT_PROJECT => {
+                self.settings_writer()?;
+                self.link_bot_project(params)
+            }
+            methods::UNLINK_BOT_PROJECT => {
+                self.settings_writer()?;
+                self.unlink_bot_project(params)
+            }
             methods::MEMORY_SEARCH => self.memory_search(params),
             methods::WAKE_BOT => self.wake_bot(params),
             methods::LIST_BOT_TURNS => self.list_bot_turns(params),

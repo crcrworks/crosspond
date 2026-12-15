@@ -49,8 +49,10 @@ use commitments::{
 };
 use bots_admin::{
     CONFIGURE_BOT_CAPABILITIES, CONFIGURE_BOT_MODEL, CONFIGURE_SUBBOT, CREATE_BOT as CREATE_BOT_TOOL,
-    CREATE_SUBBOT, DELETE_BOT as DELETE_BOT_TOOL, LIST_SHARED_SKILLS, LIST_SUBBOTS,
-    READ_BOT_MODEL_DEFAULT, RENAME_BOT, SET_BOT_MODEL_DEFAULT_TOOL, SET_ROLE_BINDING,
+    CREATE_SUBBOT, DELETE_BOT as DELETE_BOT_TOOL, GET_SUBBOT, LINK_BOT_PROJECT, LIST_BOT_MODELS,
+    LIST_ROLE_BINDINGS, LIST_SHARED_SKILLS, LIST_SUBBOTS, READ_BOT_MODEL_DEFAULT,
+    READ_BOT_SETTINGS, RENAME_BOT, SET_BOT_MODEL_DEFAULT_TOOL, SET_ROLE_BINDING,
+    UNLINK_BOT_PROJECT,
 };
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 use tasks::{
@@ -324,9 +326,9 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             // and the engine refuses any other caller as well.
             CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
             | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | SET_BOT_MODEL_DEFAULT_TOOL
-            | CREATE_SUBBOT | CONFIGURE_SUBBOT | SET_ROLE_BINDING => {
-                own == Some(zeron_proto::SETTINGS_BOT_ID)
-            }
+            | CREATE_SUBBOT | CONFIGURE_SUBBOT | SET_ROLE_BINDING | LIST_ROLE_BINDINGS
+            | GET_SUBBOT | LINK_BOT_PROJECT | UNLINK_BOT_PROJECT | LIST_BOT_MODELS
+            | READ_BOT_SETTINGS => own == Some(zeron_proto::SETTINGS_BOT_ID),
             _ => true,
         })
         .collect();
@@ -390,7 +392,9 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
         | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | SET_BOT_MODEL_DEFAULT_TOOL
-        | CREATE_SUBBOT | CONFIGURE_SUBBOT | SET_ROLE_BINDING => IN_SETTINGS_BOT,
+        | CREATE_SUBBOT | CONFIGURE_SUBBOT | SET_ROLE_BINDING | LIST_ROLE_BINDINGS
+        | GET_SUBBOT | LINK_BOT_PROJECT | UNLINK_BOT_PROJECT | LIST_BOT_MODELS
+        | READ_BOT_SETTINGS => IN_SETTINGS_BOT,
         _ => return None,
     })
 }
@@ -484,7 +488,7 @@ fn subbot_tools() -> Vec<ToolDef> {
                 "properties": {
                     "role": { "type": "string", "description": "The role, one word, as the workflow template names it — `implementer`, `reviewer`, …" },
                     "bot": { "type": "string", "description": "The bot this is an override for, by id or exact name. Omit for the account's answer, which every bot inherits." },
-                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name. Omit (with nothing else named) to clear it, so each acting bot's own worker answers." },
+                    "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name, or `worker` to clear it. Omit to keep the identity; `clearSubbot` takes it away explicitly." },
                     "harness": { "type": "string", "description": "Give the role a model: the agent it runs on (see list_models), with `model` and `reasoning`." },
                     "model": { "type": "string", "description": "A model id that agent declares; requires `harness`." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers; requires `harness`." },
@@ -495,6 +499,16 @@ fn subbot_tools() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
+            name: LIST_ROLE_BINDINGS,
+            description: LIST_ROLE_BINDINGS_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "A bot whose view to read, by id or exact name. Omit for the account's bindings." }
+                }
+            }),
+        },
+        ToolDef {
             name: LIST_SUBBOTS,
             description: LIST_SUBBOTS_DESCRIPTION,
             input_schema: json!({
@@ -502,6 +516,18 @@ fn subbot_tools() -> Vec<ToolDef> {
                 "properties": {
                     "bot": { "type": "string", "description": "A bot whose list to read, by id or name. Omitted is the caller's." }
                 }
+            }),
+        },
+        ToolDef {
+            name: GET_SUBBOT,
+            description: GET_SUBBOT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "subbot": { "type": "string", "description": "The subbot's id, unique name, `<botId>:worker`, or `worker` with `bot`." },
+                    "bot": { "type": "string", "description": "Qualifies a bare `worker`, or scopes the lookup to one bot by id or exact name." }
+                },
+                "required": ["subbot"]
             }),
         },
     ]
@@ -1116,6 +1142,47 @@ fn catalog() -> Vec<ToolDef> {
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
+            name: LIST_BOT_MODELS,
+            description: LIST_BOT_MODELS_DESCRIPTION,
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: READ_BOT_SETTINGS,
+            description: READ_BOT_SETTINGS_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "The bot's id, prefix or exact name; omitted is Settings itself." },
+                    "includeAvailable": { "type": "boolean", "description": "Default false (light read); true also lists the device's shared skills and MCP servers." }
+                }
+            }),
+        },
+        ToolDef {
+            name: LINK_BOT_PROJECT,
+            description: LINK_BOT_PROJECT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "The bot to link, by id or exact name." },
+                    "project": { "type": "string", "description": "Project id, unique id prefix, or exact name (`list_projects`)." },
+                    "role": { "type": "string", "description": "What the bot is to this project, one short line; omit to clear the role." }
+                },
+                "required": ["bot", "project"]
+            }),
+        },
+        ToolDef {
+            name: UNLINK_BOT_PROJECT,
+            description: UNLINK_BOT_PROJECT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "bot": { "type": "string", "description": "The bot to unlink, by id or exact name." },
+                    "project": { "type": "string", "description": "Project id, unique id prefix, or exact name." }
+                },
+                "required": ["bot", "project"]
+            }),
+        },
+        ToolDef {
             name: SET_BOT_MODEL_DEFAULT_TOOL,
             description: SET_BOT_MODEL_DEFAULT_DESCRIPTION,
             input_schema: json!({
@@ -1137,7 +1204,8 @@ fn catalog() -> Vec<ToolDef> {
                     "bot": { "type": "string", "description": "The bot's id, a unique id prefix, or its exact name. Omit it for yourself (the settings bot)." },
                     "harness": { "type": "string", "description": "The agent it should run on. Omit it to read the current binding and change nothing." },
                     "model": { "type": "string", "description": "A model id that harness declares; omit it to pin no model, so the device's shared bot default (see read_bot_model_default) answers before the harness's own default." },
-                    "reasoning": { "type": "string", "description": "An effort level the model offers." }
+                    "reasoning": { "type": "string", "description": "An effort level the model offers." },
+                    "includeAvailable": { "type": "boolean", "description": "Default true; false leaves the device-wide skill and MCP server listings out of the read reply." }
                 }
             }),
         },
@@ -1157,7 +1225,8 @@ fn catalog() -> Vec<ToolDef> {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "The MCP server ids (list_mcp_servers) this bot may use — the whole set. Omit it to leave the servers alone; pass an empty list to detach every one."
-                    }
+                    },
+                    "includeAvailable": { "type": "boolean", "description": "Default true; false leaves the device-wide skill and MCP server listings out of the read reply." }
                 }
             }),
         },
@@ -1305,9 +1374,9 @@ Add a folder on this device as a project. It appears in the person's project lis
 pickers like any other project, and the row records which chat added it. The folder must already \
 exist, its path absolute, and it must not be a project yet (a folder that already is one is \
 answered with that project, `alreadyRegistered: true`). A bot's own conversation that adds a project \
-gets it linked in the same call, so its threads can work there. This is the one project change an \
-agent may make: removing a project, moving one, Cloud projects, and linking or unlinking a project \
-that was not just registered are the person's, in Crosspond. Tell the person the project's name and \
+gets it linked in the same call, so its threads can work there. Removing a project, moving one, \
+Cloud projects, and linking or unlinking an existing project stay the person's in Crosspond, except \
+Settings may link or unlink from its own conversation. Tell the person the project's name and \
 folder after adding it; never call this to re-add a folder already on their list.";
 const MESSAGE_BOT: &str = "message_bot";
 
@@ -1347,22 +1416,24 @@ to remove it. Applies from the next turn to unpinned bots only; pinned bots keep
 
 const CONFIGURE_BOT_MODEL_DESCRIPTION: &str = "\
 Read or change the model a bot runs on: its harness, an optional model id, an optional effort level. \
-Without `harness` it only reads, and answers the current binding. A change applies to the bot and to \
-its conversation at once, so its next turn is the new one. A binding with no model pins nothing: that \
-bot's turns run the device's shared bot default (see read_bot_model_default) and only then the \
-harness's own default. Only what the harness declares is accepted (see list_models): never guess a \
-model id, and report a refusal as it is.";
+Without `harness` it only reads, and answers the current binding and settings (pass \
+`includeAvailable: false` to leave the device-wide skill and MCP lists out of the reply). A change \
+applies to the bot and to its conversation at once, so its next turn is the new one. A binding with \
+no model pins nothing: that bot's turns run the device's shared bot default (see \
+read_bot_model_default) and only then the harness's own default. Only what the harness declares is \
+accepted (see list_models): never guess a model id, and report a refusal as it is.";
 
 const CONFIGURE_BOT_CAPABILITIES_DESCRIPTION: &str = "\
 Read which skills and MCP servers a bot holds, or change either set. Both are per bot and both are \
 written whole: what you pass replaces the set, so pass everything the bot should keep. Without \
-`skills` and without `mcpServers` it only reads. A bot's skills are a shared library a person \
-maintains (see list_shared_skills) plus whatever it keeps privately in its own folder, and its MCP \
-servers are registered once for the device and attached per bot (see list_mcp_servers): attaching \
-one is what gives that bot those tools, and a bot with none attached has no external MCP tools at \
-all. Say what the bot actually got — `skills.missing`, `skills.shadowed` and \
-`mcpServers.effective` say what a run would really hold. Never put a token, key or password in \
-this call: a server is authorized where it is registered, and a bot never carries a secret.";
+`skills` and without `mcpServers` it only reads; pass `includeAvailable: false` to leave the \
+device-wide lists out of the reply. A bot's skills are a shared library a person maintains (see \
+list_shared_skills) plus whatever it keeps privately in its own folder, and its MCP servers are \
+registered once for the device and attached per bot (see list_mcp_servers): attaching one is what \
+gives that bot those tools, and a bot with none attached has no external MCP tools at all. Say what \
+the bot actually got — `skills.missing`, `skills.shadowed` and `mcpServers.effective` say what a \
+run would really hold. Never put a token, key or password in this call: a server is authorized \
+where it is registered, and a bot never carries a secret.";
 
 const LIST_SHARED_SKILLS_DESCRIPTION: &str = "\
 The shared skill library on this device: each entry's id, the name and description its SKILL.md \
@@ -1401,10 +1472,21 @@ const SET_ROLE_BINDING_DESCRIPTION: &str = "\
 Say who fills one workflow role — `implementer`, `reviewer`, … — and what it runs. Without `bot` \
 the answer is the account's, which every bot inherits; with `bot` it is that bot's override, so one \
 bot's implementer can run another model without touching any other bot. Who acts (`subbot`) and \
-what it runs (`harness`, `model`, `reasoning`) are separate: name either, or both. A role with no \
-model of its own runs the bot's **thread model** — what a thread that names no role runs — and a \
-role with no subbot runs the acting bot's `worker`. `clearSubbot` / `clearModel` take one fact \
-away and leave the other. This is the step that makes \"a bot that develops\" actually work.";
+what it runs (`harness`, `model`, `reasoning`) are separate: name either, or both. Omitting both \
+(and both clear flags) changes nothing and answers the current roles — omission is never a clear; \
+`clearSubbot` / `clearModel` take one fact away explicitly, and naming `worker` clears the identity. \
+A role with no model of its own runs the bot's **thread model**, and a role with no subbot runs the \
+acting bot's `worker`. Read with `list_role_bindings` before changing.";
+
+const LIST_ROLE_BINDINGS_DESCRIPTION: &str = "\
+Read workflow-role bindings (id, subbot, model, templates) without changing anything. Without `bot` \
+it is the account's answer every bot inherits; with `bot` each role also shows that bot's override \
+and what a run resolves to (`resolved`, `resolvedError`). Omitted fields mean inherited, not cleared.";
+
+const GET_SUBBOT_DESCRIPTION: &str = "\
+Read one subbot's current row instead of the whole list: id, name, description, scope, owner, \
+device, model, memory, skills, MCP servers, readOnly and whether it is retired. Name it by id, unique \
+name, `<botId>:worker`, or `worker` with `bot`. Read-only.";
 
 const LIST_SUBBOTS_DESCRIPTION: &str = "\
 Subbots a bot may use (id, name, description, scope, owner, device, model, memory, skills, \
@@ -1415,6 +1497,29 @@ const LIST_BOTS_DESCRIPTION: &str = "\
 The other Crosspond bots in this workspace: id (the address), name, whether it is archived (an \
 archived bot takes no turns), and whether its turns run on this device (mail reaches only those). \
 The person reads every bot-to-bot exchange.";
+
+const LIST_BOT_MODELS_DESCRIPTION: &str = "\
+Every bot's model binding in one light read: id, name, archived, deviceId, backend and `pinned` \
+(whether it pins its own model). No skill library or MCP server snapshot is included; a bot with \
+pinned:false runs the device's shared bot default first.";
+
+const READ_BOT_SETTINGS_DESCRIPTION: &str = "\
+One bot's configuration, light by default: binding, projects, threadLimits (bot overrides, device \
+defaults and resolved numbers), sendMode (bot, device and resolved), archived/archivedAt, skills and \
+MCP servers it holds. Thread limits, send mode and archive are read-only here — they are the \
+person's settings and change only in Crosspond's Settings. `includeAvailable`: true adds the \
+device-wide skill and MCP server lists; false (default) omits them.";
+
+const LINK_BOT_PROJECT_DESCRIPTION: &str = "\
+Link an existing project (`list_projects`) to a bot so its threads may work in that checkout. Only \
+the settings bot's conversation may do this; other bots cannot. Linking widens where the bot's \
+threads run, so confirm the bot and project with the person first. Idempotent: linking again updates \
+the role. Threads already running keep their folder.";
+
+const UNLINK_BOT_PROJECT_DESCRIPTION: &str = "\
+Remove a project link from a bot. Only the settings bot's conversation may do this; it takes away \
+where new threads of that bot may work. Confirm with the person first. Threads already running keep \
+their folder and recorded workspace; only new threads lose the choice.";
 
 const MESSAGE_BOT_DESCRIPTION: &str = "\
 Write to one other bot, in your own words, in one of **its** chats: how a bot hands work to one \
@@ -2344,7 +2449,13 @@ impl Tools {
             CREATE_SUBBOT => self.create_subbot(parse(args)?).await,
             CONFIGURE_SUBBOT => self.configure_subbot(parse(args)?).await,
             SET_ROLE_BINDING => self.set_role_binding(parse(args)?).await,
+            LIST_ROLE_BINDINGS => self.list_role_bindings(parse(args)?).await,
             LIST_SUBBOTS => self.list_subbots(parse(args)?).await,
+            GET_SUBBOT => self.get_subbot(parse(args)?).await,
+            LINK_BOT_PROJECT => self.link_bot_project(parse(args)?).await,
+            UNLINK_BOT_PROJECT => self.unlink_bot_project(parse(args)?).await,
+            LIST_BOT_MODELS => self.list_bot_models().await,
+            READ_BOT_SETTINGS => self.read_bot_settings(parse(args)?).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,
@@ -4475,11 +4586,49 @@ mod tests {
                         "topics": ["deploys.md", "pond.md"],
                     }))
                 }
-                methods::LIST_BOTS => RpcReply::Value(json!({ "bots": [
-                    { "id": "ada", "name": "Ada", "archived": false, "deviceId": "dev-local", "local": true },
-                    { "id": "bo", "name": "Bo", "archived": false, "deviceId": "dev-local", "local": true },
-                    { "id": "cy", "name": "Cy", "archived": true, "deviceId": "dev-local", "local": true },
-                ]})),
+                methods::LIST_BOTS => {
+                    self.reads.lock().unwrap().push((method.into(), params.clone()));
+                    let include = params["includeBackend"] == json!(true);
+                    let mut bots = json!([
+                        { "id": "ada", "name": "Ada", "archived": false, "deviceId": "dev-local", "local": true },
+                        { "id": "bo", "name": "Bo", "archived": false, "deviceId": "dev-local", "local": true },
+                        { "id": "cy", "name": "Cy", "archived": true, "deviceId": "dev-local", "local": true },
+                    ]);
+                    if include {
+                        let rows = bots.as_array_mut().unwrap();
+                        rows[0]["backend"] = json!({ "harness": "mock", "model": "mock-1", "reasoning": null });
+                        rows[0]["pinned"] = json!(true);
+                        rows[1]["backend"] = json!({ "harness": "mock", "model": null, "reasoning": null });
+                        rows[1]["pinned"] = json!(false);
+                        rows[2]["backend"] = json!({ "harness": "mock", "model": "mock-1", "reasoning": null });
+                        rows[2]["pinned"] = json!(true);
+                    }
+                    RpcReply::Value(json!({ "bots": bots }))
+                }
+                methods::LIST_ROLE_BINDINGS => {
+                    self.reads.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({ "roles": [{
+                        "role": "implementer",
+                        "subbotId": "sub-reviewer",
+                        "model": null,
+                        "templates": ["development"],
+                    }] }))
+                }
+                methods::LINK_BOT_PROJECT | methods::UNLINK_BOT_PROJECT => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    let linked = method == methods::LINK_BOT_PROJECT;
+                    RpcReply::Value(json!({
+                        "id": params["botId"],
+                        "projects": if linked {
+                            json!([{
+                                "spaceId": "space-1",
+                                "role": params.get("role").cloned().unwrap_or(Value::Null),
+                            }])
+                        } else {
+                            json!([])
+                        },
+                    }))
+                }
                 methods::LIST_SUBBOTS => {
                     self.reads.lock().unwrap().push((method.into(), params.clone()));
                     RpcReply::Value(json!({ "subbots": [
@@ -4628,15 +4777,49 @@ mod tests {
                         "ada" => ("ada", "Ada"),
                         other => (other, other),
                     };
+                    let include = params
+                        .get("includeAvailable")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let mut skills = json!({
+                        "attached": [],
+                        "private": [],
+                        "missing": [],
+                        "shadowed": [],
+                    });
+                    let mut mcp = json!({
+                        "attached": [],
+                        "missing": [],
+                        "effective": [],
+                    });
+                    if include {
+                        skills["available"] = json!([]);
+                        skills["root"] = json!("/tmp/skills");
+                        mcp["available"] = json!([]);
+                        mcp["native"] = json!([]);
+                    }
                     RpcReply::Value(json!({
                         "id": id,
                         "name": name,
                         "archived": false,
+                        "archivedAt": null,
                         "local": true,
                         "settings": id == "settings",
                         "backend": { "harness": "mock", "model": "mock-1" },
                         "conversationChatId": format!("{id}-chat"),
                         "projects": [],
+                        "threadLimits": {
+                            "bot": { "openPerBot": 2 },
+                            "device": { "openPerBot": 4, "maxPerTask": 10 },
+                            "resolved": { "openPerBot": 2, "maxPerTask": 10 },
+                        },
+                        "sendMode": {
+                            "bot": "steer",
+                            "device": "queue",
+                            "resolved": "steer",
+                        },
+                        "skills": skills,
+                        "mcpServers": mcp,
                     }))
                 }
                 methods::RENAME_BOT => {
@@ -6217,6 +6400,11 @@ mod tests {
                 .find(|(method, _)| method == methods::SET_ROLE_BINDING)
                 .expect("SetRoleBinding");
             assert!(params.get("subbot").is_none(), "{worker}: {params}");
+            assert_eq!(
+                params["clearSubbot"],
+                json!(true),
+                "naming a worker clears explicitly: {worker}: {params}"
+            );
         }
         let error = tools
             .call(
@@ -6227,12 +6415,110 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("no such subbot"), "{error}");
 
+        // Issue #608: a role-only call changes nothing and reads the roles
+        // instead of silently clearing the identity; clearing needs the flag.
+        {
+            let writes_before = world.writes.lock().unwrap().len();
+            let read_only = tools
+                .call(SET_ROLE_BINDING, json!({ "role": "implementer" }))
+                .await
+                .expect("role-only call reads");
+            assert_eq!(read_only["roles"][0]["subbotId"], json!("sub-reviewer"), "{read_only}");
+            assert!(
+                read_only["note"].as_str().unwrap_or_default().contains("Nothing changed"),
+                "{read_only}"
+            );
+            assert_eq!(
+                world.writes.lock().unwrap().len(),
+                writes_before,
+                "role-only call must not write"
+            );
+            let reads = world.reads.lock().unwrap();
+            assert!(
+                reads.iter().rev().any(|(method, _)| method == methods::LIST_ROLE_BINDINGS),
+                "role-only call reads through ListRoleBindings: {reads:?}"
+            );
+        }
+        // The explicit role-binding read tool, account and one-bot views.
+        let listed = tools
+            .call(LIST_ROLE_BINDINGS, json!({}))
+            .await
+            .expect("list_role_bindings");
+        assert_eq!(listed["roles"][0]["role"], json!("implementer"), "{listed}");
+        let by_bot = tools
+            .call(LIST_ROLE_BINDINGS, json!({ "bot": "Ada" }))
+            .await
+            .expect("list_role_bindings for one bot");
+        assert_eq!(by_bot["roles"][0]["subbotId"], json!("sub-reviewer"), "{by_bot}");
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::LIST_ROLE_BINDINGS)
+                .expect("ListRoleBindings");
+            assert_eq!(params["bot"], json!("ada"), "{params}");
+        }
+        // Explicit clearModel only sends that flag and leaves identity alone.
+        tools
+            .call(SET_ROLE_BINDING, json!({ "role": "implementer", "clearModel": true }))
+            .await
+            .expect("clear model explicitly");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (_, params) = writes
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::SET_ROLE_BINDING)
+                .expect("SetRoleBinding");
+            assert_eq!(params["clearModel"], json!(true), "{params}");
+            assert!(params.get("clearSubbot").is_none(), "{params}");
+        }
+        let error = tools
+            .call(
+                SET_ROLE_BINDING,
+                json!({ "role": "implementer", "subbot": "Tester", "clearSubbot": true }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("two things"), "{error}");
+
         // And the list, for one bot.
         let listed = tools
             .call(LIST_SUBBOTS, json!({ "bot": "Ada" }))
             .await
             .expect("list_subbots");
         assert_eq!(listed["subbots"][0]["id"], json!("sub-reviewer"));
+
+        // Issue #609: one subbot by id/name/worker, from Settings.
+        for (args, expected) in [
+            (json!({ "subbot": "Tester", "bot": "Ada" }), "sub-reviewer"),
+            (json!({ "subbot": "sub-reviewer" }), "sub-reviewer"),
+            (json!({ "subbot": "worker", "bot": "Ada" }), "ada:worker"),
+            (json!({ "subbot": "ada:worker" }), "ada:worker"),
+        ] {
+            let single = tools.call(GET_SUBBOT, args.clone()).await.expect("get_subbot");
+            assert_eq!(single["subbot"]["id"], json!(expected), "{args}: {single}");
+            assert!(single.get("subbots").is_none(), "one row, not the list: {single}");
+        }
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::LIST_SUBBOTS)
+                .expect("ListSubbots");
+            assert_eq!(
+                params["botId"],
+                json!("ada"),
+                "<botId>:worker scopes the listing to that bot: {params}"
+            );
+        }
+        let error = tools
+            .call(GET_SUBBOT, json!({ "subbot": "Nobody", "bot": "Ada" }))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("no such subbot"), "{error}");
     }
 
     /// Issue #240: the review tool waits for the verdict of the stage the run
@@ -6476,6 +6762,167 @@ mod tests {
             assert_eq!(method, methods::SET_BOT_MODEL_DEFAULT);
             assert!(params["backend"].is_null(), "clear sends no backend: {params}");
         }
+    }
+
+    /// Issues #610/#611/#612: the settings bot reads light bot settings and
+    /// links/unlinks existing projects from its own conversation only; the
+    /// writes for limits, send mode and archive stay absent.
+    #[tokio::test]
+    async fn settings_reads_light_bot_settings_and_links_projects_only_from_settings() {
+        let world = Arc::new(World::default());
+        let other = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("ada-chat".into()),
+                bot_id: Some("ada".into()),
+                ..Default::default()
+            },
+        );
+        let plain = agent_tools(world.clone(), origin("chat-alpha-1"));
+        for tools in [&other, &plain] {
+            for name in [
+                LIST_ROLE_BINDINGS,
+                GET_SUBBOT,
+                LINK_BOT_PROJECT,
+                UNLINK_BOT_PROJECT,
+                LIST_BOT_MODELS,
+                READ_BOT_SETTINGS,
+            ] {
+                assert!(!tools.has(name), "{name} is the settings bot's");
+            }
+        }
+
+        let settings = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("settings-chat".into()),
+                bot_id: Some(zeron_proto::SETTINGS_BOT_ID.into()),
+                ..Default::default()
+            },
+        );
+        for name in [
+            LIST_ROLE_BINDINGS,
+            GET_SUBBOT,
+            LINK_BOT_PROJECT,
+            UNLINK_BOT_PROJECT,
+            LIST_BOT_MODELS,
+            READ_BOT_SETTINGS,
+        ] {
+            assert!(settings.has(name), "{name} is offered to Settings");
+        }
+        // No write tools for thread limits, send mode or bot archive (issue #612).
+        for name in [
+            "set_bot_thread_limits",
+            "set_thread_limits",
+            "set_bot_send_mode",
+            "set_send_mode",
+            "set_bot_archived",
+        ] {
+            assert!(!settings.has(name), "{name} stays the person's");
+            assert!(!other.has(name), "{name} stays the person's");
+        }
+
+        // Issue #611: the light all-bots model list carries backend + pinned
+        // and asks ListBots for includeBackend.
+        let models = settings.call(LIST_BOT_MODELS, json!({})).await.expect("list_bot_models");
+        assert_eq!(models["bots"][0]["id"], json!("ada"), "{models}");
+        assert_eq!(models["bots"][0]["backend"]["model"], json!("mock-1"), "{models}");
+        assert_eq!(models["bots"][0]["pinned"], json!(true), "{models}");
+        assert_eq!(models["bots"][1]["pinned"], json!(false), "{models}");
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::LIST_BOTS)
+                .expect("ListBots");
+            assert_eq!(params["includeBackend"], json!(true), "{params}");
+        }
+
+        // Issues #611/#612: one light read of a bot's settings carries limits,
+        // send mode and archive without the device-wide available lists, and
+        // says the writes are the person's.
+        let read = settings
+            .call(READ_BOT_SETTINGS, json!({ "bot": "ada" }))
+            .await
+            .expect("read_bot_settings");
+        assert_eq!(read["bot"]["threadLimits"]["resolved"]["openPerBot"], json!(2), "{read}");
+        assert_eq!(read["bot"]["sendMode"]["resolved"], json!("steer"), "{read}");
+        assert!(read["bot"]["skills"].get("available").is_none(), "{read}");
+        assert!(read["bot"]["mcpServers"].get("available").is_none(), "{read}");
+        let note = read["note"].as_str().unwrap_or_default();
+        assert!(note.contains("Read-only") && note.contains("person's"), "{note}");
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::BOT_SETTINGS)
+                .expect("BotSettings");
+            assert_eq!(params["includeAvailable"], json!(false), "{params}");
+        }
+        let full = settings
+            .call(READ_BOT_SETTINGS, json!({ "bot": "ada", "includeAvailable": true }))
+            .await
+            .expect("read_bot_settings with available");
+        assert!(full["bot"]["skills"]["available"].is_array(), "{full}");
+        assert!(full["bot"]["mcpServers"]["available"].is_array(), "{full}");
+
+        // configure_bot_model's read can drop available too.
+        let read_model = settings
+            .call(CONFIGURE_BOT_MODEL, json!({ "bot": "ada", "includeAvailable": false }))
+            .await
+            .expect("configure_bot_model read");
+        assert!(read_model["bot"]["skills"].get("available").is_none(), "{read_model}");
+        {
+            let reads = world.reads.lock().unwrap();
+            let (_, params) = reads
+                .iter()
+                .rev()
+                .find(|(method, _)| method == methods::BOT_SETTINGS)
+                .expect("BotSettings");
+            assert_eq!(params["includeAvailable"], json!(false), "{params}");
+        }
+
+        // Issue #610: link and unlink go through the engine methods with the
+        // bot id resolved, and say the caller pin.
+        let linked = settings
+            .call(
+                LINK_BOT_PROJECT,
+                json!({ "bot": "Ada", "project": "space-1", "role": "the pond" }),
+            )
+            .await
+            .expect("link_bot_project");
+        assert_eq!(linked["bot"]["id"], json!("ada"), "{linked}");
+        assert!(
+            linked["note"].as_str().unwrap_or_default().contains("Only the settings bot"),
+            "{linked}"
+        );
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::LINK_BOT_PROJECT);
+            assert_eq!(params["botId"], json!("ada"), "{params}");
+            assert_eq!(params["project"], json!("space-1"), "{params}");
+            assert_eq!(params["role"], json!("the pond"), "{params}");
+        }
+        let unlinked = settings
+            .call(UNLINK_BOT_PROJECT, json!({ "bot": "Ada", "project": "space-1" }))
+            .await
+            .expect("unlink_bot_project");
+        assert_eq!(unlinked["bot"]["id"], json!("ada"), "{unlinked}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().unwrap();
+            assert_eq!(method, methods::UNLINK_BOT_PROJECT);
+            assert_eq!(params["botId"], json!("ada"), "{params}");
+            assert_eq!(params["project"], json!("space-1"), "{params}");
+        }
+        let refused = settings
+            .call(LINK_BOT_PROJECT, json!({ "bot": "Ada", "project": " " }))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("project"), "{refused}");
     }
 
     /// Issue #108: what a harness reads before it creates a bot. The schema may

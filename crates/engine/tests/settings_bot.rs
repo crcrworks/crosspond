@@ -1257,3 +1257,244 @@ async fn a_bot_that_registers_a_project_is_linked_to_it() {
 
     rig.core.shutdown().await;
 }
+
+/// Issue #610: linking and unlinking an existing project is the person's
+/// judgement, opened only to the settings bot's own conversation — the engine
+/// pins that caller, and another bot or a plain chat is refused by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_settings_conversation_links_and_unlinks_existing_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "harness": "mock" }),
+        )
+        .await
+        .expect("newBot");
+    let ada_id = made["id"].as_str().unwrap().to_string();
+    let ada_chat = made["conversationChatId"].as_str().unwrap().to_string();
+    let pond = dir.path().join("pond");
+    std::fs::create_dir_all(&pond).unwrap();
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "createSpace", "spaceId": "space-pond",
+            "deviceId": rig.core.device_id, "path": pond.to_string_lossy(),
+            "gitDetected": false }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::MUTATE,
+        json!({ "op": "createChat", "chatId": "plain-chat",
+            "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" } }),
+    )
+    .await
+    .expect("createChat");
+
+    // Another bot's conversation and a plain chat: refused by name, and the
+    // row is unchanged.
+    for chat in [ada_chat.as_str(), "plain-chat"] {
+        for (method, params) in [
+            (
+                methods::LINK_BOT_PROJECT,
+                json!({ "botId": ada_id, "project": "space-pond", "role": "the pond" }),
+            ),
+            (
+                methods::UNLINK_BOT_PROJECT,
+                json!({ "botId": ada_id, "project": "space-pond" }),
+            ),
+        ] {
+            let error = rig
+                .as_agent(chat, method, params)
+                .await
+                .expect_err("only the settings conversation changes project links");
+            assert!(
+                error.to_lowercase().contains("settings"),
+                "{chat} {method}: {error}"
+            );
+        }
+    }
+    let ada = rig.core.workspace.bot(&ada_id).unwrap().unwrap();
+    assert!(ada.projects.is_empty(), "no refused call wrote a link: {ada:#?}");
+
+    // The settings conversation may link and unlink; the app keeps its own
+    // footing too.
+    let linked = rig
+        .as_agent(
+            &settings_chat,
+            methods::LINK_BOT_PROJECT,
+            json!({ "botId": ada_id, "project": "space-pond", "role": "the pond" }),
+        )
+        .await
+        .expect("Settings links the project");
+    assert_eq!(linked["projects"][0]["spaceId"], json!("space-pond"), "{linked}");
+    assert_eq!(linked["projects"][0]["role"], json!("the pond"), "{linked}");
+    let unlinked = rig
+        .as_agent(
+            &settings_chat,
+            methods::UNLINK_BOT_PROJECT,
+            json!({ "botId": ada_id, "project": "space-pond" }),
+        )
+        .await
+        .expect("Settings unlinks the project");
+    assert!(
+        unlinked
+            .get("projects")
+            .and_then(serde_json::Value::as_array)
+            .is_none_or(|links| links.is_empty()),
+        "{unlinked}"
+    );
+    let ada = rig.core.workspace.bot(&ada_id).unwrap().unwrap();
+    assert!(ada.projects.is_empty(), "{ada:#?}");
+
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": ada_id, "project": "space-pond" }),
+    )
+    .await
+    .expect("the app links as before");
+    rig.rpc(
+        methods::UNLINK_BOT_PROJECT,
+        json!({ "botId": ada_id, "project": "space-pond" }),
+    )
+    .await
+    .expect("the app unlinks as before");
+
+    rig.core.shutdown().await;
+}
+
+/// Issues #611/#612: `BotSettings` carries the bot's thread limits, send mode
+/// and archive state with the device and resolved tiers, and `includeAvailable:
+/// false` drops the device-wide skill and MCP server lists; `ListBots` with
+/// `includeBackend` is the light all-bots model listing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bot_settings_reads_limits_send_mode_archive_and_can_be_light() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({ "name": "Ada", "harness": "mock", "model": "mock-1" }),
+        )
+        .await
+        .expect("newBot");
+    let ada_id = made["id"].as_str().unwrap().to_string();
+
+    rig.rpc(
+        methods::SET_THREAD_LIMITS,
+        json!({ "settings": { "openPerBot": 4, "maxPerTask": 10 } }),
+    )
+    .await
+    .expect("device thread limits");
+    rig.rpc(methods::SET_SEND_MODE, json!({ "mode": "queue" }))
+        .await
+        .expect("device send mode");
+    rig.rpc(
+        methods::SET_BOT_THREAD_LIMITS,
+        json!({ "botId": ada_id, "openPerBot": 2 }),
+    )
+    .await
+    .expect("bot thread limit override");
+    rig.rpc(
+        methods::SET_BOT_SEND_MODE,
+        json!({ "botId": ada_id, "mode": "steer" }),
+    )
+    .await
+    .expect("bot send mode override");
+    rig.rpc(
+        methods::SET_BOT_ARCHIVED,
+        json!({ "botId": ada_id, "archived": true }),
+    )
+    .await
+    .expect("archive");
+
+    let light = rig
+        .as_agent(
+            &settings_chat,
+            methods::BOT_SETTINGS,
+            json!({ "bot": "Ada", "includeAvailable": false }),
+        )
+        .await
+        .expect("light botSettings");
+    assert_eq!(light["archived"], json!(true), "{light}");
+    assert!(light["archivedAt"].is_string(), "{light}");
+    assert_eq!(light["threadLimits"]["bot"]["openPerBot"], json!(2), "{light}");
+    assert!(light["threadLimits"]["bot"].get("maxPerTask").is_none(), "{light}");
+    assert_eq!(light["threadLimits"]["device"]["openPerBot"], json!(4), "{light}");
+    assert_eq!(light["threadLimits"]["device"]["maxPerTask"], json!(10), "{light}");
+    assert_eq!(light["threadLimits"]["resolved"]["openPerBot"], json!(2), "{light}");
+    assert_eq!(light["threadLimits"]["resolved"]["maxPerTask"], json!(10), "{light}");
+    assert_eq!(light["sendMode"]["bot"], json!("steer"), "{light}");
+    assert_eq!(light["sendMode"]["device"], json!("queue"), "{light}");
+    assert_eq!(light["sendMode"]["resolved"], json!("steer"), "{light}");
+    assert!(light["skills"].get("available").is_none(), "light read drops the skill library: {light}");
+    assert!(light["skills"].get("root").is_none(), "{light}");
+    assert!(light["mcpServers"].get("available").is_none(), "light read drops the MCP snapshot: {light}");
+    assert!(light["mcpServers"].get("native").is_none(), "{light}");
+    assert!(light["skills"]["attached"].is_array(), "{light}");
+    assert!(light["mcpServers"]["effective"].is_array(), "{light}");
+
+    let full = rig
+        .as_agent(
+            &settings_chat,
+            methods::BOT_SETTINGS,
+            json!({ "bot": "Ada" }),
+        )
+        .await
+        .expect("full botSettings");
+    assert!(full["skills"]["available"].is_array(), "{full}");
+    assert!(full["skills"]["root"].is_string(), "{full}");
+    assert!(full["mcpServers"]["available"].is_array(), "{full}");
+
+    // The light all-bots model list (issue #611) projects backend and pinned
+    // onto ListBots only when asked; the default sender view stays small.
+    let models = rig
+        .as_agent(
+            &settings_chat,
+            methods::LIST_BOTS,
+            json!({ "includeBackend": true }),
+        )
+        .await
+        .expect("listBotModels");
+    let ada = models["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == json!(ada_id))
+        .expect("Ada listed")
+        .clone();
+    assert_eq!(ada["archived"], json!(true), "{models}");
+    assert_eq!(ada["backend"]["harness"], json!("mock"), "{models}");
+    assert_eq!(ada["backend"]["model"], json!("mock-1"), "{models}");
+    assert_eq!(ada["pinned"], json!(true), "{models}");
+    let settings = models["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == json!("settings"))
+        .expect("Settings listed")
+        .clone();
+    assert_eq!(settings["pinned"], json!(false), "{models}");
+
+    let plain = rig
+        .as_agent(&settings_chat, methods::LIST_BOTS, json!({}))
+        .await
+        .expect("listBots default");
+    let ada = plain["bots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bot| bot["id"] == json!(ada_id))
+        .expect("Ada listed")
+        .clone();
+    assert!(ada.get("backend").is_none(), "default list stays small: {plain}");
+    assert!(ada.get("pinned").is_none(), "{plain}");
+
+    rig.core.shutdown().await;
+}

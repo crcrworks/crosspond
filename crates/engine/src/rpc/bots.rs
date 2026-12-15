@@ -1632,26 +1632,44 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "turns": waiting }))
     }
 
-    /// `ListBots {}` → `{bots}`: who an agent may write to. The id (the
-    /// address), the name (how it is spoken of), whether it is archived (an
+    /// `ListBots {includeBackend?}` → `{bots}`: who an agent may write to. The id
+    /// (the address), the name (how it is spoken of), whether it is archived (an
     /// archived bot takes no turns), and the device its turns run on (mail
     /// reaches one whose home is here). Deliberately not the home paths or the
-    /// backend: a sender needs an address, not the bot's insides.
+    /// backend unless `includeBackend` asks: a sender needs an address, not the
+    /// bot's insides, while the settings bot's light model listing asks for
+    /// `backend` and `pinned` (issue #611).
     pub(super) fn list_bots(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
-        let _ = super::parse_params::<serde_json::Map<String, serde_json::Value>>(params)?;
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            include_backend: bool,
+        }
+        let p: Params = super::parse_params(params)?;
         let mut bots = self.workspace.read_bots().map_err(failed)?;
         // Stable order: an agent that lists twice sees the same list.
         bots.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
         let bots: Vec<serde_json::Value> = bots
             .iter()
             .map(|bot| {
-                serde_json::json!({
+                let mut row = serde_json::json!({
                     "id": bot.id,
                     "name": bot.name,
                     "archived": bot.is_archived(),
                     "deviceId": bot.device_id,
                     "local": bot.device_id == self.doc_host.device_id(),
-                })
+                });
+                if p.include_backend {
+                    let pinned = bot
+                        .backend
+                        .model
+                        .as_deref()
+                        .is_some_and(|model| !model.trim().is_empty());
+                    row["backend"] = serde_json::json!(bot.backend);
+                    row["pinned"] = serde_json::json!(pinned);
+                }
+                row
             })
             .collect();
         RpcReply::value(&serde_json::json!({ "bots": bots }))
