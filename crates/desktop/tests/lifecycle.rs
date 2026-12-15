@@ -751,6 +751,17 @@ async fn a_machine_mounts_the_dedicated_cache_and_points_the_toolchains_at_it() 
     let calls = fake.calls();
     assert!(calls.contains("CARGO_HOME=/cache/cargo"), "{calls}");
     assert!(calls.contains("SCCACHE_DIR=/cache/sccache"), "{calls}");
+    // Issue #572: guest cargo output is pinned machine-locally, never the
+    // mounted worktree's target/ (and never the shared cache).
+    assert!(
+        calls.contains("CARGO_TARGET_DIR=/tmp/crosspond-cargo-target"),
+        "{calls}"
+    );
+    assert!(calls.contains("CARGO_INCREMENTAL=0"), "{calls}");
+    assert!(
+        calls.contains("RUSTC_WRAPPER=/usr/local/bin/crosspond-rustc-wrapper"),
+        "{calls}"
+    );
 }
 
 #[tokio::test]
@@ -768,6 +779,21 @@ async fn a_cache_turned_off_is_neither_mounted_nor_exported() {
         .await
         .unwrap();
     assert!(!fake.calls().contains("CARGO_HOME=/cache/cargo"));
+    // The target pin is not cache-gated: with the cache off a guest build
+    // must still not leak into the host worktree's target/.
+    let calls = fake.calls();
+    assert!(
+        calls.contains("CARGO_TARGET_DIR=/tmp/crosspond-cargo-target"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("RUSTC_WRAPPER=/usr/local/bin/crosspond-rustc-wrapper"),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains("SCCACHE_DIR=/cache/sccache"),
+        "the shared sccache dir stays cache-gated: {calls}"
+    );
 }
 
 #[tokio::test]
