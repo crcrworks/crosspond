@@ -2728,105 +2728,123 @@ async fn a_thread_or_a_plain_chat_opens_no_conversation() {
     rig.core.shutdown().await;
 }
 
-/// Issue #455, with #425's constraint: a bot cannot fill the sidebar. The
-/// count cap is on the chats a bot may *hold* — the person's own chats count
-/// toward it, so a bot filling an already-busy bot's row is refused, and it is
-/// refused by name with the number that is enforced.
+/// Issue #652 (ADR 0086): the old twelve-chat count cap is gone. Chats the
+/// person opened count toward the bot's row, and the bot still opens more
+/// past twelve — each one stamped with the calling chat as its opener.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_cannot_hold_more_conversations_than_the_cap() {
+async fn a_bot_opens_more_than_twelve_conversations() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let main = rig.bot_with_instructions("ada", "Be terse.").await;
 
-    // Fill the bot's row to one below the cap with the person's own chats (the
-    // main conversation is the first). A person may open these freely; what
-    // the cap then guards is the bot adding to them unattended.
-    loop {
-        let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
-        let held = rig
-            .core
-            .workspace
-            .read_chats()
-            .unwrap()
-            .iter()
-            .filter(|c| c.is_bot_user_chat_of(&bot))
-            .count();
-        if held >= zeron_proto::MAX_BOT_CHATS - 1 {
-            break;
-        }
-        rig.new_chat("ada").await;
+    // The person fills the row to the old cap (the main conversation is one,
+    // plus these eleven), freely and without any opener stamp.
+    for _ in 0..11 {
+        let chat = rig.new_chat("ada").await;
+        let row = rig.core.workspace.chat(&chat).unwrap().unwrap();
+        assert_eq!(row.created_by_chat_id, None, "a person's chat records no opener");
     }
-
-    // One more is still admitted: the row is one below the cap.
-    let opened = rig
-        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
-        .await
-        .expect("one below the cap is admitted");
-    assert_eq!(opened["created"], json!(true));
-
-    // Now the count bites, and the refusal names the number.
-    let refused = rig
-        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
-        .await
-        .expect_err("a bot at its cap is refused");
-    assert!(
-        refused.contains(&format!("the limit is {}", zeron_proto::MAX_BOT_CHATS)),
-        "{refused}"
-    );
-    assert!(refused.contains("already has"), "{refused}");
-
-    // The person can still open one: the bound is on what a bot does, not on
-    // their own deliberate press.
-    let over = rig.new_chat("ada").await;
-    let row = rig.core.workspace.chat(&over).unwrap().unwrap();
-    assert_eq!(row.created_by_chat_id, None, "a person's chat records no opener");
     let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
-    assert!(row.is_bot_user_chat_of(&bot));
+    let held = rig
+        .core
+        .workspace
+        .read_chats()
+        .unwrap()
+        .iter()
+        .filter(|c| c.is_bot_user_chat_of(&bot))
+        .count();
+    assert_eq!(held, 12, "the row starts at the old cap");
+
+    // The bot opens two more past the old cap: neither is refused, and both
+    // record which chat opened them.
+    for n in 0..2 {
+        let opened = rig
+            .as_agent(
+                &main,
+                methods::NEW_BOT_CONVERSATION,
+                json!({ "title": format!("past the cap {n}") }),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("open {n} past the old cap: {error}"));
+        assert_eq!(opened["created"], json!(true));
+        let chat_id = opened["chatId"].as_str().expect("the new chat's id");
+        let row = rig.core.workspace.chat(chat_id).unwrap().unwrap();
+        assert_eq!(row.created_by_chat_id.as_deref(), Some(main.as_str()));
+        assert!(row.is_bot_user_chat_of(&bot));
+    }
+    let held = rig
+        .core
+        .workspace
+        .read_chats()
+        .unwrap()
+        .iter()
+        .filter(|c| c.is_bot_user_chat_of(&bot))
+        .count();
+    assert_eq!(held, 14, "the bot holds more than twelve conversations");
 
     rig.core.shutdown().await;
 }
 
-/// Issue #455: the rate limit is on what a bot opens *for itself* in a rolling
-/// day, which is the unattended case #425 is about. A bot at its daily limit is
-/// refused by name; a chat the person opened for the same bot on the same day
-/// does not count against it.
+/// Issue #652 (ADR 0086): the old three-a-day rate cap is gone. A bot opens
+/// more than three conversations in the same day, and a person's own chat
+/// neither counts nor blocks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_daily_rate_counts_only_what_the_bot_opened_itself() {
+async fn a_bot_opens_more_than_three_conversations_in_a_day() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let main = rig.bot_with_instructions("ada", "Be terse.").await;
-    // Room under the count cap so the rate is what bites: `CHATS_PER_DAY` is
-    // smaller than `MAX_BOT_CHATS - 1`, so the daily rate is reached first.
 
     // The person opens a chat: it records no opener and never counts.
-    let _persons = rig.new_chat("ada").await;
+    let person = rig.new_chat("ada").await;
+    let row = rig.core.workspace.chat(&person).unwrap().unwrap();
+    assert_eq!(row.created_by_chat_id, None, "a person's chat records no opener");
 
-    for n in 0..zeron_proto::CHATS_PER_DAY {
-        rig.as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
+    // More than the old daily allowance, all in the same day.
+    for n in 0..5 {
+        let opened = rig
+            .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
             .await
             .unwrap_or_else(|error| panic!("open {n} of the day: {error}"));
+        assert_eq!(opened["created"], json!(true));
+        let chat_id = opened["chatId"].as_str().expect("the new chat's id");
+        let row = rig.core.workspace.chat(chat_id).unwrap().unwrap();
+        assert_eq!(row.created_by_chat_id.as_deref(), Some(main.as_str()));
     }
-    let refused = rig
-        .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
-        .await
-        .expect_err("past the daily rate a bot is refused");
-    assert!(
-        refused.contains(&format!("the limit is {}", zeron_proto::CHATS_PER_DAY)),
-        "{refused}"
-    );
-    assert!(refused.contains("hours"), "{refused}");
 
-    // The person can still open one — and it does not reset or consume the
-    // bot's own budget, which is spent against the bot's opens alone.
-    rig.new_chat("ada").await;
-    let refused_again = rig
+    // A retry naming the last chat still returns it instead of adding one.
+    let bot = rig.core.workspace.bot("ada").unwrap().unwrap();
+    let before = rig
+        .core
+        .workspace
+        .read_chats()
+        .unwrap()
+        .iter()
+        .filter(|c| c.is_bot_user_chat_of(&bot))
+        .count();
+    let opened = rig
         .as_agent(&main, methods::NEW_BOT_CONVERSATION, json!({}))
         .await
-        .expect_err("the person's chat did not spend the bot's budget");
-    assert!(
-        refused_again.contains(&format!("the limit is {}", zeron_proto::CHATS_PER_DAY)),
-        "{refused_again}"
-    );
+        .expect("a sixth conversation in the same day");
+    let last = opened["chatId"].as_str().unwrap().to_string();
+    let again = rig
+        .as_agent(
+            &main,
+            methods::NEW_BOT_CONVERSATION,
+            json!({ "chatId": last }),
+        )
+        .await
+        .expect("a retry");
+    assert_eq!(again["chatId"], json!(last));
+    assert_eq!(again["created"], json!(false));
+    let after = rig
+        .core
+        .workspace
+        .read_chats()
+        .unwrap()
+        .iter()
+        .filter(|c| c.is_bot_user_chat_of(&bot))
+        .count();
+    assert_eq!(after, before + 1, "only the sixth call added a chat; the retry added none");
 
     rig.core.shutdown().await;
 }

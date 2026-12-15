@@ -131,11 +131,9 @@ impl Tools {
     ///
     /// No `botId` travels: the engine takes the bot from the conversation that
     /// is calling, so this can never open a chat as another bot, and a chat
-    /// that is not your own conversation is refused by name. The engine also
-    /// bounds it (issue #425): you may hold at most a small number of
-    /// conversations at once and open a few for yourself in a day, and past
-    /// either you are told the number and the reason rather than quietly
-    /// trimmed. A person's own `+` is neither counted nor bounded.
+    /// that is not your own conversation is refused by name. There is no count
+    /// or daily cap (ADR 0086, issue #652), just as a person's own `+` has
+    /// none. A named `chatId` is a retry and returns that chat unchanged.
     pub(super) async fn new_bot_conversation(
         &self,
         args: NewBotConversationArgs,
@@ -160,7 +158,7 @@ impl Tools {
         Ok(json!({
             "chatId": answer["chatId"],
             "created": answer["created"],
-            "note": "A top-level conversation of your own, listed beside your other chats — not a thread (work to hand off is `create_thread`, and its result comes back to the chat that started it), and not where your threads report back. The person talks to you there as they do anywhere. The engine bounds how many you hold and how many you open for yourself in a day. Say which chat you opened and why — this is a new place for the person to read.",
+            "note": "A top-level conversation of your own, listed beside your other chats — not a thread (work to hand off is `create_thread`, and its result comes back to the chat that started it), and not where your threads report back. The person talks to you there as they do anywhere. The engine records which conversation opened it. Say which chat you opened and why — this is a new place for the person to read.",
         }))
     }
 

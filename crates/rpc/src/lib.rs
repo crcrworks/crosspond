@@ -521,11 +521,10 @@ pub mod methods {
     /// the bot's binding and home, and records which chat opened it
     /// (`createdByChatId`, engine-stamped, never the caller's word).
     ///
-    /// Bounded as issue #425 requires: a bot may hold at most
-    /// [`zeron_proto::MAX_BOT_CHATS`] user-facing chats at once and open at
-    /// most [`zeron_proto::CHATS_PER_DAY`] for itself in a rolling day, each
-    /// refused by name with the number actually enforced. A named `chatId` is a
-    /// retry, not a new chat: it is neither created again nor counted.
+    /// There is no count or rate bound (ADR 0086, issue #652): a bot may open
+    /// as many conversations as it needs, just as the person's own `+` may. A
+    /// named `chatId` is a retry, not a new chat: it returns that chat with
+    /// `created: false` instead of creating another.
     pub const NEW_BOT_CONVERSATION: &str = "NewBotConversation";
     /// `GetBotModelDefault {}` → `{backend}`: the device's **shared bot
     /// default** (issue #85) — the binding a bot whose own binding pins no
@@ -1833,10 +1832,9 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::SPAWN_BOT_THREAD
             | methods::LIST_BOT_THREADS
             // A bot opens a new top-level conversation of its own (issue
-            // #455): the engine pins it to the bot whose conversation is
-            // calling, refuses anything that is not one, and bounds it by the
-            // chat count and rate `bot_chat` declares — so an agent can neither
-            // open a chat as another bot nor use this to fill the sidebar.
+            // #455, ADR 0086): the engine pins it to the bot whose conversation
+            // is calling and refuses anything that is not one, so an agent can
+            // never open a chat as another bot. There is no count or daily cap.
             | methods::NEW_BOT_CONVERSATION
             // A bot's own tasks: the containers around the work it hands to
             // those threads (issue #47, ADR 0022). Same gate as the threads

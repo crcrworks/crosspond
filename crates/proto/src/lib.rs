@@ -9,7 +9,6 @@ pub mod annotation;
 pub mod attachment_mentions;
 pub mod authority;
 pub mod automation;
-pub mod bot_chat;
 pub mod bot_inbox;
 pub mod bot_mention;
 pub mod bot_thread;
@@ -52,9 +51,6 @@ pub use authority::*;
 pub use automation::{
     Automation, AutomationRun, AutomationRunStatus, AutomationStatus, EventFilter, ExecutionThread,
     MISSED_GRACE_MINUTES, Trigger, TriggerKind, WhenMissed,
-};
-pub use bot_chat::{
-    BotChatAdmission, CHATS_PER_DAY, CHATS_PER_DAY_WINDOW, MAX_BOT_CHATS, admit_bot_chat,
 };
 pub use bot_thread::{
     BotThreadLimits, LimitRange, MAX_PER_TASK_RANGE, OPEN_PER_BOT_RANGE, ResolvedThreadLimits,

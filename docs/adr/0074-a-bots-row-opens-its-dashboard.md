@@ -186,8 +186,8 @@ then removes the main conversation's role in a later phase.
     unattended path create **zero** chats the person reads, and the one chat
     they may create is per bot by construction. A chat a person reads is still
     made only by a person's own action (`NewBotChat`, the Dashboard's `+`) or by
-    a bot at a person's word through `NewBotConversation`, which keeps its own
-    caps (`MAX_BOT_CHATS`, `CHATS_PER_DAY`, ADR 0076).
+    a bot at a person's word through `NewBotConversation`, which records
+    provenance (`createdByChatId`) and has no count or daily cap (ADR 0086).
 
 13. **`OpenBotConversation` no longer creates anything.** The method is kept for
     older clients: it answers the chat the bot row already names (if it is still

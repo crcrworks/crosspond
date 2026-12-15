@@ -1,9 +1,15 @@
 # 0076 — A bot opens a conversation of its own, bounded
 
-- Status: Accepted
+- Status: Accepted; the bounds in decisions 4 and 5 are **superseded by**
+  [ADR 0086](0086-a-bots-own-conversations-have-no-count-or-daily-cap.md)
+  (issue #652). The method, its bot pinning, and `createdByChatId` provenance
+  (decisions 1–3) stand.
 - Date: 2026-12-08
 - Issue: [#455](https://github.com/crcrworks/crosspond/issues/455) (with the
   constraint from [#425](https://github.com/crcrworks/crosspond/issues/425) §5)
+- Superseded in part by:
+  [0086](0086-a-bots-own-conversations-have-no-count-or-daily-cap.md) —
+  `MAX_BOT_CHATS`, `CHATS_PER_DAY` and their admission are removed
 
 ## Context
 
@@ -48,7 +54,8 @@ shape as the existing per-bot thread caps", with a number a reviewer can read.
    `Space::created_by_chat_id` (ADR 0057) and `CreateSpace`'s stamp. It grants
    nothing; it is how a person reads who made a chat.
 
-4. **Two bounds, of the thread caps' shape, in `crates/proto/src/bot_chat.rs`.**
+4. **~~Two bounds, of the thread caps' shape, in `crates/proto/src/bot_chat.rs`.~~**
+   **Superseded by [ADR 0086](0086-a-bots-own-conversations-have-no-count-or-daily-cap.md) (issue #652): both bounds and the admission module are removed.** The historical decision is kept below.
    - `MAX_BOT_CHATS = 12`: how many user-facing chats one bot may *hold* at
      once, its main conversation included. Past this the chat count is a list
      nobody reads.
@@ -65,17 +72,22 @@ shape as the existing per-bot thread caps", with a number a reviewer can read.
    without being watched; a person pressing `+` is deliberate and visible, which
    is exactly what the bound stands in for.
 
+   **Superseded in part by [ADR 0086](0086-a-bots-own-conversations-have-no-count-or-daily-cap.md) (issue #652):** the person's presses remain unbounded, and bot-opened conversations are now unbounded too; the bound and its asymmetry are gone.
+
 ## Consequences
 
-- A reviewer can answer "how many chats can this bot create in a week?" with
-  `CHATS_PER_DAY × 7` (21), and the sidebar with `MAX_BOT_CHATS` per bot.
+- ~~A reviewer can answer "how many chats can this bot create in a week?" with
+  `CHATS_PER_DAY × 7` (21), and the sidebar with `MAX_BOT_CHATS` per bot.~~
+  Superseded by ADR 0086 (issue #652): neither bound exists.
 - The chat is a normal chat: the person talks to the bot there, and it has its
   own transcript, session and turn order. It is not where a thread reports back
   (that is the chat that started the thread), and it is not the bot's main
   conversation — `conversation_chat_id` does not move.
-- A bot with no free slot under either bound is refused by name and told what to
-  do instead (continue an existing chat, or ask the person to open one).
-- The bound is a constant, not a setting yet: unlike the thread caps (issue
+- ~~A bot with no free slot under either bound is refused by name and told what to
+  do instead (continue an existing chat, or ask the person to open one).~~
+  Superseded by ADR 0086 (issue #652): there is no count or rate refusal.
+- ~~The bound is a constant, not a setting yet: unlike the thread caps (issue
   #406) it is not per-bot or per-device configurable. If the person's own rises
   to need that, it is a setting of the same two-tier shape, added without moving
-  this rule.
+  this rule.~~ Superseded by ADR 0086 (issue #652): there is no bound to
+  configure.

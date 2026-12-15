@@ -683,7 +683,7 @@ where
 /// A bot owns one identity — its home, its memory, its skills, its MCP
 /// servers and its backend — and any number of *user-facing chats*: separate
 /// conversational contexts that all run as that bot, each one started by a
-/// person (or by a bot at a person's word, [`crate::bot_chat`]) and each one
+/// person (or by a bot at a person's word through `NewBotConversation`) and each one
 /// listed under the bot's row. A bot has no "main conversation" any more
 /// (issue #425, Phase 3): its old one survives as an ordinary chat, and
 /// [`Bot::conversation_chat_id`] is legacy metadata nothing routes by.
