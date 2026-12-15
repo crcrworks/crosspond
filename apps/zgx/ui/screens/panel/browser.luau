@@ -1613,11 +1613,28 @@ Page = ui.component(function(props: Props): Node
 	-- The address of the load that failed last (a file's, for its page).
 	local failed_url: string? = nil
 
+	-- The bots' tabs are listed only where a row can open one (issue #563):
+	-- this panel must pass `open_bot` (a panel copy that predates it passes
+	-- none, and its rows would do nothing), and the panel must be a
+	-- conversation's (`session` resolves): a project-only panel has no
+	-- chat for `open_bot` to open the page in, so its rows would do
+	-- nothing either. Without both, the start page is the address and
+	-- "Browse beside the chat" alone — no dead rows.
+	-- (`session` here, not the panel key the panel's `open_bot` resolves
+	-- its chat from: `session` is the tracked prop, so a session arriving
+	-- or going on a mounted Browser changes `chat_id` and this presence
+	-- follows it; the key is a plain prop captured when the Browser was
+	-- made, and in a real mount the two are computed from the same route
+	-- values, so they agree.)
+	local function bot_list_shown(): boolean
+		return props.open_bot ~= nil and chat_id:get() ~= nil
+	end
+
 	-- The page, or the start page before there is one.
 	local content = ui.presence(function(): string
-		return if has_page(web) then "page" else "start"
+		return if has_page(web) then "page" elseif bot_list_shown() then "start:list" else "start"
 	end, function(which: string): Node
-		if which == "start" then
+		if string.sub(which, 1, 5) == "start" then
 			-- (The Browser's new-tab page: where to go, and the pages bots
 			-- have open — one Browser for the person and for the agents,
 			-- issue #561. A thread's Browser lists its own bot tabs alone.)
@@ -1645,11 +1662,11 @@ Page = ui.component(function(props: Props): Node
 							title = ui.t("panel.browser.start.browse_title") :: any,
 							body = ui.t("panel.browser.start.body") :: any,
 						},
-						BotBrowser.List {
+						if which == "start:list" then BotBrowser.List {
 							id = id,
 							scope = if t then t.agent else nil,
 							open_bot = props.open_bot,
-						},
+						} else ui.div {},
 					},
 				},
 			}

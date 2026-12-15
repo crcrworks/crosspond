@@ -413,6 +413,29 @@ dapi.machine, dapi.machines = dex.machine, dex.machines
 
 local Panel = require("@app/screens/panel")
 local Workspace = require("@app/screens/files/workspace")
+-- The zeron-v2 template's copy of the panel (issue #563): mounted in place
+-- of the panel above when `test_panel_v2` is set, so its own wiring (not
+-- the base panel's) is what a test clicks through. Its other modules are
+-- the base app's, as the template inherits them. (A test that asks for
+-- it and gets the base panel instead would pass while proving nothing
+-- about the copy, so below it asserts the copy loaded rather than
+-- falling back silently.)
+local V2Panel: any = nil
+do
+	local ok, found = pcall(function(): any
+		return (require :: any)("@app/templates/zeron-v2/screens/panel")
+	end)
+	if ok then
+		V2Panel = found
+	else
+		print(`zeron-zgx: the zeron-v2 panel didn't load: {found}`)
+	end
+end
+-- The Browser mounted on its own (issue #563): with no `open_bot`, or with
+-- one, as a test sets it — a panel copy that predates `open_bot` mounts it
+-- the first way.
+local BrowserView = require("@app/screens/panel/browser") :: any
+local PanelState = require("@app/screens/panel/state") :: any
 
 local session = ui.state("test_panel_session", { id = "chat-1", cwd = "/proj" } :: any)
 local generation = ui.state("test_panel_generation", 1)
@@ -508,6 +531,27 @@ ui.command {
 		bot_browser_shown:set(Panel.open_bot_browser(session:peek(), bot_browser_owner:peek()))
 	end,
 }
+-- The bare Browser's switches (issue #563): `test_bare_browser` shows it;
+-- its session (`test_bare_session`, a chat's or none — its panel key
+-- follows it, as the panel's does) and whether it is given an `open_bot`
+-- (`test_bare_open_bot`) are the two halves of when its start page lists
+-- bot tabs; `test_bare_opened` says which row one opened.
+local panel_v2 = ui.state("test_panel_v2", false)
+local bare_on = ui.state("test_bare_browser", false)
+local bare_tab = ui.state("test_bare_tab", "" :: string)
+local bare_session = ui.state("test_bare_session", { id = "chat-1", cwd = "/proj" } :: any)
+local bare_open_bot = ui.state("test_bare_open_bot", false)
+local bare_opened = ui.state("test_bare_opened", "" :: string)
+ui.command {
+	id = "test.open_bare_browser",
+	title = "Open Bare Browser",
+	run = function()
+		local s = bare_session:peek()
+		local k = if type(s) == "table" and s.id then `chat:{s.id}` else "project:p1"
+		bare_tab:set(PanelState.open(k, "browser", {}))
+		bare_on:set(true)
+	end,
+}
 -- A file mentioned in a chat, opened in its session's panel (Panel.open_file).
 local open_path = ui.state("test_open_path", "")
 -- (And where in it, as a link to `path:line` gives it: `{ line, column?,
@@ -553,6 +597,26 @@ for _, which in { "a", "b" } do
 		end,
 	}
 end
+-- The bare Browser as a component: it re-runs (as the panel does) when
+-- its session or `open_bot` switch changes, passing the Browser the new
+-- key/`open_bot` in place — so the Browser's own presence, not a remount,
+-- is what takes its list away and brings it back.
+local BareBrowser = ui.component(function(): Node
+	local s = bare_session:get()
+	local k = if type(s) == "table" and s.id then `chat:{s.id}` else "project:p1"
+	return BrowserView.Browser {
+		key = k,
+		tab = bare_tab:get(),
+		project = { id = "p1", path = "/proj", name = "proj" },
+		session = bare_session,
+		open_bot = if bare_open_bot:get()
+			then function(row: any)
+				bare_opened:set(tostring(row.web or ""))
+			end
+			else nil,
+	}
+end)
+
 local built = generation:peek()
 
 return ui.column {
@@ -566,26 +630,39 @@ return ui.column {
 	on_key = function(e): boolean
 		return Panel.home_key(e)
 	end,
+	-- The bare Browser, when asked for; else the panel (the base one, or
+	-- the zeron-v2 template's copy when `test_panel_v2` is set).
 	ui.presence(function(): string
-		return tostring(generation:get())
-	end, function(): Node
-		if generation:peek() ~= built then
-			built = generation:peek()
-			Workspace.forget()
+		return if bare_on:get() then "bare" else "panel"
+	end, function(which: string): Node
+		if which == "bare" then
+			return BareBrowser {}
 		end
-		return Panel.Panel {
-			visible = function(): boolean
-				return visible:get()
-			end,
-			session = session,
-			project = { id = "p1", path = "/proj", name = "proj" },
-			-- (As the shell closes the panel: here, how many times.)
-			on_last_closed = function()
-				panel_closed:set(panel_closed:peek() + 1)
-			end,
-			w_full = true,
-			h_full = true,
-		}
+		return ui.presence(function(): string
+			return `{tostring(generation:get())}:{if panel_v2:get() then "v2" else "base"}`
+		end, function(): Node
+			if generation:peek() ~= built then
+				built = generation:peek()
+				Workspace.forget()
+			end
+			local mod = Panel
+			if panel_v2:peek() then
+				mod = assert(V2Panel, "test_panel_v2 is set but the zeron-v2 panel copy did not load (see the require above)")
+			end
+			return mod.Panel {
+				visible = function(): boolean
+					return visible:get()
+				end,
+				session = session,
+				project = { id = "p1", path = "/proj", name = "proj" },
+				-- (As the shell closes the panel: here, how many times.)
+				on_last_closed = function()
+					panel_closed:set(panel_closed:peek() + 1)
+				end,
+				w_full = true,
+				h_full = true,
+			}
+		end, { w_full = true, grow = 1, min_h = 0 })
 	end, { w_full = true, grow = 1, min_h = 0 }),
 	-- Something outside the panel that takes the keyboard (the chat's).
 	ui.div { id = "outside", label = "Outside", role = "button", focusable = true, h = 4, w_full = true },

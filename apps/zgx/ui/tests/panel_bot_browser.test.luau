@@ -136,6 +136,109 @@ test("a read that failed once is read again, and rows come back", function()
 	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 10000 })).to_be(true)
 end)
 
+test("a panel with no conversation (a project's own) shows no bot rows to click", function()
+	-- (Issue #563: a project-only panel's key is `project:<id>`, so the
+	-- panel's `open_bot` has no chat to open the page in and a row did
+	-- nothing. The start page there is the address alone: no list, no
+	-- dead rows — even with bot tabs waiting to be listed.)
+	local app = mount("panel_fixture.luau")
+	app:resize(900, 640)
+	app:frames(10)
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:set_state("test_browser_tabs", {
+		{ id = "tab-1", web = "bot-chata-1", owner = "chat-a", title = "Thread A", url = "https://a.test/", pageTitle = "A" },
+	})
+	-- (No conversation open: the panel is its project's, `session` resolves
+	-- to none.)
+	app:set_state("test_panel_session", {})
+	app:frames(10)
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:click("#panel-open-browser")
+	app:frames(10)
+	-- (The start page itself is there — the address — …)
+	expect(app:wait('role:combobox "Address"', { timeout_ms = 15000 })).to_be(true)
+	-- (… but no bot list comes with it: not its rows, not its empty state,
+	-- however long the poll that would fill it runs.)
+	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 3000 })).to_be(false)
+	expect(app:has("#panel-bot-browser-tab1")).to_be(false)
+	expect(calls(app)).never.to_contain("web:bot-")
+end)
+
+test("the zeron-v2 panel copy opens a bot row's page", function()
+	-- (Issue #563, review: the template's panel copy is a whole second
+	-- `screens/panel/init.luau`. The base panel's wiring passing says
+	-- nothing about it: with the template in use, its `open_bot` (and its
+	-- `open_bot_tab`) are what a row click reaches, so mount its panel
+	-- (`test_panel_v2`) and click through it.)
+	local app = mount("panel_fixture.luau")
+	app:resize(900, 640)
+	app:frames(10)
+	app:set_state("test_browser_tabs", {
+		{ id = "tab-1", web = "bot-chata-1", owner = "chat-a", title = "Thread A", url = "https://a.test/", pageTitle = "A" },
+	})
+	app:set_state("test_panel_v2", true)
+	app:frames(10)
+	expect(app:wait("#panel-empty", { timeout_ms = 15000 })).to_be(true)
+	app:click("#panel-open-browser")
+	app:frames(10)
+	expect(app:wait('role:combobox "Address"', { timeout_ms = 15000 })).to_be(true)
+	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 5000 })).to_be(true)
+	app:click("#panel-bot-browser-tab-bot-chata-1")
+	app:frames(10)
+	-- (The template panel's own `open_bot_tab` opened the actual page.)
+	expect(calls(app)).to_contain("web:bot-chata-1")
+	expect(calls(app)).to_contain("load:https://a.test/")
+end)
+
+test("a Browser given no open_bot lists no bot tabs, conversation or not", function()
+	-- (Issue #563, review: a panel copy that predates `open_bot` passes
+	-- none, and the Browser must not show a list whose rows go nowhere —
+	-- even in a chat, where the other half of the condition holds. The
+	-- bare Browser (`test.open_bare_browser`) is mounted with no
+	-- `open_bot` and a chat's session.)
+	local app = mount("panel_fixture.luau")
+	app:resize(900, 640)
+	app:frames(10)
+	app:set_state("test_browser_tabs", {
+		{ id = "tab-1", web = "bot-chata-1", owner = "chat-a", title = "Thread A", url = "https://a.test/", pageTitle = "A" },
+	})
+	app:command("test.open_bare_browser")
+	app:frames(10)
+	expect(app:wait('role:combobox "Address"', { timeout_ms = 15000 })).to_be(true)
+	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 3000 })).to_be(false)
+	expect(app:has("#panel-bot-browser-tab1")).to_be(false)
+end)
+
+test("the start page list comes and goes as its panel gains and loses a conversation", function()
+	-- (Issue #563, review: the start page is a presence keyed on whether
+	-- the list shows, so a session arriving or going — the panel key
+	-- following it from `project:<id>` to `chat:<id>` and back — takes
+	-- the list with it, on the same mounted Browser.)
+	local app = mount("panel_fixture.luau")
+	app:resize(900, 640)
+	app:frames(10)
+	app:set_state("test_browser_tabs", {
+		{ id = "tab-1", web = "bot-chata-1", owner = "chat-a", title = "Thread A", url = "https://a.test/", pageTitle = "A" },
+	})
+	app:set_state("test_bare_open_bot", true)
+	-- (No conversation yet: the bare session is empty, its key a project's.)
+	app:set_state("test_bare_session", {})
+	app:command("test.open_bare_browser")
+	app:frames(10)
+	expect(app:wait('role:combobox "Address"', { timeout_ms = 15000 })).to_be(true)
+	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 3000 })).to_be(false)
+	-- (A conversation arrives: the row, and clicking it reaches `open_bot`.)
+	app:set_state("test_bare_session", { id = "chat-1", cwd = "/proj" })
+	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 15000 })).to_be(true)
+	app:click("#panel-bot-browser-tab-bot-chata-1")
+	app:frames(6)
+	expect(app:state("test_bare_opened")).to_be("bot-chata-1")
+	-- (And going again takes the list away on the same Browser.)
+	app:set_state("test_bare_session", {})
+	expect(app:wait("#panel-bot-browser-tab-bot-chata-1", { timeout_ms = 5000 })).to_be(false)
+	expect(app:wait('role:combobox "Address"', { timeout_ms = 5000 })).to_be(true)
+end)
+
 test("the panel's home has one Browser, whose start page has the address and the bots' tabs", function()
 	local app = mount("panel_fixture.luau")
 	app:resize(900, 640)
