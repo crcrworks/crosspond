@@ -186,27 +186,52 @@ local function rows_of(answer: any): { Subbot }
 	return rows
 end
 
+-- When the rows were last read (0: never). There is no WatchSubbots stream
+-- mirroring WatchBots, so this cache is the only freshness there is: a subbot
+-- created by a bot over MCP or on another device reaches it only when
+-- something asks again (issue #621).
+local loaded_at = 0
+-- How long a ready listing is trusted before `ensure` reads it again. Short
+-- enough that a just-created subbot appears promptly, long enough that a
+-- chat mounting (or `@` being typed, keystroke by keystroke) does not turn
+-- into one ListSubbots call per mount.
+local FRESH_FOR = 30
+-- Whether a read is already in flight. A stale (or failed) listing stays
+-- stale until its read lands, so without this the `@` keystrokes that ask
+-- again (`screens/chat/completions`) would each issue their own read.
+local loading = false
+
 function M.load()
+	if loading then
+		return
+	end
 	-- (A host without the action — a fixture's, a test's — keeps what it has
 	-- rather than the page failing.)
 	local ok, promise = pcall(ui.call, "subbots.list", {})
 	if not ok then
 		return
 	end
+	loading = true
 	promise:after(function(answer: any)
+		loading = false
 		local rows = rows_of(answer)
+		loaded_at = os.time()
 		M.now:set({ state = "ready", rows = rows })
 		M.publish_names(rows)
 	end, function()
+		loading = false
 		M.now:set({ state = "failed", rows = M.now:peek().rows })
 	end)
 end
 
--- Read the rows once, unless they are already here: a transcript asks for
+-- Read the rows unless they are already here and fresh: a transcript asks for
 -- them as it mounts (a thread that runs as a subbot names it over its words,
--- issue #385), and a page that seeded its own rows must not be read over.
+-- issue #385). A listing that failed is retried (it used to stay failed until
+-- a restart), and a ready one is re-read once it is older than FRESH_FOR, so
+-- a subbot created elsewhere shows up without one (issue #621).
 function M.ensure()
-	if M.now:peek().state == "looking" then
+	local state = M.now:peek().state
+	if state == "looking" or state == "failed" or os.time() - loaded_at > FRESH_FOR then
 		M.load()
 	end
 end
@@ -640,6 +665,7 @@ end
 
 -- (A fixture's: the rows it was given, and no engine behind them.)
 function M.seed(rows: { Subbot })
+	loaded_at = os.time()
 	M.now:set({ state = "ready", rows = rows })
 	M.publish_names(rows)
 end
