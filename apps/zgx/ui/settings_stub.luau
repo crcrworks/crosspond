@@ -74,14 +74,15 @@ local banners = { desktop = true, background_only = true, agent_updates = true }
 -- This host's direct sync (Settings → Devices): on, advertising a tailnet
 -- name, with an obviously fake bearer and pin — a fixture must never embed a
 -- real one. `settings_stub.direct_sync_off` / `_loopback` change it.
-local direct_sync = ui.state("settings_stub_direct_sync", {
+local direct_sync_on = {
 	enabled = true,
 	host = "mac-studio.example.ts.net",
 	port = 47821,
 	fingerprint = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	pairing = "crosspond-sync://mac-studio.example.ts.net:47821?token=fixture-not-a-real-token&pin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	loopback = false,
-} :: any)
+}
+local direct_sync = ui.state("settings_stub_direct_sync", table.clone(direct_sync_on) :: any)
 
 -- Direct sync's two other lists (issue #436): the devices this host lets in
 -- and the asks waiting on a person; and the hosts this device paired with.
@@ -162,6 +163,50 @@ local answers: { [string]: (arg: any) -> any } = {
 			return settled(nil, "outdated")
 		end
 		return settled(table.clone(d))
+	end,
+	-- The toggle (issue #626): persist the explicit choice in the fixture and
+	-- answer the updated status. `reason` blockers keep the listener off.
+	["settings.set_direct_sync"] = function(arg: any)
+		local r = change(nil)
+		if r.error then
+			return r
+		end
+		local d = direct_sync:peek()
+		if type(d) ~= "table" then
+			return settled(nil, "offline")
+		end
+		local next = table.clone(d)
+		next.preference = arg.enabled
+		if arg.enabled then
+			if next.envOverride ~= nil then
+				next.enabled = next.envOverride
+			elseif next.reason == "port_in_use"
+				or next.reason == "viewer"
+				or next.reason == "edge"
+				or next.reason == "listener_failed"
+			then
+				next.enabled = false
+			else
+				next.enabled = true
+				if next.pairing == nil then
+					for k, v in direct_sync_on do
+						next[k] = v
+					end
+				end
+			end
+		else
+			next.enabled = false
+			next.host = nil
+			next.port = nil
+			next.fingerprint = nil
+			next.pairing = nil
+			next.loopback = false
+			if next.reason ~= "port_in_use" and next.reason ~= "viewer" and next.reason ~= "edge" then
+				next.reason = nil
+			end
+		end
+		direct_sync:set(next)
+		return settled(table.clone(next))
 	end,
 	["settings.direct_devices"] = function()
 		if direct_devices:peek() == "offline" then
@@ -662,6 +707,43 @@ ui.command {
 	title = "An engine too old for the pairing string",
 	run = function()
 		direct_sync:set("outdated" :: any)
+	end,
+}
+ui.command {
+	id = "settings_stub.direct_sync_port_in_use",
+	title = "Direct sync off because its port is taken",
+	run = function()
+		direct_sync:set({
+			enabled = false,
+			port = 47821,
+			loopback = false,
+			reason = "port_in_use",
+			preference = true,
+		} :: any)
+	end,
+}
+ui.command {
+	id = "settings_stub.direct_sync_viewer",
+	title = "Direct sync off because this is a viewer",
+	run = function()
+		direct_sync:set({
+			enabled = false,
+			loopback = false,
+			reason = "viewer",
+			preference = true,
+		} :: any)
+	end,
+}
+ui.command {
+	id = "settings_stub.direct_sync_env_off",
+	title = "Direct sync fixed off by the environment",
+	run = function()
+		direct_sync:set({
+			enabled = false,
+			loopback = false,
+			preference = true,
+			envOverride = false,
+		} :: any)
 	end,
 }
 ui.command {

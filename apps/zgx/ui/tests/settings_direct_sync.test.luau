@@ -111,3 +111,52 @@ test("an engine too old for the method says to update, not that it failed", func
 	expect(shows(app, PAGE, "running an older Crosspond")).to_be(true)
 	expect(app:has(STRING)).to_be(false)
 end)
+
+-- The ON/OFF switch (issue #626): the choice is saved through the engine and
+-- the page asks for the restart that applies it; environment-controlled or
+-- blocked states explain themselves in the OFF row.
+test("the direct-sync switch saves the choice and restarts, on and off", function()
+	local app = open("Devices")
+	local sw = `{PAGE} >> role:switch "Direct sync"`
+	expect(app:has(sw)).to_be(true)
+	expect(app:tree(sw)).never.to_contain("unchecked")
+	-- Off: saved, then the engine restarts so the listener stops.
+	app:click(sw)
+	app:frames(20)
+	expect(asked(app, "settings.set_direct_sync")).to_be(true)
+	expect(asked(app, "engine.restart")).to_be(true)
+	expect(app:tree(sw)).to_contain("unchecked")
+	expect(shows(app, PAGE, "Off")).to_be(true)
+	expect(app:has(STRING)).to_be(false)
+	-- On again: saved and restarted, and the pairing string is back.
+	app:click(sw)
+	app:frames(20)
+	expect(app:tree(sw)).never.to_contain("unchecked")
+	expect(shows(app, PAGE, "Listening on mac-studio.example.ts.net:47821")).to_be(true)
+	expect(app:has(STRING)).to_be(true)
+end)
+
+test("an environment-controlled switch is fixed and says so", function()
+	local app = open("Devices", { "settings_stub.direct_sync_env_off" })
+	local sw = `{PAGE} >> role:switch "Direct sync"`
+	expect(app:tree(sw)).to_contain("unchecked")
+	expect(shows(app, PAGE, "ZERON_DIRECT_SYNC turns direct sync off")).to_be(true)
+	app:click(sw)
+	app:frames(10)
+	expect(asked(app, "settings.set_direct_sync")).to_be(false)
+	expect(app:tree(sw)).to_contain("unchecked")
+end)
+
+test("a busy port shows Off with the reason, not a dead pairing string", function()
+	local app = open("Devices", { "settings_stub.direct_sync_port_in_use" })
+	expect(shows(app, PAGE, "Off")).to_be(true)
+	expect(shows(app, PAGE, "port 47821 is already in")).to_be(true)
+	expect(app:has(STRING)).to_be(false)
+end)
+
+test("a viewer stays off and says why it is not hosting", function()
+	local app = open("Devices", { "settings_stub.direct_sync_viewer" })
+	expect(shows(app, PAGE, "Off")).to_be(true)
+	expect(shows(app, PAGE, "stays off because this computer")).to_be(true)
+	expect(app:has(STRING)).to_be(false)
+end)

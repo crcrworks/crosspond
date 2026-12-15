@@ -732,6 +732,197 @@ async fn without_a_listener_the_answer_is_off() {
     runtime.shutdown().await;
 }
 
+/// Settings → Devices' direct-sync toggle (issue #626): the explicit choice
+/// is persisted, applied on the next start (no env setting), and leaves the
+/// existing pin / devices.json / pairing.txt material intact across OFF and ON.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_direct_sync_toggle_persists_and_keeps_the_pairing_material() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let material_dir = zeron_sync::direct::pairing::material_dir(host_dir.path());
+    let read_material = || -> std::collections::BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(&material_dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        std::fs::read(entry.path()).ok().map(|bytes| (name, bytes))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let assemble_off_or_persisted = |config: EngineConfig| async move {
+        let auth = Engine::build_auth(&config).await;
+        let profile = Engine::resolve_profile(&config, &auth, WorkspaceScope::Local)
+            .expect("a local profile");
+        Engine::assemble_runtime(&config, auth, profile)
+            .await
+            .expect("engine assembles with or without a listener")
+    };
+
+    // First start: explicit config, so the material and pairing file exist.
+    let defaults = zeron_engine::direct_sync::serve_config_defaults();
+    let port = defaults.port;
+    let host = assemble_off_or_persisted(host_config(host_dir.path(), Some(defaults))).await;
+    let server = host.direct_server().expect("direct listener runs");
+    assert_eq!(server.port(), port);
+    let before = read_material();
+    assert!(before.contains_key("pairing.txt"), "pairing.txt written");
+    assert!(before.contains_key("devices.json"), "devices.json written");
+
+    // Toggle ON explicitly (already running here): persists the choice.
+    let rpc = zeron_rpc::memory_client(host.core().rpc_service());
+    let answer = rpc
+        .call(zeron_rpc::methods::SET_DIRECT_SYNC_ENABLED, json!({ "enabled": true }))
+        .await
+        .expect("SetDirectSyncEnabled answers");
+    assert_eq!(answer["preference"], json!(true), "{answer}");
+    let answer = rpc
+        .call(zeron_rpc::methods::GET_DIRECT_SYNC, json!({}))
+        .await
+        .expect("GetDirectSync answers");
+    assert_eq!(answer["preference"], json!(true), "{answer}");
+    assert_eq!(
+        zeron_engine::direct_sync::DirectSyncSettings::load(host_dir.path()).enabled(),
+        Some(true)
+    );
+    host.shutdown().await;
+    drop(host);
+
+    // Restart with no env setting and no explicit config: the persisted ON
+    // starts the listener again, on the same port, with the same material.
+    let host = assemble_off_or_persisted(host_config(host_dir.path(), None)).await;
+    let restarted = host.direct_server().expect("persisted ON starts the listener");
+    assert_eq!(restarted.port(), port);
+    let status = host.direct_sync();
+    assert!(status.enabled, "{status:?}");
+    assert_eq!(status.preference, Some(true));
+    assert_eq!(status.reason, None);
+    assert_eq!(
+        read_material(),
+        before,
+        "the same pin, devices.json and pairing.txt survive OFF/ON"
+    );
+
+    // Toggle OFF and restart: the listener stops, material remains intact.
+    let rpc = zeron_rpc::memory_client(host.core().rpc_service());
+    rpc.call(zeron_rpc::methods::SET_DIRECT_SYNC_ENABLED, json!({ "enabled": false }))
+        .await
+        .expect("SetDirectSyncEnabled false answers");
+    host.shutdown().await;
+    drop(host);
+
+    let off = assemble_off_or_persisted(host_config(host_dir.path(), None)).await;
+    assert!(off.direct_server().is_none(), "persisted OFF does not listen");
+    let status = off.direct_sync();
+    assert!(!status.enabled, "{status:?}");
+    assert_eq!(status.preference, Some(false));
+    let rpc = zeron_rpc::memory_client(off.core().rpc_service());
+    let answer = rpc
+        .call(zeron_rpc::methods::GET_DIRECT_SYNC, json!({}))
+        .await
+        .expect("GetDirectSync answers");
+    assert_eq!(answer["enabled"], json!(false), "{answer}");
+    assert!(answer.get("pairing").is_none(), "{answer}");
+    assert_eq!(answer["preference"], json!(false), "{answer}");
+    assert_eq!(read_material(), before, "toggling never rewrites pairing material");
+    off.shutdown().await;
+}
+
+/// A taken port is not an assembly failure (issue #626): the runtime
+/// continues without a listener, and `GetDirectSync` says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_direct_sync_port_stays_assembled_and_reports_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("hold a port");
+    let port = blocker.local_addr().unwrap().port();
+    let config = host_config(
+        dir.path(),
+        Some(
+            zeron_engine::DirectServeConfig::new(port)
+                .with_bind(zeron_engine::DirectBind::Loopback),
+        ),
+    );
+    let auth = Engine::build_auth(&config).await;
+    let profile =
+        Engine::resolve_profile(&config, &auth, WorkspaceScope::Local).expect("a local profile");
+    let runtime = Engine::assemble_runtime(&config, auth, profile)
+        .await
+        .expect("assembly continues when the direct-sync port is taken");
+    assert!(runtime.direct_server().is_none());
+    let status = runtime.direct_sync();
+    assert!(!status.enabled, "{status:?}");
+    assert_eq!(
+        status.reason.as_deref(),
+        Some(zeron_engine::direct_sync::REASON_PORT_IN_USE)
+    );
+    assert_eq!(status.port, Some(port));
+    let answer = zeron_rpc::memory_client(runtime.core().rpc_service())
+        .call(zeron_rpc::methods::GET_DIRECT_SYNC, json!({}))
+        .await
+        .expect("GetDirectSync answers");
+    assert_eq!(answer["enabled"], json!(false), "{answer}");
+    assert_eq!(answer["reason"], json!("port_in_use"), "{answer}");
+    assert_eq!(answer["port"], json!(port), "{answer}");
+    assert!(answer.get("pairing").is_none(), "{answer}");
+    runtime.shutdown().await;
+    drop(blocker);
+}
+
+/// A persisted ON does not turn a viewer (a device with an existing paired
+/// host) into a host (issue #626, #625): it keeps dialing its host and says
+/// why it is not serving.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_persisted_on_does_not_make_a_viewer_a_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let pairing = zeron_sync::direct::Pairing {
+        host: "127.0.0.1".into(),
+        port: 1,
+        token: "fixture-not-a-real-token".into(),
+        fingerprint: "a".repeat(64),
+        name: Some("Studio".into()),
+    };
+    let mut book = zeron_engine::direct_hosts_book::HostBook::open(
+        zeron_engine::direct_hosts_book::HostBook::path_for(dir.path(), None),
+    );
+    book.upsert(zeron_engine::direct_hosts_book::record_for(
+        &pairing,
+        Some("Studio".into()),
+        Some("macos".into()),
+        1,
+    ))
+    .unwrap();
+    let mut pref = zeron_engine::direct_sync::DirectSyncSettings::load(dir.path());
+    pref.set_enabled(true).unwrap();
+    let config = host_config(dir.path(), None);
+    let auth = Engine::build_auth(&config).await;
+    let profile =
+        Engine::resolve_profile(&config, &auth, WorkspaceScope::Local).expect("a local profile");
+    let runtime = Engine::assemble_runtime(&config, auth, profile)
+        .await
+        .expect("viewer assembles");
+    assert!(
+        runtime.direct_server().is_none(),
+        "a viewer with an existing paired host must not become a host"
+    );
+    let status = runtime.direct_sync();
+    assert!(!status.enabled, "{status:?}");
+    assert_eq!(status.preference, Some(true));
+    assert_eq!(
+        status.reason.as_deref(),
+        Some(zeron_engine::direct_sync::REASON_VIEWER)
+    );
+    // Its host book is untouched.
+    let after = zeron_engine::direct_hosts_book::HostBook::open(
+        zeron_engine::direct_hosts_book::HostBook::path_for(dir.path(), None),
+    );
+    assert_eq!(after.active().map(|host| host.address), Some("127.0.0.1:1".into()));
+    runtime.shutdown().await;
+}
+
 /// Issue #436 §3, over the app's own RPC surface: this device keeps the hosts
 /// it paired with, switches between them, and forgets one — and a pairing
 /// string is never handed back by a listing.

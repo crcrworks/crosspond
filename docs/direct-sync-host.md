@@ -45,6 +45,17 @@ The listener serves TLS with its own pinned, self-signed certificate and
 requires a per-device bearer; enable it on a machine you mean to be a sync
 host.
 
+Settings → Devices also has a **Direct sync** ON/OFF switch (issue #626). Its
+explicit choice is kept in `<data dir>/direct-sync.json` and applies on the next
+start; an explicit environment setting (`ZERON_DIRECT_SYNC` or
+`ZERON_DIRECT_SYNC_PORT`) still wins over it, and with neither set the default
+stays OFF (the default question is #625). A persisted ON does not turn a device
+that already works with a paired host (a viewer) or an edge profile into a host.
+If the configured port is already in use, assembly still succeeds with the
+listener OFF and Settings → Devices says the port is taken (and which port)
+rather than failing the engine; existing `direct/` pairing material is left
+untouched.
+
 The variables are read by the **engine process** at startup. Packaged builds run
 the engine as a separate process (`zeron-engine`, started detached by the app, or
 `zeron headless`), so for a permanent host prefer `zeron headless` run with these

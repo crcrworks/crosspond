@@ -4209,7 +4209,37 @@ impl RpcService for EngineRpc {
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
                 RpcReply::value(&status)
             }
-            methods::GET_DIRECT_SYNC => RpcReply::value(&self.direct_sync),
+            methods::GET_DIRECT_SYNC => {
+                // The persisted toggle choice can change while this engine
+                // runs (`SetDirectSyncEnabled`); show it even before the
+                // restart that applies it to the listener.
+                let mut status = self.direct_sync.clone();
+                if !self.settings_dir.as_os_str().is_empty() {
+                    status.preference =
+                        crate::direct_sync::DirectSyncSettings::load(&self.settings_dir).enabled();
+                }
+                RpcReply::value(&status)
+            }
+            methods::SET_DIRECT_SYNC_ENABLED => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    enabled: bool,
+                }
+                let p: Params = parse_params(params)?;
+                if self.settings_dir.as_os_str().is_empty() {
+                    return Err(RpcError::Failed(
+                        "Direct sync preference is unavailable on this engine.".into(),
+                    ));
+                }
+                let mut prefs =
+                    crate::direct_sync::DirectSyncSettings::load(&self.settings_dir);
+                prefs
+                    .set_enabled(p.enabled)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let mut status = self.direct_sync.clone();
+                status.preference = Some(p.enabled);
+                RpcReply::value(&status)
+            }
             methods::SET_TITLE_SETTINGS => {
                 let p: crate::registry::TitleSettings = parse_params(params)?;
                 self.registry

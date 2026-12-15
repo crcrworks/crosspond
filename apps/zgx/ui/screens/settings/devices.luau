@@ -25,9 +25,11 @@
 -- (`ScanDirectHosts`), and a pasted pairing string checked through its own pin
 -- before it is kept (`ValidateDirectPairing`, `AddDirectHost`).
 --
--- And the string itself: whether the engine is serving its rooms, the address
--- it advertises, and the `crosspond-sync://host:port?token=…&pin=…` a device
--- pastes to pair. The string is the engine's (`GetDirectSync`, src/settings.rs)
+-- And the string itself: whether the engine is serving its rooms, the ON/OFF
+-- switch that persists the explicit choice (issue #626; env still wins, and a
+-- viewer or busy port stays Off with its reason), the address it advertises,
+-- and the `crosspond-sync://host:port?token=…&pin=…` a device pastes to pair.
+-- The string is the engine's (`GetDirectSync`, src/settings.rs)
 -- — the same one `<data dir>/direct/pairing.txt` holds, never re-read from that
 -- file here, since the engine knows the host it advertises and the file does
 -- not. It is a credential: masked until Revealed, copied through the
@@ -479,10 +481,19 @@ type DirectSync = {
 	fingerprint: string?,
 	pairing: string?,
 	loopback: boolean?,
+	-- Off because the listener could not start, a viewer stays a viewer, or
+	-- the environment decided (issue #626).
+	reason: string?,
+	-- The explicit choice kept by the toggle, if any.
+	preference: boolean?,
+	-- Set when ZERON_DIRECT_SYNC/ZERON_DIRECT_SYNC_PORT decides: the switch
+	-- follows it and says so rather than pretending to change it.
+	envOverride: boolean?,
 }
 
 local direct_sync = ui.state("settings_direct_sync", nil :: DirectSync?)
 local direct_error = ui.state("settings_direct_sync_error", nil :: string?)
+local direct_toggling = ui.state("settings_direct_sync_toggling", false)
 -- Revealed for this visit only: off again on the next, and never kept.
 local direct_revealed = ui.state("settings_direct_sync_revealed", false)
 local direct_copied = ui.state("settings_direct_sync_copied", false)
@@ -502,6 +513,59 @@ local function load_direct()
 	end, function(err: any)
 		local word = if type(err) == "table" or type(err) == "userdata" then err.message else tostring(err)
 		direct_error:set(word)
+	end)
+end
+
+-- The switch shows the explicit choice when one is kept; when the environment
+-- decides, it shows that and cannot move. The row's state line still says
+-- whether the listener is actually on (a port collision can keep it Off even
+-- while the switch is On).
+local function direct_switch_on(d: DirectSync): boolean
+	if d.envOverride ~= nil then
+		return d.envOverride
+	end
+	if d.preference ~= nil then
+		return d.preference
+	end
+	return d.enabled
+end
+
+local function direct_switch_disabled(d: DirectSync): boolean
+	return d.envOverride ~= nil or direct_toggling:get()
+end
+
+-- Toggle direct sync: save the choice in the engine, then restart it so the
+-- listener starts or stops as chosen. The engine's answer carries the new
+-- preference at once; the pairing material is untouched either way.
+local function set_direct_enabled(on: boolean)
+	if direct_toggling:peek() or direct_sync:peek() == nil then
+		return
+	end
+	direct_toggling:set(true)
+	host.call("settings.set_direct_sync", { enabled = on }):after(function(v: any)
+		local updated = type(v) == "table" and v.enabled ~= nil
+		ui.batch(function()
+			direct_toggling:set(false)
+			if updated then
+				direct_sync:set(v :: DirectSync)
+				direct_error:set(nil)
+			end
+		end)
+		if not updated then
+			load_direct()
+		end
+		-- (The listener reads the saved choice at startup.)
+		host.call("engine.restart")
+	end, function(err: any)
+		ui.batch(function()
+			direct_toggling:set(false)
+		end)
+		load_direct()
+		toast.show {
+			title = ui.t("settings.devices.direct_sync.couldnt_toggle"):get(),
+			body = why(err),
+			tone = "danger",
+		}
 	end)
 end
 
@@ -609,14 +673,33 @@ local function pairing_qr(rows_of: () -> { string }): Node
 	}
 end
 
--- Off: what to set, rather than an empty row or a string that would not work.
-local function direct_off(): Node
-	return ui.column {
-		w_full = true,
-		gap = "$space.2",
-		small_text(ui.t("settings.devices.direct_sync.off_description")),
-		small_text(ui.t("settings.devices.direct_sync.off_host")),
-	}
+-- Off: why when there is a reason (port in use, viewer, a failed listener),
+-- the environment's override when it decides, or what to set otherwise —
+-- rather than an empty row or a string that would not work.
+local function direct_off(d: DirectSync): Node
+	local lines: { Node } = {}
+	if d.reason == "port_in_use" then
+		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.reason_port_in_use", { port = d.port or 0 })))
+	elseif d.reason == "viewer" then
+		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.reason_viewer")))
+	elseif d.reason == "edge" then
+		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.reason_edge")))
+	elseif d.reason == "listener_failed" then
+		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.reason_listener_failed")))
+	end
+	if d.envOverride == false then
+		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.env_off")))
+	elseif d.envOverride == true then
+		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.env_on")))
+	elseif d.reason == nil then
+		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.off_description")))
+		table.insert(lines, small_text(ui.t("settings.devices.direct_sync.off_host")))
+	end
+	local out: { any } = { w_full = true, gap = "$space.2" }
+	for _, line in lines do
+		table.insert(out, line)
+	end
+	return ui.column(out)
 end
 
 -- On: the string (masked until Revealed), Reveal, Copy, and the loopback
@@ -628,6 +711,9 @@ local function direct_on(d: DirectSync, pairing: string): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.2",
+		if d.envOverride == true then
+			small_text(ui.t("settings.devices.direct_sync.env_on"))
+			else nil,
 		-- (A loopback address is the one thing to fix before pairing: a phone
 		-- cannot reach this machine by it.)
 		if d.loopback then
@@ -749,19 +835,74 @@ end
 local function direct_body(d: DirectSync): Node
 	local pairing = d.pairing
 	if not d.enabled or pairing == nil then
-		return direct_off()
+		return direct_off(d)
 	end
 	return direct_on(d, pairing)
 end
 
--- The row's control, a component of its own: a late answer or a Reveal
--- redraws the body alone, and the page around it keeps its nodes.
-local DirectBody = ui.component(function(_: {}): Node
-	local d = direct_sync:get()
+-- What the body shows, as a key: a status change (on/off, reason, host or
+-- string) rebuilds the body through `ui.presence` below, because the
+-- interface is otherwise built once and only its bindings update.
+local function direct_body_key(d: DirectSync?): string
 	if d == nil then
-		return ui.div {}
+		return "none"
 	end
-	return direct_body(d)
+	if not d.enabled or d.pairing == nil then
+		return table.concat({
+			"off",
+			tostring(d.reason),
+			tostring(d.envOverride),
+			tostring(d.port),
+			tostring(d.preference),
+		}, "|")
+	end
+	return table.concat({
+		"on",
+		tostring(d.host),
+		tostring(d.port),
+		tostring(d.fingerprint),
+		tostring(d.pairing),
+		tostring(d.loopback),
+		tostring(d.envOverride),
+		tostring(d.preference),
+	}, "|")
+end
+
+-- The ON/OFF switch: its `on` state follows the engine's status through an
+-- effect, and a click saves the choice then asks for the restart.
+local DirectToggle = ui.component(function(_: {}): Node
+	local first = direct_sync:peek()
+	local on = ui.use_state(if first then direct_switch_on(first) else false)
+	ui.effect(function()
+		local cur = direct_sync:get()
+		if cur and not direct_toggling:get() then
+			local want = direct_switch_on(cur)
+			if on:peek() ~= want then
+				on:set(want)
+			end
+		end
+	end)
+	local function disabled(): boolean
+		local cur = direct_sync:get()
+		return cur == nil or direct_switch_disabled(cur)
+	end
+	return ui.div {
+		opacity = function(): any
+			return if disabled() then "$zeron.disabled" else 1
+		end,
+		disabled = disabled,
+		ds.Switch {
+			value = on,
+			label = ui.t("settings.devices.direct_sync.toggle"),
+			on_change = function(v: boolean)
+				if disabled() then
+					on:set(not v)
+					return
+				end
+				set_direct_enabled(v)
+			end,
+		},
+	}
 end)
 
 -- The section, with a skeleton while the engine hasn't answered and the
@@ -800,7 +941,25 @@ local function direct_section(): Node
 					return if d then direct_line(d) else ""
 				end,
 				stacked = true,
-				control = DirectBody({}),
+				control = ui.column {
+					w_full = true,
+					gap = "$space.3",
+					ui.row {
+						w_full = true,
+						items = "center",
+						justify = "end",
+						DirectToggle({}),
+					},
+					ui.presence(function(): string
+						return direct_body_key(direct_sync:get())
+					end, function(_key: string): Node
+						local d = direct_sync:get()
+						if d == nil then
+							return ui.div {}
+						end
+						return direct_body(d)
+					end, { w_full = true }),
+				},
 			},
 		}),
 	}
