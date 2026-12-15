@@ -174,6 +174,25 @@ class UiParallelTests(unittest.TestCase):
         self.assertTrue(any("zgx-ui-parallel.py" in p for p in reuse.SUITE_INPUTS["zgx"]))
         self.assertTrue(any("zgx-ui-parallel.py" in p for p in plan.ZGX_PATHS))
 
+    def test_default_jobs_follow_load_only_when_no_j_is_given(self):
+        # Issue #629: an idle machine (CI) keeps min(8, cpu); a loaded one
+        # steps down so the UI run does not pile onto other builds.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "zgx_ui_parallel", ROOT / "scripts/ci/zgx-ui-parallel.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.default_jobs(10, 1.0), 8)
+        self.assertEqual(mod.default_jobs(10, 10.0), 8)
+        self.assertEqual(mod.default_jobs(10, 11.0), 4)
+        self.assertEqual(mod.default_jobs(10, 25.0), 3)
+        self.assertEqual(mod.default_jobs(10, 300.0), 2)
+        self.assertEqual(mod.default_jobs(4, 1.0), 4)
+        self.assertEqual(mod.default_jobs(4, 100.0), 2)
+        self.assertEqual(mod.default_jobs(2, 100.0), 2)
+        parallel = (ROOT / "scripts/ci/zgx-ui-parallel.py").read_text()
+        self.assertIn("args.jobs is None", parallel, "-j must be able to win")
+
     def test_the_ui_arguments_are_the_ones_the_script_takes(self):
         parallel = (ROOT / "scripts/ci/zgx-ui-parallel.py").read_text()
         # The app directory is what --zgx, -j and --filter are arguments of.

@@ -13,6 +13,12 @@ per worker instead, and a line says so.)
 
     scripts/ci/zgx-ui-parallel.py apps/zgx/ui -j 8
 
+Without `-j`, the worker count follows the machine it finds (issue #629):
+`min(8, cpu)` on an idle machine -- which is what CI sees, so CI is
+unchanged -- stepping down (half, then 3, then 2) as the 1-minute loadavg
+rises past the core count, so a local run does not pile onto cargo builds
+other threads already have going. An explicit `-j` always wins.
+
 The lines it prints are `zgx test`'s own (`ok <name> (<ms>)`, `FAIL <name>
 (<file>)`), so scripts/ci/test-zgx.sh's summary and known failures read them as
 they read a plain run's. A file that takes the runner down has no test to blame,
@@ -32,6 +38,24 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 TESTS = ".test.luau"
+
+
+def default_jobs(cpu: int, load1: float) -> int:
+    """Workers when `-j` is not given: `min(8, cpu)`, stepped down under load.
+
+    Load at or below the core count keeps the old `min(8, cpu)` (the CI case:
+    nothing else is running there, so nothing changes). Past it, the machine
+    is already oversubscribed -- by cargo builds, say -- and this run takes
+    half the workers, then 3, then 2 as the load climbs past 2x and 4x the
+    core count. Tiers, not a formula, so the step-down is reviewable."""
+    base = max(1, min(8, cpu))
+    if load1 > cpu * 4:
+        return min(base, 2)
+    if load1 > cpu * 2:
+        return min(base, 3)
+    if load1 > cpu:
+        return min(base, max(2, base // 2))
+    return base
 
 
 def links_to(app: pathlib.Path, root: pathlib.Path) -> bool:
@@ -76,7 +100,8 @@ def main() -> int:
         help="the app's directory, which holds app.luau (relative to the working directory)",
     )
     parser.add_argument("--zgx", default="zgx", help="the zgx CLI (default: on PATH)")
-    parser.add_argument("-j", "--jobs", type=int, default=min(8, os.cpu_count() or 4))
+    parser.add_argument("-j", "--jobs", type=int, default=None,
+                        help="workers (default: min(8, cpu), less under load)")
     parser.add_argument(
         "--filter",
         default=None,
@@ -99,6 +124,16 @@ def main() -> int:
     files = sorted(app.rglob(f"*{TESTS}"))
     if not files:
         sys.exit(f"no tests under {app} (files named *{TESTS})")
+    if args.jobs is None:
+        cpu = os.cpu_count() or 4
+        try:
+            load1 = os.getloadavg()[0]
+        except OSError:
+            load1 = 0.0
+        args.jobs = default_jobs(cpu, load1)
+        if args.jobs < min(8, cpu):
+            print(f"# load {load1:.1f} on {cpu} cores: workers reduced to "
+                  f"{args.jobs} (pass -j to override)", file=sys.stderr)
     jobs = max(1, min(args.jobs, len(files)))
 
     started = time.time()
