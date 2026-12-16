@@ -1,10 +1,9 @@
--- The Bot Dashboard (issue #425): a bot's row in the sidebar opens
--- `/bot/:id` — the bot's operational home, not a chat — and that page shows
--- its conversations (each openable, with a `+` that makes one more), the
--- threads it started, its tasks (as a list, or a Kanban board grouped by
--- status), its automations, and its settings. Phase 3 leaves it with no main
--- conversation to link to: its chats are the ones the person talks to it in,
--- read from each chat's own kind, and its background chat takes no row.
+-- The Bot Dashboard (issue #425, widget grid issue #678): a bot's row in
+-- the sidebar opens `/bot/:id` — the bot's operational home, not a chat — and
+-- its default home is an overview of widgets: KPI counts, the task Kanban and
+-- the automation summary, editable in place (order, size, hidden/add, reset,
+-- saved on Done) and kept per bot on this device. Its settings stay behind
+-- the gear, and a bot's own dashboard.luau still takes the page as before.
 --
 -- On ui/shell_fixture.luau (`fixture.bot_chats`: Umi's row with "Wiki
 -- articles" under it, beside Sora's; `fixture.bot_work`: Umi's threads, its
@@ -44,50 +43,51 @@ test("a bot's row opens its Dashboard at /bot/:id, not a chat", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("the Dashboard lists the bot's conversations, and each opens that chat", function()
+test("the Dashboard's KPI summary counts the bot's chats, and its chat cell opens the newest", function()
 	local app = dashboard(open())
-	-- (Both chats the person talks to Umi in, newest first: the same rule the
-	-- sidebar's branch reads them by. Neither is marked "main" — issue #425's
-	-- Phase 3 removed the role — and the bot's background chat is not one.)
-	expect(app:has("#bot-dashboard-chat-bot-umi")).to_be(true)
-	expect(app:has("#bot-dashboard-chat-bot-umi-2")).to_be(true)
+	-- (The overview counts the chats the person talks to Umi in — not the
+	-- background chat, and not as a list: lists belong to the sidebar and the
+	-- screens themselves.)
+	expect(app:has("#bot-dashboard-kpi-card")).to_be(true)
+	expect(app:has("#bot-dashboard-kpi-chats")).to_be(true)
+	expect(app:has("#bot-dashboard-chat-bot-umi")).to_be(false)
 	expect(app:has("#bot-dashboard-chat-bot-inbox-umi")).to_be(false)
 	expect(app:has('#bot-dashboard-conversations-card >> ~"Main conversation"')).to_be(false)
-	expect(app:has('#bot-dashboard-chat-bot-umi-2 >> ~"2"')).to_be(true)
-	-- (A click opens that chat's own route, and its row is picked out as any
-	-- session's is.)
-	app:click("#bot-dashboard-chat-bot-umi-2")
+	local num = app:tree("#bot-dashboard-kpi-chats-num")
+	expect(num:find("2", 1, true) ~= nil).to_be(true)
+	local sub = app:tree("#bot-dashboard-kpi-chats-sub")
+	expect(sub:find("Unread 2", 1, true) ~= nil).to_be(true)
+	-- (A click opens the newest conversation, as the list's first row did.)
+	app:click("#bot-dashboard-kpi-chats")
 	app:frames(30)
-	expect(app:state("fixture_open_chat")).to_be("bot-umi-2")
-	expect(app:state("shell_selected")).to_be("bot-umi-2")
-	expect(app:state("shell_route_path")).to_be("/session/bot-umi-2")
+	expect(app:state("fixture_open_chat")).to_be("bot-umi")
+	expect(app:state("shell_selected")).to_be("bot-umi")
+	expect(app:state("shell_route_path")).to_be("/session/bot-umi")
 	expect(app:error()).to_be(nil)
 end)
 
 test("the background chat has its own way in, without becoming a conversation", function()
 	local app = dashboard(open())
-	-- (Issue #580: #425's Phase 3 keeps it out of the conversation list and the
-	-- sidebar, but what the bot did there — automations, mail, mentions — must
-	-- be reachable. A quiet card of its own is that way in.)
-	expect(app:has("#bot-dashboard-background-card")).to_be(true)
-	expect(app:has('#bot-dashboard-background >> ~"Background work"')).to_be(true)
-	expect(app:has("#bot-dashboard-inbox-umi")).to_be(true)
-	expect(app:has('#bot-dashboard-inbox-umi >> ~"Background"')).to_be(true)
-	-- (Still not one of the person's conversations.)
+	-- (The KPI cell counts working background work and opens the background
+	-- chat; it is still not one of the person's conversations.)
+	expect(app:has("#bot-dashboard-kpi-background")).to_be(true)
+	expect(app:has('#bot-dashboard-kpi-background >> ~"Background work"')).to_be(true)
+	local bg = app:tree("#bot-dashboard-kpi-background-num")
+	expect(bg:find("1", 1, true) ~= nil).to_be(true)
 	expect(app:has("#bot-dashboard-chat-bot-inbox-umi")).to_be(false)
-	app:click("#bot-dashboard-inbox-umi")
+	app:click("#bot-dashboard-kpi-background")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-inbox-umi")
 	expect(app:state("shell_route_path")).to_be("/session/bot-inbox-umi")
 	expect(app:error()).to_be(nil)
 end)
 
-test("there is no main-conversation link: the chats are opened from their own rows", function()
+test("there is no main-conversation link: the KPI chat cell opens a conversation", function()
 	local app = dashboard(open())
 	-- (Issue #425's Phase 3 removes the role the link existed for: a bot's
 	-- work runs in its background chat, so no chat is "the one" any more.)
 	expect(app:has("#bot-dashboard-main-chat")).to_be(false)
-	app:click("#bot-dashboard-chat-bot-umi")
+	app:click("#bot-dashboard-kpi-chats")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi")
 	expect(app:state("shell_selected")).to_be("bot-umi")
@@ -103,48 +103,35 @@ test("the `+` on the Dashboard makes one more conversation and opens it", functi
 	expect(app:error()).to_be(nil)
 end)
 
-test("the Dashboard lists the threads the bot started, and a thread opens its chat", function()
+test("the KPI summary counts the bot's active threads, and its cell opens the newest", function()
 	local app = dashboard(open())
-	expect(app:has("#bot-dashboard-threads-card")).to_be(true)
-	expect(app:has("#bot-dashboard-thread-t1")).to_be(true)
-	expect(app:has("#bot-dashboard-thread-t2")).to_be(true)
-	expect(app:has('#bot-dashboard-thread-t1 >> ~"Working"')).to_be(true)
-	expect(app:has('#bot-dashboard-thread-t2 >> ~"Done"')).to_be(true)
-	app:click("#bot-dashboard-thread-t1")
+	-- (Two threads seeded: one running, one completed. Only the active one is
+	-- counted — settled work is not "active" — and the cell opens it.)
+	expect(app:has("#bot-dashboard-kpi-threads")).to_be(true)
+	local num = app:tree("#bot-dashboard-kpi-threads-num")
+	expect(num:find("1", 1, true) ~= nil).to_be(true)
+	local sub = app:tree("#bot-dashboard-kpi-threads-sub")
+	expect(sub:find("Working 1", 1, true) ~= nil).to_be(true)
+	expect(app:has("#bot-dashboard-thread-t1")).to_be(false)
+	app:click("#bot-dashboard-kpi-threads")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi-t1")
 	expect(app:error()).to_be(nil)
 end)
 
-test("the tasks are a list by default, each opening its detail in the Dashboard", function()
+test("the Task Kanban widget always shows five columns, and a card opens its detail", function()
 	local app = dashboard(open())
 	expect(app:has("#bot-dashboard-tasks-card")).to_be(true)
-	expect(app:has("#bot-dashboard-task-k1")).to_be(true)
-	expect(app:has("#bot-dashboard-task-k3")).to_be(true)
-	-- (The board is off until asked for: a list of rows, one per task.)
-	expect(app:has("#bot-dashboard-board")).to_be(false)
-	app:click("#bot-dashboard-task-k2")
-	app:frames(30)
-	-- (Its detail is the Dashboard's own page, not a popup: where it stands,
-	-- its acceptance criteria, its threads, and the way back to the tasks.)
-	expect(app:has("#bot-dashboard-task")).to_be(true)
-	expect(app:has('#bot-dashboard-task >> ~"Read the wiki"')).to_be(true)
-	expect(app:has("#bot-dashboard-task-criteria")).to_be(true)
-	expect(app:has('#bot-dashboard-task >> ~"Every page is read"')).to_be(true)
-	app:click("#bot-dashboard-task-back-label")
-	app:frames(30)
-	expect(app:has("#bot-dashboard-task")).to_be(false)
-	expect(app:has("#bot-dashboard-tasks-card")).to_be(true)
-	expect(app:error()).to_be(nil)
-end)
-
-test("the board groups the bot's tasks by status, one column each", function()
-	local app = dashboard(open())
-	app:click("#bot-dashboard-tasks-view")
-	app:frames(30)
 	expect(app:has("#bot-dashboard-board")).to_be(true)
-	-- (Written down, in flight, waiting on the person, and closed: the order
-	-- work moves in, each column holding its own tasks and nothing else.)
+	-- (The KPI summary counts the same tasks by state.)
+	local task_num = app:tree("#bot-dashboard-kpi-tasks-num")
+	expect(task_num:find("4", 1, true) ~= nil).to_be(true)
+	local task_sub = app:tree("#bot-dashboard-kpi-tasks-sub")
+	expect(task_sub:find("In progress 1", 1, true) ~= nil).to_be(true)
+	expect(task_sub:find("Waiting on you 1", 1, true) ~= nil).to_be(true)
+	-- (No list toggle on the Dashboard: the overview always reads as the five
+	-- status columns, in the order work moves in.)
+	expect(app:has("#bot-dashboard-tasks-view")).to_be(false)
 	for _, column in { "open", "in_progress", "waiting_user", "done", "cancelled" } do
 		expect(app:has(`#bot-dashboard-column-{column}`)).to_be(true)
 	end
@@ -152,15 +139,39 @@ test("the board groups the bot's tasks by status, one column each", function()
 	expect(app:has("#bot-dashboard-column-in_progress >> #bot-dashboard-card-k2")).to_be(true)
 	expect(app:has("#bot-dashboard-column-waiting_user >> #bot-dashboard-card-k3")).to_be(true)
 	expect(app:has("#bot-dashboard-column-done >> #bot-dashboard-card-k4")).to_be(true)
-	-- (A card is the task's, and a click still opens its detail.)
-	app:click("#bot-dashboard-waiting_user-task-k3")
+	-- (A card is the task's, and a click opens its detail in the Dashboard.)
+	app:click("#bot-dashboard-in_progress-task-k2")
 	app:frames(30)
-	expect(app:has('#bot-dashboard-task >> ~"Answer the reviewer"')).to_be(true)
-	-- (Back, and the shape chosen stands: a reload of the scripts keeps it,
-	-- the board is a kept choice.)
+	expect(app:has("#bot-dashboard-task")).to_be(true)
+	expect(app:has('#bot-dashboard-task >> ~"Read the wiki"')).to_be(true)
+	expect(app:has("#bot-dashboard-task-criteria")).to_be(true)
+	expect(app:has('#bot-dashboard-task >> ~"Every page is read"')).to_be(true)
 	app:click("#bot-dashboard-task-back-label")
 	app:frames(30)
+	expect(app:has("#bot-dashboard-task")).to_be(false)
 	expect(app:has("#bot-dashboard-board")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the default Dashboard is a responsive widget grid and folds to one column when narrow", function()
+	local app = dashboard(open())
+	local function box(target: string): any
+		local x, y, w, h = app:tree(target):match("^%s*@%d+[^\n]- ([%-%d.]+),([%-%d.]+) ([%d.]+)x([%d.]+)")
+		return { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+	end
+	local kpi, tasks, automations = box("#bot-dashboard-widget-kpi"), box("#bot-dashboard-widget-tasks"), box("#bot-dashboard-widget-automations")
+	-- (Wide: KPI and Tasks take the full six columns, Automations half.)
+	expect(tasks.w > automations.w).to_be(true)
+	expect(math.abs(kpi.w - tasks.w) < 4).to_be(true)
+	-- (Narrow: every widget takes the single column, same width and x.)
+	app:resize(640, 1000)
+	app:frames(30)
+	kpi, tasks, automations = box("#bot-dashboard-widget-kpi"), box("#bot-dashboard-widget-tasks"), box("#bot-dashboard-widget-automations")
+	expect(math.abs(kpi.w - tasks.w) < 4).to_be(true)
+	expect(math.abs(tasks.w - automations.w) < 4).to_be(true)
+	expect(math.abs(kpi.x - tasks.x) < 4).to_be(true)
+	expect(tasks.y > kpi.y).to_be(true)
+	expect(automations.y > tasks.y).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -172,11 +183,11 @@ test("the gear opens the bot's settings in the Dashboard, and Back returns", fun
 	-- (The pane's own groups, read from the bot's row: one implementation.)
 	expect(app:has("#panel-bot-info-group-profile")).to_be(true)
 	expect(app:has("#panel-bot-info-group-model")).to_be(true)
-	expect(app:has("#bot-dashboard-conversations-card")).to_be(false)
+	expect(app:has("#bot-dashboard-kpi-card")).to_be(false)
 	app:click("#bot-dashboard-back-label")
 	app:frames(30)
 	expect(app:has("#bot-dashboard-settings")).to_be(false)
-	expect(app:has("#bot-dashboard-conversations-card")).to_be(true)
+	expect(app:has("#bot-dashboard-kpi-card")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -185,6 +196,10 @@ test("the Dashboard lists the bot's automations with their state", function()
 	expect(app:has("#bot-dashboard-automations-card")).to_be(true)
 	expect(app:has("#automation-a1")).to_be(true)
 	expect(app:has('#automation-a1 >> ~"Read the nightly notes"')).to_be(true)
+	local auto_num = app:tree("#bot-dashboard-kpi-automations-num")
+	expect(auto_num:find("1", 1, true) ~= nil).to_be(true)
+	local auto_sub = app:tree("#bot-dashboard-kpi-automations-sub")
+	expect(auto_sub:find("Active 1", 1, true) ~= nil).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -314,12 +329,12 @@ test("a relaunch onto a Dashboard fills in as the bots arrive, not 'gone' for go
 	expect(app:has('#bot-dashboard >> ~"This bot is gone"')).to_be(false)
 	expect(app:has("#bot-dashboard-head")).to_be(true)
 	expect(app:has('#bot-dashboard-head >> ~"Umi"')).to_be(true)
-	expect(app:has("#bot-dashboard-conversations-card")).to_be(true)
-	expect(app:has("#bot-dashboard-chat-bot-umi-2")).to_be(true)
+	expect(app:has("#bot-dashboard-kpi-card")).to_be(true)
+	expect(app:has("#bot-dashboard-kpi-chats")).to_be(true)
 	-- (And it stays right as more bots come and go.)
 	app:command("fixture.new_bot")
 	app:frames(30)
-	expect(app:has("#bot-dashboard-conversations-card")).to_be(true)
+	expect(app:has("#bot-dashboard-kpi-card")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -351,7 +366,8 @@ test("the Dashboard's `+` keeps the sidebar's rule: one empty chat, however ofte
 	app:command("router.back")
 	app:frames(30)
 	expect(app:state("shell_route_path")).to_be("/bot/umi")
-	expect(app:has("#bot-dashboard-chat-bot-umi-new-1")).to_be(false)
+	local before = app:tree("#bot-dashboard-kpi-chats-num")
+	expect(before:find("2", 1, true) ~= nil).to_be(true)
 	app:click("#bot-dashboard-new-chat")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
@@ -359,7 +375,8 @@ test("the Dashboard's `+` keeps the sidebar's rule: one empty chat, however ofte
 	app:frames(30)
 	app:command("fixture.bot_chat_used")
 	app:frames(30)
-	expect(app:has("#bot-dashboard-chat-bot-umi-new-1")).to_be(true)
+	local after = app:tree("#bot-dashboard-kpi-chats-num")
+	expect(after:find("3", 1, true) ~= nil).to_be(true)
 	local n, at = 0, 1
 	while true do
 		local found = (app:state("calls") :: string):find("new_bot_chat:umi", at, true)
@@ -370,7 +387,8 @@ test("the Dashboard's `+` keeps the sidebar's rule: one empty chat, however ofte
 		at = found + 1
 	end
 	expect(n).to_be(1)
-	expect(app:has("#bot-dashboard-chat-bot-umi-new-2")).to_be(false)
+	local after_again = app:tree("#bot-dashboard-kpi-chats-num")
+	expect(after_again:find("3", 1, true) ~= nil).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -444,12 +462,11 @@ test("another device's chat stays out of a Settings-shaped bot's lists (issue #6
 	expect(listed:find("bot-umi-foreign", 1, true)).to_be(nil)
 	app:click(`{SIDE} >> role:button "Umi"`)
 	app:frames(30)
-	expect(app:has("#bot-dashboard-chat-bot-umi")).to_be(true)
-	expect(app:has("#bot-dashboard-chat-bot-umi-2")).to_be(true)
-	expect(app:has("#bot-dashboard-chat-bot-umi-foreign")).to_be(false)
-	expect(app:has('#bot-dashboard-conversations-card >> ~"Foreign device chat"')).to_be(false)
-	expect(app:has("#bot-dashboard-thread-t-foreign")).to_be(false)
-	expect(app:has("#bot-dashboard-task-k-foreign")).to_be(false)
+	local num = app:tree("#bot-dashboard-kpi-chats-num")
+	expect(num:find("2", 1, true) ~= nil).to_be(true)
+	expect(app:has('#bot-dashboard-kpi-card >> ~"Foreign device chat"')).to_be(false)
+	expect(app:has("#bot-dashboard-open-task-k-foreign")).to_be(false)
+	expect(app:has('#bot-dashboard-board >> ~"Foreign task"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -463,32 +480,93 @@ test("a legacy bot row with no device keeps reading its chats unscoped (issue #6
 	expect(app:has("#bot-chat-bot-umi-foreign")).to_be(true)
 	app:click(`{SIDE} >> role:button "Umi"`)
 	app:frames(30)
-	expect(app:has("#bot-dashboard-chat-bot-umi-foreign")).to_be(true)
-	expect(app:has("#bot-dashboard-thread-t-foreign")).to_be(true)
-	expect(app:has("#bot-dashboard-task-k-foreign")).to_be(true)
+	local num = app:tree("#bot-dashboard-kpi-chats-num")
+	expect(num:find("3", 1, true) ~= nil).to_be(true)
+	expect(app:has("#bot-dashboard-open-task-k-foreign")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
-test("no chat leads the list by rule: a chat that moved is the first row", function()
+test("no chat leads the list by rule: the KPI chat cell opens the chat that moved last", function()
 	local app = open()
 	app:command("fixture.bot_chat_order")
 	app:frames(30)
 	app:click('#shell-sidebar >> role:button "Umi"')
 	app:frames(30)
-	-- (Issue #425's Phase 3: the list is by when each chat last moved, the id
+	-- (Issue #425's Phase 3: the order is by when each chat last moved, the id
 	-- as the tiebreak — nothing is pinned first for being "main".)
-	local rows = app:tree("#bot-dashboard-conversations-card")
-	local newest = rows:find('button "Open Q&A 6"', 1, true) or 0
-	local oldest = rows:find('button "Open Q&A 2"', 1, true) or 0
-	expect(newest > 0).to_be(true)
-	expect(oldest > 0).to_be(true)
-	expect(newest < oldest).to_be(true)
+	app:click("#bot-dashboard-kpi-chats")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi")
+	app:command("router.back")
+	app:frames(30)
 	app:command("fixture.bot_chat_order_moved")
 	app:frames(30)
-	rows = app:tree("#bot-dashboard-conversations-card")
-	local moved = rows:find('button "Open Q&A 2"', 1, true) or 0
-	local other = rows:find('button "Open Q&A 6"', 1, true) or 0
-	expect(moved > 0).to_be(true)
-	expect(moved < other).to_be(true)
+	app:click("#bot-dashboard-kpi-chats")
+	app:frames(30)
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-1")
 	expect(app:error()).to_be(nil)
+end)
+
+test("edit mode reorders, resizes, hides and re-adds widgets, and Done saves across relaunch", function()
+	local app = dashboard(open())
+	local function box(target: string): any
+		local x, y, w, h = app:tree(target):match("^%s*@%d+[^\n]- ([%-%d.]+),([%-%d.]+) ([%d.]+)x([%d.]+)")
+		return { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+	end
+	-- (Normal display has no edit chrome; only the header's way in.)
+	expect(app:has("#bot-dashboard-edit")).to_be(true)
+	expect(app:has("#bot-dashboard-editbar")).to_be(false)
+	expect(app:has("#bot-dashboard-widget-kpi-ctl")).to_be(false)
+	expect(app:has("#bot-dashboard-widget-kpi-resize")).to_be(false)
+	-- Enter editing: bar, palette toggle and per-widget controls appear.
+	app:click("#bot-dashboard-edit")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-editbar")).to_be(true)
+	expect(app:has("#bot-dashboard-widget-kpi-ctl")).to_be(true)
+	expect(app:has("#bot-dashboard-widget-kpi-resize")).to_be(true)
+	-- Reorder by dragging Automations over Overview's left half: it goes first.
+	app:drag("#bot-dashboard-widget-automations", "#bot-dashboard-widget-kpi")
+	app:frames(30)
+	expect(box("#bot-dashboard-widget-automations").y < box("#bot-dashboard-widget-kpi").y).to_be(true)
+	-- Resize Tasks to half width: it narrows to Automations' span.
+	local wide_tasks = box("#bot-dashboard-widget-tasks").w
+	app:click("#bot-dashboard-widget-tasks-size-3")
+	app:frames(30)
+	local half_tasks = box("#bot-dashboard-widget-tasks").w
+	expect(half_tasks < wide_tasks - 20).to_be(true)
+	-- Hide Automations, then add it back from the palette.
+	app:click("#bot-dashboard-widget-automations-hide")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-widget-automations")).to_be(false)
+	app:click("#bot-dashboard-widget-add")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-widget-palette")).to_be(true)
+	app:click("#bot-dashboard-widget-add-automations")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-widget-automations")).to_be(true)
+	-- Reset returns order, sizes and visibility to the defaults (not saved yet).
+	app:click("#bot-dashboard-widget-reset")
+	app:frames(30)
+	expect(box("#bot-dashboard-widget-kpi").y < box("#bot-dashboard-widget-tasks").y).to_be(true)
+	expect(math.abs(box("#bot-dashboard-widget-tasks").w - wide_tasks) < 4).to_be(true)
+	-- Make one change and save it with Done: Tasks moves before Overview and
+	-- Automations is hidden. Edit chrome goes away in normal display.
+	app:click("#bot-dashboard-widget-tasks-up")
+	app:frames(30)
+	app:click("#bot-dashboard-widget-automations-hide")
+	app:frames(30)
+	app:click("#bot-dashboard-widget-done")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-editbar")).to_be(false)
+	expect(app:has("#bot-dashboard-widget-kpi-ctl")).to_be(false)
+	expect(box("#bot-dashboard-widget-tasks").y < box("#bot-dashboard-widget-kpi").y).to_be(true)
+	expect(app:has("#bot-dashboard-widget-automations")).to_be(false)
+	-- A second mount is the next launch: the saved layout is still there.
+	local again = dashboard(open())
+	expect(again:has("#bot-dashboard-editbar")).to_be(false)
+	expect(again:has("#bot-dashboard-widget-automations")).to_be(false)
+	local ty = tonumber(again:tree("#bot-dashboard-widget-tasks"):match("^%s*@%d+[^\n]- [%-%d.]+,([%-%d.]+)"))
+	local ky = tonumber(again:tree("#bot-dashboard-widget-kpi"):match("^%s*@%d+[^\n]- [%-%d.]+,([%-%d.]+)"))
+	expect(ty < ky).to_be(true)
+	expect(again:error()).to_be(nil)
 end)

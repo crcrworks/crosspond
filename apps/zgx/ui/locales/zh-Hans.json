@@ -4312,7 +4312,51 @@
     "page_failed": "这个机器人自己的仪表盘脚本出错了，因此显示它上次绘制的视图，并在下方给出消息。",
     "page_error": "脚本本身的消息",
     "background": "Background work",
-    "background_body": "Automations, mail and mentions run here."
+    "background_body": "Automations, mail and mentions run here.",
+      "widgets": {
+        "edit": "编辑布局",
+        "editing": "正在编辑布局",
+        "edit_hint": "拖动排序 · 用角标或 S/M/L 调整大小 · × 隐藏组件——完成后保存",
+        "add_widget": "添加组件",
+        "palette_title": "添加组件",
+        "reset": "恢复默认",
+        "done": "完成",
+        "placed": "已放置",
+        "hidden_desc": "已隐藏——可以重新添加",
+        "add": "添加",
+        "add_named": "添加 {name}",
+        "hide": "隐藏 {name}",
+        "move_up": "将 {name} 前移",
+        "move_down": "将 {name} 后移",
+        "size_label": "将 {name} 设为 {size} 尺寸",
+        "empty": "所有组件都已隐藏。在编辑模式中重新添加一个。",
+        "kpi_caption": "一览",
+        "kpi_foot": "点击各单元格或前往相应界面查看详情",
+        "no_next": "没有下次运行",
+        "automation_next": "下次 {when}",
+        "automation_last_ok": "上次运行成功（{when}）",
+        "title": {
+          "kpi": "概览",
+          "tasks": "任务（看板）",
+          "automations": "自动化"
+        },
+        "kpi": {
+          "threads": "运行中的会话",
+          "threads_sub": "工作中 {working} · 等待你 {input}",
+          "chats": "对话",
+          "chats_unit": "个",
+          "chats_sub": "未读 {unread} · 今日更新 {today}",
+          "background": "后台工作",
+          "background_unit": "运行中",
+          "background_sub": "自动化、邮件和提及在这里运行",
+          "tasks": "任务",
+          "tasks_unit": "· {open} 待办",
+          "tasks_sub": "进行中 {progress} · 等待你 {waiting} · 已完成 {done}",
+          "automations": "自动化",
+          "automations_unit": "个",
+          "automations_sub": "正常 {active} · 已停止 {stopped} · 下次 {next}"
+        }
+      }
   },
   "files": {
     "name_fallback": "文件",

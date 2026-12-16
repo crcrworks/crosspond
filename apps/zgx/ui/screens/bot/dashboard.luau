@@ -28,6 +28,7 @@ local route = require("@app/screens/shell/route")
 local sessions = require("@account/sessions")
 local sections = require("@app/screens/panel/bot_sections")
 local dashboard = require("@app/screens/panel/bot_dashboard_state")
+local Widgets = require("@app/screens/bot/widgets")
 local BotInfo = require("@app/screens/panel/bot_info")
 
 
@@ -152,6 +153,9 @@ local function header(id: string): Node
 				color = "$text.tertiary",
 			},
 		},
+		-- (The default Dashboard's layout is editable in place; a bot's own
+		-- dashboard.luau is not this surface, so the button hides itself there.)
+		Widgets.EditButton { bot = id },
 		-- (`+` above is the only way a chat is opened from here: since issue
 		-- #425's Phase 3 there is no main conversation to link to, and the
 		-- bot's own chats are the list below — every one the person talks to it
@@ -197,130 +201,26 @@ local function new_chat(bot: string)
 	end, done)
 end
 
--- The home: the bot's conversations, threads, tasks and automations, one
--- card each (the pane's own surface, at the page's width). Every card reads
--- the bot's row itself (`bot`), so a chat made from another surface, or a
--- rename, lands without the page being rebuilt.
+-- The home: the bot's dashboard as a responsive widget grid (issue #678):
+-- overview KPIs, the task Kanban and the automation summary. The layout is
+-- the person's, editable in place and saved per bot on this device.
 local function default_home(id: string): Node
-	local function bot(): sessions.Bot?
-		return sections.live_bot(id)
-	end
 	return ui.column {
 		id = "bot-dashboard-home",
 		w_full = true,
 		gap = GAP,
-		-- (The `+`: one more conversation of it, the sidebar's own
-		-- `NewBotChat` — issue #180 — so both make the same thing.)
-		ui.row {
-			id = "bot-dashboard-new-chat-row",
-			w_full = true,
-			items = "center",
-			justify = "end",
-			px = PAD,
-			ui.button {
-				id = "bot-dashboard-new-chat",
-				class = "bot-dashboard-new-chat",
-				h = 28,
-				px = "$space.2",
-				items = "center",
-				gap = "$space.1",
-				rounded = "$radius.md",
-				bg = "$zeron.settings.tint",
-				hover = { bg = "$hover" },
-				focus = control.ring,
-				cursor = "pointer",
-				label = locale.s("bot_dashboard.new_chat"),
-				on_click = function()
-					new_chat(id)
-				end,
-				ui.div { color = "$text.secondary", Icon { name = "plus", size = 12 } },
-				ui.text {
-					locale.t("bot_dashboard.new_chat"),
-					text_size = SUB,
-					weight = "$font.weight.medium",
-					color = "$text.secondary",
-				},
-			},
-		},
-		sections.Conversations {
-			bot = bot,
-			opening = function(id: string, _title: string)
-				open_chat(id)
+		Widgets.Grid {
+			bot = id,
+			opening_chat = function(chat: string, _title: string)
+				open_chat(chat)
 			end,
-		},
-		-- (Issue #580: the background chat still takes no conversation row, but
-		-- it is no longer unreachable — this is the Dashboard's way into what
-		-- the bot did in it. Shown only once the chat exists.)
-		sections.Background {
-			bot = bot,
-			opening = function(id: string, _title: string)
-				open_chat(id)
-			end,
-		},
-		sections.Threads {
-			bot = bot,
-			opening = function(child: string, title: string)
-				-- (A thread's child chat is the bot's own execution context:
-				-- opening it opens that chat, as the pane's archive rows do
-				-- through a lane tab. The Dashboard is where they are
-				-- listed; the chat itself is a session route.)
-				_ = title
-				open_chat(child)
-			end,
-		},
-		ui.row {
-			id = "bot-dashboard-tasks-head",
-			w_full = true,
-			items = "center",
-			justify = "end",
-			px = PAD,
-			gap = "$space.1",
-			ui.button {
-				id = "bot-dashboard-tasks-view",
-				class = "bot-dashboard-tasks-view",
-				h = 24,
-				px = "$space.2",
-				items = "center",
-				gap = "$space.1",
-				rounded = "$radius.md",
-				bg = "$zeron.settings.tint",
-				hover = { bg = "$hover" },
-				focus = control.ring,
-				cursor = "pointer",
-				label = function(): string
-					return if dashboard.board:get() then locale.s("bot_dashboard.show_list") else locale.s("bot_dashboard.show_board")
-				end,
-				on_click = function()
-					dashboard.board:set(not dashboard.board:peek())
-				end,
-				ui.div {
-					color = "$text.secondary",
-					Icon {
-						name = function(): Icon.Name
-							return if dashboard.board:get() then "list" else "split-columns"
-						end,
-						size = 12,
-					},
-				},
-				ui.text {
-					function(): string
-						return if dashboard.board:get() then locale.s("bot_dashboard.show_list") else locale.s("bot_dashboard.show_board")
-					end,
-					text_size = SUB,
-					color = "$text.secondary",
-				},
-			},
-		},
-		sections.Tasks {
-			bot = bot,
-			board = function(): boolean
-				return dashboard.board:get()
-			end,
-			opening = function(task: string)
+			opening_task = function(task: string)
 				dashboard.show(id, dashboard.task(task))
 			end,
+			new_chat = function()
+				new_chat(id)
+			end,
 		},
-		sections.Automations { bot = bot },
 	}
 end
 

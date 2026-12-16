@@ -1,0 +1,1329 @@
+--!strict
+-- The default Bot Dashboard as a responsive grid of widgets (issue #678,
+-- phase 1): an overview of the whole bot rather than lists of its parts.
+--
+-- The widgets that current data can draw honestly:
+--
+--   kpi          counts and states of active threads, chats, background work,
+--                tasks and automations; each cell opens the thing it counts
+--                when there is somewhere natural to go
+--   tasks        the bot's tasks as the five-column Kanban board
+--   automations  a summary of what wakes the bot, next run, and last result
+--
+-- Token/cost and GitHub widgets are later phases: no placeholder numbers are
+-- drawn here. The layout (order, 1..6 column span, hidden) is the person's
+-- device setting, kept per bot in ui.persist, and is edited live in edit mode
+-- and committed on Done. The bot's own dashboard.luau (ADR 0074 #8) is a
+-- separate seam and never sees this state.
+
+local Icon = require("@ds/icon")
+local badge = require("@ds/badge")
+local control = require("@ds/control")
+local locale = require("@ds/locale")
+local material = require("@ds/material")
+local status = require("@ds/status")
+local sections = require("@app/screens/panel/bot_sections")
+local sessions = require("@account/sessions")
+local AutomationsStore = require("@account/automations")
+local dashboards = require("@account/dashboards")
+
+local M = {}
+
+type Entry = { id: string, span: number, hidden: boolean }
+
+local SUB = "$font.size.xs"
+local COLUMNS = 6
+local NARROW = 720
+local GAP = "$space.3"
+
+local CATALOG: { { id: string, span: number } } = {
+	{ id = "kpi", span = 6 },
+	{ id = "tasks", span = 6 },
+	{ id = "automations", span = 3 },
+}
+
+local function default_list(): { Entry }
+	local out: { Entry } = {}
+	for _, w in CATALOG do
+		table.insert(out, { id = w.id, span = w.span, hidden = false })
+	end
+	return out
+end
+
+local function known(id: string): boolean
+	for _, w in CATALOG do
+		if w.id == id then
+			return true
+		end
+	end
+	return false
+end
+
+-- Whatever was saved, made whole: known widgets only, each once, with any
+-- widget a later build adds filled in at its default place.
+local function normalize(list: any): { Entry }
+	local out: { Entry } = {}
+	local seen: { [string]: boolean } = {}
+	if type(list) == "table" then
+		for _, e in ipairs(list) do
+			if type(e) == "table" and type(e.id) == "string" and known(e.id) and not seen[e.id] then
+				seen[e.id] = true
+				local span = tonumber(e.span) or 3
+				table.insert(out, {
+					id = e.id,
+					span = math.clamp(math.floor(span), 1, COLUMNS),
+					hidden = e.hidden == true,
+				})
+			end
+		end
+	end
+	for _, w in CATALOG do
+		if not seen[w.id] then
+			table.insert(out, { id = w.id, span = w.span, hidden = false })
+		end
+	end
+	return out
+end
+
+local function title_of(id: string): string
+	return locale.s(`bot_dashboard.widgets.title.{id}`)
+end
+
+-- Per bot on this device: saved layouts, plus the draft an edit session works
+-- on. The draft is not persisted until Done.
+local layouts = ui.persist("bot_dashboard_widget_layouts", {} :: { [string]: { Entry } })
+local editing = ui.state("bot_dashboard_widget_editing", nil :: string?)
+local drafts = ui.state("bot_dashboard_widget_drafts", {} :: { [string]: { Entry } })
+local palette_open = ui.state("bot_dashboard_widget_palette", false)
+
+local function saved_for(bot: string): { Entry }
+	return normalize(layouts:get()[bot])
+end
+
+local function draft_for(bot: string): { Entry }
+	return normalize(drafts:get()[bot] or layouts:get()[bot])
+end
+
+local function start_edit(bot: string)
+	drafts:set_key(bot, normalize(layouts:peek()[bot]))
+	editing:set(bot)
+	palette_open:set(false)
+end
+
+local function finish_edit(bot: string)
+	local now = normalize(drafts:peek()[bot] or layouts:peek()[bot])
+	layouts:set_key(bot, now)
+	editing:set(nil)
+	palette_open:set(false)
+end
+
+local function update_draft(bot: string, fn: ({ Entry }) -> { Entry })
+	local out = fn(draft_for(bot))
+	drafts:set_key(bot, out)
+end
+
+local function set_entry(bot: string, id: string, fn: (Entry) -> Entry)
+	update_draft(bot, function(list: { Entry }): { Entry }
+		local out: { Entry } = {}
+		for _, e in list do
+			if e.id == id then
+				table.insert(out, fn(e))
+			else
+				table.insert(out, e)
+			end
+		end
+		return out
+	end)
+end
+
+local function move_relative(list: { Entry }, from_id: string, to_id: string, after: boolean): { Entry }
+	local out: { Entry } = {}
+	local moved: Entry? = nil
+	for _, e in list do
+		if e.id == from_id then
+			moved = e
+		else
+			table.insert(out, e)
+		end
+	end
+	if moved == nil then
+		return out
+	end
+	local at = #out + 1
+	for i, e in out do
+		if e.id == to_id then
+			at = if after then i + 1 else i
+			break
+		end
+	end
+	table.insert(out, at, moved)
+	return out
+end
+
+local function move_by(bot: string, id: string, dir: number)
+	update_draft(bot, function(list: { Entry }): { Entry }
+		local visible: { Entry } = {}
+		for _, e in list do
+			if not e.hidden then
+				table.insert(visible, e)
+			end
+		end
+		local at = 0
+		for i, e in visible do
+			if e.id == id then
+				at = i
+				break
+			end
+		end
+		local target = visible[at + dir]
+		if target == nil then
+			return list
+		end
+		return move_relative(list, id, target.id, dir > 0)
+	end)
+end
+
+local function add_widget(bot: string, id: string)
+	update_draft(bot, function(list: { Entry }): { Entry }
+		local found = false
+		local out: { Entry } = {}
+		for _, e in list do
+			if e.id == id then
+				found = true
+				table.insert(out, { id = e.id, span = e.span, hidden = false })
+			else
+				table.insert(out, e)
+			end
+		end
+		if not found then
+			local span = 3
+			for _, w in CATALOG do
+				if w.id == id then
+					span = w.span
+				end
+			end
+			table.insert(out, { id = id, span = span, hidden = false })
+		end
+		return out
+	end)
+end
+
+-- The Dashboard header's way into edit mode: next to the gear, and only
+-- when the default Dashboard is the one showing (a bot's own script hides it).
+function M.EditButton(props: { bot: string }): Node
+	local function is_editing(): boolean
+		return editing:get() == props.bot
+	end
+	local function shown(): boolean
+		local now = dashboards.of(props.bot)
+		return not (now ~= nil and now.state == "ready" and now.tree ~= nil)
+	end
+	return ui.show(shown, function(): Node
+		return ui.button {
+			id = "bot-dashboard-edit",
+			class = "bot-dashboard-edit",
+			h = 28,
+			px = "$space.2",
+			items = "center",
+			gap = "$space.1",
+			rounded = "$radius.md",
+			bg = function(): string
+				return if is_editing() then "$zeron.selected.flat.bg" else "$zeron.settings.tint"
+			end,
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			focus = control.ring,
+			cursor = "pointer",
+			label = function(): string
+				return if is_editing() then locale.s("bot_dashboard.widgets.editing") else locale.s("bot_dashboard.widgets.edit")
+			end,
+			on_click = function()
+				if editing:peek() == props.bot then
+					finish_edit(props.bot)
+				else
+					start_edit(props.bot)
+				end
+			end,
+			ui.div { color = "$text.secondary", Icon { name = "pen", size = 12 } },
+			ui.text {
+				function(): string
+					return if is_editing() then locale.s("bot_dashboard.widgets.editing") else locale.s("bot_dashboard.widgets.edit")
+				end,
+				text_size = SUB,
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+			},
+		}
+	end)
+end
+
+local function day_start(now: number): number
+	local d: any = os.date("*t", now)
+	return os.time({ year = d.year, month = d.month, day = d.day, hour = 0, min = 0, sec = 0 })
+end
+
+local function active_chat_status(s: string?): boolean
+	return s == "working" or s == "waiting" or s == "input" or s == "approval"
+end
+
+-- The bot's conversations as the KPI counts them: its person-facing chats
+-- without the ones that still have nothing said in them (issue #672's rule,
+-- kept here so this widget does not depend on that branch).
+local function visible_chats(b: sessions.Bot): { sessions.Chat }
+	local out: { sessions.Chat } = {}
+	local any: any = sections
+	if type(any.visible_chats_of) == "function" then
+		return any.visible_chats_of(b)
+	end
+	for _, c in sections.chats_of(b) do
+		local chat: any = c
+		if chat.empty ~= true then
+			table.insert(out, c)
+		end
+	end
+	return out
+end
+
+local function kpi_cell(props: {
+	id: string,
+	title: string,
+	number: () -> string,
+	unit: () -> string,
+	sub: () -> string,
+	on_click: (() -> ())?,
+}): Node
+	local children: { Node } = {
+		ui.text {
+			props.title,
+			w_full = true,
+			truncate = true,
+			text_size = SUB,
+			weight = "$font.weight.medium",
+			color = "$text.tertiary",
+		},
+		ui.row {
+			w_full = true,
+			items = "baseline",
+			gap = "$space.1",
+			ui.text {
+				id = props.id .. "-num",
+				props.number,
+				text_size = "$font.size.xl",
+				line_height = "$font.line.xl",
+				weight = "$font.weight.semibold",
+				tabular = true,
+				color = "$text.primary",
+			},
+			ui.text {
+				props.unit,
+				text_size = SUB,
+				color = "$text.secondary",
+			},
+		},
+		ui.text {
+			id = props.id .. "-sub",
+			props.sub,
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+	}
+	local out: { [any]: any } = {
+		id = props.id,
+		class = "bot-dashboard-kpi-cell",
+		grow = 1,
+		basis = 132,
+		min_w = 120,
+		direction = "column",
+		items = "start",
+		gap = "$zeron.space.hair",
+		px = "$space.2",
+		py = "$space.2",
+		rounded = "$radius.md",
+	}
+	for i, ch in children do
+		out[i] = ch
+	end
+	if props.on_click then
+		out.bg = "#00000000"
+		out.hover = { bg = "$hover" }
+		out.active = { bg = "$pressed" }
+		out.focus = control.ring
+		out.cursor = "pointer"
+		out.label = props.title
+		out.on_click = props.on_click
+		return ui.button(out)
+	end
+	out.bg = "#00000000"
+	return ui.column(out)
+end
+
+local function kpi_widget(
+	bot: string,
+	new_chat: () -> (),
+	opening_chat: (id: string, title: string) -> ()
+): Node
+	local m = ui.computed(function(): any
+		local b = sections.live_bot(bot)
+		if b == nil then
+			return {
+				threads = { active = 0, working = 0, input = 0, chat = nil, title = "" },
+				chats = { count = 0, unread = 0, today = 0, first = nil },
+				background = { active = 0, exists = false, chat = nil },
+				tasks = { total = 0, open = 0, progress = 0, waiting = 0, done = 0 },
+				automations = { total = 0, active = 0, stopped = 0, next = locale.s("bot_dashboard.widgets.no_next") },
+			}
+		end
+
+		local threads = sections.threads_of_bot(b)
+		local active_threads, working, input = 0, 0, 0
+		local first_thread: any = nil
+		for _, t in threads do
+			if t.status == "running" or t.status == "awaitingInput" then
+				active_threads += 1
+				if t.status == "running" then
+					working += 1
+				else
+					input += 1
+				end
+				if first_thread == nil then
+					first_thread = t
+				end
+			end
+		end
+
+		local chats = visible_chats(b)
+		local unread, today = 0, 0
+		local start = day_start(os.time())
+		for _, c in chats do
+			unread += c.unread or 0
+			if (c.updated or 0) >= start then
+				today += 1
+			end
+		end
+
+		local bg = sections.background_of(b)
+		local bg_active = if bg ~= nil and active_chat_status(bg.status) then 1 else 0
+
+		local tasks = sections.tasks_of_bot(b)
+		local open, progress, waiting, done = 0, 0, 0, 0
+		for _, t in tasks do
+			if t.status == "open" or t.status == "inProgress" or t.status == "waitingUser" then
+				open += 1
+			end
+			if t.status == "inProgress" then
+				progress += 1
+			elseif t.status == "waitingUser" then
+				waiting += 1
+			elseif t.status == "done" then
+				done += 1
+			end
+		end
+
+		AutomationsStore.follow(b.id, AutomationsStore.stamp_bot(b.id))
+		local automations = AutomationsStore.of(b.id)
+		local auto_active, auto_stopped = 0, 0
+		local next_at = math.huge
+		for _, a in automations do
+			local live = a.status == "active" and not a.paused
+			if live then
+				auto_active += 1
+				if a.next > 0 and a.next < next_at then
+					next_at = a.next
+				end
+			else
+				auto_stopped += 1
+			end
+		end
+		local next_word = if next_at < math.huge
+			then locale.s("automations.in", { age = status.ago(math.max(0, next_at - os.time())) })
+			else locale.s("bot_dashboard.widgets.no_next")
+
+		return {
+			threads = {
+				active = active_threads,
+				working = working,
+				input = input,
+				chat = if first_thread then first_thread.chat else nil,
+				title = if first_thread then first_thread.title else "",
+			},
+			chats = { count = #chats, unread = unread, today = today, first = chats[1] },
+			background = { active = bg_active, exists = bg ~= nil, chat = bg },
+			tasks = { total = #tasks, open = open, progress = progress, waiting = waiting, done = done },
+			automations = { total = #automations, active = auto_active, stopped = auto_stopped, next = next_word },
+		}
+	end)
+
+	return sections.card("bot-dashboard-kpi-card", {
+		sections.heading("bot-dashboard-kpi", title_of("kpi"), function(): string
+			return locale.s("bot_dashboard.widgets.kpi_caption")
+		end),
+		sections.rule(),
+		ui.row {
+			id = "bot-dashboard-kpi-cells",
+			w_full = true,
+			gap = 0,
+			items = "stretch",
+			flex_wrap = true,
+			kpi_cell {
+				id = "bot-dashboard-kpi-threads",
+				title = locale.s("bot_dashboard.widgets.kpi.threads"),
+				number = function(): string
+					return tostring(m:get().threads.active)
+				end,
+				unit = function(): string
+					return ""
+				end,
+				sub = function(): string
+					local t = m:get().threads
+					return locale.s("bot_dashboard.widgets.kpi.threads_sub", { working = t.working, input = t.input })
+				end,
+				on_click = function()
+					local t = m:peek().threads
+					if t.chat then
+						opening_chat(t.chat, t.title)
+					end
+				end,
+			},
+			kpi_cell {
+				id = "bot-dashboard-kpi-chats",
+				title = locale.s("bot_dashboard.widgets.kpi.chats"),
+				number = function(): string
+					return tostring(m:get().chats.count)
+				end,
+				unit = function(): string
+					return locale.s("bot_dashboard.widgets.kpi.chats_unit")
+				end,
+				sub = function(): string
+					local c = m:get().chats
+					return locale.s("bot_dashboard.widgets.kpi.chats_sub", { unread = c.unread, today = c.today })
+				end,
+				on_click = function()
+					local c = m:peek().chats.first
+					if c then
+						opening_chat(c.id, c.title or "")
+					end
+				end,
+			},
+			kpi_cell {
+				id = "bot-dashboard-kpi-background",
+				title = locale.s("bot_dashboard.widgets.kpi.background"),
+				number = function(): string
+					return tostring(m:get().background.active)
+				end,
+				unit = function(): string
+					return locale.s("bot_dashboard.widgets.kpi.background_unit")
+				end,
+				sub = function(): string
+					return locale.s("bot_dashboard.widgets.kpi.background_sub")
+				end,
+				on_click = function()
+					local bg = m:peek().background.chat
+					if bg then
+						opening_chat(bg.id, bg.title or "")
+					end
+				end,
+			},
+			kpi_cell {
+				id = "bot-dashboard-kpi-tasks",
+				title = locale.s("bot_dashboard.widgets.kpi.tasks"),
+				number = function(): string
+					return tostring(m:get().tasks.total)
+				end,
+				unit = function(): string
+					return locale.s("bot_dashboard.widgets.kpi.tasks_unit", { open = m:get().tasks.open })
+				end,
+				sub = function(): string
+					local t = m:get().tasks
+					return locale.s("bot_dashboard.widgets.kpi.tasks_sub", { progress = t.progress, waiting = t.waiting, done = t.done })
+				end,
+			},
+			kpi_cell {
+				id = "bot-dashboard-kpi-automations",
+				title = locale.s("bot_dashboard.widgets.kpi.automations"),
+				number = function(): string
+					return tostring(m:get().automations.total)
+				end,
+				unit = function(): string
+					return locale.s("bot_dashboard.widgets.kpi.automations_unit")
+				end,
+				sub = function(): string
+					local a = m:get().automations
+					return locale.s("bot_dashboard.widgets.kpi.automations_sub", { active = a.active, stopped = a.stopped, next = a.next })
+				end,
+			},
+		},
+		sections.rule(),
+		ui.row {
+			id = "bot-dashboard-kpi-foot",
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			px = "$space.2",
+			py = "$space.1",
+			ui.button {
+				id = "bot-dashboard-new-chat",
+				class = "bot-dashboard-new-chat",
+				h = 28,
+				px = "$space.2",
+				items = "center",
+				gap = "$space.1",
+				rounded = "$radius.md",
+				bg = "$zeron.settings.tint",
+				hover = { bg = "$hover" },
+				focus = control.ring,
+				cursor = "pointer",
+				label = locale.s("bot_dashboard.new_chat"),
+				on_click = new_chat,
+				ui.div { color = "$text.secondary", Icon { name = "plus", size = 12 } },
+				ui.text {
+					locale.t("bot_dashboard.new_chat"),
+					text_size = SUB,
+					weight = "$font.weight.medium",
+					color = "$text.secondary",
+				},
+			},
+			ui.div { grow = 1 },
+			ui.text {
+				locale.s("bot_dashboard.widgets.kpi_foot"),
+				text_size = SUB,
+				color = "$text.tertiary",
+			},
+		},
+	})
+end
+
+local function tasks_widget(bot: string, opening_task: (id: string) -> ()): Node
+	return sections.Tasks {
+		bot = function(): sessions.Bot?
+			return sections.live_bot(bot)
+		end,
+		board = function(): boolean
+			return true
+		end,
+		opening = opening_task,
+	}
+end
+
+local function automation_widget(bot: string): Node
+	local listed = ui.computed(function(): { AutomationsStore.Row }
+		local b = sections.live_bot(bot)
+		if b == nil then
+			return {}
+		end
+		AutomationsStore.follow(b.id, AutomationsStore.stamp_bot(b.id))
+		return AutomationsStore.of(b.id)
+	end)
+	local function row(r: AutomationsStore.Row): Node
+		local active = r.status == "active" and not r.paused
+		local word = if r.status == "paused"
+			then locale.s("automations.paused")
+			elseif r.status == "held"
+				then locale.s("automations.held")
+				elseif r.status == "blocked"
+					then locale.s("automations.blocked")
+					else locale.s("automations.active")
+		local tone: badge.Tone = if active
+			then "success"
+			elseif r.status == "blocked"
+				then "danger"
+				elseif r.status == "paused" or r.status == "held"
+					then "warning"
+					else "neutral"
+		local kind: status.Kind = if active
+			then "done"
+			elseif r.status == "blocked"
+				then "failed"
+				else "queued"
+		return ui.row {
+			id = `automation-{r.id}`,
+			class = "automation-row bot-dashboard-automation-summary",
+			w_full = true,
+			min_h = 44,
+			px = "$space.2",
+			py = "$space.1",
+			items = "center",
+			gap = "$space.2",
+			ui.div { shrink = 0, status.StatusDot { kind = kind, size = 8 } },
+			ui.column {
+				grow = 1,
+				min_w = 0,
+				gap = "$zeron.space.hair",
+				ui.text {
+					r.name,
+					w_full = true,
+					truncate = true,
+					text_size = "$font.size.sm",
+					weight = "$font.weight.medium",
+					color = "$text.primary",
+				},
+				ui.text {
+					function(): string
+						local parts: { string } = { r.trigger }
+						if r.next > 0 then
+							local when = locale.s("automations.in", { age = status.ago(math.max(0, r.next - os.time())) })
+							table.insert(parts, locale.s("bot_dashboard.widgets.automation_next", { when = when }))
+						end
+						if r.lastStatus == "completed" and r.lastAt > 0 then
+							local when = locale.s("automations.ago", { age = status.ago(math.max(0, os.time() - r.lastAt)) })
+							table.insert(parts, locale.s("bot_dashboard.widgets.automation_last_ok", { when = when }))
+						elseif r.lastStatus == "failed" and r.lastAt > 0 then
+							local when = locale.s("automations.ago", { age = status.ago(math.max(0, os.time() - r.lastAt)) })
+							table.insert(parts, locale.s("automations.last_failed", { when = when }))
+						end
+						return table.concat(parts, " · ")
+					end,
+					w_full = true,
+					truncate = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+			},
+			badge.Badge { word, tone = tone, size = "sm", shape = "pill" },
+		}
+	end
+	return sections.card("bot-dashboard-automations-card", {
+		sections.heading("bot-dashboard-automations", locale.s("bot_dashboard.automations"), function(): string
+			return tostring(#listed:get())
+		end),
+		sections.rule(),
+		ui.show(function(): boolean
+			return #listed:get() == 0
+		end, sections.padded(sections.nothing("bot-dashboard-automations-empty", locale.s("bot_dashboard.automations_empty")))),
+		ui.show(function(): boolean
+			return #listed:get() > 0
+		end, ui.each(listed, row, {
+			key = function(r: AutomationsStore.Row): string
+				return r.id
+			end,
+			w_full = true,
+		})),
+	})
+end
+
+export type GridProps = {
+	bot: string,
+	opening_chat: (id: string, title: string) -> (),
+	opening_task: (id: string) -> (),
+	new_chat: () -> (),
+}
+
+local function widget_content(id: string, bot: string, props: GridProps): Node
+	if id == "tasks" then
+		return tasks_widget(bot, props.opening_task)
+	end
+	if id == "automations" then
+		return automation_widget(bot)
+	end
+	return kpi_widget(bot, props.new_chat, props.opening_chat)
+end
+
+local function control_button(props: {
+	id: string,
+	label: string,
+	text: string?,
+	icon: Icon.Name?,
+	lit: boolean?,
+	disabled: boolean?,
+	on_click: () -> (),
+}): Node
+	local children: { Node } = {}
+	if props.icon then
+		table.insert(children, ui.div { color = "$text.secondary", Icon { name = props.icon, size = 12 } })
+	end
+	if props.text then
+		table.insert(children, ui.text {
+			props.text,
+			text_size = SUB,
+			weight = "$font.weight.medium",
+			color = "$text.secondary",
+		})
+	end
+	return ui.button {
+		id = props.id,
+		class = "bot-dashboard-widget-control",
+		h = 24,
+		min_w = 24,
+		px = "$space.1",
+		items = "center",
+		justify = "center",
+		gap = ui.raw(3, "a small control glyph and its label"),
+		rounded = "$radius.sm",
+		bg = if props.lit then "$zeron.selected.flat.bg" else "#00000000",
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
+		focus = control.ring,
+		cursor = if props.disabled then "default" else "pointer",
+		disabled = props.disabled == true,
+		label = props.label,
+		on_click = props.on_click,
+		table.unpack(children),
+	}
+end
+
+function M.Grid(props: GridProps): Node
+	return ui.component(function(p: GridProps): Node
+		local bot = p.bot
+		local root = ui.ref()
+		local resize_start = ui.use_state(nil :: { id: string, x: number, span: number }?)
+		local dragging = ui.use_state(nil :: string?)
+		local drop_at = ui.use_state(nil :: { id: string, after: boolean }?)
+
+		local function is_editing(): boolean
+			return editing:get() == bot
+		end
+		local narrow = ui.computed(function(): boolean
+			local w = root.width or 0
+			return w > 0 and w < NARROW
+		end)
+		local source = ui.computed(function(): { Entry }
+			if is_editing() then
+				return draft_for(bot)
+			end
+			return saved_for(bot)
+		end)
+		local listed = ui.computed(function(): { Entry }
+			local out: { Entry } = {}
+			for _, e in source:get() do
+				if not e.hidden then
+					table.insert(out, e)
+				end
+			end
+			return out
+		end)
+
+		local function entry_of(id: string): Entry?
+			for _, e in source:get() do
+				if e.id == id then
+					return e
+				end
+			end
+			return nil
+		end
+
+		local function widget_cell(e: Entry): Node
+			local now = ui.computed(function(): boolean
+				return editing:get() == bot
+			end)
+			local span_now = e.span
+			local function controls(): Node
+				local function size_button(label: string, span: number): Node
+					return control_button {
+						id = `bot-dashboard-widget-{e.id}-size-{span}`,
+						label = locale.s("bot_dashboard.widgets.size_label", { name = title_of(e.id), size = label }),
+						text = label,
+						lit = span_now == span,
+						on_click = function()
+							set_entry(bot, e.id, function(cur: Entry): Entry
+								return { id = cur.id, span = span, hidden = cur.hidden }
+							end)
+						end,
+					}
+				end
+				return ui.row {
+					id = `bot-dashboard-widget-{e.id}-ctl`,
+					class = "bot-dashboard-widget-ctl",
+					absolute = true,
+					top = ui.raw(34, "just under a widget's 30-point header and its rule"),
+					right = "$space.1",
+					items = "center",
+					gap = "$zeron.space.hair",
+					h = 28,
+					px = "$space.1",
+					rounded = "$radius.md",
+					bg = material.pick("$zeron.settings.tint", "$zeron.settings.card"),
+					border = 1,
+					border_color = "$zeron.settings.edge",
+					control_button {
+						id = `bot-dashboard-widget-{e.id}-up`,
+						label = locale.s("bot_dashboard.widgets.move_up", { name = title_of(e.id) }),
+						icon = "alt-arrow-up",
+						on_click = function()
+							move_by(bot, e.id, -1)
+						end,
+					},
+					control_button {
+						id = `bot-dashboard-widget-{e.id}-down`,
+						label = locale.s("bot_dashboard.widgets.move_down", { name = title_of(e.id) }),
+						icon = "alt-arrow-down",
+						on_click = function()
+							move_by(bot, e.id, 1)
+						end,
+					},
+					size_button("S", 2),
+					size_button("M", 3),
+					size_button("L", 6),
+					control_button {
+						id = `bot-dashboard-widget-{e.id}-hide`,
+						label = locale.s("bot_dashboard.widgets.hide", { name = title_of(e.id) }),
+						icon = "close",
+						on_click = function()
+							set_entry(bot, e.id, function(cur: Entry): Entry
+								return { id = cur.id, span = cur.span, hidden = true }
+							end)
+						end,
+					},
+				}
+			end
+
+			local cell_children: { any } = {
+				-- (Blocks the widget's own controls while editing, so a drag or
+				-- a resize never opens a chat or a task by accident.)
+				ui.show(now, function(): Node
+					return ui.div {
+						id = `bot-dashboard-widget-{e.id}-mask`,
+						absolute = true,
+						left = 0,
+						right = 0,
+						top = 0,
+						bottom = 0,
+					}
+				end),
+				widget_content(e.id, bot, p),
+				ui.show(now, function(): Node
+					return ui.div {
+						id = `bot-dashboard-widget-{e.id}-grip`,
+						absolute = true,
+						top = ui.raw(7, "centred in a widget's 30-point header"),
+						left = "$space.1",
+						color = "$text.tertiary",
+						pointer_events = "none",
+						Icon { name = "grip", size = 12 },
+					}
+				end),
+				ui.show(now, controls),
+				ui.show(function(): boolean
+					return now:get() and not narrow:get()
+				end, function(): Node
+					return ui.div {
+						id = `bot-dashboard-widget-{e.id}-resize`,
+						class = "bot-dashboard-widget-resize",
+						absolute = true,
+						right = 0,
+						bottom = 0,
+						w = 22,
+						h = 22,
+						cursor = "nwse_resize",
+						items = "end",
+						justify = "end",
+						p = "$space.1",
+						color = "$text.tertiary",
+						on_press = function(ev: any)
+							local cur = entry_of(e.id)
+							resize_start:set({ id = e.id, x = ev.x, span = if cur then cur.span else e.span })
+						end,
+						on_pointer_move = function(ev: any)
+							local s = resize_start:peek()
+							if s == nil or s.id ~= e.id then
+								return
+							end
+							local w = root.width or 0
+							local cols = if narrow:peek() then 1 else COLUMNS
+							local col_w = math.max(1, w / cols)
+							local next_span = math.clamp(s.span + math.floor((ev.x - s.x) / col_w + 0.5), 1, COLUMNS)
+							local cur = entry_of(e.id)
+							if cur == nil or cur.span == next_span then
+								return
+							end
+							set_entry(bot, e.id, function(row: Entry): Entry
+								return { id = row.id, span = next_span, hidden = row.hidden }
+							end)
+						end,
+						on_release = function()
+							resize_start:set(nil)
+						end,
+						Icon { name = "arrow-down", size = 10 },
+					}
+				end),
+				ui.show(function(): boolean
+					local d = drop_at:get()
+					return d ~= nil and d.id == e.id
+				end, function(): Node
+					local edge_left = ui.computed(function(): boolean
+						local d = drop_at:get()
+						return d ~= nil and d.id == e.id and not d.after and not narrow:get()
+					end)
+					local edge_right = ui.computed(function(): boolean
+						local d = drop_at:get()
+						return d ~= nil and d.id == e.id and d.after and not narrow:get()
+					end)
+					local edge_top = ui.computed(function(): boolean
+						local d = drop_at:get()
+						return d ~= nil and d.id == e.id and not d.after and narrow:get()
+					end)
+					local edge_bottom = ui.computed(function(): boolean
+						local d = drop_at:get()
+						return d ~= nil and d.id == e.id and d.after and narrow:get()
+					end)
+					return ui.column {
+						id = `bot-dashboard-widget-{e.id}-drop`,
+						absolute = true,
+						left = 0,
+						right = 0,
+						top = 0,
+						bottom = 0,
+						pointer_events = "none",
+						ui.div {
+							absolute = true,
+							left = 0,
+							top = 0,
+							bottom = 0,
+							w = 2,
+							bg = "$accent",
+							hidden = function(): boolean
+								return not edge_left:get()
+							end,
+						},
+						ui.div {
+							absolute = true,
+							right = 0,
+							top = 0,
+							bottom = 0,
+							w = 2,
+							bg = "$accent",
+							hidden = function(): boolean
+								return not edge_right:get()
+							end,
+						},
+						ui.div {
+							absolute = true,
+							left = 0,
+							right = 0,
+							top = 0,
+							h = 2,
+							bg = "$accent",
+							hidden = function(): boolean
+								return not edge_top:get()
+							end,
+						},
+						ui.div {
+							absolute = true,
+							left = 0,
+							right = 0,
+							bottom = 0,
+							h = 2,
+							bg = "$accent",
+							hidden = function(): boolean
+								return not edge_bottom:get()
+							end,
+						},
+					}
+				end),
+			}
+
+			local cell_props: { [any]: any } = {
+				id = `bot-dashboard-widget-{e.id}`,
+				class = "bot-dashboard-widget",
+				w_full = true,
+				relative = true,
+				col_span = function(): number
+					if narrow:get() then
+						return 1
+					end
+					local cur = entry_of(e.id)
+					local span = if cur then cur.span else e.span
+					return math.clamp(span, 1, COLUMNS)
+				end,
+				items = "stretch",
+				gap = "$zeron.space.hair",
+				opacity = function(): number
+					return if dragging:get() == e.id then 0.45 else 1
+				end,
+				focusable = function(): boolean
+					return now:get()
+				end,
+				on_drag = function(): any
+					if not now:peek() then
+						return nil
+					end
+					dragging:set(e.id)
+					return { widget = e.id }
+				end,
+				on_drag_end = function()
+					dragging:set(nil)
+					drop_at:set(nil)
+				end,
+				drop_when = function(payload: any): boolean
+					return now:peek() and type(payload) == "table" and type(payload.widget) == "string" and payload.widget ~= e.id
+				end,
+				on_drag_over = function(_payload: any, ev: any)
+					if not now:peek() then
+						return
+					end
+					local after = if narrow:peek() then ev.local_y > ev.h / 2 else ev.local_x > ev.w / 2
+					drop_at:set({ id = e.id, after = after })
+				end,
+				on_drag_leave = function()
+					local d = drop_at:peek()
+					if d ~= nil and d.id == e.id then
+						drop_at:set(nil)
+					end
+				end,
+				on_drop = function(payload: any, ev: any)
+					local after = if narrow:peek() then ev.local_y > ev.h / 2 else ev.local_x > ev.w / 2
+					update_draft(bot, function(list: { Entry }): { Entry }
+						return move_relative(list, payload.widget, e.id, after)
+					end)
+					dragging:set(nil)
+					drop_at:set(nil)
+				end,
+				on_key = function(ev: any): boolean?
+					if not now:peek() or not ev.alt then
+						return nil
+					end
+					if ev.key == "ArrowUp" or ev.key == "ArrowLeft" then
+						move_by(bot, e.id, -1)
+						return true
+					elseif ev.key == "ArrowDown" or ev.key == "ArrowRight" then
+						move_by(bot, e.id, 1)
+						return true
+					end
+					return nil
+				end,
+			}
+			for i, child in cell_children do
+				cell_props[i] = child
+			end
+			return ui.column(cell_props)
+		end
+
+		local function palette(): Node
+			local items: { Node } = {}
+			for _, w in CATALOG do
+				local function entry(): Entry?
+					for _, e in draft_for(bot) do
+						if e.id == w.id then
+							return e
+						end
+					end
+					return nil
+				end
+				local function placed(): boolean
+					local e = entry()
+					return e ~= nil and not e.hidden
+				end
+				table.insert(items, ui.row {
+					id = `bot-dashboard-widget-palette-{w.id}`,
+					class = "bot-dashboard-widget-palette-item",
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					px = "$space.2",
+					py = "$space.1",
+					rounded = "$radius.md",
+					border = 1,
+					border_color = "$zeron.settings.edge",
+					ui.column {
+						grow = 1,
+						min_w = 0,
+						gap = "$zeron.space.hair",
+						ui.text {
+							title_of(w.id),
+							w_full = true,
+							truncate = true,
+							text_size = "$font.size.sm",
+							weight = "$font.weight.medium",
+							color = "$text.primary",
+						},
+						ui.text {
+							function(): string
+								return if placed()
+									then locale.s("bot_dashboard.widgets.placed")
+									else locale.s("bot_dashboard.widgets.hidden_desc")
+							end,
+							w_full = true,
+							truncate = true,
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+					},
+					ui.button {
+						id = `bot-dashboard-widget-add-{w.id}`,
+						class = "bot-dashboard-widget-add",
+						h = 24,
+						px = "$space.2",
+						items = "center",
+						gap = "$space.1",
+						rounded = "$radius.md",
+						bg = "$zeron.settings.tint",
+						hover = { bg = "$hover" },
+						focus = control.ring,
+						cursor = function(): string
+							return if placed() then "default" else "pointer"
+						end,
+						disabled = function(): boolean
+							return placed()
+						end,
+						label = locale.s("bot_dashboard.widgets.add_named", { name = title_of(w.id) }),
+						on_click = function()
+							add_widget(bot, w.id)
+						end,
+						ui.text {
+							function(): string
+								return if placed()
+									then locale.s("bot_dashboard.widgets.placed")
+									else locale.s("bot_dashboard.widgets.add")
+							end,
+							text_size = SUB,
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
+						},
+					},
+				})
+			end
+			return ui.column {
+				id = "bot-dashboard-widget-palette",
+				class = "bot-dashboard-widget-palette",
+				w_full = true,
+				gap = "$space.1",
+				p = "$space.2",
+				rounded = "$radius.lg",
+				bg = material.pick("$zeron.settings.tint", "$zeron.settings.card"),
+				border = 1,
+				border_color = "$zeron.settings.edge",
+				ui.text {
+					locale.s("bot_dashboard.widgets.palette_title"),
+					text_size = SUB,
+					weight = "$font.weight.semibold",
+					color = "$text.tertiary",
+				},
+				ui.column { w_full = true, gap = "$space.1", table.unpack(items) },
+			}
+		end
+
+		return ui.column {
+			ref = root,
+			id = "bot-dashboard-widgets",
+			class = "bot-dashboard-widgets",
+			w_full = true,
+			gap = GAP,
+			ui.show(function(): boolean
+				return is_editing()
+			end, function(): Node
+				return ui.column {
+					id = "bot-dashboard-editbar",
+					class = "bot-dashboard-editbar",
+					w_full = true,
+					gap = "$space.1",
+					ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$space.2",
+						flex_wrap = true,
+						px = "$space.2",
+						py = "$space.1",
+						rounded = "$radius.lg",
+						bg = material.pick("$zeron.settings.tint", "$zeron.settings.card"),
+						border = 1,
+						border_color = "$zeron.settings.edge",
+						ui.text {
+							locale.s("bot_dashboard.widgets.editing"),
+							text_size = SUB,
+							weight = "$font.weight.semibold",
+							color = "$text.primary",
+						},
+						ui.text {
+							locale.s("bot_dashboard.widgets.edit_hint"),
+							grow = 1,
+							min_w = 160,
+							wrap = true,
+							text_size = SUB,
+							color = "$text.tertiary",
+						},
+						ui.button {
+							id = "bot-dashboard-widget-add",
+							class = "bot-dashboard-widget-add-toggle",
+							h = 26,
+							px = "$space.2",
+							items = "center",
+							gap = "$space.1",
+							rounded = "$radius.md",
+							bg = "#00000000",
+							hover = { bg = "$hover" },
+							focus = control.ring,
+							cursor = "pointer",
+							label = locale.s("bot_dashboard.widgets.add_widget"),
+							on_click = function()
+								palette_open:set(not palette_open:peek())
+							end,
+							ui.div { color = "$text.secondary", Icon { name = "plus", size = 12 } },
+							ui.text {
+								locale.t("bot_dashboard.widgets.add_widget"),
+								text_size = SUB,
+								weight = "$font.weight.medium",
+								color = "$text.secondary",
+							},
+						},
+						ui.button {
+							id = "bot-dashboard-widget-reset",
+							class = "bot-dashboard-widget-reset",
+							h = 26,
+							px = "$space.2",
+							items = "center",
+							rounded = "$radius.md",
+							bg = "#00000000",
+							hover = { bg = "$hover" },
+							focus = control.ring,
+							cursor = "pointer",
+							label = locale.s("bot_dashboard.widgets.reset"),
+							on_click = function()
+								drafts:set_key(bot, default_list())
+							end,
+							ui.text {
+								locale.t("bot_dashboard.widgets.reset"),
+								text_size = SUB,
+								weight = "$font.weight.medium",
+								color = "$text.secondary",
+							},
+						},
+						ui.button {
+							id = "bot-dashboard-widget-done",
+							class = "bot-dashboard-widget-done",
+							h = 26,
+							px = "$space.2",
+							items = "center",
+							rounded = "$radius.md",
+							bg = "$accent",
+							hover = { bg = "$accent.hover" },
+							focus = control.ring,
+							cursor = "pointer",
+							label = locale.s("bot_dashboard.widgets.done"),
+							on_click = function()
+								finish_edit(bot)
+							end,
+							ui.text {
+								locale.t("bot_dashboard.widgets.done"),
+								text_size = SUB,
+								weight = "$font.weight.semibold",
+								color = "$accent.text",
+							},
+						},
+					},
+					ui.show(function(): boolean
+						return palette_open:get()
+					end, palette),
+				}
+			end),
+			ui.show(function(): boolean
+				return #listed:get() == 0
+			end, sections.card("bot-dashboard-widgets-empty-card", {
+				sections.padded(sections.nothing("bot-dashboard-widgets-empty", locale.s("bot_dashboard.widgets.empty"))),
+			})),
+			ui.each(listed, widget_cell, {
+				key = function(e: Entry): string
+					return e.id
+				end,
+				grid = true,
+				cols = function(): number
+					return if narrow:get() then 1 else COLUMNS
+				end,
+				gap = GAP,
+				items = "start",
+				w_full = true,
+			}),
+		}
+	end)(props)
+end
+
+return M
