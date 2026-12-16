@@ -2743,7 +2743,10 @@ impl Sessions {
                 None => return Err("offline"),
             }
         }
-        self.mutate(params.clone()).await?;
+        let reply = engine::get().call("Mutate", params.clone()).await.map_err(|error| fail(&error))?;
+        if let Some(device) = reply["deviceId"].as_str().filter(|d| !d.is_empty()) {
+            params["deviceId"] = Json::from(device);
+        }
         // Known to the chat's sender at once (a side chat's first message
         // follows straight away, before the engine's list has it).
         crate::chat::made(&params);
@@ -2792,6 +2795,9 @@ impl Sessions {
             }
         })?;
         let cwd = made["cwd"].as_str().unwrap_or_default();
+        if let Some(device) = made["deviceId"].as_str().filter(|d| !d.is_empty()) {
+            crate::chat::made(&json!({ "chatId": id, "deviceId": device, "spaceId": project }));
+        }
         Ok(Value::record([
             ("id", Value::from(id.as_str())),
             ("cwd", Value::from(cwd)),

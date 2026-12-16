@@ -1164,6 +1164,7 @@ fn full_registry() -> HarnessRegistry {
                 ReasoningLevel::XHigh,
                 ReasoningLevel::Max,
                 ReasoningLevel::Ultra,
+                ReasoningLevel::Persistent,
             ],
             installed: true,
             can_install: false,
