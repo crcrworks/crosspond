@@ -101,8 +101,8 @@ const ARTIFACT_BYTES: usize = 64 * 1024;
 /// `zeron_proto` data (issue #145): a bot's own YAML and the bundled
 /// `development` are the same type, so the ledger validates one shape.
 pub use zeron_proto::workflow::{
-    MergeMode, StageContract, TransitionOn, WorkflowAttention, WorkflowLoop, WorkflowPath,
-    WorkflowTemplate, WorkflowTransition,
+    JoinDeclaration, MergeMode, StageContract, TransitionOn, WorkflowAttention, WorkflowLoop,
+    WorkflowLoopExhaust, WorkflowPath, WorkflowTemplate, WorkflowTransition,
 };
 
 /// The shipped `development` procedure, as data: the bot reads it with the
@@ -383,6 +383,13 @@ pub struct TemplateEntry {
     /// hand, so a stale procedure is reported beside a stale template rather
     /// than one silently answering for the other.
     pub skill_seeded_from: Option<String>,
+    /// The exact `.luau` source a guard template was loaded from (ADR 0089 §11),
+    /// frozen into a run so resume rebinds guards from the run's own copy rather
+    /// than a home file that may have moved. `None` for a YAML template.
+    pub source: Option<String>,
+    /// The guard ids and source hash a Luau template bound at load (ADR 0089
+    /// §10 step 1): `None` for a YAML template.
+    pub guard_bindings: Option<crate::workflow_luau::GuardBindings>,
 }
 
 impl TemplateEntry {
@@ -558,6 +565,8 @@ impl TemplateLibrary {
                 bundled: true,
                 seeded_from: None,
                 skill_seeded_from: None,
+                source: None,
+                guard_bindings: None,
             }],
             rejected: Vec::new(),
         }
@@ -624,8 +633,8 @@ impl TemplateLibrary {
         }
         let offered = self.ids();
         format!(
-            "no such workflow `{id}`: this bot offers {} (`{WORKFLOWS_DIR}/*.yaml` in its home, \
-             plus the engine's own copy of `development`)",
+            "no such workflow `{id}`: this bot offers {} (`{WORKFLOWS_DIR}/*.yaml` or \
+             `*.luau` in its home, plus the engine's own copy of `development`)",
             if offered.is_empty() {
                 "none".to_string()
             } else {
@@ -691,6 +700,7 @@ impl TemplateLibrary {
                     .is_some_and(|extension| {
                         extension.eq_ignore_ascii_case("yaml")
                             || extension.eq_ignore_ascii_case("yml")
+                            || extension.eq_ignore_ascii_case("luau")
                     })
             })
             .collect();
@@ -730,7 +740,22 @@ impl TemplateLibrary {
 fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
     let text =
         std::fs::read_to_string(file).map_err(|error| format!("it could not be read ({error})"))?;
-    let (template, declared_skill) = parse_template(&text, id)?;
+    let is_luau = file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("luau"));
+    let (template, declared_skill, source, guard_bindings) = if is_luau {
+        let loaded = crate::workflow_luau::load_template(&text, id)?;
+        (
+            loaded.template,
+            loaded.skill,
+            Some(loaded.source),
+            Some(loaded.bindings),
+        )
+    } else {
+        let (template, declared_skill) = parse_template(&text, id)?;
+        (template, declared_skill, None, None)
+    };
     // The procedure is a sibling document: `skill:` names it, `<id>.md` is the
     // default. A path would let a template read anything, so only a file name
     // is accepted.
@@ -750,6 +775,8 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
         bundled: false,
         seeded_from: seed_marker(&text),
         skill_seeded_from,
+        source,
+        guard_bindings,
     })
 }
 
@@ -795,6 +822,7 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
             .map(|looped| WorkflowLoop {
                 edge: looped.edge.trim().to_string(),
                 limit: looped.limit,
+                on_exhaust: None,
             })
             .collect(),
         contracts: {
@@ -862,6 +890,7 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                         .map(|outcome| outcome.trim().to_string())
                         .collect(),
                     publishes,
+                    join: None,
                 });
             }
             contracts
@@ -909,6 +938,10 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                         .map(str::trim)
                         .filter(|edge| !edge.is_empty())
                         .map(str::to_string),
+                    guard: None,
+                    label: None,
+                    path: None,
+                    loop_name: None,
                 })
             })
             .collect::<Result<Vec<WorkflowTransition>, String>>()?,
@@ -921,7 +954,11 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
 /// parseable shape only — no graph analysis, no reachability, no opinion about
 /// whether the procedure makes sense. The machine refuses a template it could
 /// not walk, because a run frozen from one would be a run a write cannot place.
-fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
+pub(crate) fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
+    let guard_template = template
+        .transitions
+        .iter()
+        .any(|step| step.on == TransitionOn::Guard);
     let id = template.id.trim();
     if id.is_empty() {
         return Err("a template needs an id: the file's own name is one".into());
@@ -988,7 +1025,7 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 looped.edge
             ));
         }
-        if !edge_ends_named(template, &looped.edge) {
+        if !guard_template && !edge_ends_named(template, &looped.edge) {
             return Err(format!(
                 "`{id}` names edge `{}`, which is not two of its stages joined by a hyphen: its \
                  stages are {}",
@@ -1078,6 +1115,15 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 template.stages.join(", ")
             ));
         }
+        if step.on == TransitionOn::Guard {
+            if step.outcome.is_some() {
+                return Err(format!(
+                    "`{id}` declares `outcome:` on a guard edge out of `{}`: a guard edge routes                      by its guard over facts, not by a trigger outcome",
+                    step.from
+                ));
+            }
+            continue;
+        }
         if step.on == TransitionOn::Deliverables && template.is_judged(&step.from) {
             return Err(format!(
                 "`{id}` declares a `deliverables` transition out of `{}`, which is judged: a \
@@ -1147,7 +1193,8 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 step.from
             ));
         }
-        if let Some(edge) = step.edge.as_deref()
+        if step.on != TransitionOn::Guard
+            && let Some(edge) = step.edge.as_deref()
             && !template.knows_edge(edge)
         {
             return Err(format!(
@@ -1224,6 +1271,24 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 contract.stage
             ));
         }
+        if let Some(join) = &contract.join {
+            if !contract.fanout {
+                return Err(format!(
+                    "`{id}` declares `join` on `{}`, which declares no `fanout`: a join default \
+                     only belongs to a stage that can fan out",
+                    contract.stage
+                ));
+            }
+            if (join.rule == JoinRule::Quorum) != (join.quorum > 0) {
+                return Err(format!(
+                    "`{id}` declares `join.quorum: {}` on `{}` with rule `{}`: quorum must be > 0 \
+                     exactly when the rule is `quorum`",
+                    join.quorum,
+                    contract.stage,
+                    join.rule.as_str()
+                ));
+            }
+        }
         // `publish-issue` files the task, which is a thing a run has once
         // (issue #362): declared on a stage after the entry stage it would run
         // when the work is already under way, and a second issue beside the
@@ -1298,7 +1363,7 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
     // rather than a move, and is what a stage names when an outcome is not its
     // to decide.
     for contract in &template.contracts {
-        if !contract.judged {
+        if !contract.judged || guard_template {
             continue;
         }
         for outcome in &contract.outcomes {
@@ -1361,6 +1426,76 @@ pub fn template_of(run: &WorkflowRun) -> WorkflowTemplate {
     run.template.clone().unwrap_or_else(development_template)
 }
 
+/// The event currently exitable for this run, and the guard decision for it
+/// (ADR 0089 §3): a judged stage uses its unspent verdict, an unjudged stage
+/// its complete deliverables. Escalate and a missing verdict wait rather than
+/// routing.
+pub fn guard_decision_current(
+    run: &WorkflowRun,
+    template: &WorkflowTemplate,
+) -> crate::workflow_luau::GuardDecision {
+    use crate::workflow_luau::{FactsEvent, GuardDecision};
+    let stage = run.stage.as_str();
+    let event = if template.is_judged(stage) {
+        let Some(verdict) = run.unspent_verdict(stage) else {
+            return GuardDecision::Wait {
+                reason: format!(
+                    "stage `{stage}` needs a judgment verdict before a guard may route it, and \
+                     this run has none"
+                ),
+                for_person: false,
+            };
+        };
+        if !verdict.allows_a_move() {
+            return GuardDecision::Wait {
+                reason: format!(
+                    "stage `{stage}` escalated ({}): the person decides, and no guard routes an \
+                     escalate",
+                    verdict.id
+                ),
+                for_person: true,
+            };
+        }
+        FactsEvent::Verdict(verdict)
+    } else {
+        FactsEvent::Deliverables
+    };
+    let source = match crate::workflow_luau::frozen_source(
+        run.template_source.as_deref(),
+        run.template_source_hash.as_deref(),
+        &template.id,
+    ) {
+        Ok(source) => source,
+        Err(reason) => {
+            return GuardDecision::Wait {
+                reason,
+                for_person: false,
+            };
+        }
+    };
+    let facts = crate::workflow_luau::Facts::from_run(run, template, event);
+    crate::workflow_luau::select_edge(template, source, &facts)
+}
+
+/// The decision word a guard selection is publishing under (ADR 0089 §6):
+/// named outcome if present, else the verdict word, else `deliverables`. It is
+/// the same word the legacy `publishes_on` gate reads, derived from facts.
+pub fn effective_transition_on(run: &WorkflowRun, template: &WorkflowTemplate) -> TransitionOn {
+    if !template.is_judged(&run.stage) {
+        return TransitionOn::Deliverables;
+    }
+    let Some(verdict) = run.unspent_verdict(&run.stage) else {
+        return TransitionOn::Deliverables;
+    };
+    if verdict.outcome.is_some() {
+        TransitionOn::Outcome
+    } else if verdict.verdict == Verdict::LoopBack {
+        TransitionOn::LoopBack
+    } else {
+        TransitionOn::Advance
+    }
+}
+
 /// What a caller handing the engine a new run gives it: the task, the chat
 /// walking it, the workflow and the criteria as stated.
 #[derive(Debug, Clone, Default)]
@@ -1383,6 +1518,10 @@ pub struct NewRun {
     /// it resolved one: it is frozen into the run as it stood at birth (issue
     /// #145). `None` takes the bundled `<workflow>`.
     pub template: Option<WorkflowTemplate>,
+    /// The exact `.luau` source of a guard template (ADR 0089 §11), frozen
+    /// alongside the canonical graph so guards are rebound from the run's own
+    /// copy on resume. `None` for a YAML template.
+    pub template_source: Option<String>,
     pub criteria: Vec<String>,
     pub note: Option<String>,
 }
@@ -1605,6 +1744,21 @@ impl WorkflowStore {
                 }
             }
         };
+        let template_source = new.template_source;
+        let template_source_hash = if crate::workflow_luau::is_guard_template(&template) {
+            let Some(source) = template_source.as_deref() else {
+                return Err(format!(
+                    "workflow `{}` is a guard template and the caller supplied no `.luau` source: \
+                     its guards cannot be bound without the source that declared them",
+                    template.id
+                ));
+            };
+            Some(crate::workflow_luau::source_hash(source))
+        } else {
+            template_source
+                .as_deref()
+                .map(crate::workflow_luau::source_hash)
+        };
         let task_id = new.task_id.trim();
         if task_id.is_empty() {
             return Err("a workflow run needs a task: which task it is walking".into());
@@ -1694,6 +1848,8 @@ impl WorkflowStore {
                 workflow: template.id.clone(),
                 path: path.clone(),
                 template: Some(template.clone()),
+                template_source: template_source.clone(),
+                template_source_hash: template_source_hash.clone(),
                 stage: entry.clone(),
                 criteria_frozen_at: (!criteria.is_empty()).then_some(now),
                 criteria,
@@ -2975,6 +3131,48 @@ impl WorkflowStore {
             }
             verdict_id = Some(verdict.id);
         }
+        // A guard template (ADR 0089 §3): the hand move has to land on the edge
+        // the guards select under the facts the run already records. Evaluating
+        // here means a hand move can confirm the selected route, never invent a
+        // different one.
+        if crate::workflow_luau::is_guard_template(&template) {
+            use crate::workflow_luau::GuardDecision;
+            let (chosen, exhausted_note) = match guard_decision_current(run, &template) {
+                GuardDecision::Take {
+                    edge,
+                    exhausted_loop: _,
+                    note,
+                } => (edge, note),
+                GuardDecision::Wait { reason, .. } => return Err(reason),
+            };
+            let chosen_id = chosen.edge.clone().unwrap_or_default();
+            let chosen_label = chosen.label.as_deref().unwrap_or("");
+            if !chosen.to.eq_ignore_ascii_case(stage) {
+                return Err(format!(
+                    "the guard-selected edge out of `{}` lands on `{}` (`{}` \"{}\"), not `{}`: \
+                     a hand move must land on the route the guards select",
+                    run.stage, chosen.to, chosen_id, chosen_label, stage
+                ));
+            }
+            if let Some(named) = edge.as_deref().map(str::trim).filter(|named| !named.is_empty())
+                && !named.eq_ignore_ascii_case(&chosen_id)
+            {
+                return Err(format!(
+                    "the guard-selected edge out of `{}` is `{}` (\"{}\"), not `{named}`: a hand \
+                     move cannot contradict the declared guards",
+                    run.stage, chosen_id, chosen_label
+                ));
+            }
+            Self::check_confirm(run, &template, stage)?;
+            return Ok(PlannedMove {
+                from: run.stage.clone(),
+                to: stage.to_string(),
+                edge: (!chosen_id.is_empty()).then_some(chosen_id),
+                counter: chosen.loop_name.clone(),
+                verdict: verdict_id,
+                exhausted_note,
+            });
+        }
         // The edge is resolved to the workflow's own spelling before
         // anything reads or writes it (ADR 0023): a caller's `Review-Fix`
         // is the same edge as `review-fix`, so it must pass validation,
@@ -3018,7 +3216,9 @@ impl WorkflowStore {
             from: run.stage.clone(),
             to: stage.to_string(),
             edge: edge.map(str::to_string),
+            counter: edge.map(str::to_string),
             verdict: verdict_id,
+            exhausted_note: None,
         })
     }
 
@@ -3472,9 +3672,16 @@ pub struct PersonMerge {
 struct PlannedMove {
     from: String,
     to: String,
+    /// The edge id recorded in history (the edge id for a guard template, the
+    /// counted key for YAML).
     edge: Option<String>,
+    /// The loop counter to increment, when the crossing is counted (ADR 0089
+    /// §5: a guard edge may share a counter under its own edge id).
+    counter: Option<String>,
     /// The judgment the move consumes, when the stage it leaves is judged.
     verdict: Option<String>,
+    /// An exhaustion fallback note to add to the step's note (ADR 0089 §5).
+    exhausted_note: Option<String>,
 }
 
 /// The run as it would be with the person's `advance` recorded for `stage`: a
@@ -3501,9 +3708,14 @@ fn person_word(run: &WorkflowRun, stage: &str, now: DateTime<Utc>) -> WorkflowRu
 /// Apply a checked move: the crossing is counted, the run stands in the new
 /// stage, and the step joins the history.
 fn apply_move(run: &mut WorkflowRun, plan: PlannedMove, note: Option<String>, now: DateTime<Utc>) {
-    if let Some(edge) = &plan.edge {
-        let count = run.loop_count(edge);
-        run.loops.insert(edge.clone(), count.saturating_add(1));
+    let note = match (note, plan.exhausted_note.as_deref()) {
+        (Some(note), Some(extra)) => Some(format!("{note} ({extra})")),
+        (None, Some(extra)) => Some(extra.to_string()),
+        (note, None) => note,
+    };
+    if let Some(counter) = &plan.counter {
+        let count = run.loop_count(counter);
+        run.loops.insert(counter.clone(), count.saturating_add(1));
     }
     run.stage = plan.to.clone();
     // The exception the parent was woken about belonged to the stage the run
@@ -3583,6 +3795,7 @@ mod tests {
             workflow: "development".into(),
             path: None,
             template: None,
+            template_source: None,
             criteria: vec!["tests pass".into(), "the issue's list is covered".into()],
             note: None,
         }
@@ -4328,6 +4541,10 @@ mod tests {
             outcome: Some("good-enough".into()),
             to: "done".into(),
             edge: None,
+            guard: None,
+            label: None,
+            path: None,
+            loop_name: None,
         });
         let refused = validate_template(&broken).expect_err("an undeclared outcome routes nothing");
         assert!(refused.contains("good-enough"), "{refused}");
@@ -5336,6 +5553,7 @@ skill: procedure.md
             t.loops.push(WorkflowLoop {
                 edge: "review-nowhere".into(),
                 limit: None,
+                on_exhaust: None,
             })
         });
         assert!(dangling.contains("review-nowhere"), "{dangling}");
@@ -5343,6 +5561,7 @@ skill: procedure.md
             refused(|t| t.loops.push(WorkflowLoop {
                 edge: "review-fix".into(),
                 limit: None,
+                on_exhaust: None,
             }))
             .contains("twice")
         );
@@ -5350,6 +5569,7 @@ skill: procedure.md
             refused(|t| t.loops.push(WorkflowLoop {
                 edge: "done-done".into(),
                 limit: Some(0),
+                on_exhaust: None,
             }))
             .contains("caps `done-done` at 0")
         );
@@ -5362,6 +5582,7 @@ skill: procedure.md
                 fanout: false,
                 outcomes: Vec::new(),
                 publishes: Vec::new(),
+                join: None,
             }))
             .contains("`shipping`")
         );
@@ -5374,6 +5595,7 @@ skill: procedure.md
                 fanout: false,
                 outcomes: Vec::new(),
                 publishes: Vec::new(),
+                join: None,
             }))
             .contains("two contracts")
         );
@@ -5392,6 +5614,10 @@ skill: procedure.md
                 outcome: None,
                 to: "done".into(),
                 edge: None,
+                guard: None,
+                label: None,
+                path: None,
+                loop_name: None,
             }))
             .contains("`nowhere`")
         );
@@ -5402,6 +5628,10 @@ skill: procedure.md
                 outcome: None,
                 to: "later".into(),
                 edge: None,
+                guard: None,
+                label: None,
+                path: None,
+                loop_name: None,
             }))
             .contains("`later`")
         );
@@ -5412,6 +5642,10 @@ skill: procedure.md
                 outcome: None,
                 to: "done".into(),
                 edge: None,
+                guard: None,
+                label: None,
+                path: None,
+                loop_name: None,
             }))
             .contains("two `advance` transitions")
         );
@@ -5422,6 +5656,10 @@ skill: procedure.md
                 outcome: None,
                 to: "fix".into(),
                 edge: Some("done-nowhere".into()),
+                guard: None,
+                label: None,
+                path: None,
+                loop_name: None,
             }))
             .contains("done-nowhere")
         );
@@ -5435,6 +5673,10 @@ skill: procedure.md
                 outcome: None,
                 to: "fix".into(),
                 edge: Some("review-fix".into()),
+                guard: None,
+                label: None,
+                path: None,
+                loop_name: None,
             }))
             .contains("which is judged")
         );
@@ -5450,6 +5692,7 @@ skill: procedure.md
         template.loops.push(WorkflowLoop {
             edge: "review-merge-proposal".into(),
             limit: None,
+            on_exhaust: None,
         });
         assert!(
             validate_template(&template).is_ok(),

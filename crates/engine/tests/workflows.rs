@@ -379,6 +379,15 @@ impl Rig {
         std::fs::write(dir.join(format!("{id}.md")), skill).unwrap();
     }
 
+    /// Write one Luau workflow (ADR 0089) the way a bot or person would: the
+    /// template and its procedure, side by side.
+    fn write_luau_template(&self, bot: &str, id: &str, source: &str, skill: &str) {
+        let dir = self.home(bot).join("workflows");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{id}.luau")), source).unwrap();
+        std::fs::write(dir.join(format!("{id}.md")), skill).unwrap();
+    }
+
     /// Write the bundled `development` template into the bot's own
     /// `workflows/` with `mergeMode: confirm` (issue #379): a bot's file shadows
     /// the bundled template of the same id, so a test about the person's gate
@@ -7676,5 +7685,119 @@ async fn a_task_started_on_a_path_walks_that_path() {
         rig.store().get(&run_id).unwrap().path.as_deref(),
         Some("bug-fix"),
         "the path is frozen on the run"
+    );
+}
+
+/// ADR 0089 §10 step 1: a fixture Luau template loads, routes a run through
+/// deliverables -> verdict -> loop by evaluating its guards over ledger facts,
+/// and refuses an exhausted loop with the person's attention rather than moving.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_luau_fixture_loads_and_routes_deliverables_verdict_and_loop() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_luau_template(
+        "ada",
+        "trail",
+        include_str!("fixtures/luau/trail.luau"),
+        "# Trail\nThe fixture procedure.\n",
+    );
+    let tools = rig.tools(&chat);
+
+    // The extension dispatch offers the `.luau` file with its procedure, and
+    // the converted canonical graph carries the guard edges and counter.
+    let listed = rig
+        .rpc(methods::LIST_WORKFLOW_TEMPLATES, json!({ "chatId": chat }))
+        .await
+        .expect("listWorkflowTemplates");
+    assert_eq!(listed["rejected"], json!([]), "{listed}");
+    let trail = listed["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|template| template["id"] == "trail")
+        .expect("the luau template is offered");
+    assert_eq!(trail["title"], "Trail");
+    assert_eq!(trail["entry"], "implement");
+    assert_eq!(trail["terminal"], "done");
+    assert_eq!(trail["loops"][0]["edge"], "review-fix");
+    assert_eq!(trail["loops"][0]["limit"], 2);
+    assert_eq!(trail["loops"][0]["onExhaust"]["edge"], "review-done");
+    let first_edge = &trail["transitions"][0];
+    assert_eq!(first_edge["on"], "guard");
+    assert_eq!(first_edge["guard"], "always");
+    assert_eq!(first_edge["label"], "handover to review");
+
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "trail", "criteria": ["the fixture passes"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "implement");
+
+    // deliverables -> verdict: the unjudged implement stage hands over its
+    // report, the guard `always` selects implement-review, and the engine opens
+    // the review in its own thread.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the fixture work" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    assert_eq!(handed["transition"]["reviewOpened"], true, "{handed}");
+
+    // verdict -> loop: loopBack selects review-fix and counts the shared counter.
+    let looped = rig_verdict(&rig, &run_id, "loopBack", "the guard is not covered").await;
+    assert_eq!(looped["run"]["stage"], "fix", "{looped}");
+    assert_eq!(looped["run"]["loopsView"]["review-fix"]["count"], 1, "{looped}");
+
+    // fix hands over fix-report -> `always` selects fix-review -> review visit 2.
+    let fixed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "added the missing guard test" }),
+    )
+    .await;
+    assert_eq!(fixed["run"]["stage"], "review", "{fixed}");
+    assert_eq!(fixed["run"]["loopsView"]["review-fix"]["count"], 1, "{fixed}");
+
+    let second = rig_verdict(&rig, &run_id, "loopBack", "still not covered").await;
+    assert_eq!(second["run"]["stage"], "fix", "{second}");
+    assert_eq!(second["run"]["loopsView"]["review-fix"]["count"], 2, "{second}");
+
+    let fixed_again = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "second fix report" }),
+    )
+    .await;
+    assert_eq!(fixed_again["run"]["stage"], "review", "{fixed_again}");
+
+    // The counter is at its limit of 2: the third loopBack does not take
+    // review-fix and its declared fallback review-done has guard onAdvance,
+    // which is false under this verdict. Neither route is open, so the run stays
+    // in review with a person-facing attention row naming both.
+    let exhausted = rig_verdict(&rig, &run_id, "loopBack", "another round").await;
+    assert_eq!(exhausted["run"]["stage"], "review", "{exhausted}");
+    assert_eq!(
+        exhausted["run"]["loopsView"]["review-fix"]["count"], 2,
+        "an exhausted crossing is not counted: {exhausted}"
+    );
+    let attention = exhausted["run"]["attention"]["reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(attention.contains("review-fix"), "{attention}");
+    assert!(attention.contains("review-done"), "{attention}");
+    assert_eq!(exhausted["run"]["attention"]["forPerson"], true, "{exhausted}");
+
+    // A fresh advance verdict selects review-done and finishes the run.
+    let advanced = rig_verdict(&rig, &run_id, "advance", "the work is done").await;
+    assert_eq!(advanced["run"]["stage"], "done", "{advanced}");
+    assert_eq!(advanced["run"]["finished"], true, "{advanced}");
+    assert_eq!(
+        advanced["run"]["loopsView"]["review-fix"]["count"], 2,
+        "{advanced}"
     );
 }

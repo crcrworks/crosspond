@@ -228,6 +228,7 @@ impl EngineRpc {
                             workflow: workflow.clone(),
                             path: prepared.path.clone(),
                             template: prepared.template.clone(),
+                            template_source: prepared.template_source.clone(),
                             criteria: prepared.criteria.clone(),
                             note: Some(format!("started as task `{}`", prepared.title)),
                         },

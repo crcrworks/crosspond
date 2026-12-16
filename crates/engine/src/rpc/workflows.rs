@@ -140,22 +140,17 @@ impl EngineRpc {
         // otherwise (issue #145).
         let library = self.template_library(p.chat_id.as_deref());
         let named = p.workflow.as_deref().map(str::trim).unwrap_or_default();
-        let template = if named.is_empty() {
-            Some(
-                library
-                    .get(workflows::DEFAULT_WORKFLOW)
-                    .map(|entry| entry.template.clone())
-                    .unwrap_or_else(workflows::development_template),
-            )
+        let (template, template_source) = if named.is_empty() {
+            match library.get(workflows::DEFAULT_WORKFLOW) {
+                Some(entry) => (entry.template.clone(), entry.source.clone()),
+                None => (workflows::development_template(), None),
+            }
         } else {
-            Some(
-                library
-                    .get(named)
-                    .map(|entry| entry.template.clone())
-                    .ok_or_else(|| RpcError::Failed(library.unknown(named)))?,
-            )
+            let entry = library
+                .get(named)
+                .ok_or_else(|| RpcError::Failed(library.unknown(named)))?;
+            (entry.template.clone(), entry.source.clone())
         };
-        let template = template.unwrap_or_else(workflows::development_template);
         // What the entry stage declares runs before the run exists: the task's
         // issue is filed from the words it is about to be started with, so a
         // start the forge refuses leaves no half-open run behind.
@@ -173,6 +168,7 @@ impl EngineRpc {
             workflow: p.workflow.unwrap_or_default(),
             path: p.path,
             template: Some(template.clone()),
+            template_source,
             criteria: p.criteria.unwrap_or_default(),
             note: p.note,
         };
@@ -315,11 +311,18 @@ impl EngineRpc {
                 return Err(RpcError::Failed(refusal));
             }
         };
+        let publish_on = if crate::workflow_luau::is_guard_template(
+            &workflows::template_of(&run),
+        ) {
+            workflows::effective_transition_on(&run, &workflows::template_of(&run))
+        } else {
+            TransitionOn::Advance
+        };
         Box::pin(self.publish_stage(
             &store,
             &planned,
             PublishGate::Move {
-                on: TransitionOn::Advance,
+                on: publish_on,
                 to: &p.stage,
             },
         ))
@@ -997,6 +1000,27 @@ impl EngineRpc {
         if template.transitions.is_empty() {
             return driven;
         }
+        if crate::workflow_luau::is_guard_template(&template) {
+            if on == TransitionOn::Deliverables {
+                if !evidence_complete(&template, run) {
+                    return driven;
+                }
+                if template.is_judged(&run.stage) {
+                    match self.open_review(store, run, None) {
+                        Ok(opened) => {
+                            driven.review_opened = true;
+                            driven.stage = Some(opened.run().stage.clone());
+                        }
+                        Err(error) => {
+                            self.attention(store, run, &error.to_string(), false, &mut driven)
+                        }
+                    }
+                    return driven;
+                }
+            }
+            self.drive_guard(store, run, &template, &mut driven).await;
+            return driven;
+        }
         if on == TransitionOn::Deliverables {
             // The trigger is the stage's whole handover, not one row of it: a
             // stage that still owes a deliverable has triggered nothing, and a
@@ -1022,8 +1046,33 @@ impl EngineRpc {
         let Some(step) = template.transition(&run.stage, on).cloned() else {
             return driven;
         };
-        self.take_step(store, run, &step, on, &mut driven).await;
+        self.take_step(store, run, &step, on, None, &mut driven).await;
         driven
+    }
+
+    /// Drive one guard-routed step (ADR 0089 §3): select the edge by evaluating
+    /// its guards over the current facts, then take it through the same gate a
+    /// declared transition goes through. Zero/multiple matches, a guard error,
+    /// and an exhausted counter with no takeable fallback all record one
+    /// attention row rather than moving the run somewhere arguable.
+    async fn drive_guard(
+        &self,
+        store: &WorkflowStore,
+        run: &WorkflowRun,
+        template: &WorkflowTemplate,
+        driven: &mut Driven,
+    ) {
+        use crate::workflow_luau::GuardDecision;
+        match workflows::guard_decision_current(run, template) {
+            GuardDecision::Take { edge, note, .. } => {
+                let on = workflows::effective_transition_on(run, template);
+                self.take_step(store, run, &edge, on, note.as_deref(), driven)
+                    .await;
+            }
+            GuardDecision::Wait { reason, for_person } => {
+                self.attention(store, run, &reason, for_person, driven);
+            }
+        }
     }
 
     /// Take a declared transition the engine's own driver decided on (issue
@@ -1037,11 +1086,15 @@ impl EngineRpc {
         run: &WorkflowRun,
         step: &zeron_proto::workflow::WorkflowTransition,
         on: TransitionOn,
+        extra_note: Option<&str>,
         driven: &mut Driven,
     ) {
-        let note = match on {
-            TransitionOn::LoopBack => format!("the engine sent it back to `{}`", step.to),
-            _ => format!("the engine moved it to `{}`", step.to),
+        let note = match extra_note {
+            Some(note) => note.to_string(),
+            None => match on {
+                TransitionOn::LoopBack => format!("the engine sent it back to `{}`", step.to),
+                _ => format!("the engine moved it to `{}`", step.to),
+            },
         };
         // The gate `advance` enforces is this gate too (issue #292): a move the
         // ledger would refuse publishes nothing, and a forge step that refuses
@@ -1127,10 +1180,14 @@ impl EngineRpc {
         if run.live_fanout().is_some() || template.transitions.is_empty() {
             return driven;
         }
+        if crate::workflow_luau::is_guard_template(&template) {
+            self.drive_guard(store, run, &template, &mut driven).await;
+            return driven;
+        }
         let Some(step) = template.outcome_transition(&run.stage, outcome).cloned() else {
             return driven;
         };
-        self.take_step(store, run, &step, TransitionOn::Outcome, &mut driven)
+        self.take_step(store, run, &step, TransitionOn::Outcome, None, &mut driven)
             .await;
         driven
     }
@@ -2491,6 +2548,11 @@ impl EngineRpc {
             workflow: template.id.clone(),
             path: started.path.clone(),
             template: Some(template.clone()),
+            template_source: started.template_source.clone(),
+            template_source_hash: started
+                .template_source
+                .as_deref()
+                .map(crate::workflow_luau::source_hash),
             stage: start_stage.clone(),
             criteria: started.criteria.clone(),
             criteria_frozen_at: Some(Utc::now()),

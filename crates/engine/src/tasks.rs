@@ -587,6 +587,9 @@ pub struct Prepared {
     /// The template itself, frozen into the run when the task starts one: the
     /// copy is taken once, here, so the thread and the run agree (issue #145).
     pub template: Option<WorkflowTemplate>,
+    /// The `.luau` source a guard template declared its guards in (ADR 0089
+    /// §11), frozen beside its canonical graph.
+    pub template_source: Option<String>,
     pub criteria: Vec<String>,
 }
 
@@ -604,21 +607,22 @@ pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, S
     if title.is_empty() {
         return Err("a task needs a title: one line saying what the work is".into());
     }
-    let (workflow, template) = match new
+    let (workflow, template, template_source) = match new
         .workflow
         .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
     {
-            Some(id) => {
-                let entry = templates.get(id).ok_or_else(|| templates.unknown(id))?;
+        Some(id) => {
+            let entry = templates.get(id).ok_or_else(|| templates.unknown(id))?;
             (
                 Some(entry.template.id.clone()),
                 Some(entry.template.clone()),
+                entry.source.clone(),
             )
-            }
-            None => (None, None),
-        };
+        }
+        None => (None, None, None),
+    };
     // The named route (issue #419): a path the template does not declare, or one
     // named without a workflow, is refused by name before any work exists.
     let path = match new
@@ -672,6 +676,7 @@ pub fn prepare(new: &NewTask, templates: &TemplateLibrary) -> Result<Prepared, S
         workflow,
         path,
         template,
+        template_source,
         criteria,
     })
 }
@@ -1100,6 +1105,7 @@ stages:
                     workflow: "short".into(),
                     path: None,
                     template: templates.get("short").map(|entry| entry.template.clone()),
+                    template_source: None,
                     criteria: vec!["tests pass".into()],
                     note: None,
                 },

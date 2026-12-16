@@ -122,6 +122,7 @@ pub mod usage;
 pub mod voice;
 pub mod wake_trace;
 pub mod wake_update;
+pub mod workflow_luau;
 pub mod workflow_publish;
 pub mod workflows;
 pub mod workspace_files;

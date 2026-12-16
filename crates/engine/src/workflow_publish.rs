@@ -410,6 +410,8 @@ pub(crate) fn started_run(criteria: &[&str], note: Option<&str>) -> WorkflowRun 
         workflow: "development".into(),
         path: None,
         template: None,
+        template_source: None,
+        template_source_hash: None,
         stage: "implement".into(),
         criteria: criteria.iter().map(|c| c.to_string()).collect(),
         criteria_frozen_at: Some(now),
@@ -538,6 +540,9 @@ mod tests {
             cwd: None,
             workflow: "development".into(),
             path: None,
+            template: None,
+            template_source: None,
+            template_source_hash: None,
             stage: "merge-proposal".into(),
             criteria: vec!["the merge is the person's".into()],
             criteria_frozen_at: Some(now),
@@ -583,7 +588,6 @@ mod tests {
             fanouts: Vec::new(),
             publications: Vec::new(),
             attention: None,
-            template: None,
             created_at: now,
             updated_at: now,
         }
@@ -614,6 +618,7 @@ mod tests {
                     PublishDeclaration::skip(PublishStep::Review),
                     PublishDeclaration::skip(PublishStep::Merge),
                 ],
+                join: None,
             }],
         }
     }

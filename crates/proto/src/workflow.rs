@@ -76,6 +76,20 @@ pub struct StageContract {
     /// as); every other stage's steps run when it is left.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub publishes: Vec<PublishDeclaration>,
+    /// The default join rule for a fan-out stage (ADR 0089 §7): an explicit
+    /// `join`/`quorum` from `start_workflow_fanout` still wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<JoinDeclaration>,
+}
+
+/// A stage contract's default fan-out join (ADR 0089 §7). `all` is the rule
+/// every caller got before this existed; `quorum` carries the count it needs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinDeclaration {
+    pub rule: JoinRule,
+    #[serde(default)]
+    pub quorum: u32,
 }
 
 impl StageContract {
@@ -351,6 +365,10 @@ pub enum TransitionOn {
     /// the template routed it. It is the vocabulary's one addition over the two
     /// words a binary judgment had, and it routes a name, never a predicate.
     Outcome,
+    /// A Luau template's guard edge (ADR 0089 §6): the stored transition for a
+    /// guard-routed graph carries this additive value; the engine selects it by
+    /// evaluating the named guard over ledger facts.
+    Guard,
 }
 
 impl TransitionOn {
@@ -360,6 +378,7 @@ impl TransitionOn {
             TransitionOn::Advance => "advance",
             TransitionOn::LoopBack => "loopBack",
             TransitionOn::Outcome => "outcome",
+            TransitionOn::Guard => "guard",
         }
     }
 
@@ -403,11 +422,26 @@ pub struct WorkflowTransition {
     pub outcome: Option<String>,
     /// The stage it lands on.
     pub to: String,
-    /// The counted edge the crossing is, when the workflow counts it
-    /// (`review-fix`). One the template does not declare is refused at load, so
-    /// a typo cannot invent a key no limit watches.
+    /// The edge's stable id (ADR 0089 §1): for a YAML template it is the
+    /// counted edge key; for a Luau template it is the opaque edge id recorded
+    /// in history. One the template does not declare is refused at load, so a
+    /// typo cannot invent a key no limit watches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<String>,
+    /// The guard id a Luau edge names (ADR 0089 §1, §2): the engine looks the
+    /// function up in the template's `guards` table, never interpreting the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<String>,
+    /// The edge's meaning for logs and a graph view (ADR 0089 §2, §9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The path modifier (ADR 0089 §4): the edge is a candidate only for this
+    /// declared path; unmodified edges are the default route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The loop counter this edge traverses, when it has one (ADR 0089 §5).
+    #[serde(default, rename = "loop", skip_serializing_if = "Option::is_none")]
+    pub loop_name: Option<String>,
 }
 
 impl WorkflowTransition {
@@ -436,10 +470,23 @@ impl WorkflowTransition {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct WorkflowLoop {
-    /// `<from>-<to>`, both halves declared stages (`review-fix`).
+    /// The counter's key: `<from>-<to>` in a YAML template, an arbitrary
+    /// declared name in a Luau template (ADR 0089 §5).
     pub edge: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The named edge to take when this counter is exhausted (ADR 0089 §5): it
+    /// must be from the same stage and on a different counter, and requires a
+    /// limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_exhaust: Option<WorkflowLoopExhaust>,
+}
+
+/// A loop counter's exhaustion destination (ADR 0089 §5): a declared edge id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WorkflowLoopExhaust {
+    pub edge: String,
 }
 
 /// One named route through a template (issue #419): `feature`, `bug-fix`,
@@ -794,7 +841,8 @@ impl WorkflowTemplate {
             .iter()
             .filter(|step| {
                 step.from.eq_ignore_ascii_case(stage.trim())
-                    && matches!(step.on, TransitionOn::Advance | TransitionOn::Outcome)
+                    && (matches!(step.on, TransitionOn::Advance | TransitionOn::Outcome)
+                        || step.on == TransitionOn::Guard)
                     && self.is_finished(&step.to)
             })
             .collect()
@@ -831,10 +879,16 @@ impl WorkflowTemplate {
                 "entry": path.entry,
                 "stages": path.stages,
             })).collect::<Vec<serde_json::Value>>(),
-            "loops": self.loops.iter().map(|looped| serde_json::json!({
-                "edge": looped.edge,
-                "limit": looped.limit,
-            })).collect::<Vec<serde_json::Value>>(),
+            "loops": self.loops.iter().map(|looped| {
+                let mut view = serde_json::json!({
+                    "edge": looped.edge,
+                    "limit": looped.limit,
+                });
+                if let Some(exhaust) = &looped.on_exhaust {
+                    view["onExhaust"] = serde_json::json!({ "edge": exhaust.edge });
+                }
+                view
+            }).collect::<Vec<serde_json::Value>>(),
             // Where the engine walks the run itself (issue #301): read back so
             // a caller knows which moves it no longer has to make.
             "transitions": self.transitions.iter().map(|step| {
@@ -848,6 +902,18 @@ impl WorkflowTemplate {
                 }
                 if let Some(edge) = &step.edge {
                     view["edge"] = serde_json::json!(edge);
+                }
+                if let Some(guard) = &step.guard {
+                    view["guard"] = serde_json::json!(guard);
+                }
+                if let Some(label) = &step.label {
+                    view["label"] = serde_json::json!(label);
+                }
+                if let Some(path) = &step.path {
+                    view["path"] = serde_json::json!(path);
+                }
+                if let Some(loop_name) = &step.loop_name {
+                    view["loop"] = serde_json::json!(loop_name);
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),
@@ -879,6 +945,12 @@ impl WorkflowTemplate {
                 // than meeting the refusal.
                 if !contract.outcomes.is_empty() {
                     view["outcomes"] = serde_json::json!(contract.outcomes);
+                }
+                if let Some(join) = &contract.join {
+                    view["join"] = serde_json::json!({
+                        "rule": join.rule.as_str(),
+                        "quorum": join.quorum,
+                    });
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),
@@ -1442,6 +1514,16 @@ pub struct WorkflowRun {
     /// `development`, which is what they were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<WorkflowTemplate>,
+    /// The exact `.luau` source of a guard template, frozen at birth (ADR 0089
+    /// §11): guards are rebound from this text on resume, never from a home file
+    /// that may have changed since the run started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_source: Option<String>,
+    /// The SHA-256 of [`WorkflowRun::template_source`] (ADR 0089 §11): a hand
+    /// edited row whose source no longer hashes to this refuses moves with an
+    /// attention row naming the mismatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_source_hash: Option<String>,
     /// Where the run stands now.
     pub stage: String,
     /// The acceptance criteria, frozen when the run started. Never rewritten:
@@ -1805,6 +1887,9 @@ mod tests {
             cwd: None,
             workflow: "development".into(),
             path: None,
+            template: None,
+            template_source: None,
+            template_source_hash: None,
             stage: "implement".into(),
             criteria: vec!["tests pass".into()],
             criteria_frozen_at: Some(now),
@@ -1823,7 +1908,6 @@ mod tests {
             fanouts: Vec::new(),
             publications: Vec::new(),
             attention: None,
-            template: None,
             created_at: now,
             updated_at: now,
         }

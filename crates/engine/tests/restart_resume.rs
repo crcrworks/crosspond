@@ -1640,6 +1640,7 @@ async fn a_revived_turn_lands_in_the_runs_checkout_not_the_chat_rows() {
                 workflow: "development".into(),
                 path: None,
                 template: None,
+                template_source: None,
                 criteria: vec!["the work is where the run says".into()],
                 note: None,
             },
