@@ -271,6 +271,17 @@ impl RateLimitInfo {
 pub(crate) struct ResultFrame {
     #[serde(default, rename = "modelUsage")]
     pub model_usage: std::collections::BTreeMap<String, Value>,
+    /// Per-result model usage (the delta since the previous result), when the
+    /// CLI reports it. Preferred for list-price cost: `modelUsage` itself may
+    /// be cumulative over the session.
+    #[serde(
+        default,
+        rename = "model_usage_since_last_result",
+        alias = "modelUsageSinceLastResult"
+    )]
+    pub model_usage_since_last_result: std::collections::BTreeMap<String, Value>,
+    #[serde(default, rename = "total_cost_usd", alias = "totalCostUsd")]
+    pub total_cost_usd: Option<f64>,
     #[serde(default)]
     pub subtype: String,
     #[serde(default)]
@@ -316,6 +327,10 @@ pub(crate) struct UsageBody {
     pub input_tokens: u64,
     #[serde(default)]
     pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_input_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_creation_input_tokens: Option<u64>,
 }
 
 /// A CLI→client control request (`can_use_tool` is the one we act on).

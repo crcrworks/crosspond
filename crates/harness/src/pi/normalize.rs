@@ -10,6 +10,7 @@ pub(super) struct Normalizer {
     pub error: Option<String>,
     pub aborted: bool,
     pub window: Option<u64>,
+    model: Option<String>,
 }
 impl Normalizer {
     pub fn reset(&mut self) {
@@ -33,6 +34,12 @@ impl Normalizer {
             "message_start" if frame["message"]["role"] == "assistant" => {
                 self.text.clear();
                 self.thinking.clear();
+                if let Some(model) = frame["message"]["model"]
+                    .as_str()
+                    .filter(|model| !model.is_empty())
+                {
+                    self.model = Some(model.to_owned());
+                }
             }
             "message_update" => {
                 let update = &frame["assistantMessageEvent"];
@@ -87,13 +94,34 @@ impl Normalizer {
                 let usage = &message["usage"];
                 if usage.is_object() {
                     let n = |key| usage[key].as_u64().unwrap_or(0);
-                    let input = n("input") + n("cacheRead") + n("cacheWrite");
+                    let uncached = n("input");
+                    let cache_read = n("cacheRead");
+                    let cache_write = n("cacheWrite");
+                    let output = n("output");
+                    let model = message["model"]
+                        .as_str()
+                        .filter(|model| !model.is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| self.model.clone());
+                    if let Some(model) = message["model"]
+                        .as_str()
+                        .filter(|model| !model.is_empty())
+                    {
+                        self.model = Some(model.to_owned());
+                    }
+                    let opt = |key| usage.get(key).and_then(Value::as_u64);
                     events.push(AgentEvent::Usage {
-                        input_tokens: input,
-                        output_tokens: n("output"),
+                        input_tokens: uncached,
+                        output_tokens: output,
+                        model,
+                        cached_input_tokens: opt("cacheRead"),
+                        cache_creation_tokens: opt("cacheWrite"),
+                        reported_cost_usd: opt_cost(usage),
+                        cumulative: false,
+                        counter_id: None,
                     });
                     events.push(AgentEvent::ContextUsage {
-                        tokens: Some(input + n("output")),
+                        tokens: Some(uncached + cache_read + cache_write + output),
                         window: self.window,
                     });
                 }
@@ -169,6 +197,29 @@ impl Normalizer {
         events
     }
 }
+fn opt_cost(usage: &Value) -> Option<f64> {
+    // Pi documents usage.cost.total / totalFromProvider (plus its own
+    // per-bucket breakdown); some bridges expose flat cost keys. Accept both,
+    // preferring the provider-reported total when present.
+    let nested = usage.get("cost");
+    // `totalFromProvider` is a boolean flag in Pi's documented Usage (whether
+    // `cost.total` came from the provider or Pi's local pricing); the numeric
+    // amount is `cost.total`.
+    let candidates = [
+        nested.and_then(|cost| cost.get("total")),
+        usage.get("costUsd"),
+        usage.get("cost_usd"),
+        usage.get("reportedCostUsd"),
+        usage.get("totalCostUsd"),
+        nested.filter(|cost| cost.is_number()),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .find(|cost| cost.is_finite() && *cost > 0.0)
+}
+
 pub(super) fn string<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or("")
 }
@@ -239,6 +290,48 @@ mod tests {
             matches!(&events[0], AgentEvent::Error {message} if message == "Pi extension: boom")
         );
         assert_eq!(n.status(), DoneStatus::Completed);
+    }
+    #[test]
+    fn usage_keeps_cache_split_model_and_reported_cost() {
+        let mut n = Normalizer::default();
+        let events = n.map(&json!({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "model": "claude-sonnet-4-5[1m]",
+                "stopReason": "stop",
+                "content": [],
+                "usage": {
+                    "input": 120,
+                    "output": 30,
+                    "cacheRead": 4000,
+                    "cacheWrite": 500,
+                    "cost": {
+                        "input": 0.00036,
+                        "output": 0.00045,
+                        "cacheRead": 0.0012,
+                        "cacheWrite": 0.001875,
+                        "total": 0.0125,
+                        "totalFromProvider": true
+                    }
+                }
+            }
+        }));
+        assert!(events.contains(&AgentEvent::Usage {
+            input_tokens: 120,
+            output_tokens: 30,
+            model: Some("claude-sonnet-4-5[1m]".into()),
+            cached_input_tokens: Some(4000),
+            cache_creation_tokens: Some(500),
+            reported_cost_usd: Some(0.0125),
+            cumulative: false,
+            counter_id: None,
+        }));
+        // Context occupancy still includes the cached prompt and reply.
+        assert!(events.contains(&AgentEvent::ContextUsage {
+            tokens: Some(120 + 4000 + 500 + 30),
+            window: None,
+        }));
     }
     #[test]
     fn tools_preserve_identity_and_edit_diff() {

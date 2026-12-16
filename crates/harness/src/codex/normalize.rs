@@ -307,18 +307,52 @@ pub(crate) fn settle_turn_error(
     }
 }
 
-/// `thread/tokenUsage/updated` → a [`AgentEvent::Usage`] snapshot of the LAST
-/// turn's tokens (held by the session loop, emitted before `Done`).
+/// `thread/tokenUsage/updated` → a [`AgentEvent::Usage`] snapshot.
+///
+/// Codex reports a per-thread `total` counter beside the latest call's `last`
+/// snapshot. The total is preferred and marked cumulative so the engine's
+/// checkpoint emits only the delta between snapshots; `last` remains the
+/// fallback for older builds and simple fixture streams. `inputTokens`
+/// includes cached input in Codex's schema, so the event's `input_tokens`
+/// (uncached input) is the remainder after cached and cache-write tokens.
 pub(crate) fn usage_event(params: &Value) -> Option<AgentEvent> {
-    let last = field(params, &["tokenUsage", "token_usage"])?.get("last")?;
+    let usage = field(params, &["tokenUsage", "token_usage"])?;
+    let total = usage.get("total").filter(|value| value.is_object());
+    let last = usage.get("last").filter(|value| value.is_object());
+    let source = total.or(last)?;
     let count = |keys: &[&str]| {
-        field(last, keys)
+        field(source, keys)
             .and_then(Value::as_u64)
             .unwrap_or_default()
     };
+    let opt = |keys: &[&str]| field(source, keys).and_then(Value::as_u64);
+    let cached = opt(&["cachedInputTokens", "cached_input_tokens", "cachedTokens"]);
+    let cache_write = opt(&[
+        "cacheWriteInputTokens",
+        "cache_write_input_tokens",
+        "cacheWriteTokens",
+    ]);
+    let input = count(&["inputTokens", "input_tokens"]);
+    let uncached = input
+        .saturating_sub(cached.unwrap_or(0))
+        .saturating_sub(cache_write.unwrap_or(0));
+    let model = field(params, &["model", "modelId", "model_id"])
+        .and_then(Value::as_str)
+        .filter(|model| !model.is_empty())
+        .map(str::to_owned);
+    let counter_id = field(params, &["threadId", "thread_id"])
+        .and_then(Value::as_str)
+        .filter(|thread| !thread.is_empty())
+        .map(|thread| format!("codex:thread:{thread}"));
     Some(AgentEvent::Usage {
-        input_tokens: count(&["inputTokens", "input_tokens"]),
+        input_tokens: uncached,
         output_tokens: count(&["outputTokens", "output_tokens"]),
+        model,
+        cached_input_tokens: cached,
+        cache_creation_tokens: cache_write,
+        reported_cost_usd: None,
+        cumulative: total.is_some(),
+        counter_id,
     })
 }
 
@@ -939,11 +973,14 @@ pub(crate) fn route_child_notification(method: &str) -> ChildRoute {
         | "turn/aborted"
         | "error"
         | "thread/closed" => ChildRoute::Subagent,
+        // Billing usage from a child thread is real spend and belongs to the
+        // parent chat's usage ledger, with the child thread's own cumulative
+        // counter (the parent handler skips child context-occupancy updates).
+        "thread/tokenUsage/updated" => ChildRoute::Parent,
         // Child status bookkeeping with no subagent meaning: consumed
         // so it can never settle the PARENT turn (the exact bug class the
         // explicit table exists for).
         "thread/status/changed"
-        | "thread/tokenUsage/updated"
         // Child chatter with no consumer on this wire.
         | "item/commandExecution/outputDelta"
         | "item/fileChange/outputDelta"
@@ -1311,17 +1348,65 @@ mod tests {
             usage_event(&json!({"tokenUsage": {"last": {"inputTokens": 42, "outputTokens": 7}}})),
             Some(AgentEvent::Usage {
                 input_tokens: 42,
-                output_tokens: 7
+                output_tokens: 7,
+                model: None,
+                cached_input_tokens: None,
+                cache_creation_tokens: None,
+                reported_cost_usd: None,
+                cumulative: false,
+                counter_id: None,
             })
         );
         assert_eq!(
             usage_event(&json!({"token_usage": {"last": {"input_tokens": 1, "output_tokens": 2}}})),
             Some(AgentEvent::Usage {
                 input_tokens: 1,
-                output_tokens: 2
+                output_tokens: 2,
+                model: None,
+                cached_input_tokens: None,
+                cache_creation_tokens: None,
+                reported_cost_usd: None,
+                cumulative: false,
+                counter_id: None,
             })
         );
         assert_eq!(usage_event(&json!({})), None);
+    }
+
+    #[test]
+    fn usage_prefers_cumulative_total_and_splits_cached_input() {
+        let event = usage_event(&json!({
+            "threadId": "th",
+            "turnId": "tu",
+            "model": "gpt-5-codex",
+            "tokenUsage": {
+                "total": {
+                    "inputTokens": 13747,
+                    "cachedInputTokens": 11008,
+                    "cacheWriteInputTokens": 100,
+                    "outputTokens": 90
+                },
+                "last": {
+                    "inputTokens": 999,
+                    "cachedInputTokens": 1,
+                    "outputTokens": 1
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            event,
+            AgentEvent::Usage {
+                input_tokens: 13747 - 11008 - 100,
+                output_tokens: 90,
+                model: Some("gpt-5-codex".into()),
+                cached_input_tokens: Some(11008),
+                cache_creation_tokens: Some(100),
+                reported_cost_usd: None,
+                cumulative: true,
+                counter_id: Some("codex:thread:th".into()),
+            }
+        );
     }
 
     #[test]
@@ -1435,6 +1520,12 @@ mod tests {
         assert_eq!(
             route_child_notification("turn/started"),
             ChildRoute::Subagent
+        );
+        // Child billing usage reaches the parent ledger (never dropped) while
+        // the parent handler keeps it out of parent context occupancy.
+        assert_eq!(
+            route_child_notification("thread/tokenUsage/updated"),
+            ChildRoute::Parent
         );
         // Child-owned thread lifecycle would rewrite parent state — consumed.
         for m in ["thread/archived", "thread/compacted", "thread/started"] {
@@ -1772,4 +1863,49 @@ mod generated_image_tests {
             );
         }
     }
+    #[test]
+    fn multi_agent_fixture_keeps_every_thread_usage_counter() {
+        let fixture = include_str!("../../tests/fixtures/codex/live-0.146.1-multi-agent.jsonl");
+        let mut latest: std::collections::HashMap<String, (u64, u64, u64)> =
+            std::collections::HashMap::new();
+        for line in fixture.lines() {
+            let Ok(value) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if value.get("method").and_then(Value::as_str) != Some("thread/tokenUsage/updated") {
+                continue;
+            }
+            let params = &value["params"];
+            let event = usage_event(params).expect("usage event");
+            let AgentEvent::Usage {
+                input_tokens,
+                cached_input_tokens,
+                output_tokens,
+                cumulative,
+                counter_id,
+                ..
+            } = event
+            else {
+                panic!("expected Usage");
+            };
+            assert!(cumulative);
+            let counter = counter_id.expect("codex thread counter id");
+            assert!(counter.starts_with("codex:thread:"));
+            latest.insert(
+                counter,
+                (
+                    input_tokens,
+                    cached_input_tokens.unwrap_or(0),
+                    output_tokens,
+                ),
+            );
+        }
+        // Parent c301 and both child threads d8ef/e358 each retain their own
+        // counter (no child snapshot is dropped or merged into the parent).
+        assert_eq!(latest.len(), 3, "counters: {latest:?}");
+        let parent = latest.values().map(|v| v.0).max().unwrap();
+        let child_inputs: u64 = latest.values().map(|v| v.0).sum::<u64>() - parent;
+        assert!(child_inputs > 0);
+    }
+
 }

@@ -1695,10 +1695,14 @@ async fn stale_prompt_complete_never_settles_a_newer_turn() {
         }
     ));
     // Grok-style `_meta` usage on the response is captured.
-    assert!(events.contains(&AgentEvent::Usage {
-        input_tokens: 9,
-        output_tokens: 4
-    }));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::Usage {
+            input_tokens: 9,
+            output_tokens: 4,
+            ..
+        }
+    )));
 }
 
 #[tokio::test]

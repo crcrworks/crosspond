@@ -571,6 +571,36 @@ test("edit mode reorders, resizes, hides and re-adds widgets, and Done saves acr
 	expect(again:error()).to_be(nil)
 end)
 
+test("the Usage widget shows cache-read-excluded tokens, cached input and API-equivalent cost", function()
+	local app = dashboard(open())
+	expect(app:has("#bot-dashboard-usage-card")).to_be(true)
+	expect(app:has("#bot-dashboard-usage-active-num")).to_be(true)
+	local num = app:tree("#bot-dashboard-usage-active-num")
+	expect(num:find("16.0k", 1, true) ~= nil).to_be(true)
+	local total = app:tree("#bot-dashboard-usage-total")
+	expect(total:find("Total processed 64.0k", 1, true) ~= nil).to_be(true)
+	expect(total:find("Cached input 48.0k", 1, true) ~= nil).to_be(true)
+	local cost = app:tree("#bot-dashboard-usage-cost")
+	expect(cost:find("0.1234", 1, true) ~= nil).to_be(true)
+	expect(cost:find("USD API-equivalent estimate", 1, true) ~= nil).to_be(true)
+	-- (The period buttons are the widget's own range control.)
+	expect(app:has("#bot-dashboard-usage-range-7")).to_be(true)
+	expect(app:has("#bot-dashboard-usage-range-30")).to_be(true)
+	expect(app:has("#bot-dashboard-usage-range-90")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the Usage widget says No cost estimate when nothing could be priced", function()
+	local app = dashboard(open())
+	app:command("fixture.usage_unpriced")
+	app:frames(30)
+	local cost = app:tree("#bot-dashboard-usage-cost")
+	expect(cost:find("No cost estimate", 1, true) ~= nil).to_be(true)
+	local num = app:tree("#bot-dashboard-usage-active-num")
+	expect(num:find("560", 1, true) ~= nil).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("widget height caps keep long content in an inner scroll, and edit mode saves a taller cap across relaunch", function()
 	local function box(app: any, target: string): any
 		local x, y, w, h = app:tree(target):match("^%s*@%d+[^\n]- ([%-%d.]+),([%-%d.]+) ([%d.]+)x([%d.]+)")
@@ -613,6 +643,10 @@ test("widget height caps keep long content in an inner scroll, and edit mode sav
 	app:frames(30)
 	local taller = box(app, "#bot-dashboard-widget-tasks-scroll").h
 	expect(taller > before + 20).to_be(true)
+	-- (The dashboard now holds the Usage widget too, so the taller Tasks widget
+	-- can scroll the edit bar out of view; bring it back before Reset.)
+	app:scroll("#bot-dashboard-widget-tasks-grip", -2000)
+	app:frames(30)
 	app:click("#bot-dashboard-widget-reset")
 	app:frames(30)
 	local reset_h = box(app, "#bot-dashboard-widget-tasks-scroll").h

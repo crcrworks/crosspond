@@ -2380,7 +2380,9 @@ async fn run_session(session: Session) {
     // A stop the server never acknowledged: the turn may still be running,
     // so the runtime is torn down and the stop reported only once it is gone.
     let mut stop_teardown = false;
-    let mut pending_usage: Option<AgentEvent> = None;
+    // One entry per assistant message (replaced if that message updates
+    // again, accumulated across distinct messages/steps of a turn).
+    let mut pending_usage: Vec<(String, AgentEvent)> = Vec::new();
     let mut done_sent = false;
 
     // Post-abort grace: the abort endpoint promised an idle; if it never
@@ -2398,12 +2400,14 @@ async fn run_session(session: Session) {
                 continue $label;
             }
             turn.active = false;
-            if let Some(usage) = pending_usage.take()
-                && !interrupt_requested
-                && !stopping
-                && !send(&event_tx, usage).await
-            {
-                break $label;
+            let usages = std::mem::take(&mut pending_usage);
+            for (_, usage) in usages {
+                if interrupt_requested || stopping {
+                    break;
+                }
+                if !send(&event_tx, usage).await {
+                    break $label;
+                }
             }
             if interrupt_requested || stopping {
                 settle_children(&mut children, &event_tx, DoneStatus::Interrupted).await;
@@ -3190,6 +3194,45 @@ fn context_usage_event(info: &Value, context_windows: &HashMap<String, u64>) -> 
     (tokens.is_some() || window.is_some()).then_some(AgentEvent::ContextUsage { tokens, window })
 }
 
+/// The billing usage event for one assistant message: OpenCode reports
+/// non-cached input, output and cache read/write separately, with the
+/// underlying provider/model and an optional list-price cost. A reported cost
+/// of zero (OpenCode Go's free-tier marker) is not "free": it is left absent
+/// so the engine prices it or marks the record unpriced.
+fn usage_from_info(info: &Value) -> Option<AgentEvent> {
+    let tokens = info.get("tokens")?;
+    let n = |key: &str| tokens.get(key).and_then(Value::as_u64);
+    let input = n("input").unwrap_or(0);
+    let output = n("output").unwrap_or(0);
+    if input == 0
+        && output == 0
+        && n("reasoning").unwrap_or(0) == 0
+        && tokens.pointer("/cache/read").and_then(Value::as_u64).unwrap_or(0) == 0
+        && tokens.pointer("/cache/write").and_then(Value::as_u64).unwrap_or(0) == 0
+    {
+        return None;
+    }
+    let model = info
+        .get("modelID")
+        .and_then(Value::as_str)
+        .filter(|model| !model.is_empty())
+        .map(str::to_owned);
+    let reported_cost = info
+        .get("cost")
+        .and_then(Value::as_f64)
+        .filter(|cost| cost.is_finite() && *cost > 0.0);
+    Some(AgentEvent::Usage {
+        input_tokens: input,
+        output_tokens: output,
+        model,
+        cached_input_tokens: tokens.pointer("/cache/read").and_then(Value::as_u64),
+        cache_creation_tokens: tokens.pointer("/cache/write").and_then(Value::as_u64),
+        reported_cost_usd: reported_cost,
+        cumulative: false,
+        counter_id: None,
+    })
+}
+
 /// The requested effort as a variant id the model actually advertises.
 /// A message waiting for the turn's end.
 struct QueuedSteer {
@@ -3708,7 +3751,7 @@ struct BusCtx<'a> {
     pending_spawns: &'a mut VecDeque<PendingSpawn>,
     unbound_children: &'a mut HashMap<String, String>,
     turn: &'a mut TurnState,
-    pending_usage: &'a mut Option<AgentEvent>,
+    pending_usage: &'a mut Vec<(String, AgentEvent)>,
     context_windows: &'a HashMap<String, u64>,
     /// Permission/question ids already handled (a reconnect re-lists them).
     seen_requests: &'a mut std::collections::HashSet<String>,
@@ -3996,21 +4039,21 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                     .or_insert(role == "assistant");
                 // Token usage rides the assistant message; the last one
                 // before idle wins, emitted right before Done.
-                if role == "assistant"
-                    && let Some(tokens) = info.get("tokens")
-                {
+                if role == "assistant" && info.get("tokens").is_some() {
                     if let Some(usage) = context_usage_event(info, context_windows)
                         && !send(event_tx, usage).await
                     {
                         return BusOutcome::ConsumerGone;
                     }
-                    let input = tokens.get("input").and_then(Value::as_u64).unwrap_or(0);
-                    let output = tokens.get("output").and_then(Value::as_u64).unwrap_or(0);
-                    if input > 0 || output > 0 {
-                        *pending_usage = Some(AgentEvent::Usage {
-                            input_tokens: input,
-                            output_tokens: output,
-                        });
+                    if let Some(usage) = usage_from_info(info) {
+                        if let Some((_, existing)) = pending_usage
+                            .iter_mut()
+                            .find(|(id, _)| id == message)
+                        {
+                            *existing = usage;
+                        } else {
+                            pending_usage.push((message.to_owned(), usage));
+                        }
                     }
                 }
                 let events = replay_pending(main_feed, message, true, turn);
@@ -4022,6 +4065,22 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                     .assistant_messages
                     .entry(message.to_owned())
                     .or_insert(role == "assistant");
+                // Child-session usage is real spend too: add it to the parent
+                // turn's pending usage (without touching parent occupancy).
+                if role == "assistant"
+                    && info.get("tokens").is_some()
+                    && let Some(usage) = usage_from_info(info)
+                {
+                    let key = format!("{session}:{message}");
+                    if let Some((_, existing)) = pending_usage
+                        .iter_mut()
+                        .find(|(id, _)| id == &key)
+                    {
+                        *existing = usage;
+                    } else {
+                        pending_usage.push((key, usage));
+                    }
+                }
                 // A NEW user message on a settled child is a steer resuming
                 // it: un-latch so resumed traffic streams to the same chip.
                 if role == "user" && child.done {
@@ -5197,11 +5256,17 @@ fn normalize_v2_frame_with_session_models(
             // is what the 1.x assistant message carried. The frame omits the
             // model, so the session's latest step supplies it and the
             // advertised context limit resolves.
+            let message_id = data
+                .get("assistantMessageID")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .unwrap_or("usage");
             let mut info = json!({
                 "sessionID": session(),
-                "id": "usage",
+                "id": message_id,
                 "role": "assistant",
                 "tokens": tokens,
+                "cost": data.get("cost").cloned().unwrap_or(Value::Null),
             });
             if let Some(model) = data
                 .get("sessionID")
@@ -5746,6 +5811,44 @@ mod context_tests {
                 window: None
             })
         );
+    }
+
+    #[test]
+    fn usage_event_splits_cache_and_keeps_reported_cost_or_zero_unpriced() {
+        let info = json!({
+            "providerID": "anthropic",
+            "modelID": "claude-sonnet-4-5",
+            "cost": 0.015,
+            "tokens": {
+                "input": 120,
+                "output": 30,
+                "reasoning": 5,
+                "cache": {"read": 4000, "write": 500}
+            }
+        });
+        assert_eq!(
+            usage_from_info(&info),
+            Some(AgentEvent::Usage {
+                input_tokens: 120,
+                output_tokens: 30,
+                model: Some("claude-sonnet-4-5".into()),
+                cached_input_tokens: Some(4000),
+                cache_creation_tokens: Some(500),
+                reported_cost_usd: Some(0.015),
+                cumulative: false,
+                counter_id: None,
+            })
+        );
+        let mut zero = info.clone();
+        zero["cost"] = json!(0);
+        let usage = usage_from_info(&zero).unwrap();
+        assert!(matches!(
+            usage,
+            AgentEvent::Usage {
+                reported_cost_usd: None,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -4332,7 +4332,8 @@
         "title": {
           "kpi": "Overview",
           "tasks": "Tasks (Kanban)",
-          "automations": "Automations"
+          "automations": "Automations",
+          "usage": "Usage"
         },
         "kpi": {
           "threads": "Active threads",
@@ -4349,6 +4350,18 @@
           "automations": "Automations",
           "automations_unit": "total",
           "automations_sub": "Active {active} · Stopped {stopped} · Next {next}"
+        },
+        "usage": {
+          "caption": "Last {days} days · USD API-equivalent estimate",
+          "range_7": "7d",
+          "range_30": "30d",
+          "range_90": "90d",
+          "loading": "Updating…",
+          "active": "Tokens (excl. cache read)",
+          "total": "Total processed {tokens} · Cached input {cached}",
+          "cost": "${usd} · USD API-equivalent estimate",
+          "no_cost": "No cost estimate (USD API-equivalent estimate)",
+          "model_line": "Top model {model} · {tokens} tokens (excl. cache read)"
         }
       }
   },

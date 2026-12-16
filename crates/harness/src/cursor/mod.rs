@@ -1151,10 +1151,38 @@ fn map_shim_frame(frame: &Value, interrupted: bool) -> Vec<AgentEvent> {
                 _ => Vec::new(),
             }
         }
-        "usage" => vec![AgentEvent::Usage {
-            input_tokens: frame.get("input").and_then(Value::as_u64).unwrap_or(0),
-            output_tokens: frame.get("output").and_then(Value::as_u64).unwrap_or(0),
-        }],
+        "usage" => {
+            let total_input = frame.get("input").and_then(Value::as_u64).unwrap_or(0);
+            let cached = frame
+                .get("cacheRead")
+                .or_else(|| frame.get("cache_read"))
+                .and_then(Value::as_u64);
+            let cache_write = frame
+                .get("cacheWrite")
+                .or_else(|| frame.get("cache_write"))
+                .and_then(Value::as_u64);
+            let input = total_input
+                .saturating_sub(cached.unwrap_or(0))
+                .saturating_sub(cache_write.unwrap_or(0));
+            vec![AgentEvent::Usage {
+                input_tokens: input,
+                output_tokens: frame.get("output").and_then(Value::as_u64).unwrap_or(0),
+                model: frame
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_owned),
+                cached_input_tokens: cached,
+                cache_creation_tokens: cache_write,
+                reported_cost_usd: frame
+                    .get("costUsd")
+                    .or_else(|| frame.get("cost"))
+                    .and_then(Value::as_f64)
+                    .filter(|cost| cost.is_finite() && *cost > 0.0),
+                cumulative: frame.get("cumulative").and_then(Value::as_bool).unwrap_or(false),
+                counter_id: None,
+            }]
+        }
         "turn" => {
             let status = frame.get("status").and_then(Value::as_str).unwrap_or("");
             let error = frame
@@ -1290,4 +1318,25 @@ mod tests {
             }]
         );
     }
+    #[test]
+    fn usage_frame_carries_cache_model_and_cost() {
+        let frame: Value = serde_json::from_str(
+            r#"{"ev":"usage","input":1000,"output":200,"cacheRead":300,"cacheWrite":50,"model":"grok-4","cost":0.25}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            map_shim_frame(&frame, false),
+            vec![AgentEvent::Usage {
+                input_tokens: 650,
+                output_tokens: 200,
+                model: Some("grok-4".into()),
+                cached_input_tokens: Some(300),
+                cache_creation_tokens: Some(50),
+                reported_cost_usd: Some(0.25),
+                cumulative: false,
+                counter_id: None,
+            }]
+        );
+    }
+
 }

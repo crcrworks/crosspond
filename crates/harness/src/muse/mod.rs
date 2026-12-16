@@ -26,7 +26,9 @@ mod normalize;
 mod rpc;
 mod session;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -47,6 +49,10 @@ pub struct MuseHarness {
     models_cache: crate::catalog::Catalog,
     interrupt_grace: Duration,
     kill_grace: Duration,
+    /// Last cumulative reported cost per resumed session, shared across the
+    /// per-run Runner instances so a resumed session reports only its new
+    /// spend rather than the session's whole history.
+    cost_baselines: Arc<Mutex<HashMap<String, f64>>>,
 }
 
 impl Default for MuseHarness {
@@ -56,6 +62,7 @@ impl Default for MuseHarness {
             models_cache: Default::default(),
             interrupt_grace: Duration::from_secs(5),
             kill_grace: Duration::from_secs(3),
+            cost_baselines: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -155,8 +162,9 @@ impl MuseHarness {
         let (tx, rx) = mpsc::channel(256);
         let kill_grace = self.kill_grace;
         let interrupt_grace = self.interrupt_grace;
+        let cost_baselines = self.cost_baselines.clone();
         tokio::spawn(async move {
-            let mut runner = session::Runner::new(host, tx, request, read_only);
+            let mut runner = session::Runner::new(host, tx, request, read_only, cost_baselines);
             // The lease lives through shutdown even if the consumer drops its stream.
             let RunControls {
                 realtime: _,

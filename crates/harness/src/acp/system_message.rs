@@ -257,6 +257,12 @@ mod tests {
             AgentEvent::Usage {
                 input_tokens: 42,
                 output_tokens: 10,
+                model: None,
+                cached_input_tokens: None,
+                cache_creation_tokens: None,
+                reported_cost_usd: None,
+                cumulative: false,
+                counter_id: None,
             },
             AgentEvent::AvailableCommands {
                 commands: Vec::new(),

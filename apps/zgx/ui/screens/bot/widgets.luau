@@ -25,6 +25,7 @@ local status = require("@ds/status")
 local sections = require("@app/screens/panel/bot_sections")
 local sessions = require("@account/sessions")
 local AutomationsStore = require("@account/automations")
+local UsageStore = require("@account/usage")
 local dashboards = require("@account/dashboards")
 
 local M = {}
@@ -45,7 +46,10 @@ local CATALOG: { { id: string, span: number, height: number } } = {
 	{ id = "kpi", span = 6, height = 280 },
 	{ id = "tasks", span = 6, height = 420 },
 	{ id = "automations", span = 3, height = 300 },
+	{ id = "usage", span = 3, height = 300 },
 }
+
+local usage_range = ui.state("bot_dashboard_usage_days", 30)
 
 local function default_height(id: string): number
 	for _, w in CATALOG do
@@ -778,6 +782,171 @@ local function automation_widget(bot: string, height: () -> number): Node
 	})
 end
 
+local function fmt_count(n: number): string
+	if n >= 1_000_000 then
+		return string.format("%.1fM", n / 1_000_000)
+	elseif n >= 1_000 then
+		return string.format("%.1fk", n / 1_000)
+	end
+	return tostring(math.floor(n))
+end
+
+local function fmt_usd(usd: number): string
+	if usd >= 1 then
+		return string.format("%.2f", usd)
+	elseif usd > 0 then
+		return string.format("%.4f", usd)
+	end
+	return "0.00"
+end
+
+local function usage_widget(bot: string, height: () -> number): Node
+	local snap = ui.computed(function(): any
+		local days = usage_range:get()
+		UsageStore.follow(bot, tostring(days), days)
+		local report = UsageStore.of(bot)
+		local t = if report then report.totals else nil
+		local top = report and report.models and report.models[1]
+		local model_of = if top then (top.model or top.provider or "") else ""
+		local model_text = if top
+			then locale.s("bot_dashboard.widgets.usage.model_line", {
+				model = model_of,
+				tokens = fmt_count(top.totals.activeTokens),
+			})
+			else ""
+		return {
+			days = days,
+			loading = UsageStore.loading(bot),
+			records = if t then t.records else 0,
+			active = if t then t.activeTokens else 0,
+			total = if t then t.totalTokens else 0,
+			cached = if t then t.cachedInputTokens else 0,
+			cost = if t then t.costUsd else nil,
+			model_text = model_text,
+			unpriced = if t then t.unpricedRecords else 0,
+		}
+	end)
+	local function range_button(days: number, label: string): Node
+		return ui.button {
+			id = `bot-dashboard-usage-range-{days}`,
+			class = "bot-dashboard-usage-range",
+			h = 22,
+			px = "$space.1",
+			items = "center",
+			rounded = "$radius.sm",
+			bg = function(): string
+				return if usage_range:get() == days then "$zeron.selected.flat.bg" else "#00000000"
+			end,
+			hover = { bg = "$hover" },
+			focus = control.ring,
+			cursor = "pointer",
+			label = label,
+			on_click = function()
+				usage_range:set(days)
+			end,
+			ui.text {
+				label,
+				text_size = SUB,
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+			},
+		}
+	end
+	return sections.card("bot-dashboard-usage-card", {
+		sections.heading("bot-dashboard-usage", title_of("usage"), function(): string
+			local s = snap:get()
+			return locale.s("bot_dashboard.widgets.usage.caption", { days = s.days })
+		end),
+		sections.rule(),
+		CappedScroll {
+			scroll_id = "bot-dashboard-widget-usage-scroll",
+			max_h = height,
+			ui.column {
+				id = "bot-dashboard-usage-body",
+				w_full = true,
+				gap = "$space.2",
+				px = "$space.2",
+				py = "$space.2",
+				ui.row {
+				w_full = true,
+				items = "center",
+				gap = "$space.1",
+				range_button(7, locale.s("bot_dashboard.widgets.usage.range_7")),
+				range_button(30, locale.s("bot_dashboard.widgets.usage.range_30")),
+				range_button(90, locale.s("bot_dashboard.widgets.usage.range_90")),
+				ui.div { grow = 1 },
+				ui.show(function(): boolean
+					return snap:get().loading
+				end, ui.text {
+					locale.s("bot_dashboard.widgets.usage.loading"),
+					text_size = SUB,
+					color = "$text.tertiary",
+				}),
+			},
+			ui.row {
+				id = "bot-dashboard-usage-active",
+				w_full = true,
+				items = "baseline",
+				gap = "$space.1",
+				ui.text {
+					id = "bot-dashboard-usage-active-num",
+					function(): string
+						return fmt_count(snap:get().active)
+					end,
+					text_size = "$font.size.xl",
+					weight = "$font.weight.semibold",
+					color = "$text.primary",
+				},
+				ui.text {
+					locale.s("bot_dashboard.widgets.usage.active"),
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
+			},
+			ui.text {
+				id = "bot-dashboard-usage-total",
+				function(): string
+					local s = snap:get()
+					return locale.s("bot_dashboard.widgets.usage.total", {
+						tokens = fmt_count(s.total),
+						cached = fmt_count(s.cached),
+					})
+				end,
+				w_full = true,
+				text_size = SUB,
+				color = "$text.secondary",
+			},
+			ui.text {
+				id = "bot-dashboard-usage-cost",
+				function(): string
+					local s = snap:get()
+					if s.cost ~= nil then
+						return locale.s("bot_dashboard.widgets.usage.cost", { usd = fmt_usd(s.cost) })
+					end
+					return locale.s("bot_dashboard.widgets.usage.no_cost")
+				end,
+				w_full = true,
+				text_size = SUB,
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+			},
+				ui.show(function(): boolean
+					return snap:get().model_text ~= ""
+				end, ui.text {
+					id = "bot-dashboard-usage-model",
+					function(): string
+						return snap:get().model_text
+					end,
+					w_full = true,
+					truncate = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				}),
+			},
+		},
+	})
+end
+
 export type GridProps = {
 	bot: string,
 	opening_chat: (id: string, title: string) -> (),
@@ -791,6 +960,9 @@ local function widget_content(id: string, bot: string, props: GridProps, height:
 	end
 	if id == "automations" then
 		return automation_widget(bot, height)
+	end
+	if id == "usage" then
+		return usage_widget(bot, height)
 	end
 	return kpi_widget(bot, props.new_chat, props.opening_chat, height)
 end

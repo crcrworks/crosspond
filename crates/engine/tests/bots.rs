@@ -85,6 +85,16 @@ impl Harness for Recorder {
             Ok(AgentEvent::TextDelta {
                 text: "noted".into(),
             }),
+            Ok(AgentEvent::Usage {
+                input_tokens: 1_000,
+                output_tokens: 200,
+                model: Some("claude-sonnet-4-5".into()),
+                cached_input_tokens: Some(4_000),
+                cache_creation_tokens: Some(500),
+                reported_cost_usd: None,
+                cumulative: false,
+                counter_id: None,
+            }),
             Ok(AgentEvent::Done {
                 status: DoneStatus::Completed,
                 result: None,
@@ -3226,5 +3236,36 @@ async fn a_bots_zeron_tool_profile_is_configurable_and_reaches_its_runs() {
         rig.core.workspace.bot("settings").unwrap().unwrap().tool_profile,
         zeron_proto::BotToolProfile::full()
     );
+    rig.core.shutdown().await;
+}
+
+#[tokio::test]
+async fn usage_is_recorded_locally_and_survives_conversation_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat = rig.bot_with_instructions("ada", "Be terse.").await;
+    rig.send(&chat, "record some usage").await;
+    let report = rig
+        .rpc(methods::GET_USAGE_REPORT, json!({ "timezone": "UTC", "days": 30 }))
+        .await
+        .expect("GetUsageReport");
+    let records = report["totals"]["records"].as_u64().unwrap_or(0);
+    assert!(records >= 1, "usage event was not recorded: {report}");
+    let active = report["totals"]["activeTokens"].as_u64().unwrap_or(0);
+    assert_eq!(active, 1_000 + 500 + 200);
+    assert!(report["totals"]["costUsd"].as_f64().unwrap_or(0.0) > 0.0);
+    // Bot attribution comes from the chat row.
+    assert_eq!(report["bots"][0]["botId"], json!("ada"));
+
+    // Deleting the conversation removes its docs and rows, not its usage.
+    rig.rpc(methods::MUTATE, json!({ "op": "deleteChat", "chatId": chat }))
+        .await
+        .expect("deleteChat");
+    let after = rig
+        .rpc(methods::GET_USAGE_REPORT, json!({ "timezone": "UTC", "days": 30 }))
+        .await
+        .expect("GetUsageReport after delete");
+    assert_eq!(after["totals"]["records"].as_u64(), Some(records));
+    assert_eq!(after["totals"]["activeTokens"].as_u64(), Some(active));
     rig.core.shutdown().await;
 }

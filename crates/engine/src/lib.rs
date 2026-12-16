@@ -119,6 +119,7 @@ pub mod tool_output;
 mod transcript_history;
 mod update_trial;
 pub mod uploads;
+pub mod usage;
 pub mod voice;
 pub mod wake_trace;
 pub mod wake_update;
@@ -495,6 +496,9 @@ impl EngineCore {
         let store_for_import = store.clone();
         let journal = Arc::new(RunJournal::open(profile.store_root().join("journals"))?);
         let sessions = SessionsEngine::new(device_id.clone(), journal, registry.clone());
+        // Token usage and API-equivalent cost live in their own append-only
+        // store, outside every chat document (issue #680).
+        sessions.set_usage_store(usage::UsageStore::new(data_dir));
         // A bot's turns run in its home, and its attached shared skills are
         // linked into it before each one (ADR 0023).
         sessions.set_bot_store(bots::BotStore::new(data_dir));

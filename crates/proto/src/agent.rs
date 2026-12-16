@@ -1498,11 +1498,36 @@ pub enum AgentEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan_label: Option<String>,
     },
-    /// Kept as a harness passthrough (rate-limit probes); never persisted to docs.
+    /// One usage update for a turn, as the harness reported it (issue #680).
+    /// Never persisted to docs: the engine records it in its local usage store.
+    ///
+    /// `input_tokens` is uncached input; cache reads and cache writes ride
+    /// their own optional fields when the provider reports them (`None` means
+    /// unknown, never zero). `reported_cost_usd` is the provider's own cost
+    /// for this update, when it reports one. `cumulative` marks a snapshot of
+    /// a counter that keeps growing across turns: the usage store takes its
+    /// delta against the saved checkpoint. Absent cache/model/cost fields keep
+    /// old streams readable.
     #[serde(rename_all = "camelCase")]
     Usage {
         input_tokens: u64,
         output_tokens: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cached_input_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_creation_tokens: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reported_cost_usd: Option<f64>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cumulative: bool,
+        /// The cumulative counter this snapshot belongs to, when the provider
+        /// keeps several counters for one chat session (for example Codex
+        /// parent and child threads). Absent: the store derives its own key
+        /// from session, harness and model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        counter_id: Option<String>,
     },
     /// The agent advertised (or changed) its slash-command set — ACP
     /// `available_commands_update`. The engine caches the latest list per
