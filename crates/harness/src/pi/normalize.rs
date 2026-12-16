@@ -202,12 +202,11 @@ fn opt_cost(usage: &Value) -> Option<f64> {
     // per-bucket breakdown); some bridges expose flat cost keys. Accept both,
     // preferring the provider-reported total when present.
     let nested = usage.get("cost");
+    // `totalFromProvider` is a boolean flag in Pi's documented Usage (whether
+    // `cost.total` came from the provider or Pi's local pricing); the numeric
+    // amount is `cost.total`.
     let candidates = [
-        nested.and_then(|cost| cost.get("totalFromProvider")),
-        nested.and_then(|cost| cost.get("total_from_provider")),
         nested.and_then(|cost| cost.get("total")),
-        usage.get("totalFromProvider"),
-        usage.get("total_from_provider"),
         usage.get("costUsd"),
         usage.get("cost_usd"),
         usage.get("reportedCostUsd"),
@@ -312,8 +311,8 @@ mod tests {
                         "output": 0.00045,
                         "cacheRead": 0.0012,
                         "cacheWrite": 0.001875,
-                        "total": 0.003885,
-                        "totalFromProvider": 0.0125
+                        "total": 0.0125,
+                        "totalFromProvider": true
                     }
                 }
             }

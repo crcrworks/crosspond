@@ -4065,6 +4065,22 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                     .assistant_messages
                     .entry(message.to_owned())
                     .or_insert(role == "assistant");
+                // Child-session usage is real spend too: add it to the parent
+                // turn's pending usage (without touching parent occupancy).
+                if role == "assistant"
+                    && info.get("tokens").is_some()
+                    && let Some(usage) = usage_from_info(info)
+                {
+                    let key = format!("{session}:{message}");
+                    if let Some((_, existing)) = pending_usage
+                        .iter_mut()
+                        .find(|(id, _)| id == &key)
+                    {
+                        *existing = usage;
+                    } else {
+                        pending_usage.push((key, usage));
+                    }
+                }
                 // A NEW user message on a settled child is a steer resuming
                 // it: un-latch so resumed traffic streams to the same chip.
                 if role == "user" && child.done {

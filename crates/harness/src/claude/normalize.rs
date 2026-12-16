@@ -100,6 +100,99 @@ fn aborted(f: &ResultFrame) -> bool {
 /// rate limit, an overloaded API, a full context window. The CLI's own
 /// `result` text says what happened ("Invalid API key · Fix external API
 /// key"); a status we recognize gets plainer wording in front of it.
+/// Token buckets from Claude's SDK `modelUsage` entries. Claude documents
+/// `result.usage` as the main-agent loop only; `modelUsage` /
+/// `model_usage_since_last_result` include subagent spend, so they are the
+/// source for usage when present.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct ModelUsageTokens {
+    input: Option<u64>,
+    output: Option<u64>,
+    cache_read: Option<u64>,
+    cache_creation: Option<u64>,
+}
+
+fn model_usage_entry_tokens(entry: &Value) -> Option<ModelUsageTokens> {
+    let opt = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| entry.get(*key))
+            .and_then(Value::as_u64)
+    };
+    let tokens = ModelUsageTokens {
+        input: opt(&["inputTokens", "input_tokens"]),
+        output: opt(&["outputTokens", "output_tokens"]),
+        cache_read: opt(&["cacheReadInputTokens", "cache_read_input_tokens"]),
+        cache_creation: opt(&["cacheCreationInputTokens", "cache_creation_input_tokens"]),
+    };
+    (tokens.input.is_some()
+        || tokens.output.is_some()
+        || tokens.cache_read.is_some()
+        || tokens.cache_creation.is_some())
+    .then_some(tokens)
+}
+
+fn add_bucket(total: &mut Option<u64>, value: Option<u64>) {
+    if let Some(value) = value {
+        *total = Some(total.unwrap_or(0).saturating_add(value));
+    }
+}
+
+fn sum_model_usage(
+    entries: &std::collections::BTreeMap<String, Value>,
+) -> Option<ModelUsageTokens> {
+    let mut sum = ModelUsageTokens::default();
+    let mut found = false;
+    for entry in entries.values() {
+        let Some(tokens) = model_usage_entry_tokens(entry) else {
+            continue;
+        };
+        found = true;
+        add_bucket(&mut sum.input, tokens.input);
+        add_bucket(&mut sum.output, tokens.output);
+        add_bucket(&mut sum.cache_read, tokens.cache_read);
+        add_bucket(&mut sum.cache_creation, tokens.cache_creation);
+    }
+    found.then_some(sum)
+}
+
+/// Older CLIs report only cumulative `modelUsage`: subtract the previous
+/// result's per-model totals so a multi-result process does not double count
+/// and subagent spend is still included.
+fn delta_model_usage(
+    entries: &std::collections::BTreeMap<String, Value>,
+    previous: &mut std::collections::BTreeMap<String, ModelUsageTokens>,
+) -> Option<ModelUsageTokens> {
+    let mut sum = ModelUsageTokens::default();
+    let mut found = false;
+    for (model, entry) in entries {
+        let Some(current) = model_usage_entry_tokens(entry) else {
+            continue;
+        };
+        let prev = previous.get(model).copied().unwrap_or_default();
+        let sub = |cur: Option<u64>, prev: Option<u64>| {
+            cur.map(|value| value.saturating_sub(prev.unwrap_or(0)))
+        };
+        found = true;
+        add_bucket(&mut sum.input, sub(current.input, prev.input));
+        add_bucket(&mut sum.output, sub(current.output, prev.output));
+        add_bucket(&mut sum.cache_read, sub(current.cache_read, prev.cache_read));
+        add_bucket(
+            &mut sum.cache_creation,
+            sub(current.cache_creation, prev.cache_creation),
+        );
+    }
+    if found {
+        for (model, entry) in entries {
+            if let Some(tokens) = model_usage_entry_tokens(entry) {
+                previous.insert(model.clone(), tokens);
+            }
+        }
+        Some(sum)
+    } else {
+        None
+    }
+}
+
 /// Claude's provider-reported cost, accepted only for list-price bases.
 /// `unknown`/`managed` (or absent) bases are discarded so the engine prices
 /// the turn from its own verified table instead. The per-result map is
@@ -692,6 +785,9 @@ struct TypedFork {
 pub(crate) struct Normalizer {
     saw_init: bool,
     last_model: Option<String>,
+    /// Last cumulative modelUsage totals per model, for older CLIs without
+    /// the per-result breakdown.
+    last_model_usage: std::collections::BTreeMap<String, ModelUsageTokens>,
     /// Background-agent ids (`task_started.task_id`) → the spawning Agent
     /// tool_use id. `SendMessage` steers address the AGENT id; this map
     /// re-keys them onto the spawn chip's feed (the wire never echoes the
@@ -744,6 +840,7 @@ impl Normalizer {
         Self {
             saw_init: false,
             last_model: None,
+            last_model_usage: std::collections::BTreeMap::new(),
             agent_tasks: std::collections::HashMap::new(),
             agent_tool_spawns: std::collections::HashMap::new(),
             skill_calls: std::collections::HashMap::new(),
@@ -1581,12 +1678,31 @@ impl Normalizer {
                         .flatten()
                 });
                 let reported_cost_usd = reported_list_cost(&f, model.as_deref());
+                let token_source = sum_model_usage(&f.model_usage_since_last_result)
+                    .or_else(|| delta_model_usage(&f.model_usage, &mut self.last_model_usage));
+                let (input_tokens, output_tokens, cached_input_tokens, cache_creation_tokens) =
+                    match token_source {
+                        Some(tokens) => (
+                            tokens.input.unwrap_or(f.usage.input_tokens),
+                            tokens.output.unwrap_or(f.usage.output_tokens),
+                            tokens.cache_read.or(f.usage.cache_read_input_tokens),
+                            tokens
+                                .cache_creation
+                                .or(f.usage.cache_creation_input_tokens),
+                        ),
+                        None => (
+                            f.usage.input_tokens,
+                            f.usage.output_tokens,
+                            f.usage.cache_read_input_tokens,
+                            f.usage.cache_creation_input_tokens,
+                        ),
+                    };
                 let usage = AgentEvent::Usage {
-                    input_tokens: f.usage.input_tokens,
-                    output_tokens: f.usage.output_tokens,
+                    input_tokens,
+                    output_tokens,
                     model,
-                    cached_input_tokens: f.usage.cache_read_input_tokens,
-                    cache_creation_tokens: f.usage.cache_creation_input_tokens,
+                    cached_input_tokens,
+                    cache_creation_tokens,
                     reported_cost_usd,
                     cumulative: false,
                     counter_id: None,
@@ -3478,6 +3594,82 @@ mod context_tests {
                 counter_id: None,
             } if model == "claude-sonnet-4-5"
         )));
+    }
+
+    #[test]
+    fn result_usage_uses_model_usage_tokens_including_subagents() {
+        let mut normalizer = Normalizer::new();
+        let _ = normalizer.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","content":[],"usage":{"input_tokens":8,"output_tokens":12799}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        let events = normalizer.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.03813066,"usage":{"input_tokens":8,"output_tokens":12799,"cache_read_input_tokens":106711,"cache_creation_input_tokens":73821},"modelUsage":{"claude-haiku-5-5":{"inputTokens":24,"outputTokens":28619,"cacheReadInputTokens":182106,"cacheCreationInputTokens":131689,"costUSD":0.03813066,"costBasis":"list"}},"model_usage_since_last_result":{"claude-haiku-5-5":{"inputTokens":24,"outputTokens":28619,"cacheReadInputTokens":182106,"cacheCreationInputTokens":131689,"costUSD":0.03813066,"costBasis":"list"}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Usage {
+                input_tokens: 24,
+                output_tokens: 28619,
+                cached_input_tokens: Some(182106),
+                cache_creation_tokens: Some(131689),
+                reported_cost_usd: Some(cost),
+                ..
+            } if (cost - 0.03813066).abs() < 1e-9
+        )), "expected subagent-inclusive tokens: {events:?}");
+    }
+
+    #[test]
+    fn result_usage_deltas_cumulative_model_usage_for_older_clis() {
+        let mut normalizer = Normalizer::new();
+        let _ = normalizer.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"assistant","message":{"model":"claude-haiku-4-5","content":[],"usage":{"input_tokens":18,"output_tokens":288}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        let first = normalizer.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":18,"output_tokens":288,"cache_read_input_tokens":49648,"cache_creation_input_tokens":3719},"modelUsage":{"claude-haiku-4-5":{"inputTokens":613,"outputTokens":304,"cacheReadInputTokens":49648,"cacheCreationInputTokens":3719}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        assert!(first.iter().any(|event| matches!(
+            event,
+            AgentEvent::Usage {
+                input_tokens: 613,
+                output_tokens: 304,
+                cached_input_tokens: Some(49648),
+                cache_creation_tokens: Some(3719),
+                ..
+            }
+        )), "first result should carry cumulative modelUsage: {first:?}");
+        let second = normalizer.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":10,"output_tokens":155,"cache_read_input_tokens":26957,"cache_creation_input_tokens":413},"modelUsage":{"claude-haiku-4-5":{"inputTokens":641,"outputTokens":768,"cacheReadInputTokens":87489,"cacheCreationInputTokens":15844}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        assert!(second.iter().any(|event| matches!(
+            event,
+            AgentEvent::Usage {
+                input_tokens: 28,
+                output_tokens: 464,
+                cached_input_tokens: Some(37841),
+                cache_creation_tokens: Some(12125),
+                ..
+            }
+        )), "second result should carry the modelUsage delta: {second:?}");
     }
 
     #[test]
