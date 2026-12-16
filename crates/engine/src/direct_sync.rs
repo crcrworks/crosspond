@@ -315,23 +315,38 @@ fn read_env() -> DirectSyncEnv {
 }
 
 impl DirectSyncEnv {
-    fn tailscale_disabled(&self) -> bool {
+    /// The explicit `ZERON_DIRECT_SYNC_TAILSCALE` choice, read the way the old
+    /// code did: any value other than `0` / `false` turns Tailscale on.
+    fn tailscale_choice(&self) -> Option<bool> {
         self.tailscale
             .as_deref()
-            .is_some_and(|value| value == "0" || value.eq_ignore_ascii_case("false"))
+            .map(|value| !(value == "0" || value.eq_ignore_ascii_case("false")))
+    }
+
+    /// The kind the environment fixes: an explicit host or Tailscale-off value
+    /// pins local, an explicit Tailscale-on value pins Tailscale.
+    fn kind_override(&self) -> Option<DirectSyncKind> {
+        if self.host.is_some() {
+            return Some(DirectSyncKind::Local);
+        }
+        self.tailscale_choice().map(|on| {
+            if on {
+                DirectSyncKind::Tailscale
+            } else {
+                DirectSyncKind::Local
+            }
+        })
     }
 }
 
-/// The connection kind this start uses: an explicit host or
-/// `ZERON_DIRECT_SYNC_TAILSCALE=0` forces local; otherwise the persisted kind
-/// applies, and with none the historical auto decision asks Tailscale (which
-/// falls back to loopback when no tailnet is up).
+/// The connection kind this start uses: an explicit environment setting wins
+/// (`HOST` or `TAILSCALE=0/false` pins local, `TAILSCALE=1/true` pins
+/// Tailscale); otherwise the persisted kind applies, and with none the
+/// historical auto decision asks Tailscale (which falls back to loopback when
+/// no tailnet is up).
 fn kind_for(env: &DirectSyncEnv, preference: Option<DirectSyncKind>) -> DirectSyncKind {
-    if env.host.is_some() || env.tailscale_disabled() {
-        DirectSyncKind::Local
-    } else {
-        preference.unwrap_or(DirectSyncKind::Tailscale)
-    }
+    env.kind_override()
+        .unwrap_or_else(|| preference.unwrap_or(DirectSyncKind::Tailscale))
 }
 
 /// The listener configuration's non-enable settings (port, host, bind,
@@ -346,20 +361,31 @@ pub fn serve_config_defaults() -> DirectServeConfig {
 /// `ZERON_DIRECT_SYNC_TAILSCALE=0`).
 pub fn serve_config_defaults_for(kind: Option<DirectSyncKind>) -> DirectServeConfig {
     let env = read_env();
-    serve_config_with(&env, kind, tailnet_is_up())
+    let kind = kind_for(&env, kind);
+    // A local kind never asks Tailscale who this machine is: the tailnet probe
+    // is lazy and skipped entirely for Local (and for an explicit bind).
+    serve_config_with_kind(&env, kind, tailnet_is_up)
 }
 
+#[cfg(test)]
 fn serve_config_with(
     env: &DirectSyncEnv,
     preference: Option<DirectSyncKind>,
     tailnet_up: bool,
 ) -> DirectServeConfig {
+    serve_config_with_kind(env, kind_for(env, preference), || tailnet_up)
+}
+
+fn serve_config_with_kind(
+    env: &DirectSyncEnv,
+    kind: DirectSyncKind,
+    tailnet_is_up: impl FnOnce() -> bool,
+) -> DirectServeConfig {
     let port = env.port.unwrap_or(DirectServeConfig::DEFAULT_PORT);
-    let kind = kind_for(env, preference);
     let discover_tailscale = kind == DirectSyncKind::Tailscale;
     let bind = match env.bind.as_deref().map(parse_bind) {
         Some(bind) => bind,
-        None if discover_tailscale && tailnet_up => DirectBind::Tailnet,
+        None if discover_tailscale && tailnet_is_up() => DirectBind::Tailnet,
         None => DirectBind::Loopback,
     };
     let mut config = DirectServeConfig::new(port)
@@ -382,11 +408,11 @@ pub fn kind_of_config(config: &DirectServeConfig) -> DirectSyncKind {
 }
 
 /// The kind the environment fixes (if any): `ZERON_DIRECT_SYNC_HOST` or
-/// `ZERON_DIRECT_SYNC_TAILSCALE=0` pins local, so the page's picker follows
-/// the environment instead of pretending to change it.
+/// `ZERON_DIRECT_SYNC_TAILSCALE=0/false` pins local, `TAILSCALE=1/true` pins
+/// Tailscale, so the page's picker follows the environment instead of
+/// pretending to change it.
 pub fn env_kind_override() -> Option<DirectSyncKind> {
-    let env = read_env();
-    (env.host.is_some() || env.tailscale_disabled()).then_some(DirectSyncKind::Local)
+    read_env().kind_override()
 }
 
 /// The effective kind for this start even when no listener config was built
@@ -442,16 +468,53 @@ pub fn resolve_direct_config(
     kind: Option<DirectSyncKind>,
     role_block: Option<&'static str>,
 ) -> (Option<DirectServeConfig>, Option<&'static str>) {
+    let settings = read_env();
+    resolve_direct_config_in(
+        explicit,
+        env,
+        preference,
+        kind,
+        role_block,
+        &settings,
+        tailnet_is_up,
+    )
+}
+
+/// The pure form of [`resolve_direct_config`], taking the environment snapshot
+/// and tailnet probe so tests are hermetic rather than reading the process env.
+fn resolve_direct_config_in(
+    explicit: Option<&DirectServeConfig>,
+    env: EnvDecision,
+    preference: Option<bool>,
+    kind: Option<DirectSyncKind>,
+    role_block: Option<&'static str>,
+    settings: &DirectSyncEnv,
+    tailnet_is_up: impl FnOnce() -> bool,
+) -> (Option<DirectServeConfig>, Option<&'static str>) {
     if let Some(config) = explicit {
         return (Some(config.clone()), None);
     }
     match env {
-        EnvDecision::Enabled => (Some(serve_config_defaults_for(kind)), None),
+        EnvDecision::Enabled => (
+            Some(serve_config_with_kind(
+                settings,
+                kind_for(settings, kind),
+                tailnet_is_up,
+            )),
+            None,
+        ),
         EnvDecision::Disabled => (None, None),
         EnvDecision::Unset => match preference {
             Some(true) => match role_block {
                 Some(reason) => (None, Some(reason)),
-                None => (Some(serve_config_defaults_for(kind)), None),
+                None => (
+                    Some(serve_config_with_kind(
+                        settings,
+                        kind_for(settings, kind),
+                        tailnet_is_up,
+                    )),
+                    None,
+                ),
             },
             Some(false) | None => (None, None),
         },
@@ -505,8 +568,9 @@ pub struct DirectSyncStatus {
     /// The connection kind persisted from Settings → Devices, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preference_kind: Option<DirectSyncKind>,
-    /// Set when the environment pins the kind (host or tailscale=0): the
-    /// picker follows it and says so rather than pretending to change it.
+    /// Set when the environment pins the kind (host, tailscale=0/false or
+    /// tailscale=1/true): the picker follows it and says so rather than
+    /// pretending to change it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env_kind_override: Option<DirectSyncKind>,
 }
@@ -743,8 +807,10 @@ mod tests {
         let no_env = DirectSyncEnv::default();
 
         // Local ignores a running tailnet: loopback advertise (no host) and
-        // loopback bind.
-        let local = serve_config_with(&no_env, Some(DirectSyncKind::Local), true);
+        // loopback bind — and never even probes Tailscale.
+        let local = serve_config_with_kind(&no_env, DirectSyncKind::Local, || {
+            panic!("local must not ask Tailscale")
+        });
         assert_eq!(kind_of_config(&local), DirectSyncKind::Local);
         assert!(!local.discover_tailscale);
         assert_eq!(local.host, None);
@@ -811,29 +877,55 @@ mod tests {
         assert!(!config.discover_tailscale);
         assert_eq!(config.bind, DirectBind::Loopback);
         assert_eq!(kind_for(&off_env, Some(DirectSyncKind::Tailscale)), DirectSyncKind::Local);
+        assert_eq!(off_env.kind_override(), Some(DirectSyncKind::Local));
+
+        // ZERON_DIRECT_SYNC_TAILSCALE=1 / true pins Tailscale even when the
+        // persisted kind is local, and is reported as an env override too.
+        for value in ["1", "true"] {
+            let on_env = DirectSyncEnv {
+                tailscale: Some(value.into()),
+                ..no_env.clone()
+            };
+            assert_eq!(on_env.kind_override(), Some(DirectSyncKind::Tailscale), "{value}");
+            let config = serve_config_with(&on_env, Some(DirectSyncKind::Local), true);
+            assert!(config.discover_tailscale, "{value}");
+            assert_eq!(kind_of_config(&config), DirectSyncKind::Tailscale);
+            assert_eq!(config.bind, DirectBind::Tailnet);
+            assert_eq!(
+                kind_for(&on_env, Some(DirectSyncKind::Local)),
+                DirectSyncKind::Tailscale
+            );
+        }
+        assert_eq!(no_env.kind_override(), None);
+        assert_eq!(host_env.kind_override(), Some(DirectSyncKind::Local));
     }
 
     #[test]
     fn environment_wins_over_the_persisted_choice() {
+        let no_env = DirectSyncEnv::default();
         let explicit = DirectServeConfig::new(1).with_bind(DirectBind::Loopback);
         // Explicit configuration wins even over an env-disabled decision.
-        let (config, reason) = resolve_direct_config(
+        let (config, reason) = resolve_direct_config_in(
             Some(&explicit),
             EnvDecision::Disabled,
             Some(false),
             None,
             None,
+            &no_env,
+            || true,
         );
         assert!(config.is_some());
         assert!(reason.is_none());
 
         // Env ON overrides a persisted OFF.
-        let (config, reason) = resolve_direct_config(
+        let (config, reason) = resolve_direct_config_in(
             None,
             EnvDecision::Enabled,
             Some(false),
             Some(DirectSyncKind::Local),
             Some(REASON_VIEWER),
+            &no_env,
+            || true,
         );
         assert!(config.is_some(), "env on still serves");
         assert!(reason.is_none());
@@ -844,19 +936,48 @@ mod tests {
         );
 
         // Env OFF overrides a persisted ON, including on a viewer.
-        let (config, reason) =
-            resolve_direct_config(None, EnvDecision::Disabled, Some(true), None, None);
+        let (config, reason) = resolve_direct_config_in(
+            None,
+            EnvDecision::Disabled,
+            Some(true),
+            None,
+            None,
+            &no_env,
+            || true,
+        );
         assert!(config.is_none());
         assert!(reason.is_none());
 
         // Env unset: the persisted choice is what applies, otherwise OFF.
-        let (config, _) = resolve_direct_config(None, EnvDecision::Unset, None, None, None);
+        let (config, _) = resolve_direct_config_in(
+            None,
+            EnvDecision::Unset,
+            None,
+            None,
+            None,
+            &no_env,
+            || true,
+        );
         assert!(config.is_none(), "the current default stays OFF");
-        let (config, _) =
-            resolve_direct_config(None, EnvDecision::Unset, Some(false), None, None);
+        let (config, _) = resolve_direct_config_in(
+            None,
+            EnvDecision::Unset,
+            Some(false),
+            None,
+            None,
+            &no_env,
+            || true,
+        );
         assert!(config.is_none());
-        let (config, _) =
-            resolve_direct_config(None, EnvDecision::Unset, Some(true), Some(DirectSyncKind::Local), None);
+        let (config, _) = resolve_direct_config_in(
+            None,
+            EnvDecision::Unset,
+            Some(true),
+            Some(DirectSyncKind::Local),
+            None,
+            &no_env,
+            || true,
+        );
         assert!(config.is_some(), "an explicit ON is applied");
         let config = config.unwrap();
         assert!(!config.discover_tailscale);
@@ -865,13 +986,16 @@ mod tests {
 
     #[test]
     fn a_persisted_on_does_not_make_a_viewer_or_edge_a_host() {
+        let no_env = DirectSyncEnv::default();
         for (reason, label) in [(REASON_VIEWER, "viewer"), (REASON_EDGE, "edge")] {
-            let (config, why) = resolve_direct_config(
+            let (config, why) = resolve_direct_config_in(
                 None,
                 EnvDecision::Unset,
                 Some(true),
                 Some(DirectSyncKind::Tailscale),
                 Some(reason),
+                &no_env,
+                || true,
             );
             assert!(config.is_none(), "{label} stays off");
             assert_eq!(why, Some(reason));
