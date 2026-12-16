@@ -103,8 +103,36 @@ async fn deliver(weak: std::sync::Weak<ClientInner>, chat: &str) {
         // No registry wait: hosts durably admit a wake before CreateChat
         // arrives and default missing rows to chat2 (the born-chat race).
         let result = async {
+            if inner.config.is_direct() {
+                // A direct listener serves no `/device/{id}/nudge` HTTP route:
+                // wake its engine through the existing `NudgeChat` RPC over
+                // the paired host's pinned `/device/ws` link.
+                let woke = live
+                    .relay
+                    .call(
+                        &row.device_id,
+                        zeron_rpc::methods::NUDGE_CHAT,
+                        serde_json::json!({ "chatId": chat }),
+                    )
+                    .await;
+                return match woke {
+                    Ok(_) => Ok(()),
+                    // A malformed chat id or a host too old to know the method:
+                    // no retry can change that, settle like a refused HTTP wake.
+                    Err(crate::ClientError::InvalidArgument(reason)) => {
+                        tracing::warn!(%chat, %reason, "host wake refused; not retrying");
+                        Ok(())
+                    }
+                    Err(crate::ClientError::Unsupported(reason)) => {
+                        tracing::warn!(%chat, %reason, "host wake unsupported; not retrying");
+                        Ok(())
+                    }
+                    Err(err) => Err(err),
+                };
+            }
             let token = inner.tokens.bearer().await?;
-            let response = crate::auth::http()
+            let response = live
+                .http()
                 .post(super::urls::nudge(&live.edge, &row.device_id))
                 .bearer_auth(token)
                 .json(&serde_json::json!({ "chatId": chat }))

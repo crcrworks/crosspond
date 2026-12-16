@@ -4308,7 +4308,9 @@
       "widgets": {
         "edit": "Edit layout",
         "editing": "Editing layout",
-        "edit_hint": "Drag to reorder · resize with the corner handle or S/M/L · × hides a widget — Done saves",
+        "edit_hint": "Drag to reorder · resize with the corner handle or S/M/L · height with −/+ · × hides a widget — Done saves",
+        "height_shorter": "Make {name} shorter",
+        "height_taller": "Make {name} taller",
         "add_widget": "Add widget",
         "palette_title": "ADD A WIDGET",
         "reset": "Reset to default",

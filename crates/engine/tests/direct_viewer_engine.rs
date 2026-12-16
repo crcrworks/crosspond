@@ -240,9 +240,8 @@ async fn a_viewer_that_reopens_as_the_host_reseeds_its_empty_rooms_gets_the_hist
         pairing,
         "the same pairing string"
     );
-    // Reopen the host chat at once, as boot recovery/UI does.
-    host.core().doc_host.open(CHAT).expect("host reopens");
-
+    // Do NOT open the host chat here: the viewer's join must wake the host
+    // and make it post its bootstrap checkpoint by itself.
     let viewer = assemble(config(viewer_dir.path(), None, Some(pairing))).await;
     wait_for(
         || viewer.core().workspace.chat(CHAT).ok().flatten().is_some(),

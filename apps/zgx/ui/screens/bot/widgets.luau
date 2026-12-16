@@ -30,26 +30,44 @@ local dashboards = require("@account/dashboards")
 
 local M = {}
 
-type Entry = { id: string, span: number, hidden: boolean }
+type Entry = { id: string, span: number, hidden: boolean, height: number }
 
 local SUB = "$font.size.xs"
 local COLUMNS = 6
 local NARROW = 720
 local GAP = "$space.3"
+-- Each widget's cap on its body height, in points (issue #686): content taller
+-- than this scrolls inside the widget instead of growing the Dashboard.
+local MIN_HEIGHT = 160
+local MAX_HEIGHT = 800
+local HEIGHT_STEP = 40
 
-local CATALOG: { { id: string, span: number } } = {
-	{ id = "kpi", span = 6 },
-	{ id = "tasks", span = 6 },
-	{ id = "automations", span = 3 },
-	{ id = "usage", span = 3 },
+local CATALOG: { { id: string, span: number, height: number } } = {
+	{ id = "kpi", span = 6, height = 280 },
+	{ id = "tasks", span = 6, height = 420 },
+	{ id = "automations", span = 3, height = 300 },
+	{ id = "usage", span = 3, height = 300 },
 }
 
 local usage_range = ui.state("bot_dashboard_usage_days", 30)
 
+local function default_height(id: string): number
+	for _, w in CATALOG do
+		if w.id == id then
+			return w.height
+		end
+	end
+	return 300
+end
+
+local function clamp_height(height: number): number
+	return math.clamp(math.floor(height), MIN_HEIGHT, MAX_HEIGHT)
+end
+
 local function default_list(): { Entry }
 	local out: { Entry } = {}
 	for _, w in CATALOG do
-		table.insert(out, { id = w.id, span = w.span, hidden = false })
+		table.insert(out, { id = w.id, span = w.span, hidden = false, height = w.height })
 	end
 	return out
 end
@@ -73,17 +91,19 @@ local function normalize(list: any): { Entry }
 			if type(e) == "table" and type(e.id) == "string" and known(e.id) and not seen[e.id] then
 				seen[e.id] = true
 				local span = tonumber(e.span) or 3
+				local height = tonumber(e.height) or default_height(e.id)
 				table.insert(out, {
 					id = e.id,
 					span = math.clamp(math.floor(span), 1, COLUMNS),
 					hidden = e.hidden == true,
+					height = clamp_height(height),
 				})
 			end
 		end
 	end
 	for _, w in CATALOG do
 		if not seen[w.id] then
-			table.insert(out, { id = w.id, span = w.span, hidden = false })
+			table.insert(out, { id = w.id, span = w.span, hidden = false, height = w.height })
 		end
 	end
 	return out
@@ -140,6 +160,17 @@ local function set_entry(bot: string, id: string, fn: (Entry) -> Entry)
 	end)
 end
 
+local function adjust_height(bot: string, id: string, delta: number)
+	set_entry(bot, id, function(e: Entry): Entry
+		return {
+			id = e.id,
+			span = e.span,
+			hidden = e.hidden,
+			height = clamp_height(e.height + delta),
+		}
+	end)
+end
+
 local function move_relative(list: { Entry }, from_id: string, to_id: string, after: boolean): { Entry }
 	local out: { Entry } = {}
 	local moved: Entry? = nil
@@ -187,6 +218,40 @@ local function move_by(bot: string, id: string, dir: number)
 	end)
 end
 
+-- A vertical scroll whose viewport is its content's height, up to max_h: a
+-- short widget stays as tall as what it shows, while a long one stops at its
+-- cap and scrolls the rest inside (issue #686). (ui.scroll itself defaults to
+-- 240 points, so the content is measured and the viewport given that height.)
+local CappedScroll = ui.component(function(props: { scroll_id: string, max_h: () -> number, [number]: any }): Node
+	local content_h = ui.use_state(0)
+	local children: { any } = {}
+	for _, child in ipairs(props) do
+		table.insert(children, child)
+	end
+	return ui.scroll {
+		id = props.scroll_id,
+		w_full = true,
+		h = function(): number?
+			local h = content_h:get()
+			return if h > 0 then math.min(h, props.max_h()) else nil
+		end,
+		max_h = props.max_h,
+		overscroll = "contain",
+		fade = { 12, 12 },
+		fade_overflow = true,
+		ui.column {
+			w_full = true,
+			shrink = 0,
+			on_resize = function(size: { w: number, h: number })
+				if math.abs(content_h:peek() - size.h) > 0.5 then
+					content_h:set(size.h)
+				end
+			end,
+			table.unpack(children),
+		},
+	}
+end)
+
 local function add_widget(bot: string, id: string)
 	update_draft(bot, function(list: { Entry }): { Entry }
 		local found = false
@@ -194,19 +259,19 @@ local function add_widget(bot: string, id: string)
 		for _, e in list do
 			if e.id == id then
 				found = true
-				table.insert(out, { id = e.id, span = e.span, hidden = false })
+				table.insert(out, { id = e.id, span = e.span, hidden = false, height = e.height })
 			else
 				table.insert(out, e)
 			end
 		end
 		if not found then
-			local span = 3
+			local span, height = 3, 300
 			for _, w in CATALOG do
 				if w.id == id then
-					span = w.span
+					span, height = w.span, w.height
 				end
 			end
-			table.insert(out, { id = id, span = span, hidden = false })
+			table.insert(out, { id = id, span = span, hidden = false, height = height })
 		end
 		return out
 	end)
@@ -366,7 +431,8 @@ end
 local function kpi_widget(
 	bot: string,
 	new_chat: () -> (),
-	opening_chat: (id: string, title: string) -> ()
+	opening_chat: (id: string, title: string) -> (),
+	height: () -> number
 ): Node
 	local m = ui.computed(function(): any
 		local b = sections.live_bot(bot)
@@ -464,12 +530,15 @@ local function kpi_widget(
 			return locale.s("bot_dashboard.widgets.kpi_caption")
 		end),
 		sections.rule(),
-		ui.row {
-			id = "bot-dashboard-kpi-cells",
-			w_full = true,
-			gap = 0,
-			items = "stretch",
-			flex_wrap = true,
+		CappedScroll {
+			scroll_id = "bot-dashboard-widget-kpi-scroll",
+			max_h = height,
+			ui.row {
+					id = "bot-dashboard-kpi-cells",
+					w_full = true,
+					gap = 0,
+					items = "stretch",
+					flex_wrap = true,
 			kpi_cell {
 				id = "bot-dashboard-kpi-threads",
 				title = locale.s("bot_dashboard.widgets.kpi.threads"),
@@ -595,10 +664,11 @@ local function kpi_widget(
 				color = "$text.tertiary",
 			},
 		},
+	},
 	})
 end
 
-local function tasks_widget(bot: string, opening_task: (id: string) -> ()): Node
+local function tasks_widget(bot: string, opening_task: (id: string) -> (), height: () -> number): Node
 	return sections.Tasks {
 		bot = function(): sessions.Bot?
 			return sections.live_bot(bot)
@@ -607,10 +677,12 @@ local function tasks_widget(bot: string, opening_task: (id: string) -> ()): Node
 			return true
 		end,
 		opening = opening_task,
+		max_h = height,
+		scroll_id = "bot-dashboard-widget-tasks-scroll",
 	}
 end
 
-local function automation_widget(bot: string): Node
+local function automation_widget(bot: string, height: () -> number): Node
 	local listed = ui.computed(function(): { AutomationsStore.Row }
 		local b = sections.live_bot(bot)
 		if b == nil then
@@ -692,17 +764,21 @@ local function automation_widget(bot: string): Node
 			return tostring(#listed:get())
 		end),
 		sections.rule(),
-		ui.show(function(): boolean
-			return #listed:get() == 0
-		end, sections.padded(sections.nothing("bot-dashboard-automations-empty", locale.s("bot_dashboard.automations_empty")))),
-		ui.show(function(): boolean
-			return #listed:get() > 0
-		end, ui.each(listed, row, {
-			key = function(r: AutomationsStore.Row): string
-				return r.id
-			end,
-			w_full = true,
-		})),
+		CappedScroll {
+			scroll_id = "bot-dashboard-widget-automations-scroll",
+			max_h = height,
+			ui.show(function(): boolean
+				return #listed:get() == 0
+			end, sections.padded(sections.nothing("bot-dashboard-automations-empty", locale.s("bot_dashboard.automations_empty")))),
+			ui.show(function(): boolean
+				return #listed:get() > 0
+			end, ui.each(listed, row, {
+				key = function(r: AutomationsStore.Row): string
+					return r.id
+				end,
+				w_full = true,
+			})),
+		},
 	})
 end
 
@@ -724,7 +800,7 @@ local function fmt_usd(usd: number): string
 	return "0.00"
 end
 
-local function usage_widget(bot: string): Node
+local function usage_widget(bot: string, height: () -> number): Node
 	local snap = ui.computed(function(): any
 		local days = usage_range:get()
 		UsageStore.follow(bot, tostring(days), days)
@@ -782,13 +858,16 @@ local function usage_widget(bot: string): Node
 			return locale.s("bot_dashboard.widgets.usage.caption", { days = s.days })
 		end),
 		sections.rule(),
-		ui.column {
-			id = "bot-dashboard-usage-body",
-			w_full = true,
-			gap = "$space.2",
-			px = "$space.2",
-			py = "$space.2",
-			ui.row {
+		CappedScroll {
+			scroll_id = "bot-dashboard-widget-usage-scroll",
+			max_h = height,
+			ui.column {
+				id = "bot-dashboard-usage-body",
+				w_full = true,
+				gap = "$space.2",
+				px = "$space.2",
+				py = "$space.2",
+				ui.row {
 				w_full = true,
 				items = "center",
 				gap = "$space.1",
@@ -851,18 +930,19 @@ local function usage_widget(bot: string): Node
 				weight = "$font.weight.medium",
 				color = "$text.secondary",
 			},
-			ui.show(function(): boolean
-				return snap:get().model_text ~= ""
-			end, ui.text {
-				id = "bot-dashboard-usage-model",
-				function(): string
-					return snap:get().model_text
-				end,
-				w_full = true,
-				truncate = true,
-				text_size = SUB,
-				color = "$text.tertiary",
-			}),
+				ui.show(function(): boolean
+					return snap:get().model_text ~= ""
+				end, ui.text {
+					id = "bot-dashboard-usage-model",
+					function(): string
+						return snap:get().model_text
+					end,
+					w_full = true,
+					truncate = true,
+					text_size = SUB,
+					color = "$text.tertiary",
+				}),
+			},
 		},
 	})
 end
@@ -874,17 +954,17 @@ export type GridProps = {
 	new_chat: () -> (),
 }
 
-local function widget_content(id: string, bot: string, props: GridProps): Node
+local function widget_content(id: string, bot: string, props: GridProps, height: () -> number): Node
 	if id == "tasks" then
-		return tasks_widget(bot, props.opening_task)
+		return tasks_widget(bot, props.opening_task, height)
 	end
 	if id == "automations" then
-		return automation_widget(bot)
+		return automation_widget(bot, height)
 	end
 	if id == "usage" then
-		return usage_widget(bot)
+		return usage_widget(bot, height)
 	end
-	return kpi_widget(bot, props.new_chat, props.opening_chat)
+	return kpi_widget(bot, props.new_chat, props.opening_chat, height)
 end
 
 local function control_button(props: {
@@ -970,6 +1050,11 @@ function M.Grid(props: GridProps): Node
 			return nil
 		end
 
+		local function height_of(id: string): number
+			local cur = entry_of(id)
+			return if cur then cur.height else default_height(id)
+		end
+
 		local function widget_cell(e: Entry): Node
 			local now = ui.computed(function(): boolean
 				return editing:get() == bot
@@ -984,7 +1069,7 @@ function M.Grid(props: GridProps): Node
 						lit = span_now == span,
 						on_click = function()
 							set_entry(bot, e.id, function(cur: Entry): Entry
-								return { id = cur.id, span = span, hidden = cur.hidden }
+								return { id = cur.id, span = span, hidden = cur.hidden, height = cur.height }
 							end)
 						end,
 					}
@@ -1023,12 +1108,36 @@ function M.Grid(props: GridProps): Node
 					size_button("M", 3),
 					size_button("L", 6),
 					control_button {
+						id = `bot-dashboard-widget-{e.id}-height-shorter`,
+						label = locale.s("bot_dashboard.widgets.height_shorter", { name = title_of(e.id) }),
+						icon = "minus",
+						on_click = function()
+							adjust_height(bot, e.id, -HEIGHT_STEP)
+						end,
+					},
+					ui.text {
+						function(): string
+							return tostring(height_of(e.id))
+						end,
+						text_size = SUB,
+						color = "$text.tertiary",
+						tabular = true,
+					},
+					control_button {
+						id = `bot-dashboard-widget-{e.id}-height-taller`,
+						label = locale.s("bot_dashboard.widgets.height_taller", { name = title_of(e.id) }),
+						icon = "plus",
+						on_click = function()
+							adjust_height(bot, e.id, HEIGHT_STEP)
+						end,
+					},
+					control_button {
 						id = `bot-dashboard-widget-{e.id}-hide`,
 						label = locale.s("bot_dashboard.widgets.hide", { name = title_of(e.id) }),
 						icon = "close",
 						on_click = function()
 							set_entry(bot, e.id, function(cur: Entry): Entry
-								return { id = cur.id, span = cur.span, hidden = true }
+								return { id = cur.id, span = cur.span, hidden = true, height = cur.height }
 							end)
 						end,
 					},
@@ -1048,7 +1157,9 @@ function M.Grid(props: GridProps): Node
 						bottom = 0,
 					}
 				end),
-				widget_content(e.id, bot, p),
+				widget_content(e.id, bot, p, function(): number
+					return height_of(e.id)
+				end),
 				ui.show(now, function(): Node
 					return ui.div {
 						id = `bot-dashboard-widget-{e.id}-grip`,
@@ -1095,7 +1206,7 @@ function M.Grid(props: GridProps): Node
 								return
 							end
 							set_entry(bot, e.id, function(row: Entry): Entry
-								return { id = row.id, span = next_span, hidden = row.hidden }
+								return { id = row.id, span = next_span, hidden = row.hidden, height = row.height }
 							end)
 						end,
 						on_release = function()

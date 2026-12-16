@@ -388,19 +388,9 @@ async fn a_restarted_host_rebuilds_its_room_from_its_own_checkpoint() {
         "the pairing string survived the restart"
     );
 
-    // The listener's rooms did not survive the restart: the host reseeds them
-    // from its own doc (its warm start, or the app opening the chat below).
-    runtime
-        .core()
-        .doc_host
-        .open(CHAT)
-        .expect("the host reopens the chat");
-    wait_for(
-        || server.rooms().chat(CHAT).checkpoint().is_some(),
-        "the host's re-seeded checkpoint",
-    )
-    .await;
-
+    // The listener's rooms did not survive the restart. Do NOT open the host
+    // chat here: the viewer join must wake the host and make it post its
+    // bootstrap checkpoint by itself.
     let phone_dir = tempfile::tempdir().unwrap();
     let (config, credentials) =
         ClientConfig::from_pairing(&pairing, phone_dir.path()).expect("pairing parses");
@@ -416,8 +406,187 @@ async fn a_restarted_host_rebuilds_its_room_from_its_own_checkpoint() {
         "the pre-restart turn on a device paired afterwards",
     )
     .await;
+    wait_for(
+        || server.rooms().chat(CHAT).checkpoint().is_some(),
+        "the host's re-seeded checkpoint",
+    )
+    .await;
+    assert!(
+        client.session(CHAT).is_some_and(|session| {
+            session.composer().transcript_load == zeron_client::TranscriptLoad::Ready
+        }),
+        "the cold chat loaded once the host re-seeded its room"
+    );
 
     client.shutdown();
+    runtime.shutdown().await;
+}
+
+/// The same cold restart, but the phone sends into the unpublished chat: the
+/// wake must reach the host without anyone opening the chat there, the command
+/// must run on the host, and the phone's echo must adopt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cold_phone_send_after_host_restart_wakes_the_host_and_adopts_the_echo() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let runtime = assemble_host(host_dir.path()).await;
+    let server = runtime.direct_server().expect("direct listener runs");
+    let port = server.port();
+    let pairing = server.pairing("127.0.0.1").to_string();
+
+    {
+        let core = runtime.core();
+        zeron_rpc::memory_client(core.rpc_service())
+            .call(
+                zeron_rpc::methods::MUTATE,
+                json!({ "op": "createChat", "chatId": CHAT, "deviceId": core.device_id }),
+            )
+            .await
+            .expect("createChat");
+        core.doc_host
+            .queue_command(CHAT, run_request("before the cold send", "msg-host-1"))
+            .expect("queue the host's run");
+    }
+    wait_for(
+        || has_text(&host_entries(&runtime), "before the cold send"),
+        "the host's own turn",
+    )
+    .await;
+    wait_for(
+        || server.rooms().chat(CHAT).checkpoint().is_some(),
+        "the host's checkpoint before the restart",
+    )
+    .await;
+
+    runtime.shutdown().await;
+    drop(runtime);
+    let runtime = assemble_host_on(host_dir.path(), port).await;
+    let server = runtime.direct_server().expect("direct listener runs again");
+    assert_eq!(server.pairing("127.0.0.1").to_string(), pairing);
+    assert!(
+        server.rooms().chat(CHAT).checkpoint().is_none(),
+        "a restarted direct room starts empty"
+    );
+
+    let phone_dir = tempfile::tempdir().unwrap();
+    let (config, credentials) =
+        ClientConfig::from_pairing(&pairing, phone_dir.path()).expect("pairing parses");
+    let client = Client::new(config, credentials, Arc::new(NullListener)).expect("client starts");
+    wait_for(
+        || client.workspace().session(CHAT).is_some(),
+        "the registry row after the restart",
+    )
+    .await;
+    let session = client.open_session(CHAT).expect("open the cold chat");
+    let SendOutcome::Started { message_id } = session
+        .send(SendRequest::text("from the cold phone"))
+        .expect("send into the cold chat")
+    else {
+        panic!("expected a run");
+    };
+    // The room receiving a row alone is not enough; only the woken host can
+    // post the bootstrap checkpoint.
+    wait_for(
+        || server.rooms().chat(CHAT).checkpoint().is_some(),
+        "the host woken by the cold send",
+    )
+    .await;
+    wait_for(
+        || has_text(&host_entries(&runtime), "from the cold phone"),
+        "the phone's prompt at the woken host",
+    )
+    .await;
+    wait_for(
+        || {
+            let snap = session.snapshot();
+            snap.pending.is_empty()
+                && snap.entry(&message_id).is_some_and(|entry| {
+                    entry.role() == MessageRole::User && entry.echo.is_none()
+                })
+        },
+        "the phone's echo adopted after the host wake",
+    )
+    .await;
+
+    client.shutdown();
+    runtime.shutdown().await;
+}
+
+/// The direct wake path `zeron-client` uses: `NudgeChat` over the paired
+/// host's pinned `/device/ws` link works with the right pin, refuses a wrong
+/// pin, and wakes `DocHost` without any local IPC call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nudge_chat_over_the_pinned_direct_link_wakes_a_cold_host() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let runtime = assemble_host(host_dir.path()).await;
+    let server = runtime.direct_server().expect("direct listener runs");
+    let port = server.port();
+
+    {
+        let core = runtime.core();
+        zeron_rpc::memory_client(core.rpc_service())
+            .call(
+                zeron_rpc::methods::MUTATE,
+                json!({ "op": "createChat", "chatId": CHAT, "deviceId": core.device_id }),
+            )
+            .await
+            .expect("createChat");
+        core.doc_host
+            .queue_command(CHAT, run_request("kept for the wake", "msg-host-1"))
+            .expect("queue the host's run");
+    }
+    wait_for(
+        || has_text(&host_entries(&runtime), "kept for the wake"),
+        "the host's own turn",
+    )
+    .await;
+    wait_for(
+        || server.rooms().chat(CHAT).checkpoint().is_some(),
+        "the host's checkpoint before the restart",
+    )
+    .await;
+
+    runtime.shutdown().await;
+    drop(runtime);
+    let runtime = assemble_host_on(host_dir.path(), port).await;
+    let server = runtime.direct_server().expect("direct listener runs again");
+    let host_device = runtime.core().device_id.clone();
+    let url = zeron_rpc::direct_device_ws_url(
+        &server.local_url(),
+        "client",
+        Some("wake-test"),
+        &server.token(),
+    );
+    // A pin that is not this host's certificate cannot open the link at all.
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = zeron_sync::direct::DirectIdentity::load_or_create(other_dir.path()).unwrap();
+    let wrong_pin = zeron_sync::direct::pinned_client_config(&other.fingerprint).unwrap();
+    assert!(
+        zeron_rpc::DeviceLink::connect_pinned(&url, Some(wrong_pin))
+            .await
+            .is_err(),
+        "a wrong pin must not reach the direct wake link"
+    );
+
+    // The right pin opens it, and NudgeChat wakes the cold chat via DocHost.
+    let right_pin = zeron_sync::direct::pinned_client_config(server.fingerprint()).unwrap();
+    let link = zeron_rpc::DeviceLink::connect_pinned(&url, Some(right_pin))
+        .await
+        .expect("pinned direct link");
+    link.client()
+        .call(zeron_rpc::methods::NUDGE_CHAT, json!({ "chatId": CHAT }))
+        .await
+        .expect("NudgeChat over the direct link");
+    wait_for(
+        || server.rooms().chat(CHAT).checkpoint().is_some(),
+        "the host woken by the direct NudgeChat",
+    )
+    .await;
+    let core = runtime.core();
+    assert_eq!(
+        core.workspace.chat(CHAT).unwrap().unwrap().device_id,
+        host_device
+    );
+
     runtime.shutdown().await;
 }
 

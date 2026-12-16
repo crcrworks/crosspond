@@ -2856,6 +2856,38 @@ ui.command {
 	end,
 }
 
+-- Many settled tasks in one column, so the Dashboard's Kanban widget has more
+-- than its default height cap to show (issue #686). Run after `fixture.bot_work`
+-- to keep its four seeded tasks alongside these.
+ui.command {
+	id = "fixture.bot_many_tasks",
+	title = "Fixture: many done tasks for the Dashboard widget height cap",
+	run = function()
+		local at = NOW
+		local tasks = require("@account/tasks")
+		local list = {}
+		for _, t in tasks.of("bot-umi") do
+			table.insert(list, t)
+		end
+		for i = 1, 16 do
+			table.insert(list, {
+				id = `k-done-{i}`,
+				bot = "umi",
+				chat = "bot-umi",
+				title = `Finished item {i}`,
+				status = "done",
+				open = false,
+				criteria = {},
+				threads = {},
+				created = at - 1000 - i,
+				updated = at - 500 - i,
+				closed = at - 500 - i,
+			})
+		end
+		tasks.seed("bot-umi", list)
+	end,
+}
+
 publish()
 
 -- The plugins screen (what plugins ask of the shell: a tab in a panel, a

@@ -54,13 +54,16 @@ tool text: the compact declarations existed, but only Antigravity used them.
    that adds a topic and updates its index has it in the prompt through the
    index it wrote.
 
-4. **Every named harness gets the compact form of an oversized declaration.**
+4. **Every eager named harness gets the compact form of an oversized declaration.**
    The `1536`-byte line that Antigravity's per-declaration budget established
-   now decides compaction for every harness the engine launches, because every
-   request pays for the words. Antigravity keeps its second pass that fits the
-   whole surface to what the harness will hold (ADR 0055). A server launched
+   now decides compaction for every eager harness the engine launches, because
+   every request pays for the words. Antigravity keeps its second pass that fits
+   the whole surface to what the harness will hold (ADR 0055). A server launched
    with no harness name (a person running `zeron mcp`) still gets the full
-   reference.
+   reference. Pi is amended by
+   [0087](0087-a-pi-surface-is-core-tools-plus-search.md): its bridge keeps
+   only core tools eager, so only those are compacted and deferred declarations
+   stay full for `tool_search`.
 
 ## Consequences
 

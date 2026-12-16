@@ -4338,7 +4338,9 @@
       "widgets": {
         "edit": "编辑布局",
         "editing": "正在编辑布局",
-        "edit_hint": "拖动排序 · 用角标或 S/M/L 调整大小 · × 隐藏组件——完成后保存",
+        "edit_hint": "拖动排序 · 用角标或 S/M/L 调整宽度 · 用 −/+ 调整高度上限 · × 隐藏组件——完成后保存",
+        "height_shorter": "减小 {name} 的高度上限",
+        "height_taller": "增大 {name} 的高度上限",
         "add_widget": "添加组件",
         "palette_title": "添加组件",
         "reset": "恢复默认",
