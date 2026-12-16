@@ -65,6 +65,10 @@ local shared = {
 	-- Both levels as the view menu's rows stand (dragged by their handles):
 	-- Organize is those on, in this order.
 	organize_order = ui.persist("shell_sidebar_organize_order", { "project", "device" }),
+	-- The bots' order by hand (dragged among the bots, issue #697): ids, kept
+	-- across launches. Ids the engine has no bot for are ignored, and a bot
+	-- not named yet stands after those named, in the engine's order.
+	bot_order = ui.persist("shell_sidebar_bot_order", {} :: { string }),
 	sort = ui.persist("shell_sidebar_sort", "updated"),
 	width = ui.persist("shell_sidebar_width", fit.SIDEBAR_DEFAULT),
 	details = {
@@ -496,7 +500,31 @@ local bots = ui.computed(function(): { any }
 	local now = sessions.now:get()
 	local asked = asks:get()
 	local out: { any } = {}
-	for _, b in now.bots or {} do
+	-- (The person's manual order (issue #697): named bots first in their saved
+	-- order, then any others in the engine's order.)
+	local rank: { [string]: number } = {}
+	for i, id in shared.bot_order:get() do
+		if rank[id] == nil then
+			rank[id] = i
+		end
+	end
+	local listed: { { b: any, i: number } } = {}
+	for i, b in now.bots or {} do
+		table.insert(listed, { b = b, i = i })
+	end
+	table.sort(listed, function(a: { b: any, i: number }, b: { b: any, i: number }): boolean
+		local ra, rb = rank[a.b.id], rank[b.b.id]
+		if ra ~= nil and rb ~= nil and ra ~= rb then
+			return ra < rb
+		elseif ra ~= nil and rb == nil then
+			return true
+		elseif ra == nil and rb ~= nil then
+			return false
+		end
+		return a.i < b.i
+	end)
+	for _, entry in listed do
+		local b = entry.b
 		local row: any = {
 			id = b.id,
 			name = b.name,
@@ -2152,6 +2180,21 @@ M.Sidebar = ui.component(function(props: Props): Node
 		-- (Its section's fold, kept here so the step above knows whether its
 		-- rows are the person's to reach.)
 		bots_open = if props.island then nil else M.bots_open,
+		-- (A bot row dragged among the bots, issue #697: the new order kept on
+		-- this device. The sidebar hides the chat trees while it drags.)
+		on_bots_reorder = if props.island
+			then nil
+			else function(ids: { string })
+				local seen: { [string]: boolean } = {}
+				local order: { string } = {}
+				for _, id in ids do
+					if not seen[id] then
+						seen[id] = true
+						table.insert(order, id)
+					end
+				end
+				shared.bot_order:set(order)
+			end,
 		-- (A bot's own row's menu, and its chats' (the Chat section's own), as
 		-- issue #224 hands them over.)
 		bot_menu = if props.island then nil else bot_menu,
