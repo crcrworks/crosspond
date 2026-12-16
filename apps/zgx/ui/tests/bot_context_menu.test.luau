@@ -3,7 +3,9 @@
 -- the two can never drift — and a bot's own row opens the subset of it that
 -- means something for a bot (Rename… its own name, Copy of its main
 -- conversation, and what a session's menu offers while it waits), never Pin,
--- Move to, Archive or Delete, which a bot row has no place for.
+-- Move to or Delete, which a bot row has no place for. Archive joined it in
+-- issue #666: the same `SetBotArchived` write Settings → Bots makes, except
+-- on the built-in Settings bot, whose row offers none.
 -- On ui/shell_fixture.luau (`fixture.bot_chats`: Umi's row with "Wiki
 -- articles" under it, beside the person's own chats), whose host answers
 -- `RenameBot` and the archive as the engine does.
@@ -141,11 +143,12 @@ test("bot menu: a bot's own row opens the items that mean something for a bot, a
 	local BOT_ACTIONS = `role:menu "Bot actions"`
 	expect(shows(app, BOT_ACTIONS, "Rename…")).to_be(true)
 	expect(shows(app, BOT_ACTIONS, "Copy")).to_be(true)
-	-- (No place of its own in the list, no archive or delete the app has for a
-	-- bot: none of those is offered.)
+	-- (Archive, as Settings → Bots offers it (issue #666); but no place of
+	-- its own in the list and no delete the app has for a bot: those are not
+	-- offered.)
+	expect(shows(app, BOT_ACTIONS, "Archive")).to_be(true)
 	expect(shows(app, BOT_ACTIONS, "Pin")).to_be(false)
 	expect(shows(app, BOT_ACTIONS, "Move to")).to_be(false)
-	expect(shows(app, BOT_ACTIONS, "Archive")).to_be(false)
 	expect(shows(app, BOT_ACTIONS, "Delete…")).to_be(false)
 
 	-- (Rename… names the bot: the dialog holds its name, and the host renames
@@ -162,6 +165,60 @@ test("bot menu: a bot's own row opens the items that mean something for a bot, a
 	expect(said(app)).to_contain("rename_bot:umi:Juno")
 	expect(app:state(BOT_RENAME_OPEN)).to_be(false)
 	expect(app:has(`{SIDE} >> role:button "Juno"`)).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+-- (Issue #666: Archive on the bot's own row writes the bot away as Settings
+-- → Bots does: the host is told, and the bot's row — with its chats under
+-- it — leaves the tree. Restorable from Settings → Archived.)
+test("bot menu: Archive on a bot's own row archives the bot and its row leaves the tree", function()
+	local app = open()
+	menu(app, BOT)
+	app:click('role:menuitem "Archive"')
+	settle(app)
+	expect(said(app)).to_contain("bot_archive:umi:true")
+	expect(app:has(BOT)).to_be(false)
+	expect(app:has(BOT_CHAT)).to_be(false)
+	-- (The other bot is untouched.)
+	expect(app:has(`{SIDE} >> role:button "Sora"`)).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+-- (Issue #666: archiving the bot whose chat is open steps the screen to a
+-- new chat first, as a session's archive does — never left on an archived
+-- bot's chat.)
+test("bot menu: archiving the bot whose chat is open steps to a new chat first", function()
+	local app = open()
+	app:click(BOT_CHAT)
+	settle(app)
+	expect(app:state("shell_route_path")).to_be("/session/bot-umi-2")
+	menu(app, BOT)
+	app:click('role:menuitem "Archive"')
+	settle(app)
+	expect(said(app)).to_contain("bot_archive:umi:true")
+	expect(app:state("shell_route_path")).to_be("/")
+	expect(app:has(BOT)).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+-- (Issue #666: the built-in Settings bot — `settings` on every device — is
+-- not a bot a person puts away: its row's menu has Rename and Copy but no
+-- Archive.)
+test("bot menu: the built-in Settings bot's row offers no Archive", function()
+	local app = open()
+	app:command("fixture.settings_bot")
+	app:frames(30)
+	local settings_row = `{SIDE} >> role:button "Settings"`
+	expect(app:has(settings_row)).to_be(true)
+	menu(app, settings_row)
+	local BOT_ACTIONS = `role:menu "Bot actions"`
+	expect(shows(app, BOT_ACTIONS, "Rename…")).to_be(true)
+	expect(shows(app, BOT_ACTIONS, "Archive")).to_be(false)
+	app:key("Escape")
+	settle(app)
+	-- (Nothing was archived: no Archive was there to pick.)
+	expect(string.find(said(app), "bot_archive:settings", 1, true)).to_be(nil)
+	expect(app:has(settings_row)).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 

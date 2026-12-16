@@ -779,6 +779,22 @@ ui.command {
 		publish()
 	end,
 }
+-- The built-in Settings bot beside the ordinary ones (issue #666): id
+-- `settings` on every device, named as the engine names it. Its row's menu
+-- is the one bot menu with no Archive.
+ui.command {
+	id = "fixture.settings_bot",
+	title = "Fixture: the built-in Settings bot as one more bot row",
+	run = function()
+		for _, b in model.bots do
+			if b.id == "settings" then
+				return
+			end
+		end
+		table.insert(model.bots, { id = "settings", name = "Settings", handle = "settings", device = "mac", here = true })
+		publish()
+	end,
+}
 -- A bot's own Dashboard script (issue #425, Phase 2): the three shapes the
 -- page can be in, and the page's own tree for the ready one. A fixture has no
 -- host behind it, so the calls a page makes are answered here, as
