@@ -61,6 +61,7 @@ impl EngineRpc {
             // And how a mid-turn message reaches it (issue #428): this device's
             // default, like the limits.
             send_mode: None,
+            tool_profile: Default::default(),
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -263,6 +264,9 @@ impl EngineRpc {
         if let Some(preset) = selected.as_ref() {
             if let Some(threads) = preset.threads.as_ref() {
                 bot.threads = threads.clone();
+            }
+            if let Some(tool_profile) = preset.tool_profile.as_ref() {
+                bot.tool_profile = tool_profile.clone();
             }
         }
         // Check every binding and resolve every role before making the home or
@@ -587,6 +591,76 @@ impl EngineRpc {
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
     }
 
+    /// `SetBotToolProfile {botId, profile?, categories?}` (or a whole
+    /// `toolProfile` object) → the bot row: which optional zeron MCP tool
+    /// categories this bot is offered (issue #659). An omitted field keeps
+    /// what the bot has; an empty `categories` clears them, and `profile:
+    /// "default"` returns to the core-only surface. Unknown profile or
+    /// category words are refused by name so a typo never silently enables
+    /// nothing.
+    pub(super) fn set_bot_tool_profile(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            profile: Option<String>,
+            #[serde(default)]
+            categories: Option<Vec<String>>,
+            #[serde(default)]
+            tool_profile: Option<zeron_proto::BotToolProfile>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self.bot_for_capabilities(&p.bot_id)?;
+        if p.tool_profile.is_some() && (p.profile.is_some() || p.categories.is_some()) {
+            return Err(RpcError::BadParams(
+                "toolProfile and profile/categories say two forms of the same setting: pass one"
+                    .into(),
+            ));
+        }
+        let mut profile = match p.tool_profile {
+            Some(profile) => profile,
+            None => {
+                let mut profile = bot.tool_profile.clone();
+                if let Some(word) = p.profile.as_deref() {
+                    let parsed = zeron_proto::ZeronToolProfile::parse(word).ok_or_else(|| {
+                        RpcError::BadParams(format!(
+                            "bot {}: {word:?} is not a zeron tool profile (default or full)",
+                            bot.id
+                        ))
+                    })?;
+                    profile.profile = parsed;
+                }
+                if let Some(categories) = p.categories.as_ref() {
+                    let mut parsed = Vec::new();
+                    for word in categories {
+                        let category =
+                            zeron_proto::ZeronToolCategory::parse(word).ok_or_else(|| {
+                                RpcError::BadParams(format!(
+                                    "bot {}: {word:?} is not a zeron tool category (plugins, templates or themes)",
+                                    bot.id
+                                ))
+                            })?;
+                        parsed.push(category);
+                    }
+                    profile.categories = parsed;
+                }
+                profile
+            }
+        };
+        profile.validate().map_err(|error| {
+            RpcError::BadParams(format!("bot {}: {error}", bot.id))
+        })?;
+        profile.normalize();
+        self.workspace
+            .set_bot_tool_profile(&bot.id, &profile)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
     /// `SetBotThreadLimits {botId, openPerBot?, maxPerTask?}` → the
     /// bot row: this bot's own thread limits, over this device's (issue #406).
     ///
@@ -733,7 +807,7 @@ impl EngineRpc {
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
         if bot.is_archived() {
             return Err(RpcError::Failed(format!(
-                "bot {} is archived: its skills and MCP servers do not change",
+                "bot {} is archived: its capabilities do not change",
                 bot.id
             )));
         }

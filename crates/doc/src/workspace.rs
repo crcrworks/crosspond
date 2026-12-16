@@ -568,6 +568,14 @@ impl WorkspaceDoc {
             "conversationChatId",
             bot.conversation_chat_id.as_deref(),
         )?;
+        if !bot.tool_profile.is_default() {
+            row.insert(
+                "toolProfile",
+                LoroValue::from(serde_json::to_value(&bot.tool_profile)?),
+            )?;
+        } else {
+            row.delete("toolProfile")?;
+        }
         row.insert("createdAt", bot.created_at.timestamp_millis())?;
         set_opt_ms(&row, "updatedAt", bot.updated_at)?;
         set_opt_ms(&row, "archivedAt", bot.archived_at)?;
@@ -910,6 +918,10 @@ pub(crate) struct RawBot {
     /// whole row.
     #[serde(default, deserialize_with = "lenient_send_mode")]
     send_mode: Option<zeron_proto::SendMode>,
+    /// Optional zeron tool categories enabled on this bot (issue #659). Absent
+    /// on rows written before the setting existed: core tools only.
+    #[serde(default)]
+    tool_profile: zeron_proto::BotToolProfile,
     #[serde(default)]
     created_at: i64,
     #[serde(default)]
@@ -933,6 +945,8 @@ pub(crate) struct RawPreset {
     #[serde(default)]
     threads: Option<zeron_proto::BotThreads>,
     #[serde(default)]
+    tool_profile: Option<zeron_proto::BotToolProfile>,
+    #[serde(default)]
     roles: Vec<zeron_proto::PresetRoleBinding>,
     #[serde(default)]
     bundled: bool,
@@ -950,6 +964,7 @@ impl From<RawPreset> for zeron_proto::Preset {
             description: raw.description.filter(|text| !text.trim().is_empty()),
             backend: raw.backend,
             threads: raw.threads,
+            tool_profile: raw.tool_profile,
             roles: raw.roles,
             bundled: raw.bundled,
             created_at: dt(raw.created_at),
@@ -973,6 +988,7 @@ impl From<RawBot> for Bot {
             thread_limits: raw.thread_limits,
             threads: raw.threads,
             send_mode: raw.send_mode,
+            tool_profile: raw.tool_profile,
             created_at: dt(raw.created_at),
             updated_at: raw.updated_at.map(dt),
             archived_at: raw.archived_at.map(dt),

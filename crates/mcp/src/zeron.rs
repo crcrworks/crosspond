@@ -88,6 +88,11 @@ pub struct Origin {
     /// oversized gets them compacted ([`crate::tools::offered`]), whatever the
     /// harness; a server launched without one is handed the full text.
     pub harness: Option<zeron_proto::HarnessId>,
+    /// Which optional zeron tool categories this run's bot opted in to (issue
+    /// #659). The default offers core tools only; the 21 plugin/template/theme
+    /// authoring tools require `full` or their category (the Settings bot
+    /// always has them).
+    pub tool_profile: zeron_proto::BotToolProfile,
 }
 
 /// How an agent works with others (Settings → General).
@@ -147,6 +152,10 @@ impl Origin {
             workflow_child: read(zeron_proto::McpServer::WORKFLOW_CHILD_ENV),
             harness: read(zeron_proto::McpServer::HARNESS_ENV)
                 .and_then(|slug| zeron_proto::HarnessId::from_slug(&slug)),
+            tool_profile: zeron_proto::BotToolProfile::from_env(
+                read(zeron_proto::McpServer::TOOL_PROFILE_ENV).as_deref(),
+                read(zeron_proto::McpServer::TOOL_CATEGORIES_ENV).as_deref(),
+            ),
         }
     }
 }

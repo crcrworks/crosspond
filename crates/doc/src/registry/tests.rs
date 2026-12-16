@@ -413,6 +413,7 @@ fn settings_bot_of(device: &str, home: &str, conversation: &str) -> zeron_proto:
         thread_limits: Default::default(),
         threads: Default::default(),
         send_mode: None,
+        tool_profile: Default::default(),
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -4045,6 +4046,7 @@ fn bot_row(id: &str, device: &str) -> Bot {
         thread_limits: Default::default(),
         threads: Default::default(),
         send_mode: None,
+        tool_profile: Default::default(),
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -4723,6 +4725,7 @@ fn presets_are_synced_rows_seeded_once_and_deletable() {
             model: None,
             read_only: true,
         }),
+        tool_profile: Some(zeron_proto::BotToolProfile::full()),
         roles: vec![zeron_proto::PresetRoleBinding {
             role: "reviewer".into(),
             subbot_id: Some("reviewer".into()),

@@ -1801,6 +1801,17 @@ impl RegistryDoc {
             // And so is what a mid-turn send does (issue #428): whole, so a
             // bot with no choice of its own keeps following the device.
             ("sendMode", serde_json::to_value(bot.send_mode)?),
+            // The optional zeron tool categories this bot may be offered (issue
+            // #659): whole, so a default profile writes nothing and existing
+            // rows keep reading as default.
+            (
+                "toolProfile",
+                if bot.tool_profile.is_default() {
+                    Value::Null
+                } else {
+                    serde_json::to_value(&bot.tool_profile)?
+                },
+            ),
             ("createdAt", json!(bot.created_at.timestamp_millis())),
             ("updatedAt", opt_ms(bot.updated_at)),
             ("archivedAt", opt_ms(bot.archived_at)),
@@ -2100,6 +2111,35 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// The optional zeron tool categories this bot is offered (issue #659),
+    /// written whole. `false` when no such row.
+    pub fn set_bot_tool_profile(
+        &mut self,
+        id: &str,
+        profile: &zeron_proto::BotToolProfile,
+    ) -> Result<bool, DocError> {
+        let Some(key) = self.local_bot_row_key(id) else {
+            return Ok(false);
+        };
+        self.write(
+            KIND_BOTS,
+            &key,
+            OpKind::Update,
+            fields([
+                (
+                    "toolProfile",
+                    if profile.is_default() {
+                        Value::Null
+                    } else {
+                        serde_json::to_value(profile)?
+                    },
+                ),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
     /// The MCP servers a bot may use, written whole (one list, LWW). `false`
     /// when no such row.
     pub fn set_bot_mcp_servers(&mut self, id: &str, servers: &[String]) -> Result<bool, DocError> {
@@ -2278,6 +2318,15 @@ impl RegistryDoc {
             ("description", opt_str(preset.description.as_deref())),
             ("backend", serde_json::to_value(&preset.backend)?),
             ("threads", serde_json::to_value(&preset.threads)?),
+            (
+                "toolProfile",
+                preset
+                    .tool_profile
+                    .as_ref()
+                    .map(serde_json::to_value)
+                    .transpose()?
+                    .unwrap_or(Value::Null),
+            ),
             ("roles", serde_json::to_value(&preset.roles)?),
             ("bundled", json!(preset.bundled)),
             ("createdAt", json!(preset.created_at.timestamp_millis())),

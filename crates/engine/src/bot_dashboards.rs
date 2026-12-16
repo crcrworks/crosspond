@@ -364,6 +364,7 @@ mod tests {
             thread_limits: Default::default(),
             threads: Default::default(),
             send_mode: None,
+            tool_profile: Default::default(),
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,

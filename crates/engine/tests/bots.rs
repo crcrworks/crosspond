@@ -3035,3 +3035,78 @@ async fn a_bot_opens_more_than_three_conversations_in_a_day() {
 
     rig.core.shutdown().await;
 }
+
+/// Issue #659: a bot's optional zeron tool profile is stored on its row,
+/// validated on write, and stamped into its run's MCP environment so the
+/// server offers exactly the surface the engine recorded. Settings stays on
+/// the full profile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bots_zeron_tool_profile_is_configurable_and_reaches_its_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    // A port so each run is stamped with the engine's MCP server and its env.
+    rig.core.sessions.set_ipc_port(27699);
+    let chat = rig.bot_with_instructions("ada", "Be terse.").await;
+
+    // A new bot is on the default profile: core tools only, the 21 optional
+    // authoring tools off.
+    assert!(rig.core.workspace.bot("ada").unwrap().unwrap().tool_profile.is_default());
+    rig.send(&chat, "default surface").await;
+    let env = rig.last_run().mcp.expect("Crosspond MCP server").env;
+    assert_eq!(
+        env.get(zeron_proto::McpServer::TOOL_PROFILE_ENV).map(String::as_str),
+        Some("default")
+    );
+    assert!(
+        !env.contains_key(zeron_proto::McpServer::TOOL_CATEGORIES_ENV),
+        "default enables no optional category: {env:?}"
+    );
+
+    let updated = rig
+        .rpc(
+            methods::SET_BOT_TOOL_PROFILE,
+            json!({ "botId": "ada", "categories": ["themes"] }),
+        )
+        .await
+        .expect("setBotToolProfile");
+    assert_eq!(updated["toolProfile"]["categories"], json!(["themes"]), "{updated}");
+
+    let refused = rig
+        .rpc(
+            methods::SET_BOT_TOOL_PROFILE,
+            json!({ "botId": "ada", "categories": ["bogus"] }),
+        )
+        .await
+        .expect_err("unknown category");
+    assert!(refused.contains("bogus") && refused.contains("themes"), "{refused}");
+    assert_eq!(
+        rig.core.workspace.bot("ada").unwrap().unwrap().tool_profile.categories,
+        vec![zeron_proto::ZeronToolCategory::Themes],
+        "a refused write leaves the row alone"
+    );
+
+    rig.rpc(
+        methods::SET_BOT_TOOL_PROFILE,
+        json!({ "botId": "ada", "profile": "full" }),
+    )
+    .await
+    .expect("full profile");
+    rig.send(&chat, "full surface").await;
+    let env = rig.last_run().mcp.expect("Crosspond MCP server").env;
+    assert_eq!(
+        env.get(zeron_proto::McpServer::TOOL_PROFILE_ENV).map(String::as_str),
+        Some("full")
+    );
+    assert_eq!(
+        env.get(zeron_proto::McpServer::TOOL_CATEGORIES_ENV).map(String::as_str),
+        Some("plugins,templates,themes")
+    );
+
+    // Settings is seeded (and repaired) on the full profile so it keeps the
+    // authoring tools it needs.
+    assert_eq!(
+        rig.core.workspace.bot("settings").unwrap().unwrap().tool_profile,
+        zeron_proto::BotToolProfile::full()
+    );
+    rig.core.shutdown().await;
+}

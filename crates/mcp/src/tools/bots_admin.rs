@@ -115,9 +115,24 @@ pub(super) struct ConfigureBotCapabilitiesArgs {
     /// MCP server ids (`list_mcp_servers`). Omitted: leave the server set
     /// alone. An empty list detaches every one.
     mcp_servers: Option<Vec<String>>,
+    /// Optional zeron tool profile: `default`, `full`, or a whole
+    /// `{profile?, categories?}` object (issue #659). Omitted: leave it alone.
+    tool_profile: Option<ToolProfileArg>,
+    /// Optional zeron tool categories, written whole (`plugins`, `templates`,
+    /// `themes`). Omitted: leave the category list alone; empty clears it.
+    tool_categories: Option<Vec<String>>,
     /// False leaves the device-wide skill list and MCP server snapshot out of
     /// the reply (issue #611); default true, as before.
     include_available: Option<bool>,
+}
+
+/// The `toolProfile` argument to `configure_bot_capabilities`: either a named
+/// profile (`default`/`full`) or a whole `{profile?, categories?}` object.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub(super) enum ToolProfileArg {
+    Name(String),
+    Profile(zeron_proto::BotToolProfile),
 }
 
 #[derive(Deserialize)]
@@ -263,6 +278,8 @@ pub(super) struct CreatePresetArgs {
     backend: Option<zeron_proto::BotBinding>,
     /// The bot's Threads setting this recipe declares. Omit to leave it alone.
     threads: Option<zeron_proto::BotThreads>,
+    /// The optional zeron tool categories this recipe enables (issue #659).
+    tool_profile: Option<zeron_proto::BotToolProfile>,
     /// Workflow roles this recipe declares: `{role, subbotId?, model?}`.
     #[serde(default)]
     roles: Vec<zeron_proto::PresetRoleBinding>,
@@ -283,6 +300,9 @@ pub(super) struct ConfigurePresetArgs {
     threads: Option<zeron_proto::BotThreads>,
     #[serde(default)]
     clear_threads: bool,
+    tool_profile: Option<zeron_proto::BotToolProfile>,
+    #[serde(default)]
+    clear_tool_profile: bool,
     /// Whole list replacement; empty undeclares every role.
     roles: Option<Vec<zeron_proto::PresetRoleBinding>>,
 }
@@ -530,7 +550,46 @@ impl Tools {
             .as_str()
             .ok_or_else(|| anyhow::anyhow!("BotSettings answered without an id"))?
             .to_string();
-        if args.skills.is_none() && args.mcp_servers.is_none() {
+        let mut profile_params = serde_json::Map::new();
+        if let Some(arg) = args.tool_profile.as_ref() {
+            match arg {
+                ToolProfileArg::Name(word) => {
+                    let parsed = zeron_proto::ZeronToolProfile::parse(word)
+                        .ok_or_else(|| anyhow::anyhow!(
+                            "`{word}` is not a zeron tool profile: use `default` or `full`"
+                        ))?;
+                    profile_params.insert("profile".into(), json!(parsed.as_str()));
+                }
+                ToolProfileArg::Profile(profile) => {
+                    profile.validate().map_err(|error| anyhow::anyhow!(error))?;
+                    profile_params
+                        .insert("profile".into(), json!(profile.profile.as_str()));
+                    profile_params.insert(
+                        "categories".into(),
+                        json!(profile.categories.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
+                    );
+                }
+            }
+        }
+        if let Some(categories) = args.tool_categories.as_ref() {
+            if matches!(args.tool_profile, Some(ToolProfileArg::Profile(_))) {
+                anyhow::bail!(
+                    "toolProfile (object) and toolCategories say the same thing: use one"
+                );
+            }
+            let mut words = Vec::new();
+            for word in categories {
+                let parsed = zeron_proto::ZeronToolCategory::parse(word).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "`{word}` is not a zeron tool category: use plugins, templates or themes"
+                    )
+                })?;
+                words.push(parsed.as_str().to_owned());
+            }
+            profile_params.insert("categories".into(), json!(words));
+        }
+        let edits_profile = !profile_params.is_empty();
+        if args.skills.is_none() && args.mcp_servers.is_none() && !edits_profile {
             return Ok(json!({
                 "bot": current,
                 "note": if include_available {
@@ -553,6 +612,21 @@ impl Tools {
             )
             .await?;
         }
+        if edits_profile {
+            let mut params = json!({ "botId": bot_id });
+            for (key, value) in profile_params {
+                params[key] = value;
+            }
+            self.zeron
+                .call_rpc(methods::SET_BOT_TOOL_PROFILE, params)
+                .await
+                .map_err(|error| match error {
+                    zeron_rpc::RpcError::UnknownMethod(_) => anyhow::anyhow!(
+                        "This device's running Crosspond is too old to filter a bot's zeron tools: update Crosspond and restart it"
+                    ),
+                    other => anyhow::anyhow!("{other}"),
+                })?;
+        }
         let updated = self
             .zeron
             .call(methods::BOT_SETTINGS, json!({ "bot": bot_id }))
@@ -562,8 +636,9 @@ impl Tools {
             "previous": {
                 "skills": current["skills"],
                 "mcpServers": current["mcpServers"],
+                "toolProfile": current["toolProfile"],
             },
-            "note": "Applied to the bot: its next turn — and every thread it starts — holds exactly these. A turn already running keeps what it started with. Check `skills.missing`, `skills.shadowed` and `mcpServers.effective` before telling the person it is on: an attached skill the library does not hold here, or a server that is off or still signing in, is not what the bot actually gets.",
+            "note": "Applied to the bot: its next turn — and every thread it starts — holds exactly these. A turn already running keeps what it started with. A toolProfile change makes a frozen tool list stale on the next run, so the next turn gets the new surface. Check `skills.missing`, `skills.shadowed` and `mcpServers.effective` before telling the person it is on: an attached skill the library does not hold here, or a server that is off or still signing in, is not what the bot actually gets.",
         }))
     }
 
@@ -1143,7 +1218,7 @@ impl Tools {
             })?;
         Ok(json!({
             "bot": bot,
-            "note": "Read-only. Thread limits and send mode are the person's settings: a bot cannot raise its own limits or choose how its turns are driven, and archiving is the person's too. Limits resolve the bot's own overrides → this device's defaults → built-in defaults; send mode resolves the bot's choice → this device's → steer. Change them only in Crosspond's Settings.",
+            "note": "Read-only. Thread limits and send mode are the person's settings: a bot cannot raise its own limits or choose how its turns are driven, and archiving is the person's too. Limits resolve the bot's own overrides → this device's defaults → built-in defaults; send mode resolves the bot's choice → this device's → steer. Change them only in Crosspond's Settings. `toolProfile` shows which optional plugin/template/theme categories the bot is offered; change it with configure_bot_capabilities.",
         }))
     }
 
@@ -1464,6 +1539,9 @@ impl Tools {
         if let Some(threads) = args.threads {
             params["threads"] = json!(threads);
         }
+        if let Some(tool_profile) = args.tool_profile {
+            params["toolProfile"] = json!(tool_profile);
+        }
         let made = self
             .zeron
             .call_rpc(methods::CREATE_PRESET, params)
@@ -1502,6 +1580,11 @@ impl Tools {
             params["clearThreads"] = json!(true);
         } else if let Some(threads) = args.threads {
             params["threads"] = json!(threads);
+        }
+        if args.clear_tool_profile {
+            params["clearToolProfile"] = json!(true);
+        } else if let Some(tool_profile) = args.tool_profile {
+            params["toolProfile"] = json!(tool_profile);
         }
         if let Some(roles) = args.roles {
             params["roles"] = json!(roles);

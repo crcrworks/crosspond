@@ -443,6 +443,7 @@ pub fn effective_bot(subbot: Option<&Subbot>, bot: &Bot) -> Result<Bot, EngineEr
         thread_limits: bot.thread_limits,
         threads: bot.threads.clone(),
         send_mode: bot.send_mode,
+        tool_profile: bot.tool_profile.clone(),
         // A subbot binds no roles of its own: roles are the parent bot's
         // (ADR 0046 §5), and a run of a subbot is already the actor.
         created_at: subbot.created_at,
@@ -515,6 +516,7 @@ mod tests {
             thread_limits: Default::default(),
             threads: Default::default(),
             send_mode: None,
+            tool_profile: Default::default(),
             created_at: Utc::now(),
             updated_at: None,
             archived_at: None,

@@ -183,6 +183,9 @@ impl EngineRpc {
             if let Some(threads) = preset.threads.as_ref() {
                 bot.threads = threads.clone();
             }
+            if let Some(tool_profile) = preset.tool_profile.as_ref() {
+                bot.tool_profile = tool_profile.clone();
+            }
         }
         // Validate and resolve the preset before creating the home or row, so
         // a refused preset leaves nothing half-made.
@@ -352,6 +355,7 @@ impl EngineRpc {
             "settings": settings_bot::is_settings(&bot.id),
             "backend": bot.backend,
             "threads": bot.threads,
+            "toolProfile": bot.tool_profile,
             "conversationChatId": bot.conversation_chat_id,
             "projects": projects,
             "threadLimits": {

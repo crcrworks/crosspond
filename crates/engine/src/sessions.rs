@@ -3890,6 +3890,30 @@ impl Inner {
         (!bot.is_archived()).then_some(bot)
     }
 
+    /// Which optional zeron tool categories this chat's run is offered (issue
+    /// #659): its bot's profile (a thread and a subbot inherit the owning
+    /// bot's), with Settings always on the full profile because its job is the
+    /// plugin/template/theme authoring surface too.
+    fn tool_profile_for_chat(
+        &self,
+        chat_id: &str,
+        speaker: Option<&str>,
+    ) -> zeron_proto::BotToolProfile {
+        let bot = match speaker {
+            Some(id) => self
+                .workspace()
+                .and_then(|workspace| workspace.bot(id).ok().flatten()),
+            None => self.bot_of_chat(chat_id),
+        };
+        match bot {
+            Some(bot) if bot.id == zeron_proto::SETTINGS_BOT_ID => {
+                zeron_proto::BotToolProfile::full()
+            }
+            Some(bot) => bot.tool_profile,
+            None => zeron_proto::BotToolProfile::default(),
+        }
+    }
+
     /// The bot id the chat *row* carries, when the chat belongs to a bot that
     /// still exists — the chat row's own answer, with the bot row consulted for
     /// its archived state only.
@@ -4099,6 +4123,7 @@ impl Inner {
             waits_on_background: waits,
             delegation: self.delegation(chat_id),
             bot_id: speaker
+                .clone()
                 .or(conversation_bot)
                 .or(own_conversation),
             collaboration: collaboration.as_ref().map(|row| row.id.clone()),
@@ -4108,6 +4133,7 @@ impl Inner {
             workflow_review: review,
             workflow_child: self.workflow_child_of(chat_id),
             harness: Some(harness),
+            tool_profile: self.tool_profile_for_chat(chat_id, speaker.as_deref()),
         }
     }
 
@@ -4149,6 +4175,20 @@ impl Inner {
         // session was handed (the stale-session check in `run_once`, issue
         // #99).
         let origin = self.mcp_origin(chat_id, side_chats_only, waits, harness);
+        // The bot's optional zeron tool profile travels with the run's env too:
+        // the same origin decides the surface whether the engine serves the
+        // MCP endpoint or a stdio `zeron mcp` process reads these variables.
+        let (profile_word, categories) = origin.tool_profile.env_values();
+        env.insert(
+            zeron_proto::McpServer::TOOL_PROFILE_ENV.to_owned(),
+            profile_word.to_owned(),
+        );
+        if !categories.is_empty() {
+            env.insert(
+                zeron_proto::McpServer::TOOL_CATEGORIES_ENV.to_owned(),
+                categories,
+            );
+        }
         // What that server will offer this run's agent: returned so the session
         // record names the surface it was really handed (issue #99), not a set
         // computed somewhere else.
@@ -8447,6 +8487,40 @@ mod tests {
             .collect();
         assert!(tools_are_stale(&frozen, &offered), "no `automation`: stale");
         assert!(tools_are_stale(&offered, &frozen), "the other way too");
+    }
+
+    /// Issue #659: changing a bot's zeron tool profile changes the surface
+    /// `offered` returns, which `tools_are_stale` (and so `resume_is_stale`)
+    /// sees — an old session cannot resume frozen with the old tool list.
+    #[test]
+    fn a_tool_profile_change_changes_the_surface_and_makes_a_session_stale() {
+        let origin = zeron_mcp::Origin {
+            chat_id: Some("ada-chat".into()),
+            device_id: Some("dev-local".into()),
+            bot_id: Some("ada".into()),
+            bot_workspace: true,
+            ..Default::default()
+        };
+        let names = |origin: &zeron_mcp::Origin| -> Vec<String> {
+            zeron_mcp::offered(origin)
+                .into_iter()
+                .map(|tool| tool.name.to_owned())
+                .collect()
+        };
+        let before = names(&origin);
+        assert!(!before.iter().any(|name| name == "create_theme"));
+        let mut opted_in = origin.clone();
+        opted_in.tool_profile = zeron_proto::BotToolProfile::with_categories(&[
+            zeron_proto::ZeronToolCategory::Themes,
+        ]);
+        let after = names(&opted_in);
+        assert!(after.iter().any(|name| name == "create_theme"));
+        assert_ne!(before, after);
+        assert!(tools_are_stale(&before, &after));
+        assert!(tools_are_stale(&after, &before));
+        assert!(resume_is_stale(Some(&before), &after));
+        assert!(!resume_is_stale(Some(&after), &after));
+        assert!(!tools_are_stale(&after, &names(&opted_in)));
     }
 
     /// A session with no truthful record is replaced once — that is the

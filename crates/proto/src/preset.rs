@@ -14,7 +14,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{BotBinding, BotThreads};
+use crate::{BotBinding, BotThreads, BotToolProfile};
 
 /// The id of the engine-bundled Development preset.
 pub const DEVELOPMENT_PRESET_ID: &str = "development";
@@ -63,6 +63,10 @@ pub struct Preset {
     /// means the preset does not declare it and leaves the bot's setting alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub threads: Option<BotThreads>,
+    /// Optional zeron MCP tool categories this preset enables (issue #659).
+    /// Absent leaves the target bot's tool profile untouched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_profile: Option<BotToolProfile>,
     /// Workflow role bindings the preset declares. Roles not listed here are
     /// left untouched when the preset is applied.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -79,7 +83,10 @@ pub struct Preset {
 impl Preset {
     /// Whether the recipe declares anything at all.
     pub fn declares_anything(&self) -> bool {
-        self.backend.is_some() || self.threads.is_some() || !self.roles.is_empty()
+        self.backend.is_some()
+            || self.threads.is_some()
+            || self.tool_profile.is_some()
+            || !self.roles.is_empty()
     }
 }
 
@@ -97,6 +104,7 @@ pub fn bundled_presets(created_at: DateTime<Utc>) -> Vec<Preset> {
         ),
         backend: None,
         threads: None,
+        tool_profile: None,
         roles: vec![
             PresetRoleBinding {
                 role: "implementer".to_string(),

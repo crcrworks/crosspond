@@ -575,6 +575,7 @@ pub(crate) fn bots() -> Vec<Bot> {
         thread_limits: Default::default(),
         threads: Default::default(),
         send_mode: None,
+        tool_profile: Default::default(),
         created_at: Utc::now() - chrono::Duration::days(ago),
         updated_at: None,
         archived_at: None,
