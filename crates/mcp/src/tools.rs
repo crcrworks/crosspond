@@ -7017,6 +7017,24 @@ mod tests {
         settings
             .call(
                 CONFIGURE_BOT_CAPABILITIES,
+                json!({ "bot": "ada", "toolProfile": "default", "includeAvailable": false }),
+            )
+            .await
+            .unwrap();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().expect("a write");
+            assert_eq!(method, methods::SET_BOT_TOOL_PROFILE);
+            assert_eq!(params["profile"], json!("default"));
+            assert!(
+                params.get("categories").is_none(),
+                "default replaces the profile; the engine clears old categories: {params}"
+            );
+        }
+        world.writes.lock().unwrap().clear();
+        settings
+            .call(
+                CONFIGURE_BOT_CAPABILITIES,
                 json!({
                     "bot": "ada",
                     "toolProfile": { "profile": "default", "categories": ["plugins", "templates"] },

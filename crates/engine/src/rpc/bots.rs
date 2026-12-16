@@ -593,9 +593,11 @@ impl EngineRpc {
 
     /// `SetBotToolProfile {botId, profile?, categories?}` (or a whole
     /// `toolProfile` object) → the bot row: which optional zeron MCP tool
-    /// categories this bot is offered (issue #659). An omitted field keeps
-    /// what the bot has; an empty `categories` clears them, and `profile:
-    /// "default"` returns to the core-only surface. Unknown profile or
+    /// categories this bot is offered (issue #659). `profile: "default"`
+    /// returns to the core-only surface and clears existing categories;
+    /// `profile: "full"` enables every optional category. `categories` alone
+    /// sets the whole category list on the default profile (so it narrows a
+    /// `full` bot too), and an empty list clears them. Unknown profile or
     /// category words are refused by name so a typo never silently enables
     /// nothing.
     pub(super) fn set_bot_tool_profile(
@@ -621,35 +623,54 @@ impl EngineRpc {
                     .into(),
             ));
         }
+        let explicit_profile = match p.profile.as_deref() {
+            Some(word) => Some(zeron_proto::ZeronToolProfile::parse(word).ok_or_else(|| {
+                RpcError::BadParams(format!(
+                    "bot {}: {word:?} is not a zeron tool profile (default or full)",
+                    bot.id
+                ))
+            })?),
+            None => None,
+        };
+        let explicit_categories = match p.categories.as_ref() {
+            Some(categories) => {
+                let mut parsed = Vec::new();
+                for word in categories {
+                    let category =
+                        zeron_proto::ZeronToolCategory::parse(word).ok_or_else(|| {
+                            RpcError::BadParams(format!(
+                                "bot {}: {word:?} is not a zeron tool category (plugins, templates or themes)",
+                                bot.id
+                            ))
+                        })?;
+                    parsed.push(category);
+                }
+                Some(parsed)
+            }
+            None => None,
+        };
         let mut profile = match p.tool_profile {
             Some(profile) => profile,
-            None => {
-                let mut profile = bot.tool_profile.clone();
-                if let Some(word) = p.profile.as_deref() {
-                    let parsed = zeron_proto::ZeronToolProfile::parse(word).ok_or_else(|| {
-                        RpcError::BadParams(format!(
-                            "bot {}: {word:?} is not a zeron tool profile (default or full)",
-                            bot.id
-                        ))
-                    })?;
-                    profile.profile = parsed;
-                }
-                if let Some(categories) = p.categories.as_ref() {
-                    let mut parsed = Vec::new();
-                    for word in categories {
-                        let category =
-                            zeron_proto::ZeronToolCategory::parse(word).ok_or_else(|| {
-                                RpcError::BadParams(format!(
-                                    "bot {}: {word:?} is not a zeron tool category (plugins, templates or themes)",
-                                    bot.id
-                                ))
-                            })?;
-                        parsed.push(category);
-                    }
-                    profile.categories = parsed;
-                }
-                profile
-            }
+            None => match (explicit_profile, explicit_categories) {
+                (None, None) => bot.tool_profile.clone(),
+                // An explicit profile replaces the whole profile: `default`
+                // must not keep categories left from an earlier opt-in, and
+                // `full` already means every category.
+                (Some(profile), None) => zeron_proto::BotToolProfile {
+                    profile,
+                    categories: Vec::new(),
+                },
+                // Setting the category list by itself selects those categories
+                // on the default profile, so it narrows a `full` bot too.
+                (None, Some(categories)) => zeron_proto::BotToolProfile {
+                    profile: zeron_proto::ZeronToolProfile::Default,
+                    categories,
+                },
+                (Some(profile), Some(categories)) => zeron_proto::BotToolProfile {
+                    profile,
+                    categories,
+                },
+            },
         };
         profile.validate().map_err(|error| {
             RpcError::BadParams(format!("bot {}: {error}", bot.id))

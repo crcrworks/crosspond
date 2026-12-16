@@ -3091,6 +3091,10 @@ async fn a_bots_zeron_tool_profile_is_configurable_and_reaches_its_runs() {
     )
     .await
     .expect("full profile");
+    assert_eq!(
+        rig.core.workspace.bot("ada").unwrap().unwrap().tool_profile,
+        zeron_proto::BotToolProfile::full()
+    );
     rig.send(&chat, "full surface").await;
     let env = rig.last_run().mcp.expect("Crosspond MCP server").env;
     assert_eq!(
@@ -3100,6 +3104,38 @@ async fn a_bots_zeron_tool_profile_is_configurable_and_reaches_its_runs() {
     assert_eq!(
         env.get(zeron_proto::McpServer::TOOL_CATEGORIES_ENV).map(String::as_str),
         Some("plugins,templates,themes")
+    );
+
+    // Naming categories alone narrows a `full` bot to exactly those categories
+    // (no longer all 21), and `profile: default` clears any remaining ones.
+    rig.rpc(
+        methods::SET_BOT_TOOL_PROFILE,
+        json!({ "botId": "ada", "categories": ["themes"] }),
+    )
+    .await
+    .expect("narrow full profile to themes");
+    assert_eq!(
+        rig.core.workspace.bot("ada").unwrap().unwrap().tool_profile,
+        zeron_proto::BotToolProfile::with_categories(&[zeron_proto::ZeronToolCategory::Themes])
+    );
+    rig.rpc(
+        methods::SET_BOT_TOOL_PROFILE,
+        json!({ "botId": "ada", "profile": "default" }),
+    )
+    .await
+    .expect("reset to default profile");
+    let reset = rig.core.workspace.bot("ada").unwrap().unwrap().tool_profile;
+    assert!(reset.is_default(), "default profile clears existing categories: {reset:?}");
+    assert!(!reset.allows(zeron_proto::ZeronToolCategory::Themes));
+    rig.send(&chat, "reset surface").await;
+    let env = rig.last_run().mcp.expect("Crosspond MCP server").env;
+    assert_eq!(
+        env.get(zeron_proto::McpServer::TOOL_PROFILE_ENV).map(String::as_str),
+        Some("default")
+    );
+    assert!(
+        !env.contains_key(zeron_proto::McpServer::TOOL_CATEGORIES_ENV),
+        "reset default enables no optional category: {env:?}"
     );
 
     // Settings is seeded (and repaired) on the full profile so it keeps the

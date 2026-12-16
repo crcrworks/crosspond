@@ -428,10 +428,12 @@ pub mod methods {
     pub const SET_BOT_SEND_MODE: &str = "SetBotSendMode";
     /// `SetBotToolProfile {botId, profile?, categories?}` → the bot row: which
     /// optional zeron MCP tool categories this bot is offered (issue #659).
-    /// `profile` is `default` (core tools only) or `full` (every optional
-    /// category); `categories` is the whole list from `plugins`, `templates`
-    /// and `themes`. The 21 plugin/template/theme authoring tools are off by
-    /// default on every surface except the Settings bot; a bot opts in with
+    /// `profile` is `default` (core tools only, clearing any existing
+    /// categories) or `full` (every optional category); `categories` is the
+    /// whole list from `plugins`, `templates` and `themes`, and naming it by
+    /// itself selects those categories on the default profile (narrowing a
+    /// `full` bot too). The 21 plugin/template/theme authoring tools are off
+    /// by default on every surface except the Settings bot; a bot opts in with
     /// `full` or a named category. Refused by name: an unknown or archived
     /// bot, and a profile or category word this build does not know.
     pub const SET_BOT_TOOL_PROFILE: &str = "SetBotToolProfile";
