@@ -3055,6 +3055,12 @@ impl Tools {
             .resolve_target(args.project.as_deref(), args.device.as_deref())
             .await?;
         // The calling chat's harness and model, for a new chat that names none.
+        // The calling chat's row already carries its resolved config in
+        // Crosspond — a bot chat's pinned binding or the shared bot default
+        // (#372), a workflow role thread's role model (#387) — so a child
+        // inherits what the parent actually ran instead of resolving a second
+        // time; bot work still starts through `create_thread`/`start_task`,
+        // whose subbot and role chain the engine resolves.
         let own_model = own
             .as_ref()
             .and_then(|own| own.config.as_ref())
