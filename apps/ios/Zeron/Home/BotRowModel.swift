@@ -71,37 +71,39 @@ extension BotRowVM.State {
 /// one — drawn as an indented row under the bot's own (issue #227, ADR 0045).
 ///
 /// It carries the same row state an ordinary chat does — its title, what it is
-/// doing, whether it is unseen, how many threads it runs — but it is the bot's
-/// chat, not one of the person's own: it never appears in the Chats lists.
+/// doing, whether it is unseen, how many messages are unread and how many
+/// subagents it runs — but it is the bot's chat, not one of the person's own:
+/// it never appears in the Chats lists.
 struct BotChildRowVM: Hashable {
-    /// The one count at a chat row's far edge (the mock's badge): failure
-    /// beats a question, a question beats unseen, unseen beats work under way.
-    /// Where several apply, only the first is shown; where none do, no badge.
-    /// Only a chat row draws one (issue #585); a bot's own row ends at its
-    /// state word.
+    /// A status badge for a chat that failed or asks the person something:
+    /// failure beats a question. Unread messages and running subagents have
+    /// their own pills (G5), as on Desktop. Only a chat row draws one
+    /// (issue #585); a bot's own row ends at its state word.
     enum Badge: Hashable {
         case failed(Int)
         case needsInput(Int)
-        case unread(Int)
-        case running(Int)
 
         var count: Int {
             switch self {
-            case let .failed(n), let .needsInput(n), let .unread(n), let .running(n): n
+            case let .failed(n), let .needsInput(n): n
             }
         }
     }
 
     let id: String
     let title: String
-    /// `harness @ device` and the threads it runs, or — on a host that cannot
-    /// be reached — when it was last known.
+    /// `harness @ device` (or, on a host that cannot be reached, when it was
+    /// last known).
     let subline: String
     let state: BotRowVM.State
-    /// What its trailing edge counts: a failure, a question, or unseen work.
+    /// What its trailing edge counts for attention: a failure or a question.
     /// Nothing on an offline host's row (that would claim live state).
     let badge: Badge?
     let unseen: Bool
+    /// How many of its messages are unread (`SessionRow.unreadCount`).
+    let unreadCount: Int
+    /// How many subagents run under it now (`SessionRow.runningSubagents`).
+    let runningSubagents: Int
     /// Its own last-move label (`12m`), the idle row's corner.
     let timeLabel: String
     let lastActivity: TimeInterval
@@ -143,6 +145,10 @@ struct BotActivity: Hashable {
     /// Settled and not looked at since (its chat's own `unseen`).
     var unseen = false
     var lastActivity: TimeInterval = 0
+    /// Its own unread-message count (`SessionRow.unreadCount`).
+    var unreadCount = 0
+    /// Subagents running under it now (`SessionRow.runningSubagents`).
+    var runningSubagents = 0
 }
 
 /// A thread the bot started, as its row's ledger or its child chat says it
@@ -264,28 +270,24 @@ enum BotRows {
                     ? a.id < b.id
                     : a.activity.lastActivity > b.activity.lastActivity
             }
-            .map { child($0, online: input.deviceOnline, chats: chats) }
+            .map { child($0, online: input.deviceOnline) }
     }
 
-    static func child(_ chat: BotChatRow, online: Bool, chats: [BotChatRow]) -> BotChildRowVM {
-        // What it runs now, as the synced rows know it: the chats reporting
-        // to it that are at work (a delegated subagent, a thread it started).
-        // The bot's own threads report to its main conversation, so they stay
-        // on the bot's row.
-        let running = chats.filter { $0.parentChatId == chat.id && $0.activity.working }.count
+    static func child(_ chat: BotChatRow, online: Bool) -> BotChildRowVM {
         var subline = chat.harness.map { harness in
             chat.deviceName.map { "\(harness) @ \($0)" } ?? harness
         } ?? chat.deviceName ?? ""
-        if online, running > 0 {
-            subline += " · \(running) thread\(running == 1 ? "" : "s")"
-        }
         let state: BotRowVM.State
         let badge: BotChildRowVM.Badge?
+        let unread: Int
+        let running: Int
         if !online {
             // Nothing on an offline host's row can be acted on from here: no
             // count, and its second line says when it was last known.
             state = .offline
             badge = nil
+            unread = 0
+            running = 0
             subline = chat.timeLabel
         } else {
             if chat.activity.needsInput {
@@ -301,11 +303,11 @@ enum BotRows {
                 badge = .failed(1)
             } else if chat.activity.needsInput {
                 badge = .needsInput(1)
-            } else if chat.activity.unseen {
-                badge = .unread(1)
             } else {
                 badge = nil
             }
+            unread = chat.activity.unreadCount
+            running = chat.activity.runningSubagents
         }
         return BotChildRowVM(
             id: chat.id,
@@ -314,6 +316,8 @@ enum BotRows {
             state: state,
             badge: badge,
             unseen: chat.activity.unseen,
+            unreadCount: unread,
+            runningSubagents: running,
             timeLabel: chat.timeLabel,
             lastActivity: chat.activity.lastActivity
         )
@@ -339,16 +343,22 @@ enum BotRows {
     /// Its conversation's state, from the synced chat row's host-reported
     /// indicator (`waiting` still reads as work under way: the row's person
     /// signal there is its `waiting_on`).
-    static func activity(indicator: ChatIndicator, unseen: Bool, lastActivity: TimeInterval) -> BotActivity {
+    static func activity(
+        indicator: ChatIndicator,
+        unseen: Bool,
+        lastActivity: TimeInterval,
+        unreadCount: Int = 0,
+        runningSubagents: Int = 0
+    ) -> BotActivity {
         switch indicator {
         case .awaitingInput:
-            return BotActivity(needsInput: true, unseen: unseen, lastActivity: lastActivity)
+            return BotActivity(needsInput: true, unseen: unseen, lastActivity: lastActivity, unreadCount: unreadCount, runningSubagents: runningSubagents)
         case .errored:
-            return BotActivity(failed: true, unseen: unseen, lastActivity: lastActivity)
+            return BotActivity(failed: true, unseen: unseen, lastActivity: lastActivity, unreadCount: unreadCount, runningSubagents: runningSubagents)
         case .working, .waiting:
-            return BotActivity(working: true, unseen: unseen, lastActivity: lastActivity)
+            return BotActivity(working: true, unseen: unseen, lastActivity: lastActivity, unreadCount: unreadCount, runningSubagents: runningSubagents)
         case .completed, .idle:
-            return BotActivity(unseen: unseen, lastActivity: lastActivity)
+            return BotActivity(unseen: unseen, lastActivity: lastActivity, unreadCount: unreadCount, runningSubagents: runningSubagents)
         }
     }
 
