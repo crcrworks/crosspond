@@ -68,8 +68,12 @@ such as widgets and custom TUI components is not rendered.
 
 Zeron's existing delegation uses a temporary MCP bridge loaded with
 `--extension`. Tools and chat identity retain the existing engine contract;
-no Pi subagent extension is installed. Image attachments are sent as native
-image blocks; image-only tool results do not yet render inline in Zeron.
+no Pi subagent extension is installed. The bridge registers the core
+Crosspond tools directly and defers the rest behind `zeron_tool_search` /
+`zeron_tool_call` (issue #691), so Pi pays only for the core declarations on
+each request while the MCP server's own `tools/list` stays full and single-page.
+Image attachments are sent as native image blocks; image-only tool results do
+not yet render inline in Zeron.
 
 Validation:
 

@@ -709,6 +709,28 @@ mod tests {
         }
     }
 
+    /// Issue #691: lazy loading belongs to the Pi bridge, not the MCP server.
+    /// `tools/list` stays the complete offered surface in one page with a
+    /// deterministic order (catalog order, then plugin tools) and no cursor.
+    #[tokio::test]
+    async fn tools_list_stays_full_single_page_and_deterministic() {
+        let tools = watching_tools();
+        let listed = handle_request(&tools, json!(2), "tools/list", json!({})).await;
+        let result = listed["result"].as_object().unwrap();
+        assert!(result.get("nextCursor").is_none(), "single page, no cursor: {listed}");
+        let names: Vec<String> = result["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        let mut expected: Vec<String> = tools.list().iter().map(|t| t.name.to_owned()).collect();
+        expected.push("p__one".into());
+        assert_eq!(names, expected, "full surface, catalog order then plugin tools");
+        let again = handle_request(&tools, json!(3), "tools/list", json!({})).await;
+        assert_eq!(again["result"]["tools"], listed["result"]["tools"], "same order each listing");
+    }
+
     #[test]
     fn side_chats_only_instructions_add_the_delegation_rule() {
         assert_eq!(
