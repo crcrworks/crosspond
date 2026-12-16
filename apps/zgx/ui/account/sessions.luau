@@ -170,6 +170,10 @@ export type BotBinding = { harness: string?, model: string?, reasoning: string? 
 -- the project's name says enough). The folder, its device and its name are
 -- the project's (`M.projects`), never a copy here.
 export type BotProject = { spaceId: string, role: string?, linkedAt: string? }
+-- The bot's optional zeron tool profile (issue #659): `profile` is `default`
+-- or `full`, and `categories` names any enabled `plugins`/`templates`/
+-- `themes` groups on the default profile. Absent means the default profile.
+export type BotToolProfile = { profile: string?, categories: { string }? }
 export type Bot = {
 	id: string,
 	name: string,
@@ -198,6 +202,14 @@ export type Bot = {
 	-- holds. `@account/send_mode` is where it is read and written; the row
 	-- here is the engine's, unchanged.
 	sendMode: string?,
+	-- The MCP servers attached to this bot, by server id (issue #659): empty
+	-- (or absent) means none, never every server. Written whole through
+	-- `SetBotMcpServers`.
+	mcpServers: { string }?,
+	-- The optional zeron tool categories this bot may be offered (issue
+	-- #659): absent is the default core-only profile. The Settings bot is
+	-- always full, as the engine keeps it.
+	toolProfile: BotToolProfile?,
 }
 
 export type Now = {
@@ -393,6 +405,24 @@ function M.set_bot_threads(req: {
 		reasoning = if req.model ~= nil then req.model.reasoning else nil,
 		readOnly = if req.readOnly ~= nil then (if req.readOnly then "true" else "false") else nil,
 	})
+end
+
+-- The MCP servers attached to a bot (issue #659): the whole set of server
+-- ids, written through `SetBotMcpServers`. The bot's row comes back through
+-- `WatchBots`.
+function M.set_bot_mcp_servers(bot: string, servers: { string }): any
+	return ui.call("sessions.set_bot_mcp_servers", { bot = bot, mcpServers = servers })
+end
+
+-- The bot's optional zeron tool profile (issue #659), written through
+-- `SetBotToolProfile`: `profile` is `default` or `full`, or `categories` is
+-- the whole list of enabled `plugins`/`templates`/`themes` groups.
+function M.set_bot_tool_profile(req: {
+	bot: string,
+	profile: string?,
+	categories: { string }?,
+}): any
+	return ui.call("sessions.set_bot_tool_profile", req)
 end
 
 -- The bot's name as its pane edits it (`RenameBot`): its row comes back

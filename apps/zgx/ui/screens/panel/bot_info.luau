@@ -52,6 +52,11 @@ local M = {}
 local PAD = "$space.2"
 local GAP = "$zeron.list.gap"
 local ROW = 44
+-- The built-in bot whose zeron tool profile the engine keeps full (issue
+-- #659): its switches are shown on and read-only, with the reason said.
+local SETTINGS_BOT_ID = "settings"
+-- The optional zeron tool categories this build offers, in display order.
+local TOOL_CATEGORIES = { "plugins", "templates", "themes" }
 -- A settings group's summary line, under its title.
 local SUB = "$font.size.xs"
 
@@ -238,6 +243,67 @@ local function live_bot(id: string): sessions.Bot?
 		end
 	end
 	return nil
+end
+
+-- The optional zeron tools a bot may be offered (issue #659): absent is the
+-- default profile, core tools only; `full` enables all three categories.
+local function bot_tool_profile(bot: sessions.Bot?): { profile: string, enabled: { [string]: boolean } }
+	local p: any = if bot ~= nil then (bot :: any).toolProfile else nil
+	local profile = if type(p) == "table" and (p.profile == "full" or p.profile == "unknown") then p.profile else "default"
+	local enabled: { [string]: boolean } = {}
+	if profile == "full" then
+		for _, category in TOOL_CATEGORIES do
+			enabled[category] = true
+		end
+	elseif type(p) == "table" and type(p.categories) == "table" then
+		for _, category in p.categories do
+			if type(category) == "string" then
+				enabled[category] = true
+			end
+		end
+	end
+	return { profile = profile, enabled = enabled }
+end
+
+local function tool_enabled(bot: sessions.Bot?, category: string): boolean
+	return bot_tool_profile(bot).enabled[category] == true
+end
+
+local function tool_count(bot: sessions.Bot?): number
+	local n = 0
+	for _, category in TOOL_CATEGORIES do
+		if tool_enabled(bot, category) then
+			n += 1
+		end
+	end
+	return n
+end
+
+-- The MCP servers attached to a bot (`Bot.mcpServers`): empty/absent is none,
+-- never every server (issue #659).
+local function attached_servers(bot: sessions.Bot?): { string }
+	local out: { string } = {}
+	if bot == nil then
+		return out
+	end
+	local ids: any = (bot :: any).mcpServers
+	if type(ids) == "table" then
+		for _, id in ids do
+			if type(id) == "string" then
+				table.insert(out, id)
+			end
+		end
+	end
+	return out
+end
+
+local function uses_mcp_server(bot: sessions.Bot?, id: string): boolean
+	for _, kept in attached_servers(bot) do
+		if kept == id then
+			return true
+		end
+	end
+	return false
 end
 
 local function binding_of(id: string): sessions.BotBinding?
@@ -1996,10 +2062,220 @@ local function read_skills(bot: string, chat: string, harness: string?)
 	end)
 end
 
+-- One MCP server's attachment switch (issue #676): its state is this bot's
+-- `mcpServers`, and a flip writes the whole list through `SetBotMcpServers`.
+-- Ids the server list does not show (a plugin's native server, say) are
+-- carried through untouched rather than dropped by a visible server's toggle.
+local McpServerRow = ui.component(function(props: { bot: string, server: any }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	local on = ui.use_state(false)
+	local seen = ui.use_state("")
+	ui.effect(function()
+		local now = live:get()
+		local want = if now == nil then "" else tostring(uses_mcp_server(now, props.server.id))
+		if want == seen:peek() then
+			return
+		end
+		seen:set(want)
+		on:set(uses_mcp_server(now, props.server.id))
+	end)
+	local name = props.server.agentName or props.server.name
+	local status_word = if props.server.status == "connected"
+		then locale.s("panel.bot_info.mcp.connected")
+		elseif props.server.enabled then locale.s("panel.bot_info.mcp.problem")
+		else locale.s("panel.bot_info.mcp.off")
+	local tone = if props.server.status == "connected"
+		then "$zeron.status.done"
+		elseif props.server.status == "needsAuth" or props.server.status == "reauthRequired" or props.server.status == "error"
+			then "$zeron.status.failed"
+			else "$text.tertiary"
+	local function revert()
+		local now = live_bot(props.bot)
+		on:set(uses_mcp_server(now, props.server.id))
+	end
+	return ui.row {
+		id = `panel-bot-info-mcp-{props.server.id}`,
+		w_full = true,
+		items = "center",
+		gap = "$space.2",
+		py = "$space.1",
+		ui.div {
+			w = 6,
+			h = 6,
+			shrink = 0,
+			rounded = "$radius.full",
+			bg = tone,
+		},
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			gap = "$zeron.space.hair",
+			ui.text { name, w_full = true, truncate = true, text_size = "$font.size.sm" },
+			ui.text { status_word, w_full = true, truncate = true, text_size = SUB, color = "$text.tertiary" },
+		},
+		ds.Switch {
+			value = on,
+			label = locale.s("panel.bot_info.mcp.attach", { name = name }),
+			on_change = function(value: boolean)
+				local now = live:peek()
+				if now == nil then
+					on:set(false)
+					return
+				end
+				local next_ids: { string } = {}
+				local had = false
+				for _, id in attached_servers(now) do
+					if id == props.server.id then
+						had = true
+						if value then
+							table.insert(next_ids, id)
+						end
+					else
+						table.insert(next_ids, id)
+					end
+				end
+				if value and not had then
+					table.insert(next_ids, props.server.id)
+				end
+				sessions.set_bot_mcp_servers(now.id, next_ids):after(function() end, function(err: any)
+					revert()
+					toast.show {
+						title = locale.s("panel.bot_info.mcp.failed"),
+						body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+						tone = "danger",
+					}
+				end)
+			end,
+		},
+	}
+end)
+
+local McpServersCard = ui.component(function(props: { bot: string, servers: { any } }): Node
+	local rows: { Node } = {}
+	for _, server in props.servers do
+		table.insert(rows, McpServerRow { bot = props.bot, server = server })
+	end
+	return ui.column { w_full = true, table.unpack(rows) }
+end)
+
+-- One optional zeron tool category's switch (issue #676). The Settings bot's
+-- profile is kept full by the engine, so its rows stay on and read-only.
+local ToolCategoryRow = ui.component(function(props: { bot: string, category: string, forced: boolean }): Node
+	local live = ui.computed(function(): sessions.Bot?
+		return live_bot(props.bot)
+	end)
+	local function shown(now: sessions.Bot?): boolean
+		return props.forced or tool_enabled(now, props.category)
+	end
+	local on = ui.use_state(props.forced)
+	local seen = ui.use_state("")
+	ui.effect(function()
+		local now = live:get()
+		local want = if now == nil then "" else tostring(shown(now))
+		if want == seen:peek() then
+			return
+		end
+		seen:set(want)
+		on:set(shown(now))
+	end)
+	local label = locale.s(`panel.bot_info.tools.category.{props.category}`)
+	local description = locale.s(`panel.bot_info.tools.description.{props.category}`)
+	local function write(value: boolean)
+		local now = live:peek()
+		if now == nil then
+			on:set(false)
+			return
+		end
+		local next_categories: { string } = {}
+		for _, category in TOOL_CATEGORIES do
+			local enabled = if category == props.category then value else tool_enabled(now, category)
+			if enabled then
+				table.insert(next_categories, category)
+			end
+		end
+		local promise
+		if #next_categories == #TOOL_CATEGORIES then
+			promise = sessions.set_bot_tool_profile({ bot = now.id, profile = "full" })
+		else
+			promise = sessions.set_bot_tool_profile({ bot = now.id, categories = next_categories })
+		end
+		promise:after(function() end, function(err: any)
+			local latest = live_bot(props.bot)
+			on:set(shown(latest))
+			toast.show {
+				title = locale.s("panel.bot_info.tools.failed"),
+				body = if type(err) == "table" or type(err) == "userdata" then tostring(err.message or err) else tostring(err),
+				tone = "danger",
+			}
+		end)
+	end
+	return ui.row {
+		id = `panel-bot-info-tool-{props.category}`,
+		w_full = true,
+		items = "center",
+		gap = "$space.2",
+		py = "$space.1",
+		ui.column {
+			grow = 1,
+			min_w = 0,
+			gap = "$zeron.space.hair",
+			ui.text { label, w_full = true, text_size = "$font.size.sm", color = "$text.primary" },
+			ui.text { description, w_full = true, wrap = true, text_size = SUB, color = "$text.tertiary" },
+		},
+		ui.div {
+			shrink = 0,
+			opacity = if props.forced then "$zeron.disabled" else 1,
+			disabled = props.forced,
+			ds.Switch {
+				value = on,
+				label = label,
+				on_change = function(value: boolean)
+					if props.forced then
+						on:set(true)
+						return
+					end
+					write(value)
+				end,
+			},
+		},
+	}
+end)
+
+local ToolProfileCard = ui.component(function(props: { bot: string }): Node
+	local forced = props.bot == SETTINGS_BOT_ID
+	local rows: { Node } = {}
+	for _, category in TOOL_CATEGORIES do
+		table.insert(rows, ToolCategoryRow { bot = props.bot, category = category, forced = forced })
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$zeron.space.hair",
+		ui.text {
+			locale.t("panel.bot_info.tools.note"),
+			w_full = true,
+			wrap = true,
+			text_size = SUB,
+			color = "$text.tertiary",
+		},
+		if forced
+			then ui.text {
+				locale.t("panel.bot_info.tools.forced_note"),
+				w_full = true,
+				wrap = true,
+				text_size = SUB,
+				color = "$text.tertiary",
+			}
+			else nil,
+		table.unpack(rows),
+	}
+end)
+
 -- The bot's settings groups (the pane's own, and the Dashboard's
 -- `M.Settings`): one stack of cards, read from the bot's row, the MCP
 -- servers and the skills its agent declares.
-local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { any }, connected: number, skills: { string }): { Node }
+local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { any }, skills: { string }): { Node }
 	local id = anchor
 	return {
 		group(id, "profile", locale.s("panel.bot_info.group.profile"), function(): string
@@ -2122,41 +2398,38 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 				return BotProjects { bot = bot.id }
 			end),
 			group(id, "mcp", locale.s("panel.bot_info.group.mcp"), function(): string
-				return locale.s("panel.bot_info.mcp.summary", { connected = connected, total = #servers })
+				local current = if bot then live_bot(bot.id) else nil
+				local attached = 0
+				for _, server in servers do
+					if uses_mcp_server(current, server.id) then
+						attached += 1
+					end
+				end
+				return locale.s("panel.bot_info.mcp.summary", { attached = attached, total = #servers })
 			end, function(): Node
 				if #servers == 0 then
 					return nothing("panel-bot-info-mcp-empty", locale.s("panel.bot_info.mcp.empty"))
 				end
-				local rows: { Node } = {}
-				for _, s in servers do
-					table.insert(rows, ui.row {
-						w_full = true,
-						items = "center",
-						gap = "$space.2",
-						py = "$space.1",
-						ui.div {
-							w = 6,
-							h = 6,
-							shrink = 0,
-							rounded = "$radius.full",
-							bg = if s.status == "connected"
-								then "$zeron.status.done"
-								elseif s.status == "needsAuth" or s.status == "reauthRequired" or s.status == "error" then "$zeron.status.failed"
-								else "$text.tertiary",
-						},
-						ui.text { s.agentName or s.name, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm" },
-						ui.text {
-							if s.status == "connected"
-								then locale.s("panel.bot_info.mcp.connected")
-								elseif s.enabled then locale.s("panel.bot_info.mcp.problem")
-								else locale.s("panel.bot_info.mcp.off"),
-							shrink = 1,
-							text_size = SUB,
-							color = "$text.tertiary",
-						},
-					})
+				if bot == nil then
+					return nil
 				end
-				return ui.column { w_full = true, table.unpack(rows) }
+				return McpServersCard { bot = bot.id, servers = servers }
+			end),
+			group(id, "tools", locale.s("panel.bot_info.group.tools"), function(): string
+				if bot ~= nil and bot.id == SETTINGS_BOT_ID then
+					return locale.s("panel.bot_info.tools.forced")
+				end
+				local current = if bot then live_bot(bot.id) else nil
+				local n = tool_count(current)
+				if n == 0 then
+					return locale.s("panel.bot_info.tools.summary_none")
+				end
+				return locale.s("panel.bot_info.tools.summary", { n = n })
+			end, function(): Node
+				if bot == nil then
+					return nil
+				end
+				return ToolProfileCard { bot = bot.id }
 			end),
 			group(id, "skills", locale.s("panel.bot_info.group.skills"), function(): string
 				return tostring(#skills)
@@ -2761,14 +3034,8 @@ function M.Pane(props: Props): Node
 			read_skills(bot.id, sessions.chat_for_bot(bot.id), harness)
 		end
 		local servers = mcp.now:get().servers or {}
-		local connected = 0
-		for _, s in servers do
-			if s.enabled and s.status == "connected" then
-				connected += 1
-			end
-		end
 		local skills = if bot then (skills_of:get()[bot.id] or {}) else {}
-		return settings_groups(id, bot, servers, connected, skills)
+		return settings_groups(id, bot, servers, skills)
 	end
 
 	local function settings(): Node
@@ -3029,12 +3296,6 @@ function M.Settings(props: { bot: sessions.Bot }): Node
 	-- skills read targets a chat and keys its answer by the bot.)
 	read_skills(bot.id, sessions.chat_for_bot(bot.id), harness)
 	local servers = mcp.now:get().servers or {}
-	local connected = 0
-	for _, s in servers do
-		if s.enabled and s.status == "connected" then
-			connected += 1
-		end
-	end
 	local skills = skills_of:get()[bot.id] or {}
 	return ui.column {
 		id = "bot-dashboard-settings",
@@ -3042,7 +3303,7 @@ function M.Settings(props: { bot: sessions.Bot }): Node
 		gap = SECTION_GAP,
 		-- (The groups are keyed by the bot, so a bot with no chat still has
 		-- them, and the gear's page and the pane do not disagree.)
-		settings_groups(bot.id, bot, servers, connected, skills),
+		settings_groups(bot.id, bot, servers, skills),
 	}
 end
 
