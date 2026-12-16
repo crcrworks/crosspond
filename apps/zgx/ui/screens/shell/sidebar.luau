@@ -1664,17 +1664,54 @@ end
 -- and tabs): a side chat's without Pin and Move to.
 M.session_menu = menu
 
+-- Archive a bot from its own row (issue #666): the same write Settings →
+-- Bots' Archive button makes (`SetBotArchived`), so the bot leaves the
+-- sidebar and `@` and stands in Settings → Archived until restored there.
+-- A screen open on this bot — its Dashboard or one of its chats — would be
+-- left on a bot no longer listed, so it steps to a new chat first, as a
+-- session's archive does (`M.archive`). A refusal (an offline engine) is
+-- said in the toast, as Settings → Bots says it.
+local function archive_bot(b: any)
+	local cur = route.current:peek()
+	local viewing = cur.name == "bot" and cur.bot == b.id
+	if not viewing and cur.name == "session" and cur.session then
+		if cur.session == b.conversation then
+			viewing = true
+		else
+			for _, c in b.chats or {} do
+				if c.id == cur.session then
+					viewing = true
+				end
+			end
+		end
+	end
+	if viewing then
+		route.new_chat()
+	end
+	sessions.set_bot_archived(b.id, true):after(function() end, function(err: any)
+		ds.toast.show {
+			title = locale.s("settings.bots.archive_failed"),
+			body = if type(err) == "table" and type(err.message) == "string" then err.message else nil,
+			tone = "danger",
+		}
+	end)
+end
+
 -- A bot's own row's menu (issue #224): of a session's items, those that mean
 -- something for a bot. The row is the bot, not a chat (issue #425's Phase 3),
 -- so what is a chat's is offered only when the bot has one this device reads:
 -- Copy and the wait stops of its legacy conversation, if it still names one.
 -- Rename is the bot's own name, which is what the row says (the same host call
 -- its settings use). It has no place of its own in the list — Pin and the
--- sections are the person's chats' — and the app has no archive or delete of a
--- bot of its own yet: those are left out rather than offered and doing
--- nothing.
+-- sections are the person's chats' — and no Delete: the app has no delete of
+-- a bot of its own. Archive (issue #666) is the one destructive item it has.
+-- The built-in Settings bot (`settings` on every device, the engine's
+-- `SETTINGS_BOT_ID`) is everybody's settings surface, not a bot a person
+-- puts away: archiving it would hide Settings here, so its menu offers no
+-- Archive.
 local function bot_menu(b: any): { any }?
 	local main = if b.conversation then chat(b.conversation) else nil
+	local archivable = b.id ~= "settings"
 	local all: { any } = {
 		{
 			label = locale.s("shell.sidebar.menu.rename"),
@@ -1690,6 +1727,14 @@ local function bot_menu(b: any): { any }?
 		},
 		main ~= nil and stop_waiting_entry({ main :: sessions.Chat }),
 		main ~= nil and stop_delegated_entry({ main :: sessions.Chat }),
+		archivable and { separator = true },
+		archivable and {
+			label = locale.s("common.archive"),
+			icon = "archive-minimalistic",
+			on_select = function()
+				archive_bot(b)
+			end,
+		},
 	}
 	local entries: { any } = {}
 	for _, e in all do
