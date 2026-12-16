@@ -782,3 +782,62 @@ test("archiving the chat a bot tree has open moves off it, as archiving any sess
 	expect(app:has("#bot-chat-bot-umi-2")).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
+
+-- The bots' rows in their visual top-to-bottom order (issue #697).
+local function bot_order(app: any): string
+	local names = { "Sora", "Umi" }
+	local at = {}
+	for _, name in names do
+		at[name] = box(app, `#shell-sidebar >> #sidebar-bots >> role:button "{name}"`).y
+	end
+	table.sort(names, function(a: string, b: string): boolean
+		return at[a] < at[b]
+	end)
+	return table.concat(names, ",")
+end
+
+local function persisted_bots(app: any): string
+	return table.concat((app:state("shell_sidebar_bot_order") :: any) or {}, ",")
+end
+
+test("bots reorder by drag and keep their order on relaunch", function()
+	local app = open()
+	expect(bot_order(app)).to_be("Sora,Umi")
+	expect(app:has("#bot-chat-bot-sora")).to_be(true)
+	-- (Umi dragged above Sora: the trees hide while the row is held, then come
+	-- back once it is dropped.)
+	app:drag(
+		'#shell-sidebar >> #sidebar-bots >> role:button "Umi"',
+		'#shell-sidebar >> #sidebar-bots >> role:button "Sora"'
+	)
+	app:frames(40)
+	expect(bot_order(app)).to_be("Umi,Sora")
+	expect(persisted_bots(app)).to_be("umi,sora")
+	expect(app:has("#bot-chat-bot-sora")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-2")).to_be(true)
+	-- (The next launch mounts the shell anew and finds the order kept.)
+	local again = open()
+	expect(bot_order(again)).to_be("Umi,Sora")
+	expect(again:has("#bot-chat-bot-sora")).to_be(true)
+	expect(again:error()).to_be(nil)
+end)
+
+test("a bot drag dropped away from the bots restores the tree and keeps the order", function()
+	local app = open()
+	expect(bot_order(app)).to_be("Sora,Umi")
+	expect(app:has("#bot-chat-bot-sora")).to_be(true)
+	-- (Let go over the person's sessions: no bot drop target accepts it, so the
+	-- drag is cancelled and the chat trees come back where they were.)
+	app:drag(
+		'#shell-sidebar >> #sidebar-bots >> role:button "Sora"',
+		'#shell-sidebar >> #sidebar >> role:button "Fix the build"'
+	)
+	app:frames(40)
+	expect(bot_order(app)).to_be("Sora,Umi")
+	expect(persisted_bots(app)).to_be("")
+	expect(app:has("#bot-chat-bot-sora")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-2")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
