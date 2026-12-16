@@ -25,5 +25,5 @@ pub use pairing::{
     DeviceTokens, DirectIdentity, PairedDevice, Pairing, PinnedClientConfig, fingerprint_hex,
     pinned_client_config, pinned_http_client,
 };
-pub use rooms::{ChatRoom, DirectRooms, RegistryRoom};
+pub use rooms::{ChatJoinHandler, ChatRoom, DirectRooms, RegistryRoom};
 pub use server::{DeviceWsHandler, DeviceWsRole, DirectServer, PairRequest, PeerSocket};

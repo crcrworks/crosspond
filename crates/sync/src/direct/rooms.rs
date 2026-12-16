@@ -30,6 +30,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Called when a viewer joins a chat room whose state cannot serve it: the
+/// room has no checkpoint yet, or the viewer's cursor is ahead of the room
+/// (state lost on a host restart). The engine installs this to enqueue a host
+/// wake, so the host opens the chat and publishes its checkpoint.
+pub type ChatJoinHandler = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
 /// Rows kept per chat before the oldest **checkpoint-covered** rows are
 /// pruned (the checkpoint that covers them is the host's to post; this only
 /// bounds memory). Rows above the last checkpoint are never dropped: a device
@@ -373,12 +379,15 @@ struct ChatState {
 
 /// One chat's room. Created on first use of its id; the id itself is opaque.
 pub struct ChatRoom {
+    chat_id: String,
     state: Mutex<ChatState>,
     tx: broadcast::Sender<(Option<u64>, Vec<u8>)>,
     /// Bumped when the room gains its **first** checkpoint. A reader that
     /// joined the empty room has nothing to make it look again (the edge
     /// closes sockets for the same reason): rejoin and import it.
     first_checkpoint: watch::Sender<u64>,
+    /// Installed by [`DirectRooms`], shared with every room it creates.
+    on_join: Arc<Mutex<Option<ChatJoinHandler>>>,
 }
 
 impl Default for ChatRoom {
@@ -389,12 +398,38 @@ impl Default for ChatRoom {
 
 impl ChatRoom {
     pub fn new() -> Self {
+        Self::with_join(String::new(), Arc::new(Mutex::new(None)))
+    }
+
+    fn with_join(chat_id: String, on_join: Arc<Mutex<Option<ChatJoinHandler>>>) -> Self {
         let (tx, _) = broadcast::channel(1024);
         let (first_checkpoint, _) = watch::channel(0);
         Self {
+            chat_id,
             state: Mutex::new(ChatState::default()),
             tx,
             first_checkpoint,
+            on_join,
+        }
+    }
+
+    /// A viewer joined this room with `cursor`: ask the host to seed/open the
+    /// chat when the room has nothing to serve (no checkpoint after a restart,
+    /// or the viewer is ahead of the room's own head).
+    fn notify_if_needs_host(&self, cursor: u64, device: &str) {
+        if self.chat_id.is_empty() {
+            return;
+        }
+        let needs_host = {
+            let state = lock(&self.state);
+            state.checkpoint.is_none() || cursor > state.head
+        };
+        if !needs_host {
+            return;
+        }
+        let handler = lock(&self.on_join).clone();
+        if let Some(handler) = handler {
+            handler(&self.chat_id, device);
         }
     }
 
@@ -758,6 +793,9 @@ where
     if sink.send(WsMessage::Binary(state.into())).await.is_err() {
         return;
     }
+    // Let the host know a viewer needs this chat seeded when the room has no
+    // checkpoint yet or lost state the viewer had already caught up with.
+    room.notify_if_needs_host(cursor, &device);
     loop {
         tokio::select! {
             changed = first_checkpoint.changed() => {
@@ -878,6 +916,8 @@ where
 pub struct DirectRooms {
     registry: Arc<RegistryRoom>,
     chats: Mutex<HashMap<String, Arc<ChatRoom>>>,
+    /// Installed by the engine at assembly; shared with every chat room.
+    on_join: Arc<Mutex<Option<ChatJoinHandler>>>,
 }
 
 impl Default for DirectRooms {
@@ -891,6 +931,7 @@ impl DirectRooms {
         Self {
             registry: Arc::new(RegistryRoom::new()),
             chats: Mutex::new(HashMap::new()),
+            on_join: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -898,11 +939,17 @@ impl DirectRooms {
         self.registry.clone()
     }
 
+    /// Install the viewer-join handler once (engine assembly). Rooms created
+    /// before it was installed share the same slot, so they see it too.
+    pub fn set_chat_join_handler(&self, handler: ChatJoinHandler) {
+        *lock(&self.on_join) = Some(handler);
+    }
+
     pub fn chat(&self, id: &str) -> Arc<ChatRoom> {
         let mut chats = lock(&self.chats);
         chats
             .entry(id.to_owned())
-            .or_insert_with(|| Arc::new(ChatRoom::new()))
+            .or_insert_with(|| Arc::new(ChatRoom::with_join(id.to_owned(), self.on_join.clone())))
             .clone()
     }
 

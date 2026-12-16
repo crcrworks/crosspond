@@ -1537,10 +1537,13 @@ impl Client {
         if on_cloud {
             self.inner.glance_cloud_sessions();
         }
-        // Upgrade recovery: older clients could persist an ACKed command
-        // without its wake. Opening that chat must re-arm host discovery.
+        // Wake the host when opening a chat this device has no local content
+        // for: a cold chat on a restarted direct host has an empty room until
+        // its host opens and publishes a checkpoint. Also re-arm host
+        // discovery for an older client's ACKed command whose wake was lost.
+        let empty_local = !hydrated || core.snapshot().entries.is_empty();
         if let Some(live) = self.inner.live()
-            && core.send_state().is_some()
+            && (core.send_state().is_some() || empty_local)
             && live
                 .store
                 .sync_job_version(chat_id, crate::live::delivery::JOB)

@@ -4041,6 +4041,7 @@ impl DocHost {
                     // explicit service deadline, never the short reuse grace.
                     let idle = caught_up
                         && !handle.sync_protected()
+                        && !host.host_owes_bootstrap_checkpoint(handle)
                         && handle.relay_lets_socket_close()
                         && (now_ms() - handle.last_access.load(Ordering::Relaxed) >= SYNC_IDLE_MS
                             || (handle.sync_background.load(Ordering::Acquire) && caught_up))
@@ -4313,6 +4314,36 @@ impl DocHost {
         });
     }
 
+    /// A host's room has no checkpoint while this chat has content: the
+    /// bootstrap heal still owes it one. Keep the client alive until that
+    /// lands (a background wake would otherwise idle-stop immediately and
+    /// cancel the heal).
+    fn host_owes_bootstrap_checkpoint(&self, handle: &ChatDocHandle) -> bool {
+        if !self.is_host(&handle.chat_id) {
+            return false;
+        }
+        let known_empty = lock(&handle.chat2).as_ref().is_some_and(|client| {
+            let stats = client.stats();
+            stats.server_known && stats.checkpoint_size == 0
+        });
+        if !known_empty {
+            return false;
+        }
+        let relayed = lock(&handle.relay).is_some()
+            && self
+                .workspace()
+                .and_then(|ws| ws.chat(&handle.chat_id).ok().flatten())
+                .is_some_and(|chat| {
+                    chat.room_gen.unwrap_or(1) >= zeron_proto::relay_gen::RELAY_ROOM_GEN
+                });
+        !relayed
+            && handle
+                .doc
+                .read_entries()
+                .map(|entries| !entries.is_empty())
+                .unwrap_or(false)
+    }
+
     /// Install a supervised chat2 client. Construction is local-first; only
     /// caught_up() proves the checkpoint and row replay actually completed.
     fn spawn_chat2_join(&self, edge: EdgeConfig, handle: &Arc<ChatDocHandle>, cursor: u64) {
@@ -4428,6 +4459,39 @@ impl DocHost {
                             for (batch_id, update) in pending {
                                 client.enqueue_batch(batch_id, update);
                             }
+                            // The room lost state this client had already
+                            // acked (a restarted direct room, a wiped edge
+                            // room): batches acked against the old room are
+                            // gone from the outbox, but this doc's local ops
+                            // may not be in the room's new checkpoint either
+                            // — a viewer's bootstrap ops never enter the
+                            // host's snapshot, and a queued command of ours
+                            // causally depends on them, so the host parks
+                            // the command row forever (its checkpoint repair
+                            // can only fetch the host's own snapshot). The
+                            // host heals this shape with its checkpoint;
+                            // a non-host re-pushes its full local oplog
+                            // ranges so every dep is in the room again.
+                            // Readers dedupe by import; parked rows apply
+                            // once their deps land.
+                            if relay_state.is_none()
+                                && client.stats().server_resets > 0
+                                && !host.is_host(&chat)
+                            {
+                                match crate::chat2_host::publication_updates(handle.doc.doc()) {
+                                    Ok(updates) => {
+                                        for bytes in updates {
+                                            let batch_id = uuid::Uuid::new_v4().to_string();
+                                            if host.inner.store.enqueue_chat_update(&chat, &batch_id, &bytes).is_ok() {
+                                                client.enqueue_batch(batch_id, bytes);
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(chat = %chat, %err, "chat2: reset re-push export failed");
+                                    }
+                                }
+                            }
                             *client_slot = Some(client);
                         }
                         tracing::info!(chat = %chat, "chat2 client admitted (catch-up pending)");
@@ -4459,9 +4523,16 @@ impl DocHost {
                         // deps, transcript invisible forever), or a host
                         // whose WS pushes strand. The checkpoint is the
                         // universal patch: full doc over plain HTTP. Checked
-                        // once, shortly after join (an idle chat never hits
-                        // the quiesce tick, so the tick can't be the only
-                        // trigger).
+                        // from just after join (an idle chat never hits the
+                        // quiesce tick, so the tick can't be the only
+                        // trigger). Retried until the room's checkpoint
+                        // lands: a single spawn can lose to the checkpoint
+                        // CAS, a paused sync budget, or a failed snapshot
+                        // export, and nothing else re-triggers the heal —
+                        // the viewer that woke this host already joined, so
+                        // no further join notification fires. One lost
+                        // attempt wedged the room empty until the chat was
+                        // reopened on this host.
                         if host.is_host(&chat) {
                             let host = host.clone();
                             let weak = weak.clone();
@@ -4472,29 +4543,35 @@ impl DocHost {
                                 // or the all-zero placeholder stats would
                                 // misread as "no checkpoint" and upload a
                                 // spurious full-doc heal on a thin link.
-                                for _ in 0..40u32 {
-                                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                for attempt in 0..40u32 {
+                                    if attempt > 0 {
+                                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                    }
                                     let Some(handle) = weak.upgrade() else { return };
-                                    let known = lock(&handle.chat2)
+                                    let (known, checkpoint_size) = lock(&handle.chat2)
                                         .as_ref()
-                                        .is_some_and(|c| c.stats().server_known);
-                                    if known {
+                                        .map(|c| {
+                                            let stats = c.stats();
+                                            (stats.server_known, stats.checkpoint_size)
+                                        })
+                                        .unwrap_or((false, 0));
+                                    if !known {
+                                        continue;
+                                    }
+                                    if checkpoint_size > 0 {
                                         break;
                                     }
-                                }
-                                let Some(handle) = weak.upgrade() else { return };
-                                let no_checkpoint = lock(&handle.chat2)
-                                    .as_ref()
-                                    .is_some_and(|c| c.stats().server_known && c.stats().checkpoint_size == 0);
-                                let has_content = handle
-                                    .doc
-                                    .read_entries()
-                                    .map(|e| !e.is_empty())
-                                    .unwrap_or(false);
-                                let relayed = lock(&handle.relay).is_some()
-                                    && host.workspace().and_then(|ws| ws.chat(&handle.chat_id).ok().flatten())
-                                        .is_some_and(|chat| chat.room_gen.unwrap_or(1) >= zeron_proto::relay_gen::RELAY_ROOM_GEN);
-                                if no_checkpoint && has_content && !relayed {
+                                    let has_content = handle
+                                        .doc
+                                        .read_entries()
+                                        .map(|e| !e.is_empty())
+                                        .unwrap_or(false);
+                                    let relayed = lock(&handle.relay).is_some()
+                                        && host.workspace().and_then(|ws| ws.chat(&handle.chat_id).ok().flatten())
+                                            .is_some_and(|chat| chat.room_gen.unwrap_or(1) >= zeron_proto::relay_gen::RELAY_ROOM_GEN);
+                                    if !has_content || relayed {
+                                        break;
+                                    }
                                     tracing::info!(chat = %handle.chat_id,
                                         "chat2 room has rows but no checkpoint; posting bootstrap checkpoint");
                                     host.spawn_chat2_checkpoint(&handle, "bootstrap");

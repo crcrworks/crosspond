@@ -900,6 +900,14 @@ impl DirectServer {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handler);
     }
 
+    /// Install the viewer-join handler for chat rooms. The engine calls this
+    /// at assembly next to [`Self::set_device_ws_handler`], so a viewer that
+    /// joins an empty (restarted) or behind room wakes its host to publish a
+    /// checkpoint.
+    pub fn set_chat_join_handler(&self, handler: rooms::ChatJoinHandler) {
+        self.rooms.set_chat_join_handler(handler);
+    }
+
     /// The host's own bearer (the `DEFAULT_DEVICE_ID` device): a self-client
     /// dials with it, and it is what `pairing()` carries.
     pub fn token(&self) -> String {
@@ -1642,6 +1650,82 @@ mod tests {
         assert_eq!(dup.kind, frame_type::ACK);
         assert_eq!(dup.header["dup"], true);
         assert_eq!(server.rooms().chat("chat-1").head_seq(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_chat_join_notifies_the_host_only_when_the_room_needs_reseeding() {
+        let (server, _dir) = start().await;
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+        let seen_by_handler = seen.clone();
+        server.set_chat_join_handler(Arc::new(move |chat: &str, device: &str| {
+            seen_by_handler
+                .lock()
+                .unwrap()
+                .push((chat.to_owned(), device.to_owned()));
+        }));
+        let wait_seen = |count: usize, seen: Arc<std::sync::Mutex<Vec<(String, String)>>>| async move {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            while seen.lock().unwrap().len() < count {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "join handler was not called"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let hello = |cursor: u64, device: &'static str| {
+            chat_frames::encode(
+                frame_type::HELLO,
+                &json!({"cursor": cursor, "device": device}),
+                &[],
+            )
+        };
+
+        // An empty room (no checkpoint) wakes its host for a viewer join.
+        let mut first = dial(&server, "/chat2/cold/ws", &server.token()).await;
+        first
+            .send(WsMessage::Binary(hello(0, "viewer-a").into()))
+            .await
+            .unwrap();
+        assert_eq!(next_binary(&mut first).await.kind, frame_type::STATE);
+        wait_seen(1, seen.clone()).await;
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &[("cold".to_owned(), "viewer-a".to_owned())]
+        );
+
+        // Once the host has posted its checkpoint, a caught-up viewer needs no
+        // host wake; a viewer ahead of the room (lost state) still does.
+        assert_eq!(
+            server
+                .rooms()
+                .chat("cold")
+                .checkpoint_post(0, Vec::new(), None, vec![1])
+                .status,
+            200
+        );
+        let mut caught_up = dial(&server, "/chat2/cold/ws", &server.token()).await;
+        caught_up
+            .send(WsMessage::Binary(hello(0, "viewer-b").into()))
+            .await
+            .unwrap();
+        assert_eq!(next_binary(&mut caught_up).await.kind, frame_type::STATE);
+        let mut ahead = dial(&server, "/chat2/cold/ws", &server.token()).await;
+        ahead
+            .send(WsMessage::Binary(hello(2, "viewer-c").into()))
+            .await
+            .unwrap();
+        assert_eq!(next_binary(&mut ahead).await.kind, frame_type::STATE);
+        wait_seen(2, seen.clone()).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &[
+                ("cold".to_owned(), "viewer-a".to_owned()),
+                ("cold".to_owned(), "viewer-c".to_owned()),
+            ],
+            "only the empty room and the ahead viewer notified the host"
+        );
     }
 
     #[tokio::test]
