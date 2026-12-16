@@ -1522,6 +1522,12 @@ pub enum AgentEvent {
         reported_cost_usd: Option<f64>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         cumulative: bool,
+        /// The cumulative counter this snapshot belongs to, when the provider
+        /// keeps several counters for one chat session (for example Codex
+        /// parent and child threads). Absent: the store derives its own key
+        /// from session, harness and model.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        counter_id: Option<String>,
     },
     /// The agent advertised (or changed) its slash-command set — ACP
     /// `available_commands_update`. The engine caches the latest list per

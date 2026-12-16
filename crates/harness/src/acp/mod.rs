@@ -5392,6 +5392,7 @@ fn usage_from_response(res: &Result<Value, HarnessError>) -> Option<AgentEvent> 
         cache_creation_tokens: cache_write,
         reported_cost_usd: reported_cost,
         cumulative: false,
+        counter_id: None,
     })
 }
 
@@ -10538,6 +10539,7 @@ mod usage_tests {
                 cache_creation_tokens: Some(50),
                 reported_cost_usd: Some(0.25),
                 cumulative: false,
+                counter_id: None,
             }
         );
         // Zero is not free; a response with no token fields makes no Usage event.

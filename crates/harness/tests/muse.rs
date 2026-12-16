@@ -227,6 +227,7 @@ async fn a_turn_streams_text_and_usage_then_ends_on_turn_completed() {
             cache_creation_tokens: Some(0),
             reported_cost_usd: Some(cost),
             cumulative: false,
+            counter_id: None,
         } if model == "muse-spark-1.3-contributor" && *cost > 0.0
     )));
     assert!(events.iter().any(|e| matches!(

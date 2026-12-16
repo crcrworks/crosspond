@@ -7701,6 +7701,7 @@ async fn drive_run(
             cache_creation_tokens,
             reported_cost_usd,
             cumulative,
+            counter_id,
         } = &event
             && let Some(store) = inner.usage_store()
         {
@@ -7726,6 +7727,7 @@ async fn drive_run(
                 },
                 reported_cost_usd: *reported_cost_usd,
                 cumulative: *cumulative,
+                counter_id: counter_id.clone(),
             };
             match tokio::task::spawn_blocking(move || store.record_sync(&update)).await {
                 Ok(Ok(_)) => {}

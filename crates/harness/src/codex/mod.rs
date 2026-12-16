@@ -2104,8 +2104,6 @@ async fn run_session(session: Session) {
     // (item/completed only) still emits its text exactly once.
     let mut streamed_text: HashSet<String> = HashSet::new();
     let mut reasoning_streams: HashMap<String, ReasoningStream> = HashMap::new();
-    // Token usage is held until the turn ends, emitted just before Done.
-    let mut pending_usage: Option<AgentEvent> = None;
     // The turn's last final `error` notification, reported by its end (see
     // [`settle_turn_error`]): never as an error part AND the Done's error.
     let mut held_error: Option<String> = None;
@@ -2374,8 +2372,20 @@ async fn run_session(session: Session) {
                     }
 
                     "thread/tokenUsage/updated" => {
-                        if let Some(usage) = normalize::context_usage_event(&params)
-                            && !send(&event_tx, usage).await { break 'main; }
+                        // A child thread's usage is spend on this run too, but
+                        // its context window is not the parent's occupancy.
+                        let from_child = notification_thread_id(&method, &params)
+                            .is_some_and(|id| !id.is_empty() && id != thread_id);
+                        if !from_child
+                            && let Some(usage) = normalize::context_usage_event(&params)
+                            && !send(&event_tx, usage).await
+                        {
+                            break 'main;
+                        }
+                        // Emit each cumulative snapshot as it arrives: the
+                        // engine's checkpoint keeps parent and child counters
+                        // separate, so no update (or thread) is lost to a
+                        // single held slot.
                         if let Some(mut usage) = usage_event(&params) {
                             if let AgentEvent::Usage { model, .. } = &mut usage
                                 && model.is_none()
@@ -2386,7 +2396,9 @@ async fn run_session(session: Session) {
                             {
                                 *model = Some(live_model);
                             }
-                            pending_usage = Some(usage);
+                            if !send(&event_tx, usage).await {
+                                break 'main;
+                            }
                         }
                     }
 
@@ -2433,11 +2445,6 @@ async fn run_session(session: Session) {
                         // Item ids never span turns; without this the set grew
                         // one entry per message for a persistent session's life.
                         streamed_text.clear();
-                        if let Some(usage) = pending_usage.take()
-                            && !send(&event_tx, usage).await
-                        {
-                            break 'main;
-                        }
                         let (error, notice) =
                             settle_turn_error(&params, held_error.take(), rate_limits.as_ref());
                         let status = if interrupted || stopping {
@@ -2516,11 +2523,6 @@ async fn run_session(session: Session) {
                         stop_when_announced = false;
                         accepted_steers.clear();
                         let held = held_error.take();
-                        if let Some(usage) = pending_usage.take()
-                            && !send(&event_tx, usage).await
-                        {
-                            break 'main;
-                        }
                         done_current = true;
                         if std::mem::take(&mut stopping) && !interrupted {
                             // The stopped turn's end: the thread lives on.

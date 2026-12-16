@@ -45,6 +45,9 @@ pub struct UsageUpdate {
     pub reported_cost_usd: Option<f64>,
     /// The counts are a growing counter snapshot, not a delta.
     pub cumulative: bool,
+    /// Provider counter identity when one session owns several counters
+    /// (Codex parent/child threads). `None` derives session:harness:model.
+    pub counter_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,16 +97,18 @@ impl UsageStore {
     pub fn record_sync(&self, update: &UsageUpdate) -> Result<RecordOutcome, String> {
         let digest = digest_for(update);
         let counter = update.cumulative.then(|| {
-            format!(
-                "{}:{}:{}",
-                update
-                    .session_id
-                    .as_deref()
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or(&update.chat_id),
-                update.harness,
-                pricing::normalize_model(update.model.as_deref().unwrap_or(""))
-            )
+            update.counter_id.clone().unwrap_or_else(|| {
+                format!(
+                    "{}:{}:{}",
+                    update
+                        .session_id
+                        .as_deref()
+                        .filter(|id| !id.is_empty())
+                        .unwrap_or(&update.chat_id),
+                    update.harness,
+                    pricing::normalize_model(update.model.as_deref().unwrap_or(""))
+                )
+            })
         });
         let now = Utc::now().timestamp_millis();
         let day = Utc
@@ -401,7 +406,9 @@ fn save_checkpoint(
 
 fn digest_for(update: &UsageUpdate) -> String {
     let mut hasher = Sha256::new();
-    let counter = if update.cumulative {
+    let counter = if let Some(counter) = update.counter_id.as_deref() {
+        counter
+    } else if update.cumulative {
         update
             .session_id
             .as_deref()
@@ -548,6 +555,7 @@ mod tests {
             },
             reported_cost_usd: None,
             cumulative: false,
+            counter_id: None,
         }
     }
 
@@ -689,6 +697,40 @@ mod tests {
         let basis: pricing::PriceBasis =
             serde_json::from_str(row.price_basis.as_deref().unwrap()).unwrap();
         assert_eq!(basis.kind, "reported");
+    }
+
+    #[test]
+    fn cumulative_counters_with_distinct_ids_do_not_mix() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = UsageStore::new(dir.path());
+        let mut parent = update("chat-t", "turn-1", "codex", "gpt-5");
+        parent.cumulative = true;
+        parent.session_id = Some("thread-parent".into());
+        parent.counter_id = Some("codex:thread:parent".into());
+        parent.tokens.output = Some(10);
+        assert_eq!(store.record_sync(&parent).unwrap(), RecordOutcome::Baseline);
+
+        let mut child = parent.clone();
+        child.session_id = Some("thread-parent".into());
+        child.counter_id = Some("codex:thread:child".into());
+        child.tokens.output = Some(5);
+        // A child thread's first cumulative snapshot is its own baseline, not
+        // a decrease of the parent's counter.
+        assert_eq!(store.record_sync(&child).unwrap(), RecordOutcome::Baseline);
+
+        child.turn_id = Some("turn-2".into());
+        child.tokens.output = Some(8);
+        let RecordOutcome::Inserted(row) = store.record_sync(&child).unwrap() else {
+            panic!("expected child delta");
+        };
+        assert_eq!(row.tokens.output, Some(3));
+
+        parent.turn_id = Some("turn-2".into());
+        parent.tokens.output = Some(14);
+        let RecordOutcome::Inserted(row) = store.record_sync(&parent).unwrap() else {
+            panic!("expected parent delta");
+        };
+        assert_eq!(row.tokens.output, Some(4));
     }
 
     #[test]

@@ -262,6 +262,7 @@ mod tests {
                 cache_creation_tokens: None,
                 reported_cost_usd: None,
                 cumulative: false,
+                counter_id: None,
             },
             AgentEvent::AvailableCommands {
                 commands: Vec::new(),

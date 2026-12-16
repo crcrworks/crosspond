@@ -238,6 +238,7 @@ mod tests {
             tokens,
             reported_cost_usd: None,
             cumulative: false,
+            counter_id: None,
         };
         assert!(matches!(
             store.record_sync(&update).unwrap(),

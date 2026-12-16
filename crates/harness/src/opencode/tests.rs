@@ -659,7 +659,12 @@ async fn v2_wire_streams_text_and_settles_on_execution_success() {
     );
     // Each step reports its own tokens; `session.usage.updated` follows with
     // the cumulative session totals, which must not read as occupancy.
-    let step = |wire: &TurnWire, message: &str, model: &str, tokens: Value, cumulative: Value| {
+    let step = |wire: &TurnWire,
+                message: &str,
+                model: &str,
+                tokens: Value,
+                cumulative: Value,
+                cost: f64| {
         wire.v2(
             "session.step.started",
             json!({
@@ -672,7 +677,7 @@ async fn v2_wire_streams_text_and_settles_on_execution_success() {
             "session.step.ended",
             json!({
                 "sessionID": "fixture", "assistantMessageID": message,
-                "finish": "stop", "cost": 0, "tokens": tokens,
+                "finish": "stop", "cost": cost, "tokens": tokens,
             }),
         );
         wire.v2(
@@ -704,6 +709,7 @@ async fn v2_wire_streams_text_and_settles_on_execution_success() {
         "long-context",
         json!({"input": 20, "output": 3, "reasoning": 0, "cache": {"read": 5, "write": 0}}),
         json!({"input": 30, "output": 5, "reasoning": 0, "cache": {"read": 5, "write": 0}}),
+        0.01,
     );
     // A step without reported usage is not an empty context.
     step(
@@ -712,6 +718,7 @@ async fn v2_wire_streams_text_and_settles_on_execution_success() {
         "long-context",
         json!({"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}),
         json!({"input": 30, "output": 5, "reasoning": 0, "cache": {"read": 5, "write": 0}}),
+        0.0,
     );
     // After compaction the next prompt is smaller; the totals keep climbing.
     step(
@@ -720,16 +727,17 @@ async fn v2_wire_streams_text_and_settles_on_execution_success() {
         "long-context",
         json!({"input": 4, "output": 1, "reasoning": 0, "cache": {"read": 0, "write": 0}}),
         json!({"input": 34, "output": 6, "reasoning": 0, "cache": {"read": 5, "write": 0}}),
+        0.0,
     );
     wire.v2(
         "session.execution.succeeded",
         json!({"sessionID": "fixture"}),
     );
 
-    let (status, text, usage, context_usage) =
+    let (status, text, usages, context_usage) =
         tokio::time::timeout(Duration::from_secs(5), async {
             let mut text = String::new();
-            let mut usage = None;
+            let mut usages = Vec::new();
             let mut context_usage = Vec::new();
             loop {
                 match wire.events.recv().await.unwrap().unwrap() {
@@ -737,15 +745,16 @@ async fn v2_wire_streams_text_and_settles_on_execution_success() {
                     AgentEvent::Usage {
                         input_tokens,
                         output_tokens,
+                        reported_cost_usd,
                         ..
                     } => {
-                        usage = Some((input_tokens, output_tokens));
+                        usages.push((input_tokens, output_tokens, reported_cost_usd));
                     }
                     AgentEvent::ContextUsage { tokens, window } => {
                         context_usage.push((tokens, window));
                     }
                     AgentEvent::Done { status, .. } => {
-                        return (status, text, usage, context_usage);
+                        return (status, text, usages, context_usage);
                     }
                     _ => {}
                 }
@@ -755,7 +764,16 @@ async fn v2_wire_streams_text_and_settles_on_execution_success() {
         .unwrap();
     assert_eq!(status, DoneStatus::Completed);
     assert_eq!(text, "PONG");
-    assert_eq!(usage, Some((4, 1)));
+    // Every step's own usage is kept, including the previously dropped
+    // intermediate steps and the step's reported cost.
+    assert_eq!(
+        usages,
+        vec![
+            (10, 2, None),
+            (20, 3, Some(0.01)),
+            (4, 1, None),
+        ]
+    );
     assert_eq!(
         context_usage,
         vec![
@@ -1699,16 +1717,17 @@ fn v2_frames_normalize_to_v1_payloads() {
     // A step's own usage reaches the engine as an assistant message.updated.
     let out = normalize_v2_frame(
         json!({"id":"evt_9","type":"session.step.ended","data":{
-            "sessionID":"ses_1","assistantMessageID":"msg_a","finish":"stop","cost":0,
+            "sessionID":"ses_1","assistantMessageID":"msg_a","finish":"stop","cost":0.5,
             "tokens":{"input":10,"output":2,"reasoning":0,"cache":{"read":0,"write":0}}}}),
         &mut tools,
     );
     assert_eq!(
         out,
         vec![json!({"type":"message.updated","properties":{
-            "info":{"sessionID":"ses_1","id":"usage","role":"assistant",
+            "info":{"sessionID":"ses_1","id":"msg_a","role":"assistant",
                     "tokens":{"input":10,"output":2,"reasoning":0,
-                              "cache":{"read":0,"write":0}}}}})]
+                              "cache":{"read":0,"write":0}},
+                    "cost":0.5}}})]
     );
     // Cumulative session totals are spend, not occupancy; malformed step
     // usage is dropped.
@@ -1743,8 +1762,9 @@ fn v2_frames_normalize_to_v1_payloads() {
     assert_eq!(
         out,
         vec![json!({"type":"message.updated","properties":{
-            "info":{"sessionID":"ses_2","id":"usage","role":"assistant",
+            "info":{"sessionID":"ses_2","id":"msg_b","role":"assistant",
                     "tokens":{"input":1,"output":2},
+                    "cost":0,
                     "providerID":"opencode","modelID":"long-context"}}})]
     );
     // A malformed model leaves the cached one in place.

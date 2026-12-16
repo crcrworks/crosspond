@@ -1180,6 +1180,7 @@ fn map_shim_frame(frame: &Value, interrupted: bool) -> Vec<AgentEvent> {
                     .and_then(Value::as_f64)
                     .filter(|cost| cost.is_finite() && *cost > 0.0),
                 cumulative: frame.get("cumulative").and_then(Value::as_bool).unwrap_or(false),
+                counter_id: None,
             }]
         }
         "turn" => {
@@ -1333,6 +1334,7 @@ mod tests {
                 cache_creation_tokens: Some(50),
                 reported_cost_usd: Some(0.25),
                 cumulative: false,
+                counter_id: None,
             }]
         );
     }

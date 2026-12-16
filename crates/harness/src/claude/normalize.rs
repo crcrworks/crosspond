@@ -100,6 +100,64 @@ fn aborted(f: &ResultFrame) -> bool {
 /// rate limit, an overloaded API, a full context window. The CLI's own
 /// `result` text says what happened ("Invalid API key · Fix external API
 /// key"); a status we recognize gets plainer wording in front of it.
+/// Claude's provider-reported cost, accepted only for list-price bases.
+/// `unknown`/`managed` (or absent) bases are discarded so the engine prices
+/// the turn from its own verified table instead. The per-result map is
+/// preferred; `total_cost_usd` is the fallback only when the selected model's
+/// `modelUsage` entry declares `costBasis: "list"`.
+fn reported_list_cost(f: &ResultFrame, model: Option<&str>) -> Option<f64> {
+    let sum_list = |entries: &std::collections::BTreeMap<String, Value>| -> Option<f64> {
+        let mut total = 0.0;
+        let mut found = false;
+        for entry in entries.values() {
+            let basis = entry
+                .get("costBasis")
+                .or_else(|| entry.get("cost_basis"))
+                .and_then(Value::as_str);
+            if basis != Some("list") {
+                continue;
+            }
+            if let Some(cost) = entry
+                .get("costUSD")
+                .or_else(|| entry.get("cost_usd"))
+                .and_then(Value::as_f64)
+                .filter(|cost| cost.is_finite() && *cost > 0.0)
+            {
+                total += cost;
+                found = true;
+            }
+        }
+        found.then_some(total)
+    };
+    if let Some(cost) = sum_list(&f.model_usage_since_last_result) {
+        return Some(cost);
+    }
+    let entry = model
+        .and_then(|model| {
+            f.model_usage.get(model).or_else(|| {
+                f.model_usage.values().find(|entry| {
+                    entry.get("canonicalModel").and_then(Value::as_str) == Some(model)
+                })
+            })
+        })
+        .or_else(|| {
+            (f.model_usage.len() == 1)
+                .then(|| f.model_usage.values().next())
+                .flatten()
+        })?;
+    let basis = entry
+        .get("costBasis")
+        .or_else(|| entry.get("cost_basis"))
+        .and_then(Value::as_str);
+    if basis != Some("list") {
+        return None;
+    }
+    // Only when there is no per-result breakdown; an entry's own costUSD may
+    // be cumulative, while total_cost_usd is the result line's bill for this
+    // invocation.
+    f.total_cost_usd.filter(|cost| cost.is_finite() && *cost > 0.0)
+}
+
 fn api_failure(f: &ResultFrame) -> Option<String> {
     let reason = f.terminal_reason.as_deref().unwrap_or("");
     let status = f.api_error_status;
@@ -1522,17 +1580,16 @@ impl Normalizer {
                         .then(|| f.model_usage.keys().next().cloned())
                         .flatten()
                 });
+                let reported_cost_usd = reported_list_cost(&f, model.as_deref());
                 let usage = AgentEvent::Usage {
                     input_tokens: f.usage.input_tokens,
                     output_tokens: f.usage.output_tokens,
                     model,
                     cached_input_tokens: f.usage.cache_read_input_tokens,
                     cache_creation_tokens: f.usage.cache_creation_input_tokens,
-                    // Claude reports a session-cumulative cost whose basis is
-                    // not always list price; the engine estimates from the
-                    // turn's tokens against its verified price table.
-                    reported_cost_usd: None,
+                    reported_cost_usd,
                     cumulative: false,
+                    counter_id: None,
                 };
                 let failure = (f.subtype == "success" && !interrupted && !aborted(&f))
                     .then(|| api_failure(&f))
@@ -3418,7 +3475,82 @@ mod context_tests {
                 cache_creation_tokens: Some(1800),
                 reported_cost_usd: None,
                 cumulative: false,
+                counter_id: None,
             } if model == "claude-sonnet-4-5"
         )));
+    }
+
+    #[test]
+    fn result_usage_accepts_list_basis_reported_cost_and_discards_unknown_basis() {
+        let mut normalizer = Normalizer::new();
+        let _ = normalizer.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","content":[],"usage":{"input_tokens":8,"output_tokens":12799}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        let events = normalizer.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.03813066,"usage":{"input_tokens":8,"output_tokens":12799,"cache_read_input_tokens":106711,"cache_creation_input_tokens":73821},"modelUsage":{"claude-haiku-5-5":{"contextWindow":1000000,"costUSD":0.03813066,"costBasis":"list"}},"model_usage_since_last_result":{"claude-haiku-5-5":{"costUSD":0.03813066,"costBasis":"list"}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Usage {
+                reported_cost_usd: Some(cost),
+                ..
+            } if (cost - 0.03813066).abs() < 1e-9
+        )), "expected list-basis reported cost: {events:?}");
+
+        let mut managed = Normalizer::new();
+        let _ = managed.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","content":[],"usage":{"input_tokens":8,"output_tokens":12799}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        let events = managed.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.5,"usage":{"input_tokens":8,"output_tokens":12799},"modelUsage":{"claude-haiku-5-5":{"contextWindow":1000000,"costUSD":0.5,"costBasis":"managed"}},"model_usage_since_last_result":{"claude-haiku-5-5":{"costUSD":0.5,"costBasis":"managed"}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Usage {
+                reported_cost_usd: None,
+                ..
+            }
+        )), "managed-basis reported cost must be discarded: {events:?}");
+
+        // Without a per-result breakdown, a list-basis modelUsage entry lets
+        // the result's total_cost_usd be accepted.
+        let mut fallback = Normalizer::new();
+        let _ = fallback.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","content":[],"usage":{"input_tokens":8,"output_tokens":12799}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        let events = fallback.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"result","subtype":"success","result":"ok","total_cost_usd":0.02,"usage":{"input_tokens":8,"output_tokens":12799},"modelUsage":{"claude-haiku-5-5":{"contextWindow":1000000,"costUSD":0.02,"costBasis":"list"}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Usage {
+                reported_cost_usd: Some(cost),
+                ..
+            } if (cost - 0.02).abs() < 1e-9
+        )), "list-basis total_cost_usd fallback failed: {events:?}");
     }
 }

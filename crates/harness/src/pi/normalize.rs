@@ -118,6 +118,7 @@ impl Normalizer {
                         cache_creation_tokens: opt("cacheWrite"),
                         reported_cost_usd: opt_cost(usage),
                         cumulative: false,
+                        counter_id: None,
                     });
                     events.push(AgentEvent::ContextUsage {
                         tokens: Some(uncached + cache_read + cache_write + output),
@@ -197,10 +198,27 @@ impl Normalizer {
     }
 }
 fn opt_cost(usage: &Value) -> Option<f64> {
-    ["costUsd", "cost_usd", "reportedCostUsd", "totalCostUsd"]
-        .iter()
-        .find_map(|key| usage.get(*key).and_then(Value::as_f64))
-        .filter(|cost| cost.is_finite() && *cost > 0.0)
+    // Pi documents usage.cost.total / totalFromProvider (plus its own
+    // per-bucket breakdown); some bridges expose flat cost keys. Accept both,
+    // preferring the provider-reported total when present.
+    let nested = usage.get("cost");
+    let candidates = [
+        nested.and_then(|cost| cost.get("totalFromProvider")),
+        nested.and_then(|cost| cost.get("total_from_provider")),
+        nested.and_then(|cost| cost.get("total")),
+        usage.get("totalFromProvider"),
+        usage.get("total_from_provider"),
+        usage.get("costUsd"),
+        usage.get("cost_usd"),
+        usage.get("reportedCostUsd"),
+        usage.get("totalCostUsd"),
+        nested.filter(|cost| cost.is_number()),
+    ];
+    candidates
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .find(|cost| cost.is_finite() && *cost > 0.0)
 }
 
 pub(super) fn string<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -289,7 +307,14 @@ mod tests {
                     "output": 30,
                     "cacheRead": 4000,
                     "cacheWrite": 500,
-                    "costUsd": 0.0125
+                    "cost": {
+                        "input": 0.00036,
+                        "output": 0.00045,
+                        "cacheRead": 0.0012,
+                        "cacheWrite": 0.001875,
+                        "total": 0.003885,
+                        "totalFromProvider": 0.0125
+                    }
                 }
             }
         }));
@@ -301,6 +326,7 @@ mod tests {
             cache_creation_tokens: Some(500),
             reported_cost_usd: Some(0.0125),
             cumulative: false,
+            counter_id: None,
         }));
         // Context occupancy still includes the cached prompt and reply.
         assert!(events.contains(&AgentEvent::ContextUsage {

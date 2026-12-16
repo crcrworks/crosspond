@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -78,9 +78,9 @@ pub(super) struct Runner {
     /// The first user message of the opening prompt is not a delivery.
     initial_message: bool,
     seen_messages: HashSet<String>,
-    /// Last cumulative cost reported by Muse, so each usage event carries its
-    /// delta rather than re-reporting the session's whole spend.
-    last_cumulative_cost_usd: f64,
+    /// Cumulative-cost baselines by session id, shared across the per-run
+    /// Runner instances of one harness.
+    cost_baselines: Arc<Mutex<HashMap<String, f64>>>,
     pub input: Option<Arc<Input>>,
     dialogs: JoinSet<()>,
     questions: HashMap<String, AbortHandle>,
@@ -102,6 +102,7 @@ impl Runner {
         tx: mpsc::Sender<Result<AgentEvent, HarnessError>>,
         request: RunRequest,
         read_only: bool,
+        cost_baselines: Arc<Mutex<HashMap<String, f64>>>,
     ) -> Self {
         let client = host.client();
         let root = workspace_root(Path::new(&request.cwd));
@@ -124,7 +125,7 @@ impl Runner {
             deliveries: VecDeque::new(),
             initial_message: true,
             seen_messages: HashSet::new(),
-            last_cumulative_cost_usd: 0.0,
+            cost_baselines,
             input: None,
             dialogs: JoinSet::new(),
             questions: HashMap::new(),
@@ -671,10 +672,16 @@ impl Runner {
                     .pointer("/cumulative/cost/usd")
                     .and_then(Value::as_f64)
                     .filter(|cost| cost.is_finite() && *cost >= 0.0);
+                let session_key = if self.session.is_empty() {
+                    self.request
+                        .resume
+                        .clone()
+                        .unwrap_or_else(|| "default".into())
+                } else {
+                    self.session.clone()
+                };
                 let reported_cost = cumulative_cost.and_then(|current| {
-                    let delta = (current - self.last_cumulative_cost_usd).max(0.0);
-                    self.last_cumulative_cost_usd = self.last_cumulative_cost_usd.max(current);
-                    (delta > 0.0).then_some(delta)
+                    reported_cost_delta(&self.cost_baselines, &session_key, current)
                 });
                 let model = params["modelId"]
                     .as_str()
@@ -689,6 +696,7 @@ impl Runner {
                     cache_creation_tokens: cache_write,
                     reported_cost_usd: reported_cost,
                     cumulative: false,
+                    counter_id: None,
                 })
                 .await?;
             }
@@ -1131,6 +1139,25 @@ fn session_mcp_config(
     Some(json!({ "mcpServers": servers }))
 }
 
+/// Convert a cumulative provider cost into the delta since the last observation
+/// for `session`. The map is shared by the harness across runs, so resuming a
+/// session continues from its previous cumulative cost instead of reporting
+/// the whole session again.
+fn reported_cost_delta(
+    baselines: &Mutex<HashMap<String, f64>>,
+    session: &str,
+    current: f64,
+) -> Option<f64> {
+    if !current.is_finite() || current < 0.0 {
+        return None;
+    }
+    let mut baselines = baselines.lock().unwrap_or_else(|e| e.into_inner());
+    let previous = baselines.get(session).copied().unwrap_or(0.0);
+    let delta = (current - previous).max(0.0);
+    baselines.insert(session.to_owned(), current.max(previous));
+    (delta > 0.0).then_some(delta)
+}
+
 #[cfg(test)]
 mod session_mcp_tests {
     use super::*;
@@ -1170,5 +1197,28 @@ mod session_mcp_tests {
         );
         let only = session_mcp_config(None, &[extra], true).unwrap();
         assert_eq!(only["mcpServers"].as_object().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn reported_cost_delta_survives_a_new_runner_for_the_same_session() {
+        let baselines = Mutex::new(HashMap::new());
+        assert_eq!(
+            reported_cost_delta(&baselines, "session-1", 0.0033248),
+            Some(0.0033248)
+        );
+        // A resumed run (new Runner, same shared map/session) reports only the
+        // increment over the session's prior cumulative cost.
+        assert_eq!(
+            reported_cost_delta(&baselines, "session-1", 0.003592512)
+                .map(|delta| (delta - (0.003592512 - 0.0033248)).abs() < 1e-12),
+            Some(true)
+        );
+        // A different session starts from zero, and a stale lower snapshot
+        // never reports negative spend.
+        assert_eq!(
+            reported_cost_delta(&baselines, "session-2", 0.002),
+            Some(0.002)
+        );
+        assert_eq!(reported_cost_delta(&baselines, "session-2", 0.001), None);
     }
 }

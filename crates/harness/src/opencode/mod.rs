@@ -2380,7 +2380,9 @@ async fn run_session(session: Session) {
     // A stop the server never acknowledged: the turn may still be running,
     // so the runtime is torn down and the stop reported only once it is gone.
     let mut stop_teardown = false;
-    let mut pending_usage: Option<AgentEvent> = None;
+    // One entry per assistant message (replaced if that message updates
+    // again, accumulated across distinct messages/steps of a turn).
+    let mut pending_usage: Vec<(String, AgentEvent)> = Vec::new();
     let mut done_sent = false;
 
     // Post-abort grace: the abort endpoint promised an idle; if it never
@@ -2398,12 +2400,14 @@ async fn run_session(session: Session) {
                 continue $label;
             }
             turn.active = false;
-            if let Some(usage) = pending_usage.take()
-                && !interrupt_requested
-                && !stopping
-                && !send(&event_tx, usage).await
-            {
-                break $label;
+            let usages = std::mem::take(&mut pending_usage);
+            for (_, usage) in usages {
+                if interrupt_requested || stopping {
+                    break;
+                }
+                if !send(&event_tx, usage).await {
+                    break $label;
+                }
             }
             if interrupt_requested || stopping {
                 settle_children(&mut children, &event_tx, DoneStatus::Interrupted).await;
@@ -3225,6 +3229,7 @@ fn usage_from_info(info: &Value) -> Option<AgentEvent> {
         cache_creation_tokens: tokens.pointer("/cache/write").and_then(Value::as_u64),
         reported_cost_usd: reported_cost,
         cumulative: false,
+        counter_id: None,
     })
 }
 
@@ -3746,7 +3751,7 @@ struct BusCtx<'a> {
     pending_spawns: &'a mut VecDeque<PendingSpawn>,
     unbound_children: &'a mut HashMap<String, String>,
     turn: &'a mut TurnState,
-    pending_usage: &'a mut Option<AgentEvent>,
+    pending_usage: &'a mut Vec<(String, AgentEvent)>,
     context_windows: &'a HashMap<String, u64>,
     /// Permission/question ids already handled (a reconnect re-lists them).
     seen_requests: &'a mut std::collections::HashSet<String>,
@@ -4041,7 +4046,14 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                         return BusOutcome::ConsumerGone;
                     }
                     if let Some(usage) = usage_from_info(info) {
-                        *pending_usage = Some(usage);
+                        if let Some((_, existing)) = pending_usage
+                            .iter_mut()
+                            .find(|(id, _)| id == message)
+                        {
+                            *existing = usage;
+                        } else {
+                            pending_usage.push((message.to_owned(), usage));
+                        }
                     }
                 }
                 let events = replay_pending(main_feed, message, true, turn);
@@ -5228,11 +5240,17 @@ fn normalize_v2_frame_with_session_models(
             // is what the 1.x assistant message carried. The frame omits the
             // model, so the session's latest step supplies it and the
             // advertised context limit resolves.
+            let message_id = data
+                .get("assistantMessageID")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .unwrap_or("usage");
             let mut info = json!({
                 "sessionID": session(),
-                "id": "usage",
+                "id": message_id,
                 "role": "assistant",
                 "tokens": tokens,
+                "cost": data.get("cost").cloned().unwrap_or(Value::Null),
             });
             if let Some(model) = data
                 .get("sessionID")
@@ -5802,6 +5820,7 @@ mod context_tests {
                 cache_creation_tokens: Some(500),
                 reported_cost_usd: Some(0.015),
                 cumulative: false,
+                counter_id: None,
             })
         );
         let mut zero = info.clone();

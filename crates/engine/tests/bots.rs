@@ -93,6 +93,7 @@ impl Harness for Recorder {
                 cache_creation_tokens: Some(500),
                 reported_cost_usd: None,
                 cumulative: false,
+                counter_id: None,
             }),
             Ok(AgentEvent::Done {
                 status: DoneStatus::Completed,

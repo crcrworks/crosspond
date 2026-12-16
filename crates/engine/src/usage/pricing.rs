@@ -121,6 +121,100 @@ const RATE_GROK: Rates = Rates {
     cache_write: None,
     output: 15.0,
 };
+const RATE_SONNET_5_5: Rates = Rates {
+    input: 2.0,
+    cached_input: 0.10,
+    cache_write: Some(2.50),
+    output: 10.0,
+};
+const RATE_OPUS_5_5: Rates = Rates {
+    input: 4.0,
+    cached_input: 0.40,
+    cache_write: Some(5.0),
+    output: 20.0,
+};
+const RATE_OPUS_4_5: Rates = Rates {
+    input: 5.0,
+    cached_input: 0.50,
+    cache_write: Some(6.25),
+    output: 25.0,
+};
+const RATE_HAIKU_5_5: Rates = Rates {
+    input: 0.10,
+    cached_input: 0.01,
+    cache_write: Some(0.125),
+    output: 0.50,
+};
+const RATE_HAIKU_5_5_LONG: Rates = Rates {
+    input: 0.50,
+    cached_input: 0.05,
+    cache_write: Some(0.625),
+    output: 2.50,
+};
+const RATE_FABLE_5: Rates = Rates {
+    input: 10.0,
+    cached_input: 0.25,
+    cache_write: Some(12.50),
+    output: 50.0,
+};
+const RATE_GPT_5_6_SOL_PROMO: Rates = Rates {
+    input: 4.0,
+    cached_input: 0.40,
+    cache_write: None,
+    output: 20.0,
+};
+const RATE_GPT_5_6_SOL: Rates = Rates {
+    input: 5.0,
+    cached_input: 0.50,
+    cache_write: None,
+    output: 30.0,
+};
+const CHANGE_GPT_5_6_SOL: &[ScheduledChange] = &[ScheduledChange {
+    on: "2026-12-01",
+    rates: RATE_GPT_5_6_SOL,
+}];
+const RATE_GPT_5_6_TERRA: Rates = Rates {
+    input: 2.0,
+    cached_input: 0.20,
+    cache_write: None,
+    output: 12.0,
+};
+const RATE_GPT_5_6_LUNA: Rates = Rates {
+    input: 0.20,
+    cached_input: 0.02,
+    cache_write: None,
+    output: 1.20,
+};
+const RATE_GEMINI_4_NEON: Rates = Rates {
+    input: 3.0,
+    cached_input: 0.30,
+    cache_write: None,
+    output: 15.0,
+};
+const RATE_GEMINI_4_CARBON: Rates = Rates {
+    input: 4.0,
+    cached_input: 0.20,
+    cache_write: None,
+    output: 20.0,
+};
+const RATE_GEMINI_4_HYDROGEN: Rates = Rates {
+    input: 1.50,
+    cached_input: 0.15,
+    cache_write: None,
+    output: 7.50,
+};
+const RATE_GROK_4_5: Rates = Rates {
+    input: 2.0,
+    cached_input: 0.50,
+    cache_write: None,
+    output: 6.0,
+};
+const RATE_GROK_4_7_LONG: Rates = Rates {
+    input: 4.0,
+    cached_input: 1.0,
+    cache_write: None,
+    output: 12.0,
+};
 
 /// List prices verified against the providers' published pricing pages.
 /// Keep `verified` in step with the source page when a rate is checked.
@@ -201,6 +295,147 @@ pub const PRICES: &[PriceEntry] = &[
         source: "https://docs.x.ai/docs/models",
         verified: "2026-12-16",
         long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "anthropic",
+        model: "claude-sonnet-5-5",
+        rates: RATE_SONNET_5_5,
+        source: "https://www.anthropic.com/pricing",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        rates: RATE_OPUS_5_5,
+        source: "https://www.anthropic.com/pricing",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "anthropic",
+        model: "claude-opus-4-5",
+        rates: RATE_OPUS_4_5,
+        source: "https://www.anthropic.com/pricing",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "anthropic",
+        model: "claude-haiku-5-5",
+        rates: RATE_HAIKU_5_5,
+        source: "https://www.anthropic.com/pricing",
+        verified: "2026-12-16",
+        long_context: Some(LongContext {
+            threshold_tokens: 100_000,
+            rates: RATE_HAIKU_5_5_LONG,
+        }),
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "anthropic",
+        model: "claude-fable-5",
+        rates: RATE_FABLE_5,
+        source: "https://www.anthropic.com/pricing",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "openai",
+        model: "gpt-5.6-sol",
+        rates: RATE_GPT_5_6_SOL_PROMO,
+        source: "https://openai.com/api/pricing/",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: CHANGE_GPT_5_6_SOL,
+    },
+    PriceEntry {
+        provider: "openai",
+        model: "gpt-5.6",
+        rates: RATE_GPT_5_6_SOL_PROMO,
+        source: "https://openai.com/api/pricing/",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: CHANGE_GPT_5_6_SOL,
+    },
+    PriceEntry {
+        provider: "openai",
+        model: "gpt-5.6-terra",
+        rates: RATE_GPT_5_6_TERRA,
+        source: "https://openai.com/api/pricing/",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "openai",
+        model: "gpt-5.6-luna",
+        rates: RATE_GPT_5_6_LUNA,
+        source: "https://openai.com/api/pricing/",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "google",
+        model: "gemini-4",
+        rates: RATE_GEMINI_4_CARBON,
+        source: "https://ai.google.dev/gemini-api/docs/pricing",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "google",
+        model: "gemini-4-neon",
+        rates: RATE_GEMINI_4_NEON,
+        source: "https://ai.google.dev/gemini-api/docs/pricing",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "google",
+        model: "gemini-4-carbon",
+        rates: RATE_GEMINI_4_CARBON,
+        source: "https://ai.google.dev/gemini-api/docs/pricing",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "google",
+        model: "gemini-4-hydrogen",
+        rates: RATE_GEMINI_4_HYDROGEN,
+        source: "https://ai.google.dev/gemini-api/docs/pricing",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "xai",
+        model: "grok-4.5",
+        rates: RATE_GROK_4_5,
+        source: "https://docs.x.ai/docs/models",
+        verified: "2026-12-16",
+        long_context: None,
+        changes: &[],
+    },
+    PriceEntry {
+        provider: "xai",
+        model: "grok-4.7",
+        rates: RATE_GROK_4_5,
+        source: "https://docs.x.ai/docs/models",
+        verified: "2026-12-16",
+        long_context: Some(LongContext {
+            threshold_tokens: 200_000,
+            rates: RATE_GROK_4_7_LONG,
+        }),
         changes: &[],
     },
 ];
@@ -487,6 +722,44 @@ mod tests {
         assert!((short.cost_usd.unwrap() - 0.45).abs() < 1e-9);
         assert!((long.cost_usd.unwrap() - 1.50).abs() < 1e-9);
         assert!(long.basis.long_context);
+    }
+
+    #[test]
+    fn fixture_models_are_priced_and_real_scheduled_change_applies() {
+        for model in [
+            "claude-haiku-5-5",
+            "claude-sonnet-5-5",
+            "claude-opus-5-5",
+            "gpt-5.6-sol",
+            "gemini-4-neon",
+            "grok-4.5",
+        ] {
+            let priced = price(
+                "claude-code",
+                Some(model),
+                "2026-12-16",
+                &tokens(1000, 0, 0, 100),
+                None,
+            );
+            assert!(priced.cost_usd.is_some(), "{model} must be priced: {priced:?}");
+        }
+        let before = price(
+            "codex",
+            Some("gpt-5.6-sol"),
+            "2026-11-30",
+            &tokens(1_000_000, 0, 0, 0),
+            None,
+        );
+        let after = price(
+            "codex",
+            Some("gpt-5.6-sol"),
+            "2026-12-01",
+            &tokens(1_000_000, 0, 0, 0),
+            None,
+        );
+        assert!((before.cost_usd.unwrap() - 4.0).abs() < 1e-9);
+        assert!((after.cost_usd.unwrap() - 5.0).abs() < 1e-9);
+        assert_eq!(after.basis.effective_on.as_deref(), Some("2026-12-01"));
     }
 
     #[test]
