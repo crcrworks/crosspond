@@ -350,6 +350,117 @@ local answers: { [string]: (arg: any) -> any } = {
 			},
 		})
 	end,
+	-- Settings → Workflow (issue #642): templates and the role names they ask
+	-- for, with no subbots or models of their own.
+	["workflows.list"] = function()
+		return settled({
+			templates = {
+				{
+					id = "development",
+					title = "Development",
+					entry = "implement",
+					terminal = "done",
+					stages = { "implement", "review", "fix", "merge-proposal", "done" },
+					bundled = true,
+					contracts = {
+						{ stage = "implement", role = "implementer", produces = { "change" }, judged = false, fanout = false },
+						{ stage = "review", role = "reviewer", produces = { "verdict" }, judged = true, fanout = false },
+					},
+				},
+			},
+			rejected = {},
+		})
+	end,
+	["roles.list"] = function(arg: any)
+		if type(arg) == "table" and type(arg.bot) == "string" and arg.bot ~= "" then
+			return settled({
+				roles = {
+					{ role = "implementer", templates = { "development" }, botId = arg.bot },
+					{ role = "reviewer", templates = { "development" }, botId = arg.bot },
+				},
+			})
+		end
+		return settled({
+			roles = {
+				{ role = "implementer", templates = { "development" }, subbotId = "s1" },
+				{ role = "reviewer", templates = { "development" } },
+			},
+		})
+	end,
+	-- Settings → Preset (issue #642): the bundled Development recipe and one
+	-- editable copy, with a previewed apply to a chosen bot.
+	["presets.list"] = function()
+		return settled({
+			presets = {
+				{
+					id = "development",
+					name = "Development",
+					description = "The Development recipe: implement with the implementer subbot and review with the reviewer subbot.",
+					roles = {
+						{ role = "implementer", subbotId = "implementer" },
+						{ role = "reviewer", subbotId = "reviewer" },
+					},
+					bundled = true,
+				},
+				{
+					id = "my-recipe",
+					name = "My recipe",
+					description = "My own combination.",
+					backend = { harness = "claude-code", model = "sonnet-5" },
+					threads = { model = { harness = "pi", model = "plan" }, readOnly = true },
+					roles = { { role = "implementer", subbotId = "s1", model = { harness = "claude-code", model = "opus-4.5" } } },
+					bundled = false,
+				},
+			},
+		})
+	end,
+	["presets.preview_apply"] = function(arg: any)
+		local preset = if type(arg) == "table" then arg.preset else nil
+		local bot = if type(arg) == "table" then arg.bot else nil
+		return settled({
+			presetId = preset,
+			botId = bot,
+			hasChanges = true,
+			changes = {
+				{
+					item = "role",
+					role = "implementer",
+					changed = true,
+					status = "changed",
+					before = { subbotId = nil, model = nil },
+					after = { subbotId = "implementer", model = nil },
+				},
+			},
+		})
+	end,
+	["presets.apply"] = function(arg: any)
+		local preset = if type(arg) == "table" then arg.preset else nil
+		local bot = if type(arg) == "table" then arg.bot else nil
+		return settled({
+			presetId = preset,
+			presetName = "Development",
+			botId = bot,
+			hasChanges = true,
+			changes = {
+				{
+					item = "role",
+					role = "implementer",
+					changed = true,
+					status = "changed",
+					before = { subbotId = nil, model = nil },
+					after = { subbotId = "implementer", model = nil },
+				},
+			},
+			bot = { id = bot, name = bot },
+		})
+	end,
+	["presets.duplicate"] = function(arg: any)
+		local preset = if type(arg) == "table" then arg.preset else ""
+		return settled({ id = `{preset}-copy`, name = "Development copy", bundled = false, roles = {} })
+	end,
+	["presets.delete"] = function()
+		return settled({ deleted = true })
+	end,
 	["settings.engine"] = function(arg: any)
 		local m = arg.method
 		if string.sub(m, 1, 3) == "Set" then
