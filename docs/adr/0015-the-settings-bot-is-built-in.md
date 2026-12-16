@@ -75,8 +75,8 @@ two writers for one row: the later device's seed replaced the other's
 device's Settings and its turns were routed there.
 
 The row is still **one per profile and still id `settings`** — the id is what
-the MCP tools, the settings surface, deletion refusal and the bot inbox are
-gated on — but it is stored under a **device-scoped row key** (`settings@<device>`).
+the MCP tools, the settings surface and deletion refusal are gated on — but it
+is stored under a **device-scoped row key** (`settings@<device>`).
 `read_bots`/`bot` show a device only its own row; a legacy plain `settings` row
 is migrated to its owner's key on boot. A row another device's sync replaced is
 seeded again from this device's home and its existing Settings conversation,
@@ -89,12 +89,11 @@ unchanged: they sync as before and are not scoped, and a peer replica's
 Settings row is never merged into or used as a fallback for this device's
 (issue #616).
 
-The Settings bot's **background inbox chat id** is device-scoped too
-(`bot-inbox-settings@<device>`, issue #603). The legacy unscoped
-`bot-inbox-settings` chat on the device whose Settings row owns it is migrated
-to that id with its transcript; another device's legacy row is left for its
-owner. `bot_of_inbox_chat` understands the device suffix, so the chat still
-classifies as the one `settings` bot's background chat.
+**Amendment (2026-12-16, issue #699):** background inbox chats were retired
+(ADR 0088). The former device-scoped Settings inbox id and its migration are
+gone; an existing `bot-inbox-settings` or `bot-inbox-settings@<device>` row is
+reclassified as an ordinary user-facing chat on workspace open, preserving its
+transcript, like every other retired background chat.
 
 A thin phone viewer (the engine-free client) solves the device id from
 `/direct/self`'s `hostDeviceId` over its pinned link, caches it with its

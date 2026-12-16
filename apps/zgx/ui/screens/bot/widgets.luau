@@ -4,8 +4,8 @@
 --
 -- The widgets that current data can draw honestly:
 --
---   kpi          counts and states of active threads, chats, background work,
---                tasks and automations; each cell opens the thing it counts
+--   kpi          counts and states of active threads, chats, tasks and
+--                automations; each cell opens the thing it counts
 --                when there is somewhere natural to go
 --   tasks        the bot's tasks as the five-column Kanban board
 --   automations  a summary of what wakes the bot, next run, and last result
@@ -331,10 +331,6 @@ local function day_start(now: number): number
 	return os.time({ year = d.year, month = d.month, day = d.day, hour = 0, min = 0, sec = 0 })
 end
 
-local function active_chat_status(s: string?): boolean
-	return s == "working" or s == "waiting" or s == "input" or s == "approval"
-end
-
 -- The bot's conversations as the KPI counts them: its person-facing chats
 -- without the ones that still have nothing said in them (issue #672's rule,
 -- kept here so this widget does not depend on that branch).
@@ -440,7 +436,6 @@ local function kpi_widget(
 			return {
 				threads = { active = 0, working = 0, input = 0, chat = nil, title = "" },
 				chats = { count = 0, unread = 0, today = 0, first = nil },
-				background = { active = 0, exists = false, chat = nil },
 				tasks = { total = 0, open = 0, progress = 0, waiting = 0, done = 0 },
 				automations = { total = 0, active = 0, stopped = 0, next = locale.s("bot_dashboard.widgets.no_next") },
 			}
@@ -472,9 +467,6 @@ local function kpi_widget(
 				today += 1
 			end
 		end
-
-		local bg = sections.background_of(b)
-		local bg_active = if bg ~= nil and active_chat_status(bg.status) then 1 else 0
 
 		local tasks = sections.tasks_of_bot(b)
 		local open, progress, waiting, done = 0, 0, 0, 0
@@ -519,7 +511,6 @@ local function kpi_widget(
 				title = if first_thread then first_thread.title else "",
 			},
 			chats = { count = #chats, unread = unread, today = today, first = chats[1] },
-			background = { active = bg_active, exists = bg ~= nil, chat = bg },
 			tasks = { total = #tasks, open = open, progress = progress, waiting = waiting, done = done },
 			automations = { total = #automations, active = auto_active, stopped = auto_stopped, next = next_word },
 		}
@@ -576,25 +567,6 @@ local function kpi_widget(
 					local c = m:peek().chats.first
 					if c then
 						opening_chat(c.id, c.title or "")
-					end
-				end,
-			},
-			kpi_cell {
-				id = "bot-dashboard-kpi-background",
-				title = locale.s("bot_dashboard.widgets.kpi.background"),
-				number = function(): string
-					return tostring(m:get().background.active)
-				end,
-				unit = function(): string
-					return locale.s("bot_dashboard.widgets.kpi.background_unit")
-				end,
-				sub = function(): string
-					return locale.s("bot_dashboard.widgets.kpi.background_sub")
-				end,
-				on_click = function()
-					local bg = m:peek().background.chat
-					if bg then
-						opening_chat(bg.id, bg.title or "")
 					end
 				end,
 			},

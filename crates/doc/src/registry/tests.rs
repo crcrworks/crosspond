@@ -565,6 +565,53 @@ fn a_host_with_only_a_foreign_plain_settings_row_reads_none() {
     assert!(host.row_exists(KIND_BOTS, zeron_proto::SETTINGS_BOT_ID));
 }
 
+/// Issue #699: a retired background inbox row (`bot-inbox-*` or a stored
+/// `botChatKind = "background"`) is reclassified as an ordinary user-facing
+/// chat on open, preserving its id, title, transcript row and archived state.
+/// Idempotent.
+#[test]
+fn retired_background_chats_become_ordinary_user_facing_chats() {
+    let mut doc = RegistryDoc::new("host");
+    let mut row = |id: &str, kind: Option<&str>, archived: bool| {
+        let mut set = fields([
+            ("id", json!(id)),
+            ("deviceId", json!("host")),
+            ("title", json!("Background")),
+            ("archived", json!(archived)),
+            ("createdAt", json!(1_000)),
+            ("botId", json!("ada")),
+        ]);
+        if let Some(kind) = kind {
+            set.insert("botChatKind".into(), json!(kind));
+        }
+        doc.write(KIND_CHATS, id, OpKind::Upsert, set);
+    };
+    row("bot-inbox-ada", Some("background"), false);
+    row("bot-inbox-ada-archived", None, true);
+    row("bot-inbox-other", Some("thread"), false);
+    row("ada-chat", Some("chat"), false);
+
+    assert_eq!(doc.migrate_retired_bot_background_chats(), 2);
+    assert_eq!(
+        doc.chat("bot-inbox-ada").unwrap().unwrap().bot_chat_kind,
+        Some(zeron_proto::BotChatKind::Chat)
+    );
+    let archived = doc.chat("bot-inbox-ada-archived").unwrap().unwrap();
+    assert_eq!(archived.bot_chat_kind, Some(zeron_proto::BotChatKind::Chat));
+    assert!(archived.archived, "the archived state is preserved");
+    assert_eq!(archived.title.as_deref(), Some("Background"));
+    assert_eq!(
+        doc.chat("bot-inbox-other").unwrap().unwrap().bot_chat_kind,
+        Some(zeron_proto::BotChatKind::Thread),
+        "a thread is not a background inbox"
+    );
+    assert_eq!(
+        doc.migrate_retired_bot_background_chats(),
+        0,
+        "idempotent once reclassified"
+    );
+}
+
 /// Stand-in for the server: applies every pushable batch from `docs` to a row
 /// table with the SAME merge fn, acks, and broadcasts merged rows to all.
 fn server_round(

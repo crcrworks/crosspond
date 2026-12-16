@@ -15,8 +15,7 @@
 --   Automations { bot = fn }
 --
 -- The rows are read again as the bot's own chats move (`account/automations`),
--- never on a timer; no chat is required — since issue #425's Phase 3 a bot's
--- automations run in its background chat and the pane reads them by the bot.
+-- never on a timer; no chat is required — the pane reads them by the bot.
 
 local ds = require("@ds")
 local badge = require("@ds/badge")

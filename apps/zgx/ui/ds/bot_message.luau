@@ -23,7 +23,7 @@
 -- The outbound half (issue #580) is the same card with `sent`: mail this
 -- conversation's bot sent another bot. Its header says `Sent to Pond`, and a
 -- quiet link under its words opens the chat it went to — including the target's
--- hidden background chat, which has no sidebar row of its own.
+-- chat the exchange happened in.
 
 local Markdown = require("@self/markdown")
 local control = require("@self/control")

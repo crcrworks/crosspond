@@ -334,8 +334,10 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
         }
         super::MESSAGE_BOT => {
             "Write to one other bot in one of its chats (`bot` / `name`, `chat`), in `text`. A \
-             one-to-one delegation defaults to this, not a collaboration thread; a new `chat` id \
-             makes that chat. Returns at once: the answer comes later as a `[reply from …]` turn. \
+             one-to-one delegation defaults to this, not a collaboration thread; with no `chat` a \
+             new user-facing chat of that bot is opened and its `chatId` returned — pass it as \
+             `chat` on follow-ups. A new `chat` id with `createChat` makes that chat. Returns at \
+             once: the answer comes later as a `[reply from …]` turn. \
              Pass `reply` when answering, `expects_reply` to ask for a durable answer, and \
              `expectation_id` to close the wait a `[reply requested: …]` block names. A thread \
              (`start_collaboration`) is for several bots or the person following along."
@@ -1478,6 +1480,10 @@ mod tests {
         assert!(
             text.contains("one-to-one delegation defaults to this"),
             "the compact text keeps the chat-first default: {text}"
+        );
+        assert!(
+            text.contains("with no `chat` a new user-facing chat"),
+            "the compact text says the default opens a chat: {text}"
         );
         assert!(
             !text.contains("belongs in a collaboration thread"),

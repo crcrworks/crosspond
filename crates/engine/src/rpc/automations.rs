@@ -94,10 +94,9 @@ impl EngineRpc {
         // The chat it is made in, when one made it: it is where the card lives
         // and where its runs work (issue #268), so the row carries it rather
         // than leaving the anchor to whichever call happens next. No chat means
-        // an automation the Dashboard made, or one a bot set up in its
-        // background chat (issue #425, Phase 3): it has no card and no
-        // transcript, and its runs work in the bot's background chat — so
-        // nothing here opens a chat on the person's behalf.
+        // an automation made from the Dashboard: it has no card, and its runs
+        // use an existing user-facing chat of the bot (or fire nothing when the
+        // bot has none) — nothing here opens a chat on the person's behalf.
         let anchor = p.chat_id;
         // A row's anchor is a chat this bot runs as itself in, on this device:
         // a card in a chat that is not the bot's would say a run happened
@@ -108,7 +107,7 @@ impl EngineRpc {
                 .chat(&chat_id)
                 .map_err(failed)?
                 .ok_or_else(|| RpcError::Failed(format!("no such chat: {chat_id}")))?;
-            if !chat.is_bot_own_chat_of(&bot) {
+            if !chat.is_bot_user_chat_of(&bot) {
                 return Err(RpcError::Failed(format!(
                     "chat {chat_id} is not a chat of bot {}",
                     bot.id

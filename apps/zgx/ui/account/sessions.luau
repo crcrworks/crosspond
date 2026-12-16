@@ -27,8 +27,7 @@
 --                          workflow's review thread is under the implement
 --                          thread, issue #374), each once, a cycle ended
 --   sessions.chat_for_bot(bot)  a chat the bot actually has — a chat the
---                          person talks to it in, else its background chat
---                          (issue #425's Phase 3), else "" — for a read that
+--                          person talks to it in, else "" — for a read that
 --                          needs a chat and must not key on the legacy
 --                          `conversation` field
 --   sessions.archive(id), sessions.unarchive(id)
@@ -513,8 +512,8 @@ end
 
 -- A chat `bot` actually has, for a read that needs one: a chat the person talks
 -- to it in (the most recently moved one), else the chat its row still names as
--- its legacy conversation, else its background chat when this device has
--- brought it, else "". A bot may have no `conversation` at all since issue
+-- its legacy conversation, else "". A bot may have no `conversation` at all
+-- since issue
 -- #425's Phase 3 — `CreateBot` makes none and `OpenBotConversation` refuses —
 -- so keying such a read on that field alone reads the wrong chat (or none);
 -- but a row written before `botKind` existed still has only that chat, and it
@@ -555,14 +554,6 @@ function M.chat_for_bot(bot: string?): string
 				if c.id == legacy then
 					return legacy :: string
 				end
-			end
-		end
-	end
-	local inbox = `bot-inbox-{bot}`
-	for _, list in { now.chats or {}, now.archived or {} } do
-		for _, c in list do
-			if c.id == inbox or c.id:sub(1, #inbox + 1) == `{inbox}@` then
-				return c.id
 			end
 		end
 	end

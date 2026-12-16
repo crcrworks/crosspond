@@ -483,11 +483,8 @@ end)
 -- A bot's chats are the ones the *person* talks to it in (issue #180, and
 -- issue #425's Phase 3): every chat of its with `bot_kind = "chat"`, newest
 -- moved first, and no "main conversation" among them — the row is the bot, and
--- what a click on it opens is its Dashboard (`/bot/:id`). Its background chat
--- (where scheduled work, mail, mentions and thread results run) is not one:
--- the engine marks it `bot_kind = "background"`, and it takes no row, because
--- the person does not talk to the bot there and reading it would be a
--- transcript of machinery. Threads are execution internals too: not a row of
+-- what a click on it opens is its Dashboard (`/bot/:id`). Threads are
+-- execution internals too: not a row of
 -- this tree or of the person's list anywhere (issue #211); what one does is
 -- read in the chat that started it.
 --
@@ -548,9 +545,8 @@ local bots = ui.computed(function(): { any }
 		-- `bot_kind` of "chat" — each hanging under the row, in the list's own
 		-- order. A bot-owned chat with no kind is a row written before a bot
 		-- could have more than one chat: only the one its row names is a chat
-		-- the person talks in, and that is read here too. A "thread" or a
-		-- "background" chat is never one — a legacy thread would otherwise be
-		-- listed as a conversation, and the background chat is machinery. A
+		-- the person talks in, and that is read here too. A "thread" is never
+		-- one — a legacy thread would otherwise be listed as a conversation. A
 		-- row that names a device carries only that device's chats (issue
 		-- #618): a bot id can be shared across devices, as the Settings bot's
 		-- is; a legacy row with no device keeps the unscoped read.)

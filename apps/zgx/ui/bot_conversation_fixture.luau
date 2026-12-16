@@ -150,15 +150,15 @@ local messages = ui.computed(function(): { any }
 		{
 			-- (Issue #580: the outbound half. Ada wrote to Pond, and the row is
 			-- Ada's own card saying so — the words, who received them, and the
-			-- hidden background chat they landed in. It stands before Pond's
-			-- reply, as the exchange reads.)
+			-- chat they landed in. It stands before Pond's reply, as the
+			-- exchange reads.)
 			id = "s1",
 			role = "bot",
 			text = "Did the rename reach the notes?",
 			at = "9:13 AM",
 			copy = "Did the rename reach the notes?",
 			bot = { id = "Ada", name = "Ada" },
-			sent = { bot = "Pond", bot_id = "pond", chat = "bot-inbox-pond", title = "Background", mail = "message" },
+			sent = { bot = "Pond", bot_id = "pond", chat = "bot-pond-notes", title = "Pond notes", mail = "message" },
 			turn = "s1",
 		},
 		{
@@ -260,7 +260,7 @@ return ui.column {
 			-- offers its Reply in its lane. Issue #293.)
 			on_reply = function() end,
 			-- (The target-chat link's way out: the app opens a chat from the
-			-- transcript through this seam, including a hidden background one.)
+			-- transcript through this seam.)
 			open_sender = function(chat: string, title: string)
 				opened:set(`{chat}|{title}`)
 			end,
