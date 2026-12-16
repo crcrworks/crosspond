@@ -1305,6 +1305,52 @@ mod tests {
         commands.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn a_timed_out_wait_leaves_later_output_for_the_next_read() {
+        let commands = sh();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let gate = dir.path().join("release");
+        let id = commands
+            .start(
+                cwd,
+                &format!(
+                    "echo first; while [ ! -e '{}' ]; do sleep 0.02; done; echo second; exit 0",
+                    gate.display()
+                ),
+                Some("chat-wait"),
+            )
+            .unwrap()
+            .id;
+        // Wait for the first line without consuming it (tail is a person's
+        // view, not the agent's read cursor).
+        until("first output", || {
+            commands
+                .tail(&id)
+                .is_ok_and(|tail| tail.text.contains("first\n"))
+        })
+        .await;
+        let read = commands
+            .read_wait(&id, Duration::from_millis(150))
+            .await
+            .unwrap();
+        assert_eq!(read.status, "running");
+        assert_eq!(read.output.as_deref(), Some("first\n"));
+        // Let it print more and exit: the next wait reads what came after the
+        // timed-out read, not what the timeout already returned.
+        std::fs::write(&gate, b"go").unwrap();
+        let read = commands
+            .read_wait(&id, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(read.status, "exited");
+        assert_eq!(
+            (read.exit_code, read.output.as_deref()),
+            (Some(0), Some("second\n"))
+        );
+        commands.shutdown().await;
+    }
+
     #[test]
     fn capped_output_counts_what_it_leaves_out() {
         let mut capped = Capped::default();

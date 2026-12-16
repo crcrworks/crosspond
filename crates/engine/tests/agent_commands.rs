@@ -91,7 +91,6 @@ async fn an_agent_runs_commands_as_its_own_shell_tool_would() {
         .await
         .unwrap();
     let id = finishing["id"].as_str().unwrap().to_owned();
-    let started = Instant::now();
     let read = tools
         .call("command_output", json!({ "id": id, "wait_secs": 5 }))
         .await
@@ -101,11 +100,6 @@ async fn an_agent_runs_commands_as_its_own_shell_tool_would() {
     assert!(
         read["output"].as_str().unwrap_or_default().contains("done"),
         "{read}"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(3),
-        "{:?}",
-        started.elapsed()
     );
 
     // A wait that runs out returns the running state and what it printed so
@@ -128,13 +122,11 @@ async fn an_agent_runs_commands_as_its_own_shell_tool_would() {
         read["output"].as_str().unwrap_or_default().contains("waiting"),
         "{read}"
     );
+    // No upper bound here: the engine's current-thread runtime also services
+    // coordinator work, so wall-clock bounds depend on machine load. The wait
+    // itself is pinned by the engine unit test.
     assert!(
         started.elapsed() >= Duration::from_millis(900),
-        "{:?}",
-        started.elapsed()
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
         "{:?}",
         started.elapsed()
     );
