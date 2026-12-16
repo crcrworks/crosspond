@@ -2103,6 +2103,8 @@ async fn run_session(session: Session) {
     };
 
     // ---- session create/resume -------------------------------------------
+    let mut recovered_prompt: Option<String> = None;
+    let mut restore_notice: Option<String> = None;
     let setup = async {
         let session_id = match &request.resume {
             Some(resume) => {
@@ -2138,6 +2140,23 @@ async fn run_session(session: Session) {
                             target: "zeron_harness::opencode",
                             "session resume failed (starting fresh): {e}"
                         );
+                        // A resumed run does not carry the bot's prompt or the
+                        // earlier conversation; a fresh fallback gets the
+                        // engine's recovery prompt, which holds both (issue
+                        // #509, #658).
+                        let recovery = turn_control.take_recovery_prompt();
+                        restore_notice = Some(if recovery.is_some() {
+                            format!(
+                                "OpenCode could not restore session {resume}; started a new \
+                                 session with prior conversation history: {e}"
+                            )
+                        } else {
+                            format!(
+                                "OpenCode could not restore session {resume}; starting a new \
+                                 session without the previous context: {e}"
+                            )
+                        });
+                        recovered_prompt = recovery;
                         create_session(&server, dir, agent).await?
                     }
                 }
@@ -2229,6 +2248,13 @@ async fn run_session(session: Session) {
         return;
     }
 
+    if let Some(message) = restore_notice
+        && !send(&event_tx, AgentEvent::Error { message }).await
+    {
+        server.shutdown(kill_grace).await;
+        return;
+    }
+
     // Advertise slash commands (composer popup); a warm cache skips the call.
     let commands = match known_commands {
         Some(commands) => commands,
@@ -2288,12 +2314,13 @@ async fn run_session(session: Session) {
     // The live prompt's delivery: a stop or interrupt cancels it, so a
     // retry can never post the stopped prompt again.
     let mut delivery = tokio_util::sync::CancellationToken::new();
+    let first_prompt = recovered_prompt.as_deref().unwrap_or(&request.prompt);
     let first_post = post_prompt(
         &server,
         &session_id,
         dir,
         &commands,
-        &request.prompt,
+        first_prompt,
         initial_native_command_selected,
         turn_generation,
         &updates_tx,

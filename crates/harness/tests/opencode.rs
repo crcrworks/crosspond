@@ -1245,6 +1245,72 @@ async fn resume_reuses_the_durable_session() {
     drain_to_done(&mut stream).await;
 }
 
+/// A missing durable session falls back fresh with the host's recovery
+/// prompt (issue #509, #658) and a visible history-aware notice.
+#[tokio::test]
+async fn an_unrestorable_session_sends_the_hosts_recovery_prompt() {
+    let fake = FakeOpencode::start().await;
+    let (controls, _steer, _token) = controls();
+    let recovery = "You are Ada.\n---\n\n[earlier transcript]\n\nhello RECOVERY-MARKER";
+    controls
+        .turn
+        .set_recovery_prompt(Some(recovery.to_owned()));
+    let mut req = request("hello");
+    req.resume = Some("ses_missing".into());
+    let mut stream = harness(&fake).run(req, controls).await.expect("run starts");
+
+    let started = next_event(&mut stream).await;
+    assert!(
+        matches!(&started, AgentEvent::SessionStarted { session_id, .. } if session_id == "ses_test"),
+        "{started:?}"
+    );
+    let notice = next_event(&mut stream).await;
+    assert!(
+        matches!(&notice, AgentEvent::Error { message }
+            if message.contains("ses_missing") && message.contains("with prior conversation history")),
+        "{notice:?}"
+    );
+    let _commands = next_event(&mut stream).await;
+    let posts = wait_posts(&fake, "/session/ses_test/prompt_async", 1).await;
+    assert_eq!(posts[0]["parts"][0]["text"], recovery);
+
+    assistant_message(&fake, "ses_test", "msg_1");
+    idle(&fake, "ses_test");
+    drain_to_done(&mut stream).await;
+}
+
+/// A healthy resume never consumes or sends the recovery prompt (#509).
+#[tokio::test]
+async fn a_healthy_resume_does_not_send_the_recovery_prompt() {
+    let fake = FakeOpencode::start().await;
+    let (controls, _steer, _token) = controls();
+    controls
+        .turn
+        .set_recovery_prompt(Some("unused RECOVERY-MARKER".into()));
+    let mut req = request("continue");
+    req.resume = Some("ses_resume".into());
+    let mut stream = harness(&fake).run(req, controls).await.expect("run starts");
+
+    let started = next_event(&mut stream).await;
+    assert!(
+        matches!(&started, AgentEvent::SessionStarted { session_id, .. } if session_id == "ses_resume"),
+        "{started:?}"
+    );
+    let _commands = next_event(&mut stream).await;
+    let posts = wait_posts(&fake, "/session/ses_resume/prompt_async", 1).await;
+    assert_eq!(posts[0]["parts"][0]["text"], "continue");
+
+    assistant_message(&fake, "ses_resume", "msg_1");
+    idle(&fake, "ses_resume");
+    let events = drain_to_done(&mut stream).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Error { .. })),
+        "{events:?}"
+    );
+}
+
 #[tokio::test]
 async fn slash_command_routes_through_the_command_endpoint() {
     let fake = FakeOpencode::start().await;

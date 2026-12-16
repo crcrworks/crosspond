@@ -2433,6 +2433,108 @@ async fn an_unrestorable_session_is_relaunched_fresh() {
     }
 }
 
+/// A fresh fallback gets the host's recovery prompt (bot prompt + prior
+/// transcript) instead of starting blank (issue #509, #658), both when the
+/// empty transcript is known before launch and when the CLI reports it.
+#[tokio::test]
+async fn an_unrestorable_session_sends_the_hosts_recovery_prompt() {
+    let recovery = "You are Ada.\n---\n\n[earlier transcript]\n\nhello scenario:resume-check RECOVERY-MARKER";
+
+    // CLI-reported fallback (no local transcript to inspect).
+    let unknown = tempfile::tempdir().unwrap();
+    let (fallback_controls, _steer, _token) = controls("A");
+    fallback_controls
+        .turn
+        .set_recovery_prompt(Some(recovery.to_owned()));
+    let events = run_to_end(
+        &harness(),
+        resume_request("stale-recover-1", &unknown.path().join("missing")),
+        fallback_controls,
+    )
+    .await;
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "recovery=present", "{events:?}");
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Error { message }
+            if message.contains("with prior conversation history"))),
+        "{events:?}"
+    );
+    assert_eq!(done(&events).1.as_deref(), Some("resumed=none"));
+
+    // Empty transcript detected before launch.
+    let config = tempfile::tempdir().unwrap();
+    let project = config.path().join("projects").join("-tmp");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("empty-recover-1.jsonl"),
+        "{\"type\":\"queue-operation\",\"operation\":\"enqueue\"}\n",
+    )
+    .unwrap();
+    let (empty_controls, _steer, _token) = controls("A");
+    empty_controls
+        .turn
+        .set_recovery_prompt(Some(recovery.to_owned()));
+    let events = run_to_end(
+        &harness(),
+        resume_request("empty-recover-1", config.path()),
+        empty_controls,
+    )
+    .await;
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "recovery=present", "{events:?}");
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Error { message }
+            if message.contains("with prior conversation history"))),
+        "{events:?}"
+    );
+    assert_eq!(done(&events).1.as_deref(), Some("resumed=none"));
+}
+
+/// A healthy resume never consumes or sends the recovery prompt (#509).
+#[tokio::test]
+async fn a_healthy_resume_does_not_send_the_recovery_prompt() {
+    let config = tempfile::tempdir().unwrap();
+    let project = config.path().join("projects").join("-tmp");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("live-recovery-1.jsonl"),
+        "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+    )
+    .unwrap();
+    let (controls, _steer, _token) = controls("A");
+    controls
+        .turn
+        .set_recovery_prompt(Some("unused RECOVERY-MARKER".into()));
+    let events = run_to_end(
+        &harness(),
+        resume_request("live-recovery-1", config.path()),
+        controls,
+    )
+    .await;
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "recovery=absent", "{events:?}");
+    assert!(!session_lost(&events), "{events:?}");
+    assert_eq!(done(&events).1.as_deref(), Some("resumed=live-recovery-1"));
+}
+
 /// Claude's own history says there is nothing to resume: the CLI is never
 /// asked to.
 #[tokio::test]
