@@ -83,9 +83,10 @@ final class BotCell: UICollectionViewListCell {
         newConversationButton.accessibilityLabel = "New conversation with \(vm.name)"
         newConversationButton.accessibilityIdentifier = "bot-new-conversation-\(vm.id)"
 
-        // An offline host's row keeps its last words but steps back, and an
-        // archived bot's row sits quieter still.
-        let dim: CGFloat = vm.deviceOnline ? (vm.archived ? 0.55 : 1) : 0.5
+        // An offline host's row keeps its last words but steps back.
+        // (An archived bot has no row to dim: `BotRows.rows` leaves it out,
+        // issue #698.)
+        let dim: CGFloat = vm.deviceOnline ? 1 : 0.5
         [avatar, identity, subline, newConversationButton].forEach { $0.alpha = dim }
 
         accessibilityLabel = [vm.name, "@" + vm.handle]

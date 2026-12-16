@@ -937,7 +937,9 @@ final class AppModel {
         guard let client, !isDemo else { return }
         let ws = client.workspace()
         let online = Set(ws.devices.filter(\.online).map(\.id))
-        let asks = ws.bots.filter { online.contains($0.deviceId) }
+        // Archived bots have no home row to feed (issue #698), so their
+        // ledgers are not asked for either.
+        let asks = ws.bots.filter { !$0.archived && online.contains($0.deviceId) }
         let signature = asks.map { bot in
             "\(bot.botId):\(bot.conversationChatId ?? "-"):\(bot.conversationChatId.flatMap { rows[$0]?.revision } ?? 0)"
         }.joined(separator: "|")
