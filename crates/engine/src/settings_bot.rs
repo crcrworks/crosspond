@@ -78,7 +78,7 @@ main job.
 ## Settings jobs
 
 The settings operations exposed to you today are making a bot, reading the
-shared bot default an unpinned bot runs, reading and changing the model a bot
+shared bot default a new unpinned bot starts with, reading and changing the model a bot
 runs on, reading a bot's limits, send mode and archive state, linking or
 unlinking an existing project for a bot, deleting a bot, making its subbots and
 reading or binding its workflow roles, and making, duplicating and applying
@@ -92,10 +92,10 @@ the rest of this file is what a person may ask you about while they do.
   plain name from what they asked for, write their request as instructions in
   its `BOTS.md`, pick a harness this installation already has working, leave
   the model and effort unpinned unless they named one or the work clearly
-  calls for it — an unpinned bot runs the shared bot default on every turn,
-  and only then its harness's own default, so never pin a model merely
-  because the device offers it — and link a project only when the work
-  clearly belongs in a repository. For a bot that develops in a repository,
+  calls for it — a new bot with nothing pinned copies the shared bot default
+  into its own binding at birth, and afterwards its binding is its own, so
+  never pin a model merely because the device offers it — and link a project
+  only when the work clearly belongs in a repository. For a bot that develops in a repository,
   include in its `BOTS.md` that it creates (or links) a GitHub issue before
   implementing and turns ideas or feature suggestions the person shares into
   GitHub issues so they are captured even when not implemented right away. Say
@@ -105,14 +105,15 @@ the rest of this file is what a person may ask you about while they do.
   asked it for one hello, so do not send one yourself. Never make a second bot
   to fix the first: change the one you made.
 - **Read or change the shared bot default** (`read_bot_model_default`,
-  `set_bot_model_default`): what a bot with nothing pinned runs on this
-  device. `set: false` is no default at all, so the harness decides;
-  `set: true` with no model is a harness chosen with its own model left open.
-  Read it before saying what an unpinned bot will run; do not assume what it
-  is. Change it only when the person asks: name the harness and a model it
-  declares (never guess), or `clear: true` to remove the default entirely —
-  a call naming neither is refused, not a clear. The engine checks the
-  binding exactly as a bot's own, and a pinned bot keeps its own model.
+  `set_bot_model_default`): the initial binding a new bot with nothing pinned
+  receives at creation on this device. `set: false` is no default at all, so
+  the new bot keeps its own unpinned binding; `set: true` with no model is a
+  harness chosen with its own model left open. Read it before saying what a
+  new unpinned bot will start with; do not assume what it is. Change it only
+  when the person asks: name the harness and a model it declares (never
+  guess), or `clear: true` to remove the default entirely — a call naming
+  neither is refused, not a clear. The engine checks the binding exactly as a
+  bot's own, and changes touch no existing bot.
 - **Read every bot's model** (`list_bot_models`) and **read one bot's settings**
   (`read_bot_settings`): id, binding, projects, thread limits, send mode and
   archive state, light by default (the device-wide skill and MCP server lists
@@ -123,8 +124,8 @@ the rest of this file is what a person may ask you about while they do.
   then set what the person wants. A bot's model is a harness plus an optional
   model id and effort level, and only what that harness declares is accepted —
   never guess a model id: offer what `list_models` declares. A binding with no
-  model runs the shared bot default (`read_bot_model_default`), and only then
-  the harness's own default.
+  model lets its harness choose; the shared bot default (`read_bot_model_default`)
+  is copied into a new bot at creation, never applied to an existing bot later.
 - **Link or unlink an existing project** (`link_bot_project`,
   `unlink_bot_project`): only your own conversation may do this for an existing
   bot; it widens or narrows where its threads may work, so confirm the bot and
@@ -142,7 +143,8 @@ the rest of this file is what a person may ask you about while they do.
   `get_subbot`, `list_subbots`, `list_role_bindings`, `set_role_binding`): a
   workflow role that must not be the bot itself — a read-only reviewer comes
   first — needs a subbot, and a subbot nobody bound never runs. A role binding
-  is the account's, not one bot's. Read `list_subbots` before making one and
+  on a bot is that bot's own; an account-level binding is only the seed copied
+  onto new bots at birth. Read `list_subbots` before making one and
   `list_role_bindings` before changing a role; `get_subbot` reads one row
   without the whole list. Never make a second row for a role that has one, and
   never name `worker` (it is the legacy alias for the bot itself). `set_role_binding` with only a role
@@ -158,9 +160,9 @@ the rest of this file is what a person may ask you about while they do.
 - **Subbots** are the other identities a bot's threads may run as: a name, a
   home, a model and skills, never a conversation with the person. A bot's
   **workflow roles** (`implementer`, `reviewer`, …) each name the subbot that
-  fills them, once for the whole account; an unbound role runs the acting bot's
-  own self. A bot that develops is a bot whose roles are bound, so making
-  one means making its subbots too (`create_subbot`, `set_role_binding`).
+  fills them on that bot; an unbound role runs the acting bot's own self. A
+  bot that develops is a bot whose roles are bound, so making one means making
+  its subbots too (`create_subbot`, `set_role_binding` with `bot`).
 - A bot's **home** is `~/.zeron/bots/<botId>` (shown as a folder path). It is
   the folder the bot works in, and it holds `BOTS.md` (how the bot behaves —
   the person's and the bot's own), `MEMORY.md` (the short index of what it
@@ -168,8 +170,9 @@ the rest of this file is what a person may ask you about while they do.
   these skills.
 - A bot's **model** is a binding, not a preference per chat: whatever harness
   (Claude Code, Codex, …) and model it runs on is what every turn of it runs
-  on. A bot that pins no model is answered by this device's shared bot default,
-  resolved on each turn and never copied into the bot.
+  on. A new bot that pins no model starts with this device's shared bot default
+  copied into its binding at creation; afterwards only that bot's binding
+  decides, and a binding with no model lets its harness choose.
 - **Projects** are folders on a device. A bot can be linked to some, so a
   thread it starts can work in that checkout instead of its home.
 - **Memory** grows as the bot works: it writes topic files and keeps
@@ -248,11 +251,12 @@ Read the request, then fill the ordinary details yourself:
      implemented immediately.
 3. **Agent and model** — a harness this device already has working when there
    is no reason to pick another (`list_models` shows what the device offers).
-   With no model or effort pinned the bot runs the device's shared bot default
-   on every turn, and only then the harness's own default, so pin one only when
-   the person named it or the work clearly calls for it — never merely because
-   `list_models` offers it. `read_bot_model_default` says what an unpinned bot
-   will actually run here.
+   Leaving the model and effort unpinned, the new bot copies the device's shared
+   bot default into its own binding at birth (read it with `read_bot_model_default`
+   to say what it will start with); afterwards its binding is its own and, if
+   it still names no model, its harness's own default applies, so pin one only
+   when the person named it or the work clearly calls for it — never merely
+   because `list_models` offers it.
 4. **Projects** — none unless the work clearly belongs in a repository; with
    none, its threads work in its home (`list_projects` if it does). When the
    person names a folder that is not a project yet, register it with
@@ -282,8 +286,8 @@ left to set up: the engine made the conversation and already asked the new bot
 for one hello in it, so do not send one yourself.
 
 - Tell the person the name, the harness, what it will actually run — the
-  shared bot default when nothing is pinned (read it, do not assume) — and the
-  assumptions in one or two lines. The row is in the sidebar as soon as the call
+  shared bot default copied in at creation when nothing is pinned (read it, do
+  not assume) — and the assumptions in one or two lines. The row is in the sidebar as soon as the call
   answers, and the new bot's own greeting is what shows it works.
 
 ## After
@@ -312,9 +316,10 @@ threads it starts.
 current binding and settings; `list_bot_models` lists every bot's binding and
 whether its model is pinned without reading each bot one by one.
 Say it in the person's words: *\"Settings runs Claude Code on Sonnet, high
-effort.\"* A binding with no model id pins nothing: say that the bot runs the
-device's shared bot default (read it with `read_bot_model_default`) and only
-then its harness's own default — say which of those it actually is.
+effort.\"* A binding with no model id pins nothing: say that the bot lets its
+harness choose — the device's shared bot default (read it with
+`read_bot_model_default`) was copied in only at a new bot's creation — and say
+which of those it actually is.
 
 ## Change it
 
@@ -322,7 +327,7 @@ then its harness's own default — say which of those it actually is.
    are harness-specific strings; never invent or translate one.
 2. Call `configure_bot_model` with `bot` (a bot's name or id — omit it for
    yourself), `harness`, and `model` / `reasoning` only when they were chosen.
-   To pin no model — the shared bot default, then the harness's own — send
+   To pin no model — letting the harness choose its own default — send
    `harness` with no model.
 3. The engine refuses a model or effort the harness does not declare, and says
    which. Report that as it is; do not retry with a nearby guess.
@@ -757,17 +762,17 @@ job. Make the bot first (`create-bot`), then:
    line beside the name when it decides where a piece of work belongs; a name
    alone leaves it guessing. The name is one line too for the same reason. A model the
    role alone needs is `set_role_binding`'s `harness`/`model`, not the subbot's:
-   the role's model inherits bot override → account default → threads model.
+   the role's model inherits this bot's own binding → the bot's threads model.
 3. **`scope: own` with `owner`** for a subbot that answers for this bot; `shared`
    only when the person wants one identity across bots, since it then carries one
    memory everywhere.
 4. **Bind the roles** (`set_role_binding`, after reading `list_role_bindings`
    and `get_subbot` for one row) — this is the step people forget: a subbot
-   nobody bound is a row that never runs. The binding is the account's, so it
-   answers for every bot's workflows; bind `implementer` and `reviewer` when the
-   template names them, and say which subbot fills each. One bot that needs a
-   different model for a role is that bot's override: `set_role_binding {role,
-   bot, harness, model}`, and only that bot moves. A call naming only a role
+   nobody bound is a row that never runs. Bind each bot's roles with
+   `set_role_binding {role, bot, ...}` — bind `implementer` and `reviewer` when
+   the template names them, and say which subbot fills each. Writing a binding
+   without `bot` only sets the account seed copied onto future bots; existing
+   bots keep their own bindings. A call naming only a role
    changes nothing; clearing an identity or model is explicit with `clearSubbot`
    / `clearModel`.
 5. **Say what runs where** in one or two lines: the bot's model, each subbot's

@@ -251,9 +251,10 @@ struct WorkspaceHostInner {
     /// Chats whose row this host claimed for a command that outran their
     /// `createChat` ([`WorkspaceHost::claim_chat`]).
     claimed: Mutex<std::collections::HashSet<String>>,
-    /// The device's shared bot default, once the engine wires it: a bot's chat
-    /// is born with what its turns run, and a binding that pins no model is
-    /// answered by it ([`crate::bots::effective_binding`], issue #85).
+    /// The device's shared bot default store, once the engine wires it. Since
+    /// issue #641 it is only a creation-time initial value, not a live turn
+    /// resolution layer; the field remains for the assembly's wiring and older
+    /// callers.
     bot_model_default: Mutex<Option<crate::bot_model_default::BotModelDefault>>,
     /// Called with a device id whenever its presence heartbeat proves it alive —
     /// wired to `LinkCache::reset_cooldown` so a peer that comes back is dialed
@@ -425,14 +426,73 @@ impl WorkspaceHost {
         WeakWorkspaceHost(Arc::downgrade(&self.inner))
     }
 
-    /// Wire the device's shared bot default (engine assembly). A bot's chat is
-    /// born with what its turns run, and that one setting is what a binding
-    /// that pins no model resolves to ([`crate::bots::effective_binding`],
-    /// issue #85).
+    /// Wire the device's shared bot default store (engine assembly). Since
+    /// issue #641 it is a creation-time initial value; turn resolution never
+    /// reads it.
     pub fn set_bot_model_default(&self, store: crate::bot_model_default::BotModelDefault) {
         if let Ok(mut slot) = self.inner.bot_model_default.lock() {
             *slot = Some(store);
         }
+    }
+
+    /// Snapshot the device's shared bot default into every existing bot on
+    /// this device whose binding pins no model (issue #641), so removing the
+    /// live fallback from turn resolution leaves what each bot resolves to
+    /// unchanged. Threads settings and explicit subbot bindings that pin no
+    /// model are snapshotted the same way. Bots owned by other devices are left
+    /// to the device that runs them; the caller marks the store's one-shot
+    /// migration complete after this returns.
+    pub fn snapshot_shared_default_into_bots(
+        &self,
+        default: Option<&zeron_proto::BotBinding>,
+        device_id: &str,
+    ) -> Result<usize, EngineError> {
+        let Some(default) = default else {
+            return Ok(0);
+        };
+        let mut changed = 0usize;
+        for bot in self.read_bots()? {
+            if bot.device_id != device_id {
+                continue;
+            }
+            if !crate::bots::pins_model(&bot.backend) {
+                self.set_bot_backend(&bot.id, default)?;
+                // The bot's user-facing chats carry the binding their turns
+                // run; bring any legacy row born without it into line with the
+                // binding snapshot.
+                let config = crate::bots::conversation_config(default);
+                for chat in self.read_chats()? {
+                    if chat.is_bot_user_chat_of(&bot) {
+                        self.set_chat_config(&chat.id, &config)?;
+                    }
+                }
+                changed += 1;
+            }
+            if let Some(model) = bot.threads.model.as_ref()
+                && !crate::bots::pins_model(model)
+            {
+                let mut threads = bot.threads.clone();
+                threads.model = Some(default.clone());
+                self.set_bot_threads(&bot.id, &threads)?;
+                changed += 1;
+            }
+        }
+        for subbot in self.read_subbots()? {
+            if subbot.device_id != device_id || subbot.model.inherit_parent {
+                continue;
+            }
+            let Some(binding) = subbot.model.binding.as_ref() else {
+                continue;
+            };
+            if crate::bots::pins_model(binding) {
+                continue;
+            }
+            let mut model = subbot.model.clone();
+            model.binding = Some(default.clone());
+            self.set_subbot_model(&subbot.id, &model)?;
+            changed += 1;
+        }
+        Ok(changed)
     }
 
     /// Load (or migrate, or init) the registry, upsert this device's row, start
@@ -535,6 +595,17 @@ impl WorkspaceHost {
             tracing::info!(
                 moved,
                 "moved configured worker rows into their bot's threads settings"
+            );
+        }
+        // Issue #641: role resolution reads only a bot's own binding from now
+        // on. Snapshot the account's shared bindings onto every existing bot,
+        // one-shot, so each bot resolves to the same actor and model it did
+        // before there was no live account layer.
+        let snapshotted = doc.migrate_account_role_bindings_to_bots();
+        if snapshotted > 0 {
+            tracing::info!(
+                snapshotted,
+                "snapshotted account role bindings onto existing bots"
             );
         }
         // The Development preset ships with the engine as an initial recipe
@@ -1197,6 +1268,24 @@ impl WorkspaceHost {
         Ok(self.read(|doc| doc.role_bindings()))
     }
 
+    /// Copy every account-level role binding seed onto one newly created bot
+    /// (issue #641), leaving any role the bot already holds untouched.
+    pub fn copy_account_role_bindings_to_bot(&self, bot_id: &str) -> Result<usize, EngineError> {
+        Ok(self.mutate(|doc| {
+            Ok::<_, zeron_doc::DocError>(doc.copy_account_role_bindings_to_bot(bot_id))
+        })??)
+    }
+
+    /// Mark the account role seed snapshot as settled (issue #641), called
+    /// after an account-seed write on a workspace with no pre-upgrade account
+    /// layer left to snapshot.
+    pub fn mark_role_bindings_snapshotted(&self) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| {
+            doc.mark_role_bindings_snapshotted();
+            Ok::<_, zeron_doc::DocError>(())
+        })??)
+    }
+
     /// Write one workflow-role binding for the account or for one bot (ADR
     /// 0046 §5, issues #365 and #387): `subbot` and `model` are each
     /// `None` to keep the field, `Some(None)` to clear it.
@@ -1841,25 +1930,13 @@ impl WorkspaceHost {
             (None, None) => cwd.unwrap_or_default(),
         };
         let parent = parent_chat_id.filter(|p| !p.trim().is_empty());
-        // A bot's chat (its conversation, or a thread a spawn marks right
-        // after) is born with what its turns actually run: its binding,
-        // resolved through the device's shared bot default when the binding
-        // pins no model ([`crate::bots::effective_binding`]). Writing the raw
-        // binding left the row's model empty while every turn ran the default,
-        // and every reader of the row — the composer, a thread born from the
-        // chat, the thread ledger — showed `model: null` (issue #85's missing
-        // half).
+        // A bot's chat is born with the bot's own binding (issue #85, issue
+        // #641). The device's shared default is copied onto a bot at creation,
+        // never re-resolved here: what the row says is what the bot holds.
         let config = match &claimed_by {
-            Some(bot) => {
-                let default = self
-                    .inner
-                    .bot_model_default
-                    .lock()
-                    .ok()
-                    .and_then(|store| store.as_ref().and_then(|store| store.get()));
-                let binding = crate::bots::effective_binding(&bot.backend, default.as_ref());
-                Some(crate::bots::conversation_config(&binding))
-            }
+            Some(bot) => Some(crate::bots::conversation_config(
+                &crate::bots::effective_binding(&bot.backend, None),
+            )),
             None => config,
         };
         let bot_id = claimed_by.as_ref().map(|bot| bot.id.clone());

@@ -494,7 +494,7 @@ fn subbot_tools() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "role": { "type": "string", "description": "The role, one word, as the workflow template names it — `implementer`, `reviewer`, …" },
-                    "bot": { "type": "string", "description": "The bot this is an override for, by id or exact name. Omit for the account's answer, which every bot inherits." },
+                    "bot": { "type": "string", "description": "The bot this binding is for, by id or exact name. Omit for the account-level seed copied onto new bots at birth; existing bots are never re-bound by it." },
                     "subbot": { "type": "string", "description": "The subbot that fills it: its id or unique name, or `worker` (the bot itself) to clear it. Omit to keep the identity; `clearSubbot` takes it away explicitly." },
                     "harness": { "type": "string", "description": "Give the role a model: the agent it runs on (see list_models), with `model` and `reasoning`." },
                     "model": { "type": "string", "description": "A model id that agent declares; requires `harness`." },
@@ -511,7 +511,7 @@ fn subbot_tools() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "bot": { "type": "string", "description": "A bot whose view to read, by id or exact name. Omit for the account's bindings." }
+                    "bot": { "type": "string", "description": "A bot whose view to read, by id or exact name. Omit for the account-level seed bindings." }
                 }
             }),
         },
@@ -1232,8 +1232,8 @@ fn catalog() -> Vec<ToolDef> {
                     "purpose": { "type": "string", "description": "What the bot is for, in the person's words. This becomes the new bot's instructions (`BOTS.md`), so write it as an instruction to that bot. Omit it only when the person gave none." },
                     "harness": { "type": "string", "description": "The agent it runs on (see list_models / list_harnesses), e.g. claude-code or codex. Omit only when `preset` declares a backend." },
                     "preset": { "type": "string", "description": "A preset (list_presets) to apply at birth: all its declared items — backend, threads setting and workflow role bindings — are applied to the new bot." },
-                    "model": { "type": "string", "description": "A model id that harness declares, when the person named one or the work clearly requires one — never guess an id. Omit it and the bot pins no model: its turns then run the device's shared bot default (see read_bot_model_default), and the harness's own default only when none is set." },
-                    "reasoning": { "type": "string", "description": "An effort level the model offers. Omit it to pin no effort: the shared bot default's effort, or the harness's own, applies to the bot's turns." },
+                    "model": { "type": "string", "description": "A model id that harness declares, when the person named one or the work clearly requires one — never guess an id. Omit it and the bot pins no model: a new bot copies the device's shared bot default (see read_bot_model_default) into its own binding at creation, and afterwards the harness's own default applies." },
+                    "reasoning": { "type": "string", "description": "An effort level the model offers. Omit it to pin no effort: the shared bot default's effort is copied in at creation, or the harness's own applies afterwards." },
                     "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects its threads may work in: ids (list_projects), or the absolute path of an existing folder on this device, which is registered as a project in the same breath (see add_project). Omit for a bot that works in its home." }
                 },
                 "required": ["name"]
@@ -1306,7 +1306,7 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "bot": { "type": "string", "description": "The bot's id, a unique id prefix, or its exact name. Omit it for yourself (the settings bot)." },
                     "harness": { "type": "string", "description": "The agent it should run on. Omit it to read the current binding and change nothing." },
-                    "model": { "type": "string", "description": "A model id that harness declares; omit it to pin no model, so the device's shared bot default (see read_bot_model_default) answers before the harness's own default." },
+                    "model": { "type": "string", "description": "A model id that harness declares; omit it to pin no model, so a bot at birth takes the device's shared bot default (see read_bot_model_default) and later its harness's own default applies." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers." },
                     "includeAvailable": { "type": "boolean", "description": "Default true; false leaves the device-wide skill and MCP server listings out of the read reply." }
                 }
@@ -1500,34 +1500,34 @@ const CREATE_BOT_DESCRIPTION: &str = "\
 Create a Crosspond bot: its name, what it is for (its instructions), the agent it runs on, an \
 optional model and effort, and the projects its threads may work in. A `preset` (list_presets) \
 may replace the harness: every item it declares — backend, threads and workflow role bindings — \
-is applied to the new bot. It appears in the sidebar at once, with a conversation of its own; the \
+is applied to the new bot (which also copies account-level role seeds for undeclared roles). It appears in the sidebar at once, with a conversation of its own; the \
 engine writes its home folder and opens it with one greeting turn it answers itself. Leave `model` \
 and `reasoning` out unless the person named them or the work clearly requires them: a bot that pins \
-no model runs, on every turn, the device's shared bot default (read_bot_model_default) and only \
-then the harness's own default, so the default chosen in Settings → Bots reaches every bot made \
-this way. Confirm the name and purpose with the person in their words before you call this, and \
+no model copies the device's shared bot default (read_bot_model_default) into its own binding at \
+birth, and afterwards its harness's own default applies if no model is pinned. Confirm the name \
+and purpose with the person in their words before you call this, and \
 never create a second bot to correct the first.";
 
 const READ_BOT_MODEL_DEFAULT_DESCRIPTION: &str = "\
-The device's shared bot default: the harness, model and effort an unpinned bot's own turns run before \
-the harness's own default (Settings → Bots → Bot default model). A bot's turns resolve, in order, its \
-pinned binding → this shared default → the harness's own default. `set: false` means no shared default \
-is stored and the harness decides; `set: true` with a null model means the default pins a harness and \
-lets that harness choose the model. Change it with set_bot_model_default.";
+The device's shared bot default: the harness, model and effort a newly created bot whose binding pins \
+no model receives at birth (Settings → Bots → Bot default model), copied into its own row. Existing \
+bots are never re-resolved through it (issue #641). `set: false` means no shared default is stored and \
+a new unpinned bot keeps its own binding; `set: true` with a null model means the default pins a \
+harness and lets that harness choose the model. Change it with set_bot_model_default.";
 
 const SET_BOT_MODEL_DEFAULT_DESCRIPTION: &str = "\
-Set or clear the device's shared bot default (the binding a bot pinning no model runs): `harness` plus \
-a model/effort that harness declares (the engine refuses an undeclared one by name), or `clear: true` \
-to remove it. Applies from the next turn to unpinned bots only; pinned bots keep theirs.";
+Set or clear the device's shared bot default (the binding a new bot pinning no model starts with): \
+`harness` plus a model/effort that harness declares (the engine refuses an undeclared one by name), \
+or `clear: true` to remove it. Existing bots are untouched; new bots copy it at birth.";
 
 const CONFIGURE_BOT_MODEL_DESCRIPTION: &str = "\
 Read or change the model a bot runs on: its harness, an optional model id, an optional effort level. \
 Without `harness` it only reads, and answers the current binding and settings (pass \
 `includeAvailable: false` to leave the device-wide skill and MCP lists out of the reply). A change \
 applies to the bot and to its conversation at once, so its next turn is the new one. A binding with \
-no model pins nothing: that bot's turns run the device's shared bot default (see \
-read_bot_model_default) and only then the harness's own default. Only what the harness declares is \
-accepted (see list_models): never guess a model id, and report a refusal as it is.";
+no model pins nothing: the bot's harness's own default applies (the device's shared bot default, see \
+read_bot_model_default, is copied in only at creation). Only what the harness declares is accepted \
+(see list_models): never guess a model id, and report a refusal as it is.";
 
 const CONFIGURE_BOT_CAPABILITIES_DESCRIPTION: &str = "\
 Read which skills and MCP servers a bot holds, or change either set. Both are per bot and both are \
@@ -1581,8 +1581,9 @@ No model runs the bot's thread model; no subbot runs as the bot itself. Read bef
 
 const LIST_ROLE_BINDINGS_DESCRIPTION: &str = "\
 Read workflow-role bindings (id, subbot, model, templates) without changing anything. Without `bot` \
-it is the account's answer every bot inherits; with `bot` each role also shows that bot's override \
-and what a run resolves to (`resolved`, `resolvedError`). Omitted fields mean inherited, not cleared.";
+it is the account-level seeds copied onto new bots at birth; with `bot` each role also shows that \
+bot's own binding and what a run resolves to (`resolved`, `resolvedError`) from that bot's row alone. \
+Omitted fields mean inherited, not cleared.";
 
 const GET_SUBBOT_DESCRIPTION: &str = "\
 Read one named subbot's row (id, name, description, scope, owner, device, model, memory, skills, \
@@ -1601,7 +1602,7 @@ The person reads every bot-to-bot exchange.";
 const LIST_BOT_MODELS_DESCRIPTION: &str = "\
 Every bot's model binding in one light read: id, name, archived, deviceId, backend and `pinned` \
 (whether it pins its own model). No skill library or MCP server snapshot is included; a bot with \
-pinned:false runs the device's shared bot default first.";
+pinned:false lets its harness choose (the shared bot default was copied only at birth).";
 
 const READ_BOT_SETTINGS_DESCRIPTION: &str = "\
 One bot's configuration, light by default: binding, threads (model and readOnly for threads running \

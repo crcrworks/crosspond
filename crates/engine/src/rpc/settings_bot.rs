@@ -131,7 +131,9 @@ impl EngineRpc {
         }
         // A preset selected when the bot is born applies every item it declares
         // (issue #640). Its backend, when declared, is the bot's backend;
-        // otherwise the caller's harness/model, or the device's shared default.
+        // otherwise the caller's harness/model. An unpinned new binding takes
+        // the device's shared default at birth and writes it into the row
+        // (issue #641), rather than leaving it as a live layer.
         let selected = self.preset_for_create(p.preset.as_deref())?;
         let clean = |mut binding: BotBinding| {
             binding.model = binding
@@ -140,26 +142,24 @@ impl EngineRpc {
                 .filter(|model| !model.is_empty());
             binding
         };
-        let binding = match selected
+        let declared = selected
             .as_ref()
             .and_then(|preset| preset.backend.as_ref())
             .cloned()
-        {
-            Some(binding) => clean(binding),
-            None => match p.harness {
-                Some(harness) => clean(BotBinding {
+            .or_else(|| {
+                p.harness.map(|harness| BotBinding {
                     harness,
                     model: p.model.clone(),
                     reasoning: p.reasoning,
-                }),
-                None => self.bot_default_binding().map(clean).ok_or_else(|| {
-                    RpcError::BadParams(
-                        "NewBot needs a harness, or a preset that declares a backend (or a shared bot default on this device)"
-                            .into(),
-                    )
-                })?,
-            },
-        };
+                })
+            })
+            .map(clean);
+        let binding = self.initial_bot_binding(declared).ok_or_else(|| {
+            RpcError::BadParams(
+                "NewBot needs a harness, or a preset that declares a backend (or a shared bot default on this device)"
+                    .into(),
+            )
+        })?;
         self.check_binding(&binding).await?;
         // A bot's id is the engine's to mint: an agent has no id to hand out,
         // and the row's id is what every later call (a mention, a message, a
@@ -180,8 +180,8 @@ impl EngineRpc {
         }
         let mut bot = self.new_bot_row(id.clone(), name.to_string(), binding.clone(), None);
         if let Some(preset) = selected.as_ref() {
-            if let Some(threads) = preset.threads.as_ref() {
-                bot.threads = threads.clone();
+            if let Some(threads) = self.initial_bot_threads(preset.threads.clone()) {
+                bot.threads = threads;
             }
         }
         // Validate and resolve the preset before creating the home or row, so
@@ -218,6 +218,11 @@ impl EngineRpc {
         }
         bot.projects = links;
         self.workspace.upsert_bot(&bot).map_err(failed)?;
+        // Issue #641: copy the account's shared role bindings onto the new bot
+        // at birth, then let a preset overwrite only the roles it declares.
+        self.workspace
+            .copy_account_role_bindings_to_bot(&bot.id)
+            .map_err(failed)?;
         if let Some(prepared) = prepared.as_ref() {
             self.apply_preset_roles(&bot.id, &prepared.roles)?;
         }

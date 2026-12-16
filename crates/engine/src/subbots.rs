@@ -203,21 +203,21 @@ pub fn resolve(
 /// What a workflow role runs, and why — the one inheritance chain a person can
 /// read in one line (issue #387).
 ///
-/// Who acts is a separate chain on the same rows: the bot's override `subbotId`
-/// → the account's `subbotId` → the bot itself (`None`, including the legacy
-/// `worker` alias). What it runs: the bot's override `model` → the account's
-/// `model` → the bot's thread model (`Bot.threads.model`, else `bot.backend`,
-/// through the shared bot default) when the bot itself acts, or the named
-/// subbot's own configuration.
+/// Resolution reads only this bot's own binding (issue #641): the account's
+/// rows are shared seed values copied onto a bot at birth, never a live layer.
+/// Who acts is the bot's `subbotId`, else the bot itself (`None`, including the
+/// legacy `worker` alias). What it runs: the bot's `model`, else the bot's
+/// thread model (`Bot.threads.model`, else `bot.backend`) when the bot itself
+/// acts, or the named subbot's own configuration.
+#[derive(Debug, Clone, PartialEq)]
 pub struct RoleResolution {
     /// The named subbot that acts, or `None` when the bot itself acts.
     pub subbot: Option<Subbot>,
     /// What the run uses: a role's model when a layer set one, else the acting
     /// identity's configuration.
     pub binding: BotBinding,
-    /// The layer the model came from: `bot override`, `account default`,
-    /// `thread model`, or `its subbot` when the acting subbot's own
-    /// configuration answered.
+    /// The layer the model came from: `bot override`, `thread model`, or
+    /// `its subbot` when the acting subbot's own configuration answered.
     pub layer: &'static str,
 }
 
@@ -245,33 +245,30 @@ impl RoleResolution {
     }
 }
 
-/// Resolve `role` for `bot` through the one chain (issue #387): the bot's
-/// override → the account's default → the bot's thread model → its subbot.
+/// Resolve `role` for `bot` through the one chain (issues #387 and #641): the
+/// bot's own binding → the bot's thread model → its subbot.
 ///
-/// `bindings` is the whole list (`RegistryDoc::role_bindings`): the account's
-/// rows and each bot's override. `default` is the device's shared bot default,
-/// which the thread model resolves through last. The acting subbot is resolved
-/// first (so a binding this bot cannot run is refused by name, never quietly
-/// replaced); its own model configuration answers when no layer above named a
-/// model, which is how a specialist subbot with a model of its own keeps it.
+/// `bindings` is the whole list (`RegistryDoc::role_bindings`). Account-level
+/// rows (`bot_id: None`) are shared seed values for new bots and are **not**
+/// read here: only `binding.overrides(&bot.id)` answers. `_default` is kept for
+/// call-site compatibility and ignored — the device's shared bot default is an
+/// initial value copied onto a bot at creation, never a live layer (issue
+/// #641). The acting subbot is resolved first (so a binding this bot cannot run
+/// is refused by name, never quietly replaced); its own model configuration
+/// answers when the bot's binding named no model.
 pub fn resolve_role(
     rows: &[Subbot],
     bindings: &[zeron_proto::RoleBinding],
     bot: &Bot,
     role: &str,
-    default: Option<&BotBinding>,
+    _default: Option<&BotBinding>,
 ) -> Result<RoleResolution, EngineError> {
-    let account = bindings
-        .iter()
-        .find(|binding| binding.bot_id.is_none() && binding.answers(role));
     let over = bindings
         .iter()
         .find(|binding| binding.overrides(&bot.id) && binding.answers(role));
-    // Who acts: the bot's override, else the account's, else the bot itself —
-    // each layer's identity, not the layer below it.
+    // Who acts: this bot's binding identity, else the bot itself.
     let named = over
         .filter(|binding| !binding.subbot_id.trim().is_empty())
-        .or_else(|| account.filter(|binding| !binding.subbot_id.trim().is_empty()))
         .map(|binding| binding.subbot_id.as_str());
     let subbot = resolve(rows, bot, named).map_err(|error| match (error, named) {
         (EngineError::Other(message), Some(bound)) => EngineError::Other(format!(
@@ -281,7 +278,8 @@ pub fn resolve_role(
         )),
         (other, _) => other,
     })?;
-    // What it runs: the first layer that names a model.
+    // What it runs: this bot's binding model, else the acting identity's own
+    // configuration.
     if let Some(model) = over.and_then(|binding| binding.model.clone()) {
         return Ok(RoleResolution {
             subbot,
@@ -289,21 +287,15 @@ pub fn resolve_role(
             layer: "bot override",
         });
     }
-    if let Some(model) = account.and_then(|binding| binding.model.clone()) {
-        return Ok(RoleResolution {
-            subbot,
-            binding: model,
-            layer: "account default",
-        });
-    }
-    // No layer named a model: the acting subbot's own configuration decides
-    // when it does not inherit; otherwise the bot's thread model resolves the
-    // rest. When the bot itself acts, its thread setting is the model.
+    // No bot binding named a model: the acting subbot's own configuration
+    // decides when it does not inherit; otherwise the bot's thread model
+    // resolves the rest. When the bot itself acts, its thread setting is the
+    // model.
     let layer = match subbot.as_ref() {
         Some(subbot) if !subbot.model.inherit_parent => "its subbot",
         _ => "thread model",
     };
-    let binding = actor_binding(subbot.as_ref(), bot, default)?;
+    let binding = actor_binding(subbot.as_ref(), bot, None)?;
     Ok(RoleResolution {
         subbot,
         binding,
@@ -311,13 +303,14 @@ pub fn resolve_role(
     })
 }
 
-/// The subbot a workflow role runs as (ADR 0046 §5, issues #241, #310, #365 and
-/// #387): the bot's override first, then the account's binding, resolved as a
-/// named subbot is — refused by name when the bound row is gone, another bot's,
-/// retired, or misconfigured, never quietly swapped for the bot itself.
+/// The subbot a workflow role runs as (ADR 0046 §5, issues #241, #310, #365,
+/// #387 and #641): this bot's binding only, resolved as a named subbot is —
+/// refused by name when the bound row is gone, another bot's, retired, or
+/// misconfigured, never quietly swapped for the bot itself. Account rows are
+/// creation seeds and are not read here.
 ///
-/// `None` when no layer names a subbot: the caller runs as the bot itself.
-/// A binding or alias naming `worker` also answers `None`.
+/// `None` when this bot has no identity binding: the caller runs as the bot
+/// itself. A binding or alias naming `worker` also answers `None`.
 pub fn role(
     rows: &[Subbot],
     bindings: &[zeron_proto::RoleBinding],
@@ -327,13 +320,7 @@ pub fn role(
     let named = bindings
         .iter()
         .find(|binding| binding.overrides(&bot.id) && binding.answers(role))
-        .filter(|binding| !binding.subbot_id.trim().is_empty())
-        .or_else(|| {
-            bindings
-                .iter()
-                .find(|binding| binding.bot_id.is_none() && binding.answers(role))
-                .filter(|binding| !binding.subbot_id.trim().is_empty())
-        });
+        .filter(|binding| !binding.subbot_id.trim().is_empty());
     let Some(bound) = named.map(|binding| binding.subbot_id.as_str()) else {
         return Ok(None);
     };
@@ -374,27 +361,25 @@ pub fn binding(subbot: &Subbot, bot: &Bot) -> Result<BotBinding, EngineError> {
 }
 
 /// The binding a bot's own threads run under: its `threads.model` when set,
-/// else `bot.backend`, resolved through the device's shared bot default when
-/// it pins no model (issue #85, #639).
-pub fn bot_threads_binding(bot: &Bot, default: Option<&BotBinding>) -> BotBinding {
-    let binding = bot.threads.model.as_ref().unwrap_or(&bot.backend);
-    crate::bots::effective_binding(binding, default)
+/// else `bot.backend` (issues #85, #639 and #641). `_default` is ignored: the
+/// device's shared bot default is a creation-time initial value now, not a
+/// live turn layer.
+pub fn bot_threads_binding(bot: &Bot, _default: Option<&BotBinding>) -> BotBinding {
+    crate::bots::effective_binding(bot.threads.model.as_ref().unwrap_or(&bot.backend), None)
 }
 
 /// The binding the resolved actor runs under — the named subbot's own
-/// configuration, or the bot's thread setting when `subbot` is `None` — with
-/// the device's shared bot default applied when no model is pinned.
+/// configuration, or the bot's thread setting when `subbot` is `None`.
+/// `_default` is ignored (issue #641): no device-level fallback is applied
+/// while resolving a run.
 pub fn actor_binding(
     subbot: Option<&Subbot>,
     bot: &Bot,
-    default: Option<&BotBinding>,
+    _default: Option<&BotBinding>,
 ) -> Result<BotBinding, EngineError> {
     match subbot {
-        Some(subbot) => {
-            let binding = binding(subbot, bot)?;
-            Ok(crate::bots::effective_binding(&binding, default))
-        }
-        None => Ok(bot_threads_binding(bot, default)),
+        Some(subbot) => Ok(crate::bots::effective_binding(&binding(subbot, bot)?, None)),
+        None => Ok(bot_threads_binding(bot, None)),
     }
 }
 
@@ -852,7 +837,7 @@ mod tests {
             zeron_proto::RoleBinding {
                 role: "implementer".into(),
                 subbot_id: "mine".into(),
-                bot_id: None,
+                bot_id: Some("ada".into()),
                 model: None,
             },
             // By the legacy worker name: the bot itself, so the binding and
@@ -860,10 +845,21 @@ mod tests {
             zeron_proto::RoleBinding {
                 role: "reviewer".into(),
                 subbot_id: "worker".into(),
-                bot_id: None,
+                bot_id: Some("ada".into()),
                 model: None,
             },
         ];
+        // An account-level row is a birth seed now, not a live layer (issue
+        // #641): it never resolves for an existing bot.
+        let account_only = vec![zeron_proto::RoleBinding {
+            role: "implementer".into(),
+            subbot_id: "mine".into(),
+            bot_id: None,
+            model: None,
+        }];
+        assert!(role(&rows, &account_only, &bot, "implementer")
+            .unwrap()
+            .is_none());
         assert_eq!(
             role(&rows, &bindings, &bot, "implementer")
                 .unwrap()
@@ -917,7 +913,7 @@ mod tests {
             },
             zeron_proto::RoleBinding {
                 role: "implementer".into(),
-                subbot_id: String::new(),
+                subbot_id: "mine".into(),
                 bot_id: Some("ada".into()),
                 model: Some(model("ada-model")),
             },
@@ -930,23 +926,25 @@ mod tests {
             .explanation("implementer")
             .starts_with("implementer: bot override → mock/ada-model"));
 
-        let bob_impl = resolve_role(&rows, &bindings, &bob, "implementer", None).unwrap();
-        assert_eq!(bob_impl.binding.model.as_deref(), Some("account-model"));
-        assert_eq!(bob_impl.layer, "account default");
-
-        // A role no layer mentions runs the bot's thread model: `threads.model`
-        // when set, else the bot's backend through the shared default.
+        // Issue #641: Bob has no binding of his own, so the account row is not
+        // read — he runs his own thread model, and the device default argument
+        // is ignored too.
         bob.backend = BotBinding {
             harness: HarnessId::Mock,
             model: None,
             reasoning: None,
         };
-        let plain =
-            resolve_role(&rows, &bindings, &bob, "reviewer", Some(&model("device-default")))
-                .unwrap();
-        assert_eq!(plain.binding.model.as_deref(), Some("device-default"));
-        assert_eq!(plain.layer, "thread model");
-        assert!(plain.subbot.is_none());
+        let bob_impl = resolve_role(
+            &rows,
+            &bindings,
+            &bob,
+            "implementer",
+            Some(&model("device-default")),
+        )
+        .unwrap();
+        assert_eq!(bob_impl.binding.model, None);
+        assert_eq!(bob_impl.layer, "thread model");
+        assert!(bob_impl.subbot.is_none());
 
         bob.threads.model = Some(model("thread-model"));
         let configured =
@@ -968,13 +966,124 @@ mod tests {
         let bindings = vec![zeron_proto::RoleBinding {
             role: "editor".into(),
             subbot_id: "writer".into(),
-            bot_id: None,
+            bot_id: Some("ada".into()),
             model: None,
         }];
         let resolved = resolve_role(&[specialist], &bindings, &bot, "editor", None).unwrap();
         assert_eq!(resolved.subbot.unwrap().id, "writer");
         assert_eq!(resolved.binding.model.as_deref(), Some("editor-model"));
         assert_eq!(resolved.layer, "its subbot");
+    }
+
+    /// Issue #641's migration equivalence: snapshotting the account's role
+    /// bindings onto every bot leaves `resolve_role` resolving every role of
+    /// every bot to the same actor and model as the old account-inheriting
+    /// chain did.
+    #[test]
+    fn snapshotting_account_role_bindings_preserves_every_bots_resolution() {
+        use std::collections::BTreeMap;
+        use zeron_doc::{RegistryDoc, RegistryRow};
+
+        let mut doc = RegistryDoc::new("dev-a");
+        for (id, name) in [("ada", "Ada"), ("bob", "Bob")] {
+            let mut fields = BTreeMap::new();
+            fields.insert("id".to_string(), serde_json::json!(id));
+            fields.insert("name".to_string(), serde_json::json!(name));
+            fields.insert("deviceId".to_string(), serde_json::json!("dev-a"));
+            fields.insert(
+                "backend".to_string(),
+                serde_json::json!({ "harness": "mock", "model": "mock-1" }),
+            );
+            fields.insert("createdAt".to_string(), serde_json::json!(1_000));
+            let row = RegistryRow {
+                kind: "bots".into(),
+                id: id.into(),
+                seq: 0,
+                deleted: false,
+                del_hlc: None,
+                fields,
+                clocks: BTreeMap::new(),
+            };
+            let _ = doc.apply_rows(1, vec![row]);
+        }
+        let mut shared = subbot("shared-impl", "implementer", SubbotScope::Shared, None);
+        shared.device_id = "dev-a".into();
+        doc.upsert_subbot(&shared).unwrap();
+        let mut reviewer = subbot("shared-rev", "reviewer", SubbotScope::Shared, None);
+        reviewer.device_id = "dev-a".into();
+        doc.upsert_subbot(&reviewer).unwrap();
+        doc.write_role_binding(
+            None,
+            "implementer",
+            Some(Some("shared-impl")),
+            Some(Some(&model("account-model"))),
+        )
+        .unwrap();
+        doc.write_role_binding(
+            Some("ada"),
+            "implementer",
+            None,
+            Some(Some(&model("ada-model"))),
+        )
+        .unwrap();
+        doc.write_role_binding(None, "reviewer", Some(Some("shared-rev")), None)
+            .unwrap();
+
+        let old_resolve = |rows: &[Subbot],
+                           bindings: &[zeron_proto::RoleBinding],
+                           bot: &Bot,
+                           role: &str| {
+            let account = bindings
+                .iter()
+                .find(|binding| binding.bot_id.is_none() && binding.answers(role));
+            let over = bindings
+                .iter()
+                .find(|binding| binding.overrides(&bot.id) && binding.answers(role));
+            let named = over
+                .filter(|binding| !binding.subbot_id.trim().is_empty())
+                .or_else(|| account.filter(|binding| !binding.subbot_id.trim().is_empty()))
+                .map(|binding| binding.subbot_id.as_str());
+            let acting = resolve(rows, bot, named).unwrap();
+            let binding = if let Some(model) = over.and_then(|binding| binding.model.clone()) {
+                model
+            } else if let Some(model) = account.and_then(|binding| binding.model.clone()) {
+                model
+            } else {
+                actor_binding(acting.as_ref(), bot, None).unwrap()
+            };
+            (acting.map(|subbot| subbot.id), binding)
+        };
+
+        let before_rows = doc.read_subbots().unwrap();
+        let before_bindings = doc.role_bindings();
+        let bots = doc.read_bots().unwrap();
+        let roles = ["implementer", "reviewer"];
+        let mut expected: Vec<(String, String, Option<String>, BotBinding)> = Vec::new();
+        for bot in &bots {
+            for role in roles {
+                let (subbot, binding) = old_resolve(&before_rows, &before_bindings, bot, role);
+                expected.push((bot.id.clone(), role.to_string(), subbot, binding));
+            }
+        }
+
+        assert_eq!(doc.migrate_account_role_bindings_to_bots(), 4);
+        let after_rows = doc.read_subbots().unwrap();
+        let after_bindings = doc.role_bindings();
+        for (bot_id, role, old_subbot, old_binding) in expected {
+            let bot = doc.bot(&bot_id).unwrap().expect("bot");
+            let resolved = resolve_role(&after_rows, &after_bindings, &bot, &role, None).unwrap();
+            assert_eq!(
+                resolved.subbot.as_ref().map(|subbot| subbot.id.clone()),
+                old_subbot,
+                "{bot_id} {role}"
+            );
+            assert_eq!(resolved.binding, old_binding, "{bot_id} {role}");
+            assert_eq!(
+                resolved.actor_id(&bot),
+                old_subbot.as_deref().unwrap_or(&bot_id),
+                "{bot_id} {role}"
+            );
+        }
     }
 
     #[test]

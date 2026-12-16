@@ -43,27 +43,19 @@ pub const MAX_ROLE_BYTES: usize = 64;
 /// #452).
 pub const MAX_DESCRIPTION_BYTES: usize = 500;
 
-/// One workflow role: who fills it and what it runs, for the account or for one
-/// bot on top of the account (ADR 0046 §5, issues #241, #310, #365 and #387).
+/// One workflow role: who fills it and what it runs (ADR 0046 §5, issues #241,
+/// #310, #365, #387 and #641).
 ///
-/// A role is a job (`implementer`, `reviewer`), not a bot's: `implementer` is
-/// the same job whichever bot's workflow runs it, so the account's answer is
-/// said once, in Settings → Bots. What a bot adds is an **override** — the same
-/// role, one model it runs there — so "this bot's implementer on another model"
-/// needs no template copy and no second role name (issue #387).
+/// `bot_id` names the bot a row belongs to (`Some(<botId>)`); a row with `None`
+/// is the account-level **seed** copied onto new bots at birth and by the
+/// one-time upgrade snapshot, never a live layer for an existing bot. Each bot's
+/// own row answers its resolution by role alone (there is no per-template level,
+/// issue #365):
 ///
-/// The two axes are separate, and each is inherited on its own:
-///
-/// - **who acts** (`subbot_id`): a bot's binding → the account's → the bot's
-///   own [`WORKER_NAME`];
-/// - **what it runs** (`model`): a bot's binding → the account's → the bot's
-///   thread model (`Bot.threads` / the bot's binding) → the
-///   device's shared bot default → the harness's own.
-///
-/// `bot_id` is what makes a row an override: `None` is the account's answer,
-/// `Some(<botId>)` is that bot's. Resolution is by role alone otherwise (issue
-/// #365): there is still no per-template level, and one role reads as one row
-/// per scope rather than two rows saying the same thing.
+/// - **who acts** (`subbot_id`): that bot's binding → the bot itself;
+/// - **what it runs** (`model`): that bot's binding → the bot's thread model
+///   (`Bot.threads` / the bot's binding) → the acting subbot's own configuration
+///   (the device shared default is copied at creation, not resolved per turn).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleBinding {
@@ -74,13 +66,12 @@ pub struct RoleBinding {
     /// a row that overrides only the model.
     #[serde(default)]
     pub subbot_id: String,
-    /// The bot this row overrides the account's answer for, or `None` on the
-    /// account's own row.
+    /// The bot this row belongs to, or `None` on the account-level seed row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
     /// What the role runs, when it does not run what the layer below says:
-    /// the bot's thread model (the account's row), or the bot's own thread
-    /// model (an override). `None` inherits the model, never the identity.
+    /// the bot's thread model or the acting subbot's configuration. `None`
+    /// inherits the model, never the identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<BotBinding>,
 }

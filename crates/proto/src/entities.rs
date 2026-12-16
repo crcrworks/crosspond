@@ -460,14 +460,13 @@ pub struct BotBinding {
 ///
 /// It is a setting on the bot, not a subbot: a thread runs either as the bot
 /// itself or as a named subbot. Absent fields are the defaults — follow the
-/// bot's `backend` (then the device's shared bot default, then the harness's
-/// own), and write-capable.
+/// bot's `backend` (then the harness's own; the device's shared default is a
+/// creation-time value since issue #641), and write-capable.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BotThreads {
     /// The model configuration the bot's own threads run; `None` follows
-    /// [`Bot::backend`]. Resolved through the device's shared bot default when
-    /// it pins no model, like any other binding.
+    /// [`Bot::backend`]. A binding that pins no model lets its harness choose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<BotBinding>,
     /// Whether a thread running as the bot itself is clamped read-only.

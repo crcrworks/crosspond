@@ -58,6 +58,10 @@ pub const KIND_PRESETS: &str = "presets";
 /// Remote spawn receipts (ADR 0084 §3): the target engine authors one per
 /// spawn id, and the parent adopts the thread from the replicated row.
 pub const KIND_SPAWN_RECEIPTS: &str = "spawnReceipts";
+/// One-shot migration completion markers (issue #641): synced rows recording
+/// that a workspace-wide snapshot migration has run, so clearing rows later or
+/// reopening a workspace never re-applies it over deliberate edits.
+pub const KIND_MIGRATIONS: &str = "migrations";
 
 /// Readiness only; membership and order live on individual pins.
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
@@ -66,7 +70,9 @@ pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
 mod cloud_agents;
 pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
-pub use role_bindings::{KIND_ROLE_BINDINGS, role_binding_id};
+pub use role_bindings::{
+    KIND_ROLE_BINDINGS, ROLE_BINDINGS_TO_BOTS_MIGRATION, role_binding_id,
+};
 mod repository_looks;
 mod role_bindings;
 mod row_cache;

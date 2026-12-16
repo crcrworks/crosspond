@@ -43,13 +43,15 @@ pub fn is_background(chat_id: &str) -> bool {
 /// Idempotent by id: an existing chat is returned untouched (a row the person
 /// archived stays archived — the *wake* rules decide whether an archived chat
 /// is woken, exactly as they did for the main conversation). The chat is made
-/// on the bot's device, in the bot's home, running the bot's binding resolved
-/// through the device's shared bot default — the same three things a
-/// user-facing chat of the bot gets ([`crate::bots::conversation_config`]).
+/// on the bot's device, in the bot's home, running the bot's own binding — the
+/// same three things a user-facing chat of the bot gets
+/// ([`crate::bots::conversation_config`]). `_default_binding` is kept for
+/// signature compatibility and ignored (issue #641: the shared default is a
+/// creation-time value, not a live layer).
 pub fn ensure(
     workspace: &WorkspaceHost,
     bot: &Bot,
-    default_binding: Option<&BotBinding>,
+    _default_binding: Option<&BotBinding>,
 ) -> Result<String, crate::EngineError> {
     let chat_id = chat_id_for(bot);
     if workspace.chat(&chat_id)?.is_some() {
@@ -58,7 +60,7 @@ pub fn ensure(
     if migrated_legacy_settings_chat(workspace, bot, &chat_id)? && workspace.chat(&chat_id)?.is_some() {
         return Ok(chat_id);
     }
-    let binding = crate::bots::effective_binding(&bot.backend, default_binding);
+    let binding = crate::bots::effective_binding(&bot.backend, None);
     workspace.create_chat_hosted(
         &chat_id,
         None,

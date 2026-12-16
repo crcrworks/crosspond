@@ -17,9 +17,12 @@
 //!   row refers to an entry by id (each holds its own binding), so a bot that
 //!   picked from the catalog runs exactly what it ran before.
 //!
-//! It is written only by `SetBotModelDefault` (the person's app, or the settings
-//! bot) and read by every turn that resolves an unpinned binding, so a change
-//! lands on the next turn with nothing restarted and nothing rewritten.
+//! Since issue #641 it is a **creation-time initial value**, not a live
+//! resolution layer: a bot created without a pinned model receives the default
+//! into its own binding, and later changes to the default touch no existing
+//! bot. At the upgrade to issue #641, existing unpinned bots on this device are
+//! snapshotted once with the default they were resolving through; the local
+//! store records that one-shot migration in `existingBotsSnapshotted`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -37,10 +40,15 @@ const RETIRED_FILE: &str = "model-registry.json";
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct State {
-    /// The device's shared bot default: the binding an unpinned bot's own
-    /// conversation runs. Absent means the harness decides, exactly as before
-    /// this setting existed.
+    /// The device's shared bot default: the binding a **new** unpinned bot
+    /// starts with (issue #641; formerly the live fallback for every unpinned
+    /// bot's turns). Absent means the harness decides.
     bot_default: Option<BotBinding>,
+    /// Whether the one-shot snapshot of this default onto existing bots on this
+    /// device has run (issue #641). Local to this device's store: the default
+    /// itself is device-local.
+    #[serde(default, rename = "existingBotsSnapshotted")]
+    existing_bots_snapshotted: bool,
 }
 
 /// What a retired `model-registry.json` still holds: the one field this store
@@ -101,19 +109,36 @@ impl BotModelDefault {
         lock(&self.inner.state).bot_default.clone()
     }
 
+    /// Whether this device's one-shot snapshot of the shared default into
+    /// existing bots has already run (issue #641).
+    pub fn existing_bots_snapshotted(&self) -> bool {
+        lock(&self.inner.state).existing_bots_snapshotted
+    }
+
+    /// Record that the one-shot snapshot into existing bots has run, so a later
+    /// launch never re-pins a bot the person deliberately left unpinned.
+    pub fn mark_existing_bots_snapshotted(&self) {
+        let mut state = lock(&self.inner.state);
+        if state.existing_bots_snapshotted {
+            return;
+        }
+        state.existing_bots_snapshotted = true;
+        let _ = self.write_state(&state);
+    }
+
+    fn write_state(&self, state: &State) -> std::io::Result<()> {
+        let bytes = serde_json::to_vec(state).map_err(std::io::Error::other)?;
+        let tmp = self.inner.path.with_extension("json.tmp");
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, &self.inner.path)
+    }
+
     /// Set (or clear, with `None`) the shared bot default, answering what is
     /// stored now.
     pub fn set(&self, binding: Option<BotBinding>) -> Option<BotBinding> {
         let mut state = lock(&self.inner.state);
         state.bot_default = binding.map(clean);
-        let bytes = serde_json::to_vec(&*state)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| {
-                let tmp = self.inner.path.with_extension("json.tmp");
-                std::fs::write(&tmp, bytes)?;
-                std::fs::rename(&tmp, &self.inner.path)
-            });
-        if let Err(error) = bytes {
+        if let Err(error) = self.write_state(&state) {
             tracing::error!(%error, "the shared bot default couldn't be written");
         }
         state.bot_default.clone()
@@ -162,6 +187,7 @@ fn migrate(store_root: &Path, path: &Path) -> State {
     }
     let state = State {
         bot_default: old.bot_default,
+        existing_bots_snapshotted: false,
     };
     let bytes = serde_json::to_vec(&state)
         .map_err(std::io::Error::other)

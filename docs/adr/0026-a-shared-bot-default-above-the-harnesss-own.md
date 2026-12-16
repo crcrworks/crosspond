@@ -9,6 +9,10 @@ Amended in part by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md)
 Amended in part by: [0079](0079-a-model-is-named-where-it-is-used.md) — the
   shared bot default itself is unchanged; it moves out of `model-registry.json`
   into `bot-model-default.json` with the catalog's removal (issue #475).
+Amended in part by: [0046](0046-subbots-are-bot-entities-that-act-in-threads.md)
+  — since issue #641 the shared bot default is a creation-time initial value
+  copied into a new bot's own binding, not a live per-turn resolution layer;
+  existing unpinned bots are snapshotted once at upgrade.
 
 ## Context
 

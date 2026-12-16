@@ -464,10 +464,10 @@ async fn the_settings_bot_makes_a_bot_and_it_appears_at_once() {
     rig.core.shutdown().await;
 }
 
-/// Issue #108: a bot Settings makes without naming a model or effort is stored
-/// unpinned, and its first queued greeting — not only a later turn of a bot
-/// that already existed — resolves through the device's shared bot default:
-/// its harness, model and effort. Nothing is written into the new bot's row.
+/// Issue #108 and #641: a bot Settings makes without naming a model or effort
+/// receives the device's shared bot default as its initial binding at birth —
+/// written into its row — so its first queued greeting runs it. Later changes
+/// to the default do not touch the bot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bot_made_without_a_model_runs_the_shared_bot_default_from_its_greeting() {
     let dir = tempfile::tempdir().unwrap();
@@ -487,15 +487,15 @@ async fn a_bot_made_without_a_model_runs_the_shared_bot_default_from_its_greetin
         )
         .await
         .expect("newBot without a model");
-    assert!(made["backend"]["model"].is_null(), "{made}");
-    assert!(made["backend"]["reasoning"].is_null(), "{made}");
+    assert_eq!(made["backend"]["model"], json!("mock-narrow"), "{made}");
+    assert_eq!(made["backend"]["reasoning"], json!("minimal"), "{made}");
 
-    // Stored unpinned: the shared default is a per-turn fallback, never copied
-    // into the binding of a bot created after it was set.
+    // Copied at birth: the shared default is the new bot's own binding now,
+    // not a live layer.
     let id = made["id"].as_str().unwrap().to_string();
     let row = rig.core.workspace.bot(&id).unwrap().expect("the new bot");
-    assert!(row.backend.model.is_none(), "{row:#?}");
-    assert!(row.backend.reasoning.is_none(), "{row:#?}");
+    assert_eq!(row.backend.model.as_deref(), Some("mock-narrow"), "{row:#?}");
+    assert_eq!(row.backend.reasoning, Some(ReasoningLevel::Minimal), "{row:#?}");
 
     let prompt = rig.wait_for_prompt("a new Crosspond bot").await;
     assert!(prompt.contains("You are Ada"), "{prompt}");

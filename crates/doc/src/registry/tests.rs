@@ -4372,6 +4372,71 @@ fn a_bot_overrides_one_role_without_touching_another_bot() {
     assert_eq!(host.role_bindings().len(), before);
 }
 
+/// Issue #641: the account role bindings are creation seeds, and a one-shot
+/// snapshot copies each seed onto every existing bot's own row — filling only
+/// the facts a bot did not already override. Afterwards the account rows can
+/// change or be cleared without touching an existing bot, and a later launch
+/// does not re-seed a bot the person deliberately cleared.
+#[test]
+fn account_role_bindings_are_snapshotted_onto_existing_bots_once() {
+    let mut host = RegistryDoc::new("host");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    host.upsert_bot(&bot_row("bob", "host")).unwrap();
+    let account_model = zeron_proto::BotBinding {
+        harness: zeron_proto::HarnessId::Mock,
+        model: Some("account-model".into()),
+        reasoning: None,
+    };
+    let ada_model = zeron_proto::BotBinding {
+        harness: zeron_proto::HarnessId::Mock,
+        model: Some("ada-model".into()),
+        reasoning: None,
+    };
+    host.write_role_binding(
+        None,
+        "implementer",
+        Some(Some("shared-impl")),
+        Some(Some(&account_model)),
+    )
+    .unwrap();
+    host.write_role_binding(Some("ada"), "implementer", None, Some(Some(&ada_model)))
+        .unwrap();
+    assert_eq!(host.migrate_account_role_bindings_to_bots(), 2);
+    assert_eq!(host.migrate_account_role_bindings_to_bots(), 0);
+    let ada = host.bot_role_binding("ada", "implementer").unwrap();
+    assert_eq!(ada.subbot_id, "shared-impl");
+    assert_eq!(ada.model.as_ref().unwrap().model.as_deref(), Some("ada-model"));
+    let bob = host.bot_role_binding("bob", "implementer").unwrap();
+    assert_eq!(bob.subbot_id, "shared-impl");
+    assert_eq!(bob.model.as_ref().unwrap().model.as_deref(), Some("account-model"));
+    assert_eq!(host.account_role_binding("implementer").unwrap().subbot_id, "shared-impl");
+    let other = zeron_proto::BotBinding {
+        harness: zeron_proto::HarnessId::Mock,
+        model: Some("other".into()),
+        reasoning: None,
+    };
+    host.set_role_model(None, "implementer", Some(&other)).unwrap();
+    assert_eq!(
+        host.bot_role_binding("bob", "implementer")
+            .unwrap()
+            .model
+            .as_ref()
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("account-model")
+    );
+    host.upsert_bot(&bot_row("cy", "host")).unwrap();
+    assert_eq!(host.copy_account_role_bindings_to_bot("cy"), 1);
+    let cy = host.bot_role_binding("cy", "implementer").unwrap();
+    assert_eq!(cy.model.as_ref().unwrap().model.as_deref(), Some("other"));
+    host.write_role_binding(Some("bob"), "implementer", Some(None), Some(None))
+        .unwrap();
+    assert!(host.bot_role_binding("bob", "implementer").is_none());
+    assert_eq!(host.migrate_account_role_bindings_to_bots(), 0);
+    assert!(host.bot_role_binding("bob", "implementer").is_none());
+}
+
 /// A workspace saved before issue #365 kept role bindings on each bot's row,
 /// with an optional template on top of a bot-wide fallback. Opening it lifts
 /// the bot-wide answers into the account's list, once, in bot order, and drops

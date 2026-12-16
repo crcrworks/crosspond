@@ -581,18 +581,17 @@ impl EngineRpc {
     /// `SetSubbotDone {subbotId, done}` → the subbot row: retire it (or bring it
     /// back). Kept as reference, never deleted; the `worker` cannot be retired.
     /// `SetRoleBinding {role, subbot?, model?, bot?, clearSubbot?, clearModel?}`
-    /// → `{roles}`: who fills one workflow role, and what it runs — for the
-    /// account, or for one bot on top of it (ADR 0046 §5, issues #241, #310,
-    /// #365, #387 and #608).
+    /// → `{roles}`: who fills one workflow role, and what it runs — for one bot,
+    /// or as the account's shared birth seed (ADR 0046 §5, issues #241, #310,
+    /// #365, #387, #608 and #641).
     ///
-    /// `bot` names the bot an override is for; omitted, the write is the
-    /// account's, which every bot inherits. `subbot` names the one that fills
-    /// it — by id, id prefix or name, refused by name when no bot may run it;
-    /// `model` is a whole `BotBinding` the role runs in that scope, so a bot
-    /// can put its `implementer` on another model without naming a subbot.
-    /// `clearSubbot` / `clearModel` take one fact away without touching the
-    /// other, and an unset role inherits the layer below: the bot's thread
-    /// model, and the bot's own `worker` for the identity.
+    /// `bot` names the bot the binding is for; omitted, the write is the
+    /// account's seed, copied onto new bots at birth and never a live layer for
+    /// existing bots. `subbot` names the one that fills it — by id, id prefix
+    /// or name, refused by name when no bot may run it; `model` is a whole
+    /// `BotBinding` the role runs in that scope. `clearSubbot` / `clearModel`
+    /// take one fact away without touching the other, and an unset role falls
+    /// back to the bot's thread model, and to the bot itself for the identity.
     ///
     /// A call naming none of `subbot`, `model`, `clearSubbot` or `clearModel`
     /// changes nothing and answers the current roles (issue #608): omission is
@@ -729,6 +728,14 @@ impl EngineRpc {
         self.workspace
             .write_role_binding(scope.as_deref(), &role, write_subbot, write_model)
             .map_err(failed)?;
+        // An account-level write is a creation seed now, never a live layer;
+        // recording the snapshot marker here keeps an upgraded workspace's
+        // one-time copy from ever re-seeding a bot the person edits later.
+        if scope.is_none() {
+            self.workspace
+                .mark_role_bindings_snapshotted()
+                .map_err(failed)?;
+        }
         tracing::info!(
             %role,
             bot = scope.as_deref().unwrap_or("every bot"),
@@ -739,16 +746,16 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "roles": self.role_binding_views(scope.as_deref()) }))
     }
 
-    /// `ListRoleBindings {bot?}` → `{roles}`: every role the account's workflow
-    /// templates name, the subbot bound to it and the templates that ask for it
-    /// — plus any role bound here that no template names any more, kept so it can
-    /// be cleared (ADR 0046 §5, issues #365 and #387).
+    /// `ListRoleBindings {bot?}` → `{roles}`: every role the workflow templates
+    /// name, the subbot bound to it and the templates that ask for it — plus any
+    /// role bound here that no template names any more, kept so it can be
+    /// cleared (ADR 0046 §5, issues #365, #387 and #641).
     ///
-    /// `bot` names whose view this is: the account's answers as `subbotId` and
-    /// `model`, that bot's override as `overrideSubbotId` and `overrideModel`,
-    /// and `resolved` — the one line a person (and the run) reads: which layer
-    /// answered and the model it runs. Without `bot` the listing is the account's
-    /// own, with `resolved` absent.
+    /// `bot` names whose view this is: the account's shared seed answers as
+    /// `subbotId` and `model`, that bot's own binding as `overrideSubbotId` and
+    /// `overrideModel`, and `resolved` — the one line a person (and the run)
+    /// reads, using **only** that bot's own binding (issue #641). Without `bot`
+    /// the listing is the account's seeds, with `resolved` absent.
     ///
     /// The templates are read from the bots on this device's home folders, so a
     /// workflow a bot wrote is as much an answer as the bundled one. A role no
@@ -784,8 +791,8 @@ impl EngineRpc {
         RpcReply::value(&serde_json::json!({ "roles": self.role_binding_views(scope.as_deref()) }))
     }
 
-    /// Every role the templates name, with the account's answer, this bot's
-    /// override and the resolved model — and the leftover bindings after them.
+    /// Every role the templates name, with the account's seed, this bot's own
+    /// binding and the resolved model — and the leftover bindings after them.
     fn role_binding_views(&self, bot_id: Option<&str>) -> Vec<serde_json::Value> {
         use std::collections::BTreeMap;
         let bindings = self.workspace.read_role_bindings().unwrap_or_default();
@@ -881,8 +888,7 @@ impl EngineRpc {
         }
         if let Some(bot) = scope_bot {
             let rows = self.workspace.read_subbots().unwrap_or_default();
-            let default = self.bot_default_binding();
-            match subs::resolve_role(&rows, bindings, bot, role, default.as_ref()) {
+            match subs::resolve_role(&rows, bindings, bot, role, None) {
                 Ok(resolved) => {
                     out["resolved"] = serde_json::json!({
                         "layer": resolved.layer,

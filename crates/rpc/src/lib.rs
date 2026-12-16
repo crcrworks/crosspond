@@ -321,11 +321,12 @@ pub mod methods {
     pub const SET_SUBBOT_DONE: &str = "SetSubbotDone";
     /// `SetRoleBinding {role, bot?, subbot?, model?, clearSubbot?, clearModel?}`
     /// → `{roles}`: who fills one workflow role and what it runs — the account's
-    /// answer, or one bot's override of it (`implementer`, `reviewer`, …). ADR
-    /// 0046 §5 and issues #241, #310, #365, #387 and #608.
+    /// shared seed, or one bot's own binding (`implementer`, `reviewer`, …). ADR
+    /// 0046 §5 and issues #241, #310, #365, #387, #608 and #641.
     ///
-    /// The role is a job, not a bot's: without `bot` the write is the account's,
-    /// which every bot inherits, and with `bot` it is that bot's override — so
+    /// The role is a job, not a bot's: without `bot` the write is the account's
+    /// seed, copied onto new bots at birth and never a live layer for existing
+    /// bots; with `bot` it is that bot's own binding — so
     /// one bot's `implementer` can run another model without touching any other
     /// bot. Who acts (`subbot`, resolved as a run resolves one: id, id prefix or
     /// name, refused by name when no bot may run it) and what it runs (`model`, a
@@ -348,14 +349,14 @@ pub mod methods {
     /// template names any more (its `templates` empty), kept so it can be
     /// cleared.
     ///
-    /// With `bot`, the listing is that bot's view (issues #387): `overrideSubbotId`
-    /// and `overrideModel` are its own answers (absent when it inherits), and
-    /// `resolved` is what a run of it will actually use — `{layer, subbotId,
-    /// harness, model, reasoning, explanation}`, where `explanation` is the one
-    /// line a person reads (`implementer: bot override → mock/ada-model`) and
-    /// `layer` is `bot override` | `account default` | `thread model` |
-    /// `its subbot`. A role bound to a subbot that bot cannot run answers
-    /// `resolvedError` instead of failing the whole listing.
+    /// With `bot`, the listing is that bot's view (issues #387 and #641):
+    /// `overrideSubbotId` and `overrideModel` are its own binding (absent when
+    /// unset), and `resolved` is what a run of it will actually use — `{layer,
+    /// subbotId, harness, model, reasoning, explanation}`, where `explanation`
+    /// is the one line a person reads (`implementer: bot override →
+    /// mock/ada-model`) and `layer` is `bot override` | `thread model` |
+    /// `its subbot` (never an account layer). A role bound to a subbot that bot
+    /// cannot run answers `resolvedError` instead of failing the whole listing.
     pub const LIST_ROLE_BINDINGS: &str = "ListRoleBindings";
     /// `ListPresets {}` → `{presets}`: every saved preset recipe, bundled
     /// first then by name (issue #640). Read-only.
@@ -565,21 +566,21 @@ pub mod methods {
     /// `created: false` instead of creating another.
     pub const NEW_BOT_CONVERSATION: &str = "NewBotConversation";
     /// `GetBotModelDefault {}` → `{backend}`: the device's **shared bot
-    /// default** (issue #85) — the binding a bot whose own binding pins no
-    /// model runs in its conversation, above the harness's own default.
-    /// `backend` is absent when none is set (the harness decides, as before).
+    /// default** (issue #85) — since issue #641 the initial binding a **new**
+    /// bot whose own binding pins no model receives at creation, copied into its
+    /// row. Existing bots never resolve through it. `backend` is absent when
+    /// none is set.
     /// Readable by the person's app and, through the settings bot's
     /// `read_bot_model_default` tool, by agents (issue #108); writing it is
     /// the person's app's or the settings bot's `set_bot_model_default`
     /// (issue #607, [`Self::SET_BOT_MODEL_DEFAULT`]).
     pub const GET_BOT_MODEL_DEFAULT: &str = "GetBotModelDefault";
     /// `SetBotModelDefault {backend?}` → `{backend}`: set the shared bot
-    /// default, or clear it (no `backend`) so the harness's own default
-    /// decides again. Checked against the catalog exactly as a bot's own
-    /// binding is (`SetBotBinding`), and refused by name. A change reaches
-    /// every unpinned bot from its next turn: nothing is restarted, and a bot
-    /// that pinned a model is untouched. The same gate as the binding — the
-    /// person's app, and the settings bot's own conversation.
+    /// default, or clear it (no `backend`), for **new** unpinned bots. Existing
+    /// bots are untouched (issue #641). Checked against the catalog exactly as
+    /// a bot's own binding is (`SetBotBinding`), and refused by name. The same
+    /// gate as the binding — the person's app, and the settings bot's own
+    /// conversation.
     pub const SET_BOT_MODEL_DEFAULT: &str = "SetBotModelDefault";
     /// `CreateAutomation {botId?, name, prompt, trigger, whenMissed?, thread?,
     /// keepRunning?, model?, reasoning?, chatId?}` → the row: a standing wiring

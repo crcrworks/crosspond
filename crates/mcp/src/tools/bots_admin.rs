@@ -191,8 +191,9 @@ pub(super) struct SetRoleBindingArgs {
     /// the role has; clearing is explicit with `clearSubbot` (or naming
     /// `worker`). A role-only call reads and changes nothing (issue #608).
     subbot: Option<String>,
-    /// The bot this is an override for, by id or exact name. Omitted: the
-    /// account's answer, which every bot inherits.
+    /// The bot this binding is for, by id or exact name. Omitted: the
+    /// account-level seed copied onto new bots at birth; existing bots are
+    /// never re-bound by it (issue #641).
     bot: Option<String>,
     /// What the role runs in this scope — the agent it runs on. Omitted keeps
     /// the model a layer already set.
@@ -214,7 +215,7 @@ pub(super) struct ListSubbotsArgs {
 
 #[derive(Deserialize)]
 pub(super) struct ListRoleBindingsArgs {
-    /// A bot whose resolved view to read; omitted is the account's answer.
+    /// A bot whose resolved view to read; omitted is the account-level seed.
     bot: Option<String>,
 }
 
@@ -387,7 +388,7 @@ impl Tools {
         } else if default["model"].is_null() {
             "The shared bot default names a harness and no model: a bot that pins no model runs that harness and lets it choose its own model. It is not the same as no default at all."
         } else {
-            "A bot that pins no model runs this binding on every turn, with no restart and nothing written into the bot. A bot that pinned its own model keeps it."
+            "A new bot that pins no model copies this binding into its own row at creation. Existing bots are never touched by it."
         };
         Ok(json!({
             "set": set,
@@ -441,9 +442,9 @@ impl Tools {
             "default": default,
             "previous": previous,
             "note": if set {
-                "Set. From its next turn, a bot that pins no model runs this binding; a bot with its own pinned model keeps it, and a turn already running finishes on the old one."
+                "Set. New bots that pin no model will copy this binding at creation; existing bots keep their own bindings."
             } else {
-                "Cleared. No shared bot default is stored now: from its next turn, a bot that pins no model runs its harness's own default again; a bot with its own pinned model keeps it, and a turn already running finishes on the old one."
+                "Cleared. No shared bot default is stored now: a new unpinned bot keeps its own binding and lets its harness choose; existing bots are untouched."
             },
         }))
     }
@@ -466,13 +467,14 @@ impl Tools {
         let Some(harness) = args.harness else {
             return Ok(json!({
                 "bot": current,
-                "note": "Nothing changed: say the current binding in the person's words (a binding with no model runs the device's shared bot default — see read_bot_model_default — and only then the harness's own default).",
+                "note": "Nothing changed: say the current binding in the person's words (a binding with no model lets its harness choose; the shared bot default in read_bot_model_default is copied only at a new bot's creation).",
             }));
         };
         // A model the person cleared goes back to no model pinned, which is
         // `model: null` rather than `model: ""` (the engine refuses neither,
         // but an empty string reads as a pinned model that is not one). An
-        // unpinned bot runs the shared bot default, then the harness's own.
+        // existing unpinned bot lets its harness choose; the shared default is
+        // copied only at a new bot's creation.
         let model = args
             .model
             .map(|model| model.trim().to_string())
@@ -892,8 +894,8 @@ impl Tools {
     /// `set_role_binding`: which subbot fills one workflow role, and what it
     /// runs — for the account, or for one bot on top of it (ADR 0046 §5,
     /// issues #241, #310, #365, #387 and #608). A role is one word the template
-    /// names a stage by; the account's answer is the default every bot inherits,
-    /// and a bot's is that bot's override.
+    /// names a stage by; the account's row is the seed copied onto new bots at
+    /// birth, and a bot's row is that bot's own binding (issue #641).
     ///
     /// Naming no change field at all is a read (issue #608): it calls
     /// `ListRoleBindings` and changes nothing, never a silent clear. Clearing is
@@ -993,16 +995,16 @@ impl Tools {
             "roles": saved["roles"],
             "note": if scope.is_some() {
                 "Set. Only this bot's workflows run that on the role — every other bot keeps \
-                 the account's answer or its own thread model."
+                 its own binding or thread model."
             } else {
-                "Set. Every bot inherits it; a bot that overrode the role keeps its own answer. \
-                 Naming no subbot leaves the role to each bot's worker."
+                "Set. This is the account-level seed copied onto new bots at birth; existing \
+                 bots are untouched. Naming no subbot leaves the role to each bot itself."
             },
         }))
     }
 
-    /// `list_role_bindings {bot?}`: the account's workflow-role bindings, or
-    /// one bot's view with its override and what a run resolves to (issue #608).
+    /// `list_role_bindings {bot?}`: the account-level role seeds, or
+    /// one bot's own binding and what a run resolves to (issues #608 and #641).
     /// Read-only: the safe way to answer "who fills `implementer`?" without
     /// risking a write.
     pub(super) async fn list_role_bindings(
@@ -1026,7 +1028,7 @@ impl Tools {
             })?;
         Ok(json!({
             "roles": listed["roles"],
-            "note": "Read-only. Without `bot` these are the account's bindings every bot inherits; with `bot` each role also says that bot's override and what a run resolves to. Omitted fields mean inherited, not cleared.",
+            "note": "Read-only. Without `bot` these are the account-level seeds copied onto new bots at birth; with `bot` each role also says that bot's own binding and what a run resolves to. Omitted fields mean inherited, not cleared.",
         }))
     }
 
@@ -1114,7 +1116,7 @@ impl Tools {
             })?;
         Ok(json!({
             "bots": listed["bots"],
-            "note": "Light read: each bot's backend and `pinned` (whether it pins its own model). A bot with pinned:false runs the device's shared bot default (read_bot_model_default) and only then its harness's own default.",
+            "note": "Light read: each bot's backend and `pinned` (whether it pins its own model). A bot with pinned:false lets its harness choose; the shared bot default (read_bot_model_default) is copied only at a new bot's creation.",
         }))
     }
 
