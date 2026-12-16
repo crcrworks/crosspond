@@ -4490,9 +4490,16 @@ impl DocHost {
                         // deps, transcript invisible forever), or a host
                         // whose WS pushes strand. The checkpoint is the
                         // universal patch: full doc over plain HTTP. Checked
-                        // once, shortly after join (an idle chat never hits
-                        // the quiesce tick, so the tick can't be the only
-                        // trigger).
+                        // from just after join (an idle chat never hits the
+                        // quiesce tick, so the tick can't be the only
+                        // trigger). Retried until the room's checkpoint
+                        // lands: a single spawn can lose to the checkpoint
+                        // CAS, a paused sync budget, or a failed snapshot
+                        // export, and nothing else re-triggers the heal —
+                        // the viewer that woke this host already joined, so
+                        // no further join notification fires. One lost
+                        // attempt wedged the room empty until the chat was
+                        // reopened on this host.
                         if host.is_host(&chat) {
                             let host = host.clone();
                             let weak = weak.clone();
@@ -4508,26 +4515,30 @@ impl DocHost {
                                         tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                                     }
                                     let Some(handle) = weak.upgrade() else { return };
-                                    let known = lock(&handle.chat2)
+                                    let (known, checkpoint_size) = lock(&handle.chat2)
                                         .as_ref()
-                                        .is_some_and(|c| c.stats().server_known);
-                                    if known {
+                                        .map(|c| {
+                                            let stats = c.stats();
+                                            (stats.server_known, stats.checkpoint_size)
+                                        })
+                                        .unwrap_or((false, 0));
+                                    if !known {
+                                        continue;
+                                    }
+                                    if checkpoint_size > 0 {
                                         break;
                                     }
-                                }
-                                let Some(handle) = weak.upgrade() else { return };
-                                let no_checkpoint = lock(&handle.chat2)
-                                    .as_ref()
-                                    .is_some_and(|c| c.stats().server_known && c.stats().checkpoint_size == 0);
-                                let has_content = handle
-                                    .doc
-                                    .read_entries()
-                                    .map(|e| !e.is_empty())
-                                    .unwrap_or(false);
-                                let relayed = lock(&handle.relay).is_some()
-                                    && host.workspace().and_then(|ws| ws.chat(&handle.chat_id).ok().flatten())
-                                        .is_some_and(|chat| chat.room_gen.unwrap_or(1) >= zeron_proto::relay_gen::RELAY_ROOM_GEN);
-                                if no_checkpoint && has_content && !relayed {
+                                    let has_content = handle
+                                        .doc
+                                        .read_entries()
+                                        .map(|e| !e.is_empty())
+                                        .unwrap_or(false);
+                                    let relayed = lock(&handle.relay).is_some()
+                                        && host.workspace().and_then(|ws| ws.chat(&handle.chat_id).ok().flatten())
+                                            .is_some_and(|chat| chat.room_gen.unwrap_or(1) >= zeron_proto::relay_gen::RELAY_ROOM_GEN);
+                                    if !has_content || relayed {
+                                        break;
+                                    }
                                     tracing::info!(chat = %handle.chat_id,
                                         "chat2 room has rows but no checkpoint; posting bootstrap checkpoint");
                                     host.spawn_chat2_checkpoint(&handle, "bootstrap");

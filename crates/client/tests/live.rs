@@ -992,7 +992,12 @@ async fn an_online_launch_dials_as_soon_as_the_network_is_reported() {
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     let reported = start.elapsed();
-    assert!(reported < Duration::from_millis(150), "an online launch waited {reported:?}");
+    // The bound that matters is FIRST_REPORT_PATIENCE (1 s): a reported
+    // launch must dial well before the patience expires, but construction
+    // alone (store open, spawns) plus runner jitter can exceed a tighter
+    // bound — 266 ms was observed on a loaded CI runner with no launch-
+    // path change behind it.
+    assert!(reported < Duration::from_millis(600), "an online launch waited {reported:?}");
     client.shutdown();
 
     let edge = MockEdge::start().await;
