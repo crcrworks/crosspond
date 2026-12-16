@@ -4459,6 +4459,39 @@ impl DocHost {
                             for (batch_id, update) in pending {
                                 client.enqueue_batch(batch_id, update);
                             }
+                            // The room lost state this client had already
+                            // acked (a restarted direct room, a wiped edge
+                            // room): batches acked against the old room are
+                            // gone from the outbox, but this doc's local ops
+                            // may not be in the room's new checkpoint either
+                            // — a viewer's bootstrap ops never enter the
+                            // host's snapshot, and a queued command of ours
+                            // causally depends on them, so the host parks
+                            // the command row forever (its checkpoint repair
+                            // can only fetch the host's own snapshot). The
+                            // host heals this shape with its checkpoint;
+                            // a non-host re-pushes its full local oplog
+                            // ranges so every dep is in the room again.
+                            // Readers dedupe by import; parked rows apply
+                            // once their deps land.
+                            if relay_state.is_none()
+                                && client.stats().server_resets > 0
+                                && !host.is_host(&chat)
+                            {
+                                match crate::chat2_host::publication_updates(handle.doc.doc()) {
+                                    Ok(updates) => {
+                                        for bytes in updates {
+                                            let batch_id = uuid::Uuid::new_v4().to_string();
+                                            if host.inner.store.enqueue_chat_update(&chat, &batch_id, &bytes).is_ok() {
+                                                client.enqueue_batch(batch_id, bytes);
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(chat = %chat, %err, "chat2: reset re-push export failed");
+                                    }
+                                }
+                            }
                             *client_slot = Some(client);
                         }
                         tracing::info!(chat = %chat, "chat2 client admitted (catch-up pending)");
