@@ -51,9 +51,18 @@ Two notes, at the two layers that own them.
    `zeron_run_command` with `background: true` and `zeron_command_output` as
    the tools that return at once, and says the same about `sleep`.
 
-Both are guidance only. No tool's behaviour changes: a blocking `bash` still
-blocks and a `sleep` still sleeps. Steering a `bash` call into `run_command`
-automatically is a separate design question.
+Both were guidance only when accepted: a blocking `bash` still blocks and a
+`sleep` still sleeps. Steering a `bash` call into `run_command` automatically is
+a separate design question.
+
+## Amendment (issue #661)
+
+`command_output` gained an optional `wait_secs` (0–600, omitted = immediate),
+so the guidance now waits for a command to end instead of telling the bot to ask
+again every few seconds. `Commands::read_wait` waits on the existing
+`Background.end` watch and returns the unread output and exit status as soon as
+the command ends or the wait runs out; `ReadCommandOutput` takes `waitMs` and
+its remote forwarding deadline allows the full wait.
 
 ## Alternatives
 

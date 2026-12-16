@@ -436,6 +436,7 @@ async fn a_run_is_told_its_shell_already_starts_in_its_working_directory() {
             "{background}"
         );
         assert!(background.contains("`zeron_command_output`"), "{background}");
+        assert!(background.contains("`wait_secs`"), "{background}");
         // A `sleep` is named as the thing not to wait with.
         assert!(
             background.contains("`sleep` is not how to wait for one"),

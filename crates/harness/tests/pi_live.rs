@@ -296,6 +296,7 @@ async fn real_pi_model_is_told_the_shell_starts_in_the_chats_directory() {
     assert!(seen.contains("`bash` blocks until its command ends and has no background mode"), "{seen}");
     assert!(seen.contains("`zeron_run_command` with `background: true`"), "{seen}");
     assert!(seen.contains("`zeron_command_output`"), "{seen}");
+    assert!(seen.contains("`wait_secs`"), "{seen}");
 }
 
 async fn wait_probe_lines(path: &std::path::Path, count: usize) -> Vec<serde_json::Value> {

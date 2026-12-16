@@ -7,10 +7,11 @@
 //!   output and exit code come back, and the folder it ended in (`cwd`, from
 //!   a POSIX shell), so an agent's `cd` carries over to its next command.
 //! - [`Commands::start`] (`RunCommand {background}`): one left running (a dev
-//!   server, a watcher, a long build), read with [`Commands::read`], stopped
-//!   with [`Commands::stop`], listed with [`Commands::list`] and watched with
-//!   [`Commands::watch`] (`WatchBackgroundCommands`: how the chat's host
-//!   keeps its background band current, wherever the command runs).
+//!   server, a watcher, a long build), read with [`Commands::read`] or waited
+//!   on with [`Commands::read_wait`], stopped with [`Commands::stop`], listed
+//!   with [`Commands::list`] and watched with [`Commands::watch`]
+//!   (`WatchBackgroundCommands`: how the chat's host keeps its background band
+//!   current, wherever the command runs).
 //!
 //! No PTY and no session. The user's shell runs the command (`-c`;
 //! PowerShell or cmd on Windows) with the PATH and variables their login
@@ -48,6 +49,8 @@ use zeron_harness::process::{Command, Stdio, owned};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
+/// The longest a `command_output` call may wait for a command to end.
+pub const MAX_READ_WAIT: Duration = Duration::from_secs(600);
 /// Output a run keeps from its start, and from its end.
 const HEAD: usize = 16 * 1024;
 const TAIL: usize = 48 * 1024;
@@ -411,6 +414,21 @@ impl Commands {
     /// A background command's output since it was last read, and how it stands.
     pub fn read(&self, id: &str) -> Result<CommandStatus, String> {
         Ok(self.get(id)?.status(true))
+    }
+
+    /// Like [`Self::read`], but when the command is still running waits up to
+    /// `wait` for it to end (bounded by [`MAX_READ_WAIT`]). A zero wait, or a
+    /// command that already ended, answers at once. Waiting on the existing
+    /// `end` watch wakes on exit, stop, or the timeout, whichever comes first,
+    /// and still returns the unread output since the last read.
+    pub async fn read_wait(&self, id: &str, wait: Duration) -> Result<CommandStatus, String> {
+        let command = self.get(id)?;
+        let wait = wait.min(MAX_READ_WAIT);
+        if !wait.is_zero() && command.ended().is_none() {
+            let mut end = command.end.subscribe();
+            let _ = tokio::time::timeout(wait, end.wait_for(Option::is_some)).await;
+        }
+        Ok(command.status(true))
     }
 
     /// The chat that started a background command (`None`: a person's app
@@ -1195,6 +1213,142 @@ mod tests {
         two.shutdown().await;
         assert_eq!(one.read(&id).unwrap().status, "running");
         one.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reading_waits_for_an_end_or_the_wait_itself() {
+        let commands = sh();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+
+        // No wait: an immediate read still returns at once with what is unread.
+        let immediate = commands
+            .start(cwd, "echo ready; sleep 30", Some("chat-wait"))
+            .unwrap()
+            .id;
+        let started = Instant::now();
+        let read = commands
+            .read_wait(&immediate, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(read.status, "running");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // Wait for the command to end: wakes on exit, with its code and output.
+        let ending = commands
+            .start(cwd, "sleep 0.2; echo done; exit 7", Some("chat-wait"))
+            .unwrap()
+            .id;
+        let started = Instant::now();
+        let read = commands
+            .read_wait(&ending, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(read.status, "exited");
+        assert_eq!(
+            (read.exit_code, read.output.as_deref()),
+            (Some(7), Some("done\n"))
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        // An ended command answers immediately even with a long wait.
+        let started = Instant::now();
+        let again = commands
+            .read_wait(&ending, Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!(again.status, "exited");
+        assert_eq!(again.output.as_deref(), Some(""));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // A wait that runs out returns the running status and unread output.
+        let started = Instant::now();
+        commands.stop(&immediate).await.unwrap();
+        let running = commands
+            .start(cwd, "echo still; sleep 30", Some("chat-wait"))
+            .unwrap()
+            .id;
+        until("output before the wait", || {
+            commands
+                .read(&running)
+                .is_ok_and(|c| c.output.as_deref() == Some("still\n"))
+        })
+        .await;
+        let read = commands
+            .read_wait(&running, Duration::from_millis(150))
+            .await
+            .unwrap();
+        assert_eq!(read.status, "running");
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        // A stop wakes waiters early instead of waiting out the bound.
+        let waiting = commands
+            .start(cwd, "sleep 30", Some("chat-wait"))
+            .unwrap()
+            .id;
+        let waiting_id = waiting.clone();
+        let reader = {
+            let commands = commands.clone();
+            tokio::spawn(async move {
+                commands
+                    .read_wait(&waiting_id, Duration::from_secs(30))
+                    .await
+                    .unwrap()
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let started = Instant::now();
+        commands.stop(&waiting).await.unwrap();
+        let read = reader.await.unwrap();
+        assert_eq!(read.status, "stopped");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        commands.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_wait_leaves_later_output_for_the_next_read() {
+        let commands = sh();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let gate = dir.path().join("release");
+        let id = commands
+            .start(
+                cwd,
+                &format!(
+                    "echo first; while [ ! -e '{}' ]; do sleep 0.02; done; echo second; exit 0",
+                    gate.display()
+                ),
+                Some("chat-wait"),
+            )
+            .unwrap()
+            .id;
+        // Wait for the first line without consuming it (tail is a person's
+        // view, not the agent's read cursor).
+        until("first output", || {
+            commands
+                .tail(&id)
+                .is_ok_and(|tail| tail.text.contains("first\n"))
+        })
+        .await;
+        let read = commands
+            .read_wait(&id, Duration::from_millis(150))
+            .await
+            .unwrap();
+        assert_eq!(read.status, "running");
+        assert_eq!(read.output.as_deref(), Some("first\n"));
+        // Let it print more and exit: the next wait reads what came after the
+        // timed-out read, not what the timeout already returned.
+        std::fs::write(&gate, b"go").unwrap();
+        let read = commands
+            .read_wait(&id, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(read.status, "exited");
+        assert_eq!(
+            (read.exit_code, read.output.as_deref()),
+            (Some(0), Some("second\n"))
+        );
+        commands.shutdown().await;
     }
 
     #[test]

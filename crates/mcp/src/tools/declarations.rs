@@ -497,6 +497,9 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::commands::RUN_COMMAND, "background") => Some("Keep it running; returns an id."),
         (super::commands::RUN_COMMAND, "cwd") => None,
         (super::commands::RUN_COMMAND, "timeout_secs") => Some("Seconds before it is killed."),
+        (super::commands::COMMAND_OUTPUT, "wait_secs") => {
+            Some("Seconds to wait for it to end (0-600).")
+        }
         // Every field is named in the tool's own description: a line of schema
         // prose costs ~24 bytes in the JSON around it, and this declaration has
         // none to spare.

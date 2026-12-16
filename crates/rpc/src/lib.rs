@@ -1191,8 +1191,10 @@ pub mod methods {
     /// Relay-forwardable, as are the three below (Crosspond MCP's `run_command`,
     /// `command_output`, `stop_command`, `list_commands`).
     pub const RUN_COMMAND: &str = "RunCommand";
-    /// `{id}` → `CommandStatus`: a background command's output since it was
-    /// last read, and whether it still runs.
+    /// `{id, tail?, waitMs?}` → `CommandStatus`: a background command's output
+    /// since it was last read, and whether it still runs. With `waitMs` (at
+    /// most 600000), waits up to that long for a running command to end before
+    /// answering; omitted/0 answers at once.
     pub const READ_COMMAND_OUTPUT: &str = "ReadCommandOutput";
     /// `{id}` → `CommandStatus`: stop a background command and all it started.
     pub const STOP_COMMAND: &str = "StopCommand";
