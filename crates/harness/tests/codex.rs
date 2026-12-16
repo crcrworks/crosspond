@@ -1004,6 +1004,75 @@ async fn resume_falls_back_to_fresh_thread() {
     }
 }
 
+/// A fresh fallback gets the host's recovery prompt (bot prompt + prior
+/// transcript) instead of starting blank (issue #509, #658).
+#[tokio::test]
+async fn an_unrestorable_session_sends_the_hosts_recovery_prompt() {
+    let (controls, _steer, _token) = controls("Yes");
+    let recovery = "You are Ada.\n---\n\n[earlier transcript]\n\nhello scenario:recovery-check RECOVERY-MARKER"
+        .to_owned();
+    controls.turn.set_recovery_prompt(Some(recovery));
+    let mut req = request("scenario:recovery-check");
+    req.resume = Some("resume-fail".into());
+    let events = run_to_end(&harness(), req, controls).await;
+
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "recovery=present", "{events:?}");
+    let notices: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Error { message } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "{events:?}");
+    assert!(
+        notices[0].contains("with prior conversation history"),
+        "{notices:?}"
+    );
+    assert_eq!(
+        events.last(),
+        Some(&AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: Some("th-fresh".into()),
+        })
+    );
+}
+
+/// A healthy resume never consumes or sends the recovery prompt (#509).
+#[tokio::test]
+async fn a_healthy_resume_does_not_send_the_recovery_prompt() {
+    let (controls, _steer, _token) = controls("Yes");
+    controls
+        .turn
+        .set_recovery_prompt(Some("unused RECOVERY-MARKER".into()));
+    let mut req = request("scenario:recovery-check");
+    req.resume = Some("resume-ok".into());
+    let events = run_to_end(&harness(), req, controls).await;
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "recovery=absent", "{events:?}");
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Error { .. })),
+        "{events:?}"
+    );
+}
+
 #[tokio::test]
 async fn an_archived_thread_is_unarchived_and_resumed() {
     let (controls, _steer, _token) = controls("Yes");

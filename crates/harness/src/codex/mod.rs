@@ -1613,7 +1613,7 @@ async fn run_session(session: Session) {
         mut incoming,
         event_tx,
         controls,
-        request,
+        mut request,
         interrupt_grace,
         kill_grace,
         mut stderr_tail,
@@ -1837,6 +1837,7 @@ async fn run_session(session: Session) {
     }
 
     // ---- thread + first turn (interruptible) ------------------------------
+    let mut recovered_prompt = None;
     let setup = async {
         if realtime.is_some() {
             // Codex's first account/read announces the initial auth snapshot
@@ -1898,8 +1899,11 @@ async fn run_session(session: Session) {
                 Ok(thread) => thread,
                 // A missing/unreadable/foreign rollout falls back to a fresh
                 // thread — visibly: the reply will not know the earlier
-                // conversation. The log keeps Codex's own words.
+                // conversation unless the host supplied its recovery prompt.
+                // The log keeps Codex's own words.
                 Err((Some(reason), e)) => {
+                    // Native commands must stay native, never wrapped with
+                    // the recovery transcript (issue #511).
                     if command_request(&request.prompt, resume)?.is_some() {
                         return Err(e);
                     }
@@ -1907,10 +1911,23 @@ async fn run_session(session: Session) {
                         target: "zeron_harness::codex",
                         "thread/resume failed (starting fresh): {e}"
                     );
-                    restore_notice = Some(format!(
-                        "Couldn't restore the earlier Codex conversation ({reason}), so this \
-                         reply starts a new one without its context."
-                    ));
+                    // A resumed run did not carry the bot's prompt or the
+                    // earlier conversation; a fresh fallback gets the engine's
+                    // recovery prompt, which holds both (issue #509, #658).
+                    let recovery = turn.take_recovery_prompt();
+                    let has_recovery = recovery.is_some();
+                    recovered_prompt = recovery;
+                    restore_notice = Some(if has_recovery {
+                        format!(
+                            "Couldn't restore the earlier Codex conversation ({reason}); \
+                             started a new thread with prior conversation history: {e}"
+                        )
+                    } else {
+                        format!(
+                            "Couldn't restore the earlier Codex conversation ({reason}), so this \
+                             reply starts a new one without its context."
+                        )
+                    });
                     client
                         .request("thread/start", Value::Object(start_params.clone()))
                         .await?
@@ -1971,6 +1988,9 @@ async fn run_session(session: Session) {
         }
     };
 
+    if let Some(prompt) = recovered_prompt {
+        request.prompt = prompt;
+    }
     // Model, effort, service tier, access and plan ride every `turn/start`
     // (each sticks for later turns): a steer's in-place `config` takes
     // effect from the next turn the runtime starts.

@@ -752,6 +752,16 @@ case "$turnline" in
   emit '{"method":"turn/completed","params":{"turn":{"id":"t-1"}}}'
   ;;
 
+*scenario:recovery-check*)
+  # Report whether the fallback's first turn carried the host's recovery
+  # prompt (issue #658); ordinary resumes must not.
+  if has "$turnline" 'RECOVERY-MARKER'; then delta="recovery=present"; else delta="recovery=absent"; fi
+  emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"t-1\"}}}"
+  emit '{"method":"turn/started","params":{"turn":{"id":"t-1"}}}'
+  emit "{\"method\":\"item/agentMessage/delta\",\"params\":{\"delta\":\"$delta\"}}"
+  emit '{"method":"turn/completed","params":{"turn":{"id":"t-1","status":"completed"}}}'
+  ;;
+
 *)
   fail_turn "$tid" "unknown scenario"
   ;;

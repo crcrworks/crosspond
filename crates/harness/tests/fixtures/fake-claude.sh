@@ -690,7 +690,10 @@ case "$first" in
   none) sid=sess-fresh ;;
   *) sid=$resumed ;;
   esac
+  recovery=absent
+  case "$first" in *RECOVERY-MARKER*) recovery=present ;; esac
   emit "{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-fable-5\",\"tools\":[],\"cwd\":\"/tmp\",\"session_id\":\"$sid\"}"
+  emit "{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"recovery=$recovery\"}}}"
   emit "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"resumed=$resumed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1},\"session_id\":\"$sid\"}"
   ;;
 
