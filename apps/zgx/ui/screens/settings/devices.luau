@@ -489,6 +489,11 @@ type DirectSync = {
 	-- Set when ZERON_DIRECT_SYNC/ZERON_DIRECT_SYNC_PORT decides: the switch
 	-- follows it and says so rather than pretending to change it.
 	envOverride: boolean?,
+	-- The connection kind this start uses, the persisted choice, and the kind
+	-- the environment pins (issue #650): "local" or "tailscale".
+	kind: string?,
+	preferenceKind: string?,
+	envKindOverride: string?,
 }
 
 local direct_sync = ui.state("settings_direct_sync", nil :: DirectSync?)
@@ -534,6 +539,22 @@ local function direct_switch_disabled(d: DirectSync): boolean
 	return d.envOverride ~= nil or direct_toggling:get()
 end
 
+-- The connection kind shown by the picker: the environment's choice when it
+-- pins one, else the saved choice, else what this start resolved to.
+local function direct_kind(d: DirectSync): string
+	if d.envKindOverride ~= nil then
+		return d.envKindOverride
+	end
+	if d.preferenceKind ~= nil then
+		return d.preferenceKind
+	end
+	return d.kind or "local"
+end
+
+local function direct_kind_disabled(d: DirectSync): boolean
+	return d.envKindOverride ~= nil or direct_toggling:get()
+end
+
 -- Toggle direct sync: save the choice in the engine, then restart it so the
 -- listener starts or stops as chosen. The engine's answer carries the new
 -- preference at once; the pairing material is untouched either way.
@@ -563,6 +584,43 @@ local function set_direct_enabled(on: boolean)
 		load_direct()
 		toast.show {
 			title = ui.t("settings.devices.direct_sync.couldnt_toggle"):get(),
+			body = why(err),
+			tone = "danger",
+		}
+	end)
+end
+
+-- Change the connection kind: save it in the engine, then restart so the
+-- listener advertises/binds as chosen. The pairing material is untouched.
+local function set_direct_kind(kind: string)
+	if direct_toggling:peek() or direct_sync:peek() == nil then
+		return
+	end
+	local cur = direct_sync:peek()
+	if cur == nil or direct_kind(cur) == kind then
+		return
+	end
+	direct_toggling:set(true)
+	host.call("settings.set_direct_sync", { kind = kind }):after(function(v: any)
+		local updated = type(v) == "table" and v.preferenceKind ~= nil
+		ui.batch(function()
+			direct_toggling:set(false)
+			if updated then
+				direct_sync:set(v :: DirectSync)
+				direct_error:set(nil)
+			end
+		end)
+		if not updated then
+			load_direct()
+		end
+		host.call("engine.restart")
+	end, function(err: any)
+		ui.batch(function()
+			direct_toggling:set(false)
+		end)
+		load_direct()
+		toast.show {
+			title = ui.t("settings.devices.direct_sync.couldnt_kind"):get(),
 			body = why(err),
 			tone = "danger",
 		}
@@ -854,6 +912,9 @@ local function direct_body_key(d: DirectSync?): string
 			tostring(d.envOverride),
 			tostring(d.port),
 			tostring(d.preference),
+			tostring(d.kind),
+			tostring(d.preferenceKind),
+			tostring(d.envKindOverride),
 		}, "|")
 	end
 	return table.concat({
@@ -865,8 +926,83 @@ local function direct_body_key(d: DirectSync?): string
 		tostring(d.loopback),
 		tostring(d.envOverride),
 		tostring(d.preference),
+		tostring(d.kind),
+		tostring(d.preferenceKind),
+		tostring(d.envKindOverride),
 	}, "|")
 end
+
+-- The connection-kind picker (issue #650): local (no Tailscale) or Tailscale
+-- (MagicDNS). Its state follows the engine's status, and a choice saves then
+-- asks for the restart that applies it.
+local DirectKindPicker = ui.component(function(_: {}): Node
+	local first = direct_sync:peek()
+	local chosen = ui.use_state(if first then direct_kind(first) else "local")
+	ui.effect(function()
+		local cur = direct_sync:get()
+		if cur and not direct_toggling:get() then
+			local want = direct_kind(cur)
+			if chosen:peek() ~= want then
+				chosen:set(want)
+			end
+		end
+	end)
+	local function locked(): boolean
+		local cur = direct_sync:get()
+		return cur == nil or direct_kind_disabled(cur)
+	end
+	return ui.column {
+		w_full = true,
+		gap = "$space.1",
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.2",
+			ui.text {
+				ui.t("settings.devices.direct_sync.kind_label"),
+				text_size = "$font.size.sm",
+				line_height = "$font.line.sm",
+				color = "$text.secondary",
+				grow = 1,
+			},
+			ui.div {
+				id = "settings-direct-sync-kind",
+				w = 220,
+				ds.Select {
+					value = chosen,
+					name = ui.t("settings.devices.direct_sync.kind_label"),
+					size = "sm",
+					disabled = locked,
+					options = {
+						{
+							value = "local",
+							label = ui.t("settings.devices.direct_sync.kind_local"),
+							description = ui.t("settings.devices.direct_sync.kind_local_description"),
+						},
+						{
+							value = "tailscale",
+							label = ui.t("settings.devices.direct_sync.kind_tailscale"),
+							description = ui.t("settings.devices.direct_sync.kind_tailscale_description"),
+						},
+					},
+					on_change = function(v: string)
+						if locked() then
+							local cur = direct_sync:peek()
+							chosen:set(if cur then direct_kind(cur) else "local")
+							return
+						end
+						chosen:set(v)
+						set_direct_kind(v)
+					end,
+				},
+			},
+		},
+		ui.show(function(): boolean
+			local cur = direct_sync:get()
+			return cur ~= nil and cur.envKindOverride ~= nil
+		end, small_text(ui.t("settings.devices.direct_sync.kind_env"))),
+	}
+end)
 
 -- The ON/OFF switch: its `on` state follows the engine's status through an
 -- effect, and a click saves the choice then asks for the restart.
@@ -950,6 +1086,7 @@ local function direct_section(): Node
 						justify = "end",
 						DirectToggle({}),
 					},
+					DirectKindPicker({}),
 					ui.presence(function(): string
 						return direct_body_key(direct_sync:get())
 					end, function(_key: string): Node

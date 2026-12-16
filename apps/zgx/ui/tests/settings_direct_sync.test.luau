@@ -160,3 +160,42 @@ test("a viewer stays off and says why it is not hosting", function()
 	expect(shows(app, PAGE, "stays off because this computer")).to_be(true)
 	expect(app:has(STRING)).to_be(false)
 end)
+
+-- The connection kind picker (issue #650): local does not use Tailscale and
+-- advertises loopback; Tailscale advertises the MagicDNS name. A choice is
+-- saved through the engine and the page asks for the restart that applies it.
+test("the connection type picker saves the kind and restarts", function()
+	local app = open("Devices")
+	local picker = `{PAGE} >> #settings-direct-sync-kind`
+	expect(app:has(picker)).to_be(true)
+	expect(app:tree(picker)).to_contain("Tailscale")
+	app:click(`{picker} >> role:button`)
+	app:frames(20)
+	expect(app:has('role:menuitem "Local"')).to_be(true)
+	app:click('role:menuitem "Local"')
+	app:frames(20)
+	expect(asked(app, "settings.set_direct_sync")).to_be(true)
+	expect(asked(app, "engine.restart")).to_be(true)
+	expect(app:tree(picker)).to_contain("Local")
+	expect(shows(app, PAGE, "Listening on 127.0.0.1:47821")).to_be(true)
+	expect(shows(app, PAGE, "This string names 127.0.0.1")).to_be(true)
+	-- And back to Tailscale: saved and restarted again.
+	app:click(`{picker} >> role:button`)
+	app:frames(20)
+	app:click('role:menuitem "Tailscale"')
+	app:frames(20)
+	expect(app:tree(picker)).to_contain("Tailscale")
+	expect(shows(app, PAGE, "Listening on mac-studio.example.ts.net:47821")).to_be(true)
+end)
+
+test("an environment-fixed connection type locks the picker", function()
+	local app = open("Devices", { "settings_stub.direct_sync_env_kind" })
+	local picker = `{PAGE} >> #settings-direct-sync-kind`
+	expect(app:tree(picker)).to_contain("Local")
+	expect(app:tree(picker)).to_contain("disabled")
+	expect(shows(app, PAGE, "ZERON_DIRECT_SYNC_TAILSCALE fixes")).to_be(true)
+	app:click(`{picker} >> role:button`)
+	app:frames(10)
+	expect(app:has('role:menuitem "Tailscale"')).to_be(false)
+	expect(asked(app, "settings.set_direct_sync")).to_be(false)
+end)

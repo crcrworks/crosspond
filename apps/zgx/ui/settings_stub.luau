@@ -74,13 +74,17 @@ local banners = { desktop = true, background_only = true, agent_updates = true }
 -- This host's direct sync (Settings → Devices): on, advertising a tailnet
 -- name, with an obviously fake bearer and pin — a fixture must never embed a
 -- real one. `settings_stub.direct_sync_off` / `_loopback` change it.
+local DIRECT_SYNC_FINGERPRINT = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+local DIRECT_SYNC_LOCAL_PAIRING = "crosspond-sync://127.0.0.1:47821?token=fixture-not-a-real-token&pin=" .. DIRECT_SYNC_FINGERPRINT
 local direct_sync_on = {
 	enabled = true,
 	host = "mac-studio.example.ts.net",
 	port = 47821,
-	fingerprint = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-	pairing = "crosspond-sync://mac-studio.example.ts.net:47821?token=fixture-not-a-real-token&pin=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+	fingerprint = DIRECT_SYNC_FINGERPRINT,
+	pairing = "crosspond-sync://mac-studio.example.ts.net:47821?token=fixture-not-a-real-token&pin=" .. DIRECT_SYNC_FINGERPRINT,
 	loopback = false,
+	kind = "tailscale",
+	preferenceKind = "tailscale",
 }
 local direct_sync = ui.state("settings_stub_direct_sync", table.clone(direct_sync_on) :: any)
 
@@ -197,8 +201,9 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		return settled(table.clone(d))
 	end,
-	-- The toggle (issue #626): persist the explicit choice in the fixture and
-	-- answer the updated status. `reason` blockers keep the listener off.
+	-- The toggle and connection kind (issues #626, #650): persist the explicit
+	-- choice in the fixture and answer the updated status. `reason` blockers
+	-- keep the listener off.
 	["settings.set_direct_sync"] = function(arg: any)
 		local r = change(nil)
 		if r.error then
@@ -209,33 +214,55 @@ local answers: { [string]: (arg: any) -> any } = {
 			return settled(nil, "offline")
 		end
 		local next = table.clone(d)
-		next.preference = arg.enabled
-		if arg.enabled then
-			if next.envOverride ~= nil then
-				next.enabled = next.envOverride
-			elseif next.reason == "port_in_use"
-				or next.reason == "viewer"
-				or next.reason == "edge"
-				or next.reason == "listener_failed"
-			then
-				next.enabled = false
-			else
-				next.enabled = true
-				if next.pairing == nil then
-					for k, v in direct_sync_on do
-						next[k] = v
-					end
+		if arg.kind ~= nil then
+			next.preferenceKind = arg.kind
+			next.kind = arg.kind
+			if next.enabled then
+				if arg.kind == "local" then
+					next.host = "127.0.0.1"
+					next.loopback = true
+					next.pairing = DIRECT_SYNC_LOCAL_PAIRING
+				else
+					next.host = direct_sync_on.host
+					next.loopback = false
+					next.pairing = direct_sync_on.pairing
 				end
 			end
 		else
-			next.enabled = false
-			next.host = nil
-			next.port = nil
-			next.fingerprint = nil
-			next.pairing = nil
-			next.loopback = false
-			if next.reason ~= "port_in_use" and next.reason ~= "viewer" and next.reason ~= "edge" then
-				next.reason = nil
+			next.preference = arg.enabled
+			if arg.enabled then
+				if next.envOverride ~= nil then
+					next.enabled = next.envOverride
+				elseif next.reason == "port_in_use"
+					or next.reason == "viewer"
+					or next.reason == "edge"
+					or next.reason == "listener_failed"
+				then
+					next.enabled = false
+				else
+					next.enabled = true
+					if next.pairing == nil then
+						for k, v in direct_sync_on do
+							next[k] = v
+						end
+						if next.preferenceKind == "local" then
+							next.kind = "local"
+							next.host = "127.0.0.1"
+							next.loopback = true
+							next.pairing = DIRECT_SYNC_LOCAL_PAIRING
+						end
+					end
+				end
+			else
+				next.enabled = false
+				next.host = nil
+				next.port = nil
+				next.fingerprint = nil
+				next.pairing = nil
+				next.loopback = false
+				if next.reason ~= "port_in_use" and next.reason ~= "viewer" and next.reason ~= "edge" then
+					next.reason = nil
+				end
 			end
 		end
 		direct_sync:set(next)
@@ -941,6 +968,23 @@ ui.command {
 			loopback = false,
 			preference = true,
 			envOverride = false,
+		} :: any)
+	end,
+}
+ui.command {
+	id = "settings_stub.direct_sync_env_kind",
+	title = "Direct sync connection type fixed by the environment",
+	run = function()
+		direct_sync:set({
+			enabled = true,
+			host = "127.0.0.1",
+			port = 47821,
+			fingerprint = DIRECT_SYNC_FINGERPRINT,
+			pairing = DIRECT_SYNC_LOCAL_PAIRING,
+			loopback = true,
+			kind = "local",
+			preferenceKind = "tailscale",
+			envKindOverride = "local",
 		} :: any)
 	end,
 }

@@ -4223,13 +4223,15 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&status)
             }
             methods::GET_DIRECT_SYNC => {
-                // The persisted toggle choice can change while this engine
-                // runs (`SetDirectSyncEnabled`); show it even before the
-                // restart that applies it to the listener.
+                // The persisted choices can change while this engine runs
+                // (`SetDirectSyncEnabled`, `SetDirectSyncKind`); show them even
+                // before the restart that applies them to the listener.
                 let mut status = self.direct_sync.clone();
                 if !self.settings_dir.as_os_str().is_empty() {
-                    status.preference =
-                        crate::direct_sync::DirectSyncSettings::load(&self.settings_dir).enabled();
+                    let prefs =
+                        crate::direct_sync::DirectSyncSettings::load(&self.settings_dir);
+                    status.preference = prefs.enabled();
+                    status.preference_kind = prefs.kind();
                 }
                 RpcReply::value(&status)
             }
@@ -4251,6 +4253,29 @@ impl RpcService for EngineRpc {
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 let mut status = self.direct_sync.clone();
                 status.preference = Some(p.enabled);
+                RpcReply::value(&status)
+            }
+            methods::SET_DIRECT_SYNC_KIND => {
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    kind: crate::direct_sync::DirectSyncKind,
+                }
+                let p: Params = parse_params(params)?;
+                if self.settings_dir.as_os_str().is_empty() {
+                    return Err(RpcError::Failed(
+                        "Direct sync preference is unavailable on this engine.".into(),
+                    ));
+                }
+                let mut prefs =
+                    crate::direct_sync::DirectSyncSettings::load(&self.settings_dir);
+                prefs
+                    .set_kind(p.kind)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let mut status = self.direct_sync.clone();
+                status.preference_kind = Some(p.kind);
+                if status.env_kind_override.is_none() {
+                    status.kind = Some(p.kind);
+                }
                 RpcReply::value(&status)
             }
             methods::SET_TITLE_SETTINGS => {
