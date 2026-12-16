@@ -616,6 +616,125 @@ async fn a_person_approves_and_revokes_devices_through_the_rpc_surface() {
     runtime.shutdown().await;
 }
 
+/// Pair one device by approval with an explicit platform, as the phone apps
+/// do: the host mints a bearer for that device row and the device collects it.
+async fn pair_device_with_platform(
+    server: &zeron_sync::direct::DirectServer,
+    name: &str,
+    platform: Option<&str>,
+) -> (String, String) {
+    let http = zeron_sync::direct::pinned_http_client(server.fingerprint()).unwrap();
+    let base = server.local_url();
+    let first: serde_json::Value = http
+        .post(format!("{base}/direct/pair-requests"))
+        .json(&json!({ "name": name, "platform": platform }))
+        .send()
+        .await
+        .expect("ask reaches host")
+        .json()
+        .await
+        .expect("pending answer");
+    assert_eq!(first["outcome"], json!("pending"), "{first}");
+    let id = first["requestId"].as_str().expect("ask id").to_owned();
+    let secret = first["requestSecret"].as_str().expect("ask secret").to_owned();
+    let granted = server.approve_pairing(&id).expect("a fresh ask is approvable");
+    let answer: serde_json::Value = http
+        .post(format!("{base}/direct/pair-requests"))
+        .json(&json!({ "name": name, "requestId": id, "requestSecret": secret }))
+        .send()
+        .await
+        .expect("collect answer")
+        .json()
+        .await
+        .expect("approved answer");
+    assert_eq!(answer["outcome"], json!("approved"), "{answer}");
+    let device_id = answer["deviceId"].as_str().expect("device id").to_owned();
+    let token = answer["token"].as_str().expect("bearer").to_owned();
+    assert_eq!(device_id, granted.id);
+    (device_id, token)
+}
+
+/// Issue #660: a direct-paired phone's host RPCs cross the host's own pinned
+/// `wss /device/ws` listener. `NewBotChat` works under the viewer guard, the
+/// dial readiness probe works, and a local-only method is still refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_direct_paired_phone_creates_a_bot_chat_and_is_refused_local_only_methods() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let runtime = assemble_host(host_dir.path()).await;
+    let server = runtime.direct_server().expect("direct listener runs");
+    let host_device = runtime.core().device_id.clone();
+
+    // A bot the person can press '+' on, living on the host.
+    zeron_rpc::memory_client(runtime.core().rpc_service())
+        .call(
+            zeron_rpc::methods::CREATE_BOT,
+            json!({ "botId": "ada", "name": "Ada", "backend": { "harness": "mock" } }),
+        )
+        .await
+        .expect("create_bot on the host");
+
+    // A phone paired by approval on a mobile platform: viewer semantics.
+    let (_phone_id, token) =
+        pair_device_with_platform(server, "Wing's iPhone", Some("ios")).await;
+    let pairing = format!(
+        "crosspond-sync://127.0.0.1:{}?token={}&pin={}",
+        server.port(),
+        token,
+        server.fingerprint()
+    );
+    let phone_dir = tempfile::tempdir().unwrap();
+    let (config, credentials) =
+        ClientConfig::from_pairing(&pairing, phone_dir.path()).expect("pairing parses");
+    let client = Client::new(config, credentials, Arc::new(NullListener)).expect("client starts");
+
+    // This is iOS's bot-row '+' path: Client -> LinkCache -> pinned direct
+    // /device/ws -> host NewBotChat.
+    let made = client
+        .new_bot_conversation(&host_device, "ada", Some("From iPhone"))
+        .await
+        .expect("NewBotChat crosses the direct link");
+    assert!(made.created, "the chat was newly made: {made:?}");
+    let row = runtime
+        .core()
+        .workspace
+        .chat(&made.chat_id)
+        .expect("read host chat row")
+        .expect("the host has the bot chat");
+    assert_eq!(row.bot_id.as_deref(), Some("ada"));
+
+    // The same direct pairing through LinkCache: its readiness probe
+    // (ListHarnesses {readinessProbe: true}) crosses, ordinary ListHarnesses
+    // crosses as a viewer, and a local-only method is refused by RelayGuard.
+    let mut link_config = zeron_rpc::LinkCacheConfig::new(
+        format!("https://127.0.0.1:{}", server.port()),
+        Arc::new(zeron_rpc::StaticToken(token)),
+    );
+    link_config.direct_tls = Some(
+        zeron_sync::direct::pinned_client_config(server.fingerprint()).unwrap(),
+    );
+    let links = zeron_rpc::LinkCache::new(link_config);
+    let direct = links
+        .client(&host_device)
+        .await
+        .expect("direct link + readiness probe");
+    direct
+        .call(zeron_rpc::methods::LIST_HARNESSES, json!({}))
+        .await
+        .expect("viewer may list harnesses");
+    let refused = direct
+        .call(zeron_rpc::methods::GET_DIRECT_SYNC, json!({}))
+        .await
+        .expect_err("a local-only method is refused to a phone");
+    let message = refused.to_string();
+    assert!(
+        message.contains("local IPC"),
+        "refusal names local-only surface: {message}"
+    );
+
+    client.shutdown();
+    runtime.shutdown().await;
+}
+
 /// The ask a device makes, waited for as a host's Settings would see it.
 async fn wait_for_request(
     server: &zeron_sync::direct::DirectServer,

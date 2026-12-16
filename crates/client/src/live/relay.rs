@@ -112,6 +112,9 @@ impl Relay {
                 }
             }
         }));
+        // Direct sync (ADR 0038): the host's own `/device/ws` on its pinned
+        // self-signed certificate, not the edge-shaped dial with system roots.
+        config.direct_tls = inner.direct_tls();
         let links = {
             let _runtime = crate::runtime::handle().enter();
             LinkCache::new(config)

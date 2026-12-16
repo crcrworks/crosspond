@@ -111,11 +111,51 @@ pub const MAX_PENDING_ASKS_PER_SOURCE: usize = 4;
 /// The socket an engine peer reaches over `wss /device/ws`.
 pub type PeerSocket =
     tokio_tungstenite::WebSocketStream<http::PrefixedStream<TlsStream<tokio::net::TcpStream>>>;
-/// What serves one `/device/ws` socket: the device its bearer named, and the
-/// upgraded socket. The engine installs the RPC frame server here so this
-/// crate never depends on `zeron-rpc`.
-pub type DeviceWsHandler =
-    Arc<dyn Fn(PeerSocket, String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+/// Which guard a `/device/ws` caller gets, decided by the bearer's paired
+/// device row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceWsRole {
+    /// A paired phone/viewer (the host's own pairing-string bearer, the
+    /// legacy pre-#436 bearer, or a device that paired on a mobile platform):
+    /// the same `RelayGuard` surface the edge relay gives a paired device.
+    Viewer,
+    /// An engine peer paired by approval on a computer (ADR 0084 §1): the
+    /// narrower `peer_allowed` mesh seam list.
+    Peer,
+}
+
+impl DeviceWsRole {
+    /// Which guard this paired device gets on `/device/ws`.
+    ///
+    /// A phone is never an engine peer (ADR 0084 §1): the host's own bearer,
+    /// the legacy shared bearer, and mobile platforms are viewers. A device
+    /// paired by approval on a computer platform is an engine peer.
+    pub fn of(device: &PairedDevice) -> Self {
+        if device.id == super::pairing::DEFAULT_DEVICE_ID
+            || device.id == super::pairing::LEGACY_DEVICE_ID
+        {
+            return Self::Viewer;
+        }
+        match device.platform.as_deref().map(|p| p.trim().to_ascii_lowercase()) {
+            Some(platform)
+                if !platform.is_empty()
+                    && !matches!(platform.as_str(), "ios" | "android" | "ipados") =>
+            {
+                Self::Peer
+            }
+            _ => Self::Viewer,
+        }
+    }
+}
+
+/// What serves one `/device/ws` socket: the device its bearer named, the role
+/// that decides its method guard, and the upgraded socket. The engine installs
+/// the RPC frame server here so this crate never depends on `zeron-rpc`.
+pub type DeviceWsHandler = Arc<
+    dyn Fn(PeerSocket, String, DeviceWsRole) -> Pin<Box<dyn Future<Output = ()> + Send>>
+        + Send
+        + Sync,
+>;
 
 /// A running direct listener.
 pub struct DirectServer {
@@ -244,10 +284,8 @@ impl PairingDesk {
     }
 
     /// The device a presented bearer names, if it is still paired.
-    fn accept(&self, token: &str) -> Option<String> {
-        self.lock()
-            .device_for(token)
-            .map(|device| device.id.clone())
+    fn accept_device(&self, token: &str) -> Option<PairedDevice> {
+        self.lock().device_for(token).cloned()
     }
 
     /// Whether a presented bearer is the host's own ([`DEFAULT_DEVICE_ID`]):
@@ -1049,9 +1087,11 @@ async fn serve_connection(
         return http::respond(&mut stream, reply).await;
     }
     // Bearer-authenticated from here on: everything below is a room or a row.
-    let Some(device_id) = authorized_device(&head, &pairing) else {
+    let Some(caller) = authorized_device(&head, &pairing) else {
         return http::respond(&mut stream, HttpReply::text(401, "unauthorized")).await;
     };
+    let device_id = caller.id.clone();
+    let ws_role = DeviceWsRole::of(&caller);
     // Named for revocation: a socket this host authenticated before a person
     // revoked the device must end with the revocation, not at its next
     // request.
@@ -1089,7 +1129,7 @@ async fn serve_connection(
         .await;
     }
     if head.is_websocket_upgrade() {
-        return upgrade(stream, head, rooms, device_id, device_ws).await;
+        return upgrade(stream, head, rooms, device_id, ws_role, device_ws).await;
     }
     let body = read_request_body(&mut stream, &mut buf, &head).await?;
     let reply = route_http(&head, &body, &rooms);
@@ -1208,6 +1248,7 @@ async fn upgrade(
     head: Head,
     rooms: Arc<DirectRooms>,
     device_id: String,
+    role: DeviceWsRole,
     device_ws: Arc<std::sync::Mutex<Option<DeviceWsHandler>>>,
 ) -> io::Result<()> {
     let path = head.path().to_owned();
@@ -1251,7 +1292,7 @@ async fn upgrade(
     match target {
         Target::Registry(room) => rooms::serve_registry_ws(room, ws).await,
         Target::Chat(room) => rooms::serve_chat_ws(room, ws).await,
-        Target::Device(handler) => handler(ws, device_id).await,
+        Target::Device(handler) => handler(ws, device_id, role).await,
     }
     Ok(())
 }
@@ -1278,15 +1319,15 @@ fn bearer_of(head: &Head) -> Option<String> {
 /// Query-param or bearer-header auth, against every paired device. The
 /// tokens are long and random; the store's comparison folds over all of
 /// them, so a miss does not say which device was tried or how far it got.
-fn authorized_device(head: &Head, pairing: &PairingDesk) -> Option<String> {
+fn authorized_device(head: &Head, pairing: &PairingDesk) -> Option<PairedDevice> {
     if let Some(found) = head.query("token") {
-        return pairing.accept(&found);
+        return pairing.accept_device(&found);
     }
     let value = head.header("authorization")?;
     let found = value
         .strip_prefix("Bearer ")
         .or_else(|| value.strip_prefix("bearer "))?;
-    pairing.accept(found.trim())
+    pairing.accept_device(found.trim())
 }
 
 fn route_http(head: &Head, body: &[u8], rooms: &DirectRooms) -> HttpReply {
@@ -1388,6 +1429,39 @@ mod tests {
             .await
             .unwrap();
         (server, dir)
+    }
+
+    #[test]
+    fn device_ws_role_separates_phones_and_viewers_from_engine_peers() {
+        let device = |id: &str, platform: Option<&str>| PairedDevice {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            token: "t".into(),
+            platform: platform.map(str::to_owned),
+            paired_at: 0,
+            legacy: false,
+        };
+        for viewer in [
+            device(super::super::pairing::DEFAULT_DEVICE_ID, None),
+            device(super::super::pairing::LEGACY_DEVICE_ID, None),
+            device("phone", Some("ios")),
+            device("phone", Some("android")),
+            device("phone", Some("ipados")),
+            device("unknown", None),
+        ] {
+            assert_eq!(
+                DeviceWsRole::of(&viewer),
+                DeviceWsRole::Viewer,
+                "{viewer:?}"
+            );
+        }
+        for peer in [
+            device("engine-a", Some("macos")),
+            device("engine-b", Some("linux")),
+            device("engine-c", Some("windows")),
+        ] {
+            assert_eq!(DeviceWsRole::of(&peer), DeviceWsRole::Peer, "{peer:?}");
+        }
     }
 
     type Socket = tokio_tungstenite::WebSocketStream<

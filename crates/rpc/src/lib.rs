@@ -31,7 +31,8 @@ pub use device_room::{
     CallerProof, CallerProofFn, DeviceFrameHeader, DeviceLink, HostRelay, HostRelayConfig,
     LinkCache, LinkCacheConfig, NudgeHandler, PeerLiveness, PeerLivenessProbe, StaticToken,
     TokenError, TokenSource, caller_proof_message, decode_device_frame, device_room_ws_url,
-    direct_peer_handler, encode_device_frame, is_liveness_probe, serve_peer_frames,
+    direct_device_ws_url, direct_peer_handler, encode_device_frame, is_liveness_probe,
+    serve_peer_frames,
 };
 pub use server::{
     agent_service, serve_connection, serve_connection_as, serve_ws_listener, serve_ws_listener_scoped,
@@ -1771,9 +1772,16 @@ pub fn local_only(method: &str) -> bool {
 /// method not named here is refused before it reaches the service, even
 /// though the same method may be forwarded through the edge relay. The edge
 /// relay keeps its historical surface [`peer_refused`] describes.
+///
+/// The link-dial readiness probe (`ListHarnesses {readinessProbe: true}`) is
+/// liveness traffic, not a peer method surface, and stays reachable here so
+/// `LinkCache::dial` works under both the viewer and peer guards.
 pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
     if peer_refused(method, params) {
         return false;
+    }
+    if crate::is_liveness_probe(method, params) {
+        return true;
     }
     matches!(
         method,
