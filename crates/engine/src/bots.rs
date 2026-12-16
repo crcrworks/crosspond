@@ -206,18 +206,21 @@ task to see through).\n";
 /// 77 minutes across 32 threads. Crosspond's own `run_command` already returns
 /// at once with `background: true` and reports through `command_output`; the
 /// guidance is what says so before the model reaches for `bash` (whose Pi
-/// description has no background mode to suggest). It is guidance only — a
-/// `sleep` still sleeps and a blocking `bash` still runs.
+/// description has no background mode to suggest). With `wait_secs`
+/// `command_output` itself waits for the end, so there is no sleep to spend
+/// between polls either.
 pub const LONG_RUNNING_COMMANDS: &str = "\
 ## Commands that outlive the turn\n\n\
 A command that may run past this turn — a full build, a test suite, a server, a watcher — is \
 started with `run_command {background: true}`, which returns an `id` at once, and watched with \
-`command_output {id}`: ask it every few seconds for `running`, `exited` and `stopped`, and read \
-what the command printed. `list_commands` says what is still running; `stop_command` ends one. \
-Never wait by sleeping: a `sleep` long enough to cover a build is a turn spent doing nothing, \
-and a blocking call is killed at the agent's own tool timeout instead of being watched. \
-(`run_command` needs this chat's full access; without it no command runs unattended anyway.) \
-Keep `bash` for the short commands whose end the turn has to see.\n";
+`command_output {id}`: pass `wait_secs` (up to 600) and the call waits for the command to end, \
+returning as soon as it does with its state (`running`, `exited`, `stopped`), `exitCode` and what \
+it printed, or returning `running` with the output so far when the wait runs out. Read with \
+`wait_secs` instead of polling every few seconds. `list_commands` says what is still running; \
+`stop_command` ends one. Never wait by sleeping: a `sleep` long enough to cover a build is a turn \
+spent doing nothing, and a blocking call is killed at the agent's own tool timeout instead of \
+being watched. (`run_command` needs this chat's full access; without it no command runs \
+unattended anyway.) Keep `bash` for the short commands whose end the turn has to see.\n";
 
 /// The bot's behavioural instructions (not inherited by threads it spawns).
 pub const INSTRUCTIONS_FILE: &str = "BOTS.md";
@@ -2493,8 +2496,9 @@ mod tests {
         let store = BotStore::new(dir.path());
         store.ensure_home("ada").unwrap();
         let bot = bot_of("ada");
-        // Issue #392: the long-running command is started in the background and
-        // polled, in every situation — a thread is where the builds happen.
+        // Issue #392/#661: the long-running command is started in the background
+        // and waited on with wait_secs, in every situation — a thread is where
+        // the builds happen.
         for main in [true, false] {
             let prompt = store.prompt(&bot, main).unwrap();
             assert!(
@@ -2507,6 +2511,10 @@ mod tests {
             );
             assert!(
                 prompt.contains("`command_output {id}`"),
+                "main={main}: {prompt}"
+            );
+            assert!(
+                prompt.contains("`wait_secs`"),
                 "main={main}: {prompt}"
             );
             assert!(

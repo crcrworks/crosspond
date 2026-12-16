@@ -593,6 +593,10 @@ struct CommandIdParams {
     /// stays as it was.
     #[serde(default)]
     tail: bool,
+    /// How long to wait for a running command to end before answering with
+    /// its current state (0/omitted: answer at once).
+    #[serde(default)]
+    wait_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2993,8 +2997,9 @@ fn forward_deadline(method: &str) -> std::time::Duration {
         // update, verification, and the relayed response itself.
         methods::APPLY_HARNESS_UPDATE => crate::harness_updates::APPLY_REPLY_DEADLINE,
         methods::CREATE_WORKTREE => Duration::from_secs(120),
-        // The longest a command may run there, and the reply's way back.
+        // The longest a command may run or be waited on there, and the reply's way back.
         methods::RUN_COMMAND => crate::commands::MAX_TIMEOUT + Duration::from_secs(30),
+        methods::READ_COMMAND_OUTPUT => crate::commands::MAX_READ_WAIT + Duration::from_secs(30),
         // Allow the adapter discovery budget plus relay and shutdown overhead.
         methods::LIST_MODELS | methods::LIST_COMMANDS => Duration::from_secs(100),
         _ => Duration::from_secs(30),
@@ -6884,7 +6889,18 @@ impl RpcService for EngineRpc {
                 if p.tail {
                     return RpcReply::value(&self.commands.tail(&p.id).map_err(RpcError::Failed)?);
                 }
-                RpcReply::value(&self.commands.read(&p.id).map_err(RpcError::Failed)?)
+                let wait = p
+                    .wait_ms
+                    .map(Duration::from_millis)
+                    .unwrap_or(Duration::ZERO)
+                    .min(crate::commands::MAX_READ_WAIT);
+                RpcReply::value(
+                    &self
+                        .commands
+                        .read_wait(&p.id, wait)
+                        .await
+                        .map_err(RpcError::Failed)?,
+                )
             }
             methods::STOP_COMMAND => {
                 let p: CommandIdParams = parse_params(params)?;
@@ -8164,6 +8180,10 @@ mod tests {
         assert_eq!(
             forward_deadline(methods::LIST_CHANGE_REQUEST_PAGE),
             Duration::from_secs(30)
+        );
+        assert_eq!(
+            forward_deadline(methods::READ_COMMAND_OUTPUT),
+            Duration::from_secs(630)
         );
     }
 

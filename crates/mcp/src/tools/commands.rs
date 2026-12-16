@@ -30,6 +30,8 @@ pub(super) const NAMES: [&str; 4] = [RUN_COMMAND, COMMAND_OUTPUT, STOP_COMMAND, 
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const MAX_TIMEOUT_SECS: u64 = 600;
+/// How long `command_output` may wait for a background command to end.
+const MAX_WAIT_SECS: u64 = 600;
 
 /// Each device's folder after this chat's last command there.
 #[derive(Default)]
@@ -64,8 +66,15 @@ pub(super) fn catalog() -> Vec<ToolDef> {
         },
         ToolDef {
             name: COMMAND_OUTPUT,
-            description: "What a background command printed since you last asked (its newest 48 KiB; `omittedBytes` counts what's gone), and whether it's `running`, `exited` (with `exitCode`) or `stopped`. To wait for something (a server to be ready): `sleep 2`, ask again, never longer.",
-            input_schema: json!({ "type": "object", "properties": { "id": id_schema() }, "required": ["id"] }),
+            description: "What a background command printed since you last asked (its newest 48 KiB; `omittedBytes` counts what's gone), and whether it's `running`, `exited` (with `exitCode`) or `stopped`. With `wait_secs` (up to 600), waits for it to end and returns as soon as it does, or with its latest state and output when the wait runs out; without it (or with 0) returns at once. To wait for a server to be ready, use a short `wait_secs` and check the output — no sleeping between calls.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": id_schema(),
+                    "wait_secs": { "type": "integer", "minimum": 0, "maximum": MAX_WAIT_SECS, "default": 0, "description": "Wait up to this long for the command to end (default 0: return at once)." }
+                },
+                "required": ["id"]
+            }),
         },
         ToolDef {
             name: STOP_COMMAND,
@@ -96,6 +105,13 @@ struct IdArgs {
 }
 
 #[derive(Deserialize)]
+struct ReadArgs {
+    id: String,
+    #[serde(default)]
+    wait_secs: u64,
+}
+
+#[derive(Deserialize)]
 struct ListArgs {
     device: Option<String>,
 }
@@ -120,10 +136,7 @@ impl Tools {
     pub(super) async fn commands(&self, tool: &str, args: Value) -> Result<Value, String> {
         let result = match tool {
             RUN_COMMAND => self.run_command(parse(args)?).await,
-            COMMAND_OUTPUT => {
-                self.command_call(methods::READ_COMMAND_OUTPUT, parse(args)?)
-                    .await
-            }
+            COMMAND_OUTPUT => self.command_output(parse(args)?).await,
             STOP_COMMAND => self.command_call(methods::STOP_COMMAND, parse(args)?).await,
             _ => self.list_commands(parse(args)?).await,
         };
@@ -204,18 +217,37 @@ impl Tools {
         Ok(outcome)
     }
 
+    async fn command_output(&self, args: ReadArgs) -> anyhow::Result<Value> {
+        let wait_secs = args.wait_secs.min(MAX_WAIT_SECS);
+        let wait_ms = (wait_secs > 0).then_some(wait_secs * 1000);
+        self.command_request(methods::READ_COMMAND_OUTPUT, args.id, wait_ms)
+            .await
+    }
+
     async fn command_call(&self, method: &str, args: IdArgs) -> anyhow::Result<Value> {
-        let (id, device) = match args.id.rsplit_once('@') {
+        self.command_request(method, args.id, None).await
+    }
+
+    async fn command_request(
+        &self,
+        method: &str,
+        id: String,
+        wait_ms: Option<u64>,
+    ) -> anyhow::Result<Value> {
+        let (command_id, device) = match id.rsplit_once('@') {
             Some((id, device)) => (id.to_owned(), Some(device.to_owned())),
-            None => (args.id.clone(), None),
+            None => (id.clone(), None),
         };
         let (target, named) = self.command_device(device.as_deref()).await?;
-        let mut params = json!({ "id": id });
+        let mut params = json!({ "id": command_id });
+        if let Some(wait_ms) = wait_ms {
+            params["waitMs"] = json!(wait_ms);
+        }
         if let Some(target) = &target {
             params["targetDeviceId"] = json!(target);
         }
         let mut status = self.zeron.call_rpc(method, params).await.map_err(said)?;
-        status["id"] = json!(args.id);
+        status["id"] = json!(id);
         status["device"] = named;
         Ok(status)
     }
@@ -439,6 +471,60 @@ mod tests {
             last(&engine).1,
             json!({ "chatId": "chat-1", "targetDeviceId": "dev-remote" })
         );
+    }
+
+    #[tokio::test]
+    async fn waiting_for_a_command_forwards_its_bounded_wait() {
+        let engine = Arc::new(Engine {
+            calls: Default::default(),
+            old_remote: false,
+        });
+        let tools = tools(engine.clone());
+        tools
+            .call(
+                COMMAND_OUTPUT,
+                json!({ "id": "cmd-1@dev-remote", "wait_secs": 5 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            last(&engine),
+            (
+                methods::READ_COMMAND_OUTPUT.to_owned(),
+                json!({ "id": "cmd-1", "waitMs": 5000, "targetDeviceId": "dev-remote" })
+            )
+        );
+        tools
+            .call(
+                COMMAND_OUTPUT,
+                json!({ "id": "cmd-1@dev-remote", "wait_secs": 9999 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(last(&engine).1["waitMs"], json!(MAX_WAIT_SECS * 1000));
+        // An omitted or zero wait keeps the immediate-read request shape.
+        tools
+            .call(
+                COMMAND_OUTPUT,
+                json!({ "id": "cmd-1@dev-remote", "wait_secs": 0 }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            last(&engine),
+            (
+                methods::READ_COMMAND_OUTPUT.to_owned(),
+                json!({ "id": "cmd-1", "targetDeviceId": "dev-remote" })
+            )
+        );
+        let listed = tools.list();
+        let schema = &listed
+            .iter()
+            .find(|t| t.name == COMMAND_OUTPUT)
+            .unwrap()
+            .input_schema;
+        assert_eq!(schema["properties"]["wait_secs"]["maximum"], MAX_WAIT_SECS);
+        assert_eq!(schema["properties"]["wait_secs"]["default"], 0);
     }
 
     #[tokio::test]

@@ -17,8 +17,10 @@ Every run appends two notes to Pi's system prompt (`--append-system-prompt`):
 - `bash` blocks until its command ends and has no background mode, so a build,
   test suite, server or watcher run through it spends the turn waiting, and
   `sleep` is not how to wait for one: `run_command` with `background: true`
-  returns an id at once and `command_output` reports its state and output
-  (ADR 0071). The bot prompt says the same for every harness.
+  returns an id at once and `command_output` reports its state and output,
+  waiting up to `wait_secs` (at most 600) for the command to end instead of
+  sleeping between polls (ADR 0071). The bot prompt says the same for every
+  harness.
 
 `PI_ACP_EXECUTABLE` and `PI_ACP_PI_COMMAND` are no longer used. Zeron neither
 installs nor launches `pi-acp`, and existing adapter files need not be deleted.

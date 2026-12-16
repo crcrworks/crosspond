@@ -80,5 +80,67 @@ async fn an_agent_runs_commands_as_its_own_shell_tool_would() {
         .await
         .unwrap();
     assert_eq!(stopped["status"], "stopped", "{stopped}");
+
+    // Waiting for the end returns as soon as it ends, with the exit code and
+    // output, instead of sleeping in between reads.
+    let finishing = tools
+        .call(
+            "run_command",
+            json!({ "command": "sleep 0.2; echo done; exit 7", "background": true }),
+        )
+        .await
+        .unwrap();
+    let id = finishing["id"].as_str().unwrap().to_owned();
+    let started = Instant::now();
+    let read = tools
+        .call("command_output", json!({ "id": id, "wait_secs": 5 }))
+        .await
+        .unwrap();
+    assert_eq!(read["status"], "exited", "{read}");
+    assert_eq!(read["exitCode"], 7, "{read}");
+    assert!(
+        read["output"].as_str().unwrap_or_default().contains("done"),
+        "{read}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // A wait that runs out returns the running state and what it printed so
+    // far.
+    let long = tools
+        .call(
+            "run_command",
+            json!({ "command": "echo waiting; sleep 30", "background": true }),
+        )
+        .await
+        .unwrap();
+    let long_id = long["id"].as_str().unwrap().to_owned();
+    let started = Instant::now();
+    let read = tools
+        .call("command_output", json!({ "id": long_id, "wait_secs": 1 }))
+        .await
+        .unwrap();
+    assert_eq!(read["status"], "running", "{read}");
+    assert!(
+        read["output"].as_str().unwrap_or_default().contains("waiting"),
+        "{read}"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    tools
+        .call("stop_command", json!({ "id": long_id }))
+        .await
+        .unwrap();
     core.sessions.shutdown().await;
 }
