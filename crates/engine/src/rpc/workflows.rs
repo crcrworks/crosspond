@@ -848,16 +848,15 @@ impl EngineRpc {
             crate::bot_thread_spawn::admit_thread(&threads, &bot, &limits, pending_intents)
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
         }
-        // Who reviews, and what it runs: through the one chain (issue #387) —
-        // this bot's override → the account's default → the bot's thread model,
-        // with the acting subbot on its own axis. A caller that names the subbot
+        // Who reviews, and what it runs: through the one chain (issue #387,
+        // issue #641) — this bot's own binding → the bot's thread model, with
+        // the acting subbot on its own axis. A caller that names the subbot
         // keeps it, and its own model configuration decides.
-        let default = self.bot_default_binding();
         let (subbot, binding) = match subbot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(named) => {
                 let subbot = self.resolve_subbot(&bot, Some(named))?;
                 let binding =
-                    crate::subbots::actor_binding(subbot.as_ref(), &bot, default.as_ref())
+                    crate::subbots::actor_binding(subbot.as_ref(), &bot, None)
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
                 (subbot, binding)
             }
@@ -875,7 +874,7 @@ impl EngineRpc {
                     &bindings,
                     &bot,
                     REVIEWER_ROLE,
-                    default.as_ref(),
+                    None,
                 )
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
                 tracing::info!(run = %run.id, note = %resolved.explanation(REVIEWER_ROLE),
@@ -1475,9 +1474,8 @@ impl EngineRpc {
                 let subbot = self
                     .resolve_subbot(&bot, thread.subbot_id.as_deref())
                     .ok()?;
-                let default = self.bot_default_binding();
                 let binding =
-                    crate::subbots::actor_binding(subbot.as_ref(), &bot, default.as_ref()).ok()?;
+                    crate::subbots::actor_binding(subbot.as_ref(), &bot, None).ok()?;
                 Some((parent, bot, subbot, binding))
             });
             let Some((parent, bot, subbot, binding)) = healed else {

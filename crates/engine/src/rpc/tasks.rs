@@ -126,20 +126,20 @@ impl EngineRpc {
         let templates =
             crate::workflows::TemplateLibrary::for_bot_home(&self.bot_store().home(&bot.id));
         let prepared = tasks::prepare(&new, &templates).map_err(RpcError::Failed)?;
-        // Who does the work (ADR 0046 §5, issues #241, #310 and #365): the
-        // subbot the account binds to the entry stage's role (`implementer` for
-        // the bundled workflow) — one binding per role, whichever workflow asks
-        // — else the bot's own `worker`. A plain task names no workflow and so
-        // no role, and runs exactly as it did.
+        // Who does the work (ADR 0046 §5, issues #241, #310, #365 and #641):
+        // the subbot this bot's binding puts on the entry stage's role
+        // (`implementer` for the bundled workflow), else the bot itself. A
+        // plain task names no workflow and so no role, and runs as it did.
         let entry_role = prepared
             .template
             .as_ref()
             .and_then(|template| template.role_of(&template.entry))
             .map(str::to_string);
-        // Resolved through the one chain (issue #387): this bot's override →
-        // the account's default → the bot's thread model, with the acting
-        // subbot resolved on its own axis first. The resolved model travels to
-        // the thread's row, and the thread runs as the subbot that chain named.
+        // Resolved through the one chain (issue #387, issue #641): this bot's
+        // own binding → the bot's thread model, with the acting subbot resolved
+        // on its own axis first. The account's shared binding is only a birth
+        // seed now, never a live layer. The resolved model travels to the
+        // thread's row, and the thread runs as the subbot that chain named.
         let mut implements_model: Option<zeron_proto::BotBinding> = None;
         let mut implements_note: Option<String> = None;
         let implements = match entry_role.as_deref() {
@@ -152,8 +152,7 @@ impl EngineRpc {
                     .workspace
                     .read_role_bindings()
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
-                let default = self.bot_default_binding();
-                let resolved = crate::subbots::resolve_role(&rows, &bindings, &bot, role, default.as_ref())
+                let resolved = crate::subbots::resolve_role(&rows, &bindings, &bot, role, None)
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
                 implements_note = Some(resolved.explanation(role));
                 implements_model = Some(resolved.binding);

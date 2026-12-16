@@ -546,13 +546,11 @@ impl EngineRpc {
             }
             (None, None) => None,
         };
-        // What it runs (ADR 0046, issue #639): the named subbot's model
-        // configuration, or the bot's threads setting when the bot itself
-        // acts. Resolved through the device's shared bot default when it pins
-        // no model, so the child's row and the thread ledger carry the model
-        // the turn will run rather than `null` (issue #85).
-        let default = self.bot_default_binding();
-        let binding = crate::subbots::actor_binding(subbot.as_ref(), &bot, default.as_ref())
+        // What it runs (ADR 0046, issues #639 and #641): the named subbot's
+        // model configuration, or the bot's threads setting when the bot itself
+        // acts. The device's shared default is a creation-time value, not a
+        // live resolution layer.
+        let binding = crate::subbots::actor_binding(subbot.as_ref(), &bot, None)
             .map_err(failed)?;
         // Another device changes the shape (ADR 0084 §3): the parent writes a
         // durable intent and one RPC, and the target authors the chat, the run

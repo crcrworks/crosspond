@@ -1,23 +1,26 @@
-//! Workflow-role bindings (ADR 0046 §5, issues #241, #310, #365 and #387): which
-//! subbot fills `implementer`, `reviewer`, … and what that role runs — the
-//! account's answer, and one bot's override of it.
+//! Workflow-role bindings (ADR 0046 §5, issues #241, #310, #365, #387 and #641):
+//! which subbot fills `implementer`, `reviewer`, … and what that role runs.
 //!
-//! The key is `(bot, role)`: the account's row is `<role>` (no bot) and a bot's
-//! override is `<botId>/<role>`. A row holds two independent facts — the subbot
-//! that acts (`subbotId`) and the model the role runs (`model`) — so a bot can
-//! put `implementer` on another model without also saying who fills it, and one
-//! role's model inheritance is read apart from its identity's.
+//! The key is `(bot, role)`: a bot's own row is `<botId>/<role>` and the shared
+//! seed row is `<role>` (no bot). A row holds two independent facts — the
+//! subbot that acts (`subbotId`) and the model the role runs (`model`).
 //!
-//! There is no per-template level (issue #365): a template names roles, and the
-//! account answers each once. What issue #387 adds is the bot axis, which is
-//! what "this bot's implementer only" needed.
+//! Since issue #641 resolution reads **only** a bot's own row. The account-level
+//! row is a seed copied onto a bot when it is created, and a one-time snapshot
+//! migration copies it onto every existing bot so what each bot resolved before
+//! the change stays what it resolves after it. There is no live account layer
+//! and no per-template level (issue #365).
 //!
 //! Per-field LWW like every other row: the person's devices write it, and every
-//! run reads it.
+//! run reads the bot's own row.
 
 use super::*;
 
 pub const KIND_ROLE_BINDINGS: &str = "roles";
+
+/// The marker row recording that the account→per-bot role-binding snapshot has
+/// run (issue #641). One marker for the account, synced like every other row.
+pub const ROLE_BINDINGS_TO_BOTS_MIGRATION: &str = "role-bindings-to-bots-v1";
 
 /// The row id one binding is written under: `<botId>/<role>` for an override,
 /// `<role>` for the account's answer. Both halves trimmed and lower-cased, so
@@ -91,7 +94,7 @@ impl RegistryDoc {
         bindings
     }
 
-    /// The account's binding for `role` (the one every bot inherits), or `None`.
+    /// The account-level seed binding for `role` (copied onto new bots), or `None`.
     pub fn account_role_binding(&self, role: &str) -> Option<zeron_proto::RoleBinding> {
         self.role_bindings()
             .into_iter()
@@ -176,6 +179,108 @@ impl RegistryDoc {
             ]),
         );
         Ok(())
+    }
+
+    /// Copy every account-level seed binding onto one newly created bot, so
+    /// its resolution is self-contained from birth (issue #641). Existing
+    /// per-bot rows are never overwritten: a caller running this after writing
+    /// a preset's roles only fills roles the preset did not declare.
+    pub fn copy_account_role_bindings_to_bot(&mut self, bot_id: &str) -> usize {
+        let bot_id = bot_id.trim();
+        if bot_id.is_empty() {
+            return 0;
+        }
+        let bindings = self.role_bindings();
+        let seeds: Vec<zeron_proto::RoleBinding> = bindings
+            .iter()
+            .filter(|binding| binding.bot_id.is_none())
+            .cloned()
+            .collect();
+        let mut written = 0usize;
+        for seed in seeds {
+            let existing = bindings
+                .iter()
+                .find(|binding| binding.overrides(bot_id) && binding.answers(&seed.role));
+            let held_subbot = existing
+                .map(|binding| binding.subbot_id.as_str())
+                .unwrap_or_default()
+                .trim();
+            let held_model = existing.and_then(|binding| binding.model.as_ref());
+            let subbot = if held_subbot.is_empty() {
+                seed.subbot_id.trim()
+            } else {
+                held_subbot
+            };
+            let model = held_model.or(seed.model.as_ref());
+            if existing.is_some() && held_subbot == subbot && held_model == model {
+                continue;
+            }
+            if subbot.is_empty() && model.is_none() {
+                continue;
+            }
+            let subbot = (!subbot.is_empty()).then_some(subbot);
+            if self
+                .write_role_binding(Some(bot_id), &seed.role, Some(subbot), Some(model))
+                .is_ok()
+            {
+                written += 1;
+            }
+        }
+        written
+    }
+
+    /// Snapshot the account's role bindings onto every existing bot, once
+    /// (issue #641): each bot's per-bot row receives whatever fact it did not
+    /// already override, so role resolution that used to fall through to the
+    /// account resolves to the same actor and model now that resolution reads
+    /// only the bot's own row. The account rows stay as creation seeds.
+    ///
+    /// Idempotent and one-shot: a synced marker row records completion, so a
+    /// bot the person deliberately clears later is not re-seeded on the next
+    /// launch. Returns the number of per-bot rows written.
+    pub fn migrate_account_role_bindings_to_bots(&mut self) -> usize {
+        if self
+            .overlay_row_or_tombstone(super::KIND_MIGRATIONS, ROLE_BINDINGS_TO_BOTS_MIGRATION)
+            .is_some()
+        {
+            return 0;
+        }
+        // A workspace that never had an account seed has nothing to snapshot;
+        // leaving the marker absent keeps a fresh profile's first open free of
+        // an extra write, and the first account-seed write through the RPC
+        // records the marker then.
+        if !self
+            .role_bindings()
+            .iter()
+            .any(|binding| binding.bot_id.is_none())
+        {
+            return 0;
+        }
+        let mut written = 0usize;
+        let bots: Vec<zeron_proto::Bot> = self.read_bots().unwrap_or_default();
+        for bot in bots {
+            written += self.copy_account_role_bindings_to_bot(&bot.id);
+        }
+        self.mark_role_bindings_snapshotted();
+        written
+    }
+
+    /// Record that the account-seed snapshot has run (or that this workspace
+    /// has no pre-upgrade account layer left to snapshot), so a later launch
+    /// never re-seeds a bot the person deliberately cleared.
+    pub fn mark_role_bindings_snapshotted(&mut self) {
+        if self
+            .overlay_row_or_tombstone(super::KIND_MIGRATIONS, ROLE_BINDINGS_TO_BOTS_MIGRATION)
+            .is_some()
+        {
+            return;
+        }
+        self.write(
+            super::KIND_MIGRATIONS,
+            ROLE_BINDINGS_TO_BOTS_MIGRATION,
+            OpKind::Upsert,
+            fields([("completedAt", json!(Self::now_ms()))]),
+        );
     }
 
     /// Bind `role` to `subbot_id` for the account, or unbind its identity with

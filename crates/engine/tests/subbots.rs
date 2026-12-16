@@ -1646,11 +1646,10 @@ async fn a_bot_cannot_take_a_subbots_id() {
     rig.core.shutdown().await;
 }
 
-/// The account's workflow-role bindings (ADR 0046 §5, issues #241, #310 and
-/// #365): a role says which subbot fills it for every bot, and the workflow that
-/// names the role runs it — the task's work thread for the entry stage's role,
-/// the review thread for `reviewer`. A role with no binding keeps running each
-/// bot's `worker`, which is what every role did before bindings existed.
+/// Workflow-role bindings (ADR 0046 §5, issues #241, #310, #365 and #641): a
+/// role binding on a bot says which subbot fills it, and the workflow that
+/// names the role runs it — the task's work thread for the entry stage's role.
+/// A role with no binding runs the bot itself.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
     let dir = tempfile::tempdir().unwrap();
@@ -1667,20 +1666,16 @@ async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
     .await
     .expect("createSubbot");
     rig.create_subbot(json!({
-        "subbotId": "bob-reviewer",
-        "name": "bob-reviewer",
-        "scope": "own",
-        "ownerBotId": "bob",
+        "subbotId": "shared-reviewer",
+        "name": "shared-reviewer",
+        "scope": "shared",
     }))
     .await
     .expect("createSubbot");
-
-    // The Settings → Bots write: one role, one subbot, for the whole account —
-    // no bot named, because the role is not any one bot's.
     let bound = rig
         .rpc(
             methods::SET_ROLE_BINDING,
-            json!({ "role": "implementer", "subbot": "implementer" }),
+            json!({ "role": "implementer", "bot": "ada", "subbot": "implementer" }),
         )
         .await
         .expect("setRoleBinding");
@@ -1691,19 +1686,12 @@ async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
         .find(|row| row["role"] == "implementer")
         .cloned()
         .expect("implementer listed");
+    assert_eq!(implementer["overrideSubbotId"], json!("ada-impl"), "{bound}");
     assert_eq!(
-        implementer,
-        json!({
-            "role": "implementer",
-            "subbotId": "ada-impl",
-            "model": null,
-            "templates": ["development"],
-        }),
+        implementer["resolved"]["explanation"],
+        "implementer: thread model → mock/mock-1",
         "{bound}"
     );
-
-    // A task's work thread is the role's subbot: the entry stage of the bundled
-    // workflow names `implementer`, so that is who implements — for Ada.
     let started = rig
         .rpc(
             methods::START_TASK,
@@ -1726,15 +1714,12 @@ async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
         .unwrap()
         .expect("the work chat");
     assert_eq!(row.subbot_id.as_deref(), Some("ada-impl"));
-
-    // A name nothing answers is refused by name, and the row it had stays what
-    // it was: the refusal never leaves a half-written list.
     let refused = rig
         .rpc(
             methods::SET_ROLE_BINDING,
-            json!({ "role": "reviewer", "subbot": "nobody" }),
-    )
-    .await
+            json!({ "role": "reviewer", "bot": "ada", "subbot": "nobody" }),
+        )
+        .await
         .expect_err("a subbot nothing answers");
     assert!(refused.contains("nobody"), "{refused}");
     assert_eq!(
@@ -1742,21 +1727,17 @@ async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
         1,
         "a refusal writes nothing"
     );
-
-    // The role is the account's, so a bot's own subbot is bindable for it; a
-    // bot that may not run it is refused by name when its run resolves that
-    // role, never quietly worked by its worker (the review path, below).
     rig.rpc(
         methods::SET_ROLE_BINDING,
-        json!({ "role": "reviewer", "subbot": "bob-reviewer" }),
+        json!({ "role": "reviewer", "bot": "ada", "subbot": "shared-reviewer" }),
     )
     .await
-    .expect("Bob's own subbot, for the account's role");
-
-    // Issue #608: a role-only call names no change and is a read — it must NOT
-    // silently clear the identity the role holds.
+    .expect("bind a shared reviewer to Ada");
     let read_only = rig
-        .rpc(methods::SET_ROLE_BINDING, json!({ "role": "implementer" }))
+        .rpc(
+            methods::SET_ROLE_BINDING,
+            json!({ "role": "implementer", "bot": "ada" }),
+        )
         .await
         .expect("role-only call reads instead of clearing");
     let still = read_only["roles"]
@@ -1766,41 +1747,18 @@ async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
         .find(|row| row["role"] == "implementer")
         .cloned()
         .expect("implementer listed");
-    assert_eq!(still["subbotId"], json!("ada-impl"), "{read_only}");
+    assert_eq!(still["overrideSubbotId"], json!("ada-impl"), "{read_only}");
     assert_eq!(
         rig.core.workspace.read_role_bindings().unwrap().len(),
         2,
         "role-only call did not clear either binding"
     );
-
-    // Clearing is explicit (`clearSubbot`), and binding a bot's own worker to
-    // it is the same unbound role, so the next task runs the bot's worker again.
     rig.rpc(
         methods::SET_ROLE_BINDING,
-        json!({ "role": "implementer", "clearSubbot": true }),
+        json!({ "role": "implementer", "subbot": "shared-reviewer" }),
     )
     .await
-    .expect("clear the binding explicitly");
-    rig.rpc(
-        methods::SET_ROLE_BINDING,
-        json!({ "role": "reviewer", "clearSubbot": true }),
-    )
-    .await
-    .expect("clear the reviewer too");
-    assert!(
-        rig.core.workspace.read_role_bindings().unwrap().is_empty(),
-        "explicit clear takes the bindings away"
-    );
-    rig.rpc(
-        methods::SET_ROLE_BINDING,
-        json!({ "role": "implementer", "subbot": "worker" }),
-    )
-    .await
-    .expect("binding the worker");
-    assert!(
-        rig.core.workspace.read_role_bindings().unwrap().is_empty(),
-        "the worker is the fallback, not a binding of its own"
-    );
+    .expect("an account seed");
     let unbound = rig
         .rpc(
             methods::START_TASK,
@@ -1814,7 +1772,6 @@ async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
         )
         .await
         .expect("startTask");
-    // The thread names no subbot at all, which is the worker by definition.
     let reed_chat = unbound["thread"]["childChatId"].as_str().expect("a chat");
     let reed = rig
         .core
@@ -1823,6 +1780,113 @@ async fn a_role_binding_decides_which_subbot_does_the_work_for_every_bot() {
         .unwrap()
         .expect("the work chat");
     assert_eq!(reed.subbot_id, None, "{unbound}");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "bot": "ada", "clearSubbot": true }),
+    )
+    .await
+    .expect("clear the binding explicitly");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "reviewer", "bot": "ada", "clearSubbot": true }),
+    )
+    .await
+    .expect("clear the reviewer too");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "bot": "ada", "subbot": "worker" }),
+    )
+    .await
+    .expect("binding the worker");
+    assert!(
+        rig.core
+            .workspace
+            .read_role_bindings()
+            .unwrap()
+            .iter()
+            .all(|binding| !binding.overrides("ada")),
+        "explicit clears and the worker alias leave no per-bot rows"
+    );
+    rig.core.shutdown().await;
+}
+
+/// Issue #641: the account role binding is a shared seed copied onto a bot at
+/// birth, and never a live layer for an existing bot. Changing the seed later
+/// affects only bots created afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_account_role_binding_seeds_new_bots_and_is_never_live() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.create_subbot(json!({
+        "subbotId": "shared-impl",
+        "name": "shared-impl",
+        "scope": "shared",
+    }))
+    .await
+    .expect("createSubbot");
+    rig.create_subbot(json!({
+        "subbotId": "shared-other",
+        "name": "shared-other",
+        "scope": "shared",
+    }))
+    .await
+    .expect("createSubbot");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "subbot": "shared-impl" }),
+    )
+    .await
+    .expect("account seed");
+    let _ada = rig.bot("ada", "Ada").await;
+    let ada_rows: Vec<_> = rig
+        .core
+        .workspace
+        .read_role_bindings()
+        .unwrap()
+        .into_iter()
+        .filter(|binding| binding.overrides("ada") && binding.answers("implementer"))
+        .collect();
+    assert_eq!(ada_rows.len(), 1, "{ada_rows:?}");
+    assert_eq!(ada_rows[0].subbot_id, "shared-impl");
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Sort the pond",
+                "brief": "sort the pond",
+                "workflow": "development",
+                "criteria": ["the pond is sorted"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    assert_eq!(started["thread"]["subbotId"], "shared-impl", "{started}");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "implementer", "subbot": "shared-other" }),
+    )
+    .await
+    .expect("move the seed");
+    let ada_row = rig
+        .core
+        .workspace
+        .read_role_bindings()
+        .unwrap()
+        .into_iter()
+        .find(|binding| binding.overrides("ada") && binding.answers("implementer"))
+        .expect("Ada keeps her binding");
+    assert_eq!(ada_row.subbot_id, "shared-impl");
+    let _bob = rig.bot("bob", "Bob").await;
+    let bob_row = rig
+        .core
+        .workspace
+        .read_role_bindings()
+        .unwrap()
+        .into_iter()
+        .find(|binding| binding.overrides("bob") && binding.answers("implementer"))
+        .expect("Bob got the moved seed");
+    assert_eq!(bob_row.subbot_id, "shared-other");
     rig.core.shutdown().await;
 }
 
@@ -1868,18 +1932,16 @@ async fn one_role_has_one_answer_whichever_workflow_asks() {
     let bound = rig
         .rpc(
             methods::SET_ROLE_BINDING,
-            json!({ "role": "reviewer", "subbot": "critic" }),
-    )
-    .await
+            json!({ "role": "reviewer", "bot": "ada", "subbot": "critic" }),
+        )
+        .await
         .expect("bind reviewer");
-    // One row for the role, saying both templates that ask for it — the
-    // bundled one and the workflow Ada wrote.
     let listed = bound["roles"].as_array().expect("roles");
     let reviewer = listed
         .iter()
         .find(|row| row["role"] == "reviewer")
         .expect("reviewer listed");
-    assert_eq!(reviewer["subbotId"], "ada-critic", "{bound}");
+    assert_eq!(reviewer["overrideSubbotId"], "ada-critic", "{bound}");
     let mut templates: Vec<&str> = reviewer["templates"]
         .as_array()
         .expect("templates")
@@ -1907,12 +1969,12 @@ async fn one_role_has_one_answer_whichever_workflow_asks() {
     assert_eq!(started["thread"]["subbotId"], "ada-critic", "{started}");
 
     // The workflow goes away — renamed, dropped, or no longer parsing: the
-    // binding is the account's and still answers the role for any template, and
-    // the listing keeps a role no template names any more so it can be cleared.
+    // binding is Ada's and still answers the role for any template, and the
+    // listing keeps a role no template names any more so it can be cleared.
     std::fs::remove_file(&studio).unwrap();
     let listed = rig
-        .rpc(methods::LIST_ROLE_BINDINGS, json!({}))
-    .await
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
         .expect("listRoleBindings");
     let reviewer = listed["roles"]
         .as_array()
@@ -1921,19 +1983,19 @@ async fn one_role_has_one_answer_whichever_workflow_asks() {
         .find(|row| row["role"] == "reviewer")
         .expect("reviewer still listed")
         .clone();
-    assert_eq!(reviewer["subbotId"], "ada-critic", "{listed}");
+    assert_eq!(reviewer["overrideSubbotId"], "ada-critic", "{listed}");
     assert_eq!(reviewer["templates"], json!(["development"]), "{listed}");
 
     // A role nobody's template names any more still lists, with no templates,
     // so it can be found and cleared.
     rig.rpc(
         methods::SET_ROLE_BINDING,
-        json!({ "role": "composer", "subbot": "critic" }),
+        json!({ "role": "composer", "bot": "ada", "subbot": "critic" }),
     )
     .await
     .expect("bind a role no template names");
     let listed = rig
-        .rpc(methods::LIST_ROLE_BINDINGS, json!({}))
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
         .await
         .expect("listRoleBindings");
     let composer = listed["roles"]
@@ -1945,30 +2007,30 @@ async fn one_role_has_one_answer_whichever_workflow_asks() {
         .clone();
     assert_eq!(composer["templates"], json!([]), "{listed}");
 
-    // Issue #608: a role-only call leaves the leftover role alone; clearing it
-    // is explicit (`clearSubbot`), and a clear of a role nobody bound is a
-    // quiet no-op.
-    rig.rpc(methods::SET_ROLE_BINDING, json!({ "role": "composer" }))
-        .await
-        .expect("role-only call changes nothing");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "composer", "bot": "ada" }),
+    )
+    .await
+    .expect("role-only call changes nothing");
     assert!(
         rig.core
             .workspace
             .read_role_bindings()
             .unwrap()
             .iter()
-            .any(|binding| binding.role == "composer"),
+            .any(|binding| binding.overrides("ada") && binding.role == "composer"),
         "role-only call did not clear the leftover role"
     );
     rig.rpc(
         methods::SET_ROLE_BINDING,
-        json!({ "role": "composer", "clearSubbot": true }),
+        json!({ "role": "composer", "bot": "ada", "clearSubbot": true }),
     )
     .await
     .expect("clear the leftover role");
     rig.rpc(
         methods::SET_ROLE_BINDING,
-        json!({ "role": "composer", "clearSubbot": true }),
+        json!({ "role": "composer", "bot": "ada", "clearSubbot": true }),
     )
     .await
     .expect("clearing an unbound role is a no-op");
@@ -1978,15 +2040,14 @@ async fn one_role_has_one_answer_whichever_workflow_asks() {
             .read_role_bindings()
             .unwrap()
             .iter()
-            .all(|binding| binding.role != "composer")
+            .all(|binding| !(binding.overrides("ada") && binding.role == "composer"))
     );
     rig.core.shutdown().await;
 }
 
-/// One bot's override of a workflow role (issue #387): the same role, one scope
-/// narrower, so Ada's `implementer` runs another model while Bob's keeps the
-/// account's — no template copy, no second role name — and the listing says in
-/// one line which layer answered.
+/// A per-bot role binding carries both facts independently (issues #387 and
+/// #641): Ada's implementer can take another model without touching Bob's, and
+/// clearing one fact keeps the other. The account layer is never consulted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_bot_overrides_its_own_implementer_and_no_other_bot_moves() {
     let dir = tempfile::tempdir().unwrap();
@@ -2001,20 +2062,19 @@ async fn a_bot_overrides_its_own_implementer_and_no_other_bot_moves() {
     }))
     .await
     .expect("createSubbot");
-
-    // The account's answer: one subbot, and a model every bot inherits.
-    rig.rpc(
-        methods::SET_ROLE_BINDING,
-        json!({
-            "role": "implementer",
-            "subbot": "implementer",
-            "model": { "harness": "mock", "model": "mock-1" },
-        }),
-    )
-    .await
-    .expect("the account's binding");
-
-    // Ada's own: another model, and nobody else's implementer moves.
+    for bot in ["ada", "bob"] {
+        rig.rpc(
+            methods::SET_ROLE_BINDING,
+            json!({
+                "role": "implementer",
+                "bot": bot,
+                "subbot": "implementer",
+                "model": { "harness": "mock", "model": "mock-1" },
+            }),
+        )
+        .await
+        .expect("a per-bot binding");
+    }
     rig.rpc(
         methods::SET_ROLE_BINDING,
         json!({
@@ -2024,10 +2084,7 @@ async fn a_bot_overrides_its_own_implementer_and_no_other_bot_moves() {
         }),
     )
     .await
-    .expect("Ada's override");
-
-    // Ada's view: the account's identity, her own model, and the one line a
-    // person reads — `implementer: bot override → mock/mock-narrow`.
+    .expect("Ada's model update");
     let ada = rig
         .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
         .await
@@ -2039,10 +2096,9 @@ async fn a_bot_overrides_its_own_implementer_and_no_other_bot_moves() {
         .find(|row| row["role"] == "implementer")
         .cloned()
         .expect("implementer listed");
-    assert_eq!(row["subbotId"], "shared-impl", "{ada}");
-    assert_eq!(row["model"]["model"], "mock-1", "{ada}");
+    assert!(row["subbotId"].is_null(), "account seed is not live: {ada}");
+    assert_eq!(row["overrideSubbotId"], "shared-impl", "{ada}");
     assert_eq!(row["overrideModel"]["model"], "mock-narrow", "{ada}");
-    assert!(row["overrideSubbotId"].is_null(), "a model-only override: {ada}");
     assert_eq!(row["resolved"]["layer"], "bot override", "{ada}");
     assert_eq!(row["resolved"]["model"], "mock-narrow", "{ada}");
     assert_eq!(row["resolved"]["subbotId"], "shared-impl", "{ada}");
@@ -2051,8 +2107,6 @@ async fn a_bot_overrides_its_own_implementer_and_no_other_bot_moves() {
         "implementer: bot override → mock/mock-narrow",
         "{ada}"
     );
-
-    // Bob's view: the account's answer, untouched.
     let bob = rig
         .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "bob" }))
         .await
@@ -2064,12 +2118,10 @@ async fn a_bot_overrides_its_own_implementer_and_no_other_bot_moves() {
         .find(|row| row["role"] == "implementer")
         .cloned()
         .expect("implementer listed");
-    assert!(row["overrideModel"].is_null(), "Bob inherits: {bob}");
-    assert_eq!(row["resolved"]["layer"], "account default", "{bob}");
+    assert_eq!(row["overrideSubbotId"], "shared-impl", "{bob}");
+    assert_eq!(row["overrideModel"]["model"], "mock-1", "{bob}");
+    assert_eq!(row["resolved"]["layer"], "bot override", "{bob}");
     assert_eq!(row["resolved"]["model"], "mock-1", "{bob}");
-
-    // The run follows the same chain: Ada's work thread is on her model and the
-    // account's subbot.
     let started = rig
         .rpc(
             methods::START_TASK,
@@ -2099,15 +2151,12 @@ async fn a_bot_overrides_its_own_implementer_and_no_other_bot_moves() {
         .await
         .expect("startTask for Bob");
     assert_eq!(bobs["thread"]["model"], "mock-1", "{bobs}");
-
-    // Clearing Ada's model hands the role back to the account's answer, and
-    // keeps the identity the account bound.
     rig.rpc(
         methods::SET_ROLE_BINDING,
         json!({ "role": "implementer", "bot": "ada", "clearModel": true }),
     )
     .await
-    .expect("clear Ada's override");
+    .expect("clear Ada's model");
     let ada = rig
         .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
         .await
@@ -2119,8 +2168,9 @@ async fn a_bot_overrides_its_own_implementer_and_no_other_bot_moves() {
         .find(|row| row["role"] == "implementer")
         .cloned()
         .expect("implementer listed");
-    assert_eq!(row["resolved"]["layer"], "account default", "{ada}");
+    assert_eq!(row["resolved"]["layer"], "thread model", "{ada}");
     assert_eq!(row["resolved"]["model"], "mock-1", "{ada}");
+    assert_eq!(row["resolved"]["subbotId"], "shared-impl", "{ada}");
     rig.core.shutdown().await;
 }
 

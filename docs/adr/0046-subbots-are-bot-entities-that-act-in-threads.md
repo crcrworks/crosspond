@@ -783,3 +783,33 @@ authority.
   `duplicate_preset`, `delete_preset`, `preview_preset_apply`, `apply_preset`),
   and `create_bot` accepts `preset` instead of `harness` when the preset
   declares a backend. Settings' four-section reorganization remains #642.
+
+## Amendment (2026-12-16): no live account binding or shared default; bots carry their own resolution (issue #641)
+
+Phase 3 of #634 removes the two always-live shared layers from resolution.
+
+- **Workflow-role resolution reads only the bot's own row.** Account-level role
+  rows (`roles/<role>`) are kept as shared **seeds**, copied onto a new bot at
+  birth (backend creation, `NewBot`, `CreateBot`) and never read by
+  `resolve_role` / `role` for an existing bot. `RoleResolution.layer` is
+  therefore `bot override`, `thread model`, or `its subbot` — never `account
+  default`.
+- **Equivalent snapshot migration.** At workspace open,
+  `RegistryDoc::migrate_account_role_bindings_to_bots` copies each account seed
+  onto every existing bot, filling only the facts that bot had not already
+  overridden, and records a synced one-shot marker. Before/after
+  `resolve_role` resolves every role of every bot to the same actor and model.
+  The marker prevents a later clear from being re-seeded on the next launch; an
+  account-seed write through `SetRoleBinding` records it as settled for fresh
+  workspaces.
+- **The device shared bot default is a creation-time initial value.** A new bot
+  whose binding pins no model receives it at creation, copied into its own
+  binding and chat rows; `SetBotModelDefault` no longer re-resolves existing
+  bots and turns never read the store. At upgrade, existing unpinned bots on
+  the device are snapshotted once with the default they were resolving through
+  (recorded locally in `bot-model-default.json`), so their resolved model is
+  unchanged without a live layer.
+- **Applies at creation, not as live inheritance.** Applying a preset still
+  writes only its declared items (phase 2); a new bot also copies account role
+  seeds for roles the preset does not declare. Settings' four-section
+  reorganization remains #642.

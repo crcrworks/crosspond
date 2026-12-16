@@ -457,6 +457,13 @@ pub fn pins_model(binding: &BotBinding) -> bool {
 pub fn effective_binding(binding: &BotBinding, default: Option<&BotBinding>) -> BotBinding {
     match (pins_model(binding), default) {
         (false, Some(default)) => default.clone(),
+        (false, None) => {
+            // A blank model pins nothing: hand the run an absent model rather
+            // than a model called "".
+            let mut binding = binding.clone();
+            binding.model = None;
+            binding
+        }
         _ => binding.clone(),
     }
 }

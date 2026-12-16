@@ -7699,14 +7699,11 @@ impl DocHost {
         }
     }
 
-    /// A bot's own conversation runs its binding — and where the binding pins
-    /// no model, the device's **shared bot default**, and only then the
-    /// harness's own default (issue #85). Resolved at each turn from the bot
-    /// row and the registry, so setting or clearing the default lands on every
-    /// unpinned bot's next turn with no restart and nothing written: a bot
-    /// that pinned a model keeps it, whatever the default says. Threads a bot
-    /// started are not this: they resolve through the registry's purpose
-    /// labels and their own default (ADR 0025).
+    /// A bot's own conversation runs its binding; where the binding pins no
+    /// model, the harness's own default decides (issues #85 and #641 — the
+    /// device's shared default is copied onto a bot at creation and is not a
+    /// live per-turn layer). Threads a bot started resolve through the acting
+    /// subbot or the bot's threads setting.
     ///
     /// A collaboration thread's run is the member whose turn it is (issue
     /// #159, ADR 0036): its binding decides the harness, model, effort,
@@ -7715,10 +7712,7 @@ impl DocHost {
     /// chat row holds.
     fn apply_bot_model_default(&self, chat_id: &str, request: &mut zeron_proto::RunRequest) {
         if let Some(bot) = self.collaboration_speaker(chat_id) {
-            let default = self
-                .bot_model_default()
-                .and_then(|store| store.get());
-            let binding = crate::bots::effective_binding(&bot.backend, default.as_ref());
+            let binding = crate::bots::effective_binding(&bot.backend, None);
             let config = crate::bots::conversation_config(&binding);
             request.harness = Some(config.harness);
             request.model = config.model;
@@ -7743,46 +7737,30 @@ impl DocHost {
         };
         // A chat the bot runs as itself in — one the person talks to it in, or
         // its background chat (issue #425, Phase 3) — follows the bot's binding
-        // and the shared bot default (issue #180). A thread it spawned is not
-        // that:
-        // it runs the model configuration of the subbot it was started as —
-        // resolved the same way, so a thread whose chat row pinned no model
-        // (one born before its subbot had one, or from a chat whose binding
-        // inherited) runs what it runs rather than falling back to the
-        // harness's own default. Whatever the thread's own pick pinned stays.
-        let default = self.bot_model_default().and_then(|store| store.get());
-        let binding = if chat.is_bot_own_chat(bot.conversation_chat_id.as_deref()) {
-            if crate::bots::pins_model(&bot.backend) {
-                return;
-            }
-            let Some(default) = default else {
-                return;
-            };
-            crate::bots::effective_binding(&bot.backend, Some(&default))
-        } else {
-            let Ok(rows) = workspace.read_subbots() else {
-                return;
-            };
-            let Ok(subbot) = crate::subbots::resolve_chat(&rows, &bot, chat.subbot_id.as_deref())
-            else {
-                return;
-            };
-            let Ok(binding) =
-                crate::subbots::actor_binding(subbot.as_ref(), &bot, default.as_ref())
-            else {
-                return;
-            };
-            if request.model.is_none() {
-                request.model = binding.model;
-            }
-            if request.reasoning.is_none() {
-                request.reasoning = binding.reasoning;
-            }
+        // already stamped on its row (issue #180). A thread it spawned is not
+        // that: it runs the model configuration of the subbot it was started
+        // as (or the bot's threads setting), so a thread whose chat row pinned
+        // no model runs what it runs rather than falling back to the harness's
+        // own default. Whatever the thread's own pick pinned stays.
+        if chat.is_bot_own_chat(bot.conversation_chat_id.as_deref()) {
+            return;
+        }
+        let Ok(rows) = workspace.read_subbots() else {
             return;
         };
-        request.harness = Some(binding.harness);
-        request.model = binding.model;
-        request.reasoning = binding.reasoning;
+        let Ok(subbot) = crate::subbots::resolve_chat(&rows, &bot, chat.subbot_id.as_deref())
+        else {
+            return;
+        };
+        let Ok(binding) = crate::subbots::actor_binding(subbot.as_ref(), &bot, None) else {
+            return;
+        };
+        if request.model.is_none() {
+            request.model = binding.model;
+        }
+        if request.reasoning.is_none() {
+            request.reasoning = binding.reasoning;
+        }
     }
 
     /// Drain pending commands (host-only): evaluate → mark processed BEFORE execute →

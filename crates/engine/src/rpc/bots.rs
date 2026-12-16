@@ -127,32 +127,52 @@ impl EngineRpc {
         crate::bots::conversation_config(binding)
     }
 
-    /// What a bot's **user-facing chat** runs, resolved for a row being born:
-    /// the bot's own binding through the device's shared bot default when it
-    /// pins no model (issue #85).
-    ///
-    /// Not the worker's binding. The worker is what a *thread* the bot starts
-    /// runs (ADR 0026, ADR 0046 §2); a chat the person talks to the bot in —
-    /// its conversation, an additional `+` chat — runs the bot's own binding.
-    /// Using the worker here had a `SetBotBinding {mock-1}` rewrite the
-    /// conversation's row to the worker's `mock-narrow`, and gave an unpinned
-    /// bot's `+` chat a row that disagreed with its turn.
-    ///
-    /// A chat's row is written once, from a binding, so a binding that pins no
-    /// model left the row's model empty while its turns ran the shared
-    /// default — every reader of the row showed `model: null`. Resolving here
-    /// gives the row what the turn runs.
+    /// What a bot's **user-facing chat** runs: the bot's own binding (issues
+    /// #85 and #641). The device's shared bot default is copied into a new
+    /// bot's binding at creation, never re-resolved into its chats later.
     pub(super) fn conversation_binding_for(&self, bot: &Bot) -> BotBinding {
-        crate::bots::effective_binding(&bot.backend, self.bot_default_binding().as_ref())
+        crate::bots::effective_binding(&bot.backend, None)
     }
 
     /// The device's shared bot default, when the person set one (issue #85):
-    /// what a binding that pins no model resolves to, above the harness's own
-    /// default.
+    /// since issue #641 it is the initial value a **new** bot receives, never a
+    /// live fallback for existing bots.
     pub(super) fn bot_default_binding(&self) -> Option<BotBinding> {
         self.doc_host
             .bot_model_default()
             .and_then(|store| store.get())
+    }
+
+    /// The binding a new bot starts with (issue #641): what the caller or preset
+    /// declared, with the device's shared default filling an unpinned binding,
+    /// or the default itself when nothing was declared. The result is written
+    /// into the bot's row — the default never stays a live layer.
+    pub(super) fn initial_bot_binding(&self, declared: Option<BotBinding>) -> Option<BotBinding> {
+        let default = self.bot_default_binding();
+        match declared {
+            Some(binding) => Some(crate::bots::effective_binding(&binding, default.as_ref())),
+            None => default,
+        }
+    }
+
+    /// The threads setting a new bot starts with when a preset declares one:
+    /// an unpinned declared model takes the device's shared default at birth,
+    /// matching what resolution would have done before issue #641 removed the
+    /// live layer.
+    pub(super) fn initial_bot_threads(
+        &self,
+        declared: Option<zeron_proto::BotThreads>,
+    ) -> Option<zeron_proto::BotThreads> {
+        let default = self.bot_default_binding();
+        declared.map(|mut threads| {
+            if let Some(model) = threads.model.as_mut()
+                && !crate::bots::pins_model(model)
+                && let Some(default) = default.as_ref()
+            {
+                *model = default.clone();
+            }
+            threads
+        })
     }
 
     /// `WatchBots`: every bot row, current value first.
@@ -219,8 +239,9 @@ impl EngineRpc {
         }
         // A preset selected at birth applies every item it declares: there is
         // no existing bot to collide with (issue #640). Its backend wins over
-        // the base binding when it declares one; without either, the device's
-        // shared bot default may answer, else the caller must name a binding.
+        // the base binding when it declares one; the device's shared default is
+        // the initial value an unpinned new binding receives (issue #641), and
+        // is copied into the row rather than left as a live layer.
         let selected = self.preset_for_create(p.preset.as_deref())?;
         let clean = |mut binding: BotBinding| {
             binding.model = binding
@@ -229,25 +250,18 @@ impl EngineRpc {
                 .filter(|model| !model.is_empty());
             binding
         };
-        let binding = match selected
+        let declared = selected
             .as_ref()
             .and_then(|preset| preset.backend.as_ref())
             .cloned()
-        {
-            Some(binding) => clean(binding),
-            None => match p.backend.clone() {
-                Some(binding) => clean(binding),
-                None => self
-                    .bot_default_binding()
-                    .map(clean)
-                    .ok_or_else(|| {
-                        RpcError::BadParams(
-                            "CreateBot needs a backend, or a preset that declares one (or a shared bot default on this device)"
-                                .into(),
-                        )
-                    })?,
-            },
-        };
+            .or_else(|| p.backend.clone())
+            .map(clean);
+        let binding = self.initial_bot_binding(declared).ok_or_else(|| {
+            RpcError::BadParams(
+                "CreateBot needs a backend, or a preset that declares one (or a shared bot default on this device)"
+                    .into(),
+            )
+        })?;
         self.check_binding(&binding).await?;
         let name = p
             .name
@@ -261,8 +275,8 @@ impl EngineRpc {
             p.conversation_chat_id.clone(),
         );
         if let Some(preset) = selected.as_ref() {
-            if let Some(threads) = preset.threads.as_ref() {
-                bot.threads = threads.clone();
+            if let Some(threads) = self.initial_bot_threads(preset.threads.clone()) {
+                bot.threads = threads;
             }
         }
         // Check every binding and resolve every role before making the home or
@@ -275,6 +289,12 @@ impl EngineRpc {
         let home = store.ensure_home(&p.bot_id).map_err(failed)?;
         bot.home = Some(home.to_string_lossy().into_owned());
         self.workspace.upsert_bot(&bot).map_err(failed)?;
+        // Issue #641: a new bot copies the account's shared role bindings onto
+        // itself at birth; the preset's declared roles then overwrite only the
+        // roles it names, leaving everything else the bot already carries.
+        self.workspace
+            .copy_account_role_bindings_to_bot(&bot.id)
+            .map_err(failed)?;
         if let Some(prepared) = prepared.as_ref() {
             self.apply_preset_roles(&bot.id, &prepared.roles)?;
         }
@@ -308,9 +328,7 @@ impl EngineRpc {
         // The bot row is the source of truth for its conversation's backend: a
         // chat that exists already (made by a client before the bot's row
         // landed, or on another device) is pointed at the same binding, so the
-        // next turn there runs what the bot says it runs — resolved through the
-        // shared bot default, so the row carries the model the turn actually
-        // runs rather than an empty one.
+        // next turn there runs what the bot says it runs.
         if !self.sessions.turn_in_flight(chat_id) {
             let config = Self::conversation_config(&self.conversation_binding_for(bot));
             self.workspace
@@ -1368,10 +1386,9 @@ impl EngineRpc {
         // The bot's conversation runs the bot's backend: a change lands on the
         // chat rows too, so the next turn in any of them is the new one. Every
         // chat the person talks to the bot in inherits its binding — its main
-        // conversation and the additional ones alike (issue #180) — resolved
-        // through the shared bot default, so a bot handed back to "no model
-        // pinned" has rows that carry the default again rather than an empty
-        // model.
+        // conversation and the additional ones alike (issue #180). Since issue
+        // #641 the shared default is not re-applied; the row carries exactly
+        // the bot's own binding.
         let config = Self::conversation_config(&self.conversation_binding_for(&bot));
         for chat_id in self.bot_user_chat_ids(&bot)? {
             if self.sessions.turn_in_flight(&chat_id) {

@@ -517,6 +517,11 @@ impl EngineCore {
         if holds_work {
             doc_host.hold_work();
         }
+        // The device's shared bot default (issue #85, ADR 0026): since issue
+        // #641 a creation-time initial value, not a live turn layer. Open it
+        // before the workspace so an upgrade can snapshot it onto this device's
+        // existing unpinned bots during boot.
+        let bot_model_default = bot_model_default::BotModelDefault::open(profile.store_root());
         let workspace = WorkspaceHost::open(
             store,
             WorkspaceHostConfig {
@@ -532,6 +537,21 @@ impl EngineCore {
                 local_only: matches!(profile.scope(), WorkspaceScope::Local) && edge.is_none(),
             },
         )?;
+        if !bot_model_default.existing_bots_snapshotted() {
+            let default = bot_model_default.get();
+            match workspace.snapshot_shared_default_into_bots(default.as_ref(), &device_id) {
+                Ok(0) => {}
+                Ok(snapshotted) => tracing::info!(
+                    snapshotted,
+                    "snapshotted the shared bot default onto existing bots"
+                ),
+                Err(error) => tracing::warn!(
+                    %error,
+                    "the shared bot default could not be snapshotted onto existing bots"
+                ),
+            }
+            bot_model_default.mark_existing_bots_snapshotted();
+        }
         doc_host.set_workspace(workspace.clone());
         async_delegation.set_workspace(workspace.clone());
         // Remote spawns (ADR 0084 §3): the parent's durable intents, and the
@@ -745,11 +765,9 @@ impl EngineCore {
         // through the same durable queue as every other wake).
         let bot_threads = bot_threads::BotThreads::open(profile.store_root());
         doc_host.set_bot_threads(bot_threads.clone());
-        // The device's shared bot default (issue #85, ADR 0026): what a bot
-        // whose own binding pins no model runs in its conversation. It lived
-        // beside the model catalog until issue #475 removed it; the setting
-        // itself stays, on its own file.
-        let bot_model_default = bot_model_default::BotModelDefault::open(profile.store_root());
+        // The device's shared bot default store: a creation-time initial value
+        // since issue #641, wired for SetBotModelDefault/GetBotModelDefault and
+        // new-bot seeding; turns never resolve through it.
         doc_host.set_bot_model_default(bot_model_default.clone());
         workspace.set_bot_model_default(bot_model_default);
         bot_threads::Supervisor {

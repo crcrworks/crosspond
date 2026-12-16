@@ -522,38 +522,50 @@ than a snapshot: `Settings.Each` over `sessions.bots` and over the account's
 role rows, descriptions as functions — a bot made while the app runs shows
 without reopening the page.
 
-**A workflow role is filled and tuned per scope** (issues #241, #365, #387, ADR
-0046 §5). A role row carries two facts — the subbot that acts (`subbotId`) and the
-model the role runs (`model`, a whole `BotBinding`) — and both live in the
-account's list (`roles/<role>`), which every bot inherits, or in a bot's override
-of one role (`roles/<botId>/<role>`). The two facts are inherited separately, so
-putting `implementer` on another model does not unassign the subbot that fills it:
+**A workflow role is bound on the bot, with an account-level seed** (issues
+#241, #365, #387, #641, ADR 0046 §5). A role row carries two facts — the subbot
+that acts (`subbotId`) and the model the role runs (`model`, a whole
+`BotBinding`) — and each bot's own row (`roles/<botId>/<role>`) is what
+resolution reads. The account-level row (`roles/<role>`) is only a **seed**:
+copied onto a new bot at birth (and by a one-shot snapshot onto every existing
+bot at upgrade, issue #641), never a live layer for an existing bot. A bot's own
+row keeps the two facts independent:
 
-- **who acts**: the bot's override → the account's `subbotId` → the bot itself;
-- **what it runs**: the bot's override `model` → the account's `model` → the bot's
-  **thread model** (what a thread that names no role runs — `Bot.threads.model`
-  or `bot.backend`, resolved through the device's shared bot default → the
-  harness's own) → the acting subbot's own configuration.
+- **who acts**: the bot's own `subbotId` → the bot itself;
+- **what it runs**: the bot's own `model` → the bot's **thread model** (what a
+  thread that names no role runs — `Bot.threads.model` or `bot.backend`, then
+  the harness's own) → the acting subbot's own configuration.
 
-`subbots::resolve_role` is that chain in one place, `RoleResolution.layer` names
-the step that answered, `RoleResolution.subbot` is `None` when the bot itself
-acts, and `explanation` is the one line a person or a ledger can quote
-(`implementer: bot override → mock/ada-model`). A role bound to a subbot this
-bot cannot run is still refused **by name** — which role, which subbot, what it
-lacks — never quietly swapped for the bot itself.
+`subbots::resolve_role` is that chain in one place and reads only
+`binding.overrides(&bot.id)` — the device's shared bot default is likewise
+copied at bot creation, never re-resolved per turn. `RoleResolution.layer` names
+the step that answered (`bot override`, `thread model`, `its subbot`),
+`RoleResolution.subbot` is `None` when the bot itself acts, and `explanation` is
+the one line a person or a ledger can quote (`implementer: bot override →
+mock/ada-model`). A role bound to a subbot this bot cannot run is still refused
+**by name** — which role, which subbot, what it lacks — never quietly swapped
+for the bot itself.
 
 `SetRoleBinding {role, bot?, subbot?, model?, clearSubbot?, clearModel?}` writes
-one scope: no `bot` is the account's answer, a `bot` is that bot's override, and
-each fact is cleared by its own flag so clearing a model leaves the identity
-alone. `ListRoleBindings {bot?}` answers, per role, the account's fields, that
-bot's `overrideSubbotId` / `overrideModel`, and `resolved` (`{layer, subbotId,
-harness, model, reasoning, explanation}`) — or `resolvedError` when the role is
-bound to something the bot cannot run, said in the row rather than failing the
-listing a person is looking at to fix it. A workflow template still names roles
-and never identities or models (decision 5), and there is no per-template level
-(issue #365). A task's entry-stage role and the `reviewer` role resolve through
-this chain, and the thread's row takes the resolved model, so its ledger says
-what it runs.
+one scope: with `bot` it is that bot's own binding; without `bot` it is the
+account-level seed (recorded as snapshotted, copied only onto new bots). Each
+fact is cleared by its own flag so clearing a model leaves the identity alone.
+`ListRoleBindings {bot?}` answers, per role, the account seed fields, that bot's
+`overrideSubbotId` / `overrideModel`, and `resolved` (`{layer, subbotId,
+harness, model, reasoning, explanation}`, from that bot's own row only) — or
+`resolvedError` when the role is bound to something the bot cannot run, said in
+the row rather than failing the listing a person is looking at to fix it. A
+workflow template still names roles and never identities or models (decision 5),
+and there is no per-template level (issue #365). A task's entry-stage role and
+the `reviewer` role resolve through this chain, and the thread's row takes the
+resolved model, so its ledger says what it runs.
+
+**The upgrade snapshot is equivalent and one-shot** (issue #641). At workspace
+open, `RegistryDoc::migrate_account_role_bindings_to_bots` copies each account
+seed onto every existing bot, filling only facts the bot did not already
+override, and records a synced marker; clearing a bot's binding later is never
+re-seeded. The tests assert every bot and role resolves to the same actor and
+model before and after.
 
 **A subbot is a nominated specialist; the `worker` is only a legacy alias.**
 The alias stays for compatibility — `subbot: "worker"`, `<botId>:worker` rows,
@@ -717,30 +729,30 @@ no thread's model. A thread row still carries `harness`, `model` and
 `reasoning` and no `label`, `model_entry_id` or `model_requested`
 ([ADR 0025](docs/adr/0025-a-default-thread-model-is-the-fallback-for-unnamed-spawns.md)).
 
-### A bot's own turns fall back to the shared bot default (ADR 0026)
+### The shared bot default is a creation-time initial value (ADR 0026, issue #641)
 
-What a bot's own conversation runs — the chat row that is the bot's
-`conversationChatId`, not a thread it spawned — is its binding; where the
-binding pins no model, the device's **shared bot default** answers, and only
-then the harness's own default. It is one binding in a store of its own
+The device's **shared bot default** is one binding in a store of its own
 (`botDefault` in `bot-model-default.json`,
-`crates/engine/src/bot_model_default.rs`; the same field, carried over once from
-the file the removed catalog shared with it), written by `SetBotModelDefault`
-(read by `GetBotModelDefault`, checked against the catalog exactly as
-`SetBotBinding` is, and gated like the rest of Settings → Bots), and it is
-resolved per turn in
-the host (`harness_for_turn`) rather than written into any bot's binding: a
-change reaches every unpinned bot's next turn with no restart, and a bot that
-pinned a model is untouched. Threads are not this — a thread runs its subbot's
-model configuration (above) — and a bot's composer keeps
-showing the bot's own binding, since that is what the bot holds, not what this
-device would have it run on ([ADR 0026](docs/adr/0026-a-shared-bot-default-above-the-harnesss-own.md)).
+`crates/engine/src/bot_model_default.rs`, carried over once from the file the
+removed catalog shared with it), written by `SetBotModelDefault` (read by
+`GetBotModelDefault`, checked against the catalog exactly as `SetBotBinding` is,
+and gated like the rest of Settings → Bots). Since issue #641 it is **not** a
+live per-turn layer: a new bot whose binding pins no model receives it at
+creation, copied into its own binding and chat rows; changing the setting later
+touches no existing bot, and a bot whose binding still pins no model lets its
+harness choose its own default. At the upgrade, existing unpinned bots on the
+device are snapshotted once with the default they were resolving through (the
+store records the one-shot migration), so what they ran before the change is
+what they run after it. Threads are not this — a thread runs its subbot's model
+configuration or the bot's threads setting (above) — and a bot's composer keeps
+showing the bot's own binding
+([ADR 0026](docs/adr/0026-a-shared-bot-default-above-the-harnesss-own.md)).
 
 The creation flow follows the same order (issue #108). `create_bot` stores no
 model and no effort unless the person named them or the work clearly requires
 them, so a bot made by Settings is unpinned and its first greeting — and every
-turn after it — resolves through the shared default; the default is never
-copied into the new bot's binding. `read_bot_model_default` is the settings
+turn after it — runs the default it copied at birth, or its harness's own
+default when none was set. `read_bot_model_default` is the settings
 bot's read-only view of that setting (`GetBotModelDefault`), and it says
 whether no default is set at all or a default is set with no model pinned, so
 Settings can describe what an unpinned bot will actually run instead of
@@ -1478,9 +1490,10 @@ Since issue #306 the same surface carries the subbot lifecycle of ADR 0046 —
 `create_subbot`, `configure_subbot`, `set_role_binding` and `list_subbots` — so
 "make a bot that develops" is a conversation and not an app errand: the bot,
 the folder it works in (registered by the same conversation, ADR 0057), its
-subbots, and the account's role bindings that put them in the template's stages
-are made in one sitting, with no clicks in between (`set_role_binding` takes the
-role and the subbot, never a bot — issue #365). Those tools mint the id and resolve a bot or subbot by the
+subbots, and the bot's role bindings that put them in the template's stages are
+made in one sitting, with no clicks in between (`set_role_binding` accepts the
+bot whose role it binds; an account-level write is only the seed for future
+bots — issues #365 and #641). Those tools mint the id and resolve a bot or subbot by the
 name the person used; everything else is the RPC's own — the parent bot as the
 ceiling, refusals by name, and the bot itself as the unbound role (`worker` is
 accepted only as its legacy alias, issue #639; no listing holds a worker row).
@@ -1496,8 +1509,8 @@ identity. `INSTRUCTIONS` and the
 `create-bot` skill tell Settings to make the smallest useful bot now with
 conservative defaults — a short plain name taken from the purpose, the request
 written as the new bot's instructions, a harness this installation already has
-working, no model or effort pinned so the device's shared bot default answers
-(and only then the harness's own default), and no project
+working, no model or effort pinned so the new bot copies the device's shared bot
+default at birth (and its harness's own default applies if none is set), and no project
 unless the work belongs in a repository — and to say those assumptions in one
 or two lines afterwards. It asks only when a missing detail is blocking,
 destructive or expensive, and never makes a second bot to fix the first.
