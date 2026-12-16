@@ -70,6 +70,7 @@ mod device_stats;
 mod direct_hosts_rpc;
 mod remote_plugins;
 mod presets;
+mod usage;
 mod reply_expectations;
 mod rows;
 mod settings_bot;
@@ -1056,6 +1057,8 @@ pub struct EngineRpc {
     /// homes and watched, so a rewritten file reaches every Dashboard showing
     /// it. One per engine: the watch and the readers share its signal.
     bot_dashboards: crate::bot_dashboards::BotDashboards,
+    /// Engine-local token usage and cost store (issue #680).
+    usage: crate::usage::UsageStore,
     /// This runtime's direct listener, when it serves one: the devices it
     /// lets in and the pairing asks waiting for a person (issue #436 §4).
     direct: Option<std::sync::Arc<zeron_sync::direct::DirectServer>>,
@@ -1103,6 +1106,9 @@ impl EngineRpc {
             build: Some(crate::build_id().to_owned()),
         };
         let bot_dashboards = crate::bot_dashboards::BotDashboards::new(repos.data_dir());
+        let usage = sessions
+            .usage_store()
+            .unwrap_or_else(|| crate::usage::UsageStore::new(repos.data_dir()));
         let github = GitHubCli::new().with_store(repos.data_dir());
         let forge: std::sync::Arc<dyn crate::ForgePublisher> =
             std::sync::Arc::new(crate::source_control::GitHubForge::new());
@@ -1138,6 +1144,7 @@ impl EngineRpc {
             desktops: None,
             direct_sync: crate::direct_sync::DirectSyncStatus::off(),
             bot_dashboards,
+            usage,
             direct: None,
             settings_dir: Default::default(),
             direct_hosts_file: None,
@@ -5376,6 +5383,7 @@ impl RpcService for EngineRpc {
             methods::GET_BOT_DASHBOARD => self.get_bot_dashboard(params),
             methods::LIST_BOT_DASHBOARDS => self.list_bot_dashboards(params),
             methods::WATCH_BOT_DASHBOARD => self.watch_bot_dashboard(params),
+            methods::GET_USAGE_REPORT => self.get_usage_report(params),
             // A write that can drive the run to a stage's gate publishes forge
             // steps first (issue #292): box the futures that may hold one, so
             // the dispatcher's own frame stays small.

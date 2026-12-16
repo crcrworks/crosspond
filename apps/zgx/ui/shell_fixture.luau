@@ -2780,6 +2780,79 @@ ui.command {
 		automations.seed("umi", {
 			{ id = "a1", bot = "umi", name = "Read the nightly notes", trigger = "Every day at 09:00", status = "active", paused = false, keepRunning = false, next = at + 3600, lastAt = at - 3600, lastStatus = "completed" },
 		})
+		local usage = require("@account/usage")
+		usage.follow = function() end
+		usage.seed("umi", {
+			fromMs = 0,
+			toMs = at * 1000,
+			timezone = "UTC",
+			botId = "umi",
+			totals = {
+				records = 3,
+				sessions = 2,
+				turns = 3,
+				turnsWithoutUsage = 0,
+				incompleteRecords = 0,
+				unpricedRecords = 0,
+				pricedRecords = 3,
+				uncachedInputTokens = 12000,
+				cachedInputTokens = 48000,
+				cacheCreationTokens = 1500,
+				outputTokens = 2500,
+				activeTokens = 16000,
+				totalTokens = 64000,
+				costUsd = 0.1234,
+			},
+			days = {
+				{ day = "2026-06-14", totals = { records = 1, activeTokens = 6000, totalTokens = 26000, cachedInputTokens = 20000, costUsd = 0.05 } },
+				{ day = "2026-06-15", totals = { records = 2, activeTokens = 10000, totalTokens = 38000, cachedInputTokens = 28000, costUsd = 0.0734 } },
+			},
+			models = {
+				{
+					provider = "claude-code",
+					model = "claude-sonnet-4-5",
+					totals = { records = 3, activeTokens = 16000, totalTokens = 64000, cachedInputTokens = 48000, costUsd = 0.1234 },
+				},
+			},
+			bots = {},
+			dayProviders = {},
+		})
+	end,
+}
+ui.command {
+	id = "fixture.usage_unpriced",
+	title = "Fixture: usage with no cost estimate",
+	run = function()
+		local usage = require("@account/usage")
+		usage.follow = function() end
+		local at = NOW
+		usage.seed("umi", {
+			fromMs = 0,
+			toMs = at * 1000,
+			timezone = "UTC",
+			botId = "umi",
+			totals = {
+				records = 1,
+				sessions = 1,
+				turns = 1,
+				turnsWithoutUsage = 0,
+				incompleteRecords = 0,
+				unpricedRecords = 1,
+				pricedRecords = 0,
+				uncachedInputTokens = 500,
+				cachedInputTokens = 0,
+				cacheCreationTokens = 0,
+				outputTokens = 60,
+				activeTokens = 560,
+				totalTokens = 560,
+			},
+			days = {},
+			models = {
+				{ provider = "opencode", model = "unknown-model", totals = { records = 1, activeTokens = 560, totalTokens = 560 } },
+			},
+			bots = {},
+			dayProviders = {},
+		})
 	end,
 }
 

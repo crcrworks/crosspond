@@ -3190,6 +3190,44 @@ fn context_usage_event(info: &Value, context_windows: &HashMap<String, u64>) -> 
     (tokens.is_some() || window.is_some()).then_some(AgentEvent::ContextUsage { tokens, window })
 }
 
+/// The billing usage event for one assistant message: OpenCode reports
+/// non-cached input, output and cache read/write separately, with the
+/// underlying provider/model and an optional list-price cost. A reported cost
+/// of zero (OpenCode Go's free-tier marker) is not "free": it is left absent
+/// so the engine prices it or marks the record unpriced.
+fn usage_from_info(info: &Value) -> Option<AgentEvent> {
+    let tokens = info.get("tokens")?;
+    let n = |key: &str| tokens.get(key).and_then(Value::as_u64);
+    let input = n("input").unwrap_or(0);
+    let output = n("output").unwrap_or(0);
+    if input == 0
+        && output == 0
+        && n("reasoning").unwrap_or(0) == 0
+        && tokens.pointer("/cache/read").and_then(Value::as_u64).unwrap_or(0) == 0
+        && tokens.pointer("/cache/write").and_then(Value::as_u64).unwrap_or(0) == 0
+    {
+        return None;
+    }
+    let model = info
+        .get("modelID")
+        .and_then(Value::as_str)
+        .filter(|model| !model.is_empty())
+        .map(str::to_owned);
+    let reported_cost = info
+        .get("cost")
+        .and_then(Value::as_f64)
+        .filter(|cost| cost.is_finite() && *cost > 0.0);
+    Some(AgentEvent::Usage {
+        input_tokens: input,
+        output_tokens: output,
+        model,
+        cached_input_tokens: tokens.pointer("/cache/read").and_then(Value::as_u64),
+        cache_creation_tokens: tokens.pointer("/cache/write").and_then(Value::as_u64),
+        reported_cost_usd: reported_cost,
+        cumulative: false,
+    })
+}
+
 /// The requested effort as a variant id the model actually advertises.
 /// A message waiting for the turn's end.
 struct QueuedSteer {
@@ -3996,21 +4034,14 @@ async fn handle_bus_event(ctx: BusCtx<'_>) -> BusOutcome {
                     .or_insert(role == "assistant");
                 // Token usage rides the assistant message; the last one
                 // before idle wins, emitted right before Done.
-                if role == "assistant"
-                    && let Some(tokens) = info.get("tokens")
-                {
+                if role == "assistant" && info.get("tokens").is_some() {
                     if let Some(usage) = context_usage_event(info, context_windows)
                         && !send(event_tx, usage).await
                     {
                         return BusOutcome::ConsumerGone;
                     }
-                    let input = tokens.get("input").and_then(Value::as_u64).unwrap_or(0);
-                    let output = tokens.get("output").and_then(Value::as_u64).unwrap_or(0);
-                    if input > 0 || output > 0 {
-                        *pending_usage = Some(AgentEvent::Usage {
-                            input_tokens: input,
-                            output_tokens: output,
-                        });
+                    if let Some(usage) = usage_from_info(info) {
+                        *pending_usage = Some(usage);
                     }
                 }
                 let events = replay_pending(main_feed, message, true, turn);
@@ -5746,6 +5777,43 @@ mod context_tests {
                 window: None
             })
         );
+    }
+
+    #[test]
+    fn usage_event_splits_cache_and_keeps_reported_cost_or_zero_unpriced() {
+        let info = json!({
+            "providerID": "anthropic",
+            "modelID": "claude-sonnet-4-5",
+            "cost": 0.015,
+            "tokens": {
+                "input": 120,
+                "output": 30,
+                "reasoning": 5,
+                "cache": {"read": 4000, "write": 500}
+            }
+        });
+        assert_eq!(
+            usage_from_info(&info),
+            Some(AgentEvent::Usage {
+                input_tokens: 120,
+                output_tokens: 30,
+                model: Some("claude-sonnet-4-5".into()),
+                cached_input_tokens: Some(4000),
+                cache_creation_tokens: Some(500),
+                reported_cost_usd: Some(0.015),
+                cumulative: false,
+            })
+        );
+        let mut zero = info.clone();
+        zero["cost"] = json!(0);
+        let usage = usage_from_info(&zero).unwrap();
+        assert!(matches!(
+            usage,
+            AgentEvent::Usage {
+                reported_cost_usd: None,
+                ..
+            }
+        ));
     }
 
     #[test]

@@ -496,6 +496,10 @@ function mapUpdate(u, parent) {
           ev: "usage",
           input: u.usage.inputTokens ?? 0,
           output: u.usage.outputTokens ?? 0,
+          cacheRead: u.usage.cacheReadTokens ?? u.usage.cacheReadInputTokens,
+          cacheWrite: u.usage.cacheWriteTokens ?? u.usage.cacheWriteInputTokens,
+          model: u.model,
+          cost: u.usage.costUsd ?? u.usage.cost,
         });
       }
       break;

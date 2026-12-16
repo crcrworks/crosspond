@@ -1825,6 +1825,35 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 .collect();
             Ok(Value::record([("waits", Value::List(waits.into()))]))
     });
+    // Token usage and API-equivalent cost (`GetUsageReport`, issue #680): a
+    // bot's widget reads its own slice, the host Usage screen reads all.
+    host.async_action("usage.report", move |args| async move {
+        let bot = args.field("bot").map(text).unwrap_or_default();
+        let days = args
+            .field("days")
+            .and_then(|value| match value {
+                Value::Num(number) => Some(*number),
+                _ => None,
+            })
+            .unwrap_or(30.0_f64)
+            .clamp(1.0, 367.0) as u64;
+        let offset = args
+            .field("utcOffsetMinutes")
+            .and_then(|value| match value {
+                Value::Num(number) => Some(*number),
+                _ => None,
+            })
+            .map(|minutes| minutes.round() as i64);
+        let mut params = json!({ "days": days });
+        if !bot.is_empty() {
+            params["botId"] = json!(bot);
+        }
+        if let Some(offset) = offset {
+            params["utcOffsetMinutes"] = json!(offset);
+        }
+        let answer = engine::get().call("GetUsageReport", params).await?;
+        Ok(Value::from_json(&answer.to_string()).unwrap_or(Value::Nil))
+    });
     // A bot's automations (`ListAutomations`): the right sidebar's section,
     // read when the conversation's row moves — never polled (the engine has no
     // stream for them, and a timer would be the polling this UI doesn't do).

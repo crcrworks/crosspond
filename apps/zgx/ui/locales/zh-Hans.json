@@ -4360,7 +4360,8 @@
         "title": {
           "kpi": "概览",
           "tasks": "任务（看板）",
-          "automations": "自动化"
+          "automations": "自动化",
+          "usage": "用量"
         },
         "kpi": {
           "threads": "运行中的会话",
@@ -4377,6 +4378,18 @@
           "automations": "自动化",
           "automations_unit": "个",
           "automations_sub": "正常 {active} · 已停止 {stopped} · 下次 {next}"
+        },
+        "usage": {
+          "caption": "最近 {days} 天 · USD API 换算推定额",
+          "range_7": "7天",
+          "range_30": "30天",
+          "range_90": "90天",
+          "loading": "正在更新…",
+          "active": "Tokens（不含 cache read）",
+          "total": "处理总量 {tokens} · Cached input {cached}",
+          "cost": "${usd} · USD API 换算推定额",
+          "no_cost": "No cost estimate（USD API 换算推定额）",
+          "model_line": "主要模型 {model} · {tokens} tokens（不含 cache read）"
         }
       }
   },

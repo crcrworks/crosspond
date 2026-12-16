@@ -2376,7 +2376,16 @@ async fn run_session(session: Session) {
                     "thread/tokenUsage/updated" => {
                         if let Some(usage) = normalize::context_usage_event(&params)
                             && !send(&event_tx, usage).await { break 'main; }
-                        if let Some(usage) = usage_event(&params) {
+                        if let Some(mut usage) = usage_event(&params) {
+                            if let AgentEvent::Usage { model, .. } = &mut usage
+                                && model.is_none()
+                                && let Some(live_model) = live
+                                    .model
+                                    .clone()
+                                    .filter(|model| !model.is_empty())
+                            {
+                                *model = Some(live_model);
+                            }
                             pending_usage = Some(usage);
                         }
                     }

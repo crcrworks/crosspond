@@ -78,6 +78,9 @@ pub(super) struct Runner {
     /// The first user message of the opening prompt is not a delivery.
     initial_message: bool,
     seen_messages: HashSet<String>,
+    /// Last cumulative cost reported by Muse, so each usage event carries its
+    /// delta rather than re-reporting the session's whole spend.
+    last_cumulative_cost_usd: f64,
     pub input: Option<Arc<Input>>,
     dialogs: JoinSet<()>,
     questions: HashMap<String, AbortHandle>,
@@ -121,6 +124,7 @@ impl Runner {
             deliveries: VecDeque::new(),
             initial_message: true,
             seen_messages: HashSet::new(),
+            last_cumulative_cost_usd: 0.0,
             input: None,
             dialogs: JoinSet::new(),
             questions: HashMap::new(),
@@ -652,12 +656,39 @@ impl Runner {
             }
             "session/tokenUsage" if self.active.is_some() => {
                 let usage = &params["usage"];
+                let input_total = params["promptTokens"]
+                    .as_u64()
+                    .or_else(|| usage["inputTokens"].as_u64())
+                    .unwrap_or(0);
+                let cached = usage["cacheReadTokens"]
+                    .as_u64()
+                    .or_else(|| usage["cachedTokens"].as_u64());
+                let cache_write = usage["cacheWriteTokens"].as_u64();
+                let uncached = input_total
+                    .saturating_sub(cached.unwrap_or(0))
+                    .saturating_sub(cache_write.unwrap_or(0));
+                let cumulative_cost = params
+                    .pointer("/cumulative/cost/usd")
+                    .and_then(Value::as_f64)
+                    .filter(|cost| cost.is_finite() && *cost >= 0.0);
+                let reported_cost = cumulative_cost.and_then(|current| {
+                    let delta = (current - self.last_cumulative_cost_usd).max(0.0);
+                    self.last_cumulative_cost_usd = self.last_cumulative_cost_usd.max(current);
+                    (delta > 0.0).then_some(delta)
+                });
+                let model = params["modelId"]
+                    .as_str()
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_owned)
+                    .or_else(|| self.model().map(str::to_owned));
                 self.emit(AgentEvent::Usage {
-                    input_tokens: params["promptTokens"]
-                        .as_u64()
-                        .or_else(|| usage["inputTokens"].as_u64())
-                        .unwrap_or(0),
+                    input_tokens: uncached,
                     output_tokens: usage["outputTokens"].as_u64().unwrap_or(0),
+                    model,
+                    cached_input_tokens: cached,
+                    cache_creation_tokens: cache_write,
+                    reported_cost_usd: reported_cost,
+                    cumulative: false,
                 })
                 .await?;
             }

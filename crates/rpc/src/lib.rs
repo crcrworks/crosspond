@@ -868,6 +868,11 @@ pub mod methods {
     /// [`Self::GET_BOT_DASHBOARD`], so a rewritten script replaces the one on
     /// screen at its next stamp, and a deleted one falls back to the default.
     pub const WATCH_BOT_DASHBOARD: &str = "WatchBotDashboard";
+    /// `GetUsageReport {botId?, from?, to?, days?, timezone?, utcOffsetMinutes?}`
+    /// → a [`zeron_proto::UsageReport`]: token usage and USD API-equivalent
+    /// cost from the engine-local store, grouped by local day, bot, model and
+    /// day×provider. Cost is `null` when no record could be priced.
+    pub const GET_USAGE_REPORT: &str = "GetUsageReport";
     /// `ListBots {includeBackend?}` → `{bots}`: the bots this profile knows, each
     /// with its id, name, whether it is archived, and the device its turns run
     /// on. With `includeBackend: true` each row also carries `backend` and

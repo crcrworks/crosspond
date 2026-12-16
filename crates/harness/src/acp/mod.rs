@@ -5345,10 +5345,60 @@ fn usage_from_response(res: &Result<Value, HarnessError>) -> Option<AgentEvent> 
     };
     let input = count(&["inputTokens", "input_tokens"]);
     let output = count(&["outputTokens", "output_tokens"]);
-    (input.is_some() || output.is_some()).then(|| AgentEvent::Usage {
-        input_tokens: input.unwrap_or(0),
+    let cached = count(&[
+        "cachedInputTokens",
+        "cached_input_tokens",
+        "cacheReadTokens",
+        "cache_read_input_tokens",
+    ]);
+    let cache_write = count(&[
+        "cacheWriteTokens",
+        "cache_write_tokens",
+        "cacheCreationTokens",
+        "cache_creation_input_tokens",
+    ]);
+    let model = usage
+        .get("model")
+        .or_else(|| usage.get("modelId"))
+        .or_else(|| resp.get("model"))
+        .and_then(Value::as_str)
+        .filter(|model| !model.is_empty())
+        .map(str::to_owned);
+    let reported_cost = count_f64(
+        usage,
+        &[
+            "reportedCostUsd",
+            "reported_cost_usd",
+            "costUsd",
+            "cost_usd",
+            "totalCostUsd",
+            "total_cost_usd",
+        ],
+    )
+    .filter(|cost| cost.is_finite() && *cost > 0.0);
+    let has_usage = input.is_some() || output.is_some() || cached.is_some() || cache_write.is_some();
+    if !has_usage {
+        return None;
+    }
+    let input_total = input.unwrap_or(0);
+    let uncached = input_total
+        .saturating_sub(cached.unwrap_or(0))
+        .saturating_sub(cache_write.unwrap_or(0));
+    Some(AgentEvent::Usage {
+        input_tokens: uncached,
         output_tokens: output.unwrap_or(0),
+        model,
+        cached_input_tokens: cached,
+        cache_creation_tokens: cache_write,
+        reported_cost_usd: reported_cost,
+        cumulative: false,
     })
+}
+
+fn count_f64(usage: &Value, keys: &[&str]) -> Option<f64> {
+    keys.iter()
+        .find_map(|key| usage.get(*key))
+        .and_then(Value::as_f64)
 }
 
 /// Map a finished `session/prompt` result to the run's terminal status.
@@ -10453,5 +10503,45 @@ mod mcp_injection_tests {
         let init = json!({ "agentCapabilities": { "mcpCapabilities": { "http": true } } });
         assert!(takes_http_mcp(&init));
         assert!(!takes_http_mcp(&json!({ "agentCapabilities": {} })));
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ok(value: Value) -> Result<Value, HarnessError> {
+        Ok(value)
+    }
+
+    #[test]
+    fn usage_from_response_reads_cache_split_model_and_reported_cost() {
+        let event = usage_from_response(&ok(json!({
+            "usage": {
+                "inputTokens": 1000,
+                "cachedInputTokens": 300,
+                "cacheWriteTokens": 50,
+                "outputTokens": 200,
+                "model": "grok-4",
+                "reportedCostUsd": 0.25
+            }
+        })))
+        .unwrap();
+        assert_eq!(
+            event,
+            AgentEvent::Usage {
+                input_tokens: 650,
+                output_tokens: 200,
+                model: Some("grok-4".into()),
+                cached_input_tokens: Some(300),
+                cache_creation_tokens: Some(50),
+                reported_cost_usd: Some(0.25),
+                cumulative: false,
+            }
+        );
+        // Zero is not free; a response with no token fields makes no Usage event.
+        assert!(usage_from_response(&ok(json!({"usage": {"inputTokens": 0, "reportedCostUsd": 0}}))).is_some());
+        assert!(usage_from_response(&ok(json!({"usage": {}}))).is_none());
     }
 }

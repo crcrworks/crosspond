@@ -1517,9 +1517,22 @@ impl Normalizer {
                 if let Some(id) = &f.session_id {
                     self.session_id = Some(id.clone());
                 }
+                let model = self.last_model.clone().or_else(|| {
+                    (f.model_usage.len() == 1)
+                        .then(|| f.model_usage.keys().next().cloned())
+                        .flatten()
+                });
                 let usage = AgentEvent::Usage {
                     input_tokens: f.usage.input_tokens,
                     output_tokens: f.usage.output_tokens,
+                    model,
+                    cached_input_tokens: f.usage.cache_read_input_tokens,
+                    cache_creation_tokens: f.usage.cache_creation_input_tokens,
+                    // Claude reports a session-cumulative cost whose basis is
+                    // not always list price; the engine estimates from the
+                    // turn's tokens against its verified price table.
+                    reported_cost_usd: None,
+                    cumulative: false,
                 };
                 let failure = (f.subtype == "success" && !interrupted && !aborted(&f))
                     .then(|| api_failure(&f))
@@ -3375,6 +3388,37 @@ mod context_tests {
                 tokens: Some(_),
                 ..
             }
+        )));
+    }
+
+    #[test]
+    fn result_usage_carries_cache_split_and_model() {
+        let mut normalizer = Normalizer::new();
+        let _ = normalizer.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"assistant","message":{"model":"claude-sonnet-4-5","content":[],"usage":{"input_tokens":10,"output_tokens":20}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        let events = normalizer.normalize(
+            super::super::wire::parse_frame(
+                r#"{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":200,"output_tokens":100,"cache_read_input_tokens":40000,"cache_creation_input_tokens":1800},"modelUsage":{"claude-sonnet-4-5":{"contextWindow":200000}}}"#,
+            )
+            .unwrap(),
+            false,
+        );
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Usage {
+                input_tokens: 200,
+                output_tokens: 100,
+                model: Some(model),
+                cached_input_tokens: Some(40000),
+                cache_creation_tokens: Some(1800),
+                reported_cost_usd: None,
+                cumulative: false,
+            } if model == "claude-sonnet-4-5"
         )));
     }
 }

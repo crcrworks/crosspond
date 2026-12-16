@@ -401,6 +401,8 @@ struct Inner {
     /// Unset in an engine assembled without a profile: such a run reads
     /// whatever its home already holds and links nothing.
     bots: Mutex<Option<crate::bots::BotStore>>,
+    /// Local append-only usage store (issue #680); absent in bare tests.
+    usage: OnceLock<crate::usage::UsageStore>,
     registry: Arc<HarnessRegistry>,
     /// Set-once (first wins), cleared on runtime retirement: sessions and
     /// doc-host reference each other through Arcs, so this back-edge must be
@@ -631,6 +633,7 @@ impl SessionsEngine {
                 voice: crate::voice::VoiceManager::default(),
                 device_id,
                 bots: Mutex::new(None),
+                usage: OnceLock::new(),
                 runtime_tasks: Mutex::new(HashMap::new()),
                 command_tasks: Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
@@ -871,6 +874,16 @@ impl SessionsEngine {
     /// attached to are linked into it before each one (ADR 0023).
     pub fn set_bot_store(&self, store: crate::bots::BotStore) {
         *lock(&self.inner.bots) = Some(store);
+    }
+
+    /// Wire the engine-local usage store (issue #680). Set once at assembly.
+    pub fn set_usage_store(&self, usage: crate::usage::UsageStore) {
+        let _ = self.inner.usage.set(usage);
+    }
+
+    /// The usage store, once wired; used by the RPC report and by drive_run.
+    pub(crate) fn usage_store(&self) -> Option<crate::usage::UsageStore> {
+        self.inner.usage.get().cloned()
     }
 
     /// Wire the doc host (called once at engine assembly; the two services are mutually
@@ -4550,6 +4563,10 @@ impl Inner {
         }
     }
 
+    fn usage_store(&self) -> Option<crate::usage::UsageStore> {
+        self.usage.get().cloned()
+    }
+
     fn workspace(&self) -> Option<crate::workspace_host::WorkspaceHost> {
         self.doc_host().and_then(|host| host.workspace().cloned())
     }
@@ -6122,6 +6139,13 @@ async fn drive_run(
     let device_id = inner.device_id.clone();
     // Captured for post-run auto-titling (the request moves into the harness).
     let harness_id = harness.id();
+    // Usage records need the configured model even after `request` moves into
+    // the harness, and when the harness does not report a model on the event.
+    let default_usage_model = request
+        .model
+        .clone()
+        .filter(|model| !model.is_empty());
+    let default_usage_session = request.resume.clone();
     // A bot's prompt is assembled once for this turn. A fresh provider session
     // starts with it; a resumed one already holds it from the turn that created
     // it (issue #509), so re-sending it would put a second copy in the context
@@ -7662,6 +7686,51 @@ async fn drive_run(
         if let AgentEvent::ContextUsage { tokens, window } = &event {
             if let Err(err) = doc_ref.update_context_usage(*tokens, *window) {
                 tracing::warn!(%chat_id, error = %err, "context usage write failed");
+            }
+            continue;
+        }
+        // Billing usage (issue #680): record it in the engine-local store,
+        // never in the chat document. Attribution comes from the chat row's
+        // bot; the harness-native session id keeps cumulative counters apart
+        // across turns and sessions.
+        if let AgentEvent::Usage {
+            input_tokens,
+            output_tokens,
+            model,
+            cached_input_tokens,
+            cache_creation_tokens,
+            reported_cost_usd,
+            cumulative,
+        } = &event
+            && let Some(store) = inner.usage_store()
+        {
+            let bot_id = inner.bot_id_of_chat(&chat_id);
+            let session_id = run_session
+                .as_ref()
+                .map(|(id, _)| id.clone())
+                .or_else(|| default_usage_session.clone());
+            let model = model.clone().or_else(|| default_usage_model.clone());
+            let update = crate::usage::UsageUpdate {
+                bot_id,
+                chat_id: chat_id.clone(),
+                session_id,
+                turn_id: Some(run_id.clone()),
+                harness: harness_id.as_str().to_owned(),
+                model,
+                occurred_at_ms: now_ms(),
+                tokens: zeron_proto::UsageTokens {
+                    uncached_input: Some(*input_tokens),
+                    cached_input: *cached_input_tokens,
+                    cache_creation: *cache_creation_tokens,
+                    output: Some(*output_tokens),
+                },
+                reported_cost_usd: *reported_cost_usd,
+                cumulative: *cumulative,
+            };
+            match tokio::task::spawn_blocking(move || store.record_sync(&update)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => tracing::warn!(%chat_id, error = %err, "usage record write failed"),
+                Err(err) => tracing::warn!(%chat_id, error = %err, "usage record task failed"),
             }
             continue;
         }

@@ -307,18 +307,47 @@ pub(crate) fn settle_turn_error(
     }
 }
 
-/// `thread/tokenUsage/updated` → a [`AgentEvent::Usage`] snapshot of the LAST
-/// turn's tokens (held by the session loop, emitted before `Done`).
+/// `thread/tokenUsage/updated` → a [`AgentEvent::Usage`] snapshot.
+///
+/// Codex reports a per-thread `total` counter beside the latest call's `last`
+/// snapshot. The total is preferred and marked cumulative so the engine's
+/// checkpoint emits only the delta between snapshots; `last` remains the
+/// fallback for older builds and simple fixture streams. `inputTokens`
+/// includes cached input in Codex's schema, so the event's `input_tokens`
+/// (uncached input) is the remainder after cached and cache-write tokens.
 pub(crate) fn usage_event(params: &Value) -> Option<AgentEvent> {
-    let last = field(params, &["tokenUsage", "token_usage"])?.get("last")?;
+    let usage = field(params, &["tokenUsage", "token_usage"])?;
+    let total = usage.get("total").filter(|value| value.is_object());
+    let last = usage.get("last").filter(|value| value.is_object());
+    let source = total.or(last)?;
     let count = |keys: &[&str]| {
-        field(last, keys)
+        field(source, keys)
             .and_then(Value::as_u64)
             .unwrap_or_default()
     };
+    let opt = |keys: &[&str]| field(source, keys).and_then(Value::as_u64);
+    let cached = opt(&["cachedInputTokens", "cached_input_tokens", "cachedTokens"]);
+    let cache_write = opt(&[
+        "cacheWriteInputTokens",
+        "cache_write_input_tokens",
+        "cacheWriteTokens",
+    ]);
+    let input = count(&["inputTokens", "input_tokens"]);
+    let uncached = input
+        .saturating_sub(cached.unwrap_or(0))
+        .saturating_sub(cache_write.unwrap_or(0));
+    let model = field(params, &["model", "modelId", "model_id"])
+        .and_then(Value::as_str)
+        .filter(|model| !model.is_empty())
+        .map(str::to_owned);
     Some(AgentEvent::Usage {
-        input_tokens: count(&["inputTokens", "input_tokens"]),
+        input_tokens: uncached,
         output_tokens: count(&["outputTokens", "output_tokens"]),
+        model,
+        cached_input_tokens: cached,
+        cache_creation_tokens: cache_write,
+        reported_cost_usd: None,
+        cumulative: total.is_some(),
     })
 }
 
@@ -1311,17 +1340,62 @@ mod tests {
             usage_event(&json!({"tokenUsage": {"last": {"inputTokens": 42, "outputTokens": 7}}})),
             Some(AgentEvent::Usage {
                 input_tokens: 42,
-                output_tokens: 7
+                output_tokens: 7,
+                model: None,
+                cached_input_tokens: None,
+                cache_creation_tokens: None,
+                reported_cost_usd: None,
+                cumulative: false,
             })
         );
         assert_eq!(
             usage_event(&json!({"token_usage": {"last": {"input_tokens": 1, "output_tokens": 2}}})),
             Some(AgentEvent::Usage {
                 input_tokens: 1,
-                output_tokens: 2
+                output_tokens: 2,
+                model: None,
+                cached_input_tokens: None,
+                cache_creation_tokens: None,
+                reported_cost_usd: None,
+                cumulative: false,
             })
         );
         assert_eq!(usage_event(&json!({})), None);
+    }
+
+    #[test]
+    fn usage_prefers_cumulative_total_and_splits_cached_input() {
+        let event = usage_event(&json!({
+            "threadId": "th",
+            "turnId": "tu",
+            "model": "gpt-5-codex",
+            "tokenUsage": {
+                "total": {
+                    "inputTokens": 13747,
+                    "cachedInputTokens": 11008,
+                    "cacheWriteInputTokens": 100,
+                    "outputTokens": 90
+                },
+                "last": {
+                    "inputTokens": 999,
+                    "cachedInputTokens": 1,
+                    "outputTokens": 1
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(
+            event,
+            AgentEvent::Usage {
+                input_tokens: 13747 - 11008 - 100,
+                output_tokens: 90,
+                model: Some("gpt-5-codex".into()),
+                cached_input_tokens: Some(11008),
+                cache_creation_tokens: Some(100),
+                reported_cost_usd: None,
+                cumulative: true,
+            }
+        );
     }
 
     #[test]
