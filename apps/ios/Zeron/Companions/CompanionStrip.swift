@@ -1,11 +1,19 @@
 import UIKit
 
 /// Glass chips above the composer for what's working alongside the session
-/// — "2 working" while subagents run, side chats, live terminals — each a
-/// tap from its section of the companions panel. Nothing shows when there's
-/// nothing alongside.
+/// — the bot's open tasks and child threads, "2 working" while subagents
+/// run, side chats, live terminals — each a tap from its tray / sheet
+/// (issue #674). Nothing shows when there's nothing alongside.
 final class CompanionStrip: UIView {
     struct State: Equatable {
+        /// A bot conversation's open tasks (the desktop's Tasks tray).
+        var tasks = 0
+        var waitingTasks = 0
+        /// A bot conversation's open child threads (the desktop's Threads tray).
+        var threads = 0
+        var runningThreads = 0
+        /// Threads waiting on the person (`awaitingInput`).
+        var askingThreads = 0
         var agents = 0
         var runningAgents = 0
         /// Delegated subagents asking the person something.
@@ -13,13 +21,24 @@ final class CompanionStrip: UIView {
         var sideChats = 0
         var terminals = 0
         var liveTerminals = 0
+        /// The bot ledger's host is away: say so instead of reading as "all
+        /// done" when there is nothing else to show (issue #139, #674).
+        var hostOffline = false
 
-        var isEmpty: Bool { agents == 0 && sideChats == 0 && terminals == 0 }
+        var isEmpty: Bool {
+            tasks == 0 && threads == 0 && agents == 0 && sideChats == 0 && terminals == 0 && !hostOffline
+        }
     }
 
+    var onTasks: (() -> Void)?
+    var onThreads: (() -> Void)?
+    var onOffline: (() -> Void)?
     var onTap: ((CompanionsViewController.Section) -> Void)?
     private(set) var state = State()
     private let stack = UIStackView()
+    private let offline = CompanionChip()
+    private let tasks = CompanionChip()
+    private let threads = CompanionChip()
     private let agents = CompanionChip()
     private let sides = CompanionChip()
     private let terminals = CompanionChip()
@@ -36,14 +55,28 @@ final class CompanionStrip: UIView {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
-        for (chip, section, id) in [(agents, CompanionsViewController.Section.agents, "chip-agents"), (sides, .sideChats, "chip-side-chats"), (terminals, .terminals, "chip-terminals")] {
+        for (chip, id) in [(offline, "chip-host-offline"), (tasks, "chip-tasks"), (threads, "chip-threads"), (agents, "chip-agents"), (sides, "chip-side-chats"), (terminals, "chip-terminals")] {
+            chip.accessibilityIdentifier = id
+            chip.isHidden = true
+            stack.addArrangedSubview(chip)
+        }
+        offline.addAction(UIAction { [weak self] _ in
+            UISelectionFeedbackGenerator().selectionChanged()
+            self?.onOffline?()
+        }, for: .touchUpInside)
+        tasks.addAction(UIAction { [weak self] _ in
+            UISelectionFeedbackGenerator().selectionChanged()
+            self?.onTasks?()
+        }, for: .touchUpInside)
+        threads.addAction(UIAction { [weak self] _ in
+            UISelectionFeedbackGenerator().selectionChanged()
+            self?.onThreads?()
+        }, for: .touchUpInside)
+        for (chip, section) in [(agents, CompanionsViewController.Section.agents), (sides, .sideChats), (terminals, .terminals)] {
             chip.addAction(UIAction { [weak self] _ in
                 UISelectionFeedbackGenerator().selectionChanged()
                 self?.onTap?(section)
             }, for: .touchUpInside)
-            chip.accessibilityIdentifier = id
-            chip.isHidden = true
-            stack.addArrangedSubview(chip)
         }
         setContentHuggingPriority(.required, for: .horizontal)
     }
@@ -53,6 +86,33 @@ final class CompanionStrip: UIView {
     func apply(_ s: State) {
         guard s != state else { return }
         state = s
+        offline.isHidden = !s.hostOffline
+        offline.configure(
+            glyph: .dot(Palette.warning),
+            symbol: nil,
+            text: "Host offline",
+            label: "Host offline — showing what was last read",
+            tint: Palette.warning
+        )
+        tasks.isHidden = s.tasks == 0
+        tasks.configure(
+            glyph: s.waitingTasks > 0 ? .dot(Palette.warning) : nil,
+            symbol: "tool-checklist",
+            text: "Tasks \(s.tasks)",
+            label: "\(s.tasks) task\(s.tasks == 1 ? "" : "s")" + (s.waitingTasks > 0 ? ", \(s.waitingTasks) waiting on you" : ""),
+            tint: s.waitingTasks > 0 ? Palette.warning : nil
+        )
+        threads.isHidden = s.threads == 0
+        let threadGlyph: StatusGlyph.Kind? = s.askingThreads > 0
+            ? .dot(Palette.warning)
+            : (s.runningThreads > 0 ? .spinner : nil)
+        threads.configure(
+            glyph: threadGlyph,
+            symbol: "tool-chat-round-line",
+            text: "Threads \(s.threads)",
+            label: "\(s.threads) thread\(s.threads == 1 ? "" : "s")" + (s.askingThreads > 0 ? ", \(s.askingThreads) waiting on you" : (s.runningThreads > 0 ? ", \(s.runningThreads) working" : "")),
+            tint: s.askingThreads > 0 ? Palette.warning : nil
+        )
         agents.isHidden = s.agents == 0
         if s.askingAgents > 0 {
             agents.configure(glyph: .dot(Palette.warning), symbol: "tool-bot", text: "\(s.askingAgents) need\(s.askingAgents == 1 ? "s" : "") you", label: "\(s.askingAgents) subagent\(s.askingAgents == 1 ? "" : "s") need\(s.askingAgents == 1 ? "s" : "") you", tint: Palette.warning)
