@@ -1816,22 +1816,22 @@
     },
     "bots": {
       "title": "机器人",
-      "description": "此配置档认识的所有机器人：它们自己对话所用的模型。",
-      "terms": "机器人 智能体 模型 会话 设置",
+      "description": "每个机器人是谁，以及它最终运行的设置。展开一行即可在此编辑该机器人——使用与侧栏详情相同的卡片。",
+      "terms": "机器人 智能体 模型 线程 设置",
       "defaults": {
         "title": "默认值",
         "terms": "默认 回退 机器人 模型 未固定时",
-        "description": "整个设备的一项设置，位于每个机器人之上：当机器人自己的模型是“代理默认”时，它运行什么。",
-        "bot": "机器人默认模型",
-        "bot_description": "自身模型为「Agent 默认」的机器人运行它——从下一轮开始，无需重启。机器人固定的模型优先；这里留空则由该 agent 自己的默认决定。",
+        "description": "整个设备的一项初始值：新建机器人时复制给它。之后再改，已有机器人保持不变。",
+        "bot": "新机器人默认模型",
+        "bot_description": "没有自己模型的新机器人从它开始。每个机器人拥有自己的最终设置；之后要改，请应用预设或编辑该机器人。",
         "bot_none": "Agent 默认",
         "bot_failed": "机器人默认值未能更改"
       },
       "table": {
         "title": "所有机器人",
-        "description": "机器人自己的对话跑它自己的模型；它的线程跑线程模型；workflow 角色跑角色设置——整体设置，或这个机器人的覆盖。",
-        "terms": "模型 智能体 机器人 选择 批量",
-        "hint": "选择一个机器人来改它的模型；选择多个可以一次设置同一个模型。"
+        "description": "每个机器人拥有自己的对话模型、线程模型和 workflow 角色绑定。展开一行查看与机器人侧栏共享的完整详情卡片。",
+        "terms": "模型 智能体 机器人 选择 批量 详情 展开",
+        "hint": "选择一个机器人来改它的模型；选择多个可以一次把同一个模型应用到它们。"
       },
       "selected": "已选 {n} 个",
       "select_all": "选择所有机器人",
@@ -1839,7 +1839,7 @@
       "model": {
         "label": "模型",
         "none": "代理默认",
-        "for_selected": "所选机器人的模型",
+        "for_selected": "应用到所选机器人",
         "failed": "模型没有改变"
       },
       "none": "这里还没有内容。",
@@ -1869,7 +1869,10 @@
         "model": "模型：{model}",
         "model_label": "角色的模型",
         "model_none": "线程的模型"
-      }
+      },
+      "bulk_apply": "应用到所选 {n} 个",
+      "expand": "显示 {name} 的设置",
+      "collapse": "隐藏 {name} 的设置"
     },
     "devices": {
       "title": "设备",
@@ -2935,7 +2938,79 @@
         "owner": "机器人",
         "action": "新建"
       },
-      "blurb_failed": "描述没有改成"
+      "blurb_failed": "描述没有改成",
+      "description": "机器人在线程中运行的工具。子机器人拥有自己的模型、记忆和权限——它从不和你说话。"
+    },
+    "workflows": {
+      "title": "Workflow",
+      "description": "任务可以遵循的流程：模板及其阶段声明的角色。Workflow 既不拥有子机器人，也不拥有模型——这些由每个机器人在自己的设置里绑定。",
+      "terms": "workflow workflows 模板 流程 角色 阶段",
+      "ownership": "这里只有模板和角色名。子机器人是工具，由每个机器人绑定；模型也在每个机器人上设置。",
+      "templates": {
+        "title": "模板",
+        "description": "任务经过哪些阶段，以及每个阶段交付什么。模板来自引擎或机器人主目录。",
+        "terms": "模板 阶段 产出 契约",
+        "empty": "没有找到 workflow 模板。",
+        "stages": "阶段：{stages}",
+        "roles": "角色：{roles}",
+        "no_roles": "没有声明角色",
+        "bundled": "内置",
+        "rejected_title": "无法加载的文件"
+      },
+      "roles": {
+        "title": "角色",
+        "description": "模板要求的角色名。哪个子机器人填充角色、运行什么模型，由每个机器人在自己的设置里绑定。",
+        "terms": "角色 implementer reviewer workflow 子机器人",
+        "from": "来自 {templates}",
+        "orphan": "现在没有哪个 workflow 声明它",
+        "empty": "还没有 workflow 声明角色。"
+      }
+    },
+    "presets": {
+      "title": "预设",
+      "description": "组合配方：把机器人的主模型、线程设置和 workflow 角色绑定打成一包。应用只是把配方复制到机器人；它不是持续生效的链接。",
+      "terms": "预设 配方 模板 应用 复制 development",
+      "ownership": "预设是初始配方。应用时只复制它声明的项目；之后机器人拥有自己的设置。",
+      "list": {
+        "title": "预设",
+        "description": "保存的配方。内置的 Development 预设只读；复制一份即可编辑自己的。",
+        "terms": "列表 预设 复制 应用",
+        "empty": "还没有预设。"
+      },
+      "bundled": "内置",
+      "duplicate": "复制",
+      "duplicate_failed": "预设未能复制",
+      "delete": "删除",
+      "delete_failed": "预设未能删除",
+      "summary_model": "对话模型",
+      "summary_threads": "线程",
+      "summary_roles": "Workflow 角色",
+      "summary_undeclared": "未声明",
+      "summary_none": "无",
+      "summary_threads_value": "{model} · 只读",
+      "summary_role_self": "机器人自己",
+      "summary_role_model": "使用 {model}",
+      "apply_label": "应用到机器人",
+      "apply_placeholder": "选择机器人",
+      "apply_preview": "预览",
+      "apply_action": "应用到 {name}",
+      "apply_action_generic": "应用",
+      "preview_title": "{bot} 上的变化",
+      "preview_none": "没有变化：这个机器人已经和预设声明的全部项目一致。",
+      "preview_failed": "预览没有读到",
+      "apply_failed": "预设未能应用",
+      "apply_done": "已将 {preset} 应用到 {bot}",
+      "changed": "变更",
+      "unchanged": "不变",
+      "item_backend": "对话模型",
+      "item_threads": "线程",
+      "item_role": "角色 {role}",
+      "item_tool_profile": "工具配置",
+      "before": "之前：{value}",
+      "after": "之后：{value}",
+      "not_declared": "未声明",
+      "select_bot": "选择一个机器人，先预览变更再应用。",
+      "preview_loading": "正在读取变更…"
     }
   },
   "common": {
@@ -4147,17 +4222,20 @@
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {
-        "note": "角色默认运行整体设置；这个机器人想不一样时才覆盖。改一行就只让这个机器人用它；清掉就回到整体设置。",
-        "override": "这个机器人覆盖了整体设置。",
+        "note": "角色属于这个机器人。没有子机器人的角色由机器人自己执行；没有模型设置的角色先跑这个机器人的线程模型，再跑子机器人自己的模型。",
+        "override": "这个机器人自己设置了这个角色。",
         "account": "整体设置",
-        "thread_model": "线程的模型",
+        "thread_model": "线程模型",
         "inherited": "{layer} → {model}",
         "inherited_unset": "{layer} → 代理自己的默认",
-        "unset": "整体设置",
+        "unset": "线程模型",
         "default": "机器人自己",
         "empty": "还没有 workflow 声明角色，所以这里没有可设的。",
         "failed": "这个机器人的角色没有改成",
-        "subbot_overall": "整体设置（{subbot}）"
+        "subbot_overall": "机器人自己",
+        "unresolved": "尚未解析",
+        "its_subbot": "子机器人自己的模型",
+        "bot_itself": "机器人自己"
       }
     },
     "bot_browser": {

@@ -484,35 +484,35 @@ subbots.seed(({
 	},
 }) :: any)
 
--- Ada's workflow roles (issue #387), as `ListRoleBindings {bot: "Ada"}`
--- answers: the account's answers with the model each resolves to in the one
--- line a person reads, and one role Ada overrode. `implementer` inherits the
--- overall setting (the account's model, Fable 5.1), `reviewer` is Ada's own
--- (Plan), so the pane shows both and only the second says it is an override.
+-- Ada's workflow roles (issues #387 and #641), as `ListRoleBindings {bot:
+-- "Ada"}` answers after role bindings belong to each bot: the bot's own
+-- binding and what each role resolves to in one line. `implementer` names no
+-- subbot (the bot itself acts) and no model (it falls to the threads model,
+-- Fusion); `reviewer` is Ada's own subbot and model.
 local ROLES: any = {
 	{
 		role = "implementer",
-		subbotId = "s10",
-		model = { harness = "claude-code", model = "fusion" },
+		subbotId = nil,
+		model = nil,
 		templates = { "development" },
 		botId = "Ada",
 		overrideSubbotId = nil,
 		overrideModel = nil,
 		resolved = {
-			layer = "account default",
-			subbotId = "s10",
+			layer = "thread model",
+			subbotId = nil,
 			harness = "claude-code",
 			model = "fusion",
-			explanation = "implementer: account default → claude-code/fusion",
+			explanation = "implementer: thread model → claude-code/fusion",
 		},
 	},
 	{
 		role = "reviewer",
-		subbotId = "s11",
+		subbotId = nil,
 		model = nil,
 		templates = { "development" },
 		botId = "Ada",
-		overrideSubbotId = nil,
+		overrideSubbotId = "s11",
 		overrideModel = { harness = "claude-code", model = "sonnet-5" },
 		resolved = {
 			layer = "bot override",
@@ -544,27 +544,39 @@ local function write_role(arg: any)
 		end
 	end
 	note(`role:{table.concat(said, ":")}`)
+	local function refresh(row: any)
+		if row.overrideModel ~= nil then
+			row.resolved = {
+				layer = "bot override",
+				subbotId = row.overrideSubbotId,
+				harness = row.overrideModel.harness,
+				model = row.overrideModel.model,
+				reasoning = row.overrideModel.reasoning,
+				explanation = `{row.role}: bot override → {row.overrideModel.harness}/{row.overrideModel.model}`,
+			}
+		else
+			row.resolved = {
+				layer = "thread model",
+				subbotId = row.overrideSubbotId,
+				harness = "claude-code",
+				model = "fusion",
+				explanation = `{row.role}: thread model → claude-code/fusion`,
+			}
+		end
+	end
 	for _, row in ROLES do
 		if row.role == arg.role then
+			if arg.clearSubbot == "true" then
+				row.overrideSubbotId = nil
+			elseif arg.subbot ~= nil then
+				row.overrideSubbotId = arg.subbot
+			end
 			if arg.clearModel == "true" then
 				row.overrideModel = nil
-				row.resolved = {
-					layer = "account default",
-					subbotId = row.subbotId,
-					harness = "claude-code",
-					model = "fusion",
-					explanation = `{row.role}: account default → claude-code/fusion`,
-				}
 			elseif arg.harness ~= nil then
 				row.overrideModel = { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
-				row.resolved = {
-					layer = "bot override",
-					subbotId = row.subbotId,
-					harness = arg.harness,
-					model = arg.model,
-					explanation = `{row.role}: bot override → {arg.harness}/{arg.model}`,
-				}
 			end
+			refresh(row)
 		end
 	end
 end

@@ -292,9 +292,15 @@ fn reports_background(version: Option<&semver::Version>) -> bool {
     version.is_some_and(|version| *version >= REPORTS_BACKGROUND_SINCE)
 }
 
-/// Shown when a chat's Claude session could not be restored.
+/// Shown when a chat's Claude session could not be restored and no
+/// recovery prompt was available to carry its context into the fresh one.
 const SESSION_LOST: &str = "The previous Claude session could not be restored, so this chat \
      continues in a new one without its earlier context.";
+
+/// Shown when a chat's Claude session could not be restored, with the
+/// host's recovery prompt replayed into the fresh session.
+const SESSION_LOST_WITH_HISTORY: &str = "The previous Claude session could not be restored, so \
+     this chat continues in a new one with prior conversation history.";
 
 /// The inline `--mcp-config` JSON for an injected server (the CLI accepts a
 /// JSON string as well as a file path).
@@ -1499,7 +1505,18 @@ impl ClaudeHarness {
                         "no conversation to resume; starting a new session"
                     );
                     request.resume = None;
-                    notice = Some(SESSION_LOST.to_owned());
+                    // A resumed run does not carry the bot's prompt or the
+                    // earlier conversation; a fresh fallback gets the engine's
+                    // recovery prompt, which holds both (issue #509, #658).
+                    let recovery = controls.turn.take_recovery_prompt();
+                    notice = Some(if recovery.is_some() {
+                        SESSION_LOST_WITH_HISTORY
+                    } else {
+                        SESSION_LOST
+                    }.to_owned());
+                    if let Some(prompt) = recovery {
+                        request.prompt = prompt;
+                    }
                 }
                 normalizer
             }
@@ -1609,6 +1626,48 @@ impl Stdin {
         }
     }
 
+    /// Replace the opening prompt in the replay buffer so a fresh relaunch
+    /// carries the host's recovery prompt (issue #658). Keeps the uuid and
+    /// any inline image blocks of the original line.
+    fn replace_replayed_prompt(&mut self, first_command: &str, recovery: &str) -> bool {
+        let Some(replay) = self.replay.as_mut() else {
+            return false;
+        };
+        for msg in replay {
+            let StdinMsg::Line(line) = msg else {
+                continue;
+            };
+            let Ok(mut frame) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if frame.get("type").and_then(Value::as_str) != Some("user")
+                || frame.get("uuid").and_then(Value::as_str) != Some(first_command)
+            {
+                continue;
+            }
+            let Some(content) = frame.pointer_mut("/message/content") else {
+                continue;
+            };
+            match content {
+                Value::String(_) => *content = Value::String(recovery.to_owned()),
+                Value::Array(blocks) => {
+                    if let Some(block) = blocks
+                        .iter_mut()
+                        .find(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+                    {
+                        block["text"] = Value::String(recovery.to_owned());
+                    } else {
+                        blocks.push(serde_json::json!({"type": "text", "text": recovery}));
+                    }
+                }
+                _ => *content = Value::String(recovery.to_owned()),
+            }
+            *line = frame.to_string();
+            return true;
+        }
+        false
+    }
+
     /// False once the writer is gone (the child died).
     fn send(&mut self, msg: StdinMsg) -> bool {
         if let Some(replay) = &mut self.replay {
@@ -1637,6 +1696,25 @@ enum StdinMsg {
     /// Close stdin (end of steering input): the CLI finishes the current turn
     /// and exits, which ends the run stream at stdout EOF.
     Close,
+}
+
+/// Prepare a fresh relaunch after the CLI reported no conversation for the
+/// resumed session: consume the host's recovery prompt (issue #509, #658),
+/// put it in the replay in place of the original opening prompt, and return
+/// the notice for the user.
+fn prepare_fresh_relaunch(
+    stdin: &mut Stdin,
+    turn: &crate::TurnControl,
+    first_command: &str,
+) -> &'static str {
+    let Some(recovery) = turn.take_recovery_prompt() else {
+        return SESSION_LOST;
+    };
+    if stdin.replace_replayed_prompt(first_command, &recovery) {
+        SESSION_LOST_WITH_HISTORY
+    } else {
+        SESSION_LOST
+    }
 }
 
 /// Anthropic's API caps inline images at 5MB of raw bytes; larger files stay
@@ -1822,6 +1900,7 @@ async fn run_session(session: Session) {
     // relaunched fresh, once (see [`no_conversation`]).
     let mut restore_fallback = launched.resume.is_some();
     let mut relaunch = false;
+    let mut relaunch_notice = SESSION_LOST;
     // Our configuration requests the CLI has not answered yet (`set_model`,
     // `apply_flag_settings`): what each asked for, and when we stop waiting.
     const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1862,7 +1941,7 @@ async fn run_session(session: Session) {
     let mut stop_done_at: Option<tokio::time::Instant> = None;
     let mut active_since_stop = false;
     let mut commands = Commands::default();
-    commands.written(first_command);
+    commands.written(first_command.clone());
     // A `result` that is a steer boundary rather than the turn's end (see
     // [`Commands`]). It is superseded — dropped — once the waiting message
     // starts its own turn, which ends with its own result; it is released
@@ -1921,7 +2000,7 @@ async fn run_session(session: Session) {
             }
             if event_tx
                 .send(Ok(AgentEvent::Error {
-                    message: SESSION_LOST.to_owned(),
+                    message: relaunch_notice.to_owned(),
                 }))
                 .await
                 .is_err()
@@ -1974,6 +2053,8 @@ async fn run_session(session: Session) {
                             "session could not be restored; relaunching fresh"
                         );
                         restore_fallback = false;
+                        relaunch_notice =
+                            prepare_fresh_relaunch(&mut stdin, &turn, &first_command);
                         relaunch = true;
                         continue;
                     }
@@ -2177,6 +2258,8 @@ async fn run_session(session: Session) {
                         stderr_tail.wait_closed().await;
                         if stderr_tail.snapshot().is_some_and(|tail| no_conversation(&tail)) {
                             restore_fallback = false;
+                            relaunch_notice =
+                                prepare_fresh_relaunch(&mut stdin, &turn, &first_command);
                             relaunch = true;
                             continue;
                         }

@@ -239,11 +239,26 @@ impl Runner {
                     return Ok(result);
                 }
                 Err(failure) if matches!(failure.kind.as_str(), "sessionNotFound" | "notFound") => {
-                    self.lost_context = Some(format!(
-                        "Muse could not restore session {id}; starting a new session without the \
-                         previous context: {}",
-                        failure.message
-                    ));
+                    // A resumed run does not carry the bot's prompt or the
+                    // earlier conversation; a fresh fallback gets the engine's
+                    // recovery prompt, which holds both (issue #509, #658).
+                    let recovery = self.turn.take_recovery_prompt();
+                    self.lost_context = Some(if recovery.is_some() {
+                        format!(
+                            "Muse could not restore session {id}; started a new session with \
+                             prior conversation history: {}",
+                            failure.message
+                        )
+                    } else {
+                        format!(
+                            "Muse could not restore session {id}; starting a new session without the \
+                             previous context: {}",
+                            failure.message
+                        )
+                    });
+                    if let Some(prompt) = recovery {
+                        self.request.prompt = prompt;
+                    }
                     self.request.resume = None;
                 }
                 Err(failure) => return Err(failed("session/resume", &failure)),

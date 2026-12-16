@@ -1144,7 +1144,7 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 			subbots.load_bot_roles(props.bot)
 		end
 	end
-	local function write(role: string, write: { subbot: string?, model: subbots.RoleModel?, clear_model: boolean? })
+	local function write(role: string, write: { subbot: string?, model: subbots.RoleModel?, clear_subbot: boolean?, clear_model: boolean? })
 		write.bot = props.bot
 		subbots.set_role(role, write):after(function()
 			subbots.load_bot_roles(props.bot)
@@ -1163,10 +1163,10 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 		local r = row.resolved
 		if r == nil then
 			-- (No resolution to read — a role this device could not resolve yet.)
-			return locale.s("panel.bot_info.roles.unset")
+			return locale.s("panel.bot_info.roles.unresolved")
 		end
-		local words = if r.layer == "account default"
-			then locale.s("panel.bot_info.roles.account")
+		local words = if r.layer == "its subbot"
+			then locale.s("panel.bot_info.roles.its_subbot")
 			else locale.s("panel.bot_info.roles.thread_model")
 		local model = subbots.resolved_model(row)
 		return if model == ""
@@ -1219,7 +1219,7 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 							local out: { any } = {
 								{
 									value = "",
-									label = locale.s("panel.bot_info.roles.subbot_overall", { subbot = subbot_name(row.subbot) }),
+									label = locale.s("panel.bot_info.roles.bot_itself"),
 								},
 							}
 							for _, s in subbots.pickable() do
@@ -2467,6 +2467,42 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 	}
 end
 
+-- A bot's settings cards, shared by the bot pane (its gear view), the Bot
+-- Dashboard and Settings → Bot's expanded row (issue #642): one component, so
+-- the three surfaces cannot say different things. `bot` is the id followed as
+-- `WatchBots` moves the row; `anchor` keeps each surface's open-group state
+-- apart (per chat in the pane, per bot elsewhere).
+M.Detail = ui.component(function(props: { bot: string, anchor: string? }): Node
+	-- This device's models, for the pickers the cards hold.
+	ui.effect(function()
+		if chat_store.catalog:get().state == "looking" then
+			pcall(chat_store.load_catalog)
+		end
+	end)
+	-- The MCP servers, read once while a detail is shown (the account's, as
+	-- Settings → MCP lists them).
+	ui.effect(function()
+		local ok, promise = pcall(mcp.refresh)
+		if ok and promise and promise.after then
+			promise:after(function() end, function() end)
+		end
+	end)
+	local bot = live_bot(props.bot)
+	if bot == nil then
+		return ui.column { w_full = true }
+	end
+	local anchor = props.anchor or bot.id
+	local harness = if bot.backend then bot.backend.harness else nil
+	read_skills(bot.id, sessions.chat_for_bot(bot.id), harness)
+	local servers = mcp.now:get().servers or {}
+	local skills = skills_of:get()[bot.id] or {}
+	return ui.column {
+		w_full = true,
+		gap = SECTION_GAP,
+		table.unpack(settings_groups(anchor, bot, servers, skills)),
+	}
+end)
+
 function M.Pane(props: Props): Node
 	local chat = ui.computed(function(): string?
 		return props.chat()
@@ -3025,20 +3061,11 @@ function M.Pane(props: Props): Node
 
 
 	-- The bot's settings: a vertical stack of groups, each folded to its
-	-- summary (one implementation, shared with the Dashboard: `M.Settings`).
-	local function groups_for(anchor: string, which: sessions.Bot?): { Node }
-		local id = anchor
-		local bot = which
-		local harness = if bot and bot.backend then bot.backend.harness else nil
-		if bot then
-			read_skills(bot.id, sessions.chat_for_bot(bot.id), harness)
-		end
-		local servers = mcp.now:get().servers or {}
-		local skills = if bot then (skills_of:get()[bot.id] or {}) else {}
-		return settings_groups(id, bot, servers, skills)
-	end
-
+	-- summary (one implementation, shared with the Dashboard and Settings →
+	-- Bot's expanded rows: `M.Detail`).
 	local function settings(): Node
+		local now = ctx:peek()
+		local id = if now then now.bot.id else ""
 		return ui.column {
 			id = "panel-bot-info-settings",
 			w_full = true,
@@ -3053,7 +3080,7 @@ function M.Pane(props: Props): Node
 				locale.s("panel.bot_info.back"),
 				BotView.OPS
 			),
-			table.unpack(groups_for(chat:peek() or "", if ctx:peek() then ctx:peek().bot else nil)),
+			if id ~= "" then M.Detail { bot = id, anchor = chat:peek() or id } else nil,
 		}
 	end
 
@@ -3290,20 +3317,12 @@ end
 -- draws, read from the bot's row — one implementation, so the two can never
 -- say different things.
 function M.Settings(props: { bot: sessions.Bot }): Node
-	local bot = props.bot
-	local harness = if bot.backend then bot.backend.harness else nil
-	-- (A chat the bot has, not the legacy one its row may no longer name: the
-	-- skills read targets a chat and keys its answer by the bot.)
-	read_skills(bot.id, sessions.chat_for_bot(bot.id), harness)
-	local servers = mcp.now:get().servers or {}
-	local skills = skills_of:get()[bot.id] or {}
 	return ui.column {
 		id = "bot-dashboard-settings",
 		w_full = true,
-		gap = SECTION_GAP,
 		-- (The groups are keyed by the bot, so a bot with no chat still has
 		-- them, and the gear's page and the pane do not disagree.)
-		settings_groups(bot.id, bot, servers, skills),
+		M.Detail { bot = props.bot.id, anchor = props.bot.id },
 	}
 end
 

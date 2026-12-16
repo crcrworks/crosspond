@@ -3,10 +3,9 @@
 --
 -- **Conversation** is what the bot's own chat runs. **Threads** is what a thread
 -- that names no workflow role runs (the row the `worker` holds). **Workflow
--- roles** is what each role runs *for this bot*: the overall setting's answer
--- with the model it resolves to, unless this bot overrode it there — so the pane
--- mirrors the account's page in Settings → Bots by the same item names, and only
--- a row this bot overrode is its own to change.
+-- roles** is what each role runs for this bot: its own subbot and model binding,
+-- or the layer below when unset (the threads model or the acting subbot's own).
+-- The bot's detail card is the shared component Settings → Bot opens too.
 --
 -- On ui/bot_pane_fixture.luau (a bot's conversation and its pane).
 
@@ -30,7 +29,7 @@ test("a bot's Model section has conversation, threads and workflow roles, each a
 	expect(app:tree("#panel-bot-info-role-model-implementer")).to_contain("Fusion")
 	-- A role this bot overrides says so, and one it inherits names the layer.
 	expect(app:tree("#panel-bot-info-role-model-reviewer")).to_contain("Sonnet 5")
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("This bot overrides the overall setting")
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("This bot sets this role itself")
 	-- No thread-default row, no purpose labels: a thread's model is its
 	-- subbot's configuration, not a setting of the bot's.
 	expect(app:has("#panel-bot-info-thread-default")).to_be(false)

@@ -1,20 +1,15 @@
 --!strict
--- Settings → Bots: every bot this profile knows, side by side — the model its
--- own turns run (its binding, ADR 0011/0021) — with room to retune one bot, or
--- several at once; the device's shared bot default (issue #85); this device's
--- thread limits (issue #406); and the account's workflow roles (issues #241,
--- #365 and #387).
+-- Settings → Bot: who each bot is and the final settings it owns. Each row is
+-- expandable: opening it draws the bot's detail cards with the same component
+-- the bot pane uses (`BotInfo.Detail`, issue #642), so the two surfaces cannot
+-- drift. A selection of rows applies one conversation model to every chosen bot
+-- as an explicit bulk action; per-bot role bindings live in that shared detail,
+-- not as an account-wide section here (issue #641 moved them onto each bot).
 --
--- The named **Model catalog** that stood here is gone (issue #475): workflow
--- roles pick a model directly, account-wide and per bot (issue #387), and a
--- subbot carries its own model configuration, so catalog entries were a second
--- name for what those rows already hold.
---
--- The pane on a bot's conversation (screens/panel/bot_info, ADR 0016) is the
--- per-bot view of the same rows; this page is the cross-bot one. Both write
--- through the same calls (`SetBotBinding`, `SetBotModelDefault`, `SetRoleBinding`),
--- which are also what the settings bot uses over IPC/MCP (`configure_bot_model`,
--- `set_role_binding`): nothing here is UI-only.
+-- The device's shared bot default (issue #85) stays as the initial value a new
+-- bot copies at creation; the device's thread limits (issue #406) remain the
+-- default under each bot's own. Workflow templates and role names are in
+-- Settings → Workflow; recipes are in Settings → Preset.
 --
 -- A bot's model is picked from this device's catalog (`chat.catalog`, what its
 -- harnesses offer), as the composer's picker is; a pick of another agent's model
@@ -25,9 +20,11 @@ local ds = require("@ds")
 local search = require("@app/screens/settings/search")
 local sessions = require("@account/sessions")
 local models = require("@account/models")
-local subbots = require("@account/subbots")
 local limits = require("@account/limits")
 local chat_store = require("@app/screens/chat/store")
+local BotInfo = require("@app/screens/panel/bot_info")
+local Icon = require("@ds/icon")
+local IconButton = require("@ds/icon_button").IconButton
 local toast = require("@ds/toast")
 
 -- What a refused write says on screen: the engine's own message (a rejection
@@ -42,17 +39,18 @@ end
 local M = {}
 
 M.ID = "bots"
-M.TITLE = "Bots"
+M.TITLE = "Bot"
 
 search.index(M.ID, ui.t("settings.bots.title"), ui.t("settings.bots.terms"), {
 	{ key = "defaults", title = ui.t("settings.bots.defaults.title"), terms = ui.t("settings.bots.defaults.terms") },
 	{ key = "bots", title = ui.t("settings.bots.table.title"), terms = ui.t("settings.bots.table.terms") },
 	{ key = "limits", title = ui.t("settings.bots.limits.title"), terms = ui.t("settings.bots.limits.terms") },
-	{ key = "roles", title = ui.t("settings.bots.roles.title"), terms = ui.t("settings.bots.roles.terms") },
 })
 
 -- Which bots are selected for a bulk change, by id (nothing: none).
 local selected = ui.state("settings_bots_selected", {} :: { [string]: boolean })
+-- Which bot rows are open, by id (closed at first).
+local expanded = ui.state("settings_bots_expanded", {} :: { [string]: boolean })
 -- Bumped after a bulk pick, its picker (which holds no value of its own: what
 -- it applies went to the bots) goes back to saying what to do.
 local bulk_at = ui.state("settings_bots_bulk", 0)
@@ -112,32 +110,6 @@ local function catalog_model(value: string): any
 		end
 	end
 	return nil
-end
-
--- A role's stored model in the picker's spelling ("" where the role inherits
--- the bot's threads model), and that spelling read back as an engine
--- `BotBinding` — issues #387.
-local function role_model_value(model: subbots.RoleModel?): string
-	if model == nil or model.model == nil then
-		return ""
-	end
-	local model_id = declared(model.harness, model.model) or model.model
-	return if model.harness == "" then model_id else `{model.harness}/{model_id}`
-end
-
-local function role_model_of_pick(value: string, effort: string?, fallback: string?): subbots.RoleModel?
-	if value == "" then
-		return nil
-	end
-	local m = catalog_model(value)
-	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
-	local reasoning: string? = nil
-	for _, level in (if m then m.efforts else nil) or {} do
-		if level.value == effort then
-			reasoning = effort
-		end
-	end
-	return { harness = harness, model = declared(harness, value), reasoning = reasoning }
 end
 
 local function bot_of(id: string): sessions.Bot?
@@ -263,10 +235,17 @@ local function model_picker(id: string): Node
 	}
 end
 
--- A bot's row: the box that selects it for a bulk change, its face, who it is,
--- and its own model. (`now` is the bot as the list holds it, so a rename or a
+-- A bot's row: the disclosure that opens its detail cards, the box that
+-- selects it for a bulk change, its face, who it is, its own model, and the
+-- way to archive it. (`now` is the bot as the list holds it, so a rename or a
 -- new binding shows without the page rebuilding.)
 local function bot_row(bot: sessions.Bot, now: State<sessions.Bot>): Node
+	local function is_open(): boolean
+		return expanded:get()[bot.id] == true
+	end
+	local function toggle()
+		expanded:set_key({ bot.id }, if is_open() then nil else true)
+	end
 	return ds.Settings.Row {
 		lead = ui.row {
 			gap = "$space.2",
@@ -285,6 +264,23 @@ local function bot_row(bot: sessions.Bot, now: State<sessions.Bot>): Node
 					bare = true,
 					name = ui.t("settings.bots.select", { name = bot.name }),
 				},
+			},
+			IconButton {
+				id = `settings-bots-toggle-{bot.id}`,
+				icon = function(): Icon.Name
+					return if is_open() then "alt-arrow-down" else "alt-arrow-right"
+				end,
+				label = function(): string
+					local name = now:get().name
+					return if is_open()
+						then ui.t("settings.bots.collapse", { name = name }):get()
+						else ui.t("settings.bots.expand", { name = name }):get()
+				end,
+				size = "sm",
+				tone = "quiet",
+				lit = is_open,
+				expanded = is_open,
+				on_click = toggle,
 			},
 			ds.Avatar { seed = bot.id, size = 28, label = bot.name },
 		},
@@ -346,7 +342,7 @@ local function trail(): Node
 				local count = n:get()
 				return if count == 0
 					then ui.t("settings.bots.table.hint"):get()
-					else ui.t("settings.bots.selected", { n = count }):get()
+					else ui.t("settings.bots.bulk_apply", { n = count }):get()
 			end,
 			shrink = 0,
 			text_size = "$font.size.sm",
@@ -463,124 +459,6 @@ local function bot_default_picker(): Node
 	}
 end
 
--- One workflow role the account's templates name: who fills it and what it runs
--- (ADR 0046 §5, issues #241, #365 and #387). The binding is the account's, so it
--- takes no bot — a role is the same job whichever bot's workflow runs it — and
--- these are the same rows a bot's pane shows, where a bot may override one. A
--- role with no subbot runs each bot's own `worker`; a role with no model runs
--- the bot's **threads** model, which the description says.
-local RoleRow = ui.component(function(props: { row: subbots.RoleRow }): Node
-	local function stored(): string
-		return if props.row.subbot then props.row.subbot else ""
-	end
-	local chosen = ui.use_state(stored())
-	local seen = ui.use_state(stored())
-	-- Follow the listing when it changes (a write landing, a binding made
-	-- elsewhere), and not while a pick is on its way to it.
-	ui.effect(function()
-		local want = stored()
-		if want == seen:peek() then
-			return
-		end
-		seen:set(want)
-		chosen:set(want)
-	end)
-	local function choices(): { any }
-		local out: { any } = { { value = "", label = ui.t("settings.bots.roles.unbound") } }
-		for _, s in subbots.pickable() do
-			-- What it is for comes first (issue #452): a role picker's job is to
-			-- choose the specialist, and the model it runs is a detail.
-			local hint = subbots.hint(s)
-			local model = subbots.describe(s)
-			table.insert(out, {
-				value = s.id,
-				label = s.name,
-				description = if hint then `{hint} · {model}` else model,
-			})
-		end
-		return out
-	end
-	local note = if #props.row.templates == 0
-		then ui.t("settings.bots.roles.orphan")
-		else ui.t("settings.bots.roles.from", { templates = table.concat(props.row.templates, ", ") })
-	-- What the role runs, and where that comes from: the account's own model,
-	-- or the bot's threads model when the role sets none.
-	local function model_words(): string
-		if props.row.model == nil then
-			return ui.t("settings.bots.roles.model_threads"):get()
-		end
-		return ui.t("settings.bots.roles.model", { model = role_model_value(props.row.model) }):get()
-	end
-	local function failed(err: any)
-		chosen:set(stored())
-		toast.show {
-			title = ui.t("settings.bots.roles.failed"):get(),
-			body = said(err),
-			tone = "danger",
-		}
-	end
-	local function set_subbot(value: string)
-		local next = if value == "" then nil else value
-		-- Clearing is explicit (`clearSubbot`, issue #608): omitting `subbot`
-		-- leaves the identity as it was, never clears it.
-		local write = if next then { subbot = next } else { clear_subbot = true }
-		subbots.set_role(props.row.role, write):after(function()
-			subbots.load_roles()
-		end, failed)
-	end
-	local function set_model(value: string, effort: string?)
-		local model = role_model_of_pick(value, effort, if props.row.model then props.row.model.harness else nil)
-		subbots.set_role(props.row.role, if model then { model = model } else { clear_model = true }):after(function()
-			subbots.load_roles()
-		end, failed)
-	end
-	return ds.Settings.Row {
-		label = props.row.role,
-		description = function(): string
-			return `{note:get()} · {model_words()}`
-		end,
-		control = ui.column {
-			w_full = true,
-			gap = "$space.1",
-			ui.div {
-				id = `settings-bots-role-{props.row.role}`,
-				w_full = true,
-				ds.Select {
-					value = chosen,
-					name = props.row.role,
-					w_full = true,
-					options = choices,
-					on_change = set_subbot,
-				},
-			},
-			ui.div {
-				w_full = true,
-				ds.ModelSetting {
-					id = `settings-bots-role-model-{props.row.role}`,
-					model = function(): string
-						return role_model_value(props.row.model)
-					end,
-					effort = function(): string?
-						local m = props.row.model
-						return if m then m.reasoning else nil
-					end,
-					none = ui.t("settings.bots.roles.model_none"),
-					label = ui.t("settings.bots.roles.model_label"),
-					harnesses = harnesses,
-					models = catalog_models,
-					loading = catalog_loading,
-					on_write = function(value: string, effort: string?, _revert: () -> ())
-						set_model(value, effort)
-					end,
-					on_clear = function(_revert: (() -> ())?)
-						set_model("", nil)
-					end,
-				},
-			},
-		},
-	}
-end)
-
 -- This device's thread limits for bots (issue #406): the tier under each bot's
 -- own overrides. A stepper left at a range's end still writes a number — there
 -- is no "unlimited", because the caps exist so a bot that delegates has a
@@ -652,23 +530,6 @@ local LimitRows = ui.component(function(): Node
 	}
 end)
 
--- The role rows as the account's list has them (or the bundled ones before it
--- has been read), keyed by role so a write does not rebuild them all.
-local function role_rows(): Node
-	return ui.column {
-		w_full = true,
-		gap = "$space.2",
-		ui.each(subbots.role_list, function(row: subbots.RoleRow): Node
-			return RoleRow { row = row }
-		end, {
-			key = function(row: subbots.RoleRow): string
-				return row.role
-			end,
-			w_full = true,
-		}),
-	}
-end
-
 -- A row that says there is nothing to list yet.
 local function nothing(): Node
 	return ds.Settings.Row { label = ui.t("settings.bots.none") }
@@ -686,12 +547,6 @@ function M.view(): Node
 	-- and again after a pick (issue #85).
 	ui.effect(function()
 		pcall(models.load_default)
-	end)
-	-- The account's workflow-role bindings, read once while the page is up and
-	-- again after a pick (issues #241 and #365).
-	ui.effect(function()
-		pcall(subbots.load)
-		pcall(subbots.load_roles)
 	end)
 	return ds.Settings.Page {
 		title = ui.t("settings.bots.title"),
@@ -727,10 +582,20 @@ function M.view(): Node
 					-- Each bot is its own card, with the page's gap between them,
 					-- as the Subbots page's are.)
 					ui.each(sessions.bots, function(bot: sessions.Bot, _i: number, now: State<sessions.Bot>): Node
-						return ui.div {
+						return ui.column {
 							id = `settings-bots-card-{bot.id}`,
 							w_full = true,
+							gap = "$space.2",
 							ds.Settings.Group { bot_row(bot, now) },
+							ui.show(function(): boolean
+								return expanded:get()[bot.id] == true
+							end, function(): Node
+								return ui.column {
+									id = `settings-bots-detail-{bot.id}`,
+									w_full = true,
+									BotInfo.Detail { bot = bot.id, anchor = `settings/{bot.id}` },
+								}
+							end),
 						}
 					end, {
 						key = function(bot: sessions.Bot): string
@@ -750,23 +615,6 @@ function M.view(): Node
 			title = ui.t("settings.bots.limits.title"),
 			description = ui.t("settings.bots.limits.description"),
 			search.anchor("limits", LimitRows {}),
-		},
-		ds.Settings.Section {
-			title = ui.t("settings.bots.roles.title"),
-			description = ui.t("settings.bots.roles.description"),
-			search.anchor(
-				"roles",
-				ds.Settings.Group {
-					ui.text {
-						ui.t("settings.bots.roles.note"),
-						w_full = true,
-						wrap = true,
-						text_size = "$font.size.sm",
-						color = "$text.tertiary",
-					},
-					role_rows(),
-				}
-			),
 		},
 	}
 end

@@ -467,6 +467,21 @@ under its name, so nothing scrolls sideways at the panel's 300 px least. An ordi
 chat's panel is unchanged, and a tab in front still covers the pane: the bot's
 tools open real tabs there, and that is the only strip a bot's panel shows.
 
+### One bot's settings in its pane, and Settings' four concept sections: Bot, Subbot, Workflow, Preset (issues #642, ADR 0022, ADR 0046)
+Settings presents a bot's configuration as four sections, each owning one concept
+(issue #642). **Bot** (`ui/screens/settings/bots.luau`) lists every bot with the
+model its own turns run; each row expands to the same detail component the bot
+pane and Dashboard use (`BotInfo.Detail`), where that bot's conversation model,
+Threads setting, per-bot workflow role bindings, limits and send mode are edited.
+A checkbox selection plus the trail picker remains an explicit bulk action
+(“Apply to N selected”), not a live shared setting. **Subbot**
+(`screens/settings/subbots.luau`) owns the tool identities themselves.
+**Workflow** (`screens/settings/workflows.luau`) lists only templates and the role
+names their stages ask for — no subbot or model. **Preset**
+(`screens/settings/presets.luau`) lists the synced recipes, previews the
+structured difference before applying one to a chosen bot, and duplicates the
+bundled Development recipe. The old account-wide Workflow roles section is gone.
+
 ### One bot's settings in its pane, every bot's in Settings → Bots, subbots in Settings → Subbots (ADR 0022, ADR 0046)
 The pane above is the per-bot surface; the cross-bot one is a settings page
 (`ui/screens/settings/bots.luau`, registered in `screens/settings/init.luau`
@@ -1706,4 +1721,3 @@ TypeScript Cloudflare Worker + Durable Objects + R2:
 - **Direct P2P only where latency demands it:** general multi-device RPC and sync ride the edge Durable Objects (no Postgres, Hono server, or general WebRTC mesh), while remote interactive terminals opportunistically establish direct P2P links (`zeron-term-link`) with transparent fallback to `DeviceRoom`.
 - **Two Cargo workspaces:** `apps/zgx` stays outside the root Cargo workspace so zgx's upstream crate patches (`winit`, `wgpu-hal`, `accesskit_*`) stay isolated from the engine and mobile core, while still depending on shared UI-free root crates by path.
 - **Compatibility across versions:** devices update independently, so wire/document fields (`zeron-proto`, `zeron-doc`) stay additive (`#[serde(default)]`) and cross-device features gate on `zeron_proto::capabilities`.
-

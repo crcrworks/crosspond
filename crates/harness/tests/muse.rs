@@ -571,6 +571,61 @@ async fn a_session_muse_no_longer_has_starts_fresh_with_a_notice() {
     ends(stream, controls).await;
 }
 
+/// A session the host no longer has starts fresh with the host's recovery
+/// prompt (issue #509, #658), not a blank conversation.
+#[tokio::test]
+async fn an_unrestorable_session_sends_the_hosts_recovery_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = harness(dir.path());
+    let recovery = "You are Ada.\n---\n\n[earlier transcript]\n\nagain";
+    let mut request = request(dir.path(), "resume-missing", "again");
+    request.resume = Some("gone-session".into());
+    let (run, controls) = controls(vec![]);
+    controls
+        .turn
+        .set_recovery_prompt(Some(recovery.to_owned()));
+    let mut stream = harness.run(request, run).await.unwrap();
+    let events = turn(&mut stream).await;
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Error { message }
+            if message.contains("gone-session")
+                && message.contains("with prior conversation history"))),
+        "{events:?}"
+    );
+    assert_ne!(session_started(&events), "gone-session");
+    assert_eq!(text(&events), "Fresh start.");
+    assert_eq!(done(&events).0, DoneStatus::Completed);
+    let frames = log(dir.path(), "inbound.ndjson");
+    let turn_start = sent(&frames, "turn/start")[0];
+    assert_eq!(turn_start["params"]["input"][0]["text"], recovery);
+    ends(stream, controls).await;
+}
+
+/// A healthy resume never consumes or sends the recovery prompt (#509).
+#[tokio::test]
+async fn a_healthy_resume_does_not_send_the_recovery_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let harness = harness(dir.path());
+    let mut request = request(dir.path(), "resume", "again");
+    request.resume = Some("old-session".into());
+    let (run, controls) = controls(vec![]);
+    controls
+        .turn
+        .set_recovery_prompt(Some("unused RECOVERY-MARKER".into()));
+    let mut stream = harness.run(request, run).await.unwrap();
+    let events = turn(&mut stream).await;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Error { .. })),
+        "{events:?}"
+    );
+    let frames = log(dir.path(), "inbound.ndjson");
+    let turn_start = sent(&frames, "turn/start")[0];
+    assert_eq!(turn_start["params"]["input"][0]["text"], "again");
+    ends(stream, controls).await;
+}
+
 #[tokio::test]
 async fn a_crash_mid_turn_reports_muses_last_words() {
     let dir = tempfile::tempdir().unwrap();
