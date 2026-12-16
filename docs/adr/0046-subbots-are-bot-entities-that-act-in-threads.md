@@ -813,3 +813,18 @@ Phase 3 of #634 removes the two always-live shared layers from resolution.
   writes only its declared items (phase 2); a new bot also copies account role
   seeds for roles the preset does not declare. Settings' four-section
   reorganization remains #642.
+
+## Amendment (2026-12-16): Settings is four concept sections (issue #642)
+
+Phase 4 of #634 reorganizes Settings into four sections with one owner per
+concept:
+
+- **Bot** — who each bot is and its final settings. Its rows expand to the same
+  detail component the bot pane and Dashboard draw (`BotInfo.Detail`); the
+  account-wide Workflow roles section on the old Bots page is gone. A checkbox
+  selection remains an explicit “Apply to N selected” bulk model action.
+- **Subbot** — the tool identities (model, memory, skills, MCP, read-only).
+- **Workflow** — only templates and the role names their stages ask for; it
+  owns neither subbot nor model.
+- **Preset** — the combination recipes: preview and apply a recipe onto a bot,
+  or duplicate the bundled Development preset.

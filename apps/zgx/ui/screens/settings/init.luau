@@ -24,6 +24,8 @@ local providers = require("@app/screens/settings/providers")
 local mcp_page = require("@app/screens/settings/mcp")
 local bots_page = require("@app/screens/settings/bots")
 local subbots_page = require("@app/screens/settings/subbots")
+local workflows_page = require("@app/screens/settings/workflows")
+local presets_page = require("@app/screens/settings/presets")
 local devices = require("@app/screens/settings/devices")
 local projects_page = require("@app/screens/settings/projects")
 local files = require("@app/screens/settings/files")
@@ -80,8 +82,13 @@ add(providers, "widget", "Devices")
 -- started on (the per-bot view of the same is its own pane, ADR 0016).
 add(bots_page, "bot", "Devices")
 -- The identities those bots' threads run as (ADR 0046): account-level, beside
--- Bots, and never somebody you message.
+-- Bot, and never somebody you message.
 add(subbots_page, "access-supervised", "Devices")
+-- The procedure side (templates and role names) and the combination recipes
+-- that copy a configuration onto a bot (issue #642): four concept sections,
+-- Bot / Subbot / Workflow / Preset, each owning its own settings.
+add(workflows_page, "checklist", "Devices")
+add(presets_page, "magic-stick", "Devices")
 add(mcp_page, "remote-server", "Devices", true)
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")
