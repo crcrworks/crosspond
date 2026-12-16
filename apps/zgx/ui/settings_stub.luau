@@ -466,23 +466,6 @@ local answers: { [string]: (arg: any) -> any } = {
 			bot = { id = bot, name = bot },
 		})
 	end,
-	["presets.create"] = function(arg: any)
-		local name = if type(arg) == "table" and type(arg.name) == "string" then arg.name else "Preset"
-		local id = if type(arg) == "table" and type(arg.presetId) == "string" and arg.presetId ~= ""
-			then arg.presetId
-			else string.lower((string.gsub(name, "[^%w]+", "-")))
-		local row = {
-			id = id,
-			name = name,
-			description = if type(arg) == "table" then arg.description else nil,
-			backend = if type(arg) == "table" then arg.backend else nil,
-			threads = if type(arg) == "table" then arg.threads else nil,
-			roles = if type(arg) == "table" and type(arg.roles) == "table" then arg.roles else {},
-			bundled = false,
-		}
-		table.insert(preset_rows, row)
-		return settled(row)
-	end,
 	["presets.update"] = function(arg: any)
 		if type(arg) ~= "table" then
 			return settled(nil, "no preset")

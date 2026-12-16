@@ -6,7 +6,6 @@
 --
 --   presets.now:get()              { state = "looking" | "ready" | "failed", rows }
 --   presets.load()                 read them (the page's first look, after a write)
---   presets.create(input)          a promise of the preset made
 --   presets.update(id, changes)    a promise of the preset as saved
 --   presets.duplicate(id, name?)   a promise of the editable copy
 --   presets.delete(id)             a promise of `{ deleted }`
@@ -37,16 +36,6 @@ export type Preset = {
 	updatedAt: string?,
 }
 export type Now = { state: string, rows: { Preset } }
-
-export type CreateInput = {
-	name: string,
-	presetId: string?,
-	description: string?,
-	backend: Binding?,
-	threads: Threads?,
-	roles: { RoleBinding }?,
-	toolProfile: any?,
-}
 
 export type UpdateInput = {
 	name: string?,
@@ -163,11 +152,11 @@ local function raw_binding(value: Binding?): any
 	}
 end
 
--- The page's store shapes as the host's create/update calls read them: each
--- declared item in the engine's spelling, and a clear flag as the host's `"true"`.
+-- The page's store shapes as the host's update call reads them: each declared
+-- item in the engine's spelling, and a clear flag as the host's `"true"`.
 local function encoded(input: any): { [string]: any }
 	local out: { [string]: any } = {}
-	for _, key in { "presetId", "name", "description", "toolProfile" } do
+	for _, key in { "name", "description", "toolProfile" } do
 		if input[key] ~= nil then
 			out[key] = input[key]
 		end
@@ -198,10 +187,6 @@ local function encoded(input: any): { [string]: any }
 		end
 	end
 	return out
-end
-
-function M.create(input: CreateInput): any
-	return host.call("presets.create", encoded(input))
 end
 
 function M.update(id: string, changes: UpdateInput): any
