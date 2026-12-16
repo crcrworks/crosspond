@@ -11,6 +11,7 @@ local ds = require("@ds")
 ds.setup()
 
 local sessions = require("@account/sessions")
+local mcp = require("@account/mcp")
 local threads = require("@account/bot_threads")
 local tasks = require("@account/tasks")
 local automations = require("@account/automations")
@@ -233,6 +234,74 @@ ui.actions {
 	["sessions.set_bot_thread_limits"] = write_thread_limits,
 }
 
+-- A bot's MCP attachment set and optional zeron tool profile (issue #659):
+-- noted and written on its row, as `WatchBots` would bring them back.
+local function write_mcp_servers(arg: any): any
+	if type(arg) ~= "table" then
+		return answer(nil)
+	end
+	local bot = if type(arg.bot) == "string" then arg.bot else ""
+	local servers: { string } = {}
+	for _, id in (if type(arg.mcpServers) == "table" then arg.mcpServers else {}) do
+		if type(id) == "string" then
+			table.insert(servers, id)
+		end
+	end
+	note(`mcp_servers:{bot}:{table.concat(servers, "+")}`)
+	local rows = {}
+	for _, b in sessions.now:get().bots do
+		local row = table.clone(b)
+		if row.id == bot then
+			row.mcpServers = servers
+		end
+		table.insert(rows, row)
+	end
+	sessions.now:set_key({ "bots" }, rows)
+	return answer(bot)
+end
+local function write_tool_profile(arg: any): any
+	if type(arg) ~= "table" then
+		return answer(nil)
+	end
+	local bot = if type(arg.bot) == "string" then arg.bot else ""
+	local profile = if type(arg.profile) == "string" then arg.profile else nil
+	local categories: { string }? = nil
+	if type(arg.categories) == "table" then
+		categories = {}
+		for _, category in arg.categories do
+			if type(category) == "string" then
+				table.insert(categories, category)
+			end
+		end
+	end
+	local said = if profile then `profile={profile}` else `categories={table.concat(categories or {}, "+")}`
+	note(`tool_profile:{bot}:{said}`)
+	local rows = {}
+	for _, b in sessions.now:get().bots do
+		local row = table.clone(b)
+		if row.id == bot then
+			if profile == "full" then
+				row.toolProfile = { profile = "full" }
+			elseif profile == "default" then
+				row.toolProfile = nil
+			elseif categories ~= nil then
+				if #categories == 0 then
+					row.toolProfile = nil
+				else
+					row.toolProfile = { profile = "default", categories = categories }
+				end
+			end
+		end
+		table.insert(rows, row)
+	end
+	sessions.now:set_key({ "bots" }, rows)
+	return answer(bot)
+end
+ui.actions {
+	["sessions.set_bot_mcp_servers"] = write_mcp_servers,
+	["sessions.set_bot_tool_profile"] = write_tool_profile,
+}
+
 sessions.link_bot_project = function(bot: string, space: string): any
 	note(`link:{bot}:{space}`)
 	local rows = {}
@@ -415,35 +484,35 @@ subbots.seed(({
 	},
 }) :: any)
 
--- Ada's workflow roles (issue #387), as `ListRoleBindings {bot: "Ada"}`
--- answers: the account's answers with the model each resolves to in the one
--- line a person reads, and one role Ada overrode. `implementer` inherits the
--- overall setting (the account's model, Fable 5.1), `reviewer` is Ada's own
--- (Plan), so the pane shows both and only the second says it is an override.
+-- Ada's workflow roles (issues #387 and #641), as `ListRoleBindings {bot:
+-- "Ada"}` answers after role bindings belong to each bot: the bot's own
+-- binding and what each role resolves to in one line. `implementer` names no
+-- subbot (the bot itself acts) and no model (it falls to the threads model,
+-- Fusion); `reviewer` is Ada's own subbot and model.
 local ROLES: any = {
 	{
 		role = "implementer",
-		subbotId = "s10",
-		model = { harness = "claude-code", model = "fusion" },
+		subbotId = nil,
+		model = nil,
 		templates = { "development" },
 		botId = "Ada",
 		overrideSubbotId = nil,
 		overrideModel = nil,
 		resolved = {
-			layer = "account default",
-			subbotId = "s10",
+			layer = "thread model",
+			subbotId = nil,
 			harness = "claude-code",
 			model = "fusion",
-			explanation = "implementer: account default → claude-code/fusion",
+			explanation = "implementer: thread model → claude-code/fusion",
 		},
 	},
 	{
 		role = "reviewer",
-		subbotId = "s11",
+		subbotId = nil,
 		model = nil,
 		templates = { "development" },
 		botId = "Ada",
-		overrideSubbotId = nil,
+		overrideSubbotId = "s11",
 		overrideModel = { harness = "claude-code", model = "sonnet-5" },
 		resolved = {
 			layer = "bot override",
@@ -475,27 +544,39 @@ local function write_role(arg: any)
 		end
 	end
 	note(`role:{table.concat(said, ":")}`)
+	local function refresh(row: any)
+		if row.overrideModel ~= nil then
+			row.resolved = {
+				layer = "bot override",
+				subbotId = row.overrideSubbotId,
+				harness = row.overrideModel.harness,
+				model = row.overrideModel.model,
+				reasoning = row.overrideModel.reasoning,
+				explanation = `{row.role}: bot override → {row.overrideModel.harness}/{row.overrideModel.model}`,
+			}
+		else
+			row.resolved = {
+				layer = "thread model",
+				subbotId = row.overrideSubbotId,
+				harness = "claude-code",
+				model = "fusion",
+				explanation = `{row.role}: thread model → claude-code/fusion`,
+			}
+		end
+	end
 	for _, row in ROLES do
 		if row.role == arg.role then
+			if arg.clearSubbot == "true" then
+				row.overrideSubbotId = nil
+			elseif arg.subbot ~= nil then
+				row.overrideSubbotId = arg.subbot
+			end
 			if arg.clearModel == "true" then
 				row.overrideModel = nil
-				row.resolved = {
-					layer = "account default",
-					subbotId = row.subbotId,
-					harness = "claude-code",
-					model = "fusion",
-					explanation = `{row.role}: account default → claude-code/fusion`,
-				}
 			elseif arg.harness ~= nil then
 				row.overrideModel = { harness = arg.harness, model = arg.model, reasoning = arg.reasoning }
-				row.resolved = {
-					layer = "bot override",
-					subbotId = row.subbotId,
-					harness = arg.harness,
-					model = arg.model,
-					explanation = `{row.role}: bot override → {arg.harness}/{arg.model}`,
-				}
 			end
+			refresh(row)
 		end
 	end
 end
@@ -546,6 +627,37 @@ ui.command {
 -- Ada bound to a model that declares options of its own (issue #97): the
 -- pane's Model section holds a model and its reasoning, so the model's own
 -- options are not offered there.
+-- The MCP server list and Ada's per-bot attachments/tool profile (issue
+-- #659): two managed servers, one attached plus an unlisted plugin server id
+-- that a toggle must carry through, and the `themes` category enabled on the
+-- default profile.
+ui.command {
+	id = "test.bot_pane_mcp_tools",
+	title = "Ada with MCP servers and a zeron tool profile",
+	run = function()
+		mcp.now:set(({
+			loaded = true,
+			storage = "local",
+			vaultAvailable = false,
+			presets = {},
+			servers = {
+				{ id = "linear", name = "Linear", preset = "linear", transport = "http", url = "https://mcp.linear.app/mcp", args = {}, envKeys = {}, authKind = "oauth", headerKeys = {}, enabled = true, storage = "local", status = "connected", scopes = {}, agentName = "linear", updatedAt = 1 },
+				{ id = "notion", name = "Notion", preset = "notion", transport = "http", url = "https://mcp.notion.com/mcp", args = {}, envKeys = {}, authKind = "oauth", headerKeys = {}, enabled = false, storage = "local", status = "disabled", scopes = {}, agentName = "notion", updatedAt = 1 },
+			},
+		}) :: any)
+		local rows = {}
+		for _, b in sessions.now:get().bots do
+			local row = table.clone(b)
+			if b.id == "Ada" then
+				row.mcpServers = { "linear", "plugin-git" }
+				row.toolProfile = { profile = "default", categories = { "themes" } }
+			end
+			table.insert(rows, row)
+		end
+		sessions.now:set_key({ "bots" }, rows)
+	end,
+}
+
 ui.command {
 	id = "test.bot_pane_fusion",
 	title = "Ada on a model with options",
@@ -974,6 +1086,40 @@ ui.command {
 	title = "An ordinary chat",
 	run = function()
 		which:set("s2")
+	end,
+}
+-- The Settings bot's tool profile is kept full by the engine (issue #659): even
+-- a row that says nothing shows the full profile read-only.
+ui.command {
+	id = "test.bot_pane_settings_bot",
+	title = "The Settings bot's pane",
+	run = function()
+		local now = sessions.now:get()
+		local bots = {}
+		local found = false
+		for _, b in now.bots do
+			if b.id == "settings" then
+				found = true
+			end
+			table.insert(bots, b)
+		end
+		if not found then
+			table.insert(bots, { id = "settings", name = "Settings", handle = "settings", device = "mac", here = true, conversation = "zs" })
+		end
+		sessions.now:set_key({ "bots" }, bots)
+		local chats = {}
+		local has_chat = false
+		for _, c in now.chats do
+			if c.id == "zs" then
+				has_chat = true
+			end
+			table.insert(chats, c)
+		end
+		if not has_chat then
+			table.insert(chats, { id = "zs", title = "Settings", device = "mac", updated = os.time(), created = os.time(), bot = "settings" })
+		end
+		sessions.now:set_key({ "chats" }, chats)
+		which:set("zs")
 	end,
 }
 -- The panel's width, as the shell's seam gives it: 0 is shut all the way

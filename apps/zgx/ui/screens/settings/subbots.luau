@@ -10,9 +10,9 @@
 -- bot's at every run, and a read-only subbot cannot write whatever its chat row
 -- says).
 --
--- What a role runs is not decided here: that is Settings → Bots, where the
--- account's workflow roles say which subbot fills `implementer`, `reviewer`, …
--- (ADR 0046 §5, issue #365). This page is the account's list of the identities
+-- What a role runs is not decided here (issue #642): each bot binds the subbot
+-- and model for its workflow roles in its own detail card, shared by the bot
+-- pane and Settings → Bot. This page is the account's list of the identities
 -- themselves — make one, name it, give it a model, archive it. Archived
 -- subbots leave this list and stand in Settings → Archived, where a name-level
 -- row restores them.
@@ -116,7 +116,7 @@ end
 local M = {}
 
 M.ID = "subbots"
-M.TITLE = "Subbots"
+M.TITLE = "Subbot"
 
 search.index(M.ID, ui.t("settings.subbots.title"), ui.t("settings.subbots.terms"), {
 	{ key = "list", title = ui.t("settings.subbots.list.title"), terms = ui.t("settings.subbots.list.terms") },
@@ -654,6 +654,7 @@ function M.view(): Node
 	end)
 	return ds.Settings.Page {
 		title = ui.t("settings.subbots.title"),
+		description = ui.t("settings.subbots.description"),
 		ds.Settings.Section {
 			title = ui.t("settings.subbots.list.title"),
 			search.anchor(

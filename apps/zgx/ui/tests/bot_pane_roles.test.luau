@@ -1,15 +1,14 @@
--- A bot's pane, its Workflow roles part (issue #387): the same items the
--- account's Settings → Bots page shows — a role and the model it runs — with the
--- value a run of *this bot* resolves to.
+-- A bot's pane, its Workflow roles part (issues #387 and #642): the roles
+-- belong to this bot, so its own detail card is where each role's subbot and
+-- model are bound. Settings → Workflow lists only template role names; the
+-- old account-wide role section in Settings → Bot is gone.
 --
--- A row this bot overrode is its own to change; one it inherits names the layer
--- that answered (the overall setting, or the threads model) and holds no value of
--- the bot's, so a person changes the overall setting once rather than per bot.
--- Clearing an override hands the role back to the account's answer — the pane
--- then reads that model again, never the one the card last showed.
+-- A row this bot sets is its own to change; one it leaves unset names the layer
+-- that answered (the threads model or the subbot's own model). Clearing a model
+-- hands it back to the threads model; choosing the bot itself clears the subbot.
 --
--- On ui/bot_pane_fixture.luau: `implementer` inherits (the account's Fusion) and
--- `reviewer` is Ada's own (Sonnet 5).
+-- On ui/bot_pane_fixture.luau: `implementer` names no subbot or model (threads
+-- model Fusion) and `reviewer` is Ada's own (subbot s11, Sonnet 5).
 
 local function calls(app: TestApp): string
 	return app:state("test_bot_pane_calls")
@@ -33,16 +32,15 @@ test("a bot's workflow roles show the model each resolves to, and which layer an
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
 	expect(app:has("#panel-bot-info-model-part-roles")).to_be(true)
-	-- The account's answer, said with its layer; the row holds no value of the
-	-- bot's own (the write it would make is an override, not the setting).
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("The overall setting → claude-code/fusion")
-	-- Ada's override says so, and clearing it is what makes the row hers again.
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("shared implementer")
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("This bot overrides the overall setting.")
+	-- The threads model, said with its layer: no subbot means the bot itself.
+	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("the threads model → claude-code/fusion")
+	expect(app:tree("#panel-bot-info-role-subbot-implementer")).to_contain("The bot itself")
+	-- Ada's own role says so.
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("This bot sets this role itself.")
 	expect(app:error()).to_be(nil)
 end)
 
-test("a bot's role override is written for that bot alone, and cleared back to the account's answer", function()
+test("a bot's role override is written for that bot alone, and cleared back to the threads model", function()
 	local app = mount("bot_pane_fixture.luau")
 	app:resize(460, 1500)
 	app:frames(30)
@@ -58,15 +56,13 @@ test("a bot's role override is written for that bot alone, and cleared back to t
 	app:frames(20)
 	expect(calls(app)).to_contain("role:role=implementer:bot=Ada:harness=claude-code:model=sonnet-5")
 	-- The card follows the listing: the row now says it is Ada's own.
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("This bot overrides the overall setting.")
-	-- Clearing it hands the role back: the menu's own clear takes the override
-	-- away (only it — the account's answer stays where it is), and the card
-	-- reads the account's model again.
+	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("This bot sets this role itself.")
+	-- Clearing it hands the role back to the threads model.
 	open(app, "#panel-bot-info-role-model-implementer")
 	app:click("#panel-bot-info-role-model-implementer-clear")
 	app:frames(20)
 	expect(calls(app)).to_contain("role:role=implementer:bot=Ada:clearModel=true")
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("The overall setting → claude-code/fusion")
+	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("the threads model → claude-code/fusion")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -76,9 +72,9 @@ test("a bot's role subbot is the same item, and overriding it writes only that b
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
-	-- The overall setting's subbot is the first choice and what the row shows
-	-- while this bot names nobody of its own.
-	expect(app:tree("#panel-bot-info-role-subbot-implementer")).to_contain("The overall setting (shared implementer)")
+	-- The bot itself is the first choice and what the row shows while no subbot
+	-- is bound.
+	expect(app:tree("#panel-bot-info-role-subbot-implementer")).to_contain("The bot itself")
 	app:click("#panel-bot-info-role-subbot-implementer >> role:button")
 	app:frames(20)
 	-- What each one is for comes before what it runs (issue #452): a role picker

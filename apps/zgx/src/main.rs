@@ -66,6 +66,7 @@ mod models;
 mod subbots;
 mod plugins;
 mod previews;
+mod presets;
 mod projects;
 mod quit_prompt;
 mod relaunch;
@@ -80,6 +81,7 @@ mod themes;
 mod transparency;
 mod dashboards;
 mod visuals;
+mod workflows;
 #[cfg(test)]
 mod dashboards_tests;
 #[cfg(test)]
@@ -918,6 +920,10 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         // Subbots, and which one fills which workflow role (src/subbots.rs,
         // ADR 0046): Settings → Subbots and the bot's own pane.
         subbots::install(&host);
+        // Preset recipes (src/presets.rs) for Settings → Preset, and workflow
+        // templates (src/workflows.rs) for Settings → Workflow (issue #642).
+        presets::install(&host);
+        workflows::install(&host);
         // What there is to update, on every device (src/updates.rs).
         updates::install(&host);
         // Adding a project, removing one (src/projects.rs).

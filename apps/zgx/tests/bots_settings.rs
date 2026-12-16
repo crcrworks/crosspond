@@ -1,9 +1,10 @@
-//! Settings → Bots (issue #37, ADR 0022): every bot on one page — the model its
-//! own turns run — with a selection that retunes several bots at once, the
-//! device's shared bot default, its thread limits and its workflow roles. The
-//! page writes through the same calls the composer's picker and the settings bot
-//! make (`SetBotBinding`, `SetBotModelDefault`, `SetRoleBinding`); the host here
-//! notes each one.
+//! Settings → Bot (issues #37, #642, ADR 0022): every bot on one page — the
+//! model its own turns run — with expandable rows whose detail cards are the
+//! same component the bot pane uses, a selection that retunes several bots at
+//! once, the device's new-bot default and its thread limits. Per-bot role
+//! bindings live in the expanded detail, not as an account-wide section. The
+//! page writes through the same calls the composer's picker, the pane and the
+//! settings bot make; the host here notes each one.
 //!
 //! The named **Model catalog** that stood on this page is gone (issue #475):
 //! roles pick a model directly (issue #387) and a subbot carries its own model
@@ -86,8 +87,27 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
                 }
             }
         });
+        // The shared detail card reads the bot's own workflow roles and its
+        // subbot listing when a row is expanded.
+        host.async_action("subbots.list", |_| async {
+            Ok(Value::from_json(r#"{"subbots":[]}"#).unwrap_or(Value::Nil))
+        });
+        host.async_action("roles.list", |arg: Value| {
+            let asked: serde_json::Value =
+                serde_json::from_str(&arg.to_json()).unwrap_or_default();
+            let body = if asked["bot"].as_str() == Some("Ada") {
+                r#"{"roles":[
+                    {"role":"implementer","templates":["development"],"botId":"Ada"},
+                    {"role":"reviewer","templates":["development"],"botId":"Ada","overrideSubbotId":"s2","overrideModel":{"harness":"claude-code","model":"opus-4.5"},"resolved":{"layer":"bot override","subbotId":"s2","harness":"claude-code","model":"opus-4.5"}}
+                ]}"#
+            } else {
+                r#"{"roles":[]}"#
+            };
+            async move { Ok(Value::from_json(body).unwrap_or(Value::Nil)) }
+        });
         for name in [
             "sessions.set_bot_binding",
+            "sessions.set_bot_threads",
             "sessions.rename_bot",
             "sessions.set_bot_archived",
             "roles.set",
@@ -176,11 +196,11 @@ fn settings_lists_the_bots_page_and_it_opens_over_every_bot() {
         "no command shell.settings"
     );
     app.frames(10);
-    app.click("#settings-nav >> \"Bots\"");
+    app.click("#settings-nav >> \"Bot\"");
     app.frames(30);
     let tree = app.tree();
     // The page, beside the other settings pages, over every bot at once.
-    assert!(tree.contains("Every bot this profile knows"), "{tree}");
+    assert!(tree.contains("Who each bot is"), "{tree}");
     assert!(tree.contains("Sora") && tree.contains("Umi"), "{tree}");
     // Issue #475: the named Model catalog is gone from the page, and with it
     // the entries and the form that made one.
@@ -279,10 +299,15 @@ fn the_selection_sets_one_model_on_every_selected_bot() {
     app.click("#settings-bots-select-Umi");
     app.frames(20);
     assert!(app.tree().contains("2 selected"), "{}", app.tree());
-    // The trail picker is idle: the placeholder, not a model it would claim
-    // for the bots ("Agent default" is a real choice of its own).
+    // The trail picker is idle: the explicit bulk action label, not a model
+    // it would claim for the bots ("Agent default" is a real choice of its own).
     assert!(
-        app.tree().contains("Model for the selected"),
+        app.tree().contains("Apply to selected bots"),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.tree().contains("Apply to 2 selected"),
         "{}",
         app.tree()
     );
@@ -598,7 +623,7 @@ fn the_bulk_picker_sets_nothing_when_no_bot_is_selected() {
         calls.borrow()
     );
     assert!(
-        app.find("#settings-bots-bulk >> \"Model for the selected\"")
+        app.find("#settings-bots-bulk >> \"Apply to selected bots\"")
             .is_some(),
         "the picker kept a model nothing was set to: {}",
         app.tree()
@@ -631,109 +656,70 @@ fn the_bulk_clear_takes_the_selected_bots_off_a_model() {
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
-/// Issues #365 and #387: the workflow-role bindings are the account's, so they
-/// live on this page — one row per role a template names, a picker of the subbots
-/// this profile has, and no bot in the key. A role nothing binds says so (each
-/// bot's own worker answers), and a binding whose workflow went away still lists
-/// so it can be cleared. Each row also says what the role runs: its own model, or
-/// the bot's threads model when it sets none — the same item the bot's pane
-/// shows, where a bot may override one role.
+/// Issue #642: a bot row expands to the shared detail card (the same
+/// component the bot pane uses), and the old account-wide Workflow roles
+/// section is gone from this page. Per-bot role bindings write with that bot.
 #[test]
-fn the_page_holds_the_account_s_workflow_roles_and_a_pick_is_the_account_s() {
+fn a_bot_row_expands_to_the_shared_detail_card_and_has_no_account_roles_section() {
     let (mut app, calls) = page();
-    // The roles the account's templates name, each with the templates that ask
-    // for it — the bundled `development` here — and one leftover binding.
+    let tree = app.tree();
     assert!(
-        app.find("#settings-bots-role-implementer").is_some(),
-        "no implementer row: {}",
-        app.tree()
+        !tree.contains("Workflow roles"),
+        "the account workflow roles section is still on the page: {tree}"
     );
     assert!(
-        app.find("#settings-bots-role-reviewer").is_some(),
-        "no reviewer row: {}",
-        app.tree()
+        app.find("#settings-bots-role-implementer").is_none(),
+        "an account role row is still on the page: {tree}"
     );
     assert!(
-        app.find("#settings-bots-role-composer").is_some(),
-        "the leftover binding is not shown: {}",
-        app.tree()
-    );
-    // (The row's own note is a sibling of the picker, not a child of it: the
-    // description line stands under the label, in the row's words.)
-    assert!(
-        app.tree().contains("No workflow names it now"),
-        "the leftover binding does not say it is one: {}",
-        app.tree()
-    );
-    // What each role runs is on its row: the account's model when it sets one,
-    // the threads model when it inherits (issue #387).
-    assert!(
-        app.tree().contains("Model: Each bot's threads model"),
-        "a role with no model does not say what it runs: {}",
-        app.tree()
-    );
-    assert!(
-        app.find("#settings-bots-role-model-implementer").is_some(),
-        "the role's model is not a control: {}",
-        app.tree()
-    );
-    // The bound role shows its subbot; the unbound one says each bot's worker.
-    assert!(
-        app.find("#settings-bots-role-implementer >> \"implementer\"")
-            .is_some(),
-        "the bound role does not show its subbot: {}",
-        app.tree()
-    );
-    assert!(
-        app.find("#settings-bots-role-reviewer >> \"The bot itself\"").is_some(),
-        "the unbound role does not say what answers: {}",
-        app.tree()
+        app.find("#settings-bots-detail-Ada").is_none(),
+        "the row is open before it was toggled: {tree}"
     );
 
-    // A pick is the account's binding: the role, the subbot — no bot named,
-    // because there is none to name.
-    app.click("#settings-bots-role-reviewer");
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(30);
+    assert!(
+        app.find("#settings-bots-detail-Ada").is_some(),
+        "the expanded row has no detail: {}",
+        app.tree()
+    );
+    // The shared detail card's groups: the same component and ids the bot
+    // pane's settings view draws.
+    for id in [
+        "#panel-bot-info-group-profile",
+        "#panel-bot-info-group-model",
+        "#panel-bot-info-group-limits",
+        "#panel-bot-info-model-part-worker",
+        "#panel-bot-info-model-part-roles",
+    ] {
+        assert!(
+            app.find(&format!("#settings-bots-detail-Ada >> {id}")).is_some(),
+            "missing shared detail {id}: {}",
+            app.tree()
+        );
+    }
+    // The bot's own role row is a control here, and its write names this bot.
+    assert!(
+        app.find("#panel-bot-info-role-implementer").is_some(),
+        "no per-bot role row in the shared detail: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-role-subbot-implementer >> role:button");
     app.frames(20);
-    app.click("#settings-bots-role-reviewer >> role:menuitem ~\"Umi's reviewer\"");
+    app.click("#panel-bot-info-role-subbot-implementer >> role:menuitem ~\"Umi's reviewer\"");
     app.frames(20);
     let wrote = called(&calls, "roles.set");
-    assert_eq!(
-        wrote.len(),
-        1,
-        "the pick wrote nothing: {:?}",
-        calls.borrow()
-    );
-    assert_eq!(wrote[0]["role"], "reviewer");
+    assert_eq!(wrote.len(), 1, "the pick wrote nothing: {:?}", calls.borrow());
+    assert_eq!(wrote[0]["role"], "implementer");
+    assert_eq!(wrote[0]["bot"], "Ada");
     assert_eq!(wrote[0]["subbot"], "s2");
+    // Collapsing puts the detail away again.
+    app.click("#settings-bots-toggle-Ada");
+    app.frames(20);
     assert!(
-        wrote[0].get("bot").is_none(),
-        "the account's role named a bot: {:?}",
-        wrote[0]
-    );
-    // A role's model is the same account's write, and a clear hands it back to
-    // each bot's threads model rather than to nobody.
-    app.click("#settings-bots-role-model-implementer >> role:button");
-    app.frames(20);
-    app.click("#settings-bots-role-model-implementer >> role:tab \"Claude Code\"");
-    app.frames(10);
-    app.click("#settings-bots-role-model-implementer >> role:option ~\"Sonnet 5\"");
-    app.frames(20);
-    let wrote = called(&calls, "roles.set");
-    let model = wrote.last().expect("a role model write");
-    assert_eq!(model["role"], "implementer");
-    assert_eq!(model["harness"], "claude-code");
-    assert_eq!(model["model"], "sonnet-5");
-    assert!(model.get("bot").is_none(), "the account's role named a bot: {model:?}");
-    app.click("#settings-bots-role-model-implementer >> role:button");
-    app.frames(20);
-    app.click("#settings-bots-role-model-implementer-clear");
-    app.frames(20);
-    let wrote = called(&calls, "roles.set");
-    let cleared = wrote.last().expect("a role model clear");
-    assert_eq!(cleared["clearModel"], "true", "{cleared:?}");
-    assert!(
-        cleared.get("subbot").is_none(),
-        "clearing the model touched the identity: {cleared:?}"
+        app.find("#settings-bots-detail-Ada").is_none(),
+        "the row did not collapse: {}",
+        app.tree()
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }

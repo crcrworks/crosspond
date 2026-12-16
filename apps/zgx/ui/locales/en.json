@@ -1785,23 +1785,23 @@
       }
     },
     "bots": {
-      "title": "Bots",
-      "description": "Every bot this profile knows: the model its own turns run.",
-      "terms": "bots agents models threads settings",
+      "title": "Bot",
+      "description": "Who each bot is and the final settings it runs with. Open a row to edit that bot here — the same detail card its pane shows.",
+      "terms": "bot bots agents models threads settings",
       "defaults": {
         "title": "Defaults",
         "terms": "default fallback bot model when nothing is pinned",
-        "description": "One setting for the whole device, above every bot: what a bot runs when its own model is Agent default.",
-        "bot": "Bot default model",
-        "bot_description": "Every bot whose own model is Agent default runs this — from its next turn, with no restart. A bot's pinned model wins over it; with nothing set here, the agent's own default decides.",
+        "description": "One value for the whole device: copied into a new bot at creation. Changing it later leaves existing bots as they are.",
+        "bot": "New bot default model",
+        "bot_description": "What a new bot with no model of its own starts with. Each bot owns its final setting; apply a preset or edit a bot to change it later.",
         "bot_none": "Agent default",
         "bot_failed": "The bot default wasn't changed"
       },
       "table": {
         "title": "All bots",
-        "description": "One bot's own conversation runs its model; its threads run the threads model, and a workflow role runs what its role says — the overall setting, or this bot's override.",
-        "terms": "model agent bot picker bulk",
-        "hint": "Pick a bot to change its model; pick several to set one model on all of them."
+        "description": "Each bot owns its own conversation model, threads model and workflow role bindings. Expand a row for the full detail card shared with the bot pane.",
+        "terms": "model agent bot picker bulk detail expand",
+        "hint": "Pick a bot to change its model; pick several to apply one model to all of them."
       },
       "selected": "{n} selected",
       "select_all": "Select every bot",
@@ -1809,7 +1809,7 @@
       "model": {
         "label": "Model",
         "none": "Agent default",
-        "for_selected": "Model for the selected",
+        "for_selected": "Apply to selected bots",
         "failed": "The model wasn't changed"
       },
       "none": "Nothing here yet.",
@@ -1839,7 +1839,10 @@
         "model": "Model: {model}",
         "model_label": "Role model",
         "model_none": "The threads model"
-      }
+      },
+      "bulk_apply": "Apply to {n} selected",
+      "expand": "Show settings for {name}",
+      "collapse": "Hide settings for {name}"
     },
     "devices": {
       "title": "Devices",
@@ -2845,7 +2848,7 @@
       }
     },
     "subbots": {
-      "title": "Subbots",
+      "title": "Subbot",
       "terms": "subbot subbots worker implementer reviewer role roles identity description when to use",
       "never": "Never talks to you",
       "archive": "Archive",
@@ -2905,7 +2908,79 @@
         "owner": "Bot",
         "action": "Add"
       },
-      "blurb_failed": "The description wasn't changed"
+      "blurb_failed": "The description wasn't changed",
+      "description": "The tools bots run as in their threads. A subbot owns its own model, memory and capability — and never talks to you."
+    },
+    "workflows": {
+      "title": "Workflow",
+      "description": "The procedures a task can follow: templates and the roles their stages name. A workflow owns neither subbots nor models — each bot binds those in its own settings.",
+      "terms": "workflow workflows template templates roles procedure stages",
+      "ownership": "Templates and role names only. A subbot is a tool, bound on each bot; a model is set on each bot too.",
+      "templates": {
+        "title": "Templates",
+        "description": "What stages a task walks and what each stage hands over. Templates come from the engine or a bot home.",
+        "terms": "templates stages produce contracts",
+        "empty": "No workflow templates found.",
+        "stages": "Stages: {stages}",
+        "roles": "Roles: {roles}",
+        "no_roles": "No roles named",
+        "bundled": "Built in",
+        "rejected_title": "Files that could not be loaded"
+      },
+      "roles": {
+        "title": "Roles",
+        "description": "The role names templates ask for. Which subbot fills a role and what model it runs is bound on each bot, in its own settings.",
+        "terms": "roles implementer reviewer workflow subbot",
+        "from": "from {templates}",
+        "orphan": "No workflow names it now",
+        "empty": "No workflow names a role yet."
+      }
+    },
+    "presets": {
+      "title": "Preset",
+      "description": "Combination recipes: a bot's main model, its Threads setting and workflow role bindings bundled together. Applying copies the recipe onto a bot; it is not a live link.",
+      "terms": "preset presets recipe recipes apply duplicate development",
+      "ownership": "A preset is an initial recipe. Applying it copies only the items it declares; after that the bot owns its settings.",
+      "list": {
+        "title": "Presets",
+        "description": "Saved recipes. The bundled Development preset is read-only; duplicate it to make your own.",
+        "terms": "list preset duplicate apply",
+        "empty": "No presets yet."
+      },
+      "bundled": "Built in",
+      "duplicate": "Duplicate",
+      "duplicate_failed": "The preset wasn't duplicated",
+      "delete": "Delete",
+      "delete_failed": "The preset wasn't deleted",
+      "summary_model": "Conversation model",
+      "summary_threads": "Threads",
+      "summary_roles": "Workflow roles",
+      "summary_undeclared": "Not declared",
+      "summary_none": "None",
+      "summary_threads_value": "{model} · Read-only",
+      "summary_role_self": "the bot itself",
+      "summary_role_model": "on {model}",
+      "apply_label": "Apply to bot",
+      "apply_placeholder": "Choose a bot",
+      "apply_preview": "Preview",
+      "apply_action": "Apply to {name}",
+      "apply_action_generic": "Apply",
+      "preview_title": "Changes on {bot}",
+      "preview_none": "No changes: this bot already matches everything the preset declares.",
+      "preview_failed": "The preview wasn't read",
+      "apply_failed": "The preset wasn't applied",
+      "apply_done": "Applied {preset} to {bot}",
+      "changed": "Changed",
+      "unchanged": "Unchanged",
+      "item_backend": "Conversation model",
+      "item_threads": "Threads",
+      "item_role": "Role {role}",
+      "item_tool_profile": "Tool profile",
+      "before": "before: {value}",
+      "after": "after: {value}",
+      "not_declared": "Not declared",
+      "select_bot": "Choose a bot to preview the changes before applying.",
+      "preview_loading": "Reading the changes…"
     }
   },
   "common": {
@@ -3975,6 +4050,7 @@
         "limits": "Thread limits",
         "send_mode": "When it's working",
         "mcp": "MCP servers",
+        "tools": "Zeron tools",
         "skills": "Skills",
         "memory": "Memory",
         "automations": "Automations"
@@ -4027,11 +4103,31 @@
         "summary_note": "A workflow role nothing above it sets runs this too. Its memory and name are the bot's."
       },
       "mcp": {
-        "summary": "{connected} of {total} connected",
+        "summary": "{attached} of {total} attached",
         "connected": "Connected",
         "problem": "Needs attention",
         "off": "Off",
-        "empty": "No MCP servers yet."
+        "empty": "No MCP servers yet.",
+        "attach": "Attach {name}",
+        "failed": "The MCP servers weren't changed"
+      },
+      "tools": {
+        "note": "Authoring tools for plugins, templates and themes are optional: they cost declaration tokens on every request. Core tools are always offered; turn on only what this bot needs.",
+        "forced": "Full (fixed)",
+        "forced_note": "Settings always keeps the full zeron tool profile, so these stay on.",
+        "summary": "{n} of 3 categories",
+        "summary_none": "Core tools only",
+        "failed": "The zeron tool profile wasn't changed",
+        "category": {
+          "plugins": "Plugins",
+          "templates": "Templates",
+          "themes": "Themes"
+        },
+        "description": {
+          "plugins": "Create, install and inspect plugins.",
+          "templates": "Create, import, export and inspect templates.",
+          "themes": "Read, create and apply themes."
+        }
       },
       "skills": {
         "empty": "No skills found for this bot yet."
@@ -4096,17 +4192,20 @@
       },
       "running_no_loose": "No thread outside a task.",
       "roles": {
-        "note": "A role runs what the overall setting says unless this bot overrides it. Change a row to run the role on another model here, and clear it to go back to the overall setting.",
-        "override": "This bot overrides the overall setting.",
+        "note": "Roles belong to this bot. A role with no subbot runs the bot itself; a role with no model runs this bot's threads model, then the subbot's own.",
+        "override": "This bot sets this role itself.",
         "account": "The overall setting",
         "thread_model": "the threads model",
         "inherited": "{layer} → {model}",
         "inherited_unset": "{layer} → its agent default",
-        "unset": "Overall setting",
+        "unset": "Threads model",
         "default": "The bot itself",
         "empty": "No workflow names a role yet, so there is nothing to set here.",
         "failed": "That role wasn't changed for this bot",
-        "subbot_overall": "The overall setting ({subbot})"
+        "subbot_overall": "The bot itself",
+        "unresolved": "Not resolved yet",
+        "its_subbot": "the subbot's own model",
+        "bot_itself": "The bot itself"
       }
     },
     "bot_browser": {
