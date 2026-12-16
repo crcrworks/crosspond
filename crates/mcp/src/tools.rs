@@ -1497,16 +1497,16 @@ const DECLINE_REPLY: &str = "decline_reply";
 const CANCEL_REPLY: &str = "cancel_reply";
 
 const CREATE_BOT_DESCRIPTION: &str = "\
-Create a new Crosspond bot: its name, what it is for (this becomes its instructions), the agent it \
-runs on, an optional model and effort, and the projects its threads may work in. A `preset` \
-(list_presets) may be selected instead of naming a harness: every item it declares — backend, \
-threads setting and workflow role bindings — is applied to the new bot. It appears in the sidebar \
-at once, with a conversation of its own; the engine writes its home folder and opens it with one \
-greeting turn it answers itself. Leave `model` and `reasoning` out unless the person named them or \
-the work clearly requires them: a bot that pins no model runs, on every turn, the device's shared \
-bot default (read_bot_model_default) and only then the harness's own default, so the default chosen \
-in Settings → Bots reaches every bot made this way. Confirm the name and purpose with the person in \
-their words before you call this, and never create a second bot to correct the first.";
+Create a Crosspond bot: its name, what it is for (its instructions), the agent it runs on, an \
+optional model and effort, and the projects its threads may work in. A `preset` (list_presets) \
+may replace the harness: every item it declares — backend, threads and workflow role bindings — \
+is applied to the new bot. It appears in the sidebar at once, with a conversation of its own; the \
+engine writes its home folder and opens it with one greeting turn it answers itself. Leave `model` \
+and `reasoning` out unless the person named them or the work clearly requires them: a bot that pins \
+no model runs, on every turn, the device's shared bot default (read_bot_model_default) and only \
+then the harness's own default, so the default chosen in Settings → Bots reaches every bot made \
+this way. Confirm the name and purpose with the person in their words before you call this, and \
+never create a second bot to correct the first.";
 
 const READ_BOT_MODEL_DEFAULT_DESCRIPTION: &str = "\
 The device's shared bot default: the harness, model and effort an unpinned bot's own turns run before \
