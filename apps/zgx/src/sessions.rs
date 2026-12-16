@@ -64,6 +64,13 @@
 //!                                  (`SetBotArchived`): it leaves the @ bots
 //!                                  list and the Bots page, and stands in
 //!                                  Settings → Archived until restored
+//!   sessions.set_bot_mcp_servers({ bot, mcpServers })
+//!                                  the MCP servers attached to a bot, whole
+//!                                  (`SetBotMcpServers`)
+//!   sessions.set_bot_tool_profile({ bot, profile?, categories? })
+//!                                  the bot's optional zeron tool categories
+//!                                  (`SetBotToolProfile`), or a whole
+//!                                  `toolProfile` object
 //!   sessions.rename({ id, title })  what the chat is called, on every device;
 //!                                  an emptied title is no name, so the chat
 //!                                  takes back the name the engine generates
@@ -1053,6 +1060,58 @@ pub(crate) fn delete_action_for_tests(host: &ScriptHost) {
     delete_action(host, SESSIONS.with(Rc::clone));
 }
 
+/// `SetBotMcpServers`'s params from the pane's args: the bot and its whole
+/// attachment list (`mcpServers`), defaulting to none rather than all.
+fn bot_mcp_servers_params(args: &Value) -> Json {
+    let servers: Vec<String> = args
+        .field("mcpServers")
+        .map(|value| {
+            value
+                .list()
+                .iter()
+                .map(text)
+                .filter(|id| !id.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "botId": args.field("bot").map(text).unwrap_or_default(),
+        "mcpServers": servers,
+    })
+}
+
+/// `SetBotToolProfile`'s params from the pane's args. `profile` and
+/// `categories` pass through as the RPC's two forms; a whole `toolProfile`
+/// object also passes through, and the engine refuses mixing them.
+fn bot_tool_profile_params(args: &Value) -> Json {
+    let mut params = json!({
+        "botId": args.field("bot").map(text).unwrap_or_default(),
+    });
+    if let Some(profile) = args
+        .field("profile")
+        .map(text)
+        .filter(|word| !word.trim().is_empty())
+    {
+        params["profile"] = Json::from(profile);
+    }
+    if let Some(categories) = args.field("categories") {
+        params["categories"] = Json::from(
+            categories
+                .list()
+                .iter()
+                .map(text)
+                .filter(|category| !category.trim().is_empty())
+                .collect::<Vec<String>>(),
+        );
+    }
+    if let Some(whole) = args.field("toolProfile")
+        && let Ok(value) = serde_json::from_str::<Json>(&whole.to_json())
+    {
+        params["toolProfile"] = value;
+    }
+    params
+}
+
 /// `sessions.delete`: a chat gone for good, so never an unkept preview's.
 fn delete_action(host: &ScriptHost, a: Rc<Sessions>) {
     let s = a.clone();
@@ -1310,6 +1369,22 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             "archived": archived,
         });
         let answer = engine::get().call("SetBotArchived", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
+    // The MCP servers attached to a bot (ADR 0023, issue #659): the bot's
+    // settings pane writes the whole set through `SetBotMcpServers`, and the
+    // updated row arrives through `WatchBots`.
+    host.async_action("sessions.set_bot_mcp_servers", move |args| async move {
+        let params = bot_mcp_servers_params(&args);
+        let answer = engine::get().call("SetBotMcpServers", params).await?;
+        Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
+    });
+    // The optional zeron MCP tool categories a bot is offered (issue #659):
+    // `SetBotToolProfile` takes a profile word, a whole category list, or
+    // the whole `toolProfile` object, and validates every word.
+    host.async_action("sessions.set_bot_tool_profile", move |args| async move {
+        let params = bot_tool_profile_params(&args);
+        let answer = engine::get().call("SetBotToolProfile", params).await?;
         Ok(Value::from(answer["id"].as_str().unwrap_or_default()))
     });
     // The projects a bot may work in (ADR 0013), from the bot's own settings
@@ -3887,6 +3962,57 @@ pub(crate) fn unix_seconds(stamp: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    /// The bot settings host actions mirror `SetBotMcpServers` and
+    /// `SetBotToolProfile` (issue #659/#676): the bot id, a whole MCP
+    /// attachment list, and either profile/categories or the whole profile
+    /// object, without dropping an explicitly empty category list.
+    #[test]
+    fn bot_mcp_and_tool_profile_actions_build_the_engine_params() {
+        use serde_json::json;
+
+        let args = Value::from_json(r#"{"bot":"ada","mcpServers":["linear","plugin-git"]}"#)
+            .expect("args");
+        assert_eq!(
+            super::bot_mcp_servers_params(&args),
+            json!({ "botId": "ada", "mcpServers": ["linear", "plugin-git"] })
+        );
+        let none = Value::from_json(r#"{"bot":"ada"}"#).expect("args");
+        assert_eq!(
+            super::bot_mcp_servers_params(&none),
+            json!({ "botId": "ada", "mcpServers": [] }),
+            "an absent list means no server, never every server"
+        );
+
+        let profile = Value::from_json(r#"{"bot":"ada","profile":"full"}"#).expect("args");
+        assert_eq!(
+            super::bot_tool_profile_params(&profile),
+            json!({ "botId": "ada", "profile": "full" })
+        );
+        let categories =
+            Value::from_json(r#"{"bot":"ada","categories":["plugins","themes"]}"#).expect("args");
+        assert_eq!(
+            super::bot_tool_profile_params(&categories),
+            json!({ "botId": "ada", "categories": ["plugins", "themes"] })
+        );
+        let cleared = Value::from_json(r#"{"bot":"ada","categories":[]}"#).expect("args");
+        assert_eq!(
+            super::bot_tool_profile_params(&cleared),
+            json!({ "botId": "ada", "categories": [] }),
+            "an explicitly empty list clears the categories"
+        );
+        let whole = Value::from_json(
+            r#"{"bot":"ada","toolProfile":{"profile":"default","categories":["themes"]}}"#,
+        )
+        .expect("args");
+        assert_eq!(
+            super::bot_tool_profile_params(&whole),
+            json!({
+                "botId": "ada",
+                "toolProfile": { "profile": "default", "categories": ["themes"] },
+            })
+        );
+    }
+
     /// "Delete session?" counts what the engine's `deleteChat` takes: its
     /// children on computers and theirs, archived ones too (the lists show
     /// none of those); a Cloud chat's Cloud children; never a computer's

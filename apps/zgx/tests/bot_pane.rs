@@ -61,6 +61,8 @@ fn pane_with(refuse: bool) -> (TestApp, Calls) {
             "sessions.rename_bot",
             "sessions.set_bot_thread_limits",
             "sessions.set_bot_send_mode",
+            "sessions.set_bot_mcp_servers",
+            "sessions.set_bot_tool_profile",
         ] {
             let seen = seen.clone();
             let refuses = refuse && name == "sessions.set_bot_binding";
@@ -606,6 +608,7 @@ fn the_pane_fits_its_least_width() {
         "#panel-bot-info-group-profile",
         "#panel-bot-info-group-model",
         "#panel-bot-info-group-mcp",
+        "#panel-bot-info-group-tools",
         "#panel-bot-info-group-skills",
         "#panel-bot-info-group-memory",
         "#panel-bot-info-group-automations",
@@ -879,5 +882,58 @@ fn the_settings_hold_the_send_mode_and_say_whose_choice_it_is() {
     let asks = called(&calls, "sessions.set_bot_send_mode");
     assert_eq!(asks.len(), 2, "{asks:?}");
     assert_eq!(asks[1]["mode"], "steer");
+    assert!(app.error().is_none(), "{:?}", app.error());
+}
+
+/// Issue #659/#676: the bot's settings hold per-bot MCP attachments and the
+/// optional zeron tool categories, calling the host actions that write them.
+#[test]
+fn the_settings_hold_per_bot_mcp_servers_and_zeron_tool_profile() {
+    let (mut app, calls) = pane_with_calls();
+    app.ui.scene.borrow_mut().resize(460., 2600.);
+    app.frames(30);
+    assert!(app.host.run_command("test.bot_pane_mcp_tools"));
+    app.frames(20);
+    app.click("#panel-bot-info-gear");
+    app.frames(30);
+    assert!(
+        app.find("#panel-bot-info-group-mcp").is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#panel-bot-info-group-tools").is_some(),
+        "{}",
+        app.tree()
+    );
+
+    app.click("#panel-bot-info-mcp-notion >> role:switch");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_mcp_servers", 1),
+        "{}",
+        app.tree()
+    );
+    let asks = called(&calls, "sessions.set_bot_mcp_servers");
+    assert_eq!(asks[0]["bot"], "Ada");
+    assert_eq!(
+        asks[0]["mcpServers"],
+        serde_json::json!(["linear", "plugin-git", "notion"])
+    );
+
+    app.click("#panel-bot-info-tool-plugins >> role:switch");
+    app.frames(20);
+    assert!(
+        waited(&mut app, &calls, "sessions.set_bot_tool_profile", 1),
+        "{}",
+        app.tree()
+    );
+    let asks = called(&calls, "sessions.set_bot_tool_profile");
+    assert_eq!(asks[0]["bot"], "Ada");
+    assert_eq!(
+        asks[0]["categories"],
+        serde_json::json!(["plugins", "themes"])
+    );
+    assert!(asks[0].get("profile").is_none(), "{:?}", asks[0]);
     assert!(app.error().is_none(), "{:?}", app.error());
 }

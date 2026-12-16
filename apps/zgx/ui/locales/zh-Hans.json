@@ -4080,6 +4080,7 @@
         "limits": "线程上限",
         "send_mode": "执行中发送",
         "mcp": "MCP 服务器",
+        "tools": "Zeron 工具",
         "skills": "技能",
         "memory": "记忆",
         "automations": "自动化"
@@ -4132,11 +4133,31 @@
         "summary_note": "上面没有任何设置的角色也运行它。它的记忆和名字都是机器人自己的。"
       },
       "mcp": {
-        "summary": "{connected}/{total} 已连接",
+        "summary": "{attached}/{total} 已附加",
         "connected": "已连接",
         "problem": "需要处理",
         "off": "停用",
-        "empty": "还没有 MCP 服务器。"
+        "empty": "还没有 MCP 服务器。",
+        "attach": "附加 {name}",
+        "failed": "MCP 服务器没有改变"
+      },
+      "tools": {
+        "note": "插件、模板和主题的创作工具是可选的：每次请求都要花声明 token。核心工具始终提供，只打开这个机器人需要的类别。",
+        "forced": "完整（固定）",
+        "forced_note": "Settings 始终保留完整的 zeron 工具配置，因此这些保持开启。",
+        "summary": "{n}/3 个类别",
+        "summary_none": "只用核心工具",
+        "failed": "zeron 工具配置没有改变",
+        "category": {
+          "plugins": "插件",
+          "templates": "模板",
+          "themes": "主题"
+        },
+        "description": {
+          "plugins": "创建、安装和检查插件。",
+          "templates": "创建、导入、导出和检查模板。",
+          "themes": "读取、创建和应用主题。"
+        }
       },
       "skills": {
         "empty": "还没有找到这个机器人的技能。"

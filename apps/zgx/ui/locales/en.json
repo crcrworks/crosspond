@@ -4050,6 +4050,7 @@
         "limits": "Thread limits",
         "send_mode": "When it's working",
         "mcp": "MCP servers",
+        "tools": "Zeron tools",
         "skills": "Skills",
         "memory": "Memory",
         "automations": "Automations"
@@ -4102,11 +4103,31 @@
         "summary_note": "A workflow role nothing above it sets runs this too. Its memory and name are the bot's."
       },
       "mcp": {
-        "summary": "{connected} of {total} connected",
+        "summary": "{attached} of {total} attached",
         "connected": "Connected",
         "problem": "Needs attention",
         "off": "Off",
-        "empty": "No MCP servers yet."
+        "empty": "No MCP servers yet.",
+        "attach": "Attach {name}",
+        "failed": "The MCP servers weren't changed"
+      },
+      "tools": {
+        "note": "Authoring tools for plugins, templates and themes are optional: they cost declaration tokens on every request. Core tools are always offered; turn on only what this bot needs.",
+        "forced": "Full (fixed)",
+        "forced_note": "Settings always keeps the full zeron tool profile, so these stay on.",
+        "summary": "{n} of 3 categories",
+        "summary_none": "Core tools only",
+        "failed": "The zeron tool profile wasn't changed",
+        "category": {
+          "plugins": "Plugins",
+          "templates": "Templates",
+          "themes": "Themes"
+        },
+        "description": {
+          "plugins": "Create, install and inspect plugins.",
+          "templates": "Create, import, export and inspect templates.",
+          "themes": "Read, create and apply themes."
+        }
       },
       "skills": {
         "empty": "No skills found for this bot yet."
