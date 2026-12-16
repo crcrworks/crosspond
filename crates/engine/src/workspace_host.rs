@@ -537,6 +537,16 @@ impl WorkspaceHost {
                 "moved configured worker rows into their bot's threads settings"
             );
         }
+        // The Development preset ships with the engine as an initial recipe
+        // (issue #640). Seed it once; a workspace that already has its row (or
+        // a tombstone for it) keeps what it has.
+        match doc.seed_bundled_presets() {
+            Ok(seeded) if seeded > 0 => {
+                tracing::info!(seeded, "seeded the engine's bundled presets");
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "bundled presets could not be seeded"),
+        }
         let state = doc.read_all()?;
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
@@ -1245,6 +1255,37 @@ impl WorkspaceHost {
         receipt: &zeron_proto::spawn::SpawnReceipt,
     ) -> Result<(), EngineError> {
         self.mutate(|doc| doc.upsert_spawn_receipt(receipt))
+    }
+
+    /// Every preset row this profile knows (issue #640), including paired
+    /// peers' rows.
+    pub fn read_presets(&self) -> Result<Vec<zeron_proto::Preset>, EngineError> {
+        let local = self.read(|doc| doc.read_presets())?;
+        self.merge_peer_rows(local, |preset| preset.id.clone(), |doc| doc.read_presets())
+    }
+
+    /// One preset row as currently known (overlay view), or a peer's row.
+    pub fn preset(&self, preset_id: &str) -> Result<Option<zeron_proto::Preset>, EngineError> {
+        if let Some(preset) = self.read(|doc| doc.preset(preset_id))? {
+            return Ok(Some(preset));
+        }
+        self.read_peer_row(|doc| doc.preset(preset_id))
+    }
+
+    /// Create or replace a preset row.
+    pub fn upsert_preset(&self, preset: &zeron_proto::Preset) -> Result<(), EngineError> {
+        Ok(self.mutate(|doc| doc.upsert_preset(preset))??)
+    }
+
+    /// Tombstone a preset row.
+    pub fn delete_preset(&self, preset_id: &str) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.delete_preset(preset_id))??)
+    }
+
+    /// Seed the engine-bundled presets (exposed so tests can exercise a
+    /// workspace assembled without the boot path).
+    pub fn seed_bundled_presets(&self) -> Result<usize, EngineError> {
+        Ok(self.mutate(|doc| doc.seed_bundled_presets())??)
     }
 
     /// Every subbot row this profile knows (ADR 0046), including paired peers'

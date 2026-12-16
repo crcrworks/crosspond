@@ -51,6 +51,10 @@ pub const KIND_BOTS: &str = "bots";
 /// directory's markdown stays plain files on the owning device — and the
 /// implicit `worker` subbot is never a row of its own unless it is configured.
 pub const KIND_SUBBOTS: &str = "subbots";
+/// Presets ([`zeron_proto::Preset`], issue #640): synced recipes for how a bot
+/// is configured. Account-level rows with no single-device authority, like
+/// role bindings.
+pub const KIND_PRESETS: &str = "presets";
 /// Remote spawn receipts (ADR 0084 §3): the target engine authors one per
 /// spawn id, and the parent adopts the thread from the replicated row.
 pub const KIND_SPAWN_RECEIPTS: &str = "spawnReceipts";
@@ -2237,6 +2241,76 @@ impl RegistryDoc {
             moved += 1;
         }
         moved
+    }
+
+    // ── presets ─────────────────────────────────────────────────────────────
+
+    /// One preset row by id, or `None`.
+    pub fn preset(&self, id: &str) -> Result<Option<zeron_proto::Preset>, DocError> {
+        Ok(self
+            .overlay_row(KIND_PRESETS, id)
+            .and_then(|row| row_to::<crate::workspace::RawPreset>(&row))
+            .map(zeron_proto::Preset::from))
+    }
+
+    /// Every live preset, bundled ones first, then by name and id.
+    pub fn read_presets(&self) -> Result<Vec<zeron_proto::Preset>, DocError> {
+        let mut presets: Vec<zeron_proto::Preset> =
+            self.read_cached::<crate::workspace::RawPreset, zeron_proto::Preset>(
+                KIND_PRESETS,
+                zeron_proto::Preset::from,
+            );
+        presets.sort_by(|a, b| {
+            b.bundled
+                .cmp(&a.bundled)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(presets)
+    }
+
+    /// Create or replace a preset row. Whole-row semantics: a field cleared on
+    /// the value is cleared on the row too.
+    pub fn upsert_preset(&mut self, preset: &zeron_proto::Preset) -> Result<(), DocError> {
+        let set = fields([
+            ("id", json!(preset.id)),
+            ("name", json!(preset.name)),
+            ("description", opt_str(preset.description.as_deref())),
+            ("backend", serde_json::to_value(&preset.backend)?),
+            ("threads", serde_json::to_value(&preset.threads)?),
+            ("roles", serde_json::to_value(&preset.roles)?),
+            ("bundled", json!(preset.bundled)),
+            ("createdAt", json!(preset.created_at.timestamp_millis())),
+            ("updatedAt", opt_ms(preset.updated_at)),
+        ]);
+        self.write(KIND_PRESETS, &preset.id.clone(), OpKind::Upsert, set);
+        Ok(())
+    }
+
+    /// Tombstone a preset row. `false` when it was already gone.
+    pub fn delete_preset(&mut self, id: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_PRESETS, id) {
+            return Ok(false);
+        }
+        self.delete_row_ops(&[(KIND_PRESETS, id)]);
+        Ok(true)
+    }
+
+    /// Seed the engine-bundled presets into a workspace that has never had
+    /// them. Idempotent: an existing row (or its tombstone) is left alone.
+    pub fn seed_bundled_presets(&mut self) -> Result<usize, DocError> {
+        let mut seeded = 0;
+        for preset in zeron_proto::bundled_presets(Utc::now()) {
+            if self
+                .overlay_row_or_tombstone(KIND_PRESETS, &preset.id)
+                .is_some()
+            {
+                continue;
+            }
+            self.upsert_preset(&preset)?;
+            seeded += 1;
+        }
+        Ok(seeded)
     }
 
     // ── subbots ─────────────────────────────────────────────────────────────

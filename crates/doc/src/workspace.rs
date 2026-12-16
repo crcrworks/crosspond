@@ -918,6 +918,46 @@ pub(crate) struct RawBot {
     archived_at: Option<i64>,
 }
 
+/// A preset row as the registry stores it (issue #640): a reusable recipe for
+/// a bot's configuration.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RawPreset {
+    id: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    backend: Option<zeron_proto::BotBinding>,
+    #[serde(default)]
+    threads: Option<zeron_proto::BotThreads>,
+    #[serde(default)]
+    roles: Vec<zeron_proto::PresetRoleBinding>,
+    #[serde(default)]
+    bundled: bool,
+    #[serde(default)]
+    created_at: i64,
+    #[serde(default)]
+    updated_at: Option<i64>,
+}
+
+impl From<RawPreset> for zeron_proto::Preset {
+    fn from(raw: RawPreset) -> Self {
+        Self {
+            id: raw.id,
+            name: raw.name.unwrap_or_default(),
+            description: raw.description.filter(|text| !text.trim().is_empty()),
+            backend: raw.backend,
+            threads: raw.threads,
+            roles: raw.roles,
+            bundled: raw.bundled,
+            created_at: dt(raw.created_at),
+            updated_at: raw.updated_at.map(dt),
+        }
+    }
+}
+
 impl From<RawBot> for Bot {
     fn from(raw: RawBot) -> Self {
         Bot {

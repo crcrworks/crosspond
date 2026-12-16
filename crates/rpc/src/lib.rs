@@ -357,6 +357,37 @@ pub mod methods {
     /// `its subbot`. A role bound to a subbot that bot cannot run answers
     /// `resolvedError` instead of failing the whole listing.
     pub const LIST_ROLE_BINDINGS: &str = "ListRoleBindings";
+    /// `ListPresets {}` → `{presets}`: every saved preset recipe, bundled
+    /// first then by name (issue #640). Read-only.
+    pub const LIST_PRESETS: &str = "ListPresets";
+    /// `CreatePreset {presetId?, name, description?, backend?, threads?,
+    /// roles?}` → the preset row. A preset declares only the items it names:
+    /// the bot's main model (`backend`), its `threads` setting, and workflow
+    /// role bindings (`roles`: `{role, subbotId?, model?}`). `presetId` is
+    /// derived from the name when omitted. The Development preset ships with
+    /// the engine as a bundled, immutable recipe.
+    pub const CREATE_PRESET: &str = "CreatePreset";
+    /// `UpdatePreset {presetId, name?, description?, clearDescription?,
+    /// backend?, clearBackend?, threads?, clearThreads?, roles?}` → the preset
+    /// row, each field applied only when named; clear flags undeclare an
+    /// item. Refused on a bundled preset — duplicate it and edit the copy.
+    pub const UPDATE_PRESET: &str = "UpdatePreset";
+    /// `DuplicatePreset {presetId, name?, newPresetId?}` → the new editable
+    /// preset row carrying the source's declared items.
+    pub const DUPLICATE_PRESET: &str = "DuplicatePreset";
+    /// `DeletePreset {presetId}` → `{deleted}`. A bundled preset is refused.
+    pub const DELETE_PRESET: &str = "DeletePreset";
+    /// `PreviewPresetApply {presetId, botId}` → `{presetId, botId, changes,
+    /// hasChanges}`: the structured difference applying the preset to the bot
+    /// would make — each declared item with `changed`, `status`, `before` and
+    /// `after` (`backend`, `threads`, and one `role` entry per declared role).
+    /// Writes nothing; undeclared items never appear.
+    pub const PREVIEW_PRESET_APPLY: &str = "PreviewPresetApply";
+    /// `ApplyPreset {presetId, botId}` → `{bot, presetId, changes,
+    /// hasChanges}`: apply exactly the items the preset declares and leave
+    /// every undeclared item (and every role the preset does not name)
+    /// untouched. Every check runs before the first write.
+    pub const APPLY_PRESET: &str = "ApplyPreset";
     /// `ListSharedSkills {}` → `{skills}`: this device's shared skill library —
     /// the definitions a bot can be attached to (`{data}/skills/<id>/SKILL.md`),
     /// each with its id, the name its frontmatter declares, a one-line
@@ -2008,6 +2039,15 @@ pub fn agent_allowed(method: &str) -> bool {
             // a bot's own row says which subbot runs `implementer`, `reviewer`, …
             | methods::SET_ROLE_BINDING
             | methods::LIST_ROLE_BINDINGS
+            // Preset recipes (issue #640): the settings bot makes, duplicates
+            // and applies them; reading the list is free.
+            | methods::LIST_PRESETS
+            | methods::CREATE_PRESET
+            | methods::UPDATE_PRESET
+            | methods::DUPLICATE_PRESET
+            | methods::DELETE_PRESET
+            | methods::PREVIEW_PRESET_APPLY
+            | methods::APPLY_PRESET
             // (A mention is not here: it hands a bot work in a conversation
             // the agent is not part of, so it is the app's — `MentionBots` is
             // in no allow-list, like `WakeBot`.)

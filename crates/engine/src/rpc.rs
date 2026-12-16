@@ -69,6 +69,7 @@ mod commitments;
 mod device_stats;
 mod direct_hosts_rpc;
 mod remote_plugins;
+mod presets;
 mod reply_expectations;
 mod rows;
 mod settings_bot;
@@ -5258,6 +5259,34 @@ impl RpcService for EngineRpc {
                 Box::pin(self.set_role_binding(params)).await
             }
             methods::LIST_ROLE_BINDINGS => self.list_role_bindings(params),
+            // Preset recipes (issue #640): reading is free; creating, editing,
+            // duplicating and applying are the settings surface's, and the
+            // engine gates agent callers to the settings bot's conversation.
+            methods::LIST_PRESETS => self.list_presets(params),
+            methods::CREATE_PRESET => {
+                self.settings_writer()?;
+                Box::pin(self.create_preset(params)).await
+            }
+            methods::UPDATE_PRESET => {
+                self.settings_writer()?;
+                Box::pin(self.update_preset(params)).await
+            }
+            methods::DUPLICATE_PRESET => {
+                self.settings_writer()?;
+                self.duplicate_preset(params)
+            }
+            methods::DELETE_PRESET => {
+                self.settings_writer()?;
+                self.delete_preset(params)
+            }
+            methods::PREVIEW_PRESET_APPLY => {
+                self.settings_writer()?;
+                Box::pin(self.preview_preset_apply(params)).await
+            }
+            methods::APPLY_PRESET => {
+                self.settings_writer()?;
+                Box::pin(self.apply_preset(params)).await
+            }
             methods::LIST_SHARED_SKILLS => self.list_shared_skills(params),
             methods::SET_BOT_INSTRUCTIONS => {
                 self.set_bot_file(params, crate::bots::INSTRUCTIONS_FILE)
