@@ -570,3 +570,70 @@ test("edit mode reorders, resizes, hides and re-adds widgets, and Done saves acr
 	expect(ty < ky).to_be(true)
 	expect(again:error()).to_be(nil)
 end)
+
+test("widget height caps keep long content in an inner scroll, and edit mode saves a taller cap across relaunch", function()
+	local function box(app: any, target: string): any
+		local x, y, w, h = app:tree(target):match("^%s*@%d+[^\n]- ([%-%d.]+),([%-%d.]+) ([%d.]+)x([%d.]+)")
+		return { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+	end
+	local function many(): any
+		local app = open()
+		app:command("fixture.bot_many_tasks")
+		app:frames(30)
+		return dashboard(app)
+	end
+	local app = many()
+	-- (Each widget has its own inner scroll; with many done tasks the Tasks
+	-- board stops at its default cap instead of stretching the Dashboard.)
+	expect(app:has("#bot-dashboard-widget-kpi-scroll")).to_be(true)
+	expect(app:has("#bot-dashboard-widget-tasks-scroll")).to_be(true)
+	expect(app:has("#bot-dashboard-widget-automations-scroll")).to_be(true)
+	local scroll = box(app, "#bot-dashboard-widget-tasks-scroll")
+	expect(scroll.h <= 421).to_be(true)
+	expect(scroll.h > 300).to_be(true)
+	-- (The last done card starts past the visible part, and scrolling inside
+	-- the widget brings it into view.)
+	local bottom = box(app, "#bot-dashboard-card-k-done-16")
+	expect(bottom.y > scroll.y + scroll.h).to_be(true)
+	app:scroll("#bot-dashboard-widget-tasks-scroll", 2000)
+	app:frames(30)
+	local revealed = box(app, "#bot-dashboard-card-k-done-16")
+	expect(revealed.y < bottom.y).to_be(true)
+	expect(revealed.y < scroll.y + scroll.h).to_be(true)
+	-- (Normal display has no height controls; edit mode has them.)
+	expect(app:has("#bot-dashboard-widget-tasks-height-taller")).to_be(false)
+	expect(app:has("#bot-dashboard-widget-tasks-height-shorter")).to_be(false)
+	app:click("#bot-dashboard-edit")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-widget-tasks-height-taller")).to_be(true)
+	expect(app:has("#bot-dashboard-widget-tasks-height-shorter")).to_be(true)
+	-- (Taller grows the cap; reset returns it to the default.)
+	local before = box(app, "#bot-dashboard-widget-tasks-scroll").h
+	app:click("#bot-dashboard-widget-tasks-height-taller")
+	app:frames(30)
+	local taller = box(app, "#bot-dashboard-widget-tasks-scroll").h
+	expect(taller > before + 20).to_be(true)
+	app:click("#bot-dashboard-widget-reset")
+	app:frames(30)
+	local reset_h = box(app, "#bot-dashboard-widget-tasks-scroll").h
+	expect(math.abs(reset_h - 420) < 4).to_be(true)
+	-- (Two steps taller, then Done saves it; the next launch reads it back.)
+	app:click("#bot-dashboard-widget-tasks-height-taller")
+	app:frames(30)
+	app:click("#bot-dashboard-widget-tasks-height-taller")
+	app:frames(30)
+	local saved_h = box(app, "#bot-dashboard-widget-tasks-scroll").h
+	expect(saved_h > reset_h + 60).to_be(true)
+	-- (The taller widget moved the page's scroll; bring the edit bar back by
+	-- wheeling over the widget's overlay rather than its inner scroll.)
+	app:scroll("#bot-dashboard-widget-tasks-grip", -2000)
+	app:frames(30)
+	app:click("#bot-dashboard-widget-done")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-widget-tasks-height-taller")).to_be(false)
+	local again = many()
+	local again_h = box(again, "#bot-dashboard-widget-tasks-scroll").h
+	expect(math.abs(again_h - saved_h) < 4).to_be(true)
+	expect(again:has("#bot-dashboard-widget-tasks-height-taller")).to_be(false)
+	expect(again:error()).to_be(nil)
+end)
