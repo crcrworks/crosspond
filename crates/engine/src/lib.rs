@@ -91,6 +91,7 @@ pub mod peer_links;
 pub mod peer_registries;
 mod plugin_agents;
 pub mod plugins;
+pub mod presets;
 pub mod profile;
 pub mod project_actions;
 pub mod registry;

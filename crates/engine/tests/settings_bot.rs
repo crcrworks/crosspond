@@ -1498,3 +1498,78 @@ async fn bot_settings_reads_limits_send_mode_archive_and_can_be_light() {
 
     rig.core.shutdown().await;
 }
+
+/// Issue #640: a new bot made by Settings can select a preset at birth. Every
+/// item the preset declares is applied (backend, threads and workflow role
+/// bindings), even though the agent named no harness of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settings_bot_makes_a_new_bot_from_a_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let settings_chat = rig.settings_chat();
+    rig.rpc(
+        methods::CREATE_SUBBOT,
+        json!({ "subbotId": "impl-1", "name": "implementer", "scope": "shared" }),
+    )
+    .await
+    .expect("create implementer subbot");
+    rig.rpc(
+        methods::CREATE_SUBBOT,
+        json!({ "subbotId": "rev-1", "name": "reviewer", "scope": "shared" }),
+    )
+    .await
+    .expect("create reviewer subbot");
+    let preset = rig
+        .rpc(
+            methods::CREATE_PRESET,
+            json!({
+                "name": "Agent Starter",
+                "backend": { "harness": "mock", "model": "mock-narrow" },
+                "threads": {
+                    "model": { "harness": "mock", "model": "mock-1" },
+                    "readOnly": true
+                },
+                "roles": [
+                    { "role": "implementer", "subbotId": "implementer" },
+                    { "role": "reviewer", "subbotId": "reviewer" }
+                ],
+            }),
+        )
+        .await
+        .expect("create preset");
+    let preset_id = preset["id"].as_str().unwrap().to_string();
+
+    let made = rig
+        .as_agent(
+            &settings_chat,
+            methods::NEW_BOT,
+            json!({
+                "name": "Ada",
+                "purpose": "You look after the pond site.",
+                "preset": preset_id,
+            }),
+        )
+        .await
+        .expect("newBot with preset");
+    assert_eq!(made["backend"]["model"], json!("mock-narrow"), "{made}");
+    assert_eq!(made["threads"]["readOnly"], json!(true), "{made}");
+    let id = made["id"].as_str().unwrap();
+    let roles = rig.core.workspace.read_role_bindings().unwrap();
+    assert!(
+        roles
+            .iter()
+            .any(|binding| binding.overrides(id)
+                && binding.answers("implementer")
+                && binding.subbot_id == "impl-1"),
+        "{roles:?}"
+    );
+    assert!(
+        roles
+            .iter()
+            .any(|binding| binding.overrides(id)
+                && binding.answers("reviewer")
+                && binding.subbot_id == "rev-1"),
+        "{roles:?}"
+    );
+    rig.core.shutdown().await;
+}

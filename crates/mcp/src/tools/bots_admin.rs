@@ -50,6 +50,13 @@ pub(super) const LINK_BOT_PROJECT: &str = "link_bot_project";
 pub(super) const UNLINK_BOT_PROJECT: &str = "unlink_bot_project";
 pub(super) const LIST_BOT_MODELS: &str = "list_bot_models";
 pub(super) const READ_BOT_SETTINGS: &str = "read_bot_settings";
+pub(super) const LIST_PRESETS: &str = "list_presets";
+pub(super) const CREATE_PRESET: &str = "create_preset";
+pub(super) const CONFIGURE_PRESET: &str = "configure_preset";
+pub(super) const DUPLICATE_PRESET: &str = "duplicate_preset";
+pub(super) const DELETE_PRESET: &str = "delete_preset";
+pub(super) const PREVIEW_PRESET_APPLY: &str = "preview_preset_apply";
+pub(super) const APPLY_PRESET: &str = "apply_preset";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,12 +65,17 @@ pub(super) struct CreateBotArgs {
     /// What the bot is for, in the person's words: the engine writes it as the
     /// new bot's `BOTS.md`, so it decides how that bot behaves.
     purpose: Option<String>,
-    harness: zeron_proto::HarnessId,
+    /// The agent it runs on. Optional when `preset` declares a backend (or a
+    /// shared bot default exists on the device).
+    harness: Option<zeron_proto::HarnessId>,
     model: Option<String>,
     reasoning: Option<zeron_proto::ReasoningLevel>,
     /// Project ids (`list_projects`) the bot's threads may work in.
     #[serde(default)]
     projects: Vec<String>,
+    /// A preset id, unique id prefix or exact name to apply at birth: every
+    /// item the preset declares (backend, threads, workflow roles) is applied.
+    preset: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -242,23 +254,96 @@ pub(super) struct ReadBotSettingsArgs {
     include_available: Option<bool>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct CreatePresetArgs {
+    name: String,
+    description: Option<String>,
+    /// The bot's main model this recipe declares. Omit to leave the bot's own.
+    backend: Option<zeron_proto::BotBinding>,
+    /// The bot's Threads setting this recipe declares. Omit to leave it alone.
+    threads: Option<zeron_proto::BotThreads>,
+    /// Workflow roles this recipe declares: `{role, subbotId?, model?}`.
+    #[serde(default)]
+    roles: Vec<zeron_proto::PresetRoleBinding>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConfigurePresetArgs {
+    /// The preset's id, unique id prefix or exact name.
+    preset: String,
+    name: Option<String>,
+    description: Option<String>,
+    #[serde(default)]
+    clear_description: bool,
+    backend: Option<zeron_proto::BotBinding>,
+    #[serde(default)]
+    clear_backend: bool,
+    threads: Option<zeron_proto::BotThreads>,
+    #[serde(default)]
+    clear_threads: bool,
+    /// Whole list replacement; empty undeclares every role.
+    roles: Option<Vec<zeron_proto::PresetRoleBinding>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DuplicatePresetArgs {
+    /// The source preset: id, unique prefix or exact name.
+    preset: String,
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DeletePresetArgs {
+    preset: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PreviewPresetApplyArgs {
+    preset: String,
+    /// The bot to preview against: id or exact name.
+    bot: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ApplyPresetArgs {
+    preset: String,
+    /// The bot to apply to: id or exact name.
+    bot: String,
+}
+
 impl Tools {
     pub(super) async fn create_bot(&self, args: CreateBotArgs) -> anyhow::Result<Value> {
         let name = args.name.trim();
         anyhow::ensure!(!name.is_empty(), "a bot needs a name");
+        let preset = args
+            .preset
+            .as_deref()
+            .map(str::trim)
+            .filter(|preset| !preset.is_empty());
+        anyhow::ensure!(
+            args.harness.is_some() || preset.is_some(),
+            "name a harness (and optional model/reasoning), or a preset that declares a backend"
+        );
+        let mut params = json!({
+            "name": name,
+            "purpose": args.purpose,
+            "harness": args.harness,
+            "model": args.model,
+            "reasoning": args.reasoning,
+            "projects": args.projects,
+        });
+        if let Some(preset) = preset {
+            params["preset"] = json!(preset);
+        }
         let created = self
             .zeron
-            .call_rpc(
-                methods::NEW_BOT,
-                json!({
-                    "name": name,
-                    "purpose": args.purpose,
-                    "harness": args.harness,
-                    "model": args.model,
-                    "reasoning": args.reasoning,
-                    "projects": args.projects,
-                }),
-            )
+            .call_rpc(methods::NEW_BOT, params)
             .await
             .map_err(|error| match error {
                 zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
@@ -1342,5 +1427,192 @@ fn subbot_memory(memory: Option<&str>) -> anyhow::Result<Option<String>> {
             "a subbot's memory is `inherit` (the bot's own, the default), `own` (its own files) or \
              `off` (none), not `{other}`"
         ),
+    }
+}
+
+
+/// Preset recipes (issue #640): list, make, edit, duplicate and apply a recipe.
+/// Applying one declares only what the preset names; the preview tool shows the
+/// difference and changes nothing, so call it first and show the person.
+impl Tools {
+    pub(super) async fn list_presets(&self) -> anyhow::Result<Value> {
+        let listed = self
+            .zeron
+            .call_rpc(methods::LIST_PRESETS, json!({}))
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old for presets: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "presets": listed["presets"],
+            "note": "Read-only. A bundled preset (such as Development) ships with Crosspond and is edited by duplicating it first; applying a preset overwrites only the items it declares.",
+        }))
+    }
+
+    pub(super) async fn create_preset(&self, args: CreatePresetArgs) -> anyhow::Result<Value> {
+        let mut params = json!({
+            "name": args.name,
+            "description": args.description,
+            "roles": args.roles,
+        });
+        if let Some(backend) = args.backend {
+            params["backend"] = json!(backend);
+        }
+        if let Some(threads) = args.threads {
+            params["threads"] = json!(threads);
+        }
+        let made = self
+            .zeron
+            .call_rpc(methods::CREATE_PRESET, params)
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old for presets: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "preset": made,
+            "note": "Made. A preset declares only the items you gave it; applying it later leaves every undeclared item alone.",
+        }))
+    }
+
+    pub(super) async fn configure_preset(
+        &self,
+        args: ConfigurePresetArgs,
+    ) -> anyhow::Result<Value> {
+        let mut params = json!({ "presetId": args.preset });
+        if let Some(name) = args.name {
+            params["name"] = json!(name);
+        }
+        if args.clear_description {
+            params["clearDescription"] = json!(true);
+        } else if let Some(description) = args.description {
+            params["description"] = json!(description);
+        }
+        if args.clear_backend {
+            params["clearBackend"] = json!(true);
+        } else if let Some(backend) = args.backend {
+            params["backend"] = json!(backend);
+        }
+        if args.clear_threads {
+            params["clearThreads"] = json!(true);
+        } else if let Some(threads) = args.threads {
+            params["threads"] = json!(threads);
+        }
+        if let Some(roles) = args.roles {
+            params["roles"] = json!(roles);
+        }
+        let saved = self
+            .zeron
+            .call_rpc(methods::UPDATE_PRESET, params)
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old for presets: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "preset": saved,
+            "note": "Saved. Only the fields named changed; clear flags undeclare an item so applying the preset leaves it alone.",
+        }))
+    }
+
+    pub(super) async fn duplicate_preset(
+        &self,
+        args: DuplicatePresetArgs,
+    ) -> anyhow::Result<Value> {
+        let mut params = json!({ "presetId": args.preset });
+        if let Some(name) = args.name {
+            params["name"] = json!(name);
+        }
+        let copy = self
+            .zeron
+            .call_rpc(methods::DUPLICATE_PRESET, params)
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old for presets: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "preset": copy,
+            "note": "Copied as an editable preset. Edit the copy with configure_preset; the source is unchanged.",
+        }))
+    }
+
+    pub(super) async fn delete_preset(&self, args: DeletePresetArgs) -> anyhow::Result<Value> {
+        let deleted = self
+            .zeron
+            .call_rpc(
+                methods::DELETE_PRESET,
+                json!({ "presetId": args.preset }),
+            )
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old for presets: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "deleted": deleted["deleted"],
+            "presetId": deleted["presetId"],
+            "note": "Deleted. Bots already configured by it keep what they got; presets copy values, they are not live links.",
+        }))
+    }
+
+    pub(super) async fn preview_preset_apply(
+        &self,
+        args: PreviewPresetApplyArgs,
+    ) -> anyhow::Result<Value> {
+        let bot = self.resolve_bot_id(args.bot.trim()).await?;
+        let preview = self
+            .zeron
+            .call_rpc(
+                methods::PREVIEW_PRESET_APPLY,
+                json!({ "presetId": args.preset, "botId": bot }),
+            )
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old for presets: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "preview": preview,
+            "changes": preview["changes"],
+            "hasChanges": preview["hasChanges"],
+            "note": "Preview only: nothing was written. Show the difference the person is about to apply, then call apply_preset only if they agree.",
+        }))
+    }
+
+    pub(super) async fn apply_preset(&self, args: ApplyPresetArgs) -> anyhow::Result<Value> {
+        let bot = self.resolve_bot_id(args.bot.trim()).await?;
+        let applied = self
+            .zeron
+            .call_rpc(
+                methods::APPLY_PRESET,
+                json!({ "presetId": args.preset, "botId": bot }),
+            )
+            .await
+            .map_err(|error| match error {
+                zeron_rpc::RpcError::UnknownMethod(_) => anyhow!(
+                    "This device's running Crosspond is too old for presets: update Crosspond and restart it"
+                ),
+                other => anyhow!("{other}"),
+            })?;
+        Ok(json!({
+            "bot": applied["bot"],
+            "changes": applied["changes"],
+            "hasChanges": applied["hasChanges"],
+            "note": "Applied. Only the items the preset declares changed; every undeclared item and every role it did not name stayed as it was. Its next turn uses the new values.",
+        }))
     }
 }

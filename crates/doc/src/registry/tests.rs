@@ -4696,3 +4696,50 @@ fn a_non_peer_foreign_row_is_still_written_as_before() {
         Some("created on A")
     );
 }
+
+#[test]
+fn presets_are_synced_rows_seeded_once_and_deletable() {
+    let mut doc = RegistryDoc::new("device-a");
+    assert_eq!(doc.seed_bundled_presets().unwrap(), 1);
+    assert_eq!(doc.seed_bundled_presets().unwrap(), 0, "seeding is idempotent");
+    let development = doc
+        .preset(zeron_proto::DEVELOPMENT_PRESET_ID)
+        .unwrap()
+        .expect("bundled Development preset");
+    assert!(development.bundled);
+    assert_eq!(development.roles.len(), 2);
+    assert!(doc.read_presets().unwrap().iter().any(|p| p.id == "development"));
+
+    let custom = zeron_proto::Preset {
+        id: "custom".into(),
+        name: "Custom".into(),
+        description: Some("A recipe".into()),
+        backend: Some(zeron_proto::BotBinding {
+            harness: zeron_proto::HarnessId::Mock,
+            model: Some("mock-1".into()),
+            reasoning: None,
+        }),
+        threads: Some(zeron_proto::BotThreads {
+            model: None,
+            read_only: true,
+        }),
+        roles: vec![zeron_proto::PresetRoleBinding {
+            role: "reviewer".into(),
+            subbot_id: Some("reviewer".into()),
+            model: None,
+        }],
+        bundled: false,
+        created_at: DateTime::<Utc>::from_timestamp_millis(1_700_000_000_000).unwrap(),
+        updated_at: None,
+    };
+    doc.upsert_preset(&custom).unwrap();
+    assert_eq!(doc.preset("custom").unwrap(), Some(custom.clone()));
+    assert!(doc.delete_preset("custom").unwrap());
+    assert!(!doc.delete_preset("custom").unwrap());
+    assert_eq!(doc.preset("custom").unwrap(), None);
+    assert_eq!(
+        doc.read_presets().unwrap().len(),
+        1,
+        "only the bundled preset remains"
+    );
+}

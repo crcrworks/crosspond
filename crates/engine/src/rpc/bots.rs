@@ -175,7 +175,10 @@ impl EngineRpc {
             bot_id: String,
             #[serde(default)]
             name: Option<String>,
-            backend: BotBinding,
+            #[serde(default)]
+            backend: Option<BotBinding>,
+            #[serde(default, alias = "presetId")]
+            preset: Option<String>,
             #[serde(default)]
             conversation_chat_id: Option<String>,
         }
@@ -214,18 +217,67 @@ impl EngineRpc {
                 p.bot_id
             )));
         }
-        self.check_binding(&p.backend).await?;
-        let name = p.name.unwrap_or_else(|| p.bot_id.clone());
-        let store = self.bot_store();
-        let home = store.ensure_home(&p.bot_id).map_err(failed)?;
+        // A preset selected at birth applies every item it declares: there is
+        // no existing bot to collide with (issue #640). Its backend wins over
+        // the base binding when it declares one; without either, the device's
+        // shared bot default may answer, else the caller must name a binding.
+        let selected = self.preset_for_create(p.preset.as_deref())?;
+        let clean = |mut binding: BotBinding| {
+            binding.model = binding
+                .model
+                .map(|model| model.trim().to_string())
+                .filter(|model| !model.is_empty());
+            binding
+        };
+        let binding = match selected
+            .as_ref()
+            .and_then(|preset| preset.backend.as_ref())
+            .cloned()
+        {
+            Some(binding) => clean(binding),
+            None => match p.backend.clone() {
+                Some(binding) => clean(binding),
+                None => self
+                    .bot_default_binding()
+                    .map(clean)
+                    .ok_or_else(|| {
+                        RpcError::BadParams(
+                            "CreateBot needs a backend, or a preset that declares one (or a shared bot default on this device)"
+                                .into(),
+                        )
+                    })?,
+            },
+        };
+        self.check_binding(&binding).await?;
+        let name = p
+            .name
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| p.bot_id.clone());
         let mut bot = self.new_bot_row(
             p.bot_id.clone(),
             name,
-            p.backend.clone(),
+            binding,
             p.conversation_chat_id.clone(),
         );
+        if let Some(preset) = selected.as_ref() {
+            if let Some(threads) = preset.threads.as_ref() {
+                bot.threads = threads.clone();
+            }
+        }
+        // Check every binding and resolve every role before making the home or
+        // writing the row, so a refused preset leaves nothing half-made.
+        let prepared = match selected.as_ref() {
+            Some(preset) => Some(self.prepare_preset_for_new_bot(preset, &bot).await?),
+            None => None,
+        };
+        let store = self.bot_store();
+        let home = store.ensure_home(&p.bot_id).map_err(failed)?;
         bot.home = Some(home.to_string_lossy().into_owned());
         self.workspace.upsert_bot(&bot).map_err(failed)?;
+        if let Some(prepared) = prepared.as_ref() {
+            self.apply_preset_roles(&bot.id, &prepared.roles)?;
+        }
         if let Some(chat_id) = p.conversation_chat_id.as_deref() {
             self.attach_conversation(chat_id, &bot)?;
         }

@@ -48,11 +48,12 @@ use commitments::{
     COMMITMENT, COMMITMENTS, CommitmentArgs, CommitmentListArgs,
 };
 use bots_admin::{
-    CONFIGURE_BOT_CAPABILITIES, CONFIGURE_BOT_MODEL, CONFIGURE_SUBBOT, CREATE_BOT as CREATE_BOT_TOOL,
-    CREATE_SUBBOT, DELETE_BOT as DELETE_BOT_TOOL, GET_SUBBOT, LINK_BOT_PROJECT, LIST_BOT_MODELS,
-    LIST_ROLE_BINDINGS, LIST_SHARED_SKILLS, LIST_SUBBOTS, READ_BOT_MODEL_DEFAULT,
-    READ_BOT_SETTINGS, RENAME_BOT, SET_BOT_MODEL_DEFAULT_TOOL, SET_ROLE_BINDING,
-    UNLINK_BOT_PROJECT,
+    APPLY_PRESET, CONFIGURE_BOT_CAPABILITIES, CONFIGURE_BOT_MODEL, CONFIGURE_PRESET,
+    CONFIGURE_SUBBOT, CREATE_BOT as CREATE_BOT_TOOL, CREATE_PRESET, CREATE_SUBBOT,
+    DELETE_BOT as DELETE_BOT_TOOL, DELETE_PRESET, DUPLICATE_PRESET, GET_SUBBOT, LINK_BOT_PROJECT,
+    LIST_BOT_MODELS, LIST_PRESETS, LIST_ROLE_BINDINGS, LIST_SHARED_SKILLS, LIST_SUBBOTS,
+    PREVIEW_PRESET_APPLY, READ_BOT_MODEL_DEFAULT, READ_BOT_SETTINGS, RENAME_BOT,
+    SET_BOT_MODEL_DEFAULT_TOOL, SET_ROLE_BINDING, UNLINK_BOT_PROJECT,
 };
 use memory::{MEMORY_SEARCH, MemorySearchArgs};
 use tasks::{
@@ -328,7 +329,10 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | SET_BOT_MODEL_DEFAULT_TOOL
             | CREATE_SUBBOT | CONFIGURE_SUBBOT | SET_ROLE_BINDING | LIST_ROLE_BINDINGS
             | GET_SUBBOT | LINK_BOT_PROJECT | UNLINK_BOT_PROJECT | LIST_BOT_MODELS
-            | READ_BOT_SETTINGS => own == Some(zeron_proto::SETTINGS_BOT_ID),
+            | READ_BOT_SETTINGS | LIST_PRESETS | CREATE_PRESET | CONFIGURE_PRESET
+            | DUPLICATE_PRESET | DELETE_PRESET | PREVIEW_PRESET_APPLY | APPLY_PRESET => {
+                own == Some(zeron_proto::SETTINGS_BOT_ID)
+            }
             _ => true,
         })
         .collect();
@@ -394,7 +398,10 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         | DELETE_BOT_TOOL | READ_BOT_MODEL_DEFAULT | SET_BOT_MODEL_DEFAULT_TOOL
         | CREATE_SUBBOT | CONFIGURE_SUBBOT | SET_ROLE_BINDING | LIST_ROLE_BINDINGS
         | GET_SUBBOT | LINK_BOT_PROJECT | UNLINK_BOT_PROJECT | LIST_BOT_MODELS
-        | READ_BOT_SETTINGS => IN_SETTINGS_BOT,
+        | READ_BOT_SETTINGS | LIST_PRESETS | CREATE_PRESET | CONFIGURE_PRESET
+        | DUPLICATE_PRESET | DELETE_PRESET | PREVIEW_PRESET_APPLY | APPLY_PRESET => {
+            IN_SETTINGS_BOT
+        }
         _ => return None,
     })
 }
@@ -528,6 +535,101 @@ fn subbot_tools() -> Vec<ToolDef> {
                     "bot": { "type": "string", "description": "Qualifies a bare `worker`, or scopes the lookup to one bot by id or exact name." }
                 },
                 "required": ["subbot"]
+            }),
+        },
+    ]
+}
+
+/// The settings surface's preset tools (issue #640): a recipe for a bot's
+/// backend, threads setting and workflow role bindings. Creating/duplicating
+/// and applying one; the preview tool exists so a person sees the difference
+/// before anything changes.
+fn preset_tools() -> Vec<ToolDef> {
+    vec![
+        ToolDef {
+            name: LIST_PRESETS,
+            description: "List saved preset recipes: id, name, description, declared backend, threads and role bindings, and whether it is bundled with Crosspond. Read-only.",
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        ToolDef {
+            name: CREATE_PRESET,
+            description: "Create a preset recipe: it declares only the items you give it — the bot's main model (`backend`), its `threads` setting (`{model?, readOnly}`), and workflow role bindings (`roles`: `{role, subbotId?, model?}`). Applying it later overwrites only these declared items and leaves everything else alone.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Its display name, one line." },
+                    "description": { "type": "string", "description": "One line saying what the recipe is for." },
+                    "backend": { "type": "object", "description": "The bot's main model to declare: `{harness, model?, reasoning?}`. Omit to leave the bot's backend untouched when applied." },
+                    "threads": { "type": "object", "description": "The bot's Threads setting to declare: `{model?: {harness, model?, reasoning?}, readOnly?: boolean}`. Omit to leave the bot's threads setting untouched when applied." },
+                    "roles": { "type": "array", "items": { "type": "object" }, "description": "Workflow role bindings to declare: `{role, subbotId?, model?: {harness, model?, reasoning?}}`. Roles not listed are untouched when applied." }
+                },
+                "required": ["name"]
+            }),
+        },
+        ToolDef {
+            name: CONFIGURE_PRESET,
+            description: "Edit an editable preset: named fields change, omitted fields stay, clear flags (`clearDescription`, `clearBackend`, `clearThreads`) undeclare an item, and `roles` replaces the whole declared role list (empty clears it). A bundled preset cannot be edited — duplicate it first.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "preset": { "type": "string", "description": "The preset's id, unique id prefix or exact name." },
+                    "name": { "type": "string", "description": "A new display name." },
+                    "description": { "type": "string", "description": "New description; omit to keep it." },
+                    "clearDescription": { "type": "boolean", "description": "Take the description away." },
+                    "backend": { "type": "object", "description": "Declare/modify the main model `{harness, model?, reasoning?}`." },
+                    "clearBackend": { "type": "boolean", "description": "Undeclare the main model." },
+                    "threads": { "type": "object", "description": "Declare/modify the Threads setting `{model?, readOnly?}`." },
+                    "clearThreads": { "type": "boolean", "description": "Undeclare the Threads setting." },
+                    "roles": { "type": "array", "items": { "type": "object" }, "description": "The whole declared role list `{role, subbotId?, model?}`; empty undeclares every role." }
+                },
+                "required": ["preset"]
+            }),
+        },
+        ToolDef {
+            name: DUPLICATE_PRESET,
+            description: "Copy a preset into a new editable one, keeping its declared items. This is how the bundled Development preset is edited: duplicate it, then edit the copy.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "preset": { "type": "string", "description": "The source preset: id, unique id prefix or exact name." },
+                    "name": { "type": "string", "description": "Name for the copy; omitted adds ' copy'." }
+                },
+                "required": ["preset"]
+            }),
+        },
+        ToolDef {
+            name: DELETE_PRESET,
+            description: "Delete an editable preset row. A bundled preset cannot be deleted. Bots already configured by it keep their settings.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "preset": { "type": "string", "description": "The preset to delete: id, unique id prefix or exact name." }
+                },
+                "required": ["preset"]
+            }),
+        },
+        ToolDef {
+            name: PREVIEW_PRESET_APPLY,
+            description: "Preview applying a preset to a bot without writing anything: returns each declared item (backend, threads, or roles), whether it changes (`changed`/`status`), and its before/after value. Undeclared items do not appear because they will not be touched. Call this first and show the difference before apply_preset.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "preset": { "type": "string", "description": "The preset to preview: id, unique id prefix or exact name." },
+                    "bot": { "type": "string", "description": "The bot it would be applied to: id or exact name." }
+                },
+                "required": ["preset", "bot"]
+            }),
+        },
+        ToolDef {
+            name: APPLY_PRESET,
+            description: "Apply a preset to an existing bot: overwrites exactly the items the preset declares (backend, threads, each named role) and leaves every undeclared item and unnamed role untouched. Preview with preview_preset_apply and show the person the difference first; all checks run before any write.",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "preset": { "type": "string", "description": "The preset to apply: id, unique id prefix or exact name." },
+                    "bot": { "type": "string", "description": "The bot to apply it to: id or exact name." }
+                },
+                "required": ["preset", "bot"]
             }),
         },
     ]
@@ -1128,12 +1230,13 @@ fn catalog() -> Vec<ToolDef> {
                 "properties": {
                     "name": { "type": "string", "description": "What the person will call it: one or two words, as they said it." },
                     "purpose": { "type": "string", "description": "What the bot is for, in the person's words. This becomes the new bot's instructions (`BOTS.md`), so write it as an instruction to that bot. Omit it only when the person gave none." },
-                    "harness": { "type": "string", "description": "The agent it runs on (see list_models / list_harnesses), e.g. claude-code or codex." },
+                    "harness": { "type": "string", "description": "The agent it runs on (see list_models / list_harnesses), e.g. claude-code or codex. Omit only when `preset` declares a backend." },
+                    "preset": { "type": "string", "description": "A preset (list_presets) to apply at birth: all its declared items — backend, threads setting and workflow role bindings — are applied to the new bot." },
                     "model": { "type": "string", "description": "A model id that harness declares, when the person named one or the work clearly requires one — never guess an id. Omit it and the bot pins no model: its turns then run the device's shared bot default (see read_bot_model_default), and the harness's own default only when none is set." },
                     "reasoning": { "type": "string", "description": "An effort level the model offers. Omit it to pin no effort: the shared bot default's effort, or the harness's own, applies to the bot's turns." },
                     "projects": { "type": "array", "items": { "type": "string" }, "description": "Projects its threads may work in: ids (list_projects), or the absolute path of an existing folder on this device, which is registered as a project in the same breath (see add_project). Omit for a bot that works in its home." }
                 },
-                "required": ["name", "harness"]
+                "required": ["name"]
             }),
         },
         ToolDef {
@@ -1260,6 +1363,7 @@ fn catalog() -> Vec<ToolDef> {
         },
     ];
     tools.extend(subbot_tools());
+    tools.extend(preset_tools());
     for (name, single, description) in [
         (
             "create_chats",
@@ -1394,12 +1498,14 @@ const CANCEL_REPLY: &str = "cancel_reply";
 
 const CREATE_BOT_DESCRIPTION: &str = "\
 Create a new Crosspond bot: its name, what it is for (this becomes its instructions), the agent it \
-runs on, an optional model and effort, and the projects its threads may work in. It appears in the \
-sidebar at once, with a conversation of its own; the engine writes its home folder and opens it with \
-one greeting turn it answers itself. Leave `model` and `reasoning` out unless the person named them \
-or the work clearly requires them: a bot that pins no model runs, on every turn, the device's shared \
-bot default (read_bot_model_default) and only then the harness's own default, so the default chosen in \
-Settings → Bots reaches every bot made this way. Confirm the name and purpose with the person in \
+runs on, an optional model and effort, and the projects its threads may work in. A `preset` \
+(list_presets) may be selected instead of naming a harness: every item it declares — backend, \
+threads setting and workflow role bindings — is applied to the new bot. It appears in the sidebar \
+at once, with a conversation of its own; the engine writes its home folder and opens it with one \
+greeting turn it answers itself. Leave `model` and `reasoning` out unless the person named them or \
+the work clearly requires them: a bot that pins no model runs, on every turn, the device's shared \
+bot default (read_bot_model_default) and only then the harness's own default, so the default chosen \
+in Settings → Bots reaches every bot made this way. Confirm the name and purpose with the person in \
 their words before you call this, and never create a second bot to correct the first.";
 
 const READ_BOT_MODEL_DEFAULT_DESCRIPTION: &str = "\
@@ -2450,6 +2556,13 @@ impl Tools {
             UNLINK_BOT_PROJECT => self.unlink_bot_project(parse(args)?).await,
             LIST_BOT_MODELS => self.list_bot_models().await,
             READ_BOT_SETTINGS => self.read_bot_settings(parse(args)?).await,
+            LIST_PRESETS => self.list_presets().await,
+            CREATE_PRESET => self.create_preset(parse(args)?).await,
+            CONFIGURE_PRESET => self.configure_preset(parse(args)?).await,
+            DUPLICATE_PRESET => self.duplicate_preset(parse(args)?).await,
+            DELETE_PRESET => self.delete_preset(parse(args)?).await,
+            PREVIEW_PRESET_APPLY => self.preview_preset_apply(parse(args)?).await,
+            APPLY_PRESET => self.apply_preset(parse(args)?).await,
             delegation::TASK_STATUS if self.has(name) => self.task_status(parse(args)?).await,
             delegation::CANCEL_TASK if self.has(name) => self.cancel_task(parse(args)?).await,
             SHOW_VISUAL => self.show_visual(parse(args)?).await,

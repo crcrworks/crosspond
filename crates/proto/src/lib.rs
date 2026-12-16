@@ -27,6 +27,7 @@ pub mod invocation;
 pub mod mcp;
 pub mod motion;
 pub mod plan_usage;
+pub mod preset;
 pub mod preview;
 pub mod program_status;
 pub mod projectless;
@@ -65,6 +66,7 @@ pub use delegation::{
 };
 pub use entities::*;
 pub use mcp::*;
+pub use preset::*;
 pub use preview::*;
 pub use program_status::*;
 pub use send_mode::{SendMode, SendModeStatus};

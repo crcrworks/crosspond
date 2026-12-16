@@ -740,3 +740,46 @@ thread's actor either **the bot itself** or a **named subbot**.
 - **Later phases are separate.** #640 introduces the preset entity, #641
   removes live inheritance, and #642 reorganizes Settings into four sections.
 
+
+## Amendment (2026-12-16): presets are synced recipes (issue #640)
+
+Phase 2 of #634 introduces **presets**: reusable recipes for how a bot is
+configured, stored as synced registry rows (`presets`) with no single-device
+authority.
+
+- **What a preset declares.** A `Preset` can declare any subset of: the bot's
+  main model (`backend`, a `BotBinding`), its Threads setting (`threads`, a
+  `BotThreads` with model and `readOnly`), and workflow role bindings (`roles`:
+  `{role, subbotId?, model?}` per role). Absent fields are *not declared* —
+  they are not defaults to write over a bot.
+- **Apply rule.** Applying a preset to a bot overwrites exactly the declared
+  items and touches nothing else. Roles the preset does not name keep their
+  existing binding; an omitted role model inside a declared role hands that
+  role's model back to the layer below. Role subbots are resolved against the
+  target bot (canonicalized to the row's id); a named subbot that does not
+  exist yet is kept as written so a recipe such as Development can wire the
+  conventional `implementer`/`reviewer` names before those subbots are made. A
+  subbot that belongs to another bot, is retired, or is ambiguous is refused by
+  name before any write.
+- **Preview before apply.** `PreviewPresetApply {presetId, botId}` returns the
+  structured difference — one entry per declared item with `changed`, `status`,
+  `before` and `after` — without writing anything. `ApplyPreset` recomputes and
+  returns the same difference with the updated bot; every check and resolution
+  happens before its first write. Creating a new bot may name a `preset`
+  (`CreateBot`/`NewBot`), and all declared items apply because there is nothing
+  to collide with.
+- **Bundled Development preset.** The engine ships `development` as a bundled
+  preset (`bundled: true`) seeded into a workspace at open. It declares the
+  Development recipe's role bindings (`implementer` → `implementer`,
+  `reviewer` → `reviewer`) and no backend/threads, so applying it does not
+  overwrite a bot's models. A bundled preset cannot be edited or deleted;
+  `DuplicatePreset` makes an editable copy (`CreatePreset` / `UpdatePreset` /
+  `DeletePreset` work on copies). Plugin-contributed presets are later work.
+- **Surfaces and gates.** The IPC methods are `ListPresets`, `CreatePreset`,
+  `UpdatePreset`, `DuplicatePreset`, `DeletePreset`, `PreviewPresetApply` and
+  `ApplyPreset`; writing/apply are gated like the other settings surfaces (the
+  person's app or the settings bot's own conversation). The settings bot gets
+  matching MCP tools (`list_presets`, `create_preset`, `configure_preset`,
+  `duplicate_preset`, `delete_preset`, `preview_preset_apply`, `apply_preset`),
+  and `create_bot` accepts `preset` instead of `harness` when the preset
+  declares a backend. Settings' four-section reorganization remains #642.

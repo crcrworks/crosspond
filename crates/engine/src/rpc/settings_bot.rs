@@ -110,13 +110,16 @@ impl EngineRpc {
             name: String,
             #[serde(default)]
             purpose: Option<String>,
-            harness: zeron_proto::HarnessId,
+            #[serde(default)]
+            harness: Option<zeron_proto::HarnessId>,
             #[serde(default)]
             model: Option<String>,
             #[serde(default)]
             reasoning: Option<zeron_proto::ReasoningLevel>,
             #[serde(default)]
             projects: Vec<String>,
+            #[serde(default, alias = "presetId")]
+            preset: Option<String>,
         }
         let p: Params = super::parse_params(params)?;
         // The dispatcher has already held [`Self::settings_caller`]; the
@@ -126,13 +129,36 @@ impl EngineRpc {
         if name.is_empty() {
             return Err(RpcError::BadParams("a bot needs a name".into()));
         }
-        let binding = BotBinding {
-            harness: p.harness,
-            model: p
+        // A preset selected when the bot is born applies every item it declares
+        // (issue #640). Its backend, when declared, is the bot's backend;
+        // otherwise the caller's harness/model, or the device's shared default.
+        let selected = self.preset_for_create(p.preset.as_deref())?;
+        let clean = |mut binding: BotBinding| {
+            binding.model = binding
                 .model
                 .map(|model| model.trim().to_string())
-                .filter(|model| !model.is_empty()),
-            reasoning: p.reasoning,
+                .filter(|model| !model.is_empty());
+            binding
+        };
+        let binding = match selected
+            .as_ref()
+            .and_then(|preset| preset.backend.as_ref())
+            .cloned()
+        {
+            Some(binding) => clean(binding),
+            None => match p.harness {
+                Some(harness) => clean(BotBinding {
+                    harness,
+                    model: p.model.clone(),
+                    reasoning: p.reasoning,
+                }),
+                None => self.bot_default_binding().map(clean).ok_or_else(|| {
+                    RpcError::BadParams(
+                        "NewBot needs a harness, or a preset that declares a backend (or a shared bot default on this device)"
+                            .into(),
+                    )
+                })?,
+            },
         };
         self.check_binding(&binding).await?;
         // A bot's id is the engine's to mint: an agent has no id to hand out,
@@ -152,6 +178,18 @@ impl EngineRpc {
                 "could not mint a free bot id; try again".into(),
             ));
         }
+        let mut bot = self.new_bot_row(id.clone(), name.to_string(), binding.clone(), None);
+        if let Some(preset) = selected.as_ref() {
+            if let Some(threads) = preset.threads.as_ref() {
+                bot.threads = threads.clone();
+            }
+        }
+        // Validate and resolve the preset before creating the home or row, so
+        // a refused preset leaves nothing half-made.
+        let prepared = match selected.as_ref() {
+            Some(preset) => Some(self.prepare_preset_for_new_bot(preset, &bot).await?),
+            None => None,
+        };
         let store = self.bot_store();
         let home = store.ensure_home(&id).map_err(failed)?;
         // What the new bot is for, in the person's words. No purpose, no
@@ -160,7 +198,6 @@ impl EngineRpc {
         store
             .write_file(&id, crate::bots::INSTRUCTIONS_FILE, p.purpose.as_deref().unwrap_or_default())
             .map_err(failed)?;
-        let mut bot = self.new_bot_row(id.clone(), name.to_string(), binding.clone(), None);
         bot.home = Some(home.to_string_lossy().into_owned());
         // The linked projects, resolved by the same three spellings a link call
         // takes — or, for a folder that exists and is no project yet, the
@@ -181,6 +218,9 @@ impl EngineRpc {
         }
         bot.projects = links;
         self.workspace.upsert_bot(&bot).map_err(failed)?;
+        if let Some(prepared) = prepared.as_ref() {
+            self.apply_preset_roles(&bot.id, &prepared.roles)?;
+        }
         // Its conversation, made as `OpenBotConversation` makes one, so the bot
         // has somewhere to be greeted and the sidebar something to open.
         let chat_id = self.open_bot_chat(&bot)?;
