@@ -15,13 +15,23 @@ local function open(chat: string): any
 	return app
 end
 
+-- The message menu opens a moment later; its choice acts and closes.
+local function menu(app: any, target: string, pick: string)
+	app:right_click(target)
+	app:wait("#no-such-node", { timeout_ms = 300 })
+	app:frames(5)
+	app:click(`role:menuitem "{pick}"`)
+	app:wait("#no-such-node", { timeout_ms = 300 })
+	app:frames(5)
+end
+
 test("a person's message offers Reply, and the draft holds what it answers", function()
 	local app = open("s2")
-	-- (The lane is under the message, shown on hover, as its time and Copy are.)
+	-- (The lane is under the message on hover; Reply is in its right-click menu.)
 	app:hover('~"Hello there"')
 	app:frames(10)
-	expect(app:has(".message-reply-action")).to_be(true)
-	app:click(".message-reply-action")
+	expect(app:has(".message-reply-action")).to_be(false)
+	menu(app, '~"Hello there"', "Reply")
 	app:frames(20)
 	-- Pinned over the draft: who it answers, and its words as an excerpt.
 	expect(app:has('.composer-reply >> ~"Replying to the person"')).to_be(true)
@@ -39,10 +49,7 @@ end)
 
 test("a reply's own lane offers Reply, named as the agent", function()
 	local app = open("s2")
-	app:hover('~"Hi! What shall we work on?"')
-	app:frames(10)
-	expect(app:has(".message-reply-action")).to_be(true)
-	app:click(".message-reply-action")
+	menu(app, '~"Hi! What shall we work on?"', "Reply")
 	app:frames(20)
 	expect(app:has('.composer-reply >> ~"Replying to the agent"')).to_be(true)
 	-- Called off: the draft stays, it just answers nothing.
@@ -124,9 +131,7 @@ test("a pinned reply sits inset in the composer, its top corners whole at every 
 		app:resize(w, 700)
 		app:command("go_s2")
 		app:frames(30)
-		app:hover('~"Hello there"')
-		app:frames(10)
-		app:click(".message-reply-action")
+		menu(app, '~"Hello there"', "Reply")
 		app:frames(20)
 		local px, py, pw = bounds(app, "#composer-pill")
 		local sx, sy, sw, sh = bounds(app, ".composer-reply")

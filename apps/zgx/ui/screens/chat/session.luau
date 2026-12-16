@@ -409,9 +409,22 @@ local function Session(id: Id?): Node
 							return prefs.compact_transcript:get()
 						end,
 						on_mention = shared.mention,
-						-- Reply in a message's lane (issue #64): its target is
+						-- Reply in a message's menu (issue #64): its target is
 						-- pinned over the composer's draft until it's sent.
 						on_reply = shared.reply_to,
+						-- Mark unread on a message: the host sets this chat's
+						-- unread boundary at the entry and the transcript draws
+						-- the separator above it (issue #709).
+						unread_from = function(): string?
+							local s = store.session:get()
+							return if s then (s :: any).unread_from else nil
+						end,
+						on_unread = function(message: string)
+							local s = store.session:peek()
+							if s and s.id then
+								sessions.mark_unread(s.id, message)
+							end
+						end,
 						chat_of = shared.chat_of,
 						open_sender = function(chat: string, title: string)
 							local s = which()

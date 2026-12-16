@@ -3354,6 +3354,7 @@ impl Tools {
                 last_seen_at: None,
                 room_gen: None,
                 unread_count: 0,
+                unread_from: None,
                 sleep: None,
             bot_id: None,
             title_auto: None,

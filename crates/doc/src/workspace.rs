@@ -302,6 +302,7 @@ impl WorkspaceDoc {
         set_opt_str(&row, "parentChatId", chat.parent_chat_id.as_deref())?;
         set_opt_ms(&row, "lastSeenAt", chat.last_seen_at)?;
         row.insert("unreadCount", i64::from(chat.unread_count))?;
+        set_opt_str(&row, "unreadFrom", chat.unread_from.as_deref())?;
         set_opt_str(&row, "parentChatId", chat.parent_chat_id.as_deref())?;
         set_opt_str(
             &row,
@@ -323,10 +324,23 @@ impl WorkspaceDoc {
             Some(loro::ValueOrContainer::Value(LoroValue::I64(ms))) => Some(ms),
             _ => None,
         };
-        if current.is_some_and(|ms| ms >= at.timestamp_millis()) {
+        let manual_unread = match row.get("unreadFrom") {
+            Some(loro::ValueOrContainer::Value(LoroValue::String(s))) => !s.is_empty(),
+            _ => false,
+        } || match row.get("unreadCount") {
+            Some(loro::ValueOrContainer::Value(LoroValue::I64(n))) => n != 0,
+            Some(loro::ValueOrContainer::Value(LoroValue::Double(n))) => n != 0.0,
+            _ => false,
+        };
+        if current.is_some_and(|ms| ms >= at.timestamp_millis()) && !manual_unread {
             return Ok(true);
         }
-        row.insert("lastSeenAt", at.timestamp_millis())?;
+        row.insert(
+            "lastSeenAt",
+            current.map_or(at.timestamp_millis(), |ms| ms.max(at.timestamp_millis())),
+        )?;
+        row.insert("unreadCount", 0_i64)?;
+        set_opt_str(&row, "unreadFrom", None)?;
         self.doc.commit();
         Ok(true)
     }
@@ -830,6 +844,9 @@ pub(crate) struct RawChat {
     /// before it existed, and on every row of a peer that does not know it.
     #[serde(default)]
     unread_count: u32,
+    /// The entry a person marked unread from (see `Chat::unread_from`).
+    #[serde(default)]
+    unread_from: Option<String>,
     #[serde(default)]
     room_gen: Option<u32>,
     #[serde(default)]
@@ -1138,6 +1155,7 @@ impl From<RawChat> for Chat {
             space_id: raw.space_id,
             last_seen_at: raw.last_seen_at.map(dt),
             unread_count: raw.unread_count,
+            unread_from: raw.unread_from,
             room_gen: raw.room_gen,
             parent_chat_id: raw.parent_chat_id,
             child_kind: raw.child_kind,
@@ -1294,6 +1312,7 @@ mod tests {
             last_seen_at: None,
             room_gen: None,
             unread_count: 0,
+            unread_from: None,
             sleep: None,
             bot_id: None,
             title_auto: None,

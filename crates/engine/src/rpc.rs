@@ -11,7 +11,8 @@
 //! - `WatchSessions` → stream of `Session[]`: this engine's live statuses merged with
 //!   remote devices' workspace session rows
 //! - `Mutate {op, …}` → `{ok}` — workspace entity mutations (createChat, renameChat,
-//!   setChatArchived, deleteChat, renameDevice, removeDevice, markChatSeen)
+//!   setChatArchived, deleteChat, renameDevice, removeDevice, markChatSeen,
+//!   markChatUnread)
 //! - `EngineInfo` → `{deviceId, workspaceScope}` — this runtime's fixed identity
 //!   and data boundary (never forwarded)
 //! - `LocalDevice` → `{deviceId}` — legacy engine identity (never forwarded)
@@ -1008,6 +1009,12 @@ enum MutateParams {
         #[serde(default)]
         at: Option<i64>,
     },
+    /// Mark a chat unread from one transcript entry (the message menu's "Mark
+    /// unread"): the entry and every assistant reply after it count unread,
+    /// and the transcript draws its unread separator there until the chat is
+    /// seen.
+    #[serde(rename_all = "camelCase")]
+    MarkChatUnread { chat_id: String, message_id: String },
     /// The person puts a chat to sleep until `until` (epoch ms), or wakes it
     /// (`until` absent). Synced; its host wakes it early when it asks.
     #[serde(rename_all = "camelCase")]
@@ -2834,6 +2841,32 @@ impl EngineRpc {
                     .unwrap_or_else(chrono::Utc::now);
                 self.workspace
                     .mark_chat_seen(&chat_id, at)
+                    .map_err(failed)
+                    .map(drop)
+            }
+            MutateParams::MarkChatUnread { chat_id, message_id } => {
+                let handle = self.doc_host.open(&chat_id).map_err(failed)?;
+                let entries = handle
+                    .doc()
+                    .read_entries()
+                    .map_err(|e| RpcError::Failed(e.to_string()))?;
+                let marked = entries
+                    .iter()
+                    .position(|e| e.id == message_id)
+                    .ok_or_else(|| RpcError::BadParams("message_not_found".into()))?;
+                let unread = entries[marked..]
+                    .iter()
+                    .filter(|entry| {
+                        entry.role == zeron_doc::MessageRole::Assistant
+                            && entry.continuation_of.is_none()
+                    })
+                    .count();
+                self.workspace
+                    .set_chat_unread_from(
+                        &chat_id,
+                        &message_id,
+                        u32::try_from(unread).unwrap_or(u32::MAX),
+                    )
                     .map_err(failed)
                     .map(drop)
             }

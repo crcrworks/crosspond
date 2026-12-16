@@ -322,6 +322,12 @@ pub struct Chat {
     /// Missing on older peers (read as 0).
     #[serde(default)]
     pub unread_count: u32,
+    /// The entry a person marked unread from ("Mark unread" on a transcript
+    /// message): everything from it onward counts as unread until the chat is
+    /// seen again. Synced like `unread_count`, so every device shows the same
+    /// unread boundary and count; absent on rows written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread_from: Option<String>,
     /// Which sync room generation serves this chat (docs/chat2-sync.md M2):
     /// `None`/1 = legacy s2 loro room, 2 = chat2 dumb relay. The HOST flips
     /// this in the same breath as seeding the chat2 checkpoint; every device

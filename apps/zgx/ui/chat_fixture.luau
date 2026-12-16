@@ -1438,6 +1438,14 @@ stub.open = function(id: string?)
 	if not id then
 		return
 	end
+	-- (Opening a chat marks it seen: its manual unread boundary goes.)
+	local meta = META[id]
+	if meta and (meta.unread_from ~= nil or (meta.unread or 0) > 0) then
+		local cleared = table.clone(meta)
+		cleared.unread_from = nil
+		cleared.unread = 0
+		META[id] = cleared
+	end
 	local function arrive()
 		local whole = TRANSCRIPTS[id] or {}
 		local tail = TAIL_FIRST:peek()
@@ -2491,6 +2499,46 @@ sessions_stub.create = function(req: any)
 end
 sessions_stub.archive = function(id: string)
 	note(`archive:{id}`)
+end
+-- Mark unread from a message (the message menu's Mark unread): the host sets
+-- the chat's unread boundary and count from that entry onward, on the session
+-- row the sidebar reads too.
+sessions_stub.mark_unread = function(id: string, message: string)
+	note(`mark_unread:{id}:{message}`)
+	local rows = TRANSCRIPTS[id] or {}
+	local at = nil
+	for i, row in rows do
+		if row.id == message then
+			at = i
+			break
+		end
+	end
+	local unread = 0
+	if at then
+		for i = at, #rows do
+			if rows[i].role == "assistant" then
+				unread += 1
+			end
+		end
+	end
+	local meta = table.clone(META[id] or {})
+	meta.unread_from = message
+	meta.unread = unread
+	META[id] = meta
+	local now = table.clone(sessions.now:peek() :: any)
+	local chats = table.clone(now.chats or {})
+	for i, c in chats do
+		if c.id == id then
+			local next = table.clone(c)
+			next.unread = unread
+			chats[i] = next
+		end
+	end
+	now.chats = chats
+	sessions.now:set(now)
+	if opened == id then
+		publish(id)
+	end
 end
 
 -- Where the shell is, moved as the sidebar would.

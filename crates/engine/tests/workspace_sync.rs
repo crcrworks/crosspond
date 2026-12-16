@@ -766,6 +766,7 @@ async fn legacy_workspace_doc_migrates_instantly_on_first_boot() {
                 harness_session_id: Some("hs-9".into()),
                 room_gen: None,
                 unread_count: 0,
+                unread_from: None,
                 parent_chat_id: None,
                 child_kind: None,
                 harness_session_cwd: Some("/tmp/legacy".into()),

@@ -54,6 +54,8 @@
 --   sessions.link(id)      its Crosspond conversation link: a promise
 --   sessions.collapse(id, folded)  a section of yours folded, everywhere
 --   sessions.seen(id)      its finished state seen, on every device
+--   sessions.mark_unread(id, message)  mark this chat unread from a message
+--                          (the message menu's Mark unread), on every device
 --   sessions.sleep(id, until?)  asleep until `until` (Unix seconds), on every
 --                          device; none, awake (its host wakes it early when
 --                          it asks for you)
@@ -643,6 +645,13 @@ end
 
 function M.seen(id: string)
 	ui.invoke("sessions.seen", id)
+end
+
+-- Mark a chat unread from one of its messages (the message menu's Mark
+-- unread): its host engine counts the replies from there and every device
+-- shows the badge and the unread separator at that message until it's seen.
+function M.mark_unread(id: string, message: string)
+	ui.invoke("sessions.mark_unread", { id = id, message = message })
 end
 
 function M.sleep(id: string, until_at: number?): any

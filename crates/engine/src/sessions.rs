@@ -4574,20 +4574,36 @@ impl Inner {
         // (Never seen: every reply it has counts. A row written by an older
         // peer has no such field, and its `lastSeenAt` alone says what was
         // read.)
-        let seen = match ws.chat(chat_id) {
-            Ok(Some(chat)) => chat.last_seen_at.map(|at| at.timestamp_millis()),
+        let (seen, unread_from) = match ws.chat(chat_id) {
+            Ok(Some(chat)) => (chat.last_seen_at.map(|at| at.timestamp_millis()), chat.unread_from),
             _ => return,
         };
         let Ok(handle) = host.open(chat_id) else { return };
         let Ok(entries) = handle.doc().read_entries() else { return };
-        let unread = entries
-            .iter()
-            .filter(|entry| {
-                entry.role == zeron_doc::MessageRole::Assistant
-                    && entry.continuation_of.is_none()
-                    && seen.is_none_or(|seen| entry.created_at > seen)
-            })
-            .count();
+        let count_from = |slice: &[zeron_doc::SessionMessageEntry]| {
+            slice
+                .iter()
+                .filter(|entry| {
+                    entry.role == zeron_doc::MessageRole::Assistant
+                        && entry.continuation_of.is_none()
+                })
+                .count()
+        };
+        let unread = match unread_from.as_deref().and_then(|id| {
+            entries.iter().position(|entry| entry.id == id)
+        }) {
+            // A person marked the chat unread from a message: it and every
+            // reply after it count until the chat is seen.
+            Some(marked) => count_from(&entries[marked..]),
+            None => entries
+                .iter()
+                .filter(|entry| {
+                    entry.role == zeron_doc::MessageRole::Assistant
+                        && entry.continuation_of.is_none()
+                        && seen.is_none_or(|seen| entry.created_at > seen)
+                })
+                .count(),
+        };
         ws.set_chat_unread(chat_id, u32::try_from(unread).unwrap_or(u32::MAX));
     }
 
