@@ -1775,12 +1775,17 @@ pub fn local_only(method: &str) -> bool {
 ///
 /// The link-dial readiness probe (`ListHarnesses {readinessProbe: true}`) is
 /// liveness traffic, not a peer method surface, and stays reachable here so
-/// `LinkCache::dial` works under both the viewer and peer guards.
+/// `LinkCache::dial` works under both the viewer and peer guards. Only that
+/// parameterized ListHarnesses probe is allowed — `EngineReady` and ordinary
+/// `ListHarnesses` stay outside the peer allow-list.
 pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
     if peer_refused(method, params) {
         return false;
     }
-    if crate::is_liveness_probe(method, params) {
+    if method == methods::LIST_HARNESSES
+        && params.get(crate::device_room::READINESS_PROBE_PARAM)
+            == Some(&serde_json::Value::Bool(true))
+    {
         return true;
     }
     matches!(

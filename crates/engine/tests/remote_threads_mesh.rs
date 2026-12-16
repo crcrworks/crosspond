@@ -352,6 +352,7 @@ async fn a_local_only_method_is_refused_to_a_peer() {
     .expect("the ListHarnesses readiness probe is allowed to a peer");
     for (method, params) in [
         (zeron_rpc::methods::LIST_HARNESSES, json!({})),
+        (zeron_rpc::methods::ENGINE_READY, json!({})),
         (zeron_rpc::methods::NEW_BOT_CHAT, json!({ "botId": "ada" })),
     ] {
         let refused = call_peer(&a, &b.core().device_id, method, params)
@@ -407,6 +408,10 @@ fn the_peer_method_list_and_capability_names_are_gated() {
     assert!(zeron_rpc::peer_allowed(
         zeron_rpc::methods::LIST_HARNESSES,
         &json!({ "readinessProbe": true })
+    ));
+    assert!(!zeron_rpc::peer_allowed(
+        zeron_rpc::methods::ENGINE_READY,
+        &json!({})
     ));
 }
 
