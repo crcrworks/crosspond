@@ -174,6 +174,7 @@ local TITLE_KEYS: { [string]: { string } } = {
 	templates = { "Templates", "templates.page.title" },
 }
 local GROUP_KEYS: { [string]: string } = {
+	["Bots & Models"] = "settings.shell.group.bots_models",
 	Personal = "settings.shell.group.personal",
 	Browser = "settings.shell.group.browser",
 	Devices = "settings.shell.group.devices",

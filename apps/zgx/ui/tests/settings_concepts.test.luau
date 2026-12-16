@@ -39,6 +39,15 @@ test("Settings lists the four concept sections in order, each naming what it own
 	for _, label in { "Bot", "Subbot", "Workflow", "Preset" } do
 		expect(app:has(`{NAV} >> "{label}"`)).to_be(true)
 	end
+	-- Issue #690: they stand under Bots & Models, at the top of settings.
+	local tree = app:tree(NAV)
+	local function at(label: string): number
+		return (tree:find(`"{label}"`, 1, true)) or 0
+	end
+	expect(at("Bots & Models") > 0).to_be(true)
+	expect(at("Bots & Models") < at("Providers")).to_be(true)
+	expect(at("Providers") < at("Bot")).to_be(true)
+	expect(at("Preset") < at("Personal")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -82,5 +91,59 @@ test("Preset previews before applying, then applies the chosen bot, and duplicat
 	app:click("#settings-preset-apply-development")
 	app:frames(20)
 	expect(asked(app, "presets.apply")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a custom preset's declared items are editable with pickers, and save through presets.update", function()
+	local app = open("Preset")
+	app:resize(1200, 2200)
+	app:frames(20)
+	-- The bundled Development preset stays read-only: no editor, only Duplicate.
+	expect(app:has("#settings-preset-editor-development")).to_be(false)
+	expect(app:has("#settings-preset-model-development")).to_be(false)
+	expect(app:has("#settings-preset-save-development")).to_be(false)
+	-- A duplicate is a custom preset and gets the editor right away.
+	app:click("#settings-preset-duplicate-development")
+	app:frames(30)
+	expect(asked(app, "presets.duplicate")).to_be(true)
+	expect(app:has("#settings-preset-editor-development-copy")).to_be(true)
+	expect(app:has("#settings-preset-model-development-copy")).to_be(true)
+
+	-- The editable fixture copy has all three declared-item controls.
+	expect(app:has("#settings-preset-model-my-recipe >> role:button")).to_be(true)
+	expect(app:has("#settings-preset-threads-model-my-recipe >> role:button")).to_be(true)
+	expect(app:has("#settings-preset-role-subbot-my-recipe-implementer >> role:button")).to_be(true)
+	expect(app:has("#settings-preset-role-model-my-recipe-implementer >> role:button")).to_be(true)
+
+	-- Edit the name and its conversation model, then save.
+	app:fill("#settings-preset-name-my-recipe >> role:textbox", "My edited recipe")
+	app:click("#settings-preset-model-my-recipe")
+	app:frames(20)
+	if app:has("#settings-preset-model-my-recipe >> .folded") then
+		app:click("#settings-preset-model-my-recipe >> .folded")
+		app:frames(20)
+	end
+	app:click('#settings-preset-model-my-recipe >> role:tab "Claude"')
+	app:frames(10)
+	app:click('#settings-preset-model-my-recipe >> role:option ~"Opus 4.5"')
+	app:frames(20)
+	-- Threads: read-only off (the model stays declared).
+	app:click("#settings-preset-threads-readonly-my-recipe >> role:switch")
+	app:frames(10)
+	-- Workflow roles: give reviewer a subbot.
+	app:click("#settings-preset-role-subbot-my-recipe-reviewer >> role:button")
+	app:frames(20)
+	app:click('#settings-preset-role-subbot-my-recipe-reviewer >> role:menuitem "reviewer"')
+	app:frames(20)
+	app:click("#settings-preset-save-my-recipe")
+	app:frames(30)
+	expect(asked(app, "presets.update")).to_be(true)
+	-- The page reads back the saved row.
+	local card = app:tree("#settings-preset-card-my-recipe")
+	expect(card).to_contain("My edited recipe")
+	expect(card).to_contain("claude-code/opus-4.5")
+	expect(card).to_contain("pi/plan")
+	expect(card).never.to_contain("pi/plan · Read-only")
+	expect(card).to_contain("reviewer → s2")
 	expect(app:error()).to_be(nil)
 end)

@@ -582,20 +582,28 @@ function M.view(): Node
 					-- Each bot is its own card, with the page's gap between them,
 					-- as the Subbots page's are.)
 					ui.each(sessions.bots, function(bot: sessions.Bot, _i: number, now: State<sessions.Bot>): Node
+						-- One card per bot, the row at its top: opening the row
+						-- grows that same card (with one rule and the shared
+						-- detail embedded inside it), never a second card below.
 						return ui.column {
 							id = `settings-bots-card-{bot.id}`,
 							w_full = true,
-							gap = "$space.2",
-							ds.Settings.Group { bot_row(bot, now) },
-							ui.show(function(): boolean
-								return expanded:get()[bot.id] == true
-							end, function(): Node
-								return ui.column {
-									id = `settings-bots-detail-{bot.id}`,
+							ds.Settings.Group {
+								ui.column {
 									w_full = true,
-									BotInfo.Detail { bot = bot.id, anchor = `settings/{bot.id}` },
-								}
-							end),
+									bot_row(bot, now),
+									ui.show(function(): boolean
+										return expanded:get()[bot.id] == true
+									end, function(): Node
+										return ui.column {
+											id = `settings-bots-detail-{bot.id}`,
+											w_full = true,
+											ds.Settings.Rule(),
+											BotInfo.Detail { bot = bot.id, anchor = `settings/{bot.id}`, embedded = true },
+										}
+									end),
+								},
+							},
 						}
 					end, {
 						key = function(bot: sessions.Bot): string

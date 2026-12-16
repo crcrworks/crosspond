@@ -71,7 +71,8 @@ pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
 mod cloud_agents;
 pub use cloud_agents::{CloudAgentChoice, CloudAgentChoices, KIND_CLOUD_AGENTS};
 pub use role_bindings::{
-    KIND_ROLE_BINDINGS, ROLE_BINDINGS_TO_BOTS_MIGRATION, role_binding_id,
+    KIND_ROLE_BINDINGS, ROLE_BINDINGS_TO_BOTS_MIGRATION, ROLE_MODEL_OVERRIDES_CLEARED_MIGRATION,
+    role_binding_id,
 };
 mod repository_looks;
 mod role_bindings;

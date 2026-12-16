@@ -238,9 +238,24 @@ chat_store.send = function(req: any): any
 end
 store.catalog:set({
 	state = "ready",
-	harnesses = { { id = "claude-code", label = "Claude", mark = "claude" } },
-	models = { { value = "opus", label = "Opus", harness = "claude-code" } },
+	harnesses = {
+		{ id = "claude-code", label = "Claude", mark = "claude" },
+		{ id = "pi", label = "Pi", mark = "pi" },
+	},
+	models = {
+		{ value = "opus", label = "Opus", harness = "claude-code" },
+		{ value = "claude-code/opus-4.5", label = "Opus 4.5", harness = "claude-code", efforts = {} },
+		{ value = "claude-code/sonnet-5", label = "Sonnet 5", harness = "claude-code", efforts = {} },
+		{ value = "pi/plan", label = "Plan", harness = "pi", efforts = {} },
+	},
 } :: any)
+
+-- This profile's subbots (issues #241 and #687): two shared specialists so a
+-- preset's or a bot's role picker has someone to choose besides the bot itself.
+subbots.seed({
+	{ id = "s1", name = "implementer", description = "Builds the change and runs the tests.", scope = "shared", device = "mac", model = { inherit = true }, memory = "own", readOnly = false, done = false, worker = false },
+	{ id = "s2", name = "reviewer", description = "Reviews a diff, never the author.", scope = "shared", device = "mac", model = { inherit = true }, memory = "own", readOnly = true, done = false, worker = false },
+})
 
 local HOUR = 3600
 local DAY = 24 * HOUR

@@ -65,6 +65,21 @@ local function add(m: Module, icon: string, group: string, private: boolean?)
 	}
 end
 
+-- Bots and models first (issue #690): Providers (the agents/models this Mac
+-- offers), Bot, Subbot, Workflow and Preset stand together at the top, ahead
+-- of Personal. Providers is included here with the models it supplies.
+add(providers, "widget", "Bots & Models")
+-- Every bot at once: the model each runs, and the thread models they may be
+-- started on (the per-bot view of the same is its own pane, ADR 0016).
+add(bots_page, "bot", "Bots & Models")
+-- The identities those bots' threads run as (ADR 0046): account-level, beside
+-- Bot, and never somebody you message.
+add(subbots_page, "access-supervised", "Bots & Models")
+-- The procedure side (templates and role names) and the combination recipes
+-- that copy a configuration onto a bot (issue #642): four concept sections,
+-- Bot / Subbot / Workflow / Preset, each owning its own settings.
+add(workflows_page, "checklist", "Bots & Models")
+add(presets_page, "magic-stick", "Bots & Models")
 add(general, "settings-minimalistic", "Personal")
 add(appearance, "tuning", "Personal")
 add(activity_page, "inbox", "Personal")
@@ -77,18 +92,6 @@ add(appshots, "gallery", "Personal")
 -- site data, permissions, downloads).
 add(browser, "global", "Browser")
 add(browser_history, "clock-circle", "Browser")
-add(providers, "widget", "Devices")
--- Every bot at once: the model each runs, and the thread models they may be
--- started on (the per-bot view of the same is its own pane, ADR 0016).
-add(bots_page, "bot", "Devices")
--- The identities those bots' threads run as (ADR 0046): account-level, beside
--- Bot, and never somebody you message.
-add(subbots_page, "access-supervised", "Devices")
--- The procedure side (templates and role names) and the combination recipes
--- that copy a configuration onto a bot (issue #642): four concept sections,
--- Bot / Subbot / Workflow / Preset, each owning its own settings.
-add(workflows_page, "checklist", "Devices")
-add(presets_page, "magic-stick", "Devices")
 add(mcp_page, "remote-server", "Devices", true)
 add(devices, "laptop", "Devices")
 add(projects_page, "folder-with-files", "Devices")

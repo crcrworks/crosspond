@@ -22,6 +22,13 @@ pub const KIND_ROLE_BINDINGS: &str = "roles";
 /// run (issue #641). One marker for the account, synced like every other row.
 pub const ROLE_BINDINGS_TO_BOTS_MIGRATION: &str = "role-bindings-to-bots-v1";
 
+/// The marker row recording that existing per-role model overrides were
+/// cleared (issue #689): a workflow role binds a subbot, and what it runs
+/// comes from that subbot or the bot's threads model. One-shot, synced like
+/// the other migration markers, so a model a preset writes later through the
+/// API is not cleared on the next launch.
+pub const ROLE_MODEL_OVERRIDES_CLEARED_MIGRATION: &str = "role-model-overrides-cleared-v1";
+
 /// The row id one binding is written under: `<botId>/<role>` for an override,
 /// `<role>` for the account's answer. Both halves trimmed and lower-cased, so
 /// two devices writing one role's case variants land on one row.
@@ -281,6 +288,45 @@ impl RegistryDoc {
             OpKind::Upsert,
             fields([("completedAt", json!(Self::now_ms()))]),
         );
+    }
+
+    /// Clear every saved workflow-role model override, once (issue #689).
+    /// A role's identity (`subbotId`) is kept; a row that only held a model is
+    /// removed because it now says nothing. Both a bot's own binding and the
+    /// account-level creation seed are cleared, so a new bot does not inherit a
+    /// model override the bot detail can no longer edit. The API itself keeps
+    /// accepting `model`, which presets still use. Idempotent and one-shot: a
+    /// marker records completion even when nothing needed clearing, so a model
+    /// written later through the API stays.
+    pub fn migrate_clear_role_model_overrides(&mut self) -> usize {
+        if self
+            .overlay_row_or_tombstone(super::KIND_MIGRATIONS, ROLE_MODEL_OVERRIDES_CLEARED_MIGRATION)
+            .is_some()
+        {
+            return 0;
+        }
+        let bindings = self.role_bindings();
+        let mut cleared = 0usize;
+        for binding in bindings.iter().filter(|binding| binding.model.is_some()) {
+            if self
+                .write_role_binding(
+                    binding.bot_id.as_deref(),
+                    &binding.role,
+                    None,
+                    Some(None),
+                )
+                .is_ok()
+            {
+                cleared += 1;
+            }
+        }
+        self.write(
+            super::KIND_MIGRATIONS,
+            ROLE_MODEL_OVERRIDES_CLEARED_MIGRATION,
+            OpKind::Upsert,
+            fields([("completedAt", json!(Self::now_ms()))]),
+        );
+        cleared
     }
 
     /// Bind `role` to `subbot_id` for the account, or unbind its identity with

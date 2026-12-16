@@ -4486,6 +4486,96 @@ fn account_role_bindings_are_snapshotted_onto_existing_bots_once() {
     assert!(host.bot_role_binding("bob", "implementer").is_none());
 }
 
+/// Issue #689: workflow roles bind a subbot, not a per-role model. The one-shot
+/// migration clears every saved model override (both a bot's own binding and
+/// the account seed), keeps the subbot identity, removes model-only rows, and
+/// never clears a model a preset writes through the API afterwards.
+#[test]
+fn saved_role_model_overrides_are_cleared_once_and_stay_cleared() {
+    let mut host = RegistryDoc::new("host");
+    host.upsert_bot(&bot_row("ada", "host")).unwrap();
+    host.upsert_bot(&bot_row("bob", "host")).unwrap();
+    let account_model = zeron_proto::BotBinding {
+        harness: zeron_proto::HarnessId::Mock,
+        model: Some("account-model".into()),
+        reasoning: None,
+    };
+    let ada_model = zeron_proto::BotBinding {
+        harness: zeron_proto::HarnessId::Mock,
+        model: Some("ada-model".into()),
+        reasoning: None,
+    };
+    let later_model = zeron_proto::BotBinding {
+        harness: zeron_proto::HarnessId::Mock,
+        model: Some("later-model".into()),
+        reasoning: None,
+    };
+    host.write_role_binding(
+        None,
+        "implementer",
+        Some(Some("shared-impl")),
+        Some(Some(&account_model)),
+    )
+    .unwrap();
+    host.write_role_binding(
+        Some("ada"),
+        "implementer",
+        Some(Some("ada-impl")),
+        Some(Some(&ada_model)),
+    )
+    .unwrap();
+    // A bot override that only pinned a model disappears; there is nothing left
+    // on the row to keep.
+    host.write_role_binding(Some("bob"), "reviewer", None, Some(Some(&ada_model)))
+        .unwrap();
+    // A subbot-only binding is untouched and does not count as cleared.
+    host.set_role_binding("reviewer", Some("shared-rev")).unwrap();
+
+    assert_eq!(host.migrate_clear_role_model_overrides(), 3);
+    assert_eq!(
+        host.migrate_clear_role_model_overrides(),
+        0,
+        "the migration is one-shot"
+    );
+    assert_eq!(
+        host.account_role_binding("implementer").unwrap().subbot_id,
+        "shared-impl"
+    );
+    assert!(
+        host.account_role_binding("implementer")
+            .unwrap()
+            .model
+            .is_none(),
+        "the account seed no longer carries a model override"
+    );
+    let ada = host.bot_role_binding("ada", "implementer").unwrap();
+    assert_eq!(ada.subbot_id, "ada-impl");
+    assert!(ada.model.is_none());
+    assert!(
+        host.bot_role_binding("bob", "reviewer").is_none(),
+        "a model-only override row is removed"
+    );
+    assert_eq!(
+        host.account_role_binding("reviewer").unwrap().subbot_id,
+        "shared-rev"
+    );
+
+    // The API still writes a model (presets use it); the completed marker means
+    // the migration does not clear that new value on the next launch.
+    host.set_role_model(Some("ada"), "reviewer", Some(&later_model))
+        .unwrap();
+    assert_eq!(host.migrate_clear_role_model_overrides(), 0);
+    assert_eq!(
+        host.bot_role_binding("ada", "reviewer")
+            .unwrap()
+            .model
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("later-model")
+    );
+}
+
 /// A workspace saved before issue #365 kept role bindings on each bot's row,
 /// with an optional template on top of a bot-wide fallback. Opening it lifts
 /// the bot-wide answers into the account's list, once, in bot order, and drops

@@ -6,6 +6,7 @@
 --
 --   presets.now:get()              { state = "looking" | "ready" | "failed", rows }
 --   presets.load()                 read them (the page's first look, after a write)
+--   presets.update(id, changes)    a promise of the preset as saved
 --   presets.duplicate(id, name?)   a promise of the editable copy
 --   presets.delete(id)             a promise of `{ deleted }`
 --   presets.preview_apply(id, bot) a promise of `{ presetId, botId, changes, hasChanges }`
@@ -35,6 +36,19 @@ export type Preset = {
 	updatedAt: string?,
 }
 export type Now = { state: string, rows: { Preset } }
+
+export type UpdateInput = {
+	name: string?,
+	description: string?,
+	backend: Binding?,
+	threads: Threads?,
+	roles: { RoleBinding }?,
+	toolProfile: any?,
+	clearDescription: boolean?,
+	clearBackend: boolean?,
+	clearThreads: boolean?,
+	clearToolProfile: boolean?,
+}
 
 M.now = ui.shared("presets.registry", { state = "looking", rows = {} } :: Now)
 
@@ -122,6 +136,63 @@ function M.get(id: string?): Preset?
 		end
 	end
 	return nil
+end
+
+local function raw_binding(value: Binding?): any
+	if value == nil then
+		return nil
+	end
+	if value.harness == nil or value.harness == "" then
+		return nil
+	end
+	return {
+		harness = value.harness,
+		model = value.model,
+		reasoning = value.reasoning,
+	}
+end
+
+-- The page's store shapes as the host's update call reads them: each declared
+-- item in the engine's spelling, and a clear flag as the host's `"true"`.
+local function encoded(input: any): { [string]: any }
+	local out: { [string]: any } = {}
+	for _, key in { "name", "description", "toolProfile" } do
+		if input[key] ~= nil then
+			out[key] = input[key]
+		end
+	end
+	if input.backend ~= nil then
+		out.backend = raw_binding(input.backend)
+	end
+	if input.threads ~= nil then
+		out.threads = {
+			model = raw_binding(input.threads.model),
+			readOnly = input.threads.readOnly == true or input.threads.read_only == true,
+		}
+	end
+	if input.roles ~= nil then
+		local roles: { any } = {}
+		for _, r in input.roles do
+			table.insert(roles, {
+				role = r.role,
+				subbotId = if r.subbotId == nil or r.subbotId == "" then nil else r.subbotId,
+				model = raw_binding(r.model),
+			})
+		end
+		out.roles = roles
+	end
+	for _, key in { "clearDescription", "clearBackend", "clearThreads", "clearToolProfile" } do
+		if input[key] == true then
+			out[key] = "true"
+		end
+	end
+	return out
+end
+
+function M.update(id: string, changes: UpdateInput): any
+	local request = encoded(changes)
+	request.preset = id
+	return host.call("presets.update", request)
 end
 
 function M.duplicate(id: string, name: string?): any

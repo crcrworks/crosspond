@@ -50,9 +50,9 @@ local function open(page: string?): any
 	return app
 end
 
-test("the pages list under Personal, Devices and Crosspond", function()
+test("the pages list under Bots & Models, Personal, Devices and Crosspond", function()
 	local app = open()
-	for _, label in { "Personal", "Devices", "General", "Appearance", "Notifications", "Providers", "Crosspond" } do
+	for _, label in { "Bots & Models", "Personal", "Devices", "General", "Appearance", "Notifications", "Providers", "Crosspond" } do
 		expect(app:has(`{NAV} >> "{label}"`)).to_be(true)
 	end
 	-- No account pages: there is no account (ADR 0083).
@@ -120,8 +120,18 @@ test("each heading shows once, its pages under it, ahead of Archived", function(
 	local function at(label: string): number
 		return (tree:find(`"{label}"`, 1, true)) or 0
 	end
-	local _, headings = tree:gsub('"Personal"', "")
+	local _, headings = tree:gsub('"Bots & Models"', "")
 	expect(headings).to_be(1)
+	local _, personal_headings = tree:gsub('"Personal"', "")
+	expect(personal_headings).to_be(1)
+	-- Bots & Models stands first, over Providers, Bot, Subbot, Workflow and
+	-- Preset, ahead of Personal (issue #690).
+	expect(at("Bots & Models") < at("Providers")).to_be(true)
+	expect(at("Providers") < at("Bot")).to_be(true)
+	expect(at("Bot") < at("Subbot")).to_be(true)
+	expect(at("Subbot") < at("Workflow")).to_be(true)
+	expect(at("Workflow") < at("Preset")).to_be(true)
+	expect(at("Preset") < at("Personal")).to_be(true)
 	expect(at("Personal") < at("General")).to_be(true)
 	expect(at("General") < at("Devices")).to_be(true)
 	expect(at("Providers") < at("Crosspond")).to_be(true)
