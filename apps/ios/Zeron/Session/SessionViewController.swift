@@ -22,10 +22,10 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     /// The session's ⋯ menu as its own button (horizontal bars).
     private var menuItem: UIBarButtonItem!
     private var companionTokens: [AnyObject] = []
-    /// A bot's own conversation: its ledger above the transcript.
+    /// A bot's own conversation: its ledger shown through the composer's
+    /// Tasks / Threads tray (issue #674), no top bar over the transcript.
     private var botStore: BotActivityStore?
-    private var botBar: BotActivityBar?
-    private var botHeight: NSLayoutConstraint?
+    private weak var botTray: BotActivityTrayViewController?
     private var botTokens: [AnyObject] = []
     private var botForeground: NSObjectProtocol?
     private var botRefresh: Task<Void, Never>?
@@ -237,6 +237,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         bottom.alignment = .fill
         bottom.translatesAutoresizingMaskIntoConstraints = false
         strip.onTap = { [weak self] section in self?.showCompanions(section: section) }
+        strip.onTasks = { [weak self] in self?.showBotActivity(.tasks) }
+        strip.onThreads = { [weak self] in self?.showBotActivity(.threads) }
+        strip.onOffline = { [weak self] in self?.showBotActivity(.threads) }
         let pillRow = UIStackView(arrangedSubviews: [pill, UIView(), strip])
         pillRow.axis = .horizontal
         pillRow.spacing = 6
@@ -310,31 +313,16 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     // MARK: Bot activity (tasks and running child threads)
 
-    /// A bot's user chat — its main conversation or an additional one — carries
-    /// its ledger above the transcript: what it owes (task chips) and the
-    /// child threads it is running (issue #651). The rows are #135's typed host
-    /// calls; nothing here writes a task — the phone reads, taps through, and
-    /// says when the host is away.
+    /// A bot's user chat — its main conversation or an additional one — reads
+    /// its ledger for the composer's Tasks / Threads chips and tray (issue
+    /// #651, #674), never a strip over the transcript. The rows are #135's
+    /// typed host calls; nothing here writes a task — the phone reads, taps
+    /// through, and says when the host is away.
     private func setUpBotActivity() {
         guard let row = app.row(chatId), row.isBotUserChat, let botId = row.botId,
               let bot = app.client?.bots().first(where: { $0.botId == botId }) else { return }
         let store = BotActivityStore(app: app, bot: bot, chatId: chatId)
-        let bar = BotActivityBar()
-        bar.onTask = { [weak self] task in self?.showTask(task) }
-        bar.onThread = { [weak self] thread in self?.openChat(thread.childChatId) }
-        bar.isHidden = true
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        view.insertSubview(bar, aboveSubview: list)
-        let height = bar.heightAnchor.constraint(equalToConstant: BotActivityBar.stripHeight + 10)
-        NSLayoutConstraint.activate([
-            bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            height,
-        ])
         botStore = store
-        botBar = bar
-        botHeight = height
         store.onChange = { [weak self] in self?.applyBotActivity() }
         pushBotThreadsToTranscript()
         botTokens = [
@@ -369,19 +357,37 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func applyBotActivity() {
-        guard let store = botStore, let bar = botBar else { return }
+        guard let store = botStore else { return }
         pushBotThreadsToTranscript()
-        let threads = store.openThreads
-        bar.apply(tasks: store.openTasks, threads: threads, online: store.deviceOnline, loaded: store.snapshot.loaded)
-        // A bot with nothing running on a reachable host is an ordinary
-        // conversation: no chrome at all. Nothing running because the host is
-        // away is worth one line, so the quiet doesn't read as "all done".
-        let shows = store.snapshot.loaded && (!store.openTasks.isEmpty || !threads.isEmpty || !store.deviceOnline)
-        if bar.isHidden != !shows {
-            bar.isHidden = !shows
-            view.setNeedsLayout()
+        syncCompanions()
+        botTray?.apply(BotActivityTrayModel(store: store))
+    }
+
+    /// The composer's Tasks / Threads tray (issue #674): Desktop's deck
+    /// `work` / `agents` tabs, opened from the chip above the input field.
+    private func showBotActivity(_ tab: BotActivityTrayViewController.Tab) {
+        guard let store = botStore else { return }
+        let tray = BotActivityTrayViewController(model: BotActivityTrayModel(store: store), initialTab: tab)
+        tray.onOpenTask = { [weak self, weak tray] task in
+            tray?.dismiss(animated: true) { self?.showTask(task) }
         }
-        botHeight?.constant = bar.wantedHeight
+        tray.onOpenThread = { [weak self, weak tray] thread in
+            tray?.dismiss(animated: true) { self?.openChat(thread.childChatId) }
+        }
+        let nav = UINavigationController(rootViewController: tray)
+        nav.navigationBar.titleTextAttributes = [.font: Fonts.ui(.sansSemibold, 17), .foregroundColor: Palette.text]
+        nav.navigationBar.tintColor = Palette.text
+        if let sheet = nav.sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+            #if DEBUG
+            // Screenshots: `-bot-tray-large` opens it at full height.
+            if ProcessInfo.processInfo.arguments.contains("-bot-tray-large") { sheet.selectedDetentIdentifier = .large }
+            #endif
+        }
+        botTray = tray
+        present(nav, animated: true)
     }
 
     private func showTask(_ task: TaskSummary) {
@@ -451,8 +457,9 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
     }
 
-    private func syncCompanions(animated: Bool = true) {
-        let agents = app.sessionSubagents(chatId)
+    /// Everything the composer strip counts: this chat's companions plus, for
+    /// a bot user chat, its open tasks and child threads (issue #674).
+    private func companionState(agents: [SubagentRow]) -> CompanionStrip.State {
         let tabs = app.terminals.tabs(for: chatId)
         // A side chat's own siblings live with its parent.
         let sides = parentId == nil ? app.sideChats(of: chatId).count : 0
@@ -465,6 +472,22 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         state.sideChats = sides
         state.terminals = tabs.count
         state.liveTerminals = tabs.filter(\.isLive).count
+        if let store = botStore, store.snapshot.loaded {
+            state.hostOffline = !store.deviceOnline
+            let tasks = store.openTasks
+            state.tasks = tasks.count
+            state.waitingTasks = tasks.filter { $0.status == "waitingUser" }.count
+            let threads = store.openThreads
+            state.threads = threads.count
+            state.runningThreads = threads.filter { $0.status == "running" }.count
+            state.askingThreads = threads.filter { $0.status == "awaitingInput" }.count
+        }
+        return state
+    }
+
+    private func syncCompanions(animated: Bool = true) {
+        let agents = app.sessionSubagents(chatId)
+        let state = companionState(agents: agents)
         let wasEmpty = strip.state.isEmpty
         if state != strip.state {
             strip.apply(state)
@@ -888,17 +911,6 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // The bot ledger floats over the transcript; the transcript starts
-        // below it, so no row is ever hidden under the chips.
-        if let bar = botBar {
-            let top = bar.isHidden ? 0 : botHeight?.constant ?? 0
-            if abs(list.contentInset.top - top) > 0.5 {
-                let following = list.following
-                list.contentInset.top = top
-                list.verticalScrollIndicatorInsets.top = top
-                if following { list.contentOffset.y = list.maxOffsetY }
-            }
-        }
         let covered = view.bounds.maxY - bottom.frame.minY + 8
         let inset = max(0, covered - view.safeAreaInsets.bottom)
         if abs(list.contentInset.bottom - inset) > 0.5 {
@@ -1136,12 +1148,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     /// still heads the menu.
     private func sessionMenuItems(header: String?) -> [UIMenuElement] {
         let pinned = app.session(chatId)?.pinned ?? false
-        let isSide = parentId != nil
         let companions: [UIMenuElement] = [
-            UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in
-                guard let self, let root = isSide ? self.parentId : self.chatId, let id = self.app.createSideChat(parentId: root) else { return }
-                self.openSideChat(id)
-            },
             UIAction(title: "Fork Into Side Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.fork() },
             UIAction(title: "Terminal", image: UIImage(systemName: "apple.terminal")) { [weak self] _ in self?.openTerminal() },
         ]

@@ -20,6 +20,8 @@ final class DelegationFlowTests: XCTestCase {
             XCTAssertTrue(delegatedRow(list, chat).exists, chat)
         }
         XCTAssertEqual(list.cells.matching(identifier: "companion-side-chat").count, 0)
+        // New Side Chat is gone (issue #674); forking remains.
+        XCTAssertFalse(list.cells["companion-action-newSideChat"].exists)
         // Back up to the first (a swipe at the top would pull the sheet).
         let audit = list.cells["companion-delegated-chat-release-audit"]
         for _ in 0..<4 where !(audit.exists && audit.isHittable) { list.swipeDown(velocity: .slow) }

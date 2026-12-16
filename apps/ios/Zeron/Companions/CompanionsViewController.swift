@@ -18,7 +18,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
     }
 
     enum Action: Hashable {
-        case newSideChat, fork, newTerminal
+        case fork, newTerminal
     }
 
     private enum Item: Hashable {
@@ -122,7 +122,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             var c = UIListContentConfiguration.cell()
             c.text = switch section {
             case .agents: "No subagents yet"
-            case .sideChats: "Ask something on the side without derailing the main thread."
+            case .sideChats: "No side chats yet."
             case .terminals: "A shell on this session's computer, in its folder."
             }
             c.textProperties.font = Fonts.ui(.sans, 14)
@@ -204,12 +204,14 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             return c
         }())
         if section == .sideChats {
+            // New Side Chat is gone (issue #674); forking is the one way to
+            // start one beside this chat.
+            button.configuration?.image = UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
             button.menu = UIMenu(children: [
-                UIAction(title: "New Side Chat", image: UIImage(systemName: "bubble.left.and.text.bubble.right")) { [weak self] _ in self?.perform(.newSideChat) },
                 UIAction(title: "Fork This Chat", image: UIImage(systemName: "arrow.triangle.branch")) { [weak self] _ in self?.perform(.fork) },
             ])
             button.showsMenuAsPrimaryAction = true
-            button.accessibilityLabel = "Add side chat"
+            button.accessibilityLabel = "Side chat actions"
         } else {
             button.addAction(UIAction { [weak self] _ in self?.perform(.newTerminal) }, for: .touchUpInside)
             button.accessibilityLabel = "New terminal"
@@ -265,10 +267,7 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
             s.appendItems([.header(.agents)] + ordered.map { .agent($0.id) } + delegatedRows.compactMap { $0.chatId.map(Item.delegated) }, toSection: .agents)
         }
         s.appendSections([.sideChats])
-        s.appendItems([.header(.sideChats)] + (sideRows.isEmpty ? [.empty(.sideChats)] : sideRows.map { .sideChat($0.id) }), toSection: .sideChats)
-        if sideRows.isEmpty {
-            s.appendItems([.action(.newSideChat), .action(.fork)], toSection: .sideChats)
-        }
+        s.appendItems([.header(.sideChats)] + (sideRows.isEmpty ? [.empty(.sideChats), .action(.fork)] : sideRows.map { .sideChat($0.id) }), toSection: .sideChats)
         s.appendSections([.terminals])
         s.appendItems([.header(.terminals)] + (tabs.isEmpty ? [.empty(.terminals), .action(.newTerminal)] : tabs.map { .terminal(ObjectIdentifier($0)) }), toSection: .terminals)
         let existing = Set(s.itemIdentifiers)
@@ -419,11 +418,6 @@ final class CompanionsViewController: UIViewController, UICollectionViewDelegate
 
     func perform(_ action: Action) {
         switch action {
-        case .newSideChat:
-            guard let id = app.createSideChat(parentId: chatId) else {
-                return Toast.show("Couldn't start a side chat", in: view.window)
-            }
-            openSideChat?(id)
         case .fork:
             guard !forking else { return }
             forking = true
@@ -600,7 +594,6 @@ final class CompanionCell: UICollectionViewListCell {
         styleText(titleColor: Palette.accent)
         tile.backgroundColor = Palette.accentSoft
         let (symbol, text) = switch action {
-        case .newSideChat: ("plus", "New side chat")
         case .fork: ("arrow.triangle.branch", busy ? "Forking…" : "Fork this chat")
         case .newTerminal: ("plus", "New terminal")
         }

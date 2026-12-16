@@ -72,10 +72,10 @@ A session's subagents, side chats and terminals (`Companions/`):
 - **Subagents** come off the transcript (`SessionHandle.subagents()`): a
   spawn's card opens its own transcript, read-only — the host's live doc
   while it runs, its uploaded copy once done (`TranscriptView.attachSubagent`).
-- **Side chats** are child chats: a fresh one shares its parent's host,
-  folder and agent (`CoreClient.createSideChat`; closed unused, it's
-  deleted), a fork copies the conversation through its latest reply
-  (`forkSideChat`, answered by the chat's host).
+- **Side chats** are child chats: forking a chat copies the conversation
+  through its latest reply (`forkSideChat`, answered by the chat's host).
+  Existing side chats still list and open in the companions panel; the
+  New Side Chat action was removed (issue #674).
 - **Terminals** are PTYs on the chat's host. `crates/mobile/src/terminal`
   runs the desktop's emulator and echo predictor (`crates/term`) over the
   client's resumable `TerminalLink`; Swift paints frames and sends keys.

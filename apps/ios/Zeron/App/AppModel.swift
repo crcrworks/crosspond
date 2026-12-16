@@ -1300,19 +1300,6 @@ final class AppModel {
         }
     }
 
-    /// A fresh side chat under `parentId`; nil when it couldn't be made.
-    func createSideChat(parentId: String) -> String? {
-        do {
-            let id = try client?.createSideChat(parentId: parentId)
-            if let id { freshSideChats.insert(id) }
-            refreshWorkspace()
-            return id
-        } catch {
-            NSLog("side chat failed: \(error)")
-            return nil
-        }
-    }
-
     /// Fork `sourceId` into a side chat (its host copies the conversation).
     func forkSideChat(sourceId: String) async throws -> String {
         guard let client else { throw CoreError.Closed }
