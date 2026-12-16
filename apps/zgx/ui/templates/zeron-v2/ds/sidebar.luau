@@ -479,24 +479,6 @@ return ui.component(function(props: Props): Node
 		end
 		marked:set(through)
 	end
-	-- ⌘-click (Ctrl elsewhere) adds one session or takes it away, the
-	-- open one counted in when nothing is yet; a later ⇧-click runs from
-	-- it, as a file manager's.
-	local function toggle_mark(id: string)
-		if not marked or not table.find(pickable, id) then
-			return
-		end
-		local now = table.clone(marked:peek())
-		if next(now) == nil then
-			local open = selected:peek()
-			if open and table.find(pickable, open) then
-				now[open] = true
-			end
-		end
-		now[id] = if now[id] then nil else true
-		anchor = id
-		marked:set(now)
-	end
 	-- (Reduce motion: there at once; ds/motion.)
 	local function eased(f: () -> number, how: any): any
 		return motion.tween(ui.computed(f), how)
@@ -1537,7 +1519,20 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 					return
 				end
 				if markable() and e.cmd then
-					toggle_mark(s.id)
+					-- ⌘/Ctrl-click adds one session or takes it away; the open
+					-- one counts in when nothing is yet, and the anchor follows it.
+					if marked and table.find(pickable, s.id) then
+						local now = table.clone(marked:peek())
+						if next(now) == nil then
+							local open = selected:peek()
+							if open and table.find(pickable, open) then
+								now[open] = true
+							end
+						end
+						now[s.id] = if now[s.id] then nil else true
+						anchor = s.id
+						marked:set(now)
+					end
 					return
 				end
 				unmark_all()
