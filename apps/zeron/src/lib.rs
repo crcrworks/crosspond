@@ -47,9 +47,11 @@ pub fn engine_config_from_env() -> zeron_engine::EngineConfig {
         // Cloud runner's enrolled org wins over it.
         org_id: std::env::var("ZERON_ORG_ID").ok(),
         edge_token,
-        // Direct sync's env-only decision; with no env setting, runtime
-        // assembly applies the persisted Settings toggle choice (issue #626).
-        direct: zeron_engine::direct_sync::serve_config_from_env(),
+        // Runtime assembly resolves direct sync itself: env settings win,
+        // then the persisted Settings toggle and connection kind (issue #626,
+        // #650). Passing None here keeps the persisted kind effective when
+        // ZERON_DIRECT_SYNC only enables the listener.
+        direct: None,
         // A device that works *through* a host rather than serving one
         // (issue #436 §3): the interface's Settings → Devices keeps the list,
         // and this is the string it would dial if one were named here.

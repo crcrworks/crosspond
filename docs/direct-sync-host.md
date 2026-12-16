@@ -56,6 +56,20 @@ listener OFF and Settings → Devices says the port is taken (and which port)
 rather than failing the engine; existing `direct/` pairing material is left
 untouched.
 
+Beside that switch, Settings → Devices chooses the direct-sync **connection
+type** (issue #650, stage 1: `local` or `tailscale`). `local` does not use
+Tailscale — it advertises `127.0.0.1` and binds loopback; `tailscale`
+advertises this machine's MagicDNS name and binds the tailnet address (plus
+loopback), falling back to loopback when no tailnet is up. The choice is kept as
+`"kind": "local" | "tailscale"` next to `"enabled"` in
+`<data dir>/direct-sync.json` and applies on the next start. With no kind saved,
+the automatic decision above is unchanged (Tailscale when it is running, else
+loopback). Explicit environment settings still win over the saved kind:
+`ZERON_DIRECT_SYNC_HOST` and `ZERON_DIRECT_SYNC_TAILSCALE=0` pin local
+addressing, and `ZERON_DIRECT_SYNC_BIND` decides the bind while the kind still
+decides advertise/discovery. `ZERON_DIRECT_SYNC=1` alone still allows a saved
+kind to apply.
+
 The variables are read by the **engine process** at startup. Packaged builds run
 the engine as a separate process (`zeron-engine`, started detached by the app, or
 `zeron headless`), so for a permanent host prefer `zeron headless` run with these

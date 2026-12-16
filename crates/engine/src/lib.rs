@@ -1966,7 +1966,10 @@ impl Engine {
             direct_sync::EnvDecision::Disabled => Some(false),
             direct_sync::EnvDecision::Unset => None,
         };
-        let preference = direct_sync::DirectSyncSettings::load(&config.data_dir).enabled();
+        let direct_settings = direct_sync::DirectSyncSettings::load(&config.data_dir);
+        let preference = direct_settings.enabled();
+        let preference_kind = direct_settings.kind();
+        let env_kind_override = direct_sync::env_kind_override();
         let host_book_path = direct_hosts_book::HostBook::path_for(
             &config.data_dir,
             config.direct_hosts_file.as_deref(),
@@ -1989,8 +1992,16 @@ impl Engine {
             config.direct.as_ref(),
             env_decision,
             preference,
+            preference_kind,
             role_block,
         );
+        // What Settings → Devices shows as the effective kind: the listener's
+        // resolved kind when it was configured, else the same policy applied
+        // even while direct sync is off (issue #650).
+        let effective_kind = direct_config
+            .as_ref()
+            .map(direct_sync::kind_of_config)
+            .unwrap_or_else(|| direct_sync::resolved_kind(preference_kind));
         // The listener is optional to assembly (issue #626): a port already
         // in use (another engine on this machine) leaves the runtime working
         // with direct sync OFF and the reason in `GetDirectSync`, instead of
@@ -2117,7 +2128,14 @@ impl Engine {
                 env_override,
             )
         };
-        core.set_direct_sync(status.with_preference(preference).with_env_override(env_override));
+        core.set_direct_sync(
+            status
+                .with_preference(preference)
+                .with_env_override(env_override)
+                .with_kind(Some(effective_kind))
+                .with_preference_kind(preference_kind)
+                .with_env_kind_override(env_kind_override),
+        );
         // Agents' commits credit Crosspond (always on Cloud, else per the
         // device's setting).
         core.registry
