@@ -1409,7 +1409,13 @@ return ui.component(function(props: Props): Node
 			or math.abs(g.text.right - dest.text.right) > 0.01
 			then pill_w:get()
 			else nil
-		return ComposerMotion.editor_width(g, dest, live) or "100%"
+		-- (A settled width is rounded to whole points: zgx lays the rest of the
+		-- composer out with sub-pixel rounding that can settle a hair off and
+		-- reshape the field, making the next key run the highlighter from
+		-- line 0 again in a long draft. The destination width still follows
+		-- the pane through pill_w.)
+		return ComposerMotion.editor_width(g, dest, live)
+			or if dest.text.width > 0 then math.floor(dest.text.width + 0.5) else "100%"
 	end)
 	-- Width is applied by layout, not a view binding. Project the presented
 	-- snapshot once so width/measurement metadata alone cannot wake every
