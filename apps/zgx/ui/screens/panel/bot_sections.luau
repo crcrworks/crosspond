@@ -24,6 +24,9 @@
 --   BotSections.empty_chat(b)         the chat a `+` on its row opens: the
 --                                     newest one with nothing said in it yet
 --                                     (issue #212), never its main conversation
+--   BotSections.visible_chats_of(b)   the chats its lists show: chats_of
+--                                     without the empty ones still waiting for
+--                                     their first message (issue #672)
 --
 -- Every read is the store's (`account/sessions`, `account/bot_threads`,
 -- `account/tasks`, `account/automations`), read again as the bot's rows move
@@ -375,6 +378,19 @@ function M.empty_chat(b: sessions.Bot?): sessions.Chat?
 	return newest
 end
 
+-- The bot's chats as its lists show them: `chats_of` without the chats with
+-- nothing said in them yet (issue #672). An empty chat still exists and is
+-- what `+` reuses (`empty_chat`), but it takes no row until its first message.
+function M.visible_chats_of(b: sessions.Bot): { sessions.Chat }
+	local out: { sessions.Chat } = {}
+	for _, c in M.chats_of(b) do
+		if c.empty ~= true then
+			table.insert(out, c)
+		end
+	end
+	return out
+end
+
 -- Whether a chat row is one the person talks to the bot in: the engine's
 -- `bot_kind = "chat"`, or — for a row written before a bot could own more than
 -- one chat — the chat the bot row still names as its old conversation. Never a
@@ -500,7 +516,7 @@ export type ConversationsProps = {
 function M.Conversations(props: ConversationsProps): Node
 	local listed = ui.computed(function(): { sessions.Chat }
 		local b = props.bot()
-		return if b then M.chats_of(b) else {}
+		return if b then M.visible_chats_of(b) else {}
 	end)
 	return M.card("bot-dashboard-conversations-card", {
 		M.heading("bot-dashboard-conversations", locale.s("bot_dashboard.conversations"), function(): string

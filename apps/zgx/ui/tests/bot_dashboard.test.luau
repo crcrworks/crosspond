@@ -346,13 +346,20 @@ test("the Dashboard's `+` keeps the sidebar's rule: one empty chat, however ofte
 	expect(app:state("calls")).to_contain("new_bot_chat:umi")
 	-- (Back to the Dashboard, and pressed again: the chat the first press made
 	-- has nothing said in it yet, so it is opened rather than a second one
-	-- made — issue #212, the same rule the sidebar's `+` keeps.)
+	-- made — issue #212, the same rule the sidebar's `+` keeps. The empty
+	-- chat is hidden from the Conversations list meanwhile (issue #672).)
 	app:command("router.back")
 	app:frames(30)
 	expect(app:state("shell_route_path")).to_be("/bot/umi")
+	expect(app:has("#bot-dashboard-chat-bot-umi-new-1")).to_be(false)
 	app:click("#bot-dashboard-new-chat")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	app:command("router.back")
+	app:frames(30)
+	app:command("fixture.bot_chat_used")
+	app:frames(30)
+	expect(app:has("#bot-dashboard-chat-bot-umi-new-1")).to_be(true)
 	local n, at = 0, 1
 	while true do
 		local found = (app:state("calls") :: string):find("new_bot_chat:umi", at, true)
