@@ -1206,6 +1206,9 @@ const _: () = assert!(
 /// Largest image file an agent may show with `show_image` (it rides one
 /// WebSocket message, base64-encoded, like a visual's assets).
 pub const IMAGE_MAX_BYTES: usize = 10 * 1024 * 1024;
+/// Largest audio file an inline chat player reads from a chat's folder or
+/// an upload, chunked rather than sent in one message (matches uploads' cap).
+pub const AUDIO_MAX_BYTES: usize = 32 * 1024 * 1024;
 /// Longest side, in pixels, of an image the desktop decodes for a preview;
 /// `show_image` refuses larger ones rather than publish an unviewable part.
 pub const IMAGE_MAX_SIDE: u32 = 4096;

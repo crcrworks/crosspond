@@ -151,6 +151,12 @@ zeron-plugin-guard = { path = "../../crates/plugin-guard" }
 zeron-visual-gpu = { path = "../../crates/visual-gpu" }
 # Their frames' pixel loops, optimized in debug builds too (below).
 zeron-zgx-pixels = { path = "pixels" }
+# Inline audio playback (src/audio.rs): MP3/WAV/FLAC/M4A/AAC/Ogg/AIFF decoded
+# in Rust by Symphonia, played through CPAL (in a separate helper process on
+# macOS, so the app's own coalition never holds a CoreAudio assertion: see
+# src/system_sound.rs).
+symphonia = { version = "0.6.1", features = ["mp3", "aac", "isomp4", "aiff", "alac"] }
+cpal = "=0.18.2"
 
 # The app's macOS appearance (`appearance`): the same objc2 zgx builds on.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -97,6 +97,7 @@ export type Name =
 	| "alt-arrow-up"
 	| "stop"
 	| "action-play"
+	| "pause"
 	| "action-test"
 	| "action-lint"
 	| "action-configure"

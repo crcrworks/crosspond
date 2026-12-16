@@ -1226,6 +1226,17 @@
     },
     "chat": {
       "collaboration_members": "{n, plural, one {# bot} other {# bots}}"
+    },
+    "reply_audio": {
+      "not_audio": "Not an audio file this can play",
+      "not_shown": "{name} couldn't be played",
+      "loading": "{name}, loading",
+      "play": "Play",
+      "pause": "Pause",
+      "seek": "Seek",
+      "play_named": "Play {name}",
+      "pause_named": "Pause {name}",
+      "seek_named": "Seek {name}"
     }
   },
   "settings": {

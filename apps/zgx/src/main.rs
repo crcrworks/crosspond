@@ -33,6 +33,7 @@ mod windows_install;
 mod acp_registry;
 mod agents;
 mod appshots;
+mod audio;
 mod auth;
 mod browser;
 mod browser_host;
@@ -243,6 +244,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A terminal tab's bridge (src/terminal.rs): this binary, run by zgx's
     // terminal, passing a shell's bytes to and from the engine.
     let argv: Vec<String> = std::env::args().collect();
+    if let Some((port, token)) = audio::helper_args(&argv[1..]) {
+        std::process::exit(audio::run_helper(port, token));
+    }
     if argv.get(1).map(String::as_str) == Some("terminal-bridge") {
         std::process::exit(terminal::bridge(&argv[2..]));
     }
@@ -960,6 +964,8 @@ fn script_host_at(cx: &mut WindowContext, path: PathBuf, entry: &str) -> ScriptH
         chat::install(cx, &host);
         // Holding to dictate, and Settings → Voice (src/dictation.rs).
         dictation::install(cx, &host);
+        // Inline audio playback in chats (src/audio.rs).
+        audio::install(&host);
         // Agent visuals in a transcript (src/visuals.rs).
         visuals::install(cx, &host);
         // A bot's own Dashboard script (src/dashboards.rs, issue #425).
