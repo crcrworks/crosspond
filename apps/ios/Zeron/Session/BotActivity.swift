@@ -100,6 +100,16 @@ enum BotActivityTime {
     }
 }
 
+/// Which of a bot's threads belong to one of its chats (issue #651): the
+/// threads it started from that chat, and the ones whose chip is anchored to
+/// that chat (`chipChatId`, a run's reviewer that lives under the chat doing
+/// the work but reports in the conversation turn that started the task).
+enum BotThreadFilter {
+    static func threads(_ threads: [BotThreadSummary], for chatId: String) -> [BotThreadSummary] {
+        threads.filter { $0.parentChatId == chatId || $0.chipChatId == chatId }
+    }
+}
+
 /// A bot conversation's device-local context: the tasks it holds, the child
 /// threads it started, and the workflow runs those tasks walk. These are host
 /// ledger rows read over `ListTasks` / `ListBotThreads` / `ListWorkflowRuns`
@@ -193,13 +203,13 @@ final class BotActivityStore {
             // An old engine has no ledger to answer with, and a host that is
             // away answers with nothing: either way the last rows stand.
             let tasks = try? await client.listTasks(deviceId: device, botId: botId, chatId: nil, open: true)
-            let threads = try? await client.listBotThreads(deviceId: device, botId: botId, chatId: nil)
+            let threads = try? await client.listBotThreads(deviceId: device, botId: botId, chatId: chatId)
             let runs = try? await client.listWorkflowRuns(deviceId: device, chatId: chatId, active: true)
             guard let self else { return }
             self.reading = false
             guard self.generation == generation else { return }
             if let tasks { self.snapshot.tasks = tasks }
-            if let threads { self.snapshot.threads = threads }
+            if let threads { self.snapshot.threads = BotThreadFilter.threads(threads, for: chatId) }
             if let runs {
                 self.snapshot.runs = Dictionary(runs.map { ($0.taskId, $0) }, uniquingKeysWith: { first, _ in first })
             }

@@ -36,10 +36,10 @@ struct BotRowVM: Hashable {
     /// Its conversation's last move, seconds since the epoch (0 without one).
     let lastActivity: TimeInterval
     let state: State
-    /// Its additional user-facing chats, newest first: the rows the home
-    /// tree hangs under the bot's row (ADR 0045, issue #227). The main
-    /// conversation is never one of them, and neither is a thread it
-    /// started.
+    /// Its user-facing chats — the main conversation first, then the
+    /// additional ones newest first: the rows the home tree hangs under the
+    /// bot's row (ADR 0045, issue #227, and the desktop sidebar's chat rows).
+    /// A thread it started is never one of them (ADR 0043).
     let children: [BotChildRowVM]
 
     /// Something it started waits on the person.
@@ -67,8 +67,8 @@ extension BotRowVM.State {
     }
 }
 
-/// One of a bot's additional user-facing chats, drawn as an indented row under
-/// the bot's own (issue #227, ADR 0045).
+/// One of a bot's user-facing chats — its main conversation or an additional
+/// one — drawn as an indented row under the bot's own (issue #227, ADR 0045).
 ///
 /// It carries the same row state an ordinary chat does — its title, what it is
 /// doing, whether it is unseen, how many threads it runs — but it is the bot's
@@ -235,26 +235,32 @@ enum BotRows {
         )
     }
 
-    /// The bot's additional user-facing chats, newest first: the rows the
-    /// home tree draws under its row (issue #227, ADR 0045).
+    /// The bot's user-facing chats — its main conversation first, then the
+    /// additional ones newest first: the rows the home tree draws under its
+    /// row (issue #227, ADR 0045; issue #651 puts the main conversation here
+    /// too, as the desktop sidebar does).
     ///
-    /// The main conversation is the bot's row itself, so it is never one of
-    /// these, and a thread the bot started is never a row at all (ADR 0043).
-    /// The order is the chats' own: last activity, newest first, then id —
-    /// the same rule the Chats list uses, so no second grouping rule exists.
-    /// An archived chat is not one of these: like the desktop tree, the branch
-    /// reads only chats still in play (it stays reachable from Archived).
+    /// A thread the bot started is never a row at all (ADR 0043). The order
+    /// after the main conversation is the chats' own: last activity, newest
+    /// first, then id — the same rule the Chats list uses, so no second
+    /// grouping rule exists. An archived chat is not one of these: like the
+    /// desktop tree, the branch reads only chats still in play (it stays
+    /// reachable from Archived).
     static func children(of input: BotRowInput, chats: [BotChatRow]) -> [BotChildRowVM] {
         let candidates = chats.filter { chat in
             chat.botId == input.botId
                 && chat.isBotUserChat
-                && !chat.isBotConversation
                 && !chat.archived
-                && chat.id != input.conversationChatId
+        }
+        let isMain: (BotChatRow) -> Bool = { chat in
+            chat.isBotConversation || chat.id == input.conversationChatId
         }
         return candidates
             .sorted { a, b in
-                a.activity.lastActivity == b.activity.lastActivity
+                let am = isMain(a)
+                let bm = isMain(b)
+                if am != bm { return am }
+                return a.activity.lastActivity == b.activity.lastActivity
                     ? a.id < b.id
                     : a.activity.lastActivity > b.activity.lastActivity
             }

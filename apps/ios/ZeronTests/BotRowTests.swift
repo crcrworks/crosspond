@@ -131,10 +131,10 @@ final class BotRowTests: XCTestCase {
 
     // MARK: Tree (issue #227)
 
-    /// Only the additional user-facing chats hang under a bot: not its main
-    /// conversation (its row), not a thread it started (never a row), not an
-    /// ordinary chat and not another bot's.
-    func testAdditionalChatsHangUnderTheirBot() {
+    /// A bot's user-facing chats hang under its row, the main conversation
+    /// first, then the additional ones; a thread it started is never a row,
+    /// nor an ordinary chat or another bot's (issue #227, #651).
+    func testUserChatsHangUnderTheirBotWithTheMainConversationFirst() {
         let chats = [
             chat("chat_main", userChat: true, main: true),
             chat("chat_second", userChat: true, activity: BotActivity(lastActivity: 10)),
@@ -143,15 +143,30 @@ final class BotRowTests: XCTestCase {
             chat("chat_other_bot", bot: "bot_2", userChat: true),
         ]
         let row = BotRows.row(input(), chats: chats)
-        XCTAssertEqual(row.children.map(\.id), ["chat_second"])
+        XCTAssertEqual(row.children.map(\.id), ["chat_main", "chat_second"])
     }
 
-    /// The main conversation is the bot's row even if the id it is matched
-    /// by is missing: its classification alone keeps it out of the branch.
-    func testMainConversationIsNeverAChildRow() {
+    /// The main conversation is a child row even when only its classification
+    /// names it (the id it is matched by may not have arrived yet).
+    func testMainConversationIsAChildRow() {
         let chats = [chat("chat_main", userChat: true, main: true)]
         let row = BotRows.row(input(conversationChatId: nil), chats: chats)
-        XCTAssertTrue(row.children.isEmpty)
+        XCTAssertEqual(row.children.map(\.id), ["chat_main"])
+    }
+
+    /// The main conversation's row reads what is happening: its own state,
+    /// and how many threads it is running underneath it.
+    func testMainConversationRowCarriesItsStateAndThreads() {
+        let chats = [
+            chat("chat_main", userChat: true, main: true, activity: BotActivity(working: true, lastActivity: 10)),
+            chat("chat_thread", thread: true, parent: "chat_main", activity: BotActivity(working: true, lastActivity: 20)),
+        ]
+        let row = BotRows.row(input(), chats: chats)
+        let main = row.children.first
+        XCTAssertEqual(main?.id, "chat_main")
+        XCTAssertEqual(main?.state, .working)
+        XCTAssertEqual(main?.stateLabel, "Working")
+        XCTAssertEqual(main?.subline, "zeron @ MacBook Pro · 1 thread")
     }
 
     /// Newest first, then by id: the same rule the Chats list uses, so no
@@ -225,7 +240,7 @@ final class BotRowTests: XCTestCase {
         ]
         let row = BotRows.row(input(), chats: chats)
         XCTAssertEqual(row.state, .needsInput)
-        XCTAssertEqual(row.children.count, 2)
+        XCTAssertEqual(row.children.count, 3)
     }
 
     /// A working additional chat makes the bot at work, but the row's "N
@@ -250,7 +265,7 @@ final class BotRowTests: XCTestCase {
             chat("chat_thread", thread: true, parent: "chat_main", activity: BotActivity(working: true)),
         ]
         let row = BotRows.row(input(threads: [thread("running", chat: "chat_thread")]), chats: chats)
-        XCTAssertTrue(row.children.isEmpty)
+        XCTAssertEqual(row.children.map(\.id), ["chat_main"], "its main conversation is a child; the thread is not")
         XCTAssertEqual(row.state, .working)
     }
 
@@ -307,6 +322,21 @@ final class BotRowTests: XCTestCase {
         XCTAssertFalse(cell.newConversationButton.isEnabled)
         cell.newConversationButton.sendActions(for: .touchUpInside)
         XCTAssertEqual(pressed, 0)
+    }
+
+    // MARK: Chat row icon (issue #651)
+
+    /// A bot chat row carries the chat-round icon at its lead, after the
+    /// branch arm and before its title.
+    func testBotChildRowHasALeadIcon() {
+        let cell = BotChildCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotChildCell.height))
+        let vm = BotRows.row(input(), chats: [chat("chat_main", userChat: true, main: true)]).children[0]
+        cell.configure(vm, last: true)
+        cell.layoutIfNeeded()
+        XCTAssertNotNil(cell.chatIcon.image)
+        XCTAssertEqual(cell.chatIcon.accessibilityIdentifier, "bot-chat-icon")
+        XCTAssertGreaterThanOrEqual(cell.chatIcon.frame.minX, BotChildCell.branchX + 9.0)
+        XCTAssertLessThan(cell.chatIcon.frame.maxX, cell.bounds.width)
     }
 
     // MARK: Words

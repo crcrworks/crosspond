@@ -1,14 +1,15 @@
 import UIKit
 
-/// One of a bot's additional chats, hung under the bot's own row (issue #227,
-/// ADR 0045): indented by 28pt with a hairline branch from the bot's avatar,
-/// two lines — its title and where it runs (and the threads it has under way)
-/// — and, at the trailing edge, what it is doing and the one count that needs
-/// the person.
+/// One of a bot's chats — its main conversation or an additional one — hung
+/// under the bot's own row (issue #227, ADR 0045): indented by 28pt with a
+/// hairline branch from the bot's avatar, a chat-round icon at its lead (the
+/// desktop bot chat row's `chat-round-line`, issue #651), two lines — its
+/// title and where it runs (and the threads it has under way) — and, at the
+/// trailing edge, what it is doing and the one count that needs the person.
 ///
 ///   [AT]  Atlas  @atlas ··················· Input
-///    │    Audit #141 の残り ·················· (1)
-///    └    zeron @ MacBook Pro · 1 thread
+///    │    [bubble] Audit #141 の残り ········· (1)
+///    └            zeron @ MacBook Pro · 1 thread
 ///
 /// Laid out by hand like `BotCell` and `SessionCell` (fixed height, no Auto
 /// Layout solving), so a bot's tree costs the same to scroll as the chats
@@ -22,6 +23,8 @@ final class BotChildCell: UICollectionViewListCell {
     static let indent: CGFloat = 28
 
     private let branch = BranchLineView()
+    /// The chat-round icon at the row's lead (desktop `chat-round-line`).
+    let chatIcon = UIImageView()
     private let title = FadingLabel()
     private let subline = FadingLabel()
     private let state = UILabel()
@@ -39,7 +42,15 @@ final class BotChildCell: UICollectionViewListCell {
         title.textColor = Palette.text
         subline.textColor = Palette.tertiary
         state.textAlignment = .right
-        for v in [branch, title, subline, state, glyph, badge] as [UIView] { contentView.addSubview(v) }
+        chatIcon.image = UIImage(
+            systemName: "bubble.left",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+        )
+        chatIcon.tintColor = Palette.tertiary
+        chatIcon.contentMode = .center
+        chatIcon.isAccessibilityElement = false
+        chatIcon.accessibilityIdentifier = "bot-chat-icon"
+        for v in [branch, chatIcon, title, subline, state, glyph, badge] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
@@ -108,7 +119,7 @@ final class BotChildCell: UICollectionViewListCell {
         // An offline host's chats step back like its bot's row: last words,
         // nothing that reads as live.
         let dim: CGFloat = vm.state == .offline ? 0.5 : 1
-        [title, subline, state, glyph, badge].forEach { $0.alpha = dim }
+        [chatIcon, title, subline, state, glyph, badge].forEach { $0.alpha = dim }
 
         accessibilityLabel = [vm.title, vm.subline, corner.word, vm.badge.map { "\($0.count)" }]
             .compactMap { $0 }.joined(separator: ", ")
@@ -124,7 +135,10 @@ final class BotChildCell: UICollectionViewListCell {
         let right: CGFloat = 20
         branch.frame = CGRect(x: Self.branchX - 0.5, y: 0, width: 9.5, height: b.height)
 
+        let iconSide = (14 * k).rounded()
+        let iconGap = (6 * k).rounded()
         let textX = left + Self.indent
+        let labelX = textX + iconSide + iconGap
         let titleH = (20 * k).rounded()
         let subH = (16 * k).rounded()
         let blockH = titleH + subH
@@ -152,9 +166,10 @@ final class BotChildCell: UICollectionViewListCell {
             let w = ceil(badge.intrinsicContentSize.width)
             badge.frame = CGRect(x: b.width - right - w, y: badgeTop, width: w, height: badgeSide)
         }
+        chatIcon.frame = CGRect(x: textX, y: top + ((blockH - iconSide) / 2).rounded(), width: iconSide, height: iconSide)
         let textRight = columnX - 10
-        title.frame = CGRect(x: textX, y: top, width: max(0, textRight - textX), height: titleH)
-        subline.frame = CGRect(x: textX, y: top + titleH, width: max(0, textRight - textX), height: subH)
+        title.frame = CGRect(x: labelX, y: top, width: max(0, textRight - labelX), height: titleH)
+        subline.frame = CGRect(x: labelX, y: top + titleH, width: max(0, textRight - labelX), height: subH)
     }
 }
 

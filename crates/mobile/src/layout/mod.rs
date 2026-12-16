@@ -28,7 +28,7 @@ use zeron_text::WidthCache;
 
 use display::{DisplayBuilder, MathFace, RowDisplay};
 use markdown::{Ctx, MathFailures, MathSettings, Px};
-pub use rows::{PendingUser, RowKind, TranscriptInput};
+pub use rows::{PendingUser, RowKind, ThreadChip, TranscriptInput};
 use rows::{Gap, Placed, RowBuilder, RowCore, place_row};
 pub use style::{FaceRole, StyleDesc};
 use style::Typography;
@@ -389,12 +389,20 @@ pub struct TranscriptView {
     /// The followed session and its client, to read again when the
     /// workspace changes (`workspace_changed`).
     followed: Mutex<Option<(Arc<crate::client_ffi::CoreClient>, zeron_client::SessionHandle)>>,
+    /// The threads whose chips the open chat may draw, from the host's
+    /// ledger (`ListBotThreads`). Held beside the snapshot so a session
+    /// update never drops them.
+    threads: Arc<Mutex<Vec<ThreadChip>>>,
     visuals: Arc<crate::visual::VisualHub>,
 }
 
 /// A session snapshot as layout input, with the workspace as it stands (for
 /// the chats its rows name: agent messages' senders, delegated chats' state).
-fn session_input(snap: &zeron_client::SessionSnapshot, client: &crate::client_ffi::CoreClient) -> TranscriptInput {
+fn session_input(
+    snap: &zeron_client::SessionSnapshot,
+    client: &crate::client_ffi::CoreClient,
+    threads: Vec<ThreadChip>,
+) -> TranscriptInput {
     TranscriptInput {
         entries: snap.transcript_messages(),
         pending: snap
@@ -412,6 +420,8 @@ fn session_input(snap: &zeron_client::SessionSnapshot, client: &crate::client_ff
         // The chat row's bot: `Some` makes this the bot's own conversation,
         // where turns group by speaker and machinery folds backstage.
         bot_id: client.client().workspace().session(&snap.chat_id).and_then(|row| row.bot_id.clone()),
+        chat_id: Some(snap.chat_id.clone()),
+        threads,
     }
 }
 
@@ -429,6 +439,8 @@ impl zeron_client::SubagentSink for SubagentInput {
             streaming: live,
             workspace: None,
             bot_id: None,
+            chat_id: None,
+            threads: Vec::new(),
         };
         let _ = self.0.lock().unwrap().send(Msg::Input(input));
     }
@@ -453,6 +465,7 @@ impl TranscriptView {
         ));
         let worker_shared = shared.clone();
         let worker_visuals = visuals.clone();
+        let threads = Arc::new(Mutex::new(Vec::new()));
         thread::Builder::new()
             .name("zeron-layout".into())
             // Math layout recurses per nesting level; a debug build needs
@@ -466,6 +479,7 @@ impl TranscriptView {
             watch: Mutex::new(None),
             subagent: Mutex::new(None),
             followed: Mutex::new(None),
+            threads,
             visuals,
         })
     }
@@ -494,8 +508,10 @@ impl TranscriptView {
         let tx = Mutex::new(self.tx.lock().unwrap().clone());
         // Agent messages' senders, by their live titles (read per snapshot).
         let workspace = client.clone();
+        let threads = self.threads.clone();
         let guard = handle.watch(move |snap| {
-            let _ = tx.lock().unwrap().send(Msg::Input(session_input(&snap, &workspace)));
+            let chips = threads.lock().unwrap().clone();
+            let _ = tx.lock().unwrap().send(Msg::Input(session_input(&snap, &workspace, chips)));
         });
         *self.watch.lock().unwrap() = Some(guard);
         *self.followed.lock().unwrap() = Some((client, handle));
@@ -510,7 +526,22 @@ impl TranscriptView {
         let Some((client, handle)) = self.followed.lock().unwrap().clone() else {
             return;
         };
-        self.send(Msg::Input(session_input(&handle.snapshot(), &client)));
+        let chips = self.threads.lock().unwrap().clone();
+        self.send(Msg::Input(session_input(&handle.snapshot(), &client, chips)));
+    }
+
+    /// The threads whose chips belong in this transcript, read by the app
+    /// from the host's ledger (`ListBotThreads`) for the open chat. The app
+    /// scopes them to the chat (parent or `chipChatId`); rows rebuild on the
+    /// next frame so a thread's state moves in place.
+    pub fn set_bot_threads(&self, threads: Vec<crate::client_ffi::BotThreadSummary>) {
+        let chips: Vec<ThreadChip> = threads.iter().map(thread_chip_from_summary).collect();
+        *self.threads.lock().unwrap() = chips;
+        let followed = self.followed.lock().unwrap().clone();
+        if let Some((client, handle)) = followed {
+            let chips = self.threads.lock().unwrap().clone();
+            self.send(Msg::Input(session_input(&handle.snapshot(), &client, chips)));
+        }
     }
 
     /// Follow a subagent's transcript, read-only: `doc_id` (spawned in
@@ -619,6 +650,22 @@ pub(crate) fn debug_input(entries: Vec<DebugEntry>, working: bool) -> Transcript
         streaming: working,
         workspace: None,
         bot_id: None,
+        chat_id: None,
+        threads: Vec::new(),
+    }
+}
+
+fn thread_chip_from_summary(t: &crate::client_ffi::BotThreadSummary) -> ThreadChip {
+    ThreadChip {
+        thread_id: t.thread_id.clone(),
+        parent_chat_id: t.parent_chat_id.clone(),
+        parent_turn_id: t.parent_turn_id.clone(),
+        chip_chat_id: t.chip_chat_id.clone(),
+        chip_turn_id: t.chip_turn_id.clone(),
+        child_chat_id: t.child_chat_id.clone(),
+        title: t.title.clone(),
+        brief: t.brief.clone(),
+        status: t.status.clone(),
     }
 }
 

@@ -60,6 +60,12 @@ pub struct BotThreadSummary {
     /// The turn of that conversation that started it.
     #[serde(default)]
     pub parent_turn_id: String,
+    /// Where the transcript draws this thread's chip, when that is not the
+    /// parent turn above (issue #352). Absent reads as the spawn's own place.
+    #[serde(default)]
+    pub chip_chat_id: Option<String>,
+    #[serde(default)]
+    pub chip_turn_id: Option<String>,
     /// The child chat — the thread itself.
     pub child_chat_id: String,
     pub device_id: String,
@@ -71,13 +77,25 @@ pub struct BotThreadSummary {
     pub harness: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Wire effort (`xhigh`), when the thread was given its own.
+    #[serde(default)]
+    pub reasoning: Option<String>,
     /// The linked project it worked in; `None` = the bot's home.
     #[serde(default)]
     pub workspace: Option<BotThreadWorkspaceRow>,
+    /// The subbot this thread runs as, when one more specific than the bot's
+    /// default worker was named at birth.
+    #[serde(default)]
+    pub subbot_id: Option<String>,
     /// Wire status: `queued`, `running`, `awaitingInput`, `completed`,
     /// `failed`, `cancelled`.
     pub status: String,
+    /// The message id of the turn the child was started with.
+    #[serde(default)]
+    pub message_id: String,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub settled_at: Option<DateTime<Utc>>,
     /// The turn queued for the result, once it was.
@@ -672,11 +690,12 @@ mod tests {
             "threads": [{
                 "threadId": "thread-1", "botId": "ada",
                 "parentChatId": "chat-ada", "parentTurnId": "turn-7",
+                "chipChatId": "chat-ada", "chipTurnId": "turn-3",
                 "childChatId": "chat-work", "deviceId": "mac",
                 "title": "Fix the parser", "brief": "Fix the failing parser test.",
-                "harness": "claude-code", "model": "opus-4",
+                "harness": "claude-code", "model": "opus-4", "reasoning": "xhigh",
                 "workspace": { "spaceId": "pond", "name": "pond", "path": "/tmp/pond" },
-                "status": "running", "messageId": "m-1",
+                "subbotId": "sub-review", "status": "running", "messageId": "m-1",
                 "createdAt": "2026-11-30T00:00:00Z",
                 "updatedAt": "2026-11-30T00:01:00Z",
                 "settledAt": null, "resultTurnId": null
@@ -687,6 +706,19 @@ mod tests {
         let row = &rows[0];
         assert_eq!(row.child_chat_id, "chat-work");
         assert_eq!(row.parent_turn_id, "turn-7");
+        assert_eq!(row.chip_chat_id.as_deref(), Some("chat-ada"));
+        assert_eq!(row.chip_turn_id.as_deref(), Some("turn-3"));
+        assert_eq!(row.reasoning.as_deref(), Some("xhigh"));
+        assert_eq!(row.subbot_id.as_deref(), Some("sub-review"));
+        assert_eq!(row.message_id, "m-1");
+        assert_eq!(
+            row.updated_at,
+            Some(
+                DateTime::parse_from_rfc3339("2026-11-30T00:01:00Z")
+                    .unwrap()
+                    .with_timezone(&Utc)
+            )
+        );
         assert_eq!(row.status, "running");
         assert_eq!(row.harness.as_deref(), Some("claude-code"));
         assert_eq!(
@@ -694,6 +726,28 @@ mod tests {
             Some("pond")
         );
         assert!(row.result_turn_id.is_none());
+
+        // An older host that does not send these fields still decodes: the
+        // additive fields default rather than failing the whole list.
+        let old = json!({
+            "threads": [{
+                "threadId": "thread-2", "botId": "ada",
+                "parentChatId": "chat-ada", "parentTurnId": "turn-7",
+                "childChatId": "chat-old", "deviceId": "mac",
+                "title": "Old thread", "status": "completed",
+                "createdAt": "2026-11-29T00:00:00Z",
+                "futureField": "ignored"
+            }]
+        });
+        let rows: Vec<BotThreadSummary> =
+            decode_list(methods::LIST_BOT_THREADS, "threads", old).unwrap();
+        let row = &rows[0];
+        assert!(row.chip_chat_id.is_none());
+        assert!(row.chip_turn_id.is_none());
+        assert!(row.reasoning.is_none());
+        assert!(row.subbot_id.is_none());
+        assert_eq!(row.message_id, "");
+        assert!(row.updated_at.is_none());
     }
 
     #[test]
