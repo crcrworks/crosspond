@@ -4230,13 +4230,21 @@ fn queued_attachment(path: &str) -> Value {
     let image = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".bmp", ".tiff"]
         .iter()
         .any(|e| lower.ends_with(e));
+    let audio = !image && is_audio_name(&lower);
+    let kind = if image {
+        "image"
+    } else if audio {
+        "audio"
+    } else {
+        "file"
+    };
     let mut fields = vec![
         ("path", Value::from(path)),
         ("name", Value::from(name)),
-        ("kind", Value::from(if image { "image" } else { "file" })),
+        ("kind", Value::from(kind)),
         ("on_host", Value::Bool(true)),
     ];
-    if image && !path.starts_with("pending://") {
+    if (image || audio) && !path.starts_with("pending://") {
         fields.push(("src", Value::from(path)));
     }
     Value::record(fields)
@@ -5119,11 +5127,19 @@ fn attachments_value(paths: &[String]) -> Value {
                     .and_then(|n| n.to_str())
                     .unwrap_or(p);
                 let image = is_image(p);
+                let audio = !image && is_audio(p);
+                let kind = if image {
+                    "image"
+                } else if audio {
+                    "audio"
+                } else {
+                    "file"
+                };
                 let mut fields = vec![
-                    ("kind", Value::from(if image { "image" } else { "file" })),
+                    ("kind", Value::from(kind)),
                     ("name", Value::from(name)),
                 ];
-                if image {
+                if image || audio {
                     fields.push(("src", Value::from(p.as_str())));
                 }
                 Value::record(fields)
@@ -5140,6 +5156,18 @@ fn is_image(path: &str) -> bool {
     [".png", ".jpg", ".jpeg", ".webp"]
         .iter()
         .any(|e| lower.ends_with(e))
+}
+
+/// An audio file the inline player can read (the formats zgx's audio service
+/// decodes: src/audio.rs).
+fn is_audio_name(lower: &str) -> bool {
+    [".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".oga", ".aiff", ".aif"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+}
+
+fn is_audio(path: &str) -> bool {
+    is_audio_name(&path.to_ascii_lowercase())
 }
 
 // -- the transcript -----------------------------------------------------------

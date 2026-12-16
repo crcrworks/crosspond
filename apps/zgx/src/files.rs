@@ -42,6 +42,16 @@
 //!                                  a picture sent with a message in a chat on
 //!                                  another device, read from there
 //!                                  (`ReadAttachmentChunk`): { src, size }
+//!   files.chat_audio { target, path }
+//!                                  audio a reply names (`![…](path)`), read
+//!                                  through the engine from strictly inside
+//!                                  the chat's folder on its device
+//!                                  (`ReadChatAudioChunk`): { src, size } (a
+//!                                  cached file here, named by its bytes' hash)
+//!   files.audio_attachment { target, path }
+//!                                  audio sent with a message on another device,
+//!                                  read from there (`ReadAttachmentChunk`):
+//!                                  { src, size }
 //!   files.search_content { target, query, limit?, per_file? }
 //!                                  lines holding `query`, best first: {
 //!                                  matches = { { path, line, column, text,
@@ -203,6 +213,16 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.async_action("files.attachment", move |arg| {
         let f = f.clone();
         async move { f.attachment(arg).await }
+    });
+    let f = files.clone();
+    host.async_action("files.chat_audio", move |arg| {
+        let f = f.clone();
+        async move { f.chat_audio(arg).await }
+    });
+    let f = files.clone();
+    host.async_action("files.audio_attachment", move |arg| {
+        let f = f.clone();
+        async move { f.audio_attachment(arg).await }
     });
     let f = files.clone();
     host.async_action("files.image", move |arg| {
@@ -409,6 +429,9 @@ const IMAGE_CHUNK: usize = 384 * 1024;
 /// shipping app's attachments' (crates/ui attachments.rs
 /// `MAX_ATTACHMENT_BYTES`), so any picture sent from it shows.
 const PICTURE_MAX: usize = 24 * 1024 * 1024;
+/// The most of an audio file read from another device: the engine's
+/// `AUDIO_MAX_BYTES` and the uploads cap.
+const AUDIO_MAX: usize = 32 * 1024 * 1024;
 
 /// Where images read from other devices are kept: the app's own data
 /// folder, never the system's shared temporary one (on Linux anyone's,
@@ -430,25 +453,53 @@ struct PictureRead {
     bytes: Vec<u8>,
     mime: String,
     offset: u64,
+    /// Audio rather than a picture (its mime types, cap and words).
+    audio: bool,
 }
 
 impl PictureRead {
-    /// One chunk taken: `Ok(true)` once the picture is whole.
+    /// A read of audio (`ReadChatAudioChunk` / `ReadAttachmentChunk`).
+    fn audio() -> Self {
+        Self { audio: true, ..Self::default() }
+    }
+
+    /// One chunk taken: `Ok(true)` once the file is whole.
     fn take(&mut self, chunk: &Json) -> Result<bool, String> {
         use base64::Engine as _;
         let mime = chunk["mimeType"].as_str().unwrap_or("");
-        if !matches!(mime, "image/png" | "image/jpeg" | "image/webp" | "image/gif")
-            || (!self.mime.is_empty() && self.mime != mime)
-        {
-            return Err("That isn't a picture this can show.".into());
+        let known = if self.audio {
+            matches!(
+                mime,
+                "audio/mpeg" | "audio/wav" | "audio/flac" | "audio/mp4" | "audio/aac" | "audio/ogg" | "audio/aiff"
+            )
+        } else {
+            matches!(mime, "image/png" | "image/jpeg" | "image/webp" | "image/gif")
+        };
+        if !known || (!self.mime.is_empty() && self.mime != mime) {
+            return Err(if self.audio {
+                "That isn't an audio file this can play.".into()
+            } else {
+                "That isn't a picture this can show.".into()
+            });
         }
         mime.clone_into(&mut self.mime);
         let data = base64::engine::general_purpose::STANDARD
             .decode(chunk["data"].as_str().unwrap_or(""))
-            .map_err(|_| "The image came back garbled.".to_string())?;
+            .map_err(|_| {
+                if self.audio {
+                    "The audio came back garbled.".to_string()
+                } else {
+                    "The image came back garbled.".to_string()
+                }
+            })?;
         self.bytes.extend_from_slice(&data);
-        if self.bytes.len() > PICTURE_MAX {
-            return Err("The image is too large to show.".into());
+        let limit = if self.audio { AUDIO_MAX } else { PICTURE_MAX };
+        if self.bytes.len() > limit {
+            return Err(if self.audio {
+                "The audio is too large to play.".into()
+            } else {
+                "The image is too large to show.".into()
+            });
         }
         if chunk["done"].as_bool().unwrap_or(false) {
             return Ok(true);
@@ -456,7 +507,11 @@ impl PictureRead {
         // (A chunk that brings nothing, or doesn't move on, would never end.)
         let next = chunk["nextOffset"].as_u64().unwrap_or(0);
         if data.is_empty() || next <= self.offset {
-            return Err("The image changed while it was read.".into());
+            return Err(if self.audio {
+                "The audio changed while it was read.".into()
+            } else {
+                "The image changed while it was read.".into()
+            });
         }
         self.offset = next;
         Ok(false)
@@ -493,6 +548,13 @@ fn keep_image(hash: &str, mime: &str, bytes: &[u8]) -> Result<std::path::PathBuf
         "image/svg+xml" => "svg",
         "image/bmp" => "bmp",
         "image/tiff" => "tiff",
+        "audio/mpeg" => "mp3",
+        "audio/wav" => "wav",
+        "audio/flac" => "flac",
+        "audio/mp4" => "m4a",
+        "audio/aac" => "aac",
+        "audio/ogg" => "ogg",
+        "audio/aiff" => "aiff",
         _ => "img",
     };
     let file = dir.join(format!("{name}.{ext}"));
@@ -885,12 +947,29 @@ impl Files {
     /// transcript thumbnails: only the uploads there and the chats' folders),
     /// kept here as `chat_image`'s are.
     async fn attachment(&self, arg: Value) -> Result<Value, String> {
-        self.picture(arg, "ReadAttachmentChunk").await
+        self.media(arg, "ReadAttachmentChunk", false).await
+    }
+
+    /// Audio a reply names: read through the engine from strictly inside the
+    /// chat's folder (`ReadChatAudioChunk`), kept here by its bytes' hash.
+    async fn chat_audio(&self, arg: Value) -> Result<Value, String> {
+        self.media(arg, "ReadChatAudioChunk", true).await
+    }
+
+    /// Audio sent with a message in a chat on another device, read from there
+    /// (`ReadAttachmentChunk`), kept here as `chat_audio`'s is.
+    async fn audio_attachment(&self, arg: Value) -> Result<Value, String> {
+        self.media(arg, "ReadAttachmentChunk", true).await
     }
 
     /// A picture's bytes, a chunk at a time by `method`, kept as a file here
-    /// named by a hash of them: `{ src, size }`.
+    /// named by a hash of them: `{ src, size }`. (Audio the same, with its own
+    /// types and cap.)
     async fn picture(&self, arg: Value, method: &str) -> Result<Value, String> {
+        self.media(arg, method, false).await
+    }
+
+    async fn media(&self, arg: Value, method: &str, audio: bool) -> Result<Value, String> {
         use std::hash::{Hash, Hasher};
         let mut params = self.params(arg.field("target")).await?;
         if !params.contains_key("chatId") {
@@ -902,10 +981,14 @@ impl Files {
         }
         let path = text(arg.field("path"));
         if !host_absolute(&path) {
-            return Err("That picture isn't a path on the chat's device.".into());
+            return Err(if audio {
+                "That audio file isn't a path on the chat's device.".into()
+            } else {
+                "That picture isn't a path on the chat's device.".into()
+            });
         }
         params.insert("path".into(), Json::String(path));
-        let mut read = PictureRead::default();
+        let mut read = if audio { PictureRead::audio() } else { PictureRead::default() };
         loop {
             params.insert("offset".into(), json!(read.offset));
             let chunk = self.call(method, params.clone()).await?;

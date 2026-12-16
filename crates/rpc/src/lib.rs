@@ -1350,6 +1350,10 @@ pub mod methods {
     /// One chunk of an image an agent's reply names in Markdown
     /// (`![alt](path)`), read only from inside that chat's working folder.
     pub const READ_CHAT_IMAGE_CHUNK: &str = "ReadChatImageChunk";
+    /// One chunk of an audio file a reply names in Markdown (`![alt](path)`)
+    /// or a sent audio attachment, read only from that chat's working folder
+    /// (or, for an attachment, the uploads dir).
+    pub const READ_CHAT_AUDIO_CHUNK: &str = "ReadChatAudioChunk";
     /// Store an agent's HTML page and show it inline in that chat's live
     /// turn (`show_visual`). Local only: the calling agent runs on this device.
     pub const PUBLISH_VISUAL: &str = "PublishVisual";

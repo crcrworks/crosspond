@@ -11,6 +11,7 @@ local Annotation = require("@ds/annotation")
 local ChatLinks = require("@app/screens/chat/chat_links")
 local AttachmentMentions = require("@ds/attachment_mentions")
 local ComposerAtoms = require("@ds/composer_atoms")
+local Audio = require("@app/screens/chat/audio")
 
 local M = {}
 
@@ -210,10 +211,12 @@ end
 function M.shown(p: Pack): { any }
 	local out = {}
 	for _, a in p.attachments do
+		local audio = a.kind == "audio" or (type(a.path) == "string" and Audio.is_audio(a.name or a.path))
+		local whole = type(a.path) == "string" and Audio.whole(a.path)
 		table.insert(out, {
-			kind = if a.kind == "image" then "image" else "file",
+			kind = if a.kind == "image" then "image" elseif audio then "audio" else "file",
 			name = a.name,
-			src = if a.kind == "image" then a.path else nil,
+			src = if a.kind == "image" then a.path elseif audio and whole then a.path else nil,
 		})
 	end
 	-- And each passage it carries, as a chip (as the host's copy shows

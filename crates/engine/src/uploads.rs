@@ -19,6 +19,8 @@
 //!
 //! `read_chat_image_chunk` serves the images an agent's reply names in
 //! Markdown, under a narrower jail: one chat's working folder only.
+//! `read_chat_audio_chunk` serves audio files (MP3, WAV, FLAC, M4A, AAC,
+//! Ogg, AIFF) under the same jail and signature checks.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -478,15 +480,15 @@ impl Uploads {
             return Err(EngineError::Other("Attachment is too large".into()));
         }
         // Files the user attached themselves read back whatever their type (a
-        // queued message restores them for editing); other roots stay image-only.
+        // queued message restores them for editing); other roots stay image-only
+        // (audio attachments live in the uploads dir; reply audio goes through
+        // `read_chat_audio_chunk`).
+        let in_uploads = std::fs::canonicalize(&self.inner.dir)
+            .is_ok_and(|uploads| resolved.starts_with(uploads));
         let mime_type = match mime_by_ext(&resolved) {
-            Some(mime) => mime,
-            None if std::fs::canonicalize(&self.inner.dir)
-                .is_ok_and(|uploads| resolved.starts_with(uploads)) =>
-            {
-                "application/octet-stream"
-            }
-            None => {
+            Some(mime) if !is_audio_mime(mime) || in_uploads => mime,
+            _ if in_uploads => "application/octet-stream",
+            _ => {
                 return Err(EngineError::Other(
                     "Attachment is not a supported image".into(),
                 ));
@@ -656,6 +658,54 @@ pub fn read_chat_image_chunk(
     })
 }
 
+/// One chunk of an audio file an agent's reply names in Markdown
+/// (`![alt](path)`), read from strictly inside `root`, the chat's working
+/// folder as configured, with no link on the way. Only an MP3, WAV, FLAC,
+/// M4A, AAC, Ogg or AIFF file by its extension AND first bytes, of at most
+/// [`zeron_proto::AUDIO_MAX_BYTES`].
+pub fn read_chat_audio_chunk(
+    path: &str,
+    offset: u64,
+    root: &Path,
+) -> Result<AttachmentChunk, EngineError> {
+    use std::io::{Read, Seek};
+    let refused = |why: &str| EngineError::Other(why.into());
+    let resolved = jail_without_links(path, root)
+        .ok_or_else(|| refused("Audio is outside the chat's folder, or behind a link"))?;
+    let meta = std::fs::metadata(&resolved)?;
+    if !meta.is_file() {
+        return Err(refused("Audio is not a file"));
+    }
+    if meta.len() > zeron_proto::AUDIO_MAX_BYTES as u64 {
+        return Err(refused("Audio is too large"));
+    }
+    let mime_type = mime_by_ext(&resolved)
+        .filter(|mime| is_audio_mime(mime))
+        .ok_or_else(|| refused("Not an MP3, WAV, FLAC, M4A, AAC, Ogg, or AIFF audio file"))?;
+    let mut file = std::fs::File::open(&resolved)?;
+    let mut head = Vec::with_capacity(16);
+    (&mut file).take(16).read_to_end(&mut head)?;
+    if audio_signature(&head) != Some(mime_type) {
+        return Err(refused("Audio content doesn't match its name"));
+    }
+    let size = meta.len();
+    let start = offset.min(size);
+    let next_offset = (start + READ_CHUNK_BYTES).min(size);
+    file.seek(std::io::SeekFrom::Start(start))?;
+    let mut buf = Vec::with_capacity((next_offset - start) as usize);
+    file.take(next_offset - start).read_to_end(&mut buf)?;
+    Ok(AttachmentChunk {
+        name: resolved
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "audio".into()),
+        mime_type: mime_type.to_string(),
+        data: BASE64.encode(&buf),
+        next_offset,
+        done: next_offset >= size,
+    })
+}
+
 /// An absolute local path's components with `.`/`..` resolved WITHOUT
 /// touching the filesystem. `None` for relative or drive-relative paths and
 /// for any Windows prefix but a drive letter (UNC, `\\.\` devices, verbatim
@@ -767,7 +817,57 @@ fn mime_by_ext(path: &Path) -> Option<&'static str> {
         "tif" | "tiff" => Some("image/tiff"),
         "avif" => Some("image/avif"),
         "heic" => Some("image/heic"),
+        "mp3" => Some("audio/mpeg"),
+        "wav" => Some("audio/wav"),
+        "flac" => Some("audio/flac"),
+        "m4a" => Some("audio/mp4"),
+        "aac" => Some("audio/aac"),
+        "ogg" | "oga" => Some("audio/ogg"),
+        "aiff" | "aif" => Some("audio/aiff"),
         _ => None,
+    }
+}
+
+fn is_audio_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "audio/mpeg"
+            | "audio/wav"
+            | "audio/flac"
+            | "audio/mp4"
+            | "audio/aac"
+            | "audio/ogg"
+            | "audio/aiff"
+    )
+}
+
+/// The audio format's signature, when the first bytes say it is the one its
+/// extension named.
+fn audio_signature(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"fLaC") {
+        Some("audio/flac")
+    } else if bytes.starts_with(b"OggS") {
+        Some("audio/ogg")
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") {
+        Some("audio/wav")
+    } else if bytes.starts_with(b"FORM")
+        && matches!(bytes.get(8..12), Some(b"AIFF") | Some(b"AIFC"))
+    {
+        Some("audio/aiff")
+    } else if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        Some("audio/mp4")
+    } else if bytes.starts_with(b"ID3")
+        || (bytes.len() >= 2
+            && bytes[0] == 0xff
+            && bytes[1] & 0xe0 == 0xe0
+            && bytes[1] & 0x06 != 0)
+    {
+        // MPEG audio frame sync (layer I/II/III), or an ID3 tag in front.
+        Some("audio/mpeg")
+    } else if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] & 0xf6 == 0xf0 {
+        Some("audio/aac")
+    } else {
+        None
     }
 }
 
@@ -1255,6 +1355,78 @@ mod tests {
                     .unwrap_or_else(|e| panic!("{path:?} in {root:?}: {e}"));
                 assert_eq!(BASE64.decode(&chunk.data).unwrap(), png);
             }
+        }
+    }
+
+    #[test]
+    fn chat_audio_reads_only_supported_audio_inside_the_chat_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join("audio")).unwrap();
+        let mp3 = b"ID3\x04\x00\x00\x00\x00\x00\x00payload".to_vec();
+        let inside = folder.path().join("audio").join("memo.mp3");
+        std::fs::write(&inside, &mp3).unwrap();
+        let chunk = read_chat_audio_chunk(inside.to_str().unwrap(), 0, folder.path()).unwrap();
+        assert_eq!(BASE64.decode(&chunk.data).unwrap(), mp3);
+        assert!(chunk.done && chunk.mime_type == "audio/mpeg" && chunk.name == "memo.mp3");
+
+        // WAV and FLAC signatures match their extensions; a mismatch is refused.
+        let wav = folder.path().join("tone.wav");
+        std::fs::write(&wav, b"RIFF\x00\x00\x00\x00WAVEfmt ").unwrap();
+        assert_eq!(
+            read_chat_audio_chunk(wav.to_str().unwrap(), 0, folder.path()).unwrap().mime_type,
+            "audio/wav"
+        );
+        let flac = folder.path().join("lossless.flac");
+        std::fs::write(&flac, b"fLaC\x00\x00\x00\x00").unwrap();
+        assert_eq!(
+            read_chat_audio_chunk(flac.to_str().unwrap(), 0, folder.path()).unwrap().mime_type,
+            "audio/flac"
+        );
+        let m4a = folder.path().join("clip.m4a");
+        std::fs::write(&m4a, b"\x00\x00\x00\x18ftypM4A \x00\x00").unwrap();
+        assert_eq!(
+            read_chat_audio_chunk(m4a.to_str().unwrap(), 0, folder.path()).unwrap().mime_type,
+            "audio/mp4"
+        );
+        std::fs::write(folder.path().join("fake.mp3"), b"not audio").unwrap();
+        std::fs::write(folder.path().join("fake.wav"), &mp3).unwrap();
+        std::fs::write(folder.path().join("notes.txt"), b"secret").unwrap();
+        std::fs::write(elsewhere.path().join("memo.mp3"), &mp3).unwrap();
+        let big = folder.path().join("big.mp3");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(zeron_proto::AUDIO_MAX_BYTES as u64 + 1)
+            .unwrap();
+        let escape = folder
+            .path()
+            .join("..")
+            .join(elsewhere.path().file_name().unwrap())
+            .join("memo.mp3");
+        for (path, why) in [
+            (elsewhere.path().join("memo.mp3"), "outside the chat's folder"),
+            (escape, "outside the chat's folder"),
+            (PathBuf::from("memo.mp3"), "outside the chat's folder"),
+            (folder.path().join("audio"), "not a file"),
+            (folder.path().join("notes.txt"), "Not an MP3"),
+            (folder.path().join("fake.mp3"), "doesn't match its name"),
+            (folder.path().join("fake.wav"), "doesn't match its name"),
+            (big, "too large"),
+        ] {
+            let error = read_chat_audio_chunk(&path.to_string_lossy(), 0, folder.path())
+                .expect_err(&format!("read {path:?}"))
+                .to_string();
+            assert!(error.contains(why), "{path:?}: {error}");
+        }
+        // Links are never followed, even inside the folder.
+        #[cfg(unix)]
+        {
+            let link = folder.path().join("alias.mp3");
+            std::os::unix::fs::symlink(&inside, &link).unwrap();
+            let error = read_chat_audio_chunk(link.to_str().unwrap(), 0, folder.path())
+                .expect_err("behind a link")
+                .to_string();
+            assert!(error.contains("behind a link"), "{error}");
         }
     }
 

@@ -35,6 +35,7 @@ local token = require("@self/token")
 local Icon = require("@self/icon")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
+local ReplyAudio = require("@self/reply_audio")
 local Checkbox = require("@self/checkbox")
 local ToggleButton = require("@self/toggle_button")
 local Syntax = require("@self/syntax")
@@ -113,6 +114,8 @@ export type Props = {
 	-- `group` names the reply, whose pictures open together in the
 	-- lightbox (← →).
 	pictures: ReplyPicture.Pictures?,
+	-- A reply's own audio (`![alt](path)`): played inline by ds/reply_audio.
+	audio: ReplyAudio.Media?,
 	group: string?,
 	-- A find over the text (a chat's): its matches marked, the current one
 	-- strongly, as the editor's find marks them. `key` names this text
@@ -405,6 +408,7 @@ type Ctx = {
 	task: ((k: number, done: boolean) -> ())?,
 	tasks: { [any]: number },
 	pictures: ReplyPicture.Pictures?,
+	audio: ReplyAudio.Media?,
 	group: string?,
 	-- A find marking this block (`q` lower case): the current match's place
 	-- in it (0: none), and how many it has counted so far.
@@ -1490,7 +1494,8 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		-- `text_element`); those with only spaces between on one tray. One
 		-- it won't show stays its link (`runs`).
 		local pictures = if ctx then ctx.pictures else nil
-		if pictures then
+		local audio = if ctx then ctx.audio else nil
+		if pictures or audio then
 			local pieces: { Node } = {}
 			local words: { MarkdownRun } = {}
 			local shown: { any } = {}
@@ -1519,7 +1524,17 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 				shown = {}
 			end
 			for _, r in b.s do
-				if r.img and pictures.resolve(r.img) ~= nil then
+				local is_audio = r.img and audio and audio.resolve(r.img) ~= nil
+				local is_picture = r.img and pictures and pictures.resolve(r.img) ~= nil
+				if is_audio then
+					if worded() then
+						show()
+						table.insert(pieces, runs(words, style, ctx, part_id()))
+					end
+					words = {}
+					show()
+					table.insert(pieces, block({ t = "img", src = r.img, alt = r.x }, ink, ctx, nil))
+				elseif is_picture then
 					if worded() then
 						show()
 						table.insert(pieces, runs(words, style, ctx, part_id()))
@@ -1683,11 +1698,14 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		return ui.div { w_full = true, h = 1, my = "$space.2", bg = "$border" }
 	elseif b.t == "table" then
 		return TableBlock { b = b, ctx = ctx, veil_id = veil_id }
-	elseif (b.t == "img" or b.t == "pics") and ctx and ctx.pictures then
-		-- A reply's pictures (ds/reply_picture): one alone, or several that
-		-- follow one another together on a tray. One it won't draw (a URL, a
-		-- home path, a GIF) is the link the reply wrote, as Crosspond keeps it.
-		local pictures = ctx.pictures :: ReplyPicture.Pictures
+	elseif (b.t == "img" or b.t == "pics") and ctx and (ctx.pictures or ctx.audio) then
+		-- A reply's pictures (ds/reply_picture) and audio (ds/reply_audio):
+		-- pictures alone, or several that follow one another together on a
+		-- tray; audio as its own player. One it won't draw (a URL, a home
+		-- path, or an unsupported file) is the link the reply wrote, as
+		-- Crosspond keeps it.
+		local pictures = ctx.pictures
+		local audio = ctx.audio
 		local group = ctx.group or "reply"
 		local function set(): { ReplyPicture.Entry }
 			return orders[group] or {}
@@ -1696,9 +1714,9 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 		local out: { Node } = {}
 		local run: { ReplyPicture.Entry } = {}
 		local function flush()
-			if #run == 1 then
+			if #run == 1 and pictures then
 				table.insert(out, ReplyPicture.Single { pictures = pictures, src = run[1].src, alt = run[1].alt, group = group, set = set, open_link = ctx.open, link_menu = ctx.link_menu })
-			elseif #run > 1 then
+			elseif #run > 1 and pictures then
 				local these = run
 				table.insert(out, ReplyPicture.Run {
 					pictures = pictures,
@@ -1714,13 +1732,23 @@ local function block(b: MarkdownBlock, ink: string?, ctx: Ctx?, veil_id: string?
 			run = {}
 		end
 		for idx, it in members do
-			if pictures.resolve(it.src) ~= nil then
+			if audio and audio.resolve(it.src) ~= nil then
+				flush()
+				table.insert(out, ReplyAudio {
+					audio = audio,
+					src = it.src,
+					alt = it.alt,
+					name = if it.alt ~= "" then it.alt else nil,
+					open_link = ctx.open,
+					link_menu = ctx.link_menu,
+				})
+			elseif pictures and pictures.resolve(it.src) ~= nil then
 				enlist(group, it)
 				table.insert(run, { src = it.src, alt = it.alt })
 			else
 				flush()
 				local words = if it.alt ~= "" then it.alt else (string.match(it.src, "([^/]+)$") or it.src)
-				table.insert(out, ui.div { class = "md-image", min_w = 0, runs({ { x = words, a = it.src } :: any }, nil, ctx, if veil_id then `{veil_id}.m{idx}` else nil) })
+				table.insert(out, ui.div { class = "md-image", min_w = 0, runs({ { x = words, a = it.src } } :: any, nil, ctx, if veil_id then `{veil_id}.m{idx}` else nil) })
 			end
 		end
 		flush()
@@ -1910,8 +1938,8 @@ end
 return function(props: Props): Node
 	local text = props.text
 	local opts: MarkdownOptions = { key = props.key, breaks = props.breaks }
-	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.small
-		then { image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, group = props.group, small = props.small }
+	local ctx: Ctx? = if props.image or props.open or props.link_menu or props.link_chip or props.attached or props.task or props.pictures or props.audio or props.small
+		then { image = props.image, image_size = props.image_size, open = props.open, link_menu = props.link_menu, link_chip = props.link_chip, attached = props.attached, task = props.task, tasks = {}, pictures = props.pictures, audio = props.audio, group = props.group, small = props.small }
 		else nil
 	-- A text that grows: what a ```mermaid fence reads to know whether
 	-- it's still being written (ds/mermaid).

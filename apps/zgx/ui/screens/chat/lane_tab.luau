@@ -26,6 +26,7 @@ local TaskStrip = require("@app/screens/chat/task_strip")
 local CloudTray = require("@app/screens/chat/cloud_tray")
 local LinkNotice = require("@app/screens/chat/link_notice")
 local ReplyImages = require("@app/screens/chat/reply_images")
+local ReplyAudio = require("@app/screens/chat/audio")
 local FileLinks = require("@app/screens/chat/file_links")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
@@ -1478,6 +1479,19 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		end
 		return { id = open.id, device = open.device, cwd = open.cwd, here = sessions.here:get() }
 	end)
+	local audio = ReplyAudio.for_session(lane_session)
+	local sent_audio = ReplyAudio.for_attachments(function(): any
+		local s = lane_session()
+		if s then
+			return { id = s.id, device = s.device, cwd = s.cwd, here = sessions.here:get() }
+		end
+		local parent = data.parent
+		local open = store.session:get()
+		if not parent or not open or open.id ~= parent or open.state == "missing" then
+			return nil
+		end
+		return { id = open.id, device = open.device, cwd = open.cwd, here = sessions.here:get() }
+	end)
 	-- The session whose panel it's in (the page's): where a file it links
 	-- opens, and a subagent it spawned.
 	local function home_session(): string?
@@ -1642,6 +1656,8 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 			else nil,
 		pictures = pictures,
 		sent_pictures = sent_pictures,
+		audio = audio,
+		sent_audio = sent_audio,
 		on_open_subagent = function(sub: any)
 			local home = home_session()
 			if home then

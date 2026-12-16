@@ -19,6 +19,7 @@ local TurnGlue = require("@app/screens/chat/turn_glue")
 local shared = require("@app/screens/chat/shared")
 local prefs = require("@app/screens/settings/prefs")
 local ReplyImages = require("@app/screens/chat/reply_images")
+local ReplyAudio = require("@app/screens/chat/audio")
 local FileLinks = require("@app/screens/chat/file_links")
 local LinkChips = require("@app/screens/chat/link_chips")
 local LinkMenu = require("@app/screens/chat/link_menu")
@@ -44,6 +45,18 @@ local sessions = require("@account/sessions")
 -- seeded its own rows keeps them.
 local subbots = require("@account/subbots")
 local sent_pictures = ReplyImages.for_attachments(function(): any
+	local s = store.session:get()
+	if not s or s.state == "missing" then
+		return nil
+	end
+	return { id = s.id, device = s.device, cwd = s.cwd, here = sessions.here:get() }
+end)
+-- The audio replies name and audio sent with its messages.
+local audio = ReplyAudio.for_session(function(): any
+	local s = store.session:get()
+	return if s and s.state ~= "missing" then s else nil
+end)
+local sent_audio = ReplyAudio.for_attachments(function(): any
 	local s = store.session:get()
 	if not s or s.state == "missing" then
 		return nil
@@ -426,6 +439,8 @@ local function Session(id: Id?): Node
 						on_attach = shared.attach_quote,
 						pictures = pictures,
 						sent_pictures = sent_pictures,
+						audio = audio,
+						sent_audio = sent_audio,
 						-- The threads a turn started (issue #234, #256): a chip at
 						-- the foot of the bot's message that handed the work out,
 						-- which opens the thread's child chat. Settled ones are

@@ -21,6 +21,7 @@ local Icon = require("@self/icon")
 local Mark = require("@self/mark")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
+local ReplyAudio = require("@self/reply_audio")
 local ReplyRef = require("@self/reply_ref")
 local Markdown = require("@self/markdown")
 local FadeText = require("@self/fade_text")
@@ -32,7 +33,7 @@ local locale = require("@self/locale")
 -- window's title: the card says so under it.)
 -- (`chat`: another chat attached, its id and its agent's mark: a card that
 -- opens it, as the composer showed it, not a mention in the words.)
-export type Attachment = { kind: "image" | "file" | "chat", name: string, src: string?, meta: string?, icon: string?, chat: string?, mark: string?, appshot: { app: string, title: string?, bundle: string? }? }
+export type Attachment = { kind: "image" | "audio" | "file" | "chat", name: string, src: string?, meta: string?, icon: string?, chat: string?, mark: string?, appshot: { app: string, title: string?, bundle: string? }? }
 -- (`open`: what opens a link in it that isn't the web's, as a file mention.)
 -- (`pictures`: where its pictures' paths show from: a chat on another
 -- device reads them from there, screens/chat/reply_images'
@@ -54,6 +55,9 @@ export type Props = {
 	-- Their context menus where they aren't the web's (ds/markdown's).
 	link_menu: ((target: string) -> { Markdown.LinkEntry }?)?,
 	pictures: ReplyPicture.Pictures?,
+	-- Where its audio attachments play from (screens/chat/audio's
+	-- `for_attachments`); without it they stay file chips.
+	audio: any?,
 	find: any?,
 	-- What it answers (issue #111): the reference strip, drawn inside the
 	-- bubble over the words, so the reference and the answer read as one
@@ -331,6 +335,16 @@ return ui.component(function(props: Props): Node
 			else
 				table.insert(attachments, thumb(a, from, group, images, shown, pictures))
 			end
+		elseif a.kind == "audio" and a.src and a.src ~= "" and props.audio then
+			table.insert(attachments, ReplyAudio {
+				audio = props.audio,
+				src = a.src,
+				name = a.name,
+				open_link = props.open,
+				link_menu = props.link_menu,
+				compact = true,
+				fallback = chip(a, props.open),
+			})
 		else
 			table.insert(attachments, chip(a, props.open))
 		end

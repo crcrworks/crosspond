@@ -51,6 +51,7 @@ local AutomationCard = require("@self/automation_card")
 local Backstage = require("@self/backstage")
 local Lightbox = require("@self/lightbox")
 local ReplyPicture = require("@self/reply_picture")
+local ReplyAudio = require("@self/reply_audio")
 local Visual = require("@self/visual")
 local Activity = require("@self/activity")
 local Delegation = require("@self/delegation")
@@ -287,6 +288,12 @@ export type Props = {
 	-- another device reads them from there: screens/chat/reply_images'
 	-- `for_attachments`); without it, each path as it is.
 	sent_pictures: ReplyPicture.Pictures?,
+	-- What a reply's audio (`![alt](path)`) plays from (screens/chat/audio);
+	-- without it audio references stay their link/alt text.
+	audio: ReplyAudio.Media?,
+	-- Where audio sent with its messages plays from (screens/chat/audio's
+	-- `for_attachments`); without it audio attachments stay file chips.
+	sent_audio: ReplyAudio.Media?,
 	-- A link in the conversation that isn't the web's (a file a reply
 	-- names, a prompt's file mention): what opens it. Without it, it's
 	-- styled only.
@@ -1063,6 +1070,7 @@ type View = {
 	-- The list's row holding the reply (Markdown's `window`).
 	row: Ref?,
 	pictures: ReplyPicture.Pictures?,
+	audio: ReplyAudio.Media?,
 	-- Where the pictures an agent showed are read from (Props'
 	-- `sent_pictures`: they're files on the chat's host, as sent ones are).
 	shown_pictures: ReplyPicture.Pictures?,
@@ -1334,6 +1342,7 @@ local function blocks_of(list: () -> { Block }, m: Message, now: () -> Message, 
 				}
 				else nil,
 			pictures = if view then view.pictures else nil,
+			audio = if view then view.audio else nil,
 			open = if view then view.open else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
@@ -1690,6 +1699,7 @@ local function reply(
 			veil = row:peek().streaming == true,
 			veil_seed = ui.now() - opened_at < 300,
 			pictures = if view then view.pictures else nil,
+			audio = if view then view.audio else nil,
 			open = if view then view.open else nil,
 			link_menu = if view then view.link_menu else nil,
 			link_chip = if view then view.link_chip else nil,
@@ -3394,6 +3404,7 @@ local function Transcript(props: Props): Node
 							open = props.open_link,
 							link_menu = props.link_menu,
 							pictures = props.sent_pictures,
+							audio = props.sent_audio,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
 						strip(m, state, hovered, answer, choose_delete),
@@ -3417,7 +3428,7 @@ local function Transcript(props: Props): Node
 						hook = "chat.message.reply",
 						class = "message message-assistant message-bot-speech",
 						body = function(): Node
-							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, footer = chips }, true)
+							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, footer = chips }, true)
 						end,
 						},
 					}
@@ -3425,7 +3436,7 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						reference(),
 						answered(),
-						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, footer = chips }),
+						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, footer = chips }),
 					},
 			},
 			-- Where a reply just took the reader (issue #64): the entry it

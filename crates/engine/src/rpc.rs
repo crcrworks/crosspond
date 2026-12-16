@@ -39,6 +39,7 @@
 //!   `ReadAttachmentChunk {path, offset}` → `{name, mimeType, data, nextOffset,
 //!   done}` (path-jailed to the uploads dir + workspace-known chat cwds),
 //!   `ReadChatImageChunk {chatId, path, offset}` → the same reply, for an image
+//!   `ReadChatAudioChunk {chatId, path, offset}` → the same reply, for audio
 //!   a reply names in Markdown (jailed to that one chat's working folder, no
 //!   link followed).
 //! - Tool outputs: `ReadToolOutput {chatId, toolId, offset}` → `ToolOutputChunk`
@@ -752,6 +753,15 @@ struct ReadToolOutputParams {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ReadChatImageChunkParams {
+    chat_id: String,
+    path: String,
+    #[serde(default)]
+    offset: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReadChatAudioChunkParams {
     chat_id: String,
     path: String,
     #[serde(default)]
@@ -3215,6 +3225,7 @@ fn forwardable(method: &str) -> bool {
             | methods::UPLOAD_COMMIT
             | methods::READ_ATTACHMENT_CHUNK
             | methods::READ_CHAT_IMAGE_CHUNK
+            | methods::READ_CHAT_AUDIO_CHUNK
             // A command's whole output lives in its host's run journal.
             | methods::READ_TOOL_OUTPUT
             // Updates report/apply on the device whose binary they concern.
@@ -7103,6 +7114,17 @@ impl RpcService for EngineRpc {
                 let root = self.chat_image_root(&p.chat_id)?;
                 let chunk = tokio::task::spawn_blocking(move || {
                     crate::uploads::read_chat_image_chunk(&p.path, p.offset, &root)
+                })
+                .await
+                .map_err(|e| RpcError::Failed(e.to_string()))?
+                .map_err(|e| RpcError::BadParams(e.to_string()))?;
+                RpcReply::value(&chunk)
+            }
+            methods::READ_CHAT_AUDIO_CHUNK => {
+                let p: ReadChatAudioChunkParams = parse_params(params)?;
+                let root = self.chat_image_root(&p.chat_id)?;
+                let chunk = tokio::task::spawn_blocking(move || {
+                    crate::uploads::read_chat_audio_chunk(&p.path, p.offset, &root)
                 })
                 .await
                 .map_err(|e| RpcError::Failed(e.to_string()))?
