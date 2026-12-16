@@ -777,7 +777,43 @@ export type TasksProps = {
 	-- Whether the board (columns by status) is shown instead of the list.
 	board: () -> boolean,
 	opening: (id: string) -> (),
+	-- An optional cap on the body's height, in points (issue #686): content
+	-- taller than this scrolls inside the card instead of growing its host.
+	max_h: (() -> number)?,
+	scroll_id: string?,
 }
+
+-- A vertical scroll that is its content's height up to max_h (issue #686):
+-- a short card stays short, while a long one stops at its cap and scrolls.
+local CappedScroll = ui.component(function(props: { scroll_id: string, max_h: () -> number, [number]: any }): Node
+	local content_h = ui.use_state(0)
+	local children: { any } = {}
+	for _, child in ipairs(props) do
+		table.insert(children, child)
+	end
+	return ui.scroll {
+		id = props.scroll_id,
+		w_full = true,
+		h = function(): number?
+			local h = content_h:get()
+			return if h > 0 then math.min(h, props.max_h()) else nil
+		end,
+		max_h = props.max_h,
+		overscroll = "contain",
+		fade = { 12, 12 },
+		fade_overflow = true,
+		ui.column {
+			w_full = true,
+			shrink = 0,
+			on_resize = function(size: { w: number, h: number })
+				if math.abs(content_h:peek() - size.h) > 0.5 then
+					content_h:set(size.h)
+				end
+			end,
+			table.unpack(children),
+		},
+	}
+end)
 
 -- Its tasks: a list (the pane's card) or a Kanban board grouped by status
 -- (issue #425), so a bot holding many open tasks is readable at a glance.
@@ -865,28 +901,41 @@ function M.Tasks(props: TasksProps): Node
 			table.unpack(columns),
 		}
 	end
+	local function body(): Node
+		return ui.column {
+			w_full = true,
+			ui.show(function(): boolean
+				return #listed:get() == 0
+			end, M.padded(M.nothing("bot-dashboard-tasks-empty", locale.s("bot_dashboard.tasks_empty")))),
+			ui.show(function(): boolean
+				return #listed:get() > 0
+			end, ui.presence(function(): string
+				return if props.board() then "board" else "list"
+			end, function(which: string): Node
+				if which == "board" then
+					return ui.scroll_x {
+						id = "bot-dashboard-board-scroll",
+						w_full = true,
+						board(),
+					}
+				end
+				return ui.column { w_full = true, rows() }
+			end, { w_full = true })),
+		}
+	end
+	local content = if props.max_h ~= nil
+		then CappedScroll {
+			scroll_id = props.scroll_id or "bot-dashboard-tasks-scroll",
+			max_h = props.max_h :: any,
+			body(),
+		}
+		else body()
 	return M.card("bot-dashboard-tasks-card", {
 		M.heading("bot-dashboard-tasks", locale.s("bot_dashboard.tasks"), function(): string
 			return tostring(#listed:get())
 		end),
 		M.rule(),
-		ui.show(function(): boolean
-			return #listed:get() == 0
-		end, M.padded(M.nothing("bot-dashboard-tasks-empty", locale.s("bot_dashboard.tasks_empty")))),
-		ui.show(function(): boolean
-			return #listed:get() > 0
-		end, ui.presence(function(): string
-			return if props.board() then "board" else "list"
-		end, function(which: string): Node
-			if which == "board" then
-				return ui.scroll_x {
-					id = "bot-dashboard-board-scroll",
-					w_full = true,
-					board(),
-				}
-			end
-			return ui.column { w_full = true, rows() }
-		end, { w_full = true })),
+		content,
 	})
 end
 
