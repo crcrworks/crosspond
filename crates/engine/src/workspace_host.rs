@@ -619,6 +619,15 @@ impl WorkspaceHost {
                 "cleared saved workflow-role model overrides"
             );
         }
+        // Issue #699: background inbox chats are retired. Keep their history as
+        // ordinary user-facing chats so nothing is hidden or deleted.
+        let reclassified = doc.migrate_retired_bot_background_chats();
+        if reclassified > 0 {
+            tracing::info!(
+                reclassified,
+                "reclassified retired bot background chats as ordinary chats"
+            );
+        }
         // The Development preset ships with the engine as an initial recipe
         // (issue #640). Seed it once; a workspace that already has its row (or
         // a tombstone for it) keeps what it has.
@@ -2010,21 +2019,16 @@ impl WorkspaceHost {
     /// What the chat is to the bot goes with the marker, read from the bot row
     /// *now*: a chat the bot runs as itself in is a user-facing chat (the kind
     /// `conversation_chat_id` named before issue #425's Phase 3, and any chat
-    /// a person makes under it), its background chat is
-    /// [`BotChatKind::Background`], and every other chat it owns is an
-    /// execution thread it started. Call it once the row names this chat — a
-    /// caller that is writing both (a new bot, a bot's `+` chat) says so
-    /// outright with [`Self::set_chat_bot_as`].
+    /// a person makes under it), and every other chat it owns is an execution
+    /// thread it started. Call it once the row names this chat — a caller that
+    /// is writing both (a new bot, a bot's `+` chat) says so outright with
+    /// [`Self::set_chat_bot_as`].
     pub fn set_chat_bot(&self, chat_id: &str, bot_id: &str) -> Result<bool, EngineError> {
-        let kind = if zeron_proto::bot_inbox::is_bot_inbox_chat(chat_id) {
-            zeron_proto::BotChatKind::Background
-        } else {
-            match self.bot(bot_id)? {
-                Some(bot) if bot.conversation_chat_id.as_deref() == Some(chat_id) => {
-                    zeron_proto::BotChatKind::Chat
-                }
-                _ => zeron_proto::BotChatKind::Thread,
+        let kind = match self.bot(bot_id)? {
+            Some(bot) if bot.conversation_chat_id.as_deref() == Some(chat_id) => {
+                zeron_proto::BotChatKind::Chat
             }
+            _ => zeron_proto::BotChatKind::Thread,
         };
         self.set_chat_bot_as(chat_id, bot_id, kind)
     }
@@ -2435,8 +2439,7 @@ impl WorkspaceHost {
     }
 
     /// Move a chat row to a new id, carrying its session doc and stored state
-    /// with it (used to migrate the legacy plain Settings background chat to
-    /// its device-scoped id, issue #603).
+    /// with it.
     pub fn rekey_chat(&self, old_id: &str, new_id: &str) -> Result<bool, EngineError> {
         let rekeyed = self.mutate(|doc| doc.rekey_chat(old_id, new_id))??;
         if rekeyed {

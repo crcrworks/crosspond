@@ -12,11 +12,10 @@
 -- different things, and the cards the Dashboard adds are the pane's own
 -- cards (screens/panel/bot_sections) at the page's width.
 --
--- Phase 3 of issue #425 retires the "main conversation": a bot's scheduled
--- work, mail, mentions, commitments and thread results run in its one
--- background chat, which takes no row and is not listed here as something to
--- talk in. What the list shows is the chats the person talks to the bot in,
--- each opened from its own row, and `+` is the only way a new one is made.
+-- Phase 3 of issue #425 retires the "main conversation", and issue #699
+-- retires the hidden background chat: what the list shows is the chats the
+-- person talks to the bot in, each opened from its own row, and `+` is the
+-- only way a new one is made here.
 
 local ds = require("@ds")
 local Icon = require("@ds/icon")

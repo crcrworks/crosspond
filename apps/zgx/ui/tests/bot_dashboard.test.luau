@@ -45,13 +45,11 @@ end)
 
 test("the Dashboard's KPI summary counts the bot's chats, and its chat cell opens the newest", function()
 	local app = dashboard(open())
-	-- (The overview counts the chats the person talks to Umi in — not the
-	-- background chat, and not as a list: lists belong to the sidebar and the
-	-- screens themselves.)
+	-- (The overview counts the chats the person talks to Umi in, not as a
+	-- list: lists belong to the sidebar and the screens themselves.)
 	expect(app:has("#bot-dashboard-kpi-card")).to_be(true)
 	expect(app:has("#bot-dashboard-kpi-chats")).to_be(true)
 	expect(app:has("#bot-dashboard-chat-bot-umi")).to_be(false)
-	expect(app:has("#bot-dashboard-chat-bot-inbox-umi")).to_be(false)
 	expect(app:has('#bot-dashboard-conversations-card >> ~"Main conversation"')).to_be(false)
 	local num = app:tree("#bot-dashboard-kpi-chats-num")
 	expect(num:find("2", 1, true) ~= nil).to_be(true)
@@ -66,26 +64,17 @@ test("the Dashboard's KPI summary counts the bot's chats, and its chat cell open
 	expect(app:error()).to_be(nil)
 end)
 
-test("the background chat has its own way in, without becoming a conversation", function()
+test("there is no Background chat KPI: background inboxes are retired", function()
 	local app = dashboard(open())
-	-- (The KPI cell counts working background work and opens the background
-	-- chat; it is still not one of the person's conversations.)
-	expect(app:has("#bot-dashboard-kpi-background")).to_be(true)
-	expect(app:has('#bot-dashboard-kpi-background >> ~"Background work"')).to_be(true)
-	local bg = app:tree("#bot-dashboard-kpi-background-num")
-	expect(bg:find("1", 1, true) ~= nil).to_be(true)
-	expect(app:has("#bot-dashboard-chat-bot-inbox-umi")).to_be(false)
-	app:click("#bot-dashboard-kpi-background")
-	app:frames(30)
-	expect(app:state("fixture_open_chat")).to_be("bot-inbox-umi")
-	expect(app:state("shell_route_path")).to_be("/session/bot-inbox-umi")
+	expect(app:has("#bot-dashboard-kpi-background")).to_be(false)
+	expect(app:has("#bot-dashboard-background-card")).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
 test("there is no main-conversation link: the KPI chat cell opens a conversation", function()
 	local app = dashboard(open())
-	-- (Issue #425's Phase 3 removes the role the link existed for: a bot's
-	-- work runs in its background chat, so no chat is "the one" any more.)
+	-- (Issue #425's Phase 3 removes the role the link existed for: no chat is
+	-- "the one" any more.)
 	expect(app:has("#bot-dashboard-main-chat")).to_be(false)
 	app:click("#bot-dashboard-kpi-chats")
 	app:frames(30)
@@ -207,8 +196,8 @@ test("a bot with no conversation still reads its automations", function()
 	local app = open()
 	-- (Issue #425's Phase 3: `CreateBot` makes no chat and
 	-- `OpenBotConversation` makes none on demand, so a bot's row may name no
-	-- `conversation` at all. Its automations still run — in its background
-	-- chat — and the card has to read them by the bot, not by the legacy chat.)
+	-- `conversation` at all. Its automations still read by the bot, not by the
+	-- legacy chat.)
 	app:command("fixture.bot_without_conversation")
 	app:frames(30)
 	app:click(`{SIDE} >> role:button "Umi"`)

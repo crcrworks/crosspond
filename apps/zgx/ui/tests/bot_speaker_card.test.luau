@@ -79,11 +79,10 @@ test("mail the bot sent is its own card, saying where it went, and opens that ch
 	local app = open()
 	-- (Issue #580: the outbound half of #112. Ada's card, by default — no
 	-- disclosure — with the words it actually sent, the bot it sent them to,
-	-- and a way into the chat they landed in: here a hidden background chat,
-	-- which has no sidebar row of its own.)
+	-- and a way into the chat they landed in.)
 	expect(app:has('.message-bot-speech >> ~"Did the rename reach the notes?"')).to_be(true)
 	expect(app:has('.message-bot-speech >> ~"sent to Pond"')).to_be(true)
-	expect(app:has('role:button "Open Background"')).to_be(true)
+	expect(app:has('role:button "Open Pond notes"')).to_be(true)
 	-- It reads as the question before Pond's answer, in that order.
 	expect(app:count('.message-bot-speech')).to_be(9)
 	local question_y: number? = nil
@@ -101,9 +100,9 @@ test("mail the bot sent is its own card, saying where it went, and opens that ch
 	end
 	expect(question_y ~= nil and answer_y ~= nil).to_be(true)
 	expect((question_y :: number) < (answer_y :: number)).to_be(true)
-	app:click('role:button "Open Background"')
+	app:click('role:button "Open Pond notes"')
 	app:frames(10)
-	expect(app:state("test_bot_open_chat")).to_be("bot-inbox-pond|Background")
+	expect(app:state("test_bot_open_chat")).to_be("bot-pond-notes|Pond notes")
 	expect(app:error()).to_be(nil)
 end)
 

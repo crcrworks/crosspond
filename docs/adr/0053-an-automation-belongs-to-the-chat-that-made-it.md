@@ -37,12 +37,12 @@ to act said nothing at all.
    person, else the bot's own conversation, opened if needed). It is validated
    on creation: a conversation of that bot, on this device.
 2. **Runs work there.** The engine resolves a firing row's conversation as its
-   anchor when that chat is still a chat the bot runs as itself in, on this
-   device and not archived; otherwise the bot's **background chat**
-   ([ADR 0074](0074-a-bots-row-opens-its-dashboard.md)'s Phase 3), which is
-   where a row made before the anchor existed fires now. A run never opens a
-   chat the person reads, and the bot's old main conversation is no longer a
-   fallback.
+   anchor when that chat is still a user-facing chat the bot runs as itself in,
+   on this device and not archived; otherwise an existing user-facing chat of
+   the bot (its legacy conversation when live, else the newest). If the bot has
+   none the row fires nothing. A run never opens a chat (ADR 0088 retired the
+   background chat this used to fall back to), and the bot's old main
+   conversation is no longer a special fallback.
 3. **Changes are said there.** A pause, a resume, a delete and a one-shot's
    "ran" card are written to the anchor chat. A row with no anchor, or whose
    chat is gone, posts nowhere: its state is the ledger's and the Dashboard's

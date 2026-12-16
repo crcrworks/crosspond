@@ -408,21 +408,25 @@ impl Supervisor {
             .collect()
     }
 
-    /// Whether a live chat is already closing this obligation: the bot's
-    /// background chat (where the wake would land — issue #425, Phase 3) or one
-    /// of the chats it names.
+    /// Whether a live chat is already closing this obligation: the chat the
+    /// wake would land in, or one of the chats it names.
     ///
     /// `waitingUser` is still an open obligation — the watchdog raises it so the
     /// person can see it — but a conversation waiting on the person is live
     /// activity, so nothing new is queued over it.
     fn owner_is_live(&self, row: &Commitment, live: &HashSet<String>) -> bool {
-        let inbox_live = self
+        let fallback_live = self
             .workspace
             .bot(&row.bot_id)
             .ok()
             .flatten()
-            .is_some_and(|bot| live.contains(&crate::bot_inbox::chat_id_for(&bot)));
-        if inbox_live || live.contains(&crate::bot_inbox::chat_id(&row.bot_id)) {
+            .is_some_and(|bot| {
+                crate::bots::addressed_chat(&self.workspace, &bot)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|chat| live.contains(&chat))
+            });
+        if fallback_live {
             return true;
         }
         row.chat_ids().iter().any(|chat| live.contains(*chat))
@@ -462,21 +466,24 @@ impl Supervisor {
         }
         // Where the wake lands: the chat the obligation was raised in when the
         // person can read it there (a commitment made in a conversation is
-        // answered in that conversation), else a chat they already read the
-        // bot in, else the bot's background chat (issue #425, Phase 3). None of
-        // those is opened to hold the wake; one bot has one background chat
-        // however many commitments it owes.
+        // answered in that conversation), else an existing user-facing chat of
+        // the bot. Neither is opened to hold the wake (issue #699).
         let source = row.source_chat_id.clone().filter(|chat_id| {
             self.workspace
                 .chat(chat_id)
                 .ok()
                 .flatten()
-                .is_some_and(|chat| !chat.archived && chat.is_bot_own_chat_of(&bot))
+                .is_some_and(|chat| !chat.archived && chat.is_bot_user_chat_of(&bot))
         });
         let chat_id = match source {
             Some(chat_id) => chat_id,
-            None => match crate::bot_inbox::address(&self.workspace, &bot) {
-                Ok(chat_id) => chat_id,
+            None => match crate::bots::addressed_chat(&self.workspace, &bot) {
+                Ok(Some(chat_id)) => chat_id,
+                Ok(None) => {
+                    tracing::warn!(commitment = %row.id, bot = %bot.id,
+                        "the commitment's bot has no chat to wake");
+                    return false;
+                }
                 Err(error) => {
                     tracing::warn!(commitment = %row.id, bot = %bot.id, %error,
                         "the commitment's chat could not be found");

@@ -733,8 +733,7 @@ ui.command {
 -- A bot with two chats, each with a thread it started (issue #180): the
 -- sidebar's tree — the bot's row, and its chats under it. Since issue #425's
 -- Phase 3 there is no main conversation: both `bot-umi` and `bot-umi-2` are
--- chats the person talks to Umi in, neither leads by rule, and a third chat —
--- the bot's background one (`bot_kind = "background"`) — takes no row at all.
+-- chats the person talks to Umi in, and neither leads by rule.
 -- The threads are seeded as the engine has them and appear under no row
 -- (issue #211: chats only). Neither of Umi's chats is empty, because `+`
 -- reuses any empty one of them, not only a "main" one (issue #212).
@@ -754,12 +753,6 @@ ui.command {
 			-- (A second chat the person talks to Umi in: its own transcript,
 			-- its own unread count, without being Sora's or the list's.)
 			{ id = "bot-umi-2", title = "Wiki articles", bot = "umi", bot_kind = "chat", unread = 2 },
-			-- (Its background chat (issue #425's Phase 3): the engine's
-			-- scheduler, mail, mentions and thread results run here. It carries
-			-- the bot's id and the engine's `background` kind, and it takes no
-			-- sidebar row, no Dashboard conversation and no `+` — only the
-			-- threads and automations it holds are read, on the Dashboard.)
-			{ id = "bot-inbox-umi", title = "Background", bot = "umi", bot_kind = "background", status = "working" },
 		}
 		for _, c in chats do
 			if not find(c.id) then
@@ -774,9 +767,9 @@ ui.command {
 		local threads = {
 			{ id = "bot-sora-t1", parent = "bot-sora", title = "Audit the parser", device = "mac", updated = NOW - 30, created = NOW - HOUR, agent = "claude", bot = "sora", bot_kind = "thread", status = "working" },
 			{ id = "bot-umi-2-t1", parent = "bot-umi-2", title = "Ingest the wiki", device = "mac", updated = NOW - 20, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread" },
-			-- (A thread an automation started in the background chat: the bot's
-			-- work, listed on its Dashboard, under no chat row.)
-			{ id = "bot-umi-bg-t1", parent = "bot-inbox-umi", title = "Morning report", device = "mac", updated = NOW - 10, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread", status = "done" },
+			-- (A thread an automation started: the bot's work, listed on its
+			-- Dashboard, under no chat row.)
+			{ id = "bot-umi-bg-t1", parent = "bot-umi", title = "Morning report", device = "mac", updated = NOW - 10, created = NOW - HOUR, agent = "claude", bot = "umi", bot_kind = "thread", status = "done" },
 		}
 		-- (A thread is a chat too — the engine keeps it as one, `parentChatId`
 		-- and all — so opening it from the chat that started it finds it. It is
@@ -1191,7 +1184,7 @@ ui.command {
 }
 -- A bot created after issue #425's Phase 3: `CreateBot` makes no chat, and
 -- `OpenBotConversation` no longer mints one, so its row has no `conversation`
--- at all. Its automations still have to be read — they run in its background
+-- at all. Its automations still have to be read — they use an existing chat
 -- chat — so this also records the automations read and serves the rows the
 -- real host would, which is the one thing the seeded fixtures skip.
 local automations_followed = ui.state("fixture_automations_followed", "" :: string)
@@ -1200,8 +1193,7 @@ local automations_followed = ui.state("fixture_automations_followed", "" :: stri
 local skills_target = ui.state("fixture_skills_target", "" :: string)
 -- The settings' skills read, which needs a chat: record what it targeted and
 -- answer as the host does. A bot's skills read must target a chat the bot
--- actually has — a kind-marked one, its legacy conversation, or its background
--- chat — never "".
+-- actually has — a kind-marked one or its legacy conversation — never "".
 local function stub_skills_read()
 	local info = require("@app/screens/panel/bot_info")
 	info.invocations = function(_harness: string, chat: string)

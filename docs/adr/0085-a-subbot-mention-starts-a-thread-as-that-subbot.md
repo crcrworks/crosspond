@@ -24,7 +24,8 @@ conversation, so what does the mention wake?
 The current bot mention path is (1) the composer derives `@handle` from the bot
 name and offers it, (2) `MentionBots` resolves the handle against the bots this
 device holds, (3) it queues a `[mention in …]` turn in the bot's own chat (the
-bot's background chat on Phase 3 of #425), and (4) the mention supervisor posts
+bot's existing user-facing chat; the Phase 3 background chat was retired by
+ADR 0088), and (4) the mention supervisor posts
 that turn's words back into the naming chat as an attributed `BotReply`. Issue
 #183 proposes changing step (3) for *bot* mentions: the execution should move
 into a linked collaboration thread, not the bot's own conversation. #183 does

@@ -1459,8 +1459,7 @@ impl ChatDocHandle {
     /// sender's transcript: a `system` row whose `BotMail` part carries the
     /// words, who they went to and which chat they landed in. The mirror of
     /// #112's incoming speaker card, so a person can audit what their bot
-    /// actually said, and open the chat the exchange happens in — including a
-    /// hidden background chat.
+    /// actually said and open the chat the exchange happens in.
     ///
     /// Idempotent by `key` (the queued turn's id): a crashed send that is
     /// retried writes one row, not two.
@@ -2637,13 +2636,11 @@ impl DocHost {
         }
         // Nobody's own conversation: the collaboration section below is what
         // tells it how to work here, so the main-conversation instructions
-        // (create_thread, mail) stay out. Every chat the bot runs as itself in
-        // is one (issue #180, issue #425 Phase 3): the chats the person talks
-        // to it in, and its background chat, where scheduled work, mail,
-        // mentions and thread results run — those are just as much the bot
-        // acting, so they get the same instructions.
+        // (create_thread, mail) stay out. Every user-facing chat of the bot is
+        // one (issue #180): the person talks to it there, so those runs get
+        // the same instructions.
         let main_conversation =
-            collaboration.is_none() && chat.is_bot_own_chat(bot.conversation_chat_id.as_deref());
+            collaboration.is_none() && chat.is_bot_user_chat(bot.conversation_chat_id.as_deref());
         // The projects the bot may work in, resolved from their rows: the bot's
         // row holds ids, the prompt prints names and folders. A project whose
         // row is gone costs its line, not the prompt.
@@ -7812,14 +7809,14 @@ impl DocHost {
         let Ok(Some(bot)) = workspace.bot(bot_id) else {
             return;
         };
-        // A chat the bot runs as itself in — one the person talks to it in, or
-        // its background chat (issue #425, Phase 3) — follows the bot's binding
+        // A chat the bot runs as itself in — one the person talks to it in —
+        // follows the bot's binding
         // already stamped on its row (issue #180). A thread it spawned is not
         // that: it runs the model configuration of the subbot it was started
         // as (or the bot's threads setting), so a thread whose chat row pinned
         // no model runs what it runs rather than falling back to the harness's
         // own default. Whatever the thread's own pick pinned stays.
-        if chat.is_bot_own_chat(bot.conversation_chat_id.as_deref()) {
+        if chat.is_bot_user_chat(bot.conversation_chat_id.as_deref()) {
             return;
         }
         let Ok(rows) = workspace.read_subbots() else {

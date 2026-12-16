@@ -9,7 +9,6 @@ pub mod annotation;
 pub mod attachment_mentions;
 pub mod authority;
 pub mod automation;
-pub mod bot_inbox;
 pub mod bot_mention;
 pub mod bot_thread;
 pub mod bot_turn;

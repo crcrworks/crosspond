@@ -1,8 +1,7 @@
 -- A bot's chats under its row, as a tree (issues #180, #425): the bot's own
 -- row and every chat the person talks to it in — chats only, never a thread
 -- of theirs (issue #211: a thread is an execution internal, read in the chat
--- that started it), and never the bot's background chat, which takes no row
--- (issue #425's Phase 3). Since Phase 3 no chat is "the main one": the row is
+-- that started it). Since Phase 3 no chat is "the main one": the row is
 -- the bot and a click on it opens its Dashboard, and all the person's chats
 -- with it hang under the row. The `+` on a bot's row makes one more chat and
 -- opens it, or opens a chat that already has nothing said in it (issue #212:
@@ -139,7 +138,7 @@ test("a bot's row carries its chats, and no thread is a row of the tree", functi
 	-- the bot in, with no "main" among them (issue #425's Phase 3); never a
 	-- thread of either. Threads are execution internals (issue #211), so
 	-- neither the ones the fixture seeds under these chats nor the person's
-	-- list holds a row of one, and the bot's background chat takes no row.)
+	-- list holds a row of one.)
 	expect(labels(app)).to_contain(
 		"Sora,New chat with this bot,Sora's conversation,Umi,New chat with this bot,Umi's conversation,Wiki articles"
 	)

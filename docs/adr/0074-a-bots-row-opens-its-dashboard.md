@@ -6,9 +6,9 @@
   `ListBotDashboards` / `WatchBotDashboard`, `crates/visual`'s
   `Visual::load_page`, `apps/zgx/src/dashboards.rs`, `screens/bot/page`,
   `account/dashboards`, `ui/tests/bot_dashboard_page.test.luau`. Phase 3
-  implemented: `crates/proto/src/bot_inbox.rs`, `BotChatKind::Background`,
-  `crates/engine/src/bot_inbox.rs`, `crates/engine/tests/bot_background.rs`,
-  the Dashboard/sidebar changes below)
+  implemented then superseded in part by ADR 0088: the background chat and
+  `BotChatKind::Background` were retired in issue #699, while the main
+  conversation retirement and Dashboard/sidebar changes below remain)
 - Date: 2026-12-07
 - Issue: [#425](https://github.com/crcrworks/crosspond/issues/425) (Phase 1 of
   its rollout; Phase 2 — a bot's own `dashboard.luau` — and Phase 3 — removing
@@ -273,3 +273,15 @@ chat row says its own state, unread count and running threads. A bot with no
 visible chat shows no state at all; its background work is read on its
 Dashboard. The sidebar no longer picks a lead chat, by id order or by
 `updated`, so the id-smallest-chat bug cannot come back.
+
+## Amendment (issue #699): the background chat is retired
+
+ADR 0088 retires the hidden `bot-inbox-<botId>` background chat and
+`BotChatKind::Background` completely. `bot_inbox::ensure` and
+`bot_inbox::address` no longer exist: `message_bot` with no `chat` opens a new
+user-facing chat of the target, while mentions, commitments, reply wakes,
+unparented threads, wakes and anchorless automations use an existing
+user-facing chat and never open one (they degrade gracefully when the bot has
+none). Existing `bot-inbox-*` rows are reclassified as ordinary user-facing
+chats on workspace open, preserving their transcripts; the Dashboard's
+Background card/KPI and the sidebar's `background` kind handling are removed.

@@ -3840,23 +3840,16 @@ impl Inner {
     /// say — which chat used to be the bot's main one. A thread the bot started
     /// carries the same `botId` and is not one of them.
     ///
-    /// Two kinds count (issue #425, Phase 3): a user-facing chat of the bot, and
-    /// its background chat — where scheduled work, mail, mentions and thread
-    /// results run. Both are the bot at work, with its own authority (mail,
-    /// `create_thread`, commitments); only the user-facing ones are chats a person
-    /// reads.
+    /// A user-facing chat of the bot is the bot at work, with its own authority
+    /// (mail, `create_thread`, commitments).
     fn own_conversation_bot(
         bot_id: &str,
         chat_id: &str,
         kind: Option<zeron_proto::BotChatKind>,
         main_conversation: Option<&str>,
     ) -> Option<String> {
-        if zeron_proto::bot_inbox::is_bot_inbox_chat(chat_id) {
-            return Some(bot_id.to_owned());
-        }
         match kind {
             Some(zeron_proto::BotChatKind::Chat) => Some(bot_id.to_owned()),
-            Some(zeron_proto::BotChatKind::Background) => Some(bot_id.to_owned()),
             Some(zeron_proto::BotChatKind::Thread) => None,
             None => (main_conversation == Some(chat_id)).then(|| bot_id.to_owned()),
         }

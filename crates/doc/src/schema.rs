@@ -3048,8 +3048,8 @@ mod tests {
             bot_name: "Ada".into(),
             to_bot_id: "pond".into(),
             to_bot_name: "Pond".into(),
-            chat_id: "bot-inbox-pond".into(),
-            chat_title: "Background".into(),
+            chat_id: "bot-pond-notes".into(),
+            chat_title: "Pond notes".into(),
             mail: "message".into(),
             text: "is the parser fix in?".into(),
         };
