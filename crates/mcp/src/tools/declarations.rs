@@ -44,11 +44,18 @@
 //! and the tools that list what it acts on). Nothing about the call itself
 //! changes: the handlers and their validation are untouched.
 //!
-//! Every named harness is handed the compact form of a declaration over the budget:
-//! the full reference is worth its words only where it is not paid on every
-//! request, and a bot conversation pays for the whole surface each turn (issue
-//! #509). Antigravity additionally has its whole surface fitted, because it
-//! silently drops declarations until the sum fits (issue #282).
+//! Every eager named harness is handed the compact form of a declaration over
+//! the budget: the full reference is worth its words only where it is not paid
+//! on every request, and a bot conversation pays for the whole surface each
+//! turn (issue #509). Antigravity additionally has its whole surface fitted,
+//! because it silently drops declarations until the sum fits (issue #282).
+//!
+//! Pi is the exception since its bridge loads tools lazily (issue #691): only
+//! [`PI_DIRECT_TOOLS`] are registered with Pi up front, compacted like any
+//! eager declaration, while every other tool stays full and is fetched through
+//! `tool_search` only when a model asks for it. Keeping the full schema there
+//! is what lets the search result be called without a second describe step
+//! (the same reason OpenBot keeps original schemas on strong search matches).
 
 use serde_json::Value;
 
@@ -80,6 +87,40 @@ use crate::zeron::Delegation;
 /// where the #174 evidence put it, deciding which declarations get the compact
 /// text first; the surface budget decides how many.
 pub(super) const COMPACT_DECLARATION_BUDGET: usize = 1536;
+
+/// The tools the Pi MCP bridge registers directly (issue #691). They are paid
+/// for on every Pi request, so oversized ones get the compact form above; the
+/// remaining offered tools are deferred behind the bridge's search/call pair
+/// and keep their full declarations for the model that fetches them.
+///
+/// Keep in exact sync with `CORE_TOOL_NAMES` in
+/// `crates/harness/src/pi/mcp.mjs`; `pi_direct_tools_match_the_bridge_list`
+/// fails if either side drifts.
+pub(super) const PI_DIRECT_TOOLS: &[&str] = &[
+    "whoami",
+    "list_devices",
+    "list_projects",
+    "list_chats",
+    "get_chat",
+    "read_chat",
+    "send_message",
+    "send_messages",
+    "wait_for_turn",
+    "create_chat",
+    "create_chats",
+    "create_thread",
+    "start_task",
+    "update_task",
+    "tasks",
+    "list_bots",
+    "message_bot",
+    "new_bot_conversation",
+    "memory_search",
+    "run_command",
+    "command_output",
+    "stop_command",
+    "list_commands",
+];
 
 /// The most bytes the *whole* surface may take on a harness that sheds
 /// declarations (issue #282).
@@ -127,13 +168,14 @@ pub(super) fn declaration_bytes(tool: &ToolDef) -> usize {
     .map_or(0, |declaration| declaration.len())
 }
 
-/// Hand each oversized declaration to any harness in a form that costs less:
-/// over budget only, and never the tools that already fit.
+/// Hand each oversized declaration to any eager harness in a form that costs
+/// less: over budget only, and never the tools that already fit.
 ///
 /// Antigravity drops a declaration it cannot carry, so its compact form must
 /// also fit the per-declaration budget. Other runtimes would keep an oversized
 /// declaration, but every request pays for its words, so the compact form is
-/// theirs too.
+/// theirs too. Pi pays each request only for [`PI_DIRECT_TOOLS`]; its deferred
+/// declarations stay full for `tool_search` to hand over intact.
 ///
 /// `delegation` is the shape the tools were adapted to (as [`offered`] decided
 /// it), because a delegating parent is offered a different `create_chat` /
@@ -150,8 +192,14 @@ pub(super) fn adapt(
         return;
     };
     let must_fit = drops_oversized_declarations(Some(harness));
+    let pi_lazy = harness == HarnessId::Pi;
     for tool in tools.iter_mut() {
         if declaration_bytes(tool) <= COMPACT_DECLARATION_BUDGET {
+            continue;
+        }
+        // The Pi bridge registers only PI_DIRECT_TOOLS eagerly; the rest are
+        // fetched on demand through tool_search and keep their full schema.
+        if pi_lazy && !PI_DIRECT_TOOLS.contains(&tool.name) {
             continue;
         }
         let mut compacted = compact(tool, delegation);
@@ -1020,7 +1068,7 @@ mod tests {
         assert_eq!(automation.input_schema["required"], json!(["action"]));
     }
 
-    /// Every named harness is handed the compact form of an oversized
+    /// Every eager named harness is handed the compact form of an oversized
     /// declaration, not only Antigravity (issue #509): all of them pay for the
     /// words on every request. A server launched with no harness name still
     /// gets the full reference.
@@ -1035,7 +1083,8 @@ mod tests {
         for harness in [
             HarnessId::ClaudeCode,
             HarnessId::Codex,
-            HarnessId::Pi,
+            HarnessId::Opencode,
+            HarnessId::Muse,
             HarnessId::Antigravity,
         ] {
             let offered = offered(&bot_origin(Some(harness)));
@@ -1057,6 +1106,92 @@ mod tests {
                 "{harness:?}: show_visual kept its full text"
             );
         }
+    }
+
+    /// Issue #691: Pi's bridge registers only [`PI_DIRECT_TOOLS`] eagerly.
+    /// Those oversized declarations are compact because Pi pays for them each
+    /// request; every deferred declaration stays full so `tool_search` can
+    /// return the original schema and the model calls it without a second
+    /// describe step.
+    #[test]
+    fn pi_keeps_deferred_declarations_full_for_tool_search() {
+        let full = offered(&bot_origin(None));
+        let pi = offered(&bot_origin(Some(HarnessId::Pi)));
+        assert_eq!(pi.len(), full.len(), "Pi: tool set changed");
+        for (before, after) in full.iter().zip(pi.iter()) {
+            assert_eq!(before.name, after.name, "Pi: catalog order changed");
+            if PI_DIRECT_TOOLS.contains(&after.name) {
+                if declaration_bytes(before) > COMPACT_DECLARATION_BUDGET {
+                    assert!(
+                        declaration_bytes(after) <= COMPACT_DECLARATION_BUDGET,
+                        "{} is {} bytes on Pi, still over the direct budget",
+                        after.name,
+                        declaration_bytes(after)
+                    );
+                }
+            } else {
+                assert_eq!(after.description, before.description, "{} lost its full text on Pi", after.name);
+                assert_eq!(after.input_schema, before.input_schema, "{} lost schema bytes on Pi", after.name);
+            }
+        }
+        let visual = pi.iter().find(|tool| tool.name == SHOW_VISUAL).unwrap();
+        assert!(
+            !PI_DIRECT_TOOLS.contains(&SHOW_VISUAL),
+            "show_visual is deferred on Pi"
+        );
+        assert!(visual.description.len() > 4000, "deferred show_visual stays full on Pi");
+        let create_chat = pi.iter().find(|tool| tool.name == "create_chat").unwrap();
+        assert!(
+            PI_DIRECT_TOOLS.contains(&"create_chat"),
+            "create_chat is a direct core tool"
+        );
+        assert!(
+            declaration_bytes(create_chat) <= COMPACT_DECLARATION_BUDGET,
+            "direct create_chat is compact on Pi: {} bytes",
+            declaration_bytes(create_chat)
+        );
+
+        // Optional categories use the same split: a deferred authoring tool
+        // keeps its full declaration for search.
+        let mut full_origin = bot_origin(None);
+        full_origin.tool_profile = zeron_proto::BotToolProfile::full();
+        let mut pi_origin = bot_origin(Some(HarnessId::Pi));
+        pi_origin.tool_profile = zeron_proto::BotToolProfile::full();
+        let full = offered(&full_origin);
+        let pi = offered(&pi_origin);
+        for (before, after) in full.iter().zip(pi.iter()) {
+            if !PI_DIRECT_TOOLS.contains(&after.name) {
+                assert_eq!(after.description, before.description, "{} lost its full text on Pi", after.name);
+                assert_eq!(after.input_schema, before.input_schema, "{} lost schema bytes on Pi", after.name);
+            }
+        }
+    }
+
+    /// The Pi bridge has its own copy of the direct-tool list because it runs
+    /// as JavaScript inside Pi. Keep the two lists exact: a name in only one
+    /// side would either pay for it twice or hide it from both the direct list
+    /// and the compact/deferred split.
+    #[test]
+    fn pi_direct_tools_match_the_bridge_list() {
+        let source = include_str!("../../../harness/src/pi/mcp.mjs");
+        let start = source
+            .find("export const CORE_TOOL_NAMES = Object.freeze([")
+            .expect("mcp.mjs exports CORE_TOOL_NAMES");
+        let rest = &source[start..];
+        let open = rest.find('[').expect("list starts");
+        let close = rest[open..].find("]);").expect("list ends");
+        let list = &rest[open + 1..open + close];
+        let bridge: Vec<&str> = list
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| entry.trim_matches('"'))
+            .collect();
+        assert_eq!(
+            bridge,
+            PI_DIRECT_TOOLS,
+            "crates/harness/src/pi/mcp.mjs CORE_TOOL_NAMES and declarations::PI_DIRECT_TOOLS must match"
+        );
     }
 
     /// Compaction by words alone is enough for every tool that needs it, in

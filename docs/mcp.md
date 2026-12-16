@@ -121,8 +121,10 @@ shape follows the installed binary's major version. Cursor uses the SDK's
 [2.x MCP format](https://opencode.ai/v2/docs/mcp-servers) differ.
 Pi's temporary extension lives only for the native RPC process lifetime;
 user settings, extensions, and session arguments remain intact. The bridge
-registers `zeron_<tool>` tools, propagates cancellation and errors, and closes
-the MCP child when the Pi session shuts down.
+registers the core `zeron_<tool>` tools directly and exposes the rest through
+`zeron_tool_search` / `zeron_tool_call` (the lazy surface below), propagates
+cancellation and errors, and closes the MCP child when the Pi session shuts
+down.
 
 Title runs never carry it. A run with no served port (embedded engine that
 lost the bind) gets no Zeron tools rather than a dead server.
@@ -172,6 +174,37 @@ ship. A server started by hand with no `ZERON_HARNESS` keeps the full text.
 See [ADR 0029](adr/0029-a-declaration-the-harness-will-keep.md) and
 [ADR 0083](adr/0083-a-bots-prompt-is-paid-for-once-per-session.md).
 
+#### Pi's lazy surface: core directly, the rest through search (issue #691)
+
+The MCP server's `tools/list` does not change for Pi: it still returns every
+offered tool in one deterministic page, with no cursor. Pi's temporary bridge
+(`crates/harness/src/pi/mcp.mjs`) reads that complete list and registers only
+the curated core tools directly (`whoami`, devices/projects/chats,
+`read_chat`, `send_message(s)`, `wait_for_turn`, `create_chat(s)`,
+`create_thread`, `start_task`, `update_task`, `tasks`, bot mail/memory, and
+`run_command`/`command_output`/`stop_command`/`list_commands`; keep the list
+in sync with `declarations::PI_DIRECT_TOOLS`). It also registers two small meta
+tools:
+
+- `<server>_tool_search` (for Zeron, `zeron_tool_search`) searches the
+  deferred tools by name, description and schema fields, deterministically,
+  and returns up to five matches (at most ten) in stable catalog order. The
+  top three exact/strong matches include their input schema, so one search is
+  enough to call them, OpenBot-style.
+- `<server>_tool_call` (for Zeron, `zeron_tool_call`) calls any tool by original
+  or prefixed name with `{name, arguments}` (`tool` is a `name` alias). It goes
+  through the same `tools/call` path as a direct tool, so timeout bounds,
+  cancellation, error text, `structuredContent` and dead-connection healing are
+  unchanged.
+
+`tools::declarations::adapt` follows the same split for `HarnessId::Pi`:
+oversized core declarations are still compacted because Pi pays for them on
+every request, while deferred declarations keep their full text so the search
+result carries the original schema. The other named harnesses remain eager and
+keep the compact-over-budget rule from issue #509; Antigravity's whole-surface
+fit is unchanged. See
+[ADR 0087](adr/0087-a-pi-surface-is-core-tools-plus-search.md).
+
 A bot's own tools (`create_thread`, `start_task`, `message_bot`,
 `new_bot_conversation`) are gated on
 the run's bot identity, so that identity is read from the chat row rather than
@@ -193,8 +226,9 @@ BIN=target/debug/zeron
     ZERON_BOT_ID=tester ZERON_BOT_WORKSPACE=1 $BIN mcp
 ```
 
-`ZERON_HARNESS` picks the declaration form (every named harness compacts an
-oversized declaration; a server without one keeps the full text), and the
+`ZERON_HARNESS` picks the declaration form (eager named harnesses compact an
+oversized declaration, while Pi compacts only its direct core and leaves
+deferred declarations full; a server without one keeps the full text), and the
 rest put the server in a context — drop them for a plain chat's surface (which
 keeps `workflow_state`, and only that, of the workflow tools — ADR 0059).
 `ZERON_IPC_PORT=1` is a port nothing serves, so the answer is the static tool
