@@ -335,7 +335,7 @@ local function page_data(id: string): any
 		return { bot = { id = id }, chats = {}, threads = {}, tasks = {}, automations = {} }
 	end
 	local chats: { any } = {}
-	for _, c in sections.chats_of(b) do
+	for _, c in sections.visible_chats_of(b) do
 		table.insert(chats, {
 			id = c.id,
 			title = c.title or "",
