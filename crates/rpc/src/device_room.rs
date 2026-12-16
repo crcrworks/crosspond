@@ -268,6 +268,21 @@ pub fn device_room_ws_url(
     format!("{ws_base}/device/{device_id}/ws?role={role}{conn}&token={token}")
 }
 
+/// Build a direct listener's WebSocket URL (`/device/ws`, no device-id
+/// segment) from the host's http(s) base URL. A direct host serves one
+/// workspace, so its listener routes the bearer-authenticated device itself.
+pub fn direct_device_ws_url(
+    edge_url: &str,
+    role: &str,
+    conn_id: Option<&str>,
+    token: &str,
+) -> String {
+    let ws_base = edge_url.replacen("http", "ws", 1);
+    let ws_base = ws_base.trim_end_matches('/');
+    let conn = conn_id.map(|c| format!("&connId={c}")).unwrap_or_default();
+    format!("{ws_base}/device/ws?role={role}{conn}&token={token}")
+}
+
 // ---------------------------------------------------------------------------
 // Token source — the auth seam
 // ---------------------------------------------------------------------------
@@ -788,19 +803,29 @@ async fn handle_host_frame(
     }
 }
 
-/// Serve one `wss /device/ws` socket: the same frames, the same guard, the
-/// same per-client virtual RPC connections the edge relay uses — with the
-/// caller's device taken from the bearer the direct listener authenticated
-/// instead of a relayed `fromDevice` (ADR 0084 §1).
+/// Serve one `wss /device/ws` socket: the same frames, the same per-client
+/// virtual RPC connections the edge relay uses — with the caller's device
+/// taken from the bearer the direct listener authenticated instead of a
+/// relayed `fromDevice` (ADR 0084 §1).
+///
+/// A paired phone/viewer gets the edge relay's `RelayGuard` surface; an
+/// engine peer gets the narrower `peer_allowed` mesh seam list.
 pub async fn serve_peer_frames<S>(
     ws: tokio_tungstenite::WebSocketStream<S>,
     device_id: String,
+    role: zeron_sync::direct::DeviceWsRole,
     service: Arc<dyn RpcService>,
     on_nudge: NudgeHandler,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let service: Arc<dyn RpcService> = Arc::new(DirectPeerGuard { inner: service });
+    let service: Arc<dyn RpcService> = match role {
+        zeron_sync::direct::DeviceWsRole::Viewer => Arc::new(RelayGuard {
+            inner: service,
+            device: Some(device_id.clone()),
+        }),
+        zeron_sync::direct::DeviceWsRole::Peer => Arc::new(DirectPeerGuard { inner: service }),
+    };
     let (mut sink, mut stream) = ws.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
     let mut conns: HashMap<String, VirtualConn> = HashMap::new();
@@ -848,11 +873,13 @@ pub fn direct_peer_handler(
     on_nudge: NudgeHandler,
 ) -> zeron_sync::direct::DeviceWsHandler {
     Arc::new(
-        move |ws: zeron_sync::direct::PeerSocket, device_id: String| {
+        move |ws: zeron_sync::direct::PeerSocket,
+              device_id: String,
+              role: zeron_sync::direct::DeviceWsRole| {
             let service = service.clone();
             let on_nudge = on_nudge.clone();
             Box::pin(async move {
-                serve_peer_frames(ws, device_id, service, on_nudge).await;
+                serve_peer_frames(ws, device_id, role, service, on_nudge).await;
             })
         },
     )
@@ -1112,6 +1139,10 @@ pub struct LinkCacheConfig {
     /// (`fromDevice`) and the peer serves it as `Caller::Peer{device}`.
     /// `None`, or no proof (no registered key yet): dials unstamped.
     pub caller_proof: Option<CallerProofFn>,
+    /// Direct sync (ADR 0038): when set, dial the paired host's own
+    /// `/device/ws` with this pinned certificate instead of the edge-shaped
+    /// `/device/{id}/ws` with system roots.
+    pub direct_tls: Option<zeron_sync::direct::PinnedClientConfig>,
 }
 
 /// What proves the dialing device to the edge: this device's id, its
@@ -1166,6 +1197,7 @@ impl LinkCacheConfig {
             probe_timeout: Duration::from_secs(10),
             liveness: None,
             caller_proof: None,
+            direct_tls: None,
         }
     }
 }
@@ -1467,16 +1499,26 @@ impl LinkCache {
             .await
             .map_err(|e| RpcError::Transport(e.to_string()))?;
         let conn_id = uuid::Uuid::new_v4().to_string();
-        let mut url = device_room_ws_url(
-            &self.config.edge_url,
-            device_id,
-            "client",
-            Some(&conn_id),
-            &token,
-        );
-        // Which device dials, proven, so the peer knows who's asking.
+        let direct_tls = self.config.direct_tls.clone();
+        let mut url = if direct_tls.is_some() {
+            // A direct host has one workspace and routes `/device/ws` itself:
+            // no device-id segment, and the host's pin authenticates TLS.
+            direct_device_ws_url(&self.config.edge_url, "client", Some(&conn_id), &token)
+        } else {
+            device_room_ws_url(
+                &self.config.edge_url,
+                device_id,
+                "client",
+                Some(&conn_id),
+                &token,
+            )
+        };
+        // Which device dials, proven, so the peer knows who's asking. The
+        // direct listener authenticates that from its own bearer instead.
         let mut proved = false;
-        if let Some(prove) = &self.config.caller_proof {
+        if direct_tls.is_none()
+            && let Some(prove) = &self.config.caller_proof
+        {
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis() as i64)
@@ -1487,14 +1529,21 @@ impl LinkCache {
                 url.push_str(&query);
             }
         }
-        tracing::info!(device = %device_id, "peer: dialing via device room");
+        tracing::info!(
+            device = %device_id,
+            direct = direct_tls.is_some(),
+            "peer: dialing via device room"
+        );
         // Bounded connect: `DeviceLink::connect` was the one unbounded await
         // under `forward()` — a wedged edge socket hung callers indefinitely
         // and only the UI's own per-call timers saved them (silently).
         const DIAL_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-        let link = tokio::time::timeout(DIAL_CONNECT_TIMEOUT, DeviceLink::connect_seen(&url))
-            .await
-            .map_err(|_| RpcError::Transport(format!("peer {device_id}: connect timed out")))?;
+        let link = tokio::time::timeout(
+            DIAL_CONNECT_TIMEOUT,
+            DeviceLink::connect_seen_pinned(&url, direct_tls),
+        )
+        .await
+        .map_err(|_| RpcError::Transport(format!("peer {device_id}: connect timed out")))?;
         let (link, stamped) = link?;
         // Whether the room verified who dials: unstamped with a proof sent
         // means the edge refused it (say, a key not registered yet).

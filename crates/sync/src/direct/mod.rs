@@ -26,4 +26,4 @@ pub use pairing::{
     pinned_client_config, pinned_http_client,
 };
 pub use rooms::{ChatRoom, DirectRooms, RegistryRoom};
-pub use server::{DeviceWsHandler, DirectServer, PairRequest, PeerSocket};
+pub use server::{DeviceWsHandler, DeviceWsRole, DirectServer, PairRequest, PeerSocket};

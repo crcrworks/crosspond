@@ -339,6 +339,32 @@ async fn a_local_only_method_is_refused_to_a_peer() {
         "the refusal names what happened: {message}"
     );
 
+    // The link-dial readiness probe stays reachable under the peer guard,
+    // while the ordinary ListHarnesses surface and the person's NewBotChat do
+    // not: those belong to the viewer guard, not to an engine peer.
+    call_peer(
+        &a,
+        &b.core().device_id,
+        zeron_rpc::methods::LIST_HARNESSES,
+        json!({ "readinessProbe": true }),
+    )
+    .await
+    .expect("the ListHarnesses readiness probe is allowed to a peer");
+    for (method, params) in [
+        (zeron_rpc::methods::LIST_HARNESSES, json!({})),
+        (zeron_rpc::methods::ENGINE_READY, json!({})),
+        (zeron_rpc::methods::NEW_BOT_CHAT, json!({ "botId": "ada" })),
+    ] {
+        let refused = call_peer(&a, &b.core().device_id, method, params)
+            .await
+            .expect_err("viewer-only surface is refused to an engine peer");
+        let message = refused.to_string();
+        assert!(
+            message.contains("not on the direct peer method list"),
+            "{method}: the refusal names the peer guard: {message}"
+        );
+    }
+
     a.shutdown().await;
     b.shutdown().await;
 }
@@ -377,6 +403,14 @@ fn the_peer_method_list_and_capability_names_are_gated() {
     ));
     assert!(!zeron_rpc::peer_allowed(
         zeron_rpc::methods::LIST_HARNESSES,
+        &json!({})
+    ));
+    assert!(zeron_rpc::peer_allowed(
+        zeron_rpc::methods::LIST_HARNESSES,
+        &json!({ "readinessProbe": true })
+    ));
+    assert!(!zeron_rpc::peer_allowed(
+        zeron_rpc::methods::ENGINE_READY,
         &json!({})
     ));
 }
