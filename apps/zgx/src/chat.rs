@@ -7790,6 +7790,9 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         // the composer's model picker reads and writes that instead
         // (issue #18).
         ("bot", s(&chat["botId"])),
+        // Where a manual "Mark unread" starts in the transcript: the entry id
+        // the separator stands before, until the chat is seen again.
+        ("unread_from", s(&chat["unreadFrom"])),
         // Whether this is a *thread* a bot started rather than the bot's own
         // conversation (issue #33): a thread carries the bot's id too, but it
         // runs its own chat config — a pick there is the thread's, never the
@@ -8150,6 +8153,11 @@ fn seen_would_change(chat: &Json, session: &Json, now: chrono::DateTime<chrono::
     if chat.is_null() {
         return true;
     }
+    // A manual unread boundary (or the count it set) is cleared by marking
+    // seen even when `lastSeenAt` itself has nowhere to move.
+    if chat["unreadFrom"].is_string() || chat["unreadCount"].as_u64().unwrap_or(0) > 0 {
+        return true;
+    }
     let Some(Some(seen)) = at(&chat["lastSeenAt"]) else { return true };
     let sleep = &chat["sleep"];
     // (A sleep still to end: a mark now is before it, and changes nothing.)
@@ -8463,6 +8471,10 @@ mod tests {
         // Said something since: marked.
         let unseen = json!({ "lastMessageAt": "2026-11-07T04:40:00Z", "lastSeenAt": "2026-11-07T04:30:00Z" });
         assert!(would(&unseen, &none, now));
+        // A manual unread boundary (or its count) is cleared even when seen
+        // stamps have nowhere left to move (issue #709).
+        assert!(would(&json!({ "lastMessageAt": "2026-11-07T04:00:00Z", "lastSeenAt": "2026-11-07T04:30:00Z", "unreadFrom": "m2" }), &none, now));
+        assert!(would(&json!({ "lastMessageAt": "2026-11-07T04:00:00Z", "lastSeenAt": "2026-11-07T04:30:00Z", "unreadCount": 2 }), &none, now));
         // Never seen, a row not known, or a stamp that doesn't read: marked, as before.
         assert!(would(&json!({ "lastMessageAt": "2026-11-07T04:00:00Z" }), &none, now));
         assert!(would(&Json::Null, &none, now));
@@ -9249,6 +9261,27 @@ mod tests {
         assert_eq!(bot(&chats).as_deref(), Some("ada"));
         chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "deviceId": "mac", "config": { "harness": "pi" } }));
         assert_eq!(bot(&chats), None);
+    }
+
+    /// A chat a person marked unread carries the entry id to the transcript's
+    /// `unread_from`, so its separator draws above that message (issue #709).
+    #[test]
+    fn a_chat_carries_its_manual_unread_boundary_to_the_transcript() {
+        let chats = Chats::default();
+        let open = Open { id: "c".into(), ..Open::default() };
+        let from = |chats: &Chats| {
+            session_value(chats, &open, false)
+                .field("unread_from")
+                .map(text)
+                .filter(|s| !s.is_empty())
+        };
+        chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "deviceId": "mac" }));
+        assert_eq!(from(&chats), None);
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "unreadFrom": "m2" }),
+        );
+        assert_eq!(from(&chats).as_deref(), Some("m2"));
     }
 
     /// A thread a bot started carries the bot's id too, but says it is a

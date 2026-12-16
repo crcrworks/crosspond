@@ -85,6 +85,7 @@ fn chat_row(id: &str, generation: u32, has_messages: bool) -> Chat {
         last_seen_at: Some(now),
         room_gen: Some(generation),
         unread_count: 0,
+        unread_from: None,
         parent_chat_id: None,
         child_kind: None,
         sleep: None,

@@ -1635,6 +1635,19 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		-- (A message answered: pinned over the composer that sends here. A
 		-- lane's own composer is the window's, so its draft is shared.)
 		on_reply = if tab.kind == "subagent" then nil else Shared.reply_to,
+		-- Mark unread on a message: the lane's chat gets the unread boundary
+		-- (a subagent's doc is read-only here, so none).
+		unread_from = if tab.kind == "subagent"
+			then nil
+			else function(): string?
+				local s = view.session:get()
+				return if s then s.unread_from else nil
+			end,
+		on_unread = if tab.kind == "subagent"
+			then nil
+			else function(message: string)
+				sessions.mark_unread(chat, message)
+			end,
 		find = if split then nil else find.marks(),
 		-- (A subagent's liveness is its own doc's: no session of its own.)
 		turn_state = if tab.kind == "subagent" then nil else TurnGlue.of(function(): any

@@ -76,6 +76,8 @@
 //!                                  takes back the name the engine generates
 //!                                  for it (issue #267)
 //!   sessions.seen(id) (an action)  its finished state seen, on every device
+//!   sessions.mark_unread(id, message) (an action)  mark a chat unread from a
+//!                         transcript message, on every device
 //!   sessions.places({ pinned, sections }) (an action)
 //!                                  where sessions should be put by hand, as
 //!                                  the sidebar now has them: the changes
@@ -2044,6 +2046,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     host.action("sessions.seen", move |id| {
         let a = a.clone();
         let params = json!({ "op": "markChatSeen", "chatId": text(&id) });
+        engine::get().spawn(async move {
+            let _ = a.mutate(params).await;
+        });
+    });
+    let a = s.clone();
+    host.action("sessions.mark_unread", move |args| {
+        let id = args.field("id").map(text).unwrap_or_default();
+        let message = args.field("message").map(text).unwrap_or_default();
+        if id.is_empty() || message.is_empty() {
+            return;
+        }
+        let params = json!({ "op": "markChatUnread", "chatId": id, "messageId": message });
+        let a = a.clone();
         engine::get().spawn(async move {
             let _ = a.mutate(params).await;
         });

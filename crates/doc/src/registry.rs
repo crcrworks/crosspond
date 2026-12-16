@@ -2779,6 +2779,7 @@ impl RegistryDoc {
             ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
             ("lastSeenAt", opt_ms(chat.last_seen_at)),
             ("unreadCount", json!(chat.unread_count)),
+            ("unreadFrom", opt_str(chat.unread_from.as_deref())),
             (
                 "roomGen",
                 chat.room_gen.map(|g| json!(g)).unwrap_or(Value::Null),
@@ -2849,25 +2850,35 @@ impl RegistryDoc {
     }
 
     /// Synced seen marker (LWW) with a monotonic guard: no write when the
-    /// stored stamp is already >= `at`.
+    /// stored stamp is already >= `at` and there is no manual unread marker
+    /// to clear.
     pub fn set_chat_seen(&mut self, chat_id: &str, at: DateTime<Utc>) -> Result<bool, DocError> {
         let Some(row) = self.overlay_row(KIND_CHATS, chat_id) else {
             return Ok(false);
         };
         let current = row.fields.get("lastSeenAt").and_then(Value::as_i64);
-        if current.is_some_and(|ms| ms >= at.timestamp_millis()) {
+        let unread_count = row.fields.get("unreadCount").and_then(Value::as_u64).unwrap_or(0);
+        let unread_from = row
+            .fields
+            .get("unreadFrom")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        if current.is_some_and(|ms| ms >= at.timestamp_millis()) && unread_count == 0 && !unread_from {
             return Ok(true);
         }
+        let next_seen = current.map_or(at.timestamp_millis(), |ms| ms.max(at.timestamp_millis()));
         self.write(
             KIND_CHATS,
             chat_id,
             OpKind::Update,
-            // (Reading it clears its unread count everywhere: the count is the
-            // host engine's, and the mark that resets it rides the same write,
-            // so no device keeps a stale numeral.)
+            // (Reading it clears its unread count and any manual unread
+            // boundary everywhere: the count is the host engine's, and the
+            // mark that resets it rides the same write, so no device keeps a
+            // stale numeral or separator.)
             fields([
-                ("lastSeenAt", json!(at.timestamp_millis())),
+                ("lastSeenAt", json!(next_seen)),
                 ("unreadCount", json!(0)),
+                ("unreadFrom", Value::Null),
             ]),
         );
         Ok(true)
@@ -2890,6 +2901,35 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("unreadCount", json!(count))]),
+        );
+        Ok(true)
+    }
+
+    /// Mark a chat unread from one transcript entry: its host engine counted
+    /// the assistant replies from `message_id` onward. `message_id` is `None`
+    /// to clear a manual marker without marking the chat seen.
+    pub fn set_chat_unread_from(
+        &mut self,
+        chat_id: &str,
+        message_id: Option<&str>,
+        count: u32,
+    ) -> Result<bool, DocError> {
+        let Some(row) = self.overlay_row(KIND_CHATS, chat_id) else {
+            return Ok(false);
+        };
+        let current_count = row.fields.get("unreadCount").and_then(Value::as_u64);
+        let current_from = row.fields.get("unreadFrom").and_then(Value::as_str);
+        if current_count == Some(u64::from(count)) && current_from == message_id {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([
+                ("unreadCount", json!(count)),
+                ("unreadFrom", opt_str(message_id)),
+            ]),
         );
         Ok(true)
     }
@@ -3558,6 +3598,8 @@ impl RegistryDoc {
                     ("spaceId", opt_str(chat.space_id.as_deref())),
                     ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
                     ("lastSeenAt", opt_ms(chat.last_seen_at)),
+                    ("unreadCount", json!(chat.unread_count)),
+                    ("unreadFrom", opt_str(chat.unread_from.as_deref())),
                     ("parentChatId", opt_str(chat.parent_chat_id.as_deref())),
                     (
                         "childKind",

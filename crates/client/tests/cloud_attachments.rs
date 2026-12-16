@@ -57,6 +57,7 @@ fn chat() -> Chat {
         last_seen_at: Some(now),
         room_gen: Some(2),
         unread_count: 0,
+        unread_from: None,
         parent_chat_id: None,
         child_kind: None,
         sleep: None,

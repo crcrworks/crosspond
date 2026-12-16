@@ -1990,6 +1990,7 @@ impl WorkspaceHost {
                 // go through the seed+flip path (the host migration sweep).
                 room_gen: Some(2),
                 unread_count: 0,
+                unread_from: None,
                 harness_session_cwd: None,
                 harness_session_harness: None,
                 space_id: space.as_ref().map(|s| s.id.clone()),
@@ -2223,6 +2224,20 @@ impl WorkspaceHost {
         if let Err(err) = self.mutate(|doc| doc.set_chat_unread(chat_id, count)) {
             tracing::warn!(chat = %chat_id, error = %err, "registry unread write failed");
         }
+    }
+
+    /// Mark a chat unread from one transcript entry (a person's "Mark unread"
+    /// on a message): the host engine counted the assistant replies from that
+    /// entry onward. Rides the synced chat row beside its unread count, so
+    /// every device's sidebar and transcript agree; marking the chat seen
+    /// clears both.
+    pub fn set_chat_unread_from(
+        &self,
+        chat_id: &str,
+        message_id: &str,
+        count: u32,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_unread_from(chat_id, Some(message_id), count))??)
     }
 
     /// Owner-only git stamp (SpacesSync). Refuses rows owned by another device.

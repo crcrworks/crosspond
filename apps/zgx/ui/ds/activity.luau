@@ -27,6 +27,7 @@ local ToolDetail = require("@self/tool_detail")
 local Markdown = require("@self/markdown")
 local locale = require("@self/locale")
 local ReplyPicture = require("@self/reply_picture")
+local MenuAt = require("@self/menu_at")
 local FoldButton = require("@self/fold_button")
 local Tooltip = require("@self/tooltip")
 
@@ -96,11 +97,14 @@ export type Props = {
 	-- Where a tool's pictures are read from (ds/transcript's
 	-- `shown_pictures`: files on the chat's host). Without it, none show.
 	pictures: ReplyPicture.Pictures?,
-	-- A tool or a thought answered (issue #293): Reply in its row, under the
-	-- pointer, hands the tool back to the transcript, which keeps what the
-	-- row says it did for the quote (a tool's name and its line, a thought's
-	-- words). Without it, no row offers Reply.
+	-- A tool or a thought answered (issue #293): Reply in its right-click
+	-- menu hands the tool back to the transcript, which keeps what the row
+	-- says it did for the quote (a tool's name and its line, a thought's
+	-- words). Without it, the menu's Reply is disabled.
 	on_reply: ((t: Tool) -> ())?,
+	-- Mark the entry this line stands in unread (the menu's Mark unread).
+	-- Without it, the menu's Mark unread is disabled.
+	on_unread: (() -> ())?,
 	-- A thought being written: `words`, a thought's words as they arrive, by
 	-- its id (nil for one not being written: the reply's draft holds them,
 	-- so a tick of them doesn't build its rows again); `seeded`, whether what
@@ -436,53 +440,49 @@ local function gap_counter(): (text: string) -> number
 	end
 end
 
--- Which row of a group the pointer is over, by its tool's id: the row's
--- Reply shows only under the pointer, as a message's lane shows under its own
--- (issue #293: one at a time, across every group).
+-- Which row of a group the pointer is over, by its tool's id (the group's
+-- own hover state; no Reply button is drawn there — the menu has Reply).
 local ACTIVITY_HOVER = ui.state("activity_hover", "")
 
--- The way to answer one line of a group (issue #293): a quiet Reply at the
--- row's end, under the pointer only, the same word and tooltip a message's
--- lane offers. It sits on the fill the transcript is drawn on, so the line
--- under it never reads through.
-local function reply_action(id: string, on_click: () -> (), allowed: (() -> boolean)?): Node
-	return ui.presence(function(): string?
-		-- (Both read here, as it draws: the pointer, and whether the reply
-		-- this line stands in has settled — a line built while it streamed
-		-- offers its Reply once it has, issue #400.)
-		local shown = ACTIVITY_HOVER:get() == id
-		if not shown then
-			return nil
-		end
-		if allowed and not allowed() then
-			return nil
-		end
-		return "shown"
-	end, function(): Node
-		return ui.button {
+-- A line's right-click menu (issue #293's Reply moved into it): Reply quotes
+-- this tool or thought's own line, Mark unread marks the entry it stands in.
+-- A line inside a reply still being written offers none, read as it draws
+-- (issue #400).
+local function line_menu(
+	e: PointerEvent,
+	now: () -> Tool,
+	on_reply: ((t: Tool) -> ())?,
+	on_unread: (() -> ())?,
+	allowed: (() -> boolean)?
+): { Node }?
+	if allowed and not allowed() then
+		return nil
+	end
+	if on_reply == nil and on_unread == nil then
+		return nil
+	end
+	return MenuAt.show(e, {
+		{
 			label = locale.t("ds.transcript.reply"),
-			tooltip = locale.s("ds.reply_ref.answer_hint"),
-			class = "activity-reply-action",
-			h = 20,
-			px = ui.raw(6, "a word's inside air, as a message's lane is 24 square"),
-			p = 0,
-			items = "center",
-			justify = "center",
-			rounded = "$radius.md",
-			bg = "$surface.base",
-			color = "$text.secondary",
-			hover = { bg = "$zeron.secondary.bg" },
-			active = { bg = "$zeron.secondary.hover" },
-			focus = control.ring,
-			cursor = "pointer",
-			on_click = on_click,
-			ui.text {
-				locale.t("ds.transcript.reply"),
-				text_size = "$font.size.xs",
-				color = "$text.secondary",
-			},
-		}
-	end, { enter = { opacity = { 0, 1 }, duration = 120 }, exit = { opacity = 0, duration = 120 } })
+			icon = "chat-round-line",
+			disabled = on_reply == nil,
+			on_select = function()
+				if on_reply then
+					on_reply(now())
+				end
+			end,
+		},
+		{
+			label = locale.t("ds.transcript.mark_unread"),
+			icon = "eye-closed",
+			disabled = on_unread == nil,
+			on_select = function()
+				if on_unread then
+					on_unread()
+				end
+			end,
+		},
+	})
 end
 
 local function thought_row(
@@ -492,6 +492,7 @@ local function thought_row(
 	group: string?,
 	resized: ((size: { w: number, h: number }) -> ())?,
 	on_reply: ((t: Tool) -> ())?,
+	on_unread: (() -> ())?,
 	allowed: (() -> boolean)?
 ): Node
 	local id = now().id
@@ -560,6 +561,9 @@ local function thought_row(
 		relative = true,
 		class = "thought",
 		on_resize = resized,
+		context_menu = function(e: PointerEvent): { Node }?
+			return line_menu(e, now, on_reply, on_unread, allowed)
+		end,
 		on_hover = function(inside: boolean)
 			if inside then
 				ACTIVITY_HOVER:set(id)
@@ -646,20 +650,6 @@ local function thought_row(
 				),
 			},
 		},
-		-- Its Reply, at the first line's end under the pointer (issue #293):
-		-- over the words rather than in them, so the prose never rewraps.
-		if on_reply
-			then ui.div {
-				absolute = true,
-				right = 0,
-				top = 0,
-				h = ROW,
-				items = "center",
-				reply_action(id, function()
-					on_reply(now())
-				end, allowed),
-			}
-			else nil,
 	}
 end
 
@@ -730,11 +720,12 @@ local function row(
 	settled: boolean?,
 	pictures: ReplyPicture.Pictures?,
 	on_reply: ((t: Tool) -> ())?,
+	on_unread: (() -> ())?,
 	allowed: (() -> boolean)?
 ): Node
 	local t = now()
 	if t.kind == "thought" then
-		return thought_row(now, below, writing, group, resized, on_reply, allowed)
+		return thought_row(now, below, writing, group, resized, on_reply, on_unread, allowed)
 	end
 	local function tint(): string
 		return if now().failed then "$danger" else "$text.secondary"
@@ -791,6 +782,9 @@ local function row(
 		w_full = true,
 		relative = true,
 		on_resize = resized,
+		context_menu = function(e: PointerEvent): { Node }?
+			return line_menu(e, now, on_reply, on_unread, allowed)
+		end,
 		on_hover = function(inside: boolean)
 			if inside then
 				ACTIVITY_HOVER:set(id)
@@ -941,20 +935,6 @@ local function row(
 		-- What it opens to, made only once it's opened (a component's body
 		-- runs as it mounts: closed, nothing of it is made).
 		ui.show(showing, Opened { now = now, pictures = pictures }),
-		-- Its Reply, at the line's end under the pointer (issue #293): over
-		-- what the line says past the arrow, not in it, so nothing rewraps.
-		if on_reply
-			then ui.div {
-				absolute = true,
-				right = 0,
-				top = 0,
-				h = ROW,
-				items = "center",
-				reply_action(id, function()
-					on_reply(now())
-				end, allowed),
-			}
-			else nil,
 	}
 end
 
@@ -1124,7 +1104,7 @@ return ui.component(function(props: Props): Node
 					return place() < last_branch:get()
 				end, function(): boolean
 					return live() and place() == count:get()
-				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.on_reply, props.reply_allowed)
+				end, props.open_subagent, props.thought, props.key, resized, place() < count:peek(), props.pictures, props.on_reply, props.on_unread, props.reply_allowed)
 			end
 			-- (A call arriving joins as a row joining a `ui.each` does; the rest
 			-- are made as they come into view, as they were.)

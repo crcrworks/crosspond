@@ -1273,6 +1273,19 @@ M.Tab = ui.component(function(props: { tab: any }): Node
 		on_delete = function(message: string)
 			store.delete_message(chat, message)
 		end,
+		-- Mark unread on a message: the lane's chat gets the unread boundary
+		-- (a subagent's doc is read-only here, so none).
+		unread_from = if tab.kind == "subagent"
+			then nil
+			else function(): string?
+				local s = view.session:get()
+				return if s then s.unread_from else nil
+			end,
+		on_unread = if tab.kind == "subagent"
+			then nil
+			else function(message: string)
+				sessions.mark_unread(chat, message)
+			end,
 		pictures = pictures,
 		sent_pictures = sent_pictures,
 		on_open_subagent = function(sub: any)

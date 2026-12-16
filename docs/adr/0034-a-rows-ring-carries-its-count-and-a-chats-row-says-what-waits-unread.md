@@ -66,3 +66,17 @@ a ring that still turned.
   `runningSubagents` as none.
 - iOS's home page keeps its own counts (ADR 0033's thread count); the field is
   there for it to read when its rows gain the numeral.
+
+## Amendment (issue #709): a person can mark a chat unread from a message
+
+A transcript message's right-click menu (with **Reply**, moved there from the
+hover lane) also offers **Mark unread**. Choosing it records the message's
+entry id on the chat row as `unreadFrom`, beside the host engine's
+`unreadCount`, and counts the assistant replies from that entry onward. The
+transcript draws its unread separator above that row; every device sees the
+same marker and count. Marking the chat seen clears both `unreadFrom` and the
+count even when `lastSeenAt` itself is already past the row's stamps, so
+opening the chat (or any device reading it) puts the marker away.
+
+`unreadFrom` is additive and absent on rows written before it existed; older
+peers ignore it, and `unreadCount` keeps its existing meaning for them.

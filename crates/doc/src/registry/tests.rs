@@ -283,6 +283,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         last_seen_at: None,
         room_gen: None,
         unread_count: 0,
+        unread_from: None,
         sleep: None,
             bot_id: None,
         title_auto: None,
@@ -1379,6 +1380,31 @@ fn a_chats_unread_count_is_the_hosts_and_reading_it_clears_it() {
     assert!(ws.set_chat_seen("chat-1", ts(5_000)).unwrap());
     assert_eq!(ws.chat("chat-1").unwrap().unwrap().unread_count, 0);
     assert!(!ws.set_chat_unread("nope", 1).unwrap());
+}
+
+#[test]
+fn a_manual_unread_boundary_rides_the_chat_row_and_seen_clears_it() {
+    // (Issue #709: Mark unread on a message records which entry the unread
+    // section starts at, beside its count; seeing the chat clears both even
+    // when `lastSeenAt` itself is already ahead.)
+    let mut ws = RegistryDoc::new("dev-a");
+    ws.upsert_chat(&chat("chat-1", "dev-a")).unwrap();
+    assert!(ws.set_chat_seen("chat-1", ts(5_000)).unwrap());
+    assert!(ws.set_chat_unread_from("chat-1", Some("m2"), 2).unwrap());
+    let marked = ws.chat("chat-1").unwrap().unwrap();
+    assert_eq!(marked.unread_count, 2);
+    assert_eq!(marked.unread_from.as_deref(), Some("m2"));
+    // The same marker and count again is no write.
+    let before = ws.pending_len();
+    assert!(!ws.set_chat_unread_from("chat-1", Some("m2"), 2).unwrap());
+    assert_eq!(ws.pending_len(), before);
+    // Seen clears it even with a stamp older than the stored one.
+    assert!(ws.set_chat_seen("chat-1", ts(4_000)).unwrap());
+    let read = ws.chat("chat-1").unwrap().unwrap();
+    assert_eq!(read.unread_count, 0);
+    assert!(read.unread_from.is_none());
+    assert_eq!(read.last_seen_at, Some(ts(5_000)));
+    assert!(!ws.set_chat_unread_from("nope", Some("m2"), 1).unwrap());
 }
 
 #[test]
@@ -4817,6 +4843,7 @@ fn a_peer_replica_never_seeds_a_full_state_and_keeps_its_queue_empty() {
             space_id: None,
             last_seen_at: None,
             unread_count: 0,
+            unread_from: None,
             room_gen: None,
             parent_chat_id: None,
             child_kind: None,
@@ -4911,6 +4938,7 @@ fn an_own_row_is_still_written_when_peers_are_known() {
             space_id: None,
             last_seen_at: None,
             unread_count: 0,
+            unread_from: None,
             room_gen: None,
             parent_chat_id: None,
             child_kind: None,
