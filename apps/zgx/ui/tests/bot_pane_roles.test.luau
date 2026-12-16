@@ -1,28 +1,18 @@
--- A bot's pane, its Workflow roles part (issues #387 and #642): the roles
--- belong to this bot, so its own detail card is where each role's subbot and
--- model are bound. Settings → Workflow lists only template role names; the
--- old account-wide role section in Settings → Bot is gone.
+-- A bot's pane, its Workflow roles part (issues #387, #642 and #689): the roles
+-- belong to this bot, so its own detail card is where each role's subbot is
+-- bound. Settings → Workflow lists only template role names; the old
+-- account-wide role section in Settings → Bot is gone, and a role has no model
+-- picker — its model comes from its subbot or the bot's threads model.
 --
 -- A row this bot sets is its own to change; one it leaves unset names the layer
--- that answered (the threads model or the subbot's own model). Clearing a model
--- hands it back to the threads model; choosing the bot itself clears the subbot.
+-- that answered (the threads model or the subbot's own model). Choosing the bot
+-- itself clears the subbot.
 --
 -- On ui/bot_pane_fixture.luau: `implementer` names no subbot or model (threads
--- model Fusion) and `reviewer` is Ada's own (subbot s11, Sonnet 5).
+-- model Fusion) and `reviewer` is Ada's own (subbot s11, its own model Sonnet 5).
 
 local function calls(app: TestApp): string
 	return app:state("test_bot_pane_calls")
-end
-
--- Open a role's model picker: the composer's own (ds.ModelSetting), so a picker
--- showing a model opens folded onto it and is opened out to pick another.
-local function open(app: TestApp, handle: string)
-	app:click(`{handle} >> role:button`)
-	app:frames(20)
-	if app:has(`{handle} >> .folded`) then
-		app:click(`{handle} >> .folded`)
-		app:frames(20)
-	end
 end
 
 test("a bot's workflow roles show the model each resolves to, and which layer answered", function()
@@ -35,34 +25,28 @@ test("a bot's workflow roles show the model each resolves to, and which layer an
 	-- The threads model, said with its layer: no subbot means the bot itself.
 	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("the threads model → claude-code/fusion")
 	expect(app:tree("#panel-bot-info-role-subbot-implementer")).to_contain("The bot itself")
-	-- Ada's own role says so.
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("This bot sets this role itself.")
+	-- The reviewer runs its own subbot's model, said with that layer.
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("the subbot's own model → claude-code/sonnet-5")
 	expect(app:error()).to_be(nil)
 end)
 
-test("a bot's role override is written for that bot alone, and cleared back to the threads model", function()
+test("a bot's roles have no model picker; subbot binding alone is changed here", function()
 	local app = mount("bot_pane_fixture.luau")
 	app:resize(460, 1500)
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
-	-- An override on the role every bot inherits: the write names Ada, so no
-	-- other bot's implementer moves. (The row's current model is the account's
-	-- Fusion; the agent's tab narrows the list to the models to pick from.)
-	open(app, "#panel-bot-info-role-model-implementer")
-	app:click('#panel-bot-info-role-model-implementer >> role:tab "Claude Code"')
-	app:frames(10)
-	app:click('#panel-bot-info-role-model-implementer >> role:option ~"Sonnet 5"')
+	-- No per-role model picker in the Workflow roles part (issue #689).
+	expect(app:has("#panel-bot-info-role-model-implementer")).to_be(false)
+	expect(app:has("#panel-bot-info-role-model-reviewer")).to_be(false)
+	-- Clearing the reviewer's subbot hands the role back to the bot itself,
+	-- which falls to this bot's threads model.
+	app:click("#panel-bot-info-role-subbot-reviewer >> role:button")
 	app:frames(20)
-	expect(calls(app)).to_contain("role:role=implementer:bot=Ada:harness=claude-code:model=sonnet-5")
-	-- The card follows the listing: the row now says it is Ada's own.
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("This bot sets this role itself.")
-	-- Clearing it hands the role back to the threads model.
-	open(app, "#panel-bot-info-role-model-implementer")
-	app:click("#panel-bot-info-role-model-implementer-clear")
+	app:click('#panel-bot-info-role-subbot-reviewer >> role:menuitem "The bot itself"')
 	app:frames(20)
-	expect(calls(app)).to_contain("role:role=implementer:bot=Ada:clearModel=true")
-	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("the threads model → claude-code/fusion")
+	expect(calls(app)).to_contain("role:role=reviewer:bot=Ada:clearSubbot=true")
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("the threads model → claude-code/fusion")
 	expect(app:error()).to_be(nil)
 end)
 

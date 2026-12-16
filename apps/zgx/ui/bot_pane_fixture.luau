@@ -484,11 +484,12 @@ subbots.seed(({
 	},
 }) :: any)
 
--- Ada's workflow roles (issues #387 and #641), as `ListRoleBindings {bot:
--- "Ada"}` answers after role bindings belong to each bot: the bot's own
--- binding and what each role resolves to in one line. `implementer` names no
--- subbot (the bot itself acts) and no model (it falls to the threads model,
--- Fusion); `reviewer` is Ada's own subbot and model.
+-- Ada's workflow roles (issues #387, #641 and #689), as `ListRoleBindings
+-- {bot: "Ada"}` answers after role bindings belong to each bot and saved
+-- model overrides were cleared: the bot's own binding and what each role
+-- resolves to in one line. `implementer` names no subbot (the bot itself acts,
+-- falling to the threads model, Fusion); `reviewer` is Ada's own subbot (s11)
+-- and runs s11's own model, Sonnet 5.
 local ROLES: any = {
 	{
 		role = "implementer",
@@ -513,13 +514,13 @@ local ROLES: any = {
 		templates = { "development" },
 		botId = "Ada",
 		overrideSubbotId = "s11",
-		overrideModel = { harness = "claude-code", model = "sonnet-5" },
+		overrideModel = nil,
 		resolved = {
-			layer = "bot override",
+			layer = "its subbot",
 			subbotId = "s11",
 			harness = "claude-code",
 			model = "sonnet-5",
-			explanation = "reviewer: bot override → claude-code/sonnet-5",
+			explanation = "reviewer: its subbot → claude-code/sonnet-5",
 		},
 	},
 }
@@ -553,6 +554,14 @@ local function write_role(arg: any)
 				model = row.overrideModel.model,
 				reasoning = row.overrideModel.reasoning,
 				explanation = `{row.role}: bot override → {row.overrideModel.harness}/{row.overrideModel.model}`,
+			}
+		elseif row.overrideSubbotId == "s11" then
+			row.resolved = {
+				layer = "its subbot",
+				subbotId = "s11",
+				harness = "claude-code",
+				model = "sonnet-5",
+				explanation = `{row.role}: its subbot → claude-code/sonnet-5`,
 			}
 		else
 			row.resolved = {

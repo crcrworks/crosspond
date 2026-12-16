@@ -13,6 +13,8 @@ local ds = require("@ds")
 local search = require("@app/screens/settings/search")
 local sessions = require("@account/sessions")
 local presets = require("@account/presets")
+local subbots = require("@account/subbots")
+local chat_store = require("@app/screens/chat/store")
 local toast = require("@ds/toast")
 
 local M = {}
@@ -94,6 +96,563 @@ local function change_value(item: string, raw: any): string
 	end
 	return tostring(raw)
 end
+
+
+local function trim(text: string): string
+	return (string.gsub(text, "^%s*(.-)%s*$", "%1"))
+end
+
+local function harnesses(): { ds.Harness }
+	return chat_store.catalog:get().harnesses or {}
+end
+
+local function catalog_models(): { ds.Model }
+	return chat_store.catalog:get().models or {}
+end
+
+local function catalog_loading(): boolean
+	return chat_store.catalog:get().state ~= "ready"
+end
+
+local function declared(harness: string?, value: string?): string?
+	if value == nil or value == "" then
+		return nil
+	end
+	if harness and harness ~= "" and string.sub(value, 1, #harness + 1) == harness .. "/" then
+		return string.sub(value, #harness + 2)
+	end
+	return value
+end
+
+local function catalog_model(value: string): any
+	for _, m in chat_store.catalog:get().models or {} do
+		if m.value == value then
+			return m
+		end
+	end
+	return nil
+end
+
+local function raw_binding(raw: any): any?
+	if type(raw) ~= "table" or type(raw.harness) ~= "string" or raw.harness == "" then
+		return nil
+	end
+	return {
+		harness = raw.harness,
+		model = if type(raw.model) == "string" and raw.model ~= "" then raw.model else nil,
+		reasoning = if type(raw.reasoning) == "string" and raw.reasoning ~= "" then raw.reasoning else nil,
+	}
+end
+
+local function wired(raw: any): string
+	local binding = raw_binding(raw)
+	if binding == nil or binding.model == nil then
+		return ""
+	end
+	local model = declared(binding.harness, binding.model) or binding.model
+	return if binding.harness == "" then model else `{binding.harness}/{model}`
+end
+
+local function binding_of_pick(value: string, effort: string?, fallback: string?): any?
+	if value == "" then
+		return nil
+	end
+	local m = catalog_model(value)
+	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
+	if harness == nil or harness == "" then
+		return nil
+	end
+	local reasoning: string? = nil
+	for _, level in (if m then m.efforts else nil) or {} do
+		if level.value == effort then
+			reasoning = effort
+		end
+	end
+	return { harness = harness, model = declared(harness, value), reasoning = reasoning }
+end
+
+local function clone_roles(raw: { presets.RoleBinding }): { any }
+	local out: { any } = {}
+	for _, r in raw do
+		table.insert(out, {
+			role = r.role,
+			subbotId = r.subbotId,
+			model = raw_binding(r.model),
+		})
+	end
+	return out
+end
+
+local function find_role(rows: { any }, role: string): any?
+	for _, r in rows do
+		if string.lower(r.role) == string.lower(role) then
+			return r
+		end
+	end
+	return nil
+end
+
+local function normalized_role(entry: any): any?
+	entry.role = trim(entry.role)
+	if entry.subbotId == nil or entry.subbotId == "" then
+		entry.subbotId = nil
+	end
+	entry.model = raw_binding(entry.model)
+	if entry.subbotId == nil and entry.model == nil then
+		return nil
+	end
+	return entry
+end
+
+-- One workflow role's draft row in a preset's editor: who fills it (or not
+-- declared at all) and, optionally, the model it pins.
+local RoleEditRow = ui.component(function(props: {
+	preset: string,
+	role: string,
+	subbot: () -> string,
+	model: () -> string,
+	effort: () -> string?,
+	on_subbot: (string) -> (),
+	on_model: (string, string?) -> (),
+	on_clear_model: () -> (),
+}): Node
+	local chosen = ui.computed(function(): string
+		return props.subbot()
+	end)
+	return ui.column {
+		id = `settings-preset-role-{props.preset}-{props.role}`,
+		w_full = true,
+		gap = "$space.1",
+		ui.text {
+			props.role,
+			w_full = true,
+			text_size = "$font.size.sm",
+			weight = "$font.weight.medium",
+			color = "$text.primary",
+		},
+		ui.row {
+			w_full = true,
+			gap = "$space.2",
+			items = "center",
+			flex_wrap = true,
+			ui.div {
+				id = `settings-preset-role-subbot-{props.preset}-{props.role}`,
+				grow = 1,
+				min_w = 160,
+				ds.Select {
+					value = chosen,
+					name = props.role,
+					w_full = true,
+					size = "sm",
+					options = function(): { any }
+						local out: { any } = {
+							{ value = "__none", label = ui.t("settings.presets.edit.role_undeclared") },
+							{ value = "", label = ui.t("settings.presets.edit.role_bot_itself") },
+						}
+						local current = props.subbot()
+						local known = false
+						for _, s in subbots.pickable() do
+							if s.id == current then
+								known = true
+							end
+							local hint = subbots.hint(s)
+							local model = subbots.describe(s)
+							table.insert(out, {
+								value = s.id,
+								label = s.name,
+								description = if hint then `{hint} · {model}` else model,
+							})
+						end
+						if current ~= "__none" and current ~= "" and not known then
+							table.insert(out, { value = current, label = current })
+						end
+						return out
+					end,
+					on_change = function(value: string)
+						props.on_subbot(value)
+					end,
+				},
+			},
+			ui.div {
+				shrink = 0,
+				ds.ModelSetting {
+					id = `settings-preset-role-model-{props.preset}-{props.role}`,
+					model = props.model,
+					effort = props.effort,
+					none = ui.t("settings.presets.edit.role_model_none"),
+					clear_label = ui.t("settings.presets.edit.role_model_none"),
+					label = ui.t("settings.presets.edit.role_model"),
+					harnesses = harnesses,
+					models = catalog_models,
+					loading = catalog_loading,
+					panel_width = 280,
+					on_write = function(value: string, effort: string?, _revert: () -> ())
+						props.on_model(value, effort)
+					end,
+					on_clear = function(_revert: (() -> ())?)
+						props.on_clear_model()
+					end,
+				},
+			},
+		},
+	}
+end)
+
+-- A custom (non-bundled) preset's editor: its name, description and declared
+-- items, saved as one `presets.update` through the engine (which validates
+-- models, refuses bundled edits, and keeps undeclared items undeclared).
+local PresetEditor = ui.component(function(props: { preset: presets.Preset, on_saved: () -> () }): Node
+	local preset = props.preset
+	local id = preset.id
+	local name = ui.use_state(preset.name)
+	local description = ui.use_state(preset.description or "")
+	local backend = ui.use_state(raw_binding(preset.backend) :: any?)
+	local threads_model = ui.use_state(raw_binding(if preset.threads then preset.threads.model else nil) :: any?)
+	local threads_read_only = ui.use_state(preset.threads ~= nil and preset.threads.readOnly == true)
+	local roles_state = ui.use_state(clone_roles(preset.roles) :: { any })
+	local saving = ui.use_state(false)
+
+	ui.effect(function()
+		if chat_store.catalog:get().state == "looking" then
+			pcall(chat_store.load_catalog)
+		end
+		if subbots.now:get().state == "looking" then
+			pcall(subbots.load)
+		end
+		if subbots.roles:get().state ~= "ready" then
+			pcall(subbots.load_roles)
+		end
+	end)
+
+	local role_rows = ui.computed(function(): { any }
+		local out: { any } = {}
+		local seen: { [string]: boolean } = {}
+		local function put(role: string)
+			local key = string.lower(role)
+			if not seen[key] then
+				seen[key] = true
+				table.insert(out, { role = role })
+			end
+		end
+		for _, row in subbots.role_list:get() do
+			if #row.templates > 0 then
+				put(row.role)
+			end
+		end
+		for _, entry in roles_state:get() do
+			put(entry.role)
+		end
+		return out
+	end)
+
+	local function edit_role(role: string, change: (any) -> any?)
+		local list: { any } = {}
+		local found = false
+		for _, entry in roles_state:peek() do
+			if string.lower(entry.role) == string.lower(role) then
+				found = true
+				local next_entry = change(table.clone(entry))
+				if next_entry then
+					table.insert(list, next_entry)
+				end
+			else
+				table.insert(list, table.clone(entry))
+			end
+		end
+		if not found then
+			local next_entry = change({ role = role })
+			if next_entry then
+				table.insert(list, next_entry)
+			end
+		end
+		roles_state:set(list)
+	end
+
+	local function subbot_value(role: string): string
+		local entry = find_role(roles_state:get(), role)
+		if entry == nil or (entry.subbotId == nil and entry.model == nil) then
+			return "__none"
+		end
+		return if entry.subbotId then entry.subbotId else ""
+	end
+
+	local function role_model_value(role: string): string
+		local entry = find_role(roles_state:get(), role)
+		return if entry then wired(entry.model) else ""
+	end
+
+	local function role_model_effort(role: string): string?
+		local entry = find_role(roles_state:get(), role)
+		return if entry and entry.model then entry.model.reasoning else nil
+	end
+
+	local function set_role_subbot(role: string, value: string)
+		if value == "__none" then
+			edit_role(role, function()
+				return nil
+			end)
+			return
+		end
+		edit_role(role, function(entry)
+			entry.subbotId = if value == "" then nil else value
+			return normalized_role(entry)
+		end)
+	end
+
+	local function set_role_model(role: string, value: string, effort: string?)
+		edit_role(role, function(entry)
+			local fallback = if entry.model then entry.model.harness else nil
+			entry.model = binding_of_pick(value, effort, fallback)
+			return normalized_role(entry)
+		end)
+	end
+
+	local function clear_role_model(role: string)
+		edit_role(role, function(entry)
+			entry.model = nil
+			return normalized_role(entry)
+		end)
+	end
+
+	local function save()
+		if saving:get() then
+			return
+		end
+		local name_text = trim(name:peek())
+		if name_text == "" then
+			return
+		end
+		saving:set(true)
+		local backend_value = raw_binding(backend:peek())
+		local thread_model_value = raw_binding(threads_model:peek())
+		local read_only = threads_read_only:peek() == true
+		local threads_value = if thread_model_value ~= nil or read_only
+			then { model = thread_model_value, readOnly = read_only }
+			else nil
+		local roles_value: { any } = {}
+		for _, entry in roles_state:peek() do
+			local normalized = normalized_role(table.clone(entry))
+			if normalized then
+				table.insert(roles_value, normalized)
+			end
+		end
+		local desc = trim(description:peek())
+		local changes: any = {
+			name = name_text,
+			roles = roles_value,
+			clearBackend = backend_value == nil,
+			clearThreads = threads_value == nil,
+		}
+		if desc == "" then
+			changes.clearDescription = true
+		else
+			changes.description = desc
+		end
+		if backend_value ~= nil then
+			changes.backend = backend_value
+		end
+		if threads_value ~= nil then
+			changes.threads = threads_value
+		end
+		presets.update(id, changes):after(function(_saved: any)
+			saving:set(false)
+			presets.load()
+			props.on_saved()
+			toast.show {
+				title = ui.t("settings.presets.edit.saved", { name = name_text }):get(),
+				tone = "success",
+			}
+		end, function(err: any)
+			saving:set(false)
+			toast.show {
+				title = ui.t("settings.presets.edit.save_failed"):get(),
+				body = said(err),
+				tone = "danger",
+			}
+		end)
+	end
+
+	local function model_control(
+		control_id: string,
+		value: () -> any?,
+		setter: (any?) -> (),
+		none: string
+	): Node
+		return ui.row {
+			w_full = true,
+			items = "start",
+			ds.ModelSetting {
+				id = control_id,
+				model = function(): string
+					return wired(value())
+				end,
+				effort = function(): string?
+					local binding = raw_binding(value())
+					return if binding then binding.reasoning else nil
+				end,
+				none = none,
+				clear_label = none,
+				label = ui.t("settings.presets.edit.model"),
+				harnesses = harnesses,
+				models = catalog_models,
+				loading = catalog_loading,
+				panel_width = 280,
+				on_write = function(picked: string, effort: string?, _revert: () -> ())
+					local current = raw_binding(value())
+					setter(binding_of_pick(picked, effort, if current then current.harness else nil))
+				end,
+				on_clear = function(_revert: (() -> ())?)
+					setter(nil)
+				end,
+			},
+		}
+	end
+
+	local role_nodes: { Node } = {}
+	for _, row in role_rows:get() do
+		local role = row.role
+		table.insert(role_nodes, RoleEditRow {
+			preset = id,
+			role = role,
+			subbot = function(): string
+				return subbot_value(role)
+			end,
+			model = function(): string
+				return role_model_value(role)
+			end,
+			effort = function(): string?
+				return role_model_effort(role)
+			end,
+			on_subbot = function(value: string)
+				set_role_subbot(role, value)
+			end,
+			on_model = function(value: string, effort: string?)
+				set_role_model(role, value, effort)
+			end,
+			on_clear_model = function()
+				clear_role_model(role)
+			end,
+		})
+	end
+	if #role_nodes == 0 then
+		table.insert(role_nodes, ui.text {
+			ui.t("settings.presets.edit.roles_empty"),
+			w_full = true,
+			wrap = true,
+			text_size = "$font.size.sm",
+			color = "$text.tertiary",
+		})
+	end
+
+	return ui.column {
+		id = `settings-preset-editor-{id}`,
+		w_full = true,
+		ds.Settings.Row {
+			label = ui.t("settings.presets.edit.name"),
+			stacked = true,
+			control = ui.div {
+				id = `settings-preset-name-{id}`,
+				w_full = true,
+				ds.TextField {
+					value = name,
+					label = ui.t("settings.presets.edit.name"),
+					placeholder = ui.t("settings.presets.edit.name_placeholder"),
+					size = "sm",
+					w_full = true,
+				},
+			},
+		},
+		ds.Settings.Rule(),
+		ds.Settings.Row {
+			label = ui.t("settings.presets.edit.description"),
+			stacked = true,
+			control = ui.div {
+				id = `settings-preset-description-{id}`,
+				w_full = true,
+				ds.TextField {
+					value = description,
+					label = ui.t("settings.presets.edit.description"),
+					placeholder = ui.t("settings.presets.edit.description_placeholder"),
+					size = "sm",
+					w_full = true,
+				},
+			},
+		},
+		ds.Settings.Rule(),
+		ds.Settings.Row {
+			label = ui.t("settings.presets.summary_model"),
+			description = ui.t("settings.presets.edit.model_description"),
+			stacked = true,
+			control = model_control(`settings-preset-model-{id}`, function()
+				return backend:get()
+			end, function(value: any?)
+				backend:set(value)
+			end, ui.t("settings.presets.edit.model_none")),
+		},
+		ds.Settings.Rule(),
+		ds.Settings.Row {
+			label = ui.t("settings.presets.summary_threads"),
+			description = ui.t("settings.presets.edit.threads_description"),
+			stacked = true,
+			control = ui.column {
+				w_full = true,
+				gap = "$space.2",
+				model_control(`settings-preset-threads-model-{id}`, function()
+					return threads_model:get()
+				end, function(value: any?)
+					threads_model:set(value)
+				end, ui.t("settings.presets.edit.threads_none")),
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.2",
+					ui.text {
+						ui.t("panel.bot_info.worker.read_only"),
+						grow = 1,
+						min_w = 0,
+						text_size = "$font.size.sm",
+						color = "$text.secondary",
+					},
+					ui.div {
+						id = `settings-preset-threads-readonly-{id}`,
+						shrink = 0,
+						ds.Switch {
+							value = threads_read_only,
+							label = ui.t("panel.bot_info.worker.read_only"),
+						},
+					},
+				},
+			},
+		},
+		ds.Settings.Rule(),
+		ds.Settings.Row {
+			label = ui.t("settings.presets.summary_roles"),
+			description = ui.t("settings.presets.edit.roles_description"),
+			stacked = true,
+			control = ui.column {
+				id = `settings-preset-roles-{id}`,
+				w_full = true,
+				gap = "$space.3",
+				table.unpack(role_nodes),
+			},
+		},
+		ds.Settings.Rule(),
+		ds.Settings.Row {
+			label = ui.t("settings.presets.edit.save"),
+			description = ui.t("settings.presets.edit.save_description"),
+			control = ds.Button {
+				id = `settings-preset-save-{id}`,
+				ui.t("settings.presets.edit.save"),
+				tone = "primary",
+				size = "sm",
+				disabled = function(): boolean
+					return saving:get() or trim(name:get()) == ""
+				end,
+				on_click = save,
+			},
+		},
+	}
+end)
 
 -- One preset's card: what it declares, duplicate/delete, and the previewed
 -- application to one bot.
@@ -339,6 +898,18 @@ local PresetCard = ui.component(function(props: { preset: presets.Preset }): Nod
 					return role_summary(live:get())
 				end,
 			},
+			ui.show(function(): boolean
+				return not props.preset.bundled
+			end, function(): Node
+				return PresetEditor {
+					preset = props.preset,
+					on_saved = function()
+						if target:peek() ~= "" then
+							preview_request(target:peek())
+						end
+					end,
+				}
+			end),
 			ds.Settings.Row {
 				label = ui.t("settings.presets.apply_label"),
 				description = ui.t("settings.presets.select_bot"),

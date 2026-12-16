@@ -423,13 +423,13 @@ end
 -- end) and, open, its rows under it — one card around both, split by a
 -- hairline at the title. Its open state is kept for the pane (per
 -- conversation), so a group left open stays open.
-local function group(chat: string, key: string, title: string, summary: () -> string, body: () -> Node): Node
+local function group(chat: string, key: string, title: string, summary: () -> string, body: () -> Node, embedded: boolean?): Node
 	local k = `{chat}/{key}`
 	local function is_open(): boolean
 		local kept = open_groups:get()[k]
 		return kept == nil or kept
 	end
-	local node = card(`panel-bot-info-group-{key}-card`, {
+	local contents = {
 		ui.button {
 			id = `panel-bot-info-group-{key}`,
 			class = "panel-bot-info-group",
@@ -482,8 +482,17 @@ local function group(chat: string, key: string, title: string, summary: () -> st
 				body(),
 			},
 		}),
-	})
-	return node
+	}
+	if embedded then
+		-- Inside a card that already holds the bot row (Settings → Bot): the
+		-- group is rows of that card, not a card of its own.
+		return ui.column {
+			id = `panel-bot-info-group-{key}-card`,
+			w_full = true,
+			table.unpack(contents),
+		}
+	end
+	return card(`panel-bot-info-group-{key}-card`, contents)
 end
 
 -- A row inside a group: a name and, under it, what it is — wrapped, so a
@@ -1074,40 +1083,13 @@ local WorkerCard = ui.component(function(props: { bot: string }): Node
 	}
 end)
 
--- A model as a role's picker reads it: the composer's spelling, "" where the
--- layer names none.
-local function role_model_value(model: subbots.RoleModel?): string
-	if model == nil or model.model == nil then
-		return ""
-	end
-	local model_id = declared_id(model.harness, model.model) or model.model
-	return if model.harness == "" then model_id else `{model.harness}/{model_id}`
-end
-
--- The composer's spelling read back as a role's model: the agent comes with the
--- model, and an effort the picked model does not declare is let go rather than
--- refused (the engine checks it again).
-local function role_model_of_pick(value: string, effort: string?, fallback: string?): subbots.RoleModel?
-	if value == "" then
-		return nil
-	end
-	local m = catalog_model(value)
-	local harness = (if m then m.harness else string.match(value, "^([^/]+)/")) or fallback
-	local reasoning: string? = nil
-	for _, level in (if m then m.efforts else nil) or {} do
-		if level.value == effort then
-			reasoning = effort
-		end
-	end
-	return { harness = harness, model = declared_id(harness, value), reasoning = reasoning }
-end
-
 -- What a bot's workflow roles run, in the same words the account's page uses
--- (issue #387): one row per role the templates name, the value the role runs
--- *for this bot* (this bot's override, else the account's answer, else the
--- thread model — said with the model it resolves to), and only the rows a person
--- overrode here are theirs to change. Clearing an override hands the role back to
--- the account, which is the "use the overall setting" the row says.
+-- (issue #387): one row per role the templates name, who fills the role for
+-- this bot, and the model the role resolves to, said with the layer that
+-- answered. A role is bound to a subbot here; what it runs is the subbot's own
+-- model or this bot's threads model, never a per-role model picker here (issue
+-- #689). Existing per-role model overrides were cleared by the engine's
+-- one-shot migration; presets may still carry one through the API.
 local BotRoles = ui.component(function(props: { bot: string }): Node
 	local rows = ui.computed(function(): { subbots.RoleRow }
 		return subbots.bot_roles(props.bot)
@@ -1144,17 +1126,11 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 			subbots.load_bot_roles(props.bot)
 		end
 	end
-	local function write(role: string, write: { subbot: string?, model: subbots.RoleModel?, clear_subbot: boolean?, clear_model: boolean? })
+	local function write(role: string, write: { subbot: string?, clear_subbot: boolean? })
 		write.bot = props.bot
 		subbots.set_role(role, write):after(function()
 			subbots.load_bot_roles(props.bot)
 		end, failed(locale.t("panel.bot_info.roles.failed")))
-	end
-	-- What the row shows as its model: this bot's override, when it has one; the
-	-- resolved model otherwise (the account's answer or the thread model), said
-	-- in the row's own description.
-	local function shown(row: subbots.RoleRow): string
-		return if row.override_model then role_model_value(row.override_model) else subbots.resolved_model(row)
 	end
 	local function layer_words(row: subbots.RoleRow): string
 		if row.override_model then
@@ -1241,43 +1217,6 @@ local BotRoles = ui.component(function(props: { bot: string }): Node
 								return
 							end
 							write(row.role, { subbot = value })
-						end,
-					},
-				},
-				ui.div {
-					w_full = true,
-					ds.ModelSetting {
-						id = `panel-bot-info-role-model-{row.role}`,
-						model = function(): string
-							return shown(row)
-						end,
-						effort = function(): string?
-							local m = if row.override_model then row.override_model else nil
-							return if m then m.reasoning else nil
-						end,
-						none = locale.s("panel.bot_info.roles.unset"),
-						label = locale.s("panel.bot_info.field.model"),
-						harnesses = function(): { ds.Harness }
-							return (chat_store.catalog:get() :: any).harnesses or {}
-						end,
-						models = function(): { ds.Model }
-							return (chat_store.catalog:get() :: any).models or {}
-						end,
-						loading = function(): boolean
-							return chat_store.catalog:get().state ~= "ready"
-						end,
-						panel_width = 280,
-						on_write = function(value: string, effort: string?, _revert: () -> ())
-							local fallback = if row.override_model then row.override_model.harness else nil
-							local model = role_model_of_pick(value, effort, fallback)
-							if model == nil then
-								write(row.role, { clear_model = true })
-								return
-							end
-							write(row.role, { model = model })
-						end,
-						on_clear = function(_revert: (() -> ())?)
-							write(row.role, { clear_model = true })
 						end,
 					},
 				},
@@ -2275,10 +2214,13 @@ end)
 -- The bot's settings groups (the pane's own, and the Dashboard's
 -- `M.Settings`): one stack of cards, read from the bot's row, the MCP
 -- servers and the skills its agent declares.
-local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { any }, skills: { string }): { Node }
+local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { any }, skills: { string }, embedded: boolean?): { Node }
 	local id = anchor
+	local function grouped(key: string, title: string, summary: () -> string, body: () -> Node): Node
+		return group(id, key, title, summary, body, embedded)
+	end
 	return {
-		group(id, "profile", locale.s("panel.bot_info.group.profile"), function(): string
+		grouped("profile", locale.s("panel.bot_info.group.profile"), function(): string
 				return if bot then bot.name else ""
 			end, function(): Node
 				return ui.column {
@@ -2321,7 +2263,7 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 			-- The account's own answers stay in Settings → Bots: a role is the same
 			-- job whichever bot's workflow runs it, and this card is only what this
 			-- bot says differently.
-			group(id, "model", locale.s("panel.bot_info.group.model"), function(): string
+			grouped("model", locale.s("panel.bot_info.group.model"), function(): string
 				local model = if bot and bot.backend then bot.backend.model else nil
 				return model or locale.s("panel.bot_info.model.none")
 			end, function(): Node
@@ -2355,7 +2297,7 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 			-- How much it may fan out (issue #406): each cap its own value or this
 			-- device's default. The summary says the three, so a folded group
 			-- already answers what a thread start will be told.
-			group(id, "limits", locale.s("panel.bot_info.group.limits"), function(): string
+			grouped("limits", locale.s("panel.bot_info.group.limits"), function(): string
 				local b = live_bot(id)
 				if b == nil then
 					return ""
@@ -2373,7 +2315,7 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 			end),
 			-- How a mid-turn message reaches it (issue #428): its own choice,
 			-- or this device's default where it sets none.
-			group(id, "send-mode", locale.s("panel.bot_info.group.send_mode"), function(): string
+			grouped("send-mode", locale.s("panel.bot_info.group.send_mode"), function(): string
 				local b = live_bot(id)
 				if b == nil then
 					return ""
@@ -2388,7 +2330,7 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 				end
 				return SendMode { bot = bot.id }
 			end),
-			group(id, "projects", locale.s("panel.bot_info.group.projects"), function(): string
+			grouped("projects", locale.s("panel.bot_info.group.projects"), function(): string
 				local n = if bot then #link_of(bot.id) else 0
 				return if n == 0 then locale.s("panel.bot_info.projects.none") else locale.s("panel.bot_info.projects.summary", { n = n })
 			end, function(): Node
@@ -2397,7 +2339,7 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 				end
 				return BotProjects { bot = bot.id }
 			end),
-			group(id, "mcp", locale.s("panel.bot_info.group.mcp"), function(): string
+			grouped("mcp", locale.s("panel.bot_info.group.mcp"), function(): string
 				local current = if bot then live_bot(bot.id) else nil
 				local attached = 0
 				for _, server in servers do
@@ -2415,7 +2357,7 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 				end
 				return McpServersCard { bot = bot.id, servers = servers }
 			end),
-			group(id, "tools", locale.s("panel.bot_info.group.tools"), function(): string
+			grouped("tools", locale.s("panel.bot_info.group.tools"), function(): string
 				if bot ~= nil and bot.id == SETTINGS_BOT_ID then
 					return locale.s("panel.bot_info.tools.forced")
 				end
@@ -2431,7 +2373,7 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 				end
 				return ToolProfileCard { bot = bot.id }
 			end),
-			group(id, "skills", locale.s("panel.bot_info.group.skills"), function(): string
+			grouped("skills", locale.s("panel.bot_info.group.skills"), function(): string
 				return tostring(#skills)
 			end, function(): Node
 				if #skills == 0 then
@@ -2443,7 +2385,7 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 				end
 				return ui.row { w_full = true, gap = "$space.1", flex_wrap = true, py = "$space.1", table.unpack(chips) }
 			end),
-			group(id, "memory", locale.s("panel.bot_info.group.memory"), function(): string
+			grouped("memory", locale.s("panel.bot_info.group.memory"), function(): string
 				return "MEMORY.md"
 			end, function(): Node
 				return ui.column {
@@ -2459,7 +2401,7 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 					},
 				}
 			end),
-			group(id, "automations", locale.s("panel.bot_info.group.automations"), function(): string
+			grouped("automations", locale.s("panel.bot_info.group.automations"), function(): string
 				return "0"
 			end, function(): Node
 				return nothing("panel-bot-info-automations-settings", locale.s("panel.bot_info.automations_empty"))
@@ -2472,7 +2414,7 @@ end
 -- the three surfaces cannot say different things. `bot` is the id followed as
 -- `WatchBots` moves the row; `anchor` keeps each surface's open-group state
 -- apart (per chat in the pane, per bot elsewhere).
-M.Detail = ui.component(function(props: { bot: string, anchor: string? }): Node
+M.Detail = ui.component(function(props: { bot: string, anchor: string?, embedded: boolean? }): Node
 	-- This device's models, for the pickers the cards hold.
 	ui.effect(function()
 		if chat_store.catalog:get().state == "looking" then
@@ -2496,10 +2438,27 @@ M.Detail = ui.component(function(props: { bot: string, anchor: string? }): Node
 	read_skills(bot.id, sessions.chat_for_bot(bot.id), harness)
 	local servers = mcp.now:get().servers or {}
 	local skills = skills_of:get()[bot.id] or {}
+	local embedded = props.embedded == true
+	local groups = settings_groups(anchor, bot, servers, skills, embedded)
+	if embedded then
+		-- Embedded in a card that already has its own edge and rows (Settings →
+		-- Bot): rules between groups, no nested cards, so the card stays one.
+		local nodes: { Node } = {}
+		for i, node in groups do
+			if i > 1 then
+				table.insert(nodes, rule())
+			end
+			table.insert(nodes, node)
+		end
+		return ui.column {
+			w_full = true,
+			table.unpack(nodes),
+		}
+	end
 	return ui.column {
 		w_full = true,
 		gap = SECTION_GAP,
-		table.unpack(settings_groups(anchor, bot, servers, skills)),
+		table.unpack(groups),
 	}
 end)
 

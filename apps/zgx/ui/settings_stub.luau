@@ -138,6 +138,39 @@ local function hosts_copy(): any
 	return d
 end
 
+-- Settings → Preset's rows: the bundled Development recipe (read-only) and
+-- one editable recipe (issue #687), with a previewed apply to a chosen bot.
+local preset_rows: { any } = {
+	{
+		id = "development",
+		name = "Development",
+		description = "The Development recipe: implement with the implementer subbot and review with the reviewer subbot.",
+		roles = {
+			{ role = "implementer", subbotId = "implementer" },
+			{ role = "reviewer", subbotId = "reviewer" },
+		},
+		bundled = true,
+	},
+	{
+		id = "my-recipe",
+		name = "My recipe",
+		description = "My own combination.",
+		backend = { harness = "claude-code", model = "sonnet-5" },
+		threads = { model = { harness = "pi", model = "plan" }, readOnly = true },
+		roles = { { role = "implementer", subbotId = "s1", model = { harness = "claude-code", model = "opus-4.5" } } },
+		bundled = false,
+	},
+}
+
+local function preset_by_id(id: any): any?
+	for _, row in preset_rows do
+		if row.id == id then
+			return row
+		end
+	end
+	return nil
+end
+
 local answers: { [string]: (arg: any) -> any } = {
 	-- Settings → Voice: Ultra downloaded; Cohere as `settings_stub_voice`
 	-- says ("absent", "partial": some files, "installed"), and whether this
@@ -387,32 +420,11 @@ local answers: { [string]: (arg: any) -> any } = {
 			},
 		})
 	end,
-	-- Settings → Preset (issue #642): the bundled Development recipe and one
-	-- editable copy, with a previewed apply to a chosen bot.
+	-- Settings → Preset (issues #642 and #687): the bundled Development recipe
+	-- and one editable copy, with a previewed apply to a chosen bot. Writes
+	-- mutate this list so the page reads back what was saved.
 	["presets.list"] = function()
-		return settled({
-			presets = {
-				{
-					id = "development",
-					name = "Development",
-					description = "The Development recipe: implement with the implementer subbot and review with the reviewer subbot.",
-					roles = {
-						{ role = "implementer", subbotId = "implementer" },
-						{ role = "reviewer", subbotId = "reviewer" },
-					},
-					bundled = true,
-				},
-				{
-					id = "my-recipe",
-					name = "My recipe",
-					description = "My own combination.",
-					backend = { harness = "claude-code", model = "sonnet-5" },
-					threads = { model = { harness = "pi", model = "plan" }, readOnly = true },
-					roles = { { role = "implementer", subbotId = "s1", model = { harness = "claude-code", model = "opus-4.5" } } },
-					bundled = false,
-				},
-			},
-		})
+		return settled({ presets = preset_rows })
 	end,
 	["presets.preview_apply"] = function(arg: any)
 		local preset = if type(arg) == "table" then arg.preset else nil
@@ -454,11 +466,94 @@ local answers: { [string]: (arg: any) -> any } = {
 			bot = { id = bot, name = bot },
 		})
 	end,
+	["presets.create"] = function(arg: any)
+		local name = if type(arg) == "table" and type(arg.name) == "string" then arg.name else "Preset"
+		local id = if type(arg) == "table" and type(arg.presetId) == "string" and arg.presetId ~= ""
+			then arg.presetId
+			else string.lower((string.gsub(name, "[^%w]+", "-")))
+		local row = {
+			id = id,
+			name = name,
+			description = if type(arg) == "table" then arg.description else nil,
+			backend = if type(arg) == "table" then arg.backend else nil,
+			threads = if type(arg) == "table" then arg.threads else nil,
+			roles = if type(arg) == "table" and type(arg.roles) == "table" then arg.roles else {},
+			bundled = false,
+		}
+		table.insert(preset_rows, row)
+		return settled(row)
+	end,
+	["presets.update"] = function(arg: any)
+		if type(arg) ~= "table" then
+			return settled(nil, "no preset")
+		end
+		local row = preset_by_id(arg.preset)
+		if row == nil then
+			return settled(nil, "no such preset")
+		end
+		if row.bundled then
+			return settled(nil, "bundled presets cannot be edited: duplicate it")
+		end
+		if type(arg.name) == "string" and arg.name ~= "" then
+			row.name = arg.name
+		end
+		if arg.clearDescription == "true" then
+			row.description = nil
+		elseif type(arg.description) == "string" and arg.description ~= "" then
+			row.description = arg.description
+		end
+		if arg.clearBackend == "true" then
+			row.backend = nil
+		elseif type(arg.backend) == "table" then
+			row.backend = arg.backend
+		end
+		if arg.clearThreads == "true" then
+			row.threads = nil
+		elseif type(arg.threads) == "table" then
+			row.threads = arg.threads
+		end
+		if arg.clearToolProfile == "true" then
+			row.toolProfile = nil
+		elseif type(arg.toolProfile) == "table" then
+			row.toolProfile = arg.toolProfile
+		end
+		if type(arg.roles) == "table" then
+			row.roles = arg.roles
+		end
+		return settled(row)
+	end,
 	["presets.duplicate"] = function(arg: any)
 		local preset = if type(arg) == "table" then arg.preset else ""
-		return settled({ id = `{preset}-copy`, name = "Development copy", bundled = false, roles = {} })
+		local source = preset_by_id(preset)
+		local id = `{preset}-copy`
+		local n = 2
+		while preset_by_id(id) ~= nil do
+			id = `{preset}-copy-{n}`
+			n += 1
+		end
+		local name = if type(arg) == "table" and type(arg.name) == "string" and arg.name ~= ""
+			then arg.name
+			else if source then `{source.name} copy` else "Development copy"
+		local copy = {
+			id = id,
+			name = name,
+			description = if source then source.description else nil,
+			backend = if source then source.backend else nil,
+			threads = if source then source.threads else nil,
+			roles = if source then source.roles else {},
+			bundled = false,
+		}
+		table.insert(preset_rows, copy)
+		return settled(copy)
 	end,
-	["presets.delete"] = function()
+	["presets.delete"] = function(arg: any)
+		local id = if type(arg) == "table" then arg.preset else nil
+		for i, row in preset_rows do
+			if row.id == id then
+				table.remove(preset_rows, i)
+				break
+			end
+		end
 		return settled({ deleted = true })
 	end,
 	["settings.engine"] = function(arg: any)
@@ -584,14 +679,23 @@ local function detail(arg: any): string
 	return ""
 end
 
+local function record(name: string, arg: any?): string
+	-- (Preset writes are logged by their call alone: their own fields hold the
+	-- preset's name, not an id:detail the tests route by.)
+	if string.sub(name, 1, #"presets.") == "presets." then
+		return name
+	end
+	local d = detail(arg)
+	return if d ~= "" then `{name}:{d}` else name
+end
 local stub = host :: any
 stub.call = function(name: string, arg: any?): any
-	log(if detail(arg) ~= "" then `{name}:{detail(arg)}` else name)
+	log(record(name, arg))
 	local answer = answers[name]
 	return if answer then answer(arg) else settled(nil)
 end
 stub.invoke = function(name: string, arg: any?)
-	log(if detail(arg) ~= "" then `{name}:{detail(arg)}` else name)
+	log(record(name, arg))
 end
 -- A photo picked: the app's own PNG, so a headless host can draw it.
 stub.open_files = function(_opts: any): any

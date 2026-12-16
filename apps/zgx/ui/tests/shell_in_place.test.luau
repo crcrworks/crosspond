@@ -301,19 +301,21 @@ test("settings pages list under their groups' headings, a search over them", fun
 	app:command("shell.settings")
 	app:frames(20)
 	local tree = app:tree("#settings-nav")
+	expect(tree).to_contain('"Bots & Models"')
 	expect(tree).to_contain('"Personal"')
 	expect(tree).to_contain('"Devices"')
 	-- (No catch-all heading once pages have groups. The foot's Settings
 	-- button is a button, not a heading.)
 	expect(tree).never.to_contain('text "Settings"')
 	expect(app:has("#settings-nav >> #settings-search")).to_be(true)
-	-- In order: a group's heading over its pages.
+	-- In order: Bots & Models first, then a group's heading over its pages.
+	local bots_models, providers = top_of(app, "#settings-nav", "Bots & Models"), top_of(app, "#settings-nav", "Providers")
 	local personal, general = top_of(app, "#settings-nav", "Personal"), top_of(app, "#settings-nav", "General")
 	local devices, mac = top_of(app, "#settings-nav", "Devices"), top_of(app, "#settings-nav", "This computer")
-	expect(personal < general and general < devices and devices < mac).to_be(true)
-	-- The field under Back, over the pages.
+	expect(bots_models < providers and providers < personal and personal < general and general < devices and devices < mac).to_be(true)
+	-- The field under Back, over the pages (and over Bots & Models too).
 	expect(top_of(app, "#settings-nav", "Back to chats") < top_of(app, "#settings-nav", "Search settings")).to_be(true)
-	expect(top_of(app, "#settings-nav", "Search settings") < personal).to_be(true)
+	expect(top_of(app, "#settings-nav", "Search settings") < bots_models).to_be(true)
 	app:click('#settings-nav >> "This computer"')
 	app:frames(20)
 	expect(app:state("shell_route_path")).to_be("/settings/devices")

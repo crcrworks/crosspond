@@ -21,15 +21,15 @@ test("a bot's Model section has conversation, threads and workflow roles, each a
 	-- The threads model, under its own part.
 	expect(app:has("#panel-bot-info-model-part-worker")).to_be(true)
 	expect(app:has("#panel-bot-info-worker-model")).to_be(true)
-	-- And the workflow roles (issue #387), each with the model it resolves to —
-	-- the same item names the account's page uses.
+	-- And the workflow roles (issue #387), each saying the model it resolves to
+	-- and the layer that answered — without a per-role model picker (#689).
 	expect(app:has("#panel-bot-info-model-part-roles")).to_be(true)
 	expect(app:has("#panel-bot-info-role-implementer")).to_be(true)
-	expect(app:has("#panel-bot-info-role-model-implementer >> role:button")).to_be(true)
-	expect(app:tree("#panel-bot-info-role-model-implementer")).to_contain("Fusion")
-	-- A role this bot overrides says so, and one it inherits names the layer.
-	expect(app:tree("#panel-bot-info-role-model-reviewer")).to_contain("Sonnet 5")
-	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("This bot sets this role itself")
+	expect(app:has("#panel-bot-info-role-model-implementer")).to_be(false)
+	expect(app:has("#panel-bot-info-role-model-reviewer")).to_be(false)
+	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("the threads model → claude-code/fusion")
+	-- The reviewer runs its own subbot's model, said with that layer.
+	expect(app:tree("#panel-bot-info-role-reviewer")).to_contain("the subbot's own model → claude-code/sonnet-5")
 	-- No thread-default row, no purpose labels: a thread's model is its
 	-- subbot's configuration, not a setting of the bot's.
 	expect(app:has("#panel-bot-info-thread-default")).to_be(false)

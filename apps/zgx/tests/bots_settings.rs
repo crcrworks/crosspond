@@ -98,7 +98,7 @@ fn page_with(refuse: bool) -> (TestApp, Calls) {
             let body = if asked["bot"].as_str() == Some("Ada") {
                 r#"{"roles":[
                     {"role":"implementer","templates":["development"],"botId":"Ada"},
-                    {"role":"reviewer","templates":["development"],"botId":"Ada","overrideSubbotId":"s2","overrideModel":{"harness":"claude-code","model":"opus-4.5"},"resolved":{"layer":"bot override","subbotId":"s2","harness":"claude-code","model":"opus-4.5"}}
+                    {"role":"reviewer","templates":["development"],"botId":"Ada","overrideSubbotId":"s2","resolved":{"layer":"its subbot","subbotId":"s2","harness":"claude-code","model":"opus-4.5"}}
                 ]}"#
             } else {
                 r#"{"roles":[]}"#
@@ -196,21 +196,26 @@ fn settings_lists_the_bots_page_and_it_opens_over_every_bot() {
         "no command shell.settings"
     );
     app.frames(10);
-    app.click("#settings-nav >> \"Bot\"");
+    app.click("#settings-nav >> role:tab \"Bot\"");
     app.frames(30);
-    let tree = app.tree();
     // The page, beside the other settings pages, over every bot at once.
-    assert!(tree.contains("Who each bot is"), "{tree}");
-    assert!(tree.contains("Sora") && tree.contains("Umi"), "{tree}");
+    assert!(
+        app.find("#settings-bots-card-sora").is_some()
+            && app.find("#settings-bots-card-umi").is_some(),
+        "the bots page did not open over every bot: {}",
+        app.tree()
+    );
     // Issue #475: the named Model catalog is gone from the page, and with it
     // the entries and the form that made one.
     assert!(
         app.find("#setting-catalog").is_none(),
-        "the removed Model catalog section is still here: {tree}"
+        "the removed Model catalog section is still here: {}",
+        app.tree()
     );
     assert!(
         app.find("#settings-bots-add").is_none(),
-        "the removed add form is still here: {tree}"
+        "the removed add form is still here: {}",
+        app.tree()
     );
     assert!(app.error().is_none(), "{:?}", app.error());
 }
@@ -676,12 +681,42 @@ fn a_bot_row_expands_to_the_shared_detail_card_and_has_no_account_roles_section(
         "the row is open before it was toggled: {tree}"
     );
 
+    let closed = app.bounds("#settings-bots-card-Ada");
+    assert!(
+        app.find("#settings-bots-card-Ada >> .settings-rule").is_none(),
+        "the closed card has a stray rule: {}",
+        app.tree()
+    );
     app.click("#settings-bots-toggle-Ada");
     app.frames(30);
     assert!(
         app.find("#settings-bots-detail-Ada").is_some(),
         "the expanded row has no detail: {}",
         app.tree()
+    );
+    // Issue #688: the detail grows the bot's own card, inside it, with one
+    // rule and no nested cards.
+    assert!(
+        app.find("#settings-bots-card-Ada >> #settings-bots-detail-Ada")
+            .is_some(),
+        "the detail is not inside the bot card: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-card-Ada >> .settings-rule").is_some(),
+        "the open card has no rule before its detail: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#settings-bots-detail-Ada >> .panel-bot-info-card")
+            .is_none(),
+        "the embedded detail still draws nested cards: {}",
+        app.tree()
+    );
+    let opened = app.bounds("#settings-bots-card-Ada");
+    assert!(
+        opened.height > closed.height + 100.0,
+        "the card did not grow around its detail: closed {closed:?} / open {opened:?}"
     );
     // The shared detail card's groups: the same component and ids the bot
     // pane's settings view draws.

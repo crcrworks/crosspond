@@ -608,6 +608,17 @@ impl WorkspaceHost {
                 "snapshotted account role bindings onto existing bots"
             );
         }
+        // Issue #689: a workflow role binds a subbot; its model comes from that
+        // subbot or the bot's threads model, not a per-role picker. Clear the
+        // model overrides existing workspaces saved, once, after the snapshot
+        // so neither bot rows nor the account seed carry one.
+        let cleared = doc.migrate_clear_role_model_overrides();
+        if cleared > 0 {
+            tracing::info!(
+                cleared,
+                "cleared saved workflow-role model overrides"
+            );
+        }
         // The Development preset ships with the engine as an initial recipe
         // (issue #640). Seed it once; a workspace that already has its row (or
         // a tombstone for it) keeps what it has.
