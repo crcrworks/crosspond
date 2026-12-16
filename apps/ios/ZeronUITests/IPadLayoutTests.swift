@@ -65,13 +65,12 @@ final class IPadLayoutTests: XCTestCase {
         XCTAssertTrue(show.waitForNonExistence(timeout: 5))
     }
 
-    func testNewSessionFromSidebarAndSearch() {
+    func testNewSessionFromDraftAndSearch() {
         XCUIDevice.shared.orientation = .landscapeLeft
-        let app = launch(["-route", "chat:chat-deploy"])
-        XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
-        app.buttons["new-session"].tap()
+        let app = launch()
         let input = app.textViews["composer-input"]
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["new-session"].exists, "no footer new-chat button")
         input.typeText("Add a dark mode toggle to settings")
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10), "the new session opens in the main column")

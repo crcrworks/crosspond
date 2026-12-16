@@ -15,14 +15,11 @@ final class LiveStackTests: XCTestCase {
         let app = XCUIApplication()
         // The draft's harness wins over the engine's ZERON_HARNESS default:
         // pin the mock so the test never starts a real agent.
-        app.launchArguments = ["-signedout", "-dev", "alice", "org1", "-edge", edge, "-harness", "mock"]
+        app.launchArguments = ["-signedout", "-dev", "alice", "org1", "-edge", edge, "-harness", "mock", "-route", "new"]
         app.launch()
 
-        let accessory = app.buttons["new-session"]
-        XCTAssertTrue(accessory.waitForExistence(timeout: 15))
-        accessory.tap()
         let input = app.textViews["composer-input"]
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
         input.typeText("hello from the phone")
         app.buttons["composer-send"].tap()
 
