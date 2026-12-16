@@ -282,6 +282,25 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(row.state, .needsInput)
     }
 
+    // MARK: Archived bot (issue #698)
+
+    /// An archived bot gets no home row, as on the desktop sidebar: the Bots
+    /// list is the live list only, whatever its chats are doing.
+    func testAnArchivedBotHasNoRow() {
+        let inputs = [
+            input("bot_live"),
+            input("bot_put_away", archived: true),
+            input("bot_also_live"),
+        ]
+        XCTAssertEqual(BotRows.rows(inputs).map(\.id), ["bot_live", "bot_also_live"])
+    }
+
+    /// Archiving every bot leaves an empty Bots list, not dimmed rows.
+    func testAllArchivedBotsLeaveNoRows() {
+        let inputs = [input("bot_a", archived: true), input("bot_b", archived: true)]
+        XCTAssertTrue(BotRows.rows(inputs).isEmpty)
+    }
+
     /// The Archived shelf keeps an additional bot chat, so archiving it does
     /// not lose its only phone surface; the bot's conversation stays its row
     /// and a thread stays a count.

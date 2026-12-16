@@ -456,9 +456,9 @@ pub mod methods {
     /// makes nothing. It answers the chat the bot row already names as its
     /// conversation while that chat is live, and refuses by name when the bot
     /// has none — `created` is always false. A bot's scheduled work, mail,
-    /// mentions, commitments and thread results no longer need it: they run in
-    /// its one background chat (`bot-inbox-<botId>`), which takes no sidebar
-    /// row.
+    /// mentions, commitments and thread results no longer need it: they use
+    /// an existing user-facing chat of the bot, and `message_bot` with no
+    /// `chat` opens one.
     pub const OPEN_BOT_CONVERSATION: &str = "OpenBotConversation";
     /// `NewBotChat {botId, title?, chatId?}` → `{chatId}`: one more
     /// user-facing chat of a bot (issue #180). The chat runs the bot's own

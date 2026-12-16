@@ -4344,8 +4344,6 @@
     "page_broken": "这个机器人自己的仪表盘脚本无法绘制，因此显示默认的仪表盘。",
     "page_failed": "这个机器人自己的仪表盘脚本出错了，因此显示它上次绘制的视图，并在下方给出消息。",
     "page_error": "脚本本身的消息",
-    "background": "Background work",
-    "background_body": "Automations, mail and mentions run here.",
       "widgets": {
         "edit": "编辑布局",
         "editing": "正在编辑布局",
@@ -4382,9 +4380,6 @@
           "chats": "对话",
           "chats_unit": "个",
           "chats_sub": "未读 {unread} · 今日更新 {today}",
-          "background": "后台工作",
-          "background_unit": "运行中",
-          "background_sub": "自动化、邮件和提及在这里运行",
           "tasks": "任务",
           "tasks_unit": "· {open} 待办",
           "tasks_sub": "进行中 {progress} · 等待你 {waiting} · 已完成 {done}",

@@ -1677,14 +1677,15 @@ their folder and recorded workspace; only new threads lose the choice.";
 
 const MESSAGE_BOT_DESCRIPTION: &str = "\
 Write to one other bot, in your own words, in one of **its** chats: how a bot hands work to one \
-bot. A one-to-one delegation defaults to this, not to a collaboration thread — pass `chat` naming a \
-chat of the target bot (a new id makes that chat), keep the `chatId` the \
-reply carries, and pass that same `chat` on every follow-up so the work continues in one chat \
-rather than a new one per message. The request lands there, that bot's own turn runs in it, and \
+bot. A one-to-one delegation defaults to this, not to a collaboration thread. With no `chat`, \
+this opens a new user-facing chat of the target bot and returns its `chatId`; keep that `chatId` \
+and pass it as `chat` on every follow-up so the work continues in one chat rather than a new one \
+per message. Naming `chat` uses an existing chat of the target bot (a new id with `createChat` \
+makes it). The request lands there, that bot's own turn runs in it, and \
 its answer comes back to you as a turn starting `[reply from …]`. A collaboration thread is for \
 what genuinely involves more than one bot, or the person following along: shared context, \
 coordination, a discussion several read — `start_collaboration` opens one; it is not the transport \
-for work you hand to a single bot. The person \
+for work you hand to a single bot, and there is no hidden background inbox. The person \
 reads it (it shows in both chats), and the bot is woken with it as a `[message from …]` \
 turn. This returns at once and does NOT wait for an answer: the answer arrives later, as a new turn \
 of yours starting `[reply from …]` (or `[undelivered to …]` if it could not be delivered). Carry on \
@@ -1804,8 +1805,9 @@ struct MessageBotArgs {
     #[serde(default)]
     expectation_id: Option<String>,
     /// The recipient's chat this lands in (issue #470): one of the target
-    /// bot's own chats. Omitted, the chat the pair already uses, else the one
-    /// chat that bot has.
+    /// bot's user-facing chats. Omitted, a non-reply opens a new chat of the
+    /// target (issue #699); a reply goes back to the chat the question came
+    /// from.
     #[serde(default)]
     chat: Option<String>,
     #[serde(default)]
@@ -3651,8 +3653,10 @@ impl Tools {
              starting `[reply from …]`; if it goes quiet, you are woken with `[owed]`. Don't wait \
              inside this turn."
         } else {
-            "Queued. It goes to that bot's next turn in the chat `chatId` names; its answer, if it \
-             writes one, comes back to you later as a turn starting `[reply from …]`. Don't wait for \
+            "Queued. It goes to that bot's next turn in the chat `chatId` names (with no `chat`, \
+             that is a new chat it opened — keep this `chatId` and pass it as `chat` on \
+             follow-ups); its answer, if it writes one, comes back to you later as a turn starting \
+             `[reply from …]`. Don't wait for \
              it, and pass that same `chat` on a follow-up so the work continues in it."
         };
         Ok(json!({
@@ -4477,8 +4481,12 @@ mod tests {
             "{MESSAGE_BOT_DESCRIPTION}"
         );
         assert!(
-            MESSAGE_BOT_DESCRIPTION.contains("pass that same `chat` on every follow-up"),
+            MESSAGE_BOT_DESCRIPTION.contains("pass it as `chat` on every follow-up"),
             "follow-ups reuse the chat: {MESSAGE_BOT_DESCRIPTION}"
+        );
+        assert!(
+            MESSAGE_BOT_DESCRIPTION.contains("With no `chat`, this opens a new user-facing chat"),
+            "the default opens a new chat: {MESSAGE_BOT_DESCRIPTION}"
         );
         assert!(
             START_COLLABORATION_DESCRIPTION.contains("This is not how you hand work to one bot"),

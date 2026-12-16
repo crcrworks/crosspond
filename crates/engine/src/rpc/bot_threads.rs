@@ -11,8 +11,8 @@
 //! "The bot whose conversation is calling" is the engine's own reading, the
 //! same one a run's identity uses ([`crate::sessions`]'s
 //! `bot_of_conversation`): the chat must be one the bot runs as itself in — a
-//! chat the person talks to it in, or its background chat (issue #425, Phase
-//! 3) — not merely carry the bot's id, and nothing here needs
+//! user-facing chat of it — not merely carry the bot's id, and nothing here
+//! needs
 //! `Bot::conversation_chat_id`. A child thread carries the bot's id too (that
 //! is how it gets the bot's identity and memory), and a child starting a
 //! grandchild would be a different model from the one this feature is — so a
@@ -332,13 +332,18 @@ impl EngineRpc {
             )));
         }
         // The chat the result goes to and whose folder the thread inherits: the
-        // one the caller named, else the bot's background chat (issue #425,
-        // Phase 3) — a thread is work the bot started on its own account, and
-        // starting one must never open a chat the person reads.
+        // one the caller named, else an existing user-facing chat of the bot.
+        // Starting a thread never opens a chat (issue #699).
         let parent_chat_id = match parent_chat_id {
             Some(chat_id) => chat_id,
-            None => match crate::bot_inbox::address(&self.workspace, &bot) {
-                Ok(chat_id) => chat_id,
+            None => match crate::bots::addressed_chat(&self.workspace, &bot) {
+                Ok(Some(chat_id)) => chat_id,
+                Ok(None) => {
+                    return Err(RpcError::Failed(format!(
+                        "bot {} has no chat to report to: open one with NewBotChat first",
+                        bot.id
+                    )));
+                }
                 Err(error) => {
                     return Err(RpcError::Failed(format!(
                         "bot {} has no chat to report to: {error}",
@@ -1024,11 +1029,11 @@ impl EngineRpc {
                 "bot {} is archived: it starts no threads",
                 bot.id
             ))),
-            Some(bot) if chat.is_bot_own_chat(bot.conversation_chat_id.as_deref()) => Ok(bot.id),
+            Some(bot) if chat.is_bot_user_chat(bot.conversation_chat_id.as_deref()) => Ok(bot.id),
             Some(bot) => Err(RpcError::Failed(format!(
                 "chat {chat_id} is not {}'s own chat: a thread starts work from a chat the bot \
-                 runs as itself (one the person talks to it in, or its background chat), and a \
-                 child thread cannot start one",
+                 runs as itself (one the person talks to it in), and a child thread cannot start \
+                 one",
                 bot.id
             ))),
             None => Err(RpcError::Failed(format!(

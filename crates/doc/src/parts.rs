@@ -409,7 +409,7 @@ pub enum MessagePart {
     /// (issue #580): the outbound half of #112's speaker card. The engine
     /// writes it when `message_bot` queues the turn, so the person can read
     /// what their bot actually sent — the words, who received them and which
-    /// chat they went to, including a hidden background chat. It is a
+    /// chat they went to. It is a
     /// `system` entry because the sending bot is not the person and is not
     /// answering here; the part carries the attribution and the destination,
     /// so the UI never has to guess either from the words.

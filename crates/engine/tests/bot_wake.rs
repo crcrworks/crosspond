@@ -559,7 +559,19 @@ async fn a_bot_writes_to_another_bot_without_waiting() {
         panic!("a stream");
     };
     assert_eq!(sent["botId"], "bo");
-    assert_eq!(sent["chatId"], bo_chat.as_str());
+    let delivered_chat = sent["chatId"].as_str().expect("the new chat").to_string();
+    assert_ne!(
+        delivered_chat, bo_chat,
+        "with no chat named, message_bot opens a new chat of the target"
+    );
+    let made = rig
+        .core
+        .workspace
+        .chat(&delivered_chat)
+        .unwrap()
+        .expect("the new chat exists");
+    assert_eq!(made.bot_id.as_deref(), Some("bo"));
+    assert!(made.is_bot_user_chat(None));
 
     // Bo is woken with it, labelled as mail from Ada.
     rig.wait_for("Bo was woken", |rig| !rig.ran().is_empty()).await;
@@ -567,7 +579,7 @@ async fn a_bot_writes_to_another_bot_without_waiting() {
     assert!(prompt.contains("[message from Ada]"), "{prompt}");
     assert!(prompt.ends_with("the pond test is red"), "{prompt}");
     // And the message is in Bo's transcript, under the queue's own id.
-    let entries = rig.entries(&bo_chat);
+    let entries = rig.entries(&delivered_chat);
     let turn_id = sent["turnId"].as_str().unwrap();
     assert!(
         entries.iter().any(|entry| entry.id == turn_id),
@@ -575,10 +587,10 @@ async fn a_bot_writes_to_another_bot_without_waiting() {
         entries.iter().map(|e| e.id.clone()).collect::<Vec<_>>()
     );
 
-    // Bo answers: the reply comes back to Ada as her own turn.
+    // Bo answers from that chat: the reply comes back to Ada as her own turn.
     zeron_rpc::with_caller(
-        zeron_rpc::Caller::Agent { chat: Some(bo_chat.clone()) },
-        as_agent(&rig.core, &bo_chat).handle(
+        zeron_rpc::Caller::Agent { chat: Some(delivered_chat.clone()) },
+        as_agent(&rig.core, &delivered_chat).handle(
             methods::MESSAGE_BOT,
             json!({ "bot": "ada", "text": "on it", "reply": true }),
         ),
@@ -608,7 +620,7 @@ async fn a_message_that_cannot_land_comes_back_as_a_turn() {
         // Nothing may start a turn while the message is written (the engine is
         // on its way down): the queue takes it and the delivery decides its fate.
         rig.core.doc_host.hold_work();
-        zeron_rpc::with_caller(
+        let sent = zeron_rpc::with_caller(
             zeron_rpc::Caller::Agent { chat: Some(ada_chat.clone()) },
             as_agent(&rig.core, &ada_chat).handle(
                 methods::MESSAGE_BOT,
@@ -617,11 +629,16 @@ async fn a_message_that_cannot_land_comes_back_as_a_turn() {
         )
         .await
         .expect("messageBot");
-        // The person put Bo's conversation away, so Bo's turn can never run.
+        let zeron_rpc::RpcReply::Value(sent) = sent else {
+            panic!("a stream");
+        };
+        let delivered_chat = sent["chatId"].as_str().expect("the new chat").to_string();
+        // The person put that conversation away, so Bo's turn can never run.
         rig.core
             .workspace
-            .set_chat_archived(&bo_chat, true)
+            .set_chat_archived(&delivered_chat, true)
             .expect("archive the chat");
+        let _ = bo_chat;
         rig.core.shutdown().await;
     }
 
@@ -839,11 +856,10 @@ async fn one_to_one_delegation_works_in_a_chat_of_the_target_bot() {
     rig.core.shutdown().await;
 }
 
-/// Issue #470: a question that opened a wait records the chat it was asked in,
-/// so a follow-up that names no chat continues that same exchange rather than
-/// guessing at a new one.
+/// Issue #699: with no `chat` named, a follow-up opens a new user-facing chat
+/// of the target; callers continue in the original chat by naming its id.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_follow_up_without_a_chat_continues_the_pairs_exchange() {
+async fn a_follow_up_without_a_chat_opens_a_new_chat() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let (ada_chat, _bo_chat) = two_bots(&rig).await;
@@ -861,20 +877,6 @@ async fn a_follow_up_without_a_chat_continues_the_pairs_exchange() {
     .await
     .expect("the question is asked in Bo's chat");
     assert_eq!(asked["chatId"], "bo-audit-chat");
-    // A second, unrelated chat of Bo's exists, so an inferred chat would be a
-    // guess — the ledger row is what decides.
-    rig.rpc(methods::MUTATE, json!({
-        "op": "createChat",
-        "chatId": "bo-other",
-        "deviceId": rig.core.device_id,
-        "config": { "harness": "mock", "sandbox": "workspace-write" },
-    }))
-    .await
-    .expect("another chat");
-    rig.core
-        .workspace
-        .set_chat_bot_as("bo-other", "bo", zeron_proto::BotChatKind::Chat)
-        .expect("it is Bo's");
 
     let follow_up = send_as(
         &rig,
@@ -882,11 +884,17 @@ async fn a_follow_up_without_a_chat_continues_the_pairs_exchange() {
         json!({ "bot": "bo", "text": "how far did you get?" }),
     )
     .await
-    .expect("the follow-up is routed");
-    assert_eq!(
-        follow_up["chatId"], "bo-audit-chat",
-        "it continues the exchange the wait recorded"
-    );
+    .expect("the unnamed follow-up opens a new chat");
+    let fresh = follow_up["chatId"].as_str().expect("a chat id");
+    assert_ne!(fresh, "bo-audit-chat", "no-chat default opens a new chat");
+    let made = rig
+        .core
+        .workspace
+        .chat(fresh)
+        .unwrap()
+        .expect("the new chat exists");
+    assert_eq!(made.bot_id.as_deref(), Some("bo"));
+    assert_eq!(made.bot_chat_kind, Some(zeron_proto::BotChatKind::Chat));
     rig.core.shutdown().await;
 }
 
@@ -1018,45 +1026,26 @@ async fn a_delegation_names_a_chat_of_the_target_bot_or_is_refused() {
     rig.core.shutdown().await;
 }
 
-/// Issue #470: the "with no chat named" fallback is what the prompt and schema
-/// now say — the one chat the target has, else a refusal naming it when there
-/// are several and no shared history. This is the wording's promise, verified.
+/// Issue #699: every non-reply call with no `chat` opens a new chat of the
+/// target — no single-chat fallback, no pair chat reuse, no ambiguity refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_without_a_chat_uses_the_single_chat_or_asks_for_one() {
+async fn a_message_without_a_chat_always_opens_a_new_chat() {
     let dir = tempfile::tempdir().unwrap();
     let rig = Rig::new(dir.path());
     let (ada_chat, _bo_chat) = two_bots(&rig).await;
 
-    // Bo has exactly one chat: the message goes there without naming it.
-    let single = send_as(&rig, &ada_chat, json!({ "bot": "bo", "text": "hello" }))
+    let first = send_as(&rig, &ada_chat, json!({ "bot": "bo", "text": "hello" }))
         .await
-        .expect("a single-chat bot takes it without a chat");
-    assert_eq!(single["chatId"], "bo-chat");
+        .expect("an unnamed message opens a chat");
+    let first_chat = first["chatId"].as_str().expect("a chat id").to_string();
+    assert_ne!(first_chat, "bo-chat", "not the existing chat by default");
+    assert_eq!(rig.core.workspace.chat(&first_chat).unwrap().unwrap().bot_id.as_deref(), Some("bo"));
 
-    // Bo now has a second chat, and there is no shared history yet between Ada
-    // and Bo's second chat: the engine asks which, rather than guessing.
-    rig.rpc(methods::NEW_BOT_CHAT, json!({ "botId": "bo" }))
+    let second = send_as(&rig, &ada_chat, json!({ "bot": "bo", "text": "again" }))
         .await
-        .expect("a second chat of Bo's");
-    // (The first message above recorded the pair's chat, so a follow-up with no
-    // chat still goes there — the record, not a guess.)
-    let follow = send_as(&rig, &ada_chat, json!({ "bot": "bo", "text": "again" }))
-        .await
-        .expect("the recorded pair chat is reused");
-    assert_eq!(follow["chatId"], "bo-chat");
-
-    // A fresh sender with no history and a target that has two chats is asked.
-    let (cy_chat, _) = {
-        let cy = rig.bot("cy").await;
-        (cy, ())
-    };
-    rig.rpc(methods::NEW_BOT_CHAT, json!({ "botId": "bo" }))
-        .await
-        .expect("a third chat of Bo's");
-    let refused = send_as(&rig, &cy_chat, json!({ "bot": "bo", "text": "hi" }))
-        .await
-        .expect_err("more than one chat and no history asks which");
-    assert!(refused.contains("which chat of bo"), "{refused}");
+        .expect("a second unnamed message opens another chat");
+    let second_chat = second["chatId"].as_str().expect("a chat id");
+    assert_ne!(second_chat, first_chat);
     rig.core.shutdown().await;
 }
 

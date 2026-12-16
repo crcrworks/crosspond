@@ -2646,20 +2646,25 @@ async fn an_answer_returns_to_the_chat_it_was_asked_in() {
     let ada_second = rig.new_chat("ada").await;
     let pond_chat = rig.bot_chat("pond", "Pond").await;
 
-    // Asked from the second chat: the question lands in Pond's own
-    // conversation (the default address), which is where Pond reads it.
+    // Asked from the second chat in Pond's chat: the answer must return to the
+    // asking chat, not Ada's main conversation.
     let asked = rig
         .as_agent(
             &ada_second,
             methods::MESSAGE_BOT,
-            json!({ "bot": "pond", "text": "is the parser fix in?", "expectsReply": true }),
+            json!({
+                "bot": "pond",
+                "chat": pond_chat,
+                "text": "is the parser fix in?",
+                "expectsReply": true,
+            }),
         )
         .await
         .expect("a question from the second chat");
     assert_eq!(
         asked["chatId"].as_str(),
         Some(pond_chat.as_str()),
-        "mail to a bot lands in its main conversation"
+        "the named chat takes the question"
     );
     let expectation = asked["expectationId"].as_str().expect("a wait").to_string();
 

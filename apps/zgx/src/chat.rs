@@ -6482,8 +6482,8 @@ pub(crate) fn message_in(
             }
             // Mail this chat's bot sent another bot (issue #580): the
             // outbound half of #112. Attributed to the sending bot — it wrote
-            // these words — and carrying the target chat as a link, including
-            // a hidden background chat. A `sent` record, never incoming mail:
+            // these words — and carrying the target chat as a link. A `sent`
+            // record, never incoming mail:
             // the row says which way it went.
             if let Some(part) = entry["parts"]
                 .as_array()
@@ -9939,8 +9939,7 @@ mod tests {
 
     /// Mail this chat's bot sent another bot (issue #580): the outbound half
     /// of #112 is the sender's own card, carrying the target chat so the UI
-    /// can name it and open it — including when that chat is a hidden
-    /// background chat.
+    /// can name it and open it.
     #[test]
     fn sent_mail_is_the_senders_row_with_the_chat_it_went_to() {
         let is = |v: Option<&Value>, want: &str| matches!(v, Some(Value::Str(s)) if s.as_ref() == want);
@@ -9955,8 +9954,8 @@ mod tests {
                 "botName": "Ada",
                 "toBotId": "pond",
                 "toBotName": "Pond",
-                "chatId": "bot-inbox-pond",
-                "chatTitle": "Background",
+                "chatId": "bot-pond-notes",
+                "chatTitle": "Pond notes",
                 "mail": "message",
                 "text": "is the parser fix in?"
             }]
@@ -9968,8 +9967,8 @@ mod tests {
         assert!(is(m.field("bot").and_then(|b| b.field("name")), "Ada"), "{m:?}");
         let sent = m.field("sent").expect("the destination");
         assert!(is(sent.field("bot"), "Pond"), "{sent:?}");
-        assert!(is(sent.field("chat"), "bot-inbox-pond"), "{sent:?}");
-        assert!(is(sent.field("title"), "Background"), "{sent:?}");
+        assert!(is(sent.field("chat"), "bot-pond-notes"), "{sent:?}");
+        assert!(is(sent.field("title"), "Pond notes"), "{sent:?}");
         assert!(is(sent.field("mail"), "message"), "{sent:?}");
         // An empty one has nothing to read, as an empty mention answer has not.
         let mut blank = entry.clone();

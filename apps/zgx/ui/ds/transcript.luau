@@ -177,7 +177,7 @@ export type Message = {
 	mail: string?,
 	-- Mail this conversation's bot sent another bot (issue #580): the target
 	-- bot and the chat it went to, so the card names the destination and can
-	-- open it — including a hidden background chat.
+	-- open it.
 	sent: { bot: string?, bot_id: string?, chat: string, title: string, mail: string? }?,
 	-- Behind a backstage row, kept for the reader who opens it: what the bot
 	-- was given to read, and whether it wants the person (a message that

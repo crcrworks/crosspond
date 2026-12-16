@@ -52,22 +52,21 @@ const OTHER_BOTS: &str = "\
 ## Other bots\n\n\
 Other Crosspond bots are here, and you can talk to them, in your own words. The\n\
 person reads every exchange: each chat shows what it sent and received. **Handing\n\
-work to one bot is a chat of that bot's, not a collaboration thread.** Spawn or\n\
-pick one of the target bot's chats with `message_bot` (`chat`; a new id makes\n\
-that chat), keep the `chatId` it answers with, and send\n\
-every follow-up to that same chat: one-to-one delegation lives in one chat of the\n\
-bot doing the work, and its reply comes back to you as a `[reply from …]` turn.\n\
-A **collaboration thread** is the shared surface for what genuinely involves\n\
-several bots or the person following along — shared context, coordination, a\n\
-discussion several read — not the transport for one bot doing one job.\n\n\
+work to one bot is a chat of that bot's, not a collaboration thread.**\n\
+`message_bot` with no `chat` opens a new chat of the target bot; keep the\n\
+`chatId` it answers with and send every follow-up with `chat` naming that id so\n\
+the work continues in one chat rather than opening a new one per message. Its\n\
+reply comes back to you as a `[reply from …]` turn. A **collaboration thread**\n\
+is the shared surface for what genuinely involves several bots or the person following along —\n\
+shared context, coordination, a discussion several read — not\n\
+the transport for one bot doing one job.\n\n\
 - `list_bots` says who is here (id, name, whether it is archived).\n\
 - `message_bot` writes to one bot, by id or exact name, in one of *its* chats,\n\
-  and returns at once: the answer arrives later as a `[reply from …]` turn. That\n\
-  chat is where the work lives — the request, the answer, and the next thing you\n\
-  ask — so name it once and reuse it rather than opening a chat per message.\n\
-  With no `chat`, it goes to the chat the two of you already use, else the one\n\
-  chat that bot has; with more than one and no shared history it asks you to\n\
-  name the chat. Pass\n\
+  and returns at once: the answer arrives later as a `[reply from …]` turn. With\n\
+  no `chat`, it opens a new chat of the target bot and returns its `chatId`;\n\
+  pass that `chatId` as `chat` on every follow-up so the work continues there.\n\
+  Naming a `chat` uses an existing chat of that bot (a new id with `createChat`\n\
+  makes it). Pass\n\
   `reply: true` when you are answering a `[message from …]`: that is the whole\n\
   of answering — the other bot reads your words as your reply, and can answer\n\
   you in turn.\n\
@@ -490,9 +489,7 @@ pub fn conversation_config(binding: &BotBinding) -> ChatConfig {
 }
 
 /// The bot whose own chat `chat_id` is, when it runs as that bot: a
-/// user-facing chat of it (where the person talks to it) or its background
-/// chat (issue #425, Phase 3 — where scheduled work, mail, mentions and thread
-/// results run).
+/// user-facing chat of it (where the person talks to it).
 ///
 /// An execution thread the bot started is not one: it carries the bot's id so
 /// that it runs as the bot, but it is not where the person talks to it, holds
@@ -502,17 +499,54 @@ pub fn conversation_config(binding: &BotBinding) -> ChatConfig {
 /// whose bot row is gone, and for a thread.
 ///
 /// Nothing here needs `Bot::conversation_chat_id` (issue #425, Phase 3): the
-/// background chat is found by its id and the person's chats by their kind, so
-/// a bot that never had a main conversation — or whose old one is archived —
-/// answers exactly as one that did.
+/// person's chats are found by their kind, so a bot that never had a main
+/// conversation — or whose old one is archived — answers exactly as one that
+/// did.
 pub fn user_chat_bot(
     workspace: &crate::workspace_host::WorkspaceHost,
     chat_id: &str,
 ) -> Option<Bot> {
     let chat = workspace.chat(chat_id).ok().flatten()?;
     let bot = workspace.bot(chat.bot_id.as_deref()?).ok().flatten()?;
-    chat.is_bot_own_chat(bot.conversation_chat_id.as_deref())
+    chat.is_bot_user_chat(bot.conversation_chat_id.as_deref())
         .then_some(bot)
+}
+
+/// Where a wake or a note addressed to `bot` lands when it has no more
+/// specific chat: the bot's legacy `conversation_chat_id` while it is a live
+/// user-facing chat on this device, else its newest live user-facing chat.
+/// `Ok(None)` when the bot has no such chat — there is no hidden background
+/// chat to fall back to (issue #699), and this never creates one.
+pub fn addressed_chat(
+    workspace: &crate::workspace_host::WorkspaceHost,
+    bot: &Bot,
+) -> Result<Option<String>, EngineError> {
+    let device = workspace.device_id();
+    let live = |chat_id: &str| -> Option<String> {
+        workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|chat| {
+                !chat.archived && chat.device_id == device && chat.is_bot_user_chat_of(bot)
+            })
+            .map(|chat| chat.id)
+    };
+    if let Some(chat_id) = bot.conversation_chat_id.as_deref()
+        && let Some(chat_id) = live(chat_id)
+    {
+        return Ok(Some(chat_id));
+    }
+    let newest = workspace
+        .read_chats()?
+        .into_iter()
+        .filter(|chat| !chat.archived && chat.device_id == device && chat.is_bot_user_chat_of(bot))
+        .max_by(|a, b| {
+            (a.last_message_at.unwrap_or(a.created_at), &a.id)
+                .cmp(&(b.last_message_at.unwrap_or(b.created_at), &b.id))
+        })
+        .map(|chat| chat.id);
+    Ok(newest)
 }
 
 /// The home directories of the bots this device runs.
@@ -1779,8 +1813,12 @@ mod tests {
             "a one-to-one hand-off is a chat of the target bot: {prompt}"
         );
         assert!(
-            prompt.contains("every follow-up to that same chat"),
+            prompt.contains("send every follow-up with `chat` naming that id"),
             "follow-ups reuse the chat: {prompt}"
+        );
+        assert!(
+            prompt.contains("`message_bot` with no `chat` opens a new chat"),
+            "the default opens a new chat: {prompt}"
         );
         assert!(
             prompt.contains("several bots or the person following along"),

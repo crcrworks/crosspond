@@ -31,8 +31,6 @@ struct BotRowVM: Hashable {
     let deviceOnline: Bool
     /// Its one persistent conversation; nil until it has been made.
     let conversationChatId: String?
-    /// It steps aside (its row is drawn quieter).
-    let archived: Bool
     /// Its conversation's last move, seconds since the epoch (0 without one).
     let lastActivity: TimeInterval
     let state: State
@@ -177,11 +175,17 @@ struct BotRowInput: Hashable {
 /// diffing can treat a row as unchanged (and a test can read the priority
 /// rules without a host).
 enum BotRows {
-    /// One row per bot, in registry order (creation order, as the desktop
+    /// One row per live bot, in registry order (creation order, as the desktop
     /// sidebar lists them), each carrying the additional chats `chats`
     /// classifies as its own (issue #227).
+    ///
+    /// An archived bot gets no row (issue #698): like the desktop sidebar —
+    /// which splits archived bots into Settings → Archived
+    /// (`apps/zgx/src/sessions.rs` `bots_values()`) — the home Bots list is
+    /// the live list only. Its conversation stays reachable as a chat, and
+    /// the dashboard still resolves it by id; it just isn't listed.
     static func rows(_ inputs: [BotRowInput], chats: [BotChatRow] = []) -> [BotRowVM] {
-        inputs.map { row($0, chats: chats) }
+        inputs.filter { !$0.archived }.map { row($0, chats: chats) }
     }
 
     static func row(_ input: BotRowInput, chats: [BotChatRow] = []) -> BotRowVM {
@@ -228,7 +232,6 @@ enum BotRows {
             deviceName: input.deviceName,
             deviceOnline: input.deviceOnline,
             conversationChatId: input.conversationChatId,
-            archived: input.archived,
             lastActivity: conversation?.lastActivity ?? 0,
             state: state,
             children: children

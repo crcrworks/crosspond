@@ -163,9 +163,8 @@ end
 
 -- The stamp a bot's automations are read at when no single chat is the anchor
 -- (issue #425's Phase 3): the bot's own chats as the sidebar shows them, at the
--- one that moved last — its background chat when a run just wrote there, a chat
--- the person talked in otherwise. A bot with no chat yet stamps nothing and the
--- rows are read once; an action in the pane asks again through `refresh`
+-- one that moved last. A bot with no chat yet stamps nothing and the rows are
+-- read once; an action in the pane asks again through `refresh`
 -- regardless, and a chat of the bot appearing or moving is what makes a bot
 -- with no legacy conversation re-read at all.
 function M.stamp_bot(bot: string?): string

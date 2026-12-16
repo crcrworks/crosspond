@@ -2223,6 +2223,43 @@ impl RegistryDoc {
     /// refused its parent and named no binding cannot be represented by a
     /// binding option; it migrates to `None` with a warning rather than
     /// leaving the row as a phantom identity.
+    /// Reclassify retired background inbox chats (`bot-inbox-<botId>`, or any
+    /// row stored with `botChatKind = "background"`) as ordinary user-facing
+    /// chats, preserving the row, transcript and child relationships (issue
+    /// #699). Idempotent: once a row says `chat`, it is not touched again.
+    pub fn migrate_retired_bot_background_chats(&mut self) -> usize {
+        let mut legacy: Vec<String> = self
+            .overlay_rows(KIND_CHATS)
+            .into_iter()
+            .filter(|row| !row.deleted)
+            .filter(|row| {
+                let kind = row.fields.get("botChatKind").and_then(Value::as_str);
+                let legacy_id = row.id.starts_with("bot-inbox-");
+                let has_bot = row
+                    .fields
+                    .get("botId")
+                    .and_then(Value::as_str)
+                    .is_some();
+                has_bot
+                    && (kind == Some("background")
+                        || (legacy_id && matches!(kind, None | Some("background"))))
+            })
+            .map(|row| row.id)
+            .collect();
+        legacy.sort();
+        let mut moved = 0;
+        for id in legacy {
+            self.write(
+                KIND_CHATS,
+                &id,
+                OpKind::Update,
+                fields([("botChatKind", json!("chat"))]),
+            );
+            moved += 1;
+        }
+        moved
+    }
+
     pub fn migrate_worker_subbots(&mut self) -> usize {
         let mut worker_rows: Vec<(String, zeron_proto::Subbot)> = Vec::new();
         for row in self.overlay_rows(KIND_SUBBOTS) {

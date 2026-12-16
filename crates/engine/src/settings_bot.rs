@@ -501,7 +501,6 @@ pub fn ensure(
         .find(|bot| is_settings(&bot.id) && bot.device_id == device_id)
     {
         store.mark_settings_seeded()?;
-        crate::bot_inbox::migrate_legacy_settings_chat(workspace, own)?;
         // It keeps its row: only its skills and a seeded binding follow the
         // engine, so a new build's guidance reaches the bot that was seeded by
         // an older one.
@@ -517,8 +516,8 @@ pub fn ensure(
         return Ok(false);
     }
     // A device whose row was replaced by another device's still has its own
-    // conversation (a user-facing chat carrying `settings` on this device, not
-    // the background inbox): keep it rather than making a second one.
+    // conversation (a user-facing chat carrying `settings` on this device):
+    // keep it rather than making a second one.
     let existing = workspace
         .read_chats()?
         .into_iter()
@@ -527,7 +526,6 @@ pub fn ensure(
                 && chat.bot_id.as_deref() == Some(ID)
                 && chat.parent_chat_id.is_none()
                 && !chat.archived
-                && !chat.is_bot_background_chat()
         })
         .max_by_key(|chat| {
             (
@@ -633,7 +631,6 @@ pub fn ensure(
         }
     }
     store.mark_settings_seeded()?;
-    crate::bot_inbox::migrate_legacy_settings_chat(workspace, &bot)?;
     Ok(true)
 }
 

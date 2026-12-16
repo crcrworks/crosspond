@@ -9,7 +9,7 @@ use std::time::Duration;
 use zeron_engine::bots::BotStore;
 use zeron_engine::workspace_host::{WorkspaceHost, WorkspaceHostConfig};
 use zeron_engine::{DirectServeConfig, Engine, EngineConfig, EngineRuntime, HarnessId, WorkspaceScope};
-use zeron_proto::{Bot, BotBinding, BotChatKind, HarnessId as WireHarness};
+use zeron_proto::{Bot, BotBinding, HarnessId as WireHarness};
 
 fn config(dir: &std::path::Path, direct: Option<DirectServeConfig>, direct_host: Option<String>) -> EngineConfig {
     EngineConfig {
@@ -513,100 +513,4 @@ async fn a_profile_that_had_settings_and_lost_its_row_is_seeded_again() {
         .unwrap()
         .expect("this device's Settings is back");
     assert_eq!(after.device_id, "device");
-}
-
-/// Issue #603: the Settings background chat id carries the device, and the
-/// legacy unscoped chat on its owner moves to the scoped id with its
-/// transcript rather than being abandoned or colliding with another device.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_settings_inbox_is_device_scoped_and_migrates_the_legacy_chat() {
-    let dir = tempfile::tempdir().unwrap();
-    let host = assemble(config(dir.path(), None, None)).await;
-    let device = host.core().device_id.clone();
-    let bot = settings(&host);
-    let expected = format!("bot-inbox-settings@{device}");
-    assert_eq!(zeron_engine::bot_inbox::chat_id_for(&bot), expected);
-
-    let legacy = "bot-inbox-settings";
-    host.core()
-        .workspace
-        .create_chat_hosted(
-            legacy,
-            None,
-            Some(&device),
-            Some(&device),
-            None,
-            Some(BotStore::home_cwd(zeron_proto::SETTINGS_BOT_ID)),
-            None,
-            None,
-        )
-        .unwrap();
-    host.core()
-        .workspace
-        .set_chat_bot_as(legacy, zeron_proto::SETTINGS_BOT_ID, BotChatKind::Background)
-        .unwrap();
-    host.core()
-        .workspace
-        .docs_store()
-        .save_snapshot(legacy, b"legacy transcript")
-        .unwrap();
-
-    let inbox = zeron_engine::bot_inbox::ensure(&host.core().workspace, &bot, None).unwrap();
-    assert_eq!(inbox, expected);
-    assert!(
-        host.core().workspace.chat(legacy).unwrap().is_none(),
-        "the legacy row moved rather than staying beside the scoped one"
-    );
-    let migrated = host
-        .core()
-        .workspace
-        .chat(&expected)
-        .unwrap()
-        .expect("the scoped chat exists");
-    assert_eq!(migrated.bot_id.as_deref(), Some(zeron_proto::SETTINGS_BOT_ID));
-    assert_eq!(migrated.bot_chat_kind, Some(BotChatKind::Background));
-    assert_eq!(
-        host.core()
-            .workspace
-            .docs_store()
-            .load_snapshot(&expected)
-            .unwrap()
-            .as_deref(),
-        Some(&b"legacy transcript"[..]),
-        "the legacy transcript moved with its chat"
-    );
-    assert_eq!(
-        zeron_engine::bot_inbox::ensure(&host.core().workspace, &bot, None).unwrap(),
-        expected,
-        "migration is idempotent"
-    );
-
-    // Another device's legacy row is not this device's to move.
-    let dir2 = tempfile::tempdir().unwrap();
-    let host2 = assemble(config(dir2.path(), None, None)).await;
-    let device2 = host2.core().device_id.clone();
-    let bot2 = settings(&host2);
-    host2
-        .core()
-        .workspace
-        .create_chat_hosted(
-            legacy,
-            None,
-            Some("other-device"),
-            Some("other-device"),
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
-    let inbox2 = zeron_engine::bot_inbox::ensure(&host2.core().workspace, &bot2, None).unwrap();
-    assert_eq!(inbox2, format!("bot-inbox-settings@{device2}"));
-    assert!(
-        host2.core().workspace.chat(legacy).unwrap().is_some(),
-        "another device's legacy chat is left for its owner"
-    );
-
-    host.shutdown().await;
-    host2.shutdown().await;
 }
