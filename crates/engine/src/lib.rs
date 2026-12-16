@@ -2361,6 +2361,32 @@ impl Engine {
                 core.rpc_service(),
                 on_nudge,
             ));
+            // A direct room is memory-only: after a host restart (or for a
+            // chat this host has not opened since serving direct sync) a
+            // viewer's join finds no checkpoint and would stay unpublished.
+            // Wake the host to open the chat and post its bootstrap checkpoint.
+            let doc_host = core.doc_host.clone();
+            let workspace = core.workspace.clone();
+            let host_device = core.device_id.clone();
+            server.set_chat_join_handler(Arc::new(move |chat_id: &str, device_id: &str| {
+                if device_id == host_device {
+                    return;
+                }
+                let owned = workspace
+                    .chat(chat_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|chat| chat.device_id == host_device);
+                if !owned {
+                    return;
+                }
+                tracing::info!(chat = %chat_id, device = %device_id,
+                    "direct viewer joined a cold chat room; waking the host");
+                if let Err(err) = doc_host.enqueue_wakeup(chat_id) {
+                    tracing::warn!(chat = %chat_id, %err,
+                        "direct viewer wake admission failed");
+                }
+            }));
         }
         // A hosting engine reads the host book too: peers are additional
         // links beside its edge, not a re-pointing of it (ADR 0084 §1).

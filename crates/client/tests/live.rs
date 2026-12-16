@@ -311,6 +311,29 @@ fn host_answers(edge: &MockEdge, host_doc: &LoroDoc) -> Option<String> {
     Some(message_id)
 }
 
+/// Opening an existing chat with no local copy must ask the host to publish
+/// it, not wait for a send to schedule the first wake (issue #677).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opening_a_chat_with_no_local_content_wakes_the_host() {
+    let edge = MockEdge::start().await;
+    let _host = HostRegistry::start(&edge).await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = phone(&edge, dir.path());
+    await_chat(&client, CHAT).await;
+    assert_eq!(edge.nudges(CHAT), 0, "no wake before the chat is opened");
+    let session = client.open_session(CHAT).unwrap();
+    let start = Instant::now();
+    while edge.nudges(CHAT) == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "opening an empty chat did not wake its host"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    drop(session);
+    client.shutdown();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_send_round_trips_through_the_chat_room() {
     let edge = MockEdge::start().await;

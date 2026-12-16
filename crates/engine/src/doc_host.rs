@@ -4041,6 +4041,7 @@ impl DocHost {
                     // explicit service deadline, never the short reuse grace.
                     let idle = caught_up
                         && !handle.sync_protected()
+                        && !host.host_owes_bootstrap_checkpoint(handle)
                         && handle.relay_lets_socket_close()
                         && (now_ms() - handle.last_access.load(Ordering::Relaxed) >= SYNC_IDLE_MS
                             || (handle.sync_background.load(Ordering::Acquire) && caught_up))
@@ -4313,6 +4314,36 @@ impl DocHost {
         });
     }
 
+    /// A host's room has no checkpoint while this chat has content: the
+    /// bootstrap heal still owes it one. Keep the client alive until that
+    /// lands (a background wake would otherwise idle-stop immediately and
+    /// cancel the heal).
+    fn host_owes_bootstrap_checkpoint(&self, handle: &ChatDocHandle) -> bool {
+        if !self.is_host(&handle.chat_id) {
+            return false;
+        }
+        let known_empty = lock(&handle.chat2).as_ref().is_some_and(|client| {
+            let stats = client.stats();
+            stats.server_known && stats.checkpoint_size == 0
+        });
+        if !known_empty {
+            return false;
+        }
+        let relayed = lock(&handle.relay).is_some()
+            && self
+                .workspace()
+                .and_then(|ws| ws.chat(&handle.chat_id).ok().flatten())
+                .is_some_and(|chat| {
+                    chat.room_gen.unwrap_or(1) >= zeron_proto::relay_gen::RELAY_ROOM_GEN
+                });
+        !relayed
+            && handle
+                .doc
+                .read_entries()
+                .map(|entries| !entries.is_empty())
+                .unwrap_or(false)
+    }
+
     /// Install a supervised chat2 client. Construction is local-first; only
     /// caught_up() proves the checkpoint and row replay actually completed.
     fn spawn_chat2_join(&self, edge: EdgeConfig, handle: &Arc<ChatDocHandle>, cursor: u64) {
@@ -4472,8 +4503,10 @@ impl DocHost {
                                 // or the all-zero placeholder stats would
                                 // misread as "no checkpoint" and upload a
                                 // spurious full-doc heal on a thin link.
-                                for _ in 0..40u32 {
-                                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                for attempt in 0..40u32 {
+                                    if attempt > 0 {
+                                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                                    }
                                     let Some(handle) = weak.upgrade() else { return };
                                     let known = lock(&handle.chat2)
                                         .as_ref()
