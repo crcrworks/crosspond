@@ -480,6 +480,209 @@ impl BotThreads {
     }
 }
 
+/// An optional group of Crosspond's own zeron MCP tools that a bot may be
+/// offered (issue #659). Most tools (core) are always offered; these groups
+/// cost declaration tokens on every request, so they are opt-in per bot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ZeronToolCategory {
+    /// Plugin authoring, installation and inspection.
+    Plugins,
+    /// Template authoring, status, import, export and app description.
+    Templates,
+    /// Theme reading, authoring and wearing.
+    Themes,
+    /// A category written by a newer peer that this build does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl ZeronToolCategory {
+    /// Every optional category this build offers, in display order.
+    pub const ALL: [Self; 3] = [Self::Plugins, Self::Templates, Self::Themes];
+
+    /// The canonical word for this category (also its JSON spelling).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Plugins => "plugins",
+            Self::Templates => "templates",
+            Self::Themes => "themes",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Parse a category word, accepting the singular aliases as well. `None`
+    /// for a word this build does not know.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "plugins" | "plugin" => Some(Self::Plugins),
+            "templates" | "template" => Some(Self::Templates),
+            "themes" | "theme" => Some(Self::Themes),
+            _ => None,
+        }
+    }
+}
+
+/// A named zeron tool profile: the default offers core tools only, while
+/// `full` turns on every optional category in [`ZeronToolCategory::ALL`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ZeronToolProfile {
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "full")]
+    Full,
+    /// A profile written by a newer peer that this build does not know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Default for ZeronToolProfile {
+    fn default() -> Self {
+        Self::Default
+    }
+}
+
+impl ZeronToolProfile {
+    /// The canonical word for this profile (also its JSON spelling).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Full => "full",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// Parse a profile word, accepting `core`, `all` and `authoring` aliases.
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "default" | "core" | "core-only" => Some(Self::Default),
+            "full" | "all" | "authoring" => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
+/// Which optional zeron tool categories a bot is offered (issue #659). The
+/// default (absent on rows written before it) offers every core tool and none
+/// of the optional plugin/template/theme groups; `full` or a named category
+/// opts in to those 21 tools.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotToolProfile {
+    #[serde(default)]
+    pub profile: ZeronToolProfile,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<ZeronToolCategory>,
+}
+
+impl BotToolProfile {
+    /// The profile with every optional category enabled.
+    pub fn full() -> Self {
+        Self {
+            profile: ZeronToolProfile::Full,
+            categories: Vec::new(),
+        }
+    }
+
+    /// A profile naming specific optional categories on top of the default.
+    pub fn with_categories(categories: &[ZeronToolCategory]) -> Self {
+        Self {
+            profile: ZeronToolProfile::Default,
+            categories: categories.to_vec(),
+        }
+    }
+
+    /// Whether this profile changes any default behavior. Used to keep old
+    /// rows and default values out of the wire JSON.
+    pub fn is_default(&self) -> bool {
+        self.profile == ZeronToolProfile::Default && self.categories.is_empty()
+    }
+
+    /// The optional categories enabled by this profile.
+    pub fn enabled_categories(&self) -> Vec<ZeronToolCategory> {
+        if self.profile == ZeronToolProfile::Full {
+            return ZeronToolCategory::ALL.to_vec();
+        }
+        self.categories
+            .iter()
+            .copied()
+            .filter(|category| *category != ZeronToolCategory::Unknown)
+            .collect()
+    }
+
+    /// Whether `category` is enabled by this profile.
+    pub fn allows(&self, category: ZeronToolCategory) -> bool {
+        self.profile == ZeronToolProfile::Full || self.categories.contains(&category)
+    }
+
+    /// Drop unknown categories, duplicates and put the list in canonical
+    /// order. `full` already enables them all, so its explicit list is empty
+    /// (the canonical form the environment round-trips through).
+    pub fn normalize(&mut self) {
+        if self.profile == ZeronToolProfile::Full {
+            self.categories.clear();
+            return;
+        }
+        let mut seen: Vec<ZeronToolCategory> = Vec::new();
+        for category in ZeronToolCategory::ALL {
+            if self.categories.contains(&category) {
+                seen.push(category);
+            }
+        }
+        self.categories = seen;
+    }
+
+    /// Reject words this build does not know (an RPC caller's typo) rather
+    /// than silently keeping a category that enables nothing. Rows read from
+    /// a peer are normalized instead, so a newer peer's category degrades to
+    /// off rather than losing the bot row.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.profile == ZeronToolProfile::Unknown {
+            return Err("unknown zeron tool profile: use `default` or `full`".into());
+        }
+        if self.categories.contains(&ZeronToolCategory::Unknown) {
+            return Err(format!(
+                "unknown zeron tool category: use {}",
+                ZeronToolCategory::ALL
+                    .iter()
+                    .map(|category| category.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        Ok(())
+    }
+
+    /// Profile and category words for the run's environment.
+    pub fn env_values(&self) -> (&'static str, String) {
+        let categories = self
+            .enabled_categories()
+            .into_iter()
+            .map(ZeronToolCategory::as_str)
+            .collect::<Vec<_>>()
+            .join(",");
+        (self.profile.as_str(), categories)
+    }
+
+    /// Rebuild a profile from the run environment's two values.
+    pub fn from_env(profile: Option<&str>, categories: Option<&str>) -> Self {
+        let profile = profile.and_then(ZeronToolProfile::parse).unwrap_or_default();
+        let categories = categories
+            .unwrap_or_default()
+            .split(',')
+            .filter(|word| !word.trim().is_empty())
+            .filter_map(|word| ZeronToolCategory::parse(word))
+            .collect();
+        let mut profile = Self {
+            profile,
+            categories,
+        };
+        profile.normalize();
+        profile
+    }
+}
+
 /// The id of the one bot Crosspond ships with: the settings bot, seeded on a
 /// first launch and the way every other bot is made (design 3.9, issue 39).
 ///
@@ -567,6 +770,12 @@ pub struct Bot {
     /// it, resolves exactly as it behaved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_mode: Option<crate::SendMode>,
+    /// Which optional zeron MCP tool categories this bot is offered (issue
+    /// #659). Absent is the default profile: core tools only, without the 21
+    /// plugin/template/theme authoring tools. `full` or a named category opts
+    /// in; the Settings bot always has them.
+    #[serde(default, skip_serializing_if = "BotToolProfile::is_default")]
+    pub tool_profile: BotToolProfile,
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<DateTime<Utc>>,
@@ -3230,5 +3439,58 @@ mod child_kind_tests {
                     .is_none()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod bot_tool_profile_tests {
+    use super::{BotToolProfile, ZeronToolCategory, ZeronToolProfile};
+
+    #[test]
+    fn tool_profile_defaults_off_and_round_trips_opt_in_categories() {
+        let default = BotToolProfile::default();
+        assert!(default.is_default());
+        assert!(!default.allows(ZeronToolCategory::Plugins));
+        assert!(!default.allows(ZeronToolCategory::Themes));
+
+        let themes = BotToolProfile::with_categories(&[ZeronToolCategory::Themes]);
+        assert!(themes.allows(ZeronToolCategory::Themes));
+        assert!(!themes.allows(ZeronToolCategory::Plugins));
+        let json = serde_json::to_value(&themes).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "profile": "default", "categories": ["themes"] })
+        );
+        assert_eq!(
+            serde_json::from_value::<BotToolProfile>(json).unwrap(),
+            themes
+        );
+
+        let full = BotToolProfile::full();
+        for category in ZeronToolCategory::ALL {
+            assert!(full.allows(category), "{category:?}");
+        }
+        assert_eq!(full.profile, ZeronToolProfile::Full);
+        assert_eq!(full.env_values(), ("full", "plugins,templates,themes".to_string()));
+        assert_eq!(
+            BotToolProfile::from_env(Some("full"), Some("plugins,templates,themes")),
+            full
+        );
+    }
+
+    #[test]
+    fn a_newer_peers_unknown_profile_or_category_stays_off_without_losing_the_row() {
+        let parsed: BotToolProfile = serde_json::from_value(serde_json::json!({
+            "profile": "custom-future",
+            "categories": ["themes", "future-tools"],
+        }))
+        .unwrap();
+        assert_eq!(parsed.profile, ZeronToolProfile::Unknown);
+        assert!(parsed.validate().is_err(), "an RPC write rejects the unknown word");
+        let mut normalized = parsed;
+        normalized.normalize();
+        assert_eq!(normalized.categories, vec![ZeronToolCategory::Themes]);
+        assert!(normalized.allows(ZeronToolCategory::Themes));
+        assert!(!normalized.allows(ZeronToolCategory::Plugins));
     }
 }

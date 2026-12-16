@@ -1090,6 +1090,7 @@ mod tests {
     fn tools_for(engine: Arc<Engine>, chat: Option<&str>) -> Tools {
         let origin = Origin {
             chat_id: chat.map(str::to_owned),
+            tool_profile: zeron_proto::BotToolProfile::full(),
             ..Origin::default()
         };
         Tools::new(Arc::new(Crosspond::with_client(memory_client(engine), origin)))

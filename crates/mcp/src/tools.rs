@@ -236,6 +236,13 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
         Some(_) => origin.delegation,
         None => Delegation::Off,
     };
+    // The 21 plugin/template/theme authoring tools are opt-in per bot (issue
+    // #659): Settings always keeps them, and every other bot only gets the
+    // categories its profile enables. Core tools are unaffected.
+    let settings_bot = bot == Some(zeron_proto::SETTINGS_BOT_ID);
+    let allows_category = |category: zeron_proto::ZeronToolCategory| {
+        settings_bot || origin.tool_profile.allows(category)
+    };
     let mut tools = catalog();
     delegation::adapt(&mut tools, delegation);
     // An oversized declaration is handed over compactly, for every harness
@@ -322,6 +329,23 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
             | WORKFLOW_FANOUT => bot_workspace,
             WORKFLOW_VERDICT => workflow_review,
             WORKFLOW_CHILD_REPORT => workflow_child,
+            // Plugin, template and theme authoring tools are optional
+            // categories (issue #659): off by default to keep every request's
+            // declaration surface small, and opted into per bot.
+            plugins::CREATE_PLUGIN | plugins::LIST_PLUGINS | plugins::PLUGIN_STATUS
+            | plugins::INSTALL_PLUGIN | plugins::UPDATE_PLUGIN | plugins::EXPORT_PLUGIN
+            | plugins::DESCRIBE_ELEMENTS => {
+                allows_category(zeron_proto::ZeronToolCategory::Plugins)
+            }
+            plugins::LIST_TEMPLATES | plugins::CREATE_TEMPLATE | plugins::USE_TEMPLATE
+            | plugins::TEMPLATE_STATUS | plugins::DELETE_TEMPLATE | plugins::DESCRIBE_APP
+            | plugins::EXPORT_TEMPLATE | plugins::IMPORT_TEMPLATE => {
+                allows_category(zeron_proto::ZeronToolCategory::Templates)
+            }
+            themes::LIST_THEMES | themes::GET_THEME | themes::CREATE_THEME
+            | themes::UPDATE_THEME | themes::DELETE_THEME | themes::USE_THEME => {
+                allows_category(zeron_proto::ZeronToolCategory::Themes)
+            }
             // Making and configuring bots is the settings bot's job, not
             // every bot's (design 3.9): offered only in its conversation,
             // and the engine refuses any other caller as well.
@@ -392,6 +416,16 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
         desktop::DESKTOP => IN_A_THREAD,
         browser::BROWSER => IN_A_THREAD,
+        plugins::CREATE_PLUGIN | plugins::LIST_PLUGINS | plugins::PLUGIN_STATUS
+        | plugins::INSTALL_PLUGIN | plugins::UPDATE_PLUGIN | plugins::EXPORT_PLUGIN
+        | plugins::DESCRIBE_ELEMENTS => IN_PLUGIN_TOOLS,
+        plugins::LIST_TEMPLATES | plugins::CREATE_TEMPLATE | plugins::USE_TEMPLATE
+        | plugins::TEMPLATE_STATUS | plugins::DELETE_TEMPLATE | plugins::DESCRIBE_APP
+        | plugins::EXPORT_TEMPLATE | plugins::IMPORT_TEMPLATE => IN_TEMPLATE_TOOLS,
+        themes::LIST_THEMES | themes::GET_THEME | themes::CREATE_THEME
+        | themes::UPDATE_THEME | themes::DELETE_THEME | themes::USE_THEME => {
+            IN_THEME_TOOLS
+        }
         WORKFLOW_VERDICT => IN_REVIEW_THREAD,
         WORKFLOW_CHILD_REPORT => IN_FANOUT_CHILD,
         CREATE_BOT_TOOL | CONFIGURE_BOT_MODEL | CONFIGURE_BOT_CAPABILITIES | RENAME_BOT
@@ -418,6 +452,9 @@ const IN_BOT_WORKSPACE_OR_REVIEW: &str = "where a task's run is read: a bot's ow
 const IN_REVIEW_THREAD: &str = "in the task's review thread, which `workflow_review` opens (the thread that did the work cannot record a verdict)";
 const IN_FANOUT_CHILD: &str = "in a fan-out child chat, which reports to the parent whose `workflow_fanout` started it";
 const IN_SETTINGS_BOT: &str = "in the settings bot's own conversation, which alone creates and configures bots";
+const IN_PLUGIN_TOOLS: &str = "when this bot's zeron tool profile enables the `plugins` category — Settings always has it, and `configure_bot_capabilities` turns it on for another bot";
+const IN_TEMPLATE_TOOLS: &str = "when this bot's zeron tool profile enables the `templates` category — Settings always has it, and `configure_bot_capabilities` turns it on for another bot";
+const IN_THEME_TOOLS: &str = "when this bot's zeron tool profile enables the `themes` category — Settings always has it, and `configure_bot_capabilities` turns it on for another bot";
 
 /// The bot a run speaks as: the engine stamps it only for a bot's own
 /// conversation, and an empty id is nobody.
@@ -548,12 +585,12 @@ fn preset_tools() -> Vec<ToolDef> {
     vec![
         ToolDef {
             name: LIST_PRESETS,
-            description: "List saved preset recipes: id, name, description, declared backend, threads and role bindings, and whether it is bundled with Crosspond. Read-only.",
+            description: "List saved preset recipes: id, name, description, declared backend, threads, tool profile and role bindings, and whether it is bundled with Crosspond. Read-only.",
             input_schema: json!({ "type": "object", "properties": {} }),
         },
         ToolDef {
             name: CREATE_PRESET,
-            description: "Create a preset recipe: it declares only the items you give it — the bot's main model (`backend`), its `threads` setting (`{model?, readOnly}`), and workflow role bindings (`roles`: `{role, subbotId?, model?}`). Applying it later overwrites only these declared items and leaves everything else alone.",
+            description: "Create a preset recipe: it declares only the items you give it — the bot's main model (`backend`), its `threads` setting (`{model?, readOnly}`), its optional zeron tool profile (`toolProfile`: `{profile?, categories?}`), and workflow role bindings (`roles`: `{role, subbotId?, model?}`). Applying it later overwrites only these declared items and leaves everything else alone.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -561,6 +598,7 @@ fn preset_tools() -> Vec<ToolDef> {
                     "description": { "type": "string", "description": "One line saying what the recipe is for." },
                     "backend": { "type": "object", "description": "The bot's main model to declare: `{harness, model?, reasoning?}`. Omit to leave the bot's backend untouched when applied." },
                     "threads": { "type": "object", "description": "The bot's Threads setting to declare: `{model?: {harness, model?, reasoning?}, readOnly?: boolean}`. Omit to leave the bot's threads setting untouched when applied." },
+                    "toolProfile": { "type": "object", "description": "The optional zeron tool categories to declare: `{profile?: \"default\"|\"full\", categories?: [\"plugins\"|\"templates\"|\"themes\"]}`. Omit to leave the bot's profile untouched." },
                     "roles": { "type": "array", "items": { "type": "object" }, "description": "Workflow role bindings to declare: `{role, subbotId?, model?: {harness, model?, reasoning?}}`. Roles not listed are untouched when applied." }
                 },
                 "required": ["name"]
@@ -568,7 +606,7 @@ fn preset_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: CONFIGURE_PRESET,
-            description: "Edit an editable preset: named fields change, omitted fields stay, clear flags (`clearDescription`, `clearBackend`, `clearThreads`) undeclare an item, and `roles` replaces the whole declared role list (empty clears it). A bundled preset cannot be edited — duplicate it first.",
+            description: "Edit an editable preset: named fields change, omitted fields stay, clear flags (`clearDescription`, `clearBackend`, `clearThreads`, `clearToolProfile`) undeclare an item, and `roles` replaces the whole declared role list (empty clears it). A bundled preset cannot be edited — duplicate it first.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -580,6 +618,8 @@ fn preset_tools() -> Vec<ToolDef> {
                     "clearBackend": { "type": "boolean", "description": "Undeclare the main model." },
                     "threads": { "type": "object", "description": "Declare/modify the Threads setting `{model?, readOnly?}`." },
                     "clearThreads": { "type": "boolean", "description": "Undeclare the Threads setting." },
+                    "toolProfile": { "type": "object", "description": "Declare/modify the zeron tool profile `{profile?, categories?}`." },
+                    "clearToolProfile": { "type": "boolean", "description": "Undeclare the tool profile." },
                     "roles": { "type": "array", "items": { "type": "object" }, "description": "The whole declared role list `{role, subbotId?, model?}`; empty undeclares every role." }
                 },
                 "required": ["preset"]
@@ -610,7 +650,7 @@ fn preset_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: PREVIEW_PRESET_APPLY,
-            description: "Preview applying a preset to a bot without writing anything: returns each declared item (backend, threads, or roles), whether it changes (`changed`/`status`), and its before/after value. Undeclared items do not appear because they will not be touched. Call this first and show the difference before apply_preset.",
+            description: "Preview applying a preset to a bot without writing anything: returns each declared item (backend, threads, toolProfile, or roles), whether it changes (`changed`/`status`), and its before/after value. Undeclared items do not appear because they will not be touched. Call this first and show the difference before apply_preset.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -622,7 +662,7 @@ fn preset_tools() -> Vec<ToolDef> {
         },
         ToolDef {
             name: APPLY_PRESET,
-            description: "Apply a preset to an existing bot: overwrites exactly the items the preset declares (backend, threads, each named role) and leaves every undeclared item and unnamed role untouched. Preview with preview_preset_apply and show the person the difference first; all checks run before any write.",
+            description: "Apply a preset to an existing bot: overwrites exactly the items the preset declares (backend, threads, toolProfile, each named role) and leaves every undeclared item and unnamed role untouched. Preview with preview_preset_apply and show the person the difference first; all checks run before any write.",
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -1329,6 +1369,15 @@ fn catalog() -> Vec<ToolDef> {
                         "items": { "type": "string" },
                         "description": "The MCP server ids (list_mcp_servers) this bot may use — the whole set. Omit it to leave the servers alone; pass an empty list to detach every one."
                     },
+                    "toolProfile": {
+                        "type": ["string", "object"],
+                        "description": "`default` (core tools only), `full` (also the 21 plugin/template/theme tools), or `{profile?, categories?}`. Omit to leave unchanged."
+                    },
+                    "toolCategories": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["plugins", "templates", "themes"] },
+                        "description": "Optional zeron tool categories this bot may use — the whole set. Omit to leave unchanged; empty clears them."
+                    },
                     "includeAvailable": { "type": "boolean", "description": "Default true; false leaves the device-wide skill and MCP server listings out of the read reply." }
                 }
             }),
@@ -1530,10 +1579,13 @@ read_bot_model_default, is copied in only at creation). Only what the harness de
 (see list_models): never guess a model id, and report a refusal as it is.";
 
 const CONFIGURE_BOT_CAPABILITIES_DESCRIPTION: &str = "\
-Read which skills and MCP servers a bot holds, or change either set. Both are per bot and both are \
-written whole: what you pass replaces the set, so pass everything the bot should keep. Without \
-`skills` and without `mcpServers` it only reads; pass `includeAvailable: false` to leave the \
-device-wide lists out of the reply. A bot's skills are a shared library a person maintains (see \
+Read which skills, MCP servers and optional zeron tool categories a bot holds, or change them. \
+Each set is per bot and written whole: what you pass replaces that set, so pass everything the bot \
+should keep. Without `skills`, `mcpServers`, `toolProfile` and `toolCategories` it only reads; \
+pass `includeAvailable: false` to leave the device-wide lists out of the reply. The 21 plugin, \
+template and theme authoring tools are off by default on every bot except Settings; enable them \
+with `toolProfile` `full` (or `default` to turn them off) or `toolCategories` naming any of \
+`plugins`, `templates`, `themes`. A bot's skills are a shared library a person maintains (see \
 list_shared_skills) plus whatever it keeps privately in its own folder, and its MCP servers are \
 registered once for the device and attached per bot (see list_mcp_servers): attaching one is what \
 gives that bot those tools, and a bot with none attached has no external MCP tools at all. Say what \
@@ -1606,7 +1658,8 @@ pinned:false lets its harness choose (the shared bot default was copied only at 
 
 const READ_BOT_SETTINGS_DESCRIPTION: &str = "\
 One bot's configuration, light by default: binding, threads (model and readOnly for threads running \
-as the bot itself), projects, threadLimits (bot overrides, device defaults and resolved numbers), \
+as the bot itself), toolProfile (which optional plugin/template/theme categories it is offered), \
+projects, threadLimits (bot overrides, device defaults and resolved numbers), \
 sendMode (bot, device and resolved), archived/archivedAt, skills and MCP servers it holds. Thread limits, send mode and archive are read-only here — they are the \
 person's settings and change only in Crosspond's Settings. `includeAvailable`: true adds the \
 device-wide skill and MCP server lists; false (default) omits them.";
@@ -4915,6 +4968,7 @@ mod tests {
                         "settings": id == "settings",
                         "backend": { "harness": "mock", "model": "mock-1" },
                         "threads": { "model": null, "readOnly": false },
+                        "toolProfile": { "profile": "default", "categories": [] },
                         "conversationChatId": format!("{id}-chat"),
                         "projects": [],
                         "threadLimits": {
@@ -4943,6 +4997,16 @@ mod tests {
                     RpcReply::Value(json!({
                         "id": params["botId"],
                         "backend": params["backend"],
+                    }))
+                }
+                methods::SET_BOT_TOOL_PROFILE => {
+                    self.writes.lock().unwrap().push((method.into(), params.clone()));
+                    RpcReply::Value(json!({
+                        "id": params["botId"],
+                        "toolProfile": {
+                            "profile": params.get("profile").and_then(Value::as_str).unwrap_or("default"),
+                            "categories": params.get("categories").cloned().unwrap_or(json!([])),
+                        },
                     }))
                 }
                 methods::SET_BOT_THREADS => {
@@ -6899,6 +6963,104 @@ mod tests {
         }
     }
 
+    /// Issue #659: configure_bot_capabilities changes a bot's zeron tool
+    /// profile/categories through SetBotToolProfile, and still reads without
+    /// arguments.
+    #[tokio::test]
+    async fn configure_bot_capabilities_changes_the_zeron_tool_profile() {
+        let world = Arc::new(World::default());
+        let settings = agent_tools(
+            world.clone(),
+            Origin {
+                chat_id: Some("settings-chat".into()),
+                bot_id: Some(zeron_proto::SETTINGS_BOT_ID.into()),
+                ..Default::default()
+            },
+        );
+        let read = settings
+            .call(CONFIGURE_BOT_CAPABILITIES, json!({ "bot": "ada" }))
+            .await
+            .unwrap();
+        assert!(read["note"].as_str().unwrap().contains("Nothing changed"), "{read}");
+        assert!(world.writes.lock().unwrap().is_empty());
+
+        let changed = settings
+            .call(
+                CONFIGURE_BOT_CAPABILITIES,
+                json!({ "bot": "ada", "toolCategories": ["themes"], "includeAvailable": false }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(changed["previous"]["toolProfile"], json!({ "profile": "default", "categories": [] }), "{changed}");
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().expect("a write");
+            assert_eq!(method, methods::SET_BOT_TOOL_PROFILE);
+            assert_eq!(params["botId"], json!("ada"));
+            assert_eq!(params["categories"], json!(["themes"]));
+            assert!(params.get("profile").is_none(), "only the category was named: {params}");
+        }
+        world.writes.lock().unwrap().clear();
+        settings
+            .call(
+                CONFIGURE_BOT_CAPABILITIES,
+                json!({ "bot": "ada", "toolProfile": "full", "includeAvailable": false }),
+            )
+            .await
+            .unwrap();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().expect("a write");
+            assert_eq!(method, methods::SET_BOT_TOOL_PROFILE);
+            assert_eq!(params["profile"], json!("full"));
+        }
+        world.writes.lock().unwrap().clear();
+        settings
+            .call(
+                CONFIGURE_BOT_CAPABILITIES,
+                json!({ "bot": "ada", "toolProfile": "default", "includeAvailable": false }),
+            )
+            .await
+            .unwrap();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().expect("a write");
+            assert_eq!(method, methods::SET_BOT_TOOL_PROFILE);
+            assert_eq!(params["profile"], json!("default"));
+            assert!(
+                params.get("categories").is_none(),
+                "default replaces the profile; the engine clears old categories: {params}"
+            );
+        }
+        world.writes.lock().unwrap().clear();
+        settings
+            .call(
+                CONFIGURE_BOT_CAPABILITIES,
+                json!({
+                    "bot": "ada",
+                    "toolProfile": { "profile": "default", "categories": ["plugins", "templates"] },
+                    "includeAvailable": false,
+                }),
+            )
+            .await
+            .unwrap();
+        {
+            let writes = world.writes.lock().unwrap();
+            let (method, params) = writes.last().expect("a write");
+            assert_eq!(method, methods::SET_BOT_TOOL_PROFILE);
+            assert_eq!(params["profile"], json!("default"));
+            assert_eq!(params["categories"], json!(["plugins", "templates"]));
+        }
+        let refused = settings
+            .call(
+                CONFIGURE_BOT_CAPABILITIES,
+                json!({ "bot": "ada", "toolCategories": ["bogus"] }),
+            )
+            .await
+            .unwrap_err();
+        assert!(refused.contains("bogus") && refused.contains("themes"), "{refused}");
+    }
+
     /// Issues #610/#611/#612: the settings bot reads light bot settings and
     /// links/unlinks existing projects from its own conversation only; the
     /// writes for limits, send mode and archive stay absent.
@@ -8230,8 +8392,109 @@ mod tests {
             IN_REVIEW_THREAD,
             IN_FANOUT_CHILD,
             IN_SETTINGS_BOT,
+            IN_PLUGIN_TOOLS,
+            IN_TEMPLATE_TOOLS,
+            IN_THEME_TOOLS,
         ] {
             assert!(rules.contains(rule), "no tool answers `{rule}`");
+        }
+    }
+
+    /// Issue #659: the 21 plugin/template/theme authoring tools are off the
+    /// default surface, always on for Settings, and opt-in per bot by profile
+    /// or category.
+    #[test]
+    fn optional_authoring_tools_are_off_only_by_default() {
+        let optional = [
+            "create_plugin", "list_plugins", "plugin_status", "install_plugin",
+            "update_plugin", "export_plugin", "describe_elements",
+            "list_templates", "create_template", "use_template", "template_status",
+            "delete_template", "describe_app", "export_template", "import_template",
+            "list_themes", "get_theme", "create_theme", "update_theme", "delete_theme",
+            "use_theme",
+        ];
+        let names = |origin: &Origin| -> Vec<&'static str> {
+            offered(origin).into_iter().map(|tool| tool.name).collect()
+        };
+        let bot = Origin {
+            chat_id: Some("ada-chat".into()),
+            device_id: Some("dev-local".into()),
+            bot_id: Some("ada".into()),
+            bot_workspace: true,
+            ..Default::default()
+        };
+        let plain = Origin {
+            chat_id: Some("plain-chat".into()),
+            ..Default::default()
+        };
+        for (shape, origin) in [("bot", &bot), ("plain chat", &plain)] {
+            let here = names(origin);
+            for name in optional {
+                assert!(
+                    !here.contains(&name),
+                    "{shape} must not be offered {name} by default"
+                );
+                assert!(
+                    appears_elsewhere(name, origin).is_some(),
+                    "{shape}: {name} has no where-it-appears rule"
+                );
+            }
+        }
+        // Settings keeps every one, even with a default profile.
+        let settings = Origin {
+            bot_id: Some(zeron_proto::SETTINGS_BOT_ID.into()),
+            ..bot.clone()
+        };
+        let here = names(&settings);
+        for name in optional {
+            assert!(here.contains(&name), "Settings must keep {name}");
+        }
+        // A named category opts in only that group.
+        let themes = Origin {
+            tool_profile: zeron_proto::BotToolProfile::with_categories(&[
+                zeron_proto::ZeronToolCategory::Themes,
+            ]),
+            ..bot.clone()
+        };
+        let here = names(&themes);
+        for name in optional {
+            let is_theme = matches!(
+                name,
+                "list_themes" | "get_theme" | "create_theme" | "update_theme"
+                    | "delete_theme" | "use_theme"
+            );
+            assert_eq!(here.contains(&name), is_theme, "themes profile: {name}");
+        }
+        // The full profile opts in to all 21, and a thread carrying the same
+        // profile gets them too (it has no bot_id of its own).
+        let full = Origin {
+            tool_profile: zeron_proto::BotToolProfile::full(),
+            ..bot
+        };
+        let thread = Origin {
+            bot_id: None,
+            ..full.clone()
+        };
+        for origin in [&full, &thread] {
+            let here = names(origin);
+            for name in optional {
+                assert!(here.contains(&name), "full profile must include {name}");
+            }
+        }
+        // Reading the environment reconstructs the same profile.
+        let from_env = zeron_proto::BotToolProfile::from_env(Some("default"), Some("themes,plugins"));
+        let here = names(&Origin {
+            tool_profile: from_env,
+            ..full
+        });
+        for name in optional {
+            let enabled = name.contains("plugin") || name == "describe_elements"
+                || matches!(
+                    name,
+                    "list_themes" | "get_theme" | "create_theme" | "update_theme"
+                        | "delete_theme" | "use_theme"
+                );
+            assert_eq!(here.contains(&name), enabled, "env profile: {name}");
         }
     }
 

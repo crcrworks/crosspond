@@ -968,6 +968,16 @@ impl McpServer {
     /// value (`zeron_mcp::offered`), so the two never disagree.
     pub const HARNESS_ENV: &'static str = "ZERON_HARNESS";
 
+    /// The named zeron tool profile this run is offered (issue #659):
+    /// `default` for the core surface, `full` for every optional category.
+    /// Read with [`Self::TOOL_CATEGORIES_ENV`] so an engine-injected stdio
+    /// server filters exactly the surface the engine recorded.
+    pub const TOOL_PROFILE_ENV: &'static str = "ZERON_TOOL_PROFILE";
+
+    /// The optional zeron tool categories enabled for this run, comma-separated
+    /// (`plugins,templates,themes`; issue #659). Empty or absent means none.
+    pub const TOOL_CATEGORIES_ENV: &'static str = "ZERON_TOOL_CATEGORIES";
+
     /// Whether this is Crosspond's server for a chat's run whose agent may say
     /// it waits on background work.
     pub fn waits_on_background(&self) -> bool {

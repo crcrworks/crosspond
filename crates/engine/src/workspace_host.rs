@@ -1253,6 +1253,16 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_bot_send_mode(bot_id, mode))??)
     }
 
+    /// The optional zeron tool categories a bot is offered (issue #659),
+    /// written whole (`SetBotToolProfile`).
+    pub fn set_bot_tool_profile(
+        &self,
+        bot_id: &str,
+        profile: &zeron_proto::BotToolProfile,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_tool_profile(bot_id, profile))??)
+    }
+
     /// The MCP servers a bot may use, written whole (`SetBotMcpServers`).
     pub fn set_bot_mcp_servers(
         &self,

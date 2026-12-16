@@ -255,6 +255,7 @@ impl EngineRpc {
         methods::RENAME_BOT,
         methods::DELETE_BOT,
         methods::SET_BOT_SKILLS,
+        methods::SET_BOT_TOOL_PROFILE,
         methods::SET_BOT_MCP_SERVERS,
         methods::LINK_BOT_PROJECT,
         methods::UNLINK_BOT_PROJECT,

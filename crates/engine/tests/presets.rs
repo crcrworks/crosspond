@@ -487,3 +487,80 @@ async fn a_new_bot_can_be_born_from_a_preset() {
     assert_eq!(dev["backend"]["model"], "mock-1", "preset declares no backend");
     rig.core.shutdown().await;
 }
+
+/// Issue #659: a preset may declare a bot's optional zeron tool profile; its
+/// preview and apply carry it like any other declared item, and a new bot
+/// born from the preset gets it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preset_carries_the_zeron_tool_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    rig.bot("ada", "Ada", json!({ "harness": "mock" })).await;
+
+    let preset = rig
+        .rpc(
+            methods::CREATE_PRESET,
+            json!({
+                "name": "Theme Author",
+                "toolProfile": { "profile": "default", "categories": ["themes"] },
+            }),
+        )
+        .await
+        .expect("createPreset");
+    let preset_id = preset["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        preset["toolProfile"],
+        json!({ "profile": "default", "categories": ["themes"] }),
+        "{preset}"
+    );
+
+    let preview = rig
+        .rpc(
+            methods::PREVIEW_PRESET_APPLY,
+            json!({ "presetId": preset_id, "botId": "ada" }),
+        )
+        .await
+        .expect("preview");
+    let change = preview["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change["item"] == "toolProfile")
+        .expect("toolProfile change");
+    assert_eq!(change["changed"], true, "{preview}");
+    assert_eq!(
+        change["after"],
+        json!({ "profile": "default", "categories": ["themes"] }),
+        "{preview}"
+    );
+    assert!(rig.bot_row("ada").tool_profile.is_default(), "preview writes nothing");
+
+    rig.rpc(
+        methods::APPLY_PRESET,
+        json!({ "presetId": preset_id, "botId": "ada" }),
+    )
+    .await
+    .expect("apply");
+    assert_eq!(
+        rig.bot_row("ada").tool_profile,
+        zeron_proto::BotToolProfile::with_categories(&[zeron_proto::ZeronToolCategory::Themes])
+    );
+
+    let created = rig
+        .rpc(
+            methods::CREATE_BOT,
+            json!({ "botId": "bo", "name": "Bo", "backend": { "harness": "mock" }, "preset": preset_id }),
+        )
+        .await
+        .expect("createBot with profile preset");
+    assert_eq!(
+        created["toolProfile"]["categories"],
+        json!(["themes"]),
+        "{created}"
+    );
+    assert_eq!(
+        rig.bot_row("bo").tool_profile.categories,
+        vec![zeron_proto::ZeronToolCategory::Themes]
+    );
+    rig.core.shutdown().await;
+}

@@ -61,6 +61,7 @@ impl EngineRpc {
             // And how a mid-turn message reaches it (issue #428): this device's
             // default, like the limits.
             send_mode: None,
+            tool_profile: Default::default(),
             created_at: chrono::Utc::now(),
             updated_at: None,
             archived_at: None,
@@ -277,6 +278,9 @@ impl EngineRpc {
         if let Some(preset) = selected.as_ref() {
             if let Some(threads) = self.initial_bot_threads(preset.threads.clone()) {
                 bot.threads = threads;
+            }
+            if let Some(tool_profile) = preset.tool_profile.as_ref() {
+                bot.tool_profile = tool_profile.clone();
             }
         }
         // Check every binding and resolve every role before making the home or
@@ -605,6 +609,97 @@ impl EngineRpc {
         RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
     }
 
+    /// `SetBotToolProfile {botId, profile?, categories?}` (or a whole
+    /// `toolProfile` object) → the bot row: which optional zeron MCP tool
+    /// categories this bot is offered (issue #659). `profile: "default"`
+    /// returns to the core-only surface and clears existing categories;
+    /// `profile: "full"` enables every optional category. `categories` alone
+    /// sets the whole category list on the default profile (so it narrows a
+    /// `full` bot too), and an empty list clears them. Unknown profile or
+    /// category words are refused by name so a typo never silently enables
+    /// nothing.
+    pub(super) fn set_bot_tool_profile(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            bot_id: String,
+            #[serde(default)]
+            profile: Option<String>,
+            #[serde(default)]
+            categories: Option<Vec<String>>,
+            #[serde(default)]
+            tool_profile: Option<zeron_proto::BotToolProfile>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let bot = self.bot_for_capabilities(&p.bot_id)?;
+        if p.tool_profile.is_some() && (p.profile.is_some() || p.categories.is_some()) {
+            return Err(RpcError::BadParams(
+                "toolProfile and profile/categories say two forms of the same setting: pass one"
+                    .into(),
+            ));
+        }
+        let explicit_profile = match p.profile.as_deref() {
+            Some(word) => Some(zeron_proto::ZeronToolProfile::parse(word).ok_or_else(|| {
+                RpcError::BadParams(format!(
+                    "bot {}: {word:?} is not a zeron tool profile (default or full)",
+                    bot.id
+                ))
+            })?),
+            None => None,
+        };
+        let explicit_categories = match p.categories.as_ref() {
+            Some(categories) => {
+                let mut parsed = Vec::new();
+                for word in categories {
+                    let category =
+                        zeron_proto::ZeronToolCategory::parse(word).ok_or_else(|| {
+                            RpcError::BadParams(format!(
+                                "bot {}: {word:?} is not a zeron tool category (plugins, templates or themes)",
+                                bot.id
+                            ))
+                        })?;
+                    parsed.push(category);
+                }
+                Some(parsed)
+            }
+            None => None,
+        };
+        let mut profile = match p.tool_profile {
+            Some(profile) => profile,
+            None => match (explicit_profile, explicit_categories) {
+                (None, None) => bot.tool_profile.clone(),
+                // An explicit profile replaces the whole profile: `default`
+                // must not keep categories left from an earlier opt-in, and
+                // `full` already means every category.
+                (Some(profile), None) => zeron_proto::BotToolProfile {
+                    profile,
+                    categories: Vec::new(),
+                },
+                // Setting the category list by itself selects those categories
+                // on the default profile, so it narrows a `full` bot too.
+                (None, Some(categories)) => zeron_proto::BotToolProfile {
+                    profile: zeron_proto::ZeronToolProfile::Default,
+                    categories,
+                },
+                (Some(profile), Some(categories)) => zeron_proto::BotToolProfile {
+                    profile,
+                    categories,
+                },
+            },
+        };
+        profile.validate().map_err(|error| {
+            RpcError::BadParams(format!("bot {}: {error}", bot.id))
+        })?;
+        profile.normalize();
+        self.workspace
+            .set_bot_tool_profile(&bot.id, &profile)
+            .map_err(failed)?;
+        RpcReply::value(&self.workspace.bot(&bot.id).map_err(failed)?)
+    }
+
     /// `SetBotThreadLimits {botId, openPerBot?, maxPerTask?}` → the
     /// bot row: this bot's own thread limits, over this device's (issue #406).
     ///
@@ -751,7 +846,7 @@ impl EngineRpc {
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))?;
         if bot.is_archived() {
             return Err(RpcError::Failed(format!(
-                "bot {} is archived: its skills and MCP servers do not change",
+                "bot {} is archived: its capabilities do not change",
                 bot.id
             )));
         }

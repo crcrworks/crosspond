@@ -413,6 +413,7 @@ fn settings_bot_of(device: &str, home: &str, conversation: &str) -> zeron_proto:
         thread_limits: Default::default(),
         threads: Default::default(),
         send_mode: None,
+        tool_profile: Default::default(),
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -4045,6 +4046,7 @@ fn bot_row(id: &str, device: &str) -> Bot {
         thread_limits: Default::default(),
         threads: Default::default(),
         send_mode: None,
+        tool_profile: Default::default(),
         created_at: ts(1_000),
         updated_at: None,
         archived_at: None,
@@ -4212,6 +4214,53 @@ fn a_bots_send_mode_travels_with_its_row_and_clears_back_to_the_device() {
             .unwrap(),
         "no such row"
     );
+}
+
+/// Issue #659: a bot row written before `toolProfile` existed loads with the
+/// default core-only profile (no optional categories), and a written profile
+/// travels with the row and clears back to default.
+#[test]
+fn a_legacy_bot_row_without_tool_profile_reads_as_default_and_profile_round_trips() {
+    let mut doc = RegistryDoc::new("dev-a");
+    let legacy_bot = RowOp {
+        kind: KIND_BOTS.into(),
+        id: "ada".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("ada")),
+            ("name", json!("Ada")),
+            ("deviceId", json!("dev-a")),
+            ("backend", json!({ "harness": "mock", "model": "mock-1" })),
+            ("createdAt", json!(1_000)),
+        ])),
+        hlc: hlc(1_000),
+        clocks: None,
+    };
+    let _ = doc.apply_rows(1, vec![applied(None, &legacy_bot)]);
+    let read = doc.bot("ada").unwrap().expect("legacy bot row loads");
+    assert!(read.tool_profile.is_default());
+    for category in zeron_proto::ZeronToolCategory::ALL {
+        assert!(!read.tool_profile.allows(category), "{category:?} stays off");
+    }
+
+    let themes =
+        zeron_proto::BotToolProfile::with_categories(&[zeron_proto::ZeronToolCategory::Themes]);
+    assert!(doc.set_bot_tool_profile("ada", &themes).unwrap());
+    assert_eq!(doc.bot("ada").unwrap().unwrap().tool_profile, themes);
+    assert!(doc
+        .set_bot_tool_profile("ada", &zeron_proto::BotToolProfile::full())
+        .unwrap());
+    assert!(doc
+        .bot("ada")
+        .unwrap()
+        .unwrap()
+        .tool_profile
+        .allows(zeron_proto::ZeronToolCategory::Plugins));
+    assert!(doc
+        .set_bot_tool_profile("ada", &zeron_proto::BotToolProfile::default())
+        .unwrap());
+    assert!(doc.bot("ada").unwrap().unwrap().tool_profile.is_default());
+    assert!(!doc.set_bot_tool_profile("nobody", &themes).unwrap());
 }
 
 /// A word this build has no mode for (a newer peer's, a hand edit) is not a
@@ -4788,6 +4837,7 @@ fn presets_are_synced_rows_seeded_once_and_deletable() {
             model: None,
             read_only: true,
         }),
+        tool_profile: Some(zeron_proto::BotToolProfile::full()),
         roles: vec![zeron_proto::PresetRoleBinding {
             role: "reviewer".into(),
             subbot_id: Some("reviewer".into()),

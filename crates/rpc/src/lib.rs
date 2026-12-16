@@ -363,7 +363,7 @@ pub mod methods {
     /// first then by name (issue #640). Read-only.
     pub const LIST_PRESETS: &str = "ListPresets";
     /// `CreatePreset {presetId?, name, description?, backend?, threads?,
-    /// roles?}` → the preset row. A preset declares only the items it names:
+    /// toolProfile?, roles?}` → the preset row. A preset declares only the items it names:
     /// the bot's main model (`backend`), its `threads` setting, and workflow
     /// role bindings (`roles`: `{role, subbotId?, model?}`). `presetId` is
     /// derived from the name when omitted. The Development preset ships with
@@ -428,6 +428,17 @@ pub mod methods {
     /// mid-turn messages arrive is a decision about how it is driven, which
     /// stays outside the run being driven.
     pub const SET_BOT_SEND_MODE: &str = "SetBotSendMode";
+    /// `SetBotToolProfile {botId, profile?, categories?}` → the bot row: which
+    /// optional zeron MCP tool categories this bot is offered (issue #659).
+    /// `profile` is `default` (core tools only, clearing any existing
+    /// categories) or `full` (every optional category); `categories` is the
+    /// whole list from `plugins`, `templates` and `themes`, and naming it by
+    /// itself selects those categories on the default profile (narrowing a
+    /// `full` bot too). The 21 plugin/template/theme authoring tools are off
+    /// by default on every surface except the Settings bot; a bot opts in with
+    /// `full` or a named category. Refused by name: an unknown or archived
+    /// bot, and a profile or category word this build does not know.
+    pub const SET_BOT_TOOL_PROFILE: &str = "SetBotToolProfile";
     /// `SetBotMcpServers {botId, mcpServers: [serverId]}` → the bot row: the
     /// MCP servers this bot may use, written whole. The ids are the ones
     /// `ListMcpServers` reports (`id`), plus `plugin-<pluginId>` for a plugin's
@@ -2036,6 +2047,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // conversation, and the reading side is a library listing.
             | methods::LIST_SHARED_SKILLS
             | methods::SET_BOT_SKILLS
+            | methods::SET_BOT_TOOL_PROFILE
             | methods::SET_BOT_MCP_SERVERS
             // A bot's project links (issue #610): originally the app's alone,
             // opened to the settings bot's own conversation as a settings
@@ -2437,6 +2449,15 @@ mod tests {
             assert!(!agent_allowed(method), "{method}");
             assert!(!local_only(method), "{method}");
         }
+    }
+
+    #[test]
+    fn a_bots_zeron_tool_profile_is_the_settings_surface_and_syncs() {
+        // Issue #659: the settings bot may change a bot's tool profile from its
+        // own conversation; the engine's `settings_writer` pins that caller,
+        // and the profile lives on the synced bot row like its other settings.
+        assert!(agent_allowed(methods::SET_BOT_TOOL_PROFILE));
+        assert!(!local_only(methods::SET_BOT_TOOL_PROFILE));
     }
 
     #[test]

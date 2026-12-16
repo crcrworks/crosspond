@@ -402,15 +402,18 @@ reach a service.
 1. **Read before writing.** `list_shared_skills` is the skills this device
    defines; `list_mcp_servers` is the servers registered here (their `id`, not
    their name — a name may fit several accounts). `configure_bot_capabilities`
-   without `skills` and without `mcpServers` reads what a bot holds now, with
-   what it could hold beside it.
+   without `skills`, `mcpServers`, `toolProfile` or `toolCategories` reads what
+   a bot holds now, with what it could hold beside it.
 2. **Each set is whole.** What you pass replaces that set: pass everything the
    bot should keep, not the addition. An empty list is \"none\", which is where
    every bot starts and is a legitimate answer.
 3. **Choose least capability.** Attach a skill when the bot's work needs that
    procedure, and a server when it needs those tools. An unrelated skill
    contaminates its judgment; an unused server widens what it may do for nothing.
-   When in doubt, attach nothing and ask.
+   The 21 plugin, template and theme authoring tools are off by default except
+   on Settings; give a bot only the categories its work needs (`toolCategories`:
+   `plugins`, `templates`, `themes`, or `toolProfile: full`). When in doubt,
+   attach nothing and ask.
 4. **Say what it actually got.** The answer separates \"attached\" from \"in
    place\": `skills.missing` is attached but not in this device's library,
    `skills.shadowed` is attached but the bot has its own skill of that name
@@ -504,6 +507,13 @@ pub fn ensure(
         // an older one.
         write_skills(store)?;
         repair_seeded_binding(workspace, &bots, default_harness, available)?;
+        // Settings is the one bot that always keeps the optional plugin,
+        // template and theme authoring tools (issue #659), including rows
+        // written before the profile existed.
+        let full = zeron_proto::BotToolProfile::full();
+        if own.tool_profile != full {
+            workspace.set_bot_tool_profile(&own.id, &full)?;
+        }
         return Ok(false);
     }
     // A device whose row was replaced by another device's still has its own
@@ -578,6 +588,7 @@ pub fn ensure(
         thread_limits: Default::default(),
         threads: Default::default(),
         send_mode: None,
+        tool_profile: zeron_proto::BotToolProfile::full(),
         created_at: chrono::Utc::now(),
         updated_at: None,
         archived_at: None,

@@ -5228,6 +5228,10 @@ impl RpcService for EngineRpc {
                 self.settings_writer()?;
                 self.set_bot_mcp_servers(params)
             }
+            methods::SET_BOT_TOOL_PROFILE => {
+                self.settings_writer()?;
+                self.set_bot_tool_profile(params)
+            }
             // A bot's thread limits (issue #406): the same gate — the person's
             // settings surface, and the settings bot's own conversation.
             methods::SET_BOT_THREAD_LIMITS => {

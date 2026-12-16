@@ -67,6 +67,12 @@ fn clean_threads(mut threads: BotThreads) -> BotThreads {
     threads
 }
 
+fn clean_tool_profile(mut profile: zeron_proto::BotToolProfile) -> Result<zeron_proto::BotToolProfile, String> {
+    profile.validate()?;
+    profile.normalize();
+    Ok(profile)
+}
+
 fn clean_role_models(roles: Vec<PresetRoleBinding>) -> Vec<PresetRoleBinding> {
     roles
         .into_iter()
@@ -219,6 +225,16 @@ impl EngineRpc {
                 "after": threads,
             }));
         }
+        if let Some(tool_profile) = preset.tool_profile.as_ref() {
+            let changed = &bot.tool_profile != tool_profile;
+            changes.push(json!({
+                "item": "toolProfile",
+                "changed": changed,
+                "status": if changed { "changed" } else { "unchanged" },
+                "before": bot.tool_profile,
+                "after": tool_profile,
+            }));
+        }
         for binding in &preset.roles {
             let role = RoleBinding::clean_role(&binding.role).map_err(RpcError::BadParams)?;
             let current = bindings
@@ -277,6 +293,8 @@ impl EngineRpc {
             #[serde(default)]
             threads: Option<BotThreads>,
             #[serde(default)]
+            tool_profile: Option<zeron_proto::BotToolProfile>,
+            #[serde(default)]
             roles: Vec<PresetRoleBinding>,
         }
         let p: Params = super::parse_params(params)?;
@@ -285,6 +303,11 @@ impl EngineRpc {
             recipes::clean_description(p.description.as_deref()).map_err(RpcError::BadParams)?;
         let backend = p.backend.map(clean_binding);
         let threads = p.threads.map(clean_threads);
+        let tool_profile = p
+            .tool_profile
+            .map(clean_tool_profile)
+            .transpose()
+            .map_err(RpcError::BadParams)?;
         let roles = recipes::clean_roles(clean_role_models(p.roles)).map_err(RpcError::BadParams)?;
         let id = match p.preset_id.as_deref().map(str::trim).filter(|id| !id.is_empty()) {
             Some(id) => {
@@ -313,6 +336,7 @@ impl EngineRpc {
             description,
             backend,
             threads,
+            tool_profile,
             roles,
             bundled: false,
             created_at: Utc::now(),
@@ -356,6 +380,10 @@ impl EngineRpc {
             #[serde(default)]
             clear_threads: bool,
             #[serde(default)]
+            tool_profile: Option<zeron_proto::BotToolProfile>,
+            #[serde(default)]
+            clear_tool_profile: bool,
+            #[serde(default)]
             roles: Option<Vec<PresetRoleBinding>>,
         }
         let p: Params = super::parse_params(params)?;
@@ -381,6 +409,12 @@ impl EngineRpc {
         if p.threads.is_some() && p.clear_threads {
             return Err(RpcError::BadParams(
                 "threads and clearThreads say two things: declare the setting, or undeclare it"
+                    .into(),
+            ));
+        }
+        if p.tool_profile.is_some() && p.clear_tool_profile {
+            return Err(RpcError::BadParams(
+                "toolProfile and clearToolProfile say two things: declare it, or take it away"
                     .into(),
             ));
         }
@@ -415,6 +449,14 @@ impl EngineRpc {
                 self.check_binding(model).await?;
             }
             preset.threads = Some(threads);
+            changed = true;
+        }
+        if p.clear_tool_profile {
+            preset.tool_profile = None;
+            changed = true;
+        } else if let Some(tool_profile) = p.tool_profile {
+            preset.tool_profile =
+                Some(clean_tool_profile(tool_profile).map_err(RpcError::BadParams)?);
             changed = true;
         }
         if let Some(roles) = p.roles {
@@ -497,6 +539,7 @@ impl EngineRpc {
             description: source.description.clone(),
             backend: source.backend.clone(),
             threads: source.threads.clone(),
+            tool_profile: source.tool_profile.clone(),
             roles: source.roles.clone(),
             bundled: false,
             created_at: Utc::now(),
@@ -628,6 +671,11 @@ impl EngineRpc {
         if let Some(threads) = preset.threads.as_ref() {
             self.workspace
                 .set_bot_threads(&bot.id, threads)
+                .map_err(failed)?;
+        }
+        if let Some(tool_profile) = preset.tool_profile.as_ref() {
+            self.workspace
+                .set_bot_tool_profile(&bot.id, tool_profile)
                 .map_err(failed)?;
         }
         self.apply_preset_roles(&bot.id, &roles)?;

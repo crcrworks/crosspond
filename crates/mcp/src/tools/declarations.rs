@@ -406,6 +406,14 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              `id` stays, so while it is worn the window restyles at once. Built-in and template \
              themes are read-only: copy one with `create_theme`."
         }
+        super::bots_admin::CONFIGURE_BOT_CAPABILITIES => {
+            "Read or change a bot's `skills`, `mcpServers`, and optional zeron tool categories \
+             (`toolProfile`: `default`, `full`, or `{profile?, categories?}`; `toolCategories`: \
+             `plugins`, `templates`, `themes`). Each set is whole: pass everything to keep; omit to \
+             leave it. The 21 plugin/template/theme authoring tools are off by default except on \
+             Settings. `includeAvailable: false` leaves device-wide lists out. Check \
+             `skills.missing`/`skills.shadowed` and `mcpServers.effective`; never put secrets here."
+        }
         super::WORKFLOW_STATE => {
             "Where this task stands in its workflow: the stage, its history, loop counts and the \
              frozen criteria. `action` `get` (default) reads it; `start` opens a run — `workflow` \
@@ -489,6 +497,15 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::bots_admin::CREATE_BOT, "purpose") => Some("What the bot looks after."),
         (super::bots_admin::CREATE_BOT, "projects") => Some("The projects it works in."),
         (super::bots_admin::CONFIGURE_BOT_CAPABILITIES, "bot") => Some("Its id, prefix, or name."),
+        (super::bots_admin::CONFIGURE_BOT_CAPABILITIES, "toolProfile" | "toolCategories") => None,
+        // Fields carried by thread/task creation whose long prose is in the
+        // tool's description and its error replies, not needed on every call.
+        (super::CREATE_THREAD, "worktree") => Some("An existing worktree to continue in."),
+        (super::START_TASK, "worktree") => Some("An existing worktree to continue in."),
+        (super::START_TASK, "path") => Some("The named route to walk."),
+        (super::START_COLLABORATION, "bot" | "botId" | "name") => {
+            Some("Its id, prefix, or name.")
+        }
         (super::SHOW_VISUAL, "script") => Some("The Luau script."),
         (super::SHOW_VISUAL, "assets") => Some("Files it uses: name -> path."),
         // `run_command`'s own command, not an MCP server's (the generic
@@ -964,7 +981,10 @@ mod tests {
     /// call, and the rest are the same adaptation.
     #[test]
     fn the_dropped_tools_are_offered_compactly() {
-        let origin = bot_origin(Some(HarnessId::Antigravity));
+        let mut origin = bot_origin(Some(HarnessId::Antigravity));
+        // The theme authoring tools are opt-in now (issue #659); include them
+        // so their compact declarations are still measured where they ship.
+        origin.tool_profile = zeron_proto::BotToolProfile::full();
         let offered = offered(&origin);
         for name in [
             AUTOMATION,
@@ -1199,6 +1219,46 @@ mod tests {
             "these shapes cannot be brought under the {DROPPED_SURFACE_BUDGET}-byte surface budget \
              with words alone; trim their declarations rather than letting Antigravity shed them"
         );
+    }
+
+    /// Issue #659: the default profile drops the 21 optional plugin/template/
+    /// theme authoring tools from every named harness's bot-conversation
+    /// surface, while `full` still offers them. The test doubles as the
+    /// reproducible before/after measurement when run with `--nocapture`.
+    #[test]
+    fn the_default_profile_drops_the_21_optional_authoring_tools() {
+        for harness in [
+            HarnessId::Pi,
+            HarnessId::ClaudeCode,
+            HarnessId::Codex,
+            HarnessId::Opencode,
+            HarnessId::Muse,
+        ] {
+            let before_origin = {
+                let mut origin = bot_origin(Some(harness));
+                origin.tool_profile = zeron_proto::BotToolProfile::full();
+                origin
+            };
+            let before = offered(&before_origin);
+            let after = offered(&bot_origin(Some(harness)));
+            assert_eq!(
+                before.len(),
+                after.len() + 21,
+                "{harness:?}: expected exactly the 21 optional tools removed"
+            );
+            let before_bytes = surface_bytes(&before);
+            let after_bytes = surface_bytes(&after);
+            assert!(after_bytes < before_bytes, "{harness:?}: surface did not shrink");
+            eprintln!(
+                "issue #659 {harness:?}: before {} tools / {:.1} KB (~{} tokens), after {} tools / {:.1} KB (~{} tokens)",
+                before.len(),
+                before_bytes as f64 / 1024.0,
+                before_bytes / 4,
+                after.len(),
+                after_bytes as f64 / 1024.0,
+                after_bytes / 4,
+            );
+        }
     }
 
     /// A compact description never names a property its own schema does not
