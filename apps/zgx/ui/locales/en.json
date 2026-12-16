@@ -4183,7 +4183,51 @@
     "page_failed": "This bot's own Dashboard script threw, so the view it last drew is shown with the message below.",
     "page_error": "The script's own message",
     "background": "Background work",
-    "background_body": "Automations, mail and mentions run here."
+    "background_body": "Automations, mail and mentions run here.",
+      "widgets": {
+        "edit": "Edit layout",
+        "editing": "Editing layout",
+        "edit_hint": "Drag to reorder · resize with the corner handle or S/M/L · × hides a widget — Done saves",
+        "add_widget": "Add widget",
+        "palette_title": "ADD A WIDGET",
+        "reset": "Reset to default",
+        "done": "Done",
+        "placed": "Placed",
+        "hidden_desc": "Hidden — can be added back",
+        "add": "Add",
+        "add_named": "Add {name}",
+        "hide": "Hide {name}",
+        "move_up": "Move {name} earlier",
+        "move_down": "Move {name} later",
+        "size_label": "Size {size} for {name}",
+        "empty": "All widgets are hidden. Add one back in edit mode.",
+        "kpi_caption": "At a glance",
+        "kpi_foot": "Details open from each cell and the screens around it",
+        "no_next": "no next run",
+        "automation_next": "Next {when}",
+        "automation_last_ok": "Last run succeeded {when}",
+        "title": {
+          "kpi": "Overview",
+          "tasks": "Tasks (Kanban)",
+          "automations": "Automations"
+        },
+        "kpi": {
+          "threads": "Active threads",
+          "threads_sub": "Working {working} · Waiting on you {input}",
+          "chats": "Chats",
+          "chats_unit": "chats",
+          "chats_sub": "Unread {unread} · Updated today {today}",
+          "background": "Background work",
+          "background_unit": "running",
+          "background_sub": "Where automations, mail and mentions run",
+          "tasks": "Tasks",
+          "tasks_unit": "· {open} open",
+          "tasks_sub": "In progress {progress} · Waiting on you {waiting} · Done {done}",
+          "automations": "Automations",
+          "automations_unit": "total",
+          "automations_sub": "Active {active} · Stopped {stopped} · Next {next}"
+        }
+      }
   },
   "files": {
     "name_fallback": "Files",

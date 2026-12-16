@@ -261,7 +261,7 @@ test("every chat the person has with a bot hangs under it, and the bot's row ope
 	-- (And there is no main-conversation link to reach: the Dashboard lists
 	-- the same chats, each opened from its own row.)
 	expect(app:has("#bot-dashboard-main-chat")).to_be(false)
-	app:click("#bot-dashboard-chat-bot-umi")
+	app:click("#bot-dashboard-kpi-chats")
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi")
 	expect(app:state("shell_selected")).to_be("bot-umi")
