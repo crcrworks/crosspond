@@ -224,6 +224,18 @@ impl TurnControl {
         self.processes.woke().await;
     }
 
+    pub fn watch_wakes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.processes.watch_wakes()
+    }
+
+    pub fn set_wake_pending(&self, pending: Option<bool>) {
+        self.processes.set_wake_pending(pending);
+    }
+
+    pub fn take_wake_pending(&self) -> Option<bool> {
+        self.processes.take_wake_pending()
+    }
+
     /// Host: the agent says it waits on these background processes (or, with
     /// `waiting` false, no longer).
     pub fn mark_awaited(
