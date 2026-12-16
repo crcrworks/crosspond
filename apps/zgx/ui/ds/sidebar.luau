@@ -161,6 +161,22 @@ export type Section = { id: string, name: string, sessions: { string } }
 export type Places = { pinned: { string }, sections: { Section } }
 -- What may change: a list as it is, or read through a state or a function.
 export type Live<T> = T | State<T> | () -> T
+-- Where a bot drop at `y` lands among the bot rows: the gap before the first
+-- row whose middle is below the pointer, else after the last (issue #697).
+local function bot_slot(all: { any }, refs: { [string]: any }, y: number?): number
+	if y == nil then
+		return #all
+	end
+	for i, b in all do
+		local ref = refs[b.id]
+		local box = ref and ref:peek()
+		if box and box.y and box.height and y < box.y + box.height / 2 then
+			return i - 1
+		end
+	end
+	return #all
+end
+
 export type Props = {
 	-- Compact (a line a session) or regular (two).
 	compact: State<boolean>,
@@ -319,6 +335,11 @@ export type Props = {
 	-- (ds/context_menu's), nil for none. Its chats under it take `menu`, the
 	-- same session menu the Chat section's rows do.
 	bot_menu: ((bot: any) -> { ContextMenu.Entry }?)?,
+	-- A bot's row dropped among the bots (issue #697): the new order of bot
+	-- ids. While one is dragged every bot's chat tree hides so only the rows
+	-- stand under the pointer; dropping elsewhere, Escape or a refused drop
+	-- restores the trees and leaves the order as it was.
+	on_bots_reorder: ((ids: { string }) -> ())?,
 }
 
 -- Widths: Crosspond's default, the inset either side, and the leading slot (a
@@ -400,6 +421,266 @@ end
 
 -- A small icon button in a row's corner (shown under the pointer).
 local corner = SessionRow.corner_button
+
+-- The bots, above the person's sessions: one row each, its own section, a
+-- click opening the bot's conversation (a bot is where its work is talked
+-- about, not a second surface). The rail shows none of it: a bot's row is
+-- its name, its state and its running threads, none of which an icon says.
+-- (Issue #697: a bot row is dragged among the bots, hiding the chat trees
+-- while it is held; the new order goes to the shell to keep.)
+local function BotsSection(
+	props: Props,
+	body_ref: any,
+	chats_ref: any,
+	selected: State<string?>,
+	compact: State<boolean>,
+	total: () -> number
+): Node
+	local bots = props.bots :: any
+	local bots_open: State<boolean> = props.bots_open or ui.use_state(true)
+	-- (A bot row being dragged among the bots, issue #697: the chat trees
+	-- hide while it is held, and its viewport keeps its height so a drop
+	-- in the empty room below the compacted rows still lands.)
+	local bots_drag = {
+		id = ui.use_state(nil :: string?),
+		held = ui.use_state(0 :: number),
+		refs = {} :: { [string]: any },
+	}
+	-- The list itself, as a plain table: read once, here, so that the rows
+	-- below never see the prop's own shape. The shell hands in a computed
+	-- (a state userdata, which a `for … in` over is an error, not a list),
+	-- and the same prop may be a state or a plain list (`control.Live`).
+	local function listed_bots(): { any }
+		local v = control.value(bots)
+		return if type(v) == "table" then v :: { any } else {}
+	end
+	-- (A computed: the rows follow the list as it changes in place.)
+	local bot_list = ui.computed(listed_bots)
+	local bots_scroll_ref = ui.ref()
+	local bots_list_ref = ui.ref()
+	-- (The most the bots' viewport may take: all the room down to the Chat
+-- section's foot, less what that list needs. #sidebar grows to that foot
+-- however the space is split, so its foot stays put while its top follows
+-- the bots; only the foot is read.)
+	local function bots_most(): number
+		local h = body_ref.height
+		local below_h = chats_ref.height
+		local view = bots_scroll_ref:peek()
+		local below = chats_ref:peek()
+		if view and view.y and below and below.y and below_h and below_h > 0 then
+			local room = below.y + below_h - view.y
+			local reserve = math.clamp(total(), CHAT_LEAST, CHAT_MOST)
+			return math.max(0, math.floor(room - reserve))
+		end
+		-- (The first frame, before either is measured: the old share, so
+		-- nothing jumps as they settle.)
+		if h and h > 0 then
+			return math.max(96, math.floor(h * 0.45))
+		end
+		return 240
+	end
+	local function bots_height(): number
+		local held = if bots_drag.id:get() ~= nil then bots_drag.held:get() else 0
+		if held > 0 then
+			return held
+		end
+		local limit = bots_most()
+		local content = bots_list_ref.height
+		if content and content > 0 then
+			return math.min(math.ceil(content), limit)
+		end
+		return limit
+	end
+	local function bot_row(b: any): Node
+		local row_ref = ui.ref()
+		bots_drag.refs[b.id] = row_ref
+		local function cur(): any
+			-- (Followed: the row's chats move as the bot's conversations do.
+			-- Read from `bot_list`, the plain table, never the prop itself.)
+			for _, now in bot_list:get() do
+				if now.id == b.id then
+					return now
+				end
+			end
+			return b
+		end
+		-- (Its row, and under it the chats the person talks to it in —
+		-- issue #180's tree, chats only (issue #211). A bot row with no
+		-- chats is the row alone.)
+		return BotRow.BotBranch {
+			bot = cur,
+			compact = function(): boolean
+				return compact:get()
+			end :: any,
+			selected = if props.bot_selected
+				then function(): boolean
+					return (props.bot_selected :: any)(cur())
+				end
+				else nil,
+			-- (Followed, not peeked: a row's wash is its own, so the row has
+			-- to hear the choice move. Peeked, a chat kept the wash it was
+			-- built with and every chat the person opened went on looking
+			-- chosen, issue #202.)
+			open = function(id: string): boolean
+				return selected:get() == id
+			end,
+			on_click = if props.on_bot
+				then function()
+					(props.on_bot :: any)(cur())
+				end
+				else nil,
+			chats = function(): any
+				return cur().chats or {}
+			end,
+			on_new_chat = if props.on_new_bot_chat
+				then function()
+					(props.on_new_bot_chat :: any)(cur())
+				end
+				else nil,
+			on_chat = props.on_bot_chat,
+			-- (A chat of it takes the Chat section's own menu, by id: one
+			-- menu for every chat, wherever its row stands, issue #224.)
+			menu = props.menu,
+			-- (The bot's own row: what of that menu means something for a
+			-- bot, issue #224.)
+			menu_bot = props.bot_menu,
+			-- (A chat under the bot archives from its corner, as one of the
+			-- person's own rows does: the shell's archive, the same as the
+			-- Chat section's (issue #223).)
+			on_archive = props.on_archive,
+			-- (Its tree hides while any bot is dragged (issue #697).)
+			show_chats = function(): boolean
+				return bots_drag.id:get() == nil
+			end,
+			row_ref = row_ref,
+			dragging = function(): boolean
+				return bots_drag.id:get() == b.id
+			end,
+			on_drag = function(): any
+				if props.on_bots_reorder == nil then
+					return nil
+				end
+				bots_drag.held:set(bots_height())
+				bots_drag.id:set(b.id)
+				return { bot = b.id }
+			end,
+			drag_preview = function(): Node
+				local r = row_ref:peek()
+				local w = if r and r.width and r.width > 0 then r.width else 220
+				local now = cur()
+				return ui.row {
+					w = w,
+					h = 30,
+					shrink = 0,
+					items = "center",
+					gap = "$space.2",
+					px = "$space.2",
+					rounded = "$radius.md",
+					bg = "$background",
+					shadow = "$shadow.sm",
+					BotRow.avatar(now.id, now.name),
+					FadeText {
+						text = now.name,
+						grow = 1,
+						text_size = "$font.size.md",
+						color = "$text.primary",
+					},
+				}
+			end,
+			on_drag_end = function(_payload: any, _accepted: boolean)
+				bots_drag.id:set(nil)
+				bots_drag.held:set(0)
+			end,
+		}
+	end
+	return ui.column {
+		id = "sidebar-bots",
+		w_full = true,
+		shrink = 1,
+		min_h = 0,
+		gap = "$zeron.list.gap",
+		ui.show(function(): boolean
+			return #bot_list:get() > 0
+		end, SessionRow.Section {
+			title = locale.t("ds.bot_row.bots"),
+			open = function(): boolean
+				return bots_open:get()
+			end,
+			count = function(): number
+				return #bot_list:get()
+			end,
+			on_toggle = function()
+				bots_open:set(not bots_open:peek())
+			end,
+		}),
+		ui.show(function(): boolean
+			return #bot_list:get() > 0 and bots_open:get()
+		end, ui.scroll {
+			id = "sidebar-bots-scroll",
+			ref = bots_scroll_ref,
+			w_full = true,
+			h = bots_height,
+			shrink = 1,
+			min_h = 0,
+			max_h = bots_most,
+			-- (Deep enough that a row at either edge reads as continuing past
+			-- it, not cut: nearly two rows (30 pt each, plus the 2 pt list
+			-- gap), so the band covers the last row's words, not only the
+			-- space between rows. Each band grows only as far as content runs
+			-- past that edge (`fade_overflow`), so an end with nothing beyond
+			-- it stays clear.)
+			fade = { 56, 56 },
+			fade_overflow = true,
+			-- (A bot row dropped in the bots' viewport changes the order; let go
+			-- anywhere else is refused and leaves the order as it was.)
+			drop_when = function(payload: any): boolean
+				return type(payload) == "table" and type(payload.bot) == "string"
+			end,
+			on_drop = function(payload: any, ev: any)
+				local from = payload.bot
+				local all = bot_list:peek()
+				local from_i = 0
+				for j, b in all do
+					if b.id == from then
+						from_i = j
+						break
+					end
+				end
+				if from_i > 0 then
+					local from0 = from_i - 1
+					local slot = bot_slot(all, bots_drag.refs, ev.y)
+					local at = if slot > from0 then slot - 1 else slot
+					local reorder = props.on_bots_reorder
+					if at ~= from0 and reorder then
+						local ids: { string } = {}
+						for _, b in all do
+							table.insert(ids, b.id)
+						end
+						table.remove(ids, from_i)
+						table.insert(ids, at + 1, from)
+						reorder(ids)
+					end
+				end
+				bots_drag.id:set(nil)
+				bots_drag.held:set(0)
+			end,
+			ui.column {
+				ref = bots_list_ref,
+				w_full = true,
+				shrink = 0,
+				gap = "$zeron.list.gap",
+				ui.each(bot_list, bot_row, {
+					key = function(b: any): string
+						return b.id
+					end,
+					w_full = true,
+					gap = "$zeron.list.gap",
+					animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
+				}),
+			},
+		}),
+	}
+end
 
 return ui.component(function(props: Props): Node
 	local compact = props.compact
@@ -5275,160 +5556,9 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- about, not a second surface). The rail shows none of it: a bot's row is
 	-- its name, its state and its running threads, none of which an icon says.
 	if props.bots and not is_island then
-		local bots = props.bots
-		local bots_open: State<boolean> = props.bots_open or ui.use_state(true)
-		-- The list itself, as a plain table: read once, here, so that the rows
-		-- below never see the prop's own shape. The shell hands in a computed
-		-- (a state userdata, which a `for … in` over is an error, not a list),
-		-- and the same prop may be a state or a plain list (`control.Live`).
-		local function listed_bots(): { any }
-			local v = control.value(bots)
-			return if type(v) == "table" then v :: { any } else {}
-		end
-		-- (A computed: the rows follow the list as it changes in place.)
-		local bot_list = ui.computed(listed_bots)
-		local bots_scroll_ref = ui.ref()
-		local bots_list_ref = ui.ref()
-		-- (The most the bots' viewport may take: all the room down to the Chat
-	-- section's foot, less what that list needs. #sidebar grows to that foot
-	-- however the space is split, so its foot stays put while its top follows
-	-- the bots; only the foot is read.)
-		local function bots_most(): number
-			local h = body_ref.height
-			local below_h = chats_ref.height
-			local view = bots_scroll_ref:peek()
-			local below = chats_ref:peek()
-			if view and view.y and below and below.y and below_h and below_h > 0 then
-				local room = below.y + below_h - view.y
-				local reserve = math.clamp(list_total, CHAT_LEAST, CHAT_MOST)
-				return math.max(0, math.floor(room - reserve))
-			end
-			-- (The first frame, before either is measured: the old share, so
-			-- nothing jumps as they settle.)
-			if h and h > 0 then
-				return math.max(96, math.floor(h * 0.45))
-			end
-			return 240
-		end
-		local function bots_height(): number
-			local limit = bots_most()
-			local content = bots_list_ref.height
-			if content and content > 0 then
-				return math.min(math.ceil(content), limit)
-			end
-			return limit
-		end
-		local function bot_row(b: any): Node
-			local function cur(): any
-				-- (Followed: the row's chats move as the bot's conversations do.
-				-- Read from `bot_list`, the plain table, never the prop itself.)
-				for _, now in bot_list:get() do
-					if now.id == b.id then
-						return now
-					end
-				end
-				return b
-			end
-			-- (Its row, and under it the chats the person talks to it in —
-			-- issue #180's tree, chats only (issue #211). A bot row with no
-			-- chats is the row alone.)
-			return BotRow.BotBranch {
-				bot = cur,
-				compact = function(): boolean
-					return compact:get()
-				end :: any,
-				selected = if props.bot_selected
-					then function(): boolean
-						return (props.bot_selected :: any)(cur())
-					end
-					else nil,
-				-- (Followed, not peeked: a row's wash is its own, so the row has
-				-- to hear the choice move. Peeked, a chat kept the wash it was
-				-- built with and every chat the person opened went on looking
-				-- chosen, issue #202.)
-				open = function(id: string): boolean
-					return selected:get() == id
-				end,
-				on_click = if props.on_bot
-					then function()
-						(props.on_bot :: any)(cur())
-					end
-					else nil,
-				chats = function(): any
-					return cur().chats or {}
-				end,
-				on_new_chat = if props.on_new_bot_chat
-					then function()
-						(props.on_new_bot_chat :: any)(cur())
-					end
-					else nil,
-				on_chat = props.on_bot_chat,
-				-- (A chat of it takes the Chat section's own menu, by id: one
-				-- menu for every chat, wherever its row stands, issue #224.)
-				menu = props.menu,
-				-- (The bot's own row: what of that menu means something for a
-				-- bot, issue #224.)
-				menu_bot = props.bot_menu,
-				-- (A chat under the bot archives from its corner, as one of the
-				-- person's own rows does: the shell's archive, the same as the
-				-- Chat section's (issue #223).)
-				on_archive = props.on_archive,
-			}
-		end
-		table.insert(body, ui.column {
-			id = "sidebar-bots",
-			w_full = true,
-			shrink = 1,
-			min_h = 0,
-			gap = "$zeron.list.gap",
-			ui.show(function(): boolean
-				return #bot_list:get() > 0
-			end, SessionRow.Section {
-				title = locale.t("ds.bot_row.bots"),
-				open = function(): boolean
-					return bots_open:get()
-				end,
-				count = function(): number
-					return #bot_list:get()
-				end,
-				on_toggle = function()
-					bots_open:set(not bots_open:peek())
-				end,
-			}),
-			ui.show(function(): boolean
-				return #bot_list:get() > 0 and bots_open:get()
-			end, ui.scroll {
-				id = "sidebar-bots-scroll",
-				ref = bots_scroll_ref,
-				w_full = true,
-				h = bots_height,
-				shrink = 1,
-				min_h = 0,
-				max_h = bots_most,
-				-- (Deep enough that a row at either edge reads as continuing past
-				-- it, not cut: nearly two rows (30 pt each, plus the 2 pt list
-				-- gap), so the band covers the last row's words, not only the
-				-- space between rows. Each band grows only as far as content runs
-				-- past that edge (`fade_overflow`), so an end with nothing beyond
-				-- it stays clear.)
-				fade = { 56, 56 },
-				fade_overflow = true,
-				ui.column {
-					ref = bots_list_ref,
-					w_full = true,
-					shrink = 0,
-					gap = "$zeron.list.gap",
-					ui.each(bot_list, bot_row, {
-						key = function(b: any): string
-							return b.id
-						end,
-						w_full = true,
-						gap = "$zeron.list.gap",
-						animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
-					}),
-				},
-			}),
-		})
+		table.insert(body, BotsSection(props, body_ref, chats_ref, selected, compact, function(): number
+			return list_total
+		end))
 	end
 	if props.notice then
 		table.insert(body, props.notice)

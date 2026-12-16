@@ -14,6 +14,7 @@
 
 use std::path::PathBuf;
 
+use zgx::input::{InputEvent, Key, Modifiers, PointerButton};
 use zgx_script::{ScriptHost, Value, testing::TestApp};
 
 fn ui_dir() -> PathBuf {
@@ -702,4 +703,62 @@ fn a_bot_row_never_borrows_the_id_smallest_chats_state_or_unread() {
     assert!(app.find(&format!("{} >> role:group \"Working\"", chat_row_of("bot-umi"))).is_some(), "the oldest chat's own state:\n{}", app.tree());
     assert!(app.find(&format!("{} >> \"3 unread messages\"", chat_row_of("bot-umi-3"))).is_some(), "the newest chat's own unread count:\n{}", app.tree());
     assert!(app.find(&format!("{} >> role:group \"Awaiting Input\"", chat_row_of("bot-umi-3"))).is_some(), "the newest chat's own state:\n{}", app.tree());
+}
+
+/// One pointer event, then a few frames so the layout it asks for shows.
+fn bot_pointer(app: &mut TestApp, event: InputEvent) {
+    app.ui.dispatch_with_modifiers(event, Modifiers::default());
+    app.frames(4);
+}
+
+/// A bot row dragged among the bots hides every chat tree while it is held;
+/// Escape cancels the drag, bringing the trees back and keeping the order.
+#[test]
+fn a_bot_drag_hides_the_chat_tree_until_it_ends_or_is_cancelled() {
+    let mut app = shell_with_bot_chats();
+    let sora = row_of("Sora");
+    assert!(app.find("#bot-chat-bot-sora").is_some(), "{}", app.tree());
+    assert!(app.find("#bot-chat-bot-umi-2").is_some(), "{}", app.tree());
+    let before = app.bounds(&sora);
+    let (x, y) = (before.x + 40., before.y + before.height / 2.);
+    let button = PointerButton::Primary;
+    bot_pointer(&mut app, InputEvent::PointerMove { x, y });
+    bot_pointer(&mut app, InputEvent::PointerDown { x, y, button });
+    bot_pointer(&mut app, InputEvent::PointerMove { x: x + 16., y: y + 8. });
+    bot_pointer(&mut app, InputEvent::PointerMove { x: x + 20., y: y + 20. });
+    app.frames(10);
+    assert!(app.ui.input.drag_state().is_some(), "a drag under way");
+    // (The trees hide while the bot is held, leaving the bot rows.)
+    assert!(
+        app.find("#bot-chat-bot-sora").is_none(),
+        "Sora's tree stayed while dragging:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#bot-chat-bot-umi-2").is_none(),
+        "Umi's tree stayed while dragging:\n{}",
+        app.tree()
+    );
+    assert!(app.find(&sora).is_some(), "Sora's row stays: {}", app.tree());
+    assert!(app.find(&row_of("Umi")).is_some(), "Umi's row stays: {}", app.tree());
+    // (Esc cancels: the trees come back and the order is unchanged.)
+    app.key(Key::Escape);
+    app.frames(10);
+    bot_pointer(&mut app, InputEvent::PointerUp { x: x + 20., y: y + 20., button });
+    app.frames(20);
+    assert!(
+        app.find("#bot-chat-bot-sora").is_some(),
+        "Sora's tree did not come back after Esc:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.find("#bot-chat-bot-umi-2").is_some(),
+        "Umi's tree did not come back after Esc:\n{}",
+        app.tree()
+    );
+    assert!(
+        app.bounds(&row_of("Sora")).y < app.bounds(&row_of("Umi")).y,
+        "the order changed on a cancelled drag"
+    );
+    assert_eq!(app.error(), None, "the shell errored");
 }

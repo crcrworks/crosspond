@@ -141,6 +141,17 @@ export type BranchProps = {
 	-- (The bot's own row's menu on a secondary click, given the bot: the
 	-- items of a session's menu that mean something for a bot (issue #224).)
 	menu_bot: ((bot: Bot) -> { ContextMenu.Entry }?)?,
+	-- (The chats under its row, hidden while the bots are being reordered so
+	-- the bot rows alone stand under the pointer (issue #697).)
+	show_chats: (() -> boolean)?,
+	-- (Its own row as a drag source among the bots, not its chats: the
+	-- sidebar keeps `row_ref` to read where the rows stand as one is dragged
+	-- (issue #697).)
+	row_ref: any?,
+	dragging: (() -> boolean)?,
+	on_drag: (() -> any)?,
+	drag_preview: (() -> Node)?,
+	on_drag_end: ((payload: any, accepted: boolean) -> ())?,
 }
 
 -- Its avatar: the placeholder every bot starts with, a wash drawn from its
@@ -445,15 +456,37 @@ function M.BotBranch(props: BranchProps): Node
 			row,
 		}
 	end
+	-- (Its row, dragged among the bots: the drag lives on the row alone, not
+	-- on the chats under it.)
+	local row_node: Node = row
+	if props.on_drag then
+		local wrap: { [any]: any } = {
+			ref = props.row_ref,
+			w_full = true,
+			shrink = 0,
+			on_drag = props.on_drag,
+			drag_preview = props.drag_preview,
+			on_drag_end = props.on_drag_end,
+			opacity = function(): number
+				return if props.dragging and props.dragging() then 0.4 else 1
+			end,
+			row,
+		}
+		row_node = ui.div(wrap)
+	end
+	local function chat_rows(): Node
+		return ui.each(chat_list, chat_branch, { key = function(c: Chat): string
+			return c.id
+		end, w_full = true, gap = 0 })
+	end
+	local chats: Node = if props.show_chats then ui.show(props.show_chats, chat_rows) else chat_rows()
 	return ui.column {
 		id = `bot-branch-{bot().id}`,
 		w_full = true,
 		shrink = 0,
 		gap = 0,
-		row,
-		ui.each(chat_list, chat_branch, { key = function(c: Chat): string
-			return c.id
-		end, w_full = true, gap = 0 }),
+		row_node,
+		chats,
 	}
 end
 

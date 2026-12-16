@@ -273,7 +273,27 @@ export type Props = {
 	bots: Live<{ any }>?,
 	on_bot: ((bot: any) -> ())?,
 	bot_selected: ((bot: any) -> boolean)?,
+	-- A bot's row dropped among the bots (issue #697): the new order of bot
+	-- ids. (No chat trees hang under v2's bot rows, so there is nothing to
+	-- hide while one is dragged.)
+	on_bots_reorder: ((ids: { string }) -> ())?,
 }
+
+-- Where a bot drop at `y` lands among the bot rows: the gap before the first
+-- row whose middle is below the pointer, else after the last (issue #697).
+local function bot_slot(all: { any }, refs: { [string]: any }, y: number?): number
+	if y == nil then
+		return #all
+	end
+	for i, b in all do
+		local ref = refs[b.id]
+		local box = ref and ref:peek()
+		if box and box.y and box.height and y < box.y + box.height / 2 then
+			return i - 1
+		end
+	end
+	return #all
+end
 
 -- Widths: Crosspond's default, the inset either side, and the leading slot (a
 -- compact row's height); collapsed, the slot and its insets.
@@ -5182,7 +5202,14 @@ fn layer(input:LayerInput)->vec4<f32> {
 		end
 		-- (A computed: the rows follow the list as it changes in place.)
 		local bot_list = ui.computed(listed_bots)
+		-- (A bot row being dragged among the bots, issue #697.)
+		local bots_drag = {
+			id = ui.use_state(nil :: string?),
+			refs = {} :: { [string]: any },
+		}
 		local function bot_row(b: any): Node
+			local row_ref = ui.ref()
+			bots_drag.refs[b.id] = row_ref
 			local function cur(): any
 				-- (Followed: the row's state moves as the bot's conversation does.
 				-- Read from `bot_list`, the plain table, never the prop itself.)
@@ -5193,7 +5220,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 				end
 				return b
 			end
-			return BotRow.BotRow {
+			local row = BotRow.BotRow {
 				bot = cur,
 				selected = if props.bot_selected
 					then function(): boolean
@@ -5205,6 +5232,50 @@ fn layer(input:LayerInput)->vec4<f32> {
 						(props.on_bot :: any)(cur())
 					end
 					else nil,
+			}
+			-- (Its row as a drag source among the bots, issue #697: the drag
+			-- lives on the row alone.)
+			if props.on_bots_reorder == nil then
+				return row
+			end
+			return ui.div {
+				ref = row_ref,
+				w_full = true,
+				shrink = 0,
+				on_drag = function(): any
+					bots_drag.id:set(b.id)
+					return { bot = b.id }
+				end,
+				drag_preview = function(): Node
+					local r = row_ref:peek()
+					local w = if r and r.width and r.width > 0 then r.width else 220
+					local now = cur()
+					return ui.row {
+						w = w,
+						h = 30,
+						shrink = 0,
+						items = "center",
+						gap = "$space.2",
+						px = "$space.2",
+						rounded = "$radius.md",
+						bg = "$background",
+						shadow = "$shadow.sm",
+						BotRow.avatar(now.id, now.name),
+						FadeText {
+							text = now.name,
+							grow = 1,
+							text_size = "$font.size.md",
+							color = "$text.primary",
+						},
+					}
+				end,
+				on_drag_end = function(_payload: any, _accepted: boolean)
+					bots_drag.id:set(nil)
+				end,
+				opacity = function(): number
+					return if bots_drag.id:get() == b.id then 0.4 else 1
+				end,
+				row,
 			}
 		end
 		table.insert(body, ui.column {
@@ -5228,13 +5299,51 @@ fn layer(input:LayerInput)->vec4<f32> {
 			}),
 			ui.show(function(): boolean
 				return bots_open:get()
-			end, ui.each(bot_list, bot_row, {
-				key = function(b: any): string
-					return b.id
-				end,
+			end, ui.column {
 				w_full = true,
+				shrink = 0,
 				gap = "$zeron.list.gap",
-			})),
+				-- (A bot row dropped here changes the order; let go anywhere
+				-- else is refused and leaves the order as it was, issue #697.)
+				drop_when = function(payload: any): boolean
+					return type(payload) == "table" and type(payload.bot) == "string"
+				end,
+				on_drop = function(payload: any, ev: any)
+					local from = payload.bot
+					local all = bot_list:peek()
+					local from_i = 0
+					for j, b in all do
+						if b.id == from then
+							from_i = j
+							break
+						end
+					end
+					if from_i > 0 then
+						local from0 = from_i - 1
+						local slot = bot_slot(all, bots_drag.refs, ev.y)
+						local at = if slot > from0 then slot - 1 else slot
+						local reorder = props.on_bots_reorder
+						if at ~= from0 and reorder then
+							local ids: { string } = {}
+							for _, b in all do
+								table.insert(ids, b.id)
+							end
+							table.remove(ids, from_i)
+							table.insert(ids, at + 1, from)
+							reorder(ids)
+						end
+					end
+					bots_drag.id:set(nil)
+				end,
+				ui.each(bot_list, bot_row, {
+					key = function(b: any): string
+						return b.id
+						end,
+					w_full = true,
+					gap = "$zeron.list.gap",
+					animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
+				}),
+			}),
 		})
 	end
 	-- (The list's region: what plugins place in the sidebar by, and its
