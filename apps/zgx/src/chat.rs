@@ -765,6 +765,9 @@ struct LetGo {
     older_todo: Option<(usize, Json)>,
     built: HashMap<Rc<str>, Built>,
     built_model: Option<Option<String>>,
+    /// What its kept rows were built with, so reopening can tell whether its
+    /// speakers changed while it was closed (issue #730).
+    row_context: Option<Rc<RowContext>>,
     context: Option<f64>,
     context_usage: (Option<f64>, Option<f64>),
 }
@@ -1948,14 +1951,25 @@ impl Chats {
         if !old.heard || old.stepping {
             return;
         }
-        let Open { id, entries, older_todo, built, built_model, context, context_usage, .. } = old;
+        let Open { id, entries, older_todo, built, built_model, row_context, context, context_usage, .. } = old;
         let bytes = let_go_weight(&entries, &built);
         kept.retain(|held| held.id != id);
         // (Too big on its own to keep: not kept, and what is kept stays.)
         if keeping_chats() && bytes > LET_GO_BYTES {
             return;
         }
-        kept.push(LetGo { at: std::time::Instant::now(), bytes, id, entries, older_todo, built, built_model, context, context_usage });
+        kept.push(LetGo {
+            at: std::time::Instant::now(),
+            bytes,
+            id,
+            entries,
+            older_todo,
+            built,
+            built_model,
+            row_context,
+            context,
+            context_usage,
+        });
         prune_let_go(&mut kept);
         eprintln!(
             "zeron-zgx: chat: kept chats let go of: {}, {:.1} MB",
@@ -1995,6 +2009,7 @@ impl Chats {
             context_usage: held.context_usage,
             built: held.built,
             built_model: held.built_model,
+            row_context: held.row_context,
             has_whole: true,
             ..Open::default()
         })
@@ -5224,12 +5239,17 @@ fn build_context(open: &mut Open, chats: &Chats) -> Rc<RowContext> {
     // never on the entries: what lets mail read as mail there and not in the
     // person's own chat.
     let bot = bot_of_chat(&chat);
-    let mut speakers = speaker_ids(&chats.bots.borrow());
+    let bots = chats.bots.borrow();
+    let mut speakers = speaker_ids(&bots);
+    let named: std::collections::HashSet<String> = bots.values().filter_map(|bot| speaker_of(bot).map(|(_, name, _)| name)).collect();
     // (Keep the names this chat has already resolved: a rename leaves earlier
-    // turns' labels naming the old name.)
+    // turns' labels naming the old name. A name current bots still speak is
+    // not one of them: if it is ambiguous now, it stays without an id.)
     if let Some(context) = open.row_context.as_ref().filter(|context| context.doc == open.id) {
         for (name, id) in &context.speakers {
-            speakers.entry(name.clone()).or_insert_with(|| id.clone());
+            if !named.contains(name) {
+                speakers.entry(name.clone()).or_insert_with(|| id.clone());
+            }
         }
     }
     if open
@@ -5261,21 +5281,44 @@ fn build_context(open: &mut Open, chats: &Chats) -> Rc<RowContext> {
     }
 }
 
+/// A bot row's id, the name a turn label speaks it by (normalized as
+/// [`zeron_proto::TurnLabel::render`] does: the bot's trimmed name, or its id
+/// when it has none — the engine's `display_name`), and whether it is archived.
+/// None for a row with no id.
+fn speaker_of(bot: &Json) -> Option<(&str, String, bool)> {
+    let id = bot["id"].as_str().filter(|id| !id.is_empty())?;
+    let name = bot["name"].as_str().unwrap_or_default().trim();
+    let spoken = if name.is_empty() { id } else { name };
+    Some((id, zeron_proto::bot_turn::one_line_name(spoken), !bot["archivedAt"].is_null()))
+}
+
 /// Each bot's id by the name a turn label speaks of it by: the bot's trimmed
-/// name, or its id when it has none (the engine's `display_name`). A bot this
-/// window hasn't heard of leaves the label without an id (`SpeakerCard` then
-/// seeds from the name, as before).
+/// name, or its id when it has none (the engine's `display_name`). A name
+/// shared by more than one live bot, or by more than one bot with no live one,
+/// is ambiguous and left out rather than guessed; a single live bot wins over
+/// archived bots of the same name. A bot this window hasn't heard of leaves the
+/// label without an id (`SpeakerCard` then seeds from the name, as before).
 fn speaker_ids(bots: &HashMap<String, Json>) -> HashMap<String, String> {
-    let mut rows: Vec<&Json> = bots.values().collect();
-    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
-    let mut speakers = HashMap::new();
-    for bot in rows {
-        let Some(id) = bot["id"].as_str().filter(|id| !id.is_empty()) else { continue };
-        let name = bot["name"].as_str().unwrap_or_default().trim();
-        let spoken = if name.is_empty() { id } else { name };
-        speakers.entry(spoken.to_owned()).or_insert_with(|| id.to_owned());
+    let mut named: HashMap<String, (Vec<&str>, Vec<&str>)> = HashMap::new();
+    for bot in bots.values() {
+        let Some((id, name, is_archived)) = speaker_of(bot) else { continue };
+        let (live, archived) = named.entry(name).or_default();
+        if is_archived {
+            archived.push(id);
+        } else {
+            live.push(id);
+        }
     }
-    speakers
+    named
+        .into_iter()
+        .filter_map(|(name, (live, archived))| {
+            let id = match (live.as_slice(), archived.as_slice()) {
+                ([one], _) | ([], [one]) => *one,
+                _ => return None,
+            };
+            Some((name, id.to_owned()))
+        })
+        .collect()
 }
 
 /// The bot whose own conversation a chat row is (`botId`), when it is one: the
@@ -10376,6 +10419,282 @@ mod tests {
                 "the prompt and stamped cards seed the avatar from the same id"
             );
         }
+    }
+
+    /// Bot names resolve to one id only when the name is unambiguous (issue
+    /// #730): two live bots of one name leave the id out, a live bot wins over
+    /// archived namesakes, and two archived namesakes are ambiguous too.
+    #[test]
+    fn speaker_ids_do_not_guess_ambiguous_or_archived_names() {
+        let bots = std::collections::HashMap::from([
+            ("ada".to_owned(), json!({ "id": "ada", "name": "Ada", "archivedAt": null })),
+            ("twin-a".to_owned(), json!({ "id": "twin-a", "name": "Twin" })),
+            ("twin-b".to_owned(), json!({ "id": "twin-b", "name": "Twin" })),
+            ("bo-live".to_owned(), json!({ "id": "bo-live", "name": "Bo" })),
+            ("bo-old".to_owned(), json!({ "id": "bo-old", "name": "Bo", "archivedAt": "2026-01-01T00:00:00Z" })),
+            ("ghost-a".to_owned(), json!({ "id": "ghost-a", "name": "Ghost", "archivedAt": "2026-01-01T00:00:00Z" })),
+            ("ghost-b".to_owned(), json!({ "id": "ghost-b", "name": "Ghost", "archivedAt": "2026-01-01T00:00:00Z" })),
+            ("old".to_owned(), json!({ "id": "old", "name": "Old", "archivedAt": "2026-01-01T00:00:00Z" })),
+        ]);
+        let speakers = speaker_ids(&bots);
+        assert_eq!(speakers.get("Ada").map(String::as_str), Some("ada"));
+        assert_eq!(speakers.get("Twin"), None, "two live bots named Twin are ambiguous");
+        assert_eq!(speakers.get("Bo").map(String::as_str), Some("bo-live"), "a live bot wins over its archived namesake");
+        assert_eq!(speakers.get("Ghost"), None, "two archived bots named Ghost are ambiguous");
+        assert_eq!(speakers.get("Old").map(String::as_str), Some("old"), "one archived bot named Old is unambiguous");
+    }
+
+    /// Lookup keys are normalized through `one_line` as `TurnLabel::render`
+    /// is (issue #730), and rows without an id are skipped while a missing or
+    /// blank name falls back to the id.
+    #[test]
+    fn speaker_ids_normalize_names_like_turn_labels_and_skip_empty_rows() {
+        let bots = std::collections::HashMap::from([
+            ("ada".to_owned(), json!({ "id": "ada", "name": "  A[da]\nLovelace  " })),
+            ("ctrl".to_owned(), json!({ "id": "ctrl", "name": "Ctrl\u{0007}Bot" })),
+            ("no-name".to_owned(), json!({ "id": "no-name", "name": "" })),
+            ("blank".to_owned(), json!({ "id": "blank", "name": "  \n\t" })),
+            ("absent".to_owned(), json!({ "id": "absent" })),
+            ("".to_owned(), json!({ "id": "", "name": "Drop me" })),
+            ("missing".to_owned(), json!({ "name": "No id" })),
+        ]);
+        let speakers = speaker_ids(&bots);
+        assert_eq!(speakers.get("A da Lovelace").map(String::as_str), Some("ada"));
+        assert_eq!(speakers.get("Ctrl Bot").map(String::as_str), Some("ctrl"));
+        assert_eq!(speakers.get("no-name").map(String::as_str), Some("no-name"));
+        assert_eq!(speakers.get("blank").map(String::as_str), Some("blank"));
+        assert_eq!(speakers.get("absent").map(String::as_str), Some("absent"));
+        assert_eq!(speakers.get("Drop me"), None, "a row without an id is skipped");
+        assert_eq!(speakers.get("No id"), None, "a row without an id is skipped");
+        assert_eq!(speakers.get("someone"), None, "a blank name falls back to its id, not one_line's placeholder");
+
+        let context = RowContext {
+            doc: "doc".into(),
+            device: None,
+            model: None,
+            bot: Some("ada".into()),
+            speakers,
+        };
+        let said = |from: &str| json!({ "id": "u", "role": "user",
+            "parts": [{ "kind": "text", "id": "t", "text": zeron_proto::TurnLabel::Message { from: from.into() }.message("hello") }] });
+        let row = built_entry_with(&said("  A[da]\nLovelace  "), "doc", None, None, Some("ada"), &context.speakers).expect("a row");
+        let speaker = row.field("speaker").expect("a speaker");
+        assert_eq!(speaker.field("name").map(text).as_deref(), Some("A da Lovelace"));
+        assert_eq!(speaker.field("id").map(text).as_deref(), Some("ada"));
+        // An unknown name, and one with no unambiguous bot, keep the name without guessing an id.
+        let twin_bots = std::collections::HashMap::from([
+            ("twin-a".to_owned(), json!({ "id": "twin-a", "name": "Twin" })),
+            ("twin-b".to_owned(), json!({ "id": "twin-b", "name": "Twin" })),
+        ]);
+        let ambiguous = speaker_ids(&twin_bots);
+        let row = built_entry_with(&said("Twin"), "doc", None, None, Some("ada"), &ambiguous).expect("a row");
+        let speaker = row.field("speaker").expect("a speaker");
+        assert_eq!(speaker.field("name").map(text).as_deref(), Some("Twin"));
+        assert!(speaker.field("id").is_none_or(|v| matches!(v, Value::Nil)), "{speaker:?}");
+    }
+
+    /// A bot renamed after a chat already resolved its old label keeps the old
+    /// name's id (issue #718), while a name that is ambiguous among current
+    /// bots does not revive an old mapping (issue #730).
+    #[test]
+    fn build_context_keeps_old_names_after_a_rename_but_not_ambiguous_ones() {
+        use super::{Chats, Entry, Open, RowContext, build_context, built_for};
+        let chats = Chats::default();
+        chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "botId": "ada" }));
+        chats.bots.borrow_mut().insert("ada".into(), json!({ "id": "ada", "name": "Adaline" }));
+        let said = |id: &str, from: &str| json!({ "id": id, "role": "user",
+            "parts": [{ "kind": "text", "id": "t", "text": zeron_proto::TurnLabel::Message { from: from.into() }.message("hello") }] });
+        let old = Rc::new(RowContext {
+            doc: "c".into(),
+            device: None,
+            model: None,
+            bot: Some("ada".into()),
+            speakers: HashMap::from([("Ada".to_owned(), "ada".to_owned())]),
+        });
+        let mut open = Open {
+            id: "c".into(),
+            entries: vec![Entry::new(said("u1", "Ada")), Entry::new(said("u2", "Adaline"))],
+            row_context: Some(old),
+            built_model: Some(None),
+            built: HashMap::from([(Rc::from("stale"), Built::default())]),
+            ..Open::default()
+        };
+        let context = build_context(&mut open, &chats);
+        assert!(open.built.is_empty(), "changed speakers rebuild the kept rows");
+        assert_eq!(context.speakers.get("Ada").map(String::as_str), Some("ada"), "the old label's name stays resolved");
+        assert_eq!(context.speakers.get("Adaline").map(String::as_str), Some("ada"));
+        let row = built_for(&said("u1", "Ada"), &context, false).row.expect("a row");
+        assert_eq!(row.field("speaker").and_then(|s| s.field("id")).map(text).as_deref(), Some("ada"));
+
+        // Two live bots now share the old name: it is ambiguous, so the old mapping is not revived.
+        chats.bots.borrow_mut().insert("ada2".into(), json!({ "id": "ada2", "name": "Ada" }));
+        chats.bots.borrow_mut().insert("ada3".into(), json!({ "id": "ada3", "name": "Ada" }));
+        let old = Rc::new(RowContext {
+            doc: "c".into(),
+            device: None,
+            model: None,
+            bot: Some("ada".into()),
+            speakers: HashMap::from([("Ada".to_owned(), "ada".to_owned())]),
+        });
+        let mut open = Open {
+            id: "c".into(),
+            entries: vec![Entry::new(said("u3", "Ada"))],
+            row_context: Some(old),
+            built_model: Some(None),
+            built: HashMap::from([(Rc::from("u3"), Built::default())]),
+            ..Open::default()
+        };
+        let context = build_context(&mut open, &chats);
+        assert!(open.built.is_empty(), "the ambiguous name rebuilds without a guessed id");
+        assert_eq!(context.speakers.get("Ada"), None, "an ambiguous current name is not filled from the old context");
+    }
+
+    /// `WatchBots` frames republish open chats when their turn-label speaker
+    /// map changes (issue #718, #730): a bot arriving fills the id in, and a
+    /// duplicate name makes it ambiguous and drops it again.
+    #[test]
+    fn hear_bots_republishes_turn_labels_when_speakers_change() {
+        use super::{CHATS, Chats, Entry, Open, View, draft_value};
+        use crate::engine::lists::Frame;
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        use zgx_script::{ScriptHost, testing::TestApp};
+        CHATS.with(|chats: &Rc<Chats>| {
+            chats.chats.borrow_mut().clear();
+            chats.bots.borrow_mut().clear();
+            chats.views.borrow_mut().clear();
+            chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "botId": "ada", "config": {} }));
+            let app = TestApp::new(|runtime| ScriptHost::inline(runtime, "app", "return ui.text { \"x\" }"));
+            let part = |id: &str, words: &str| json!({ "id": format!("{id}p"), "kind": "text", "text": words });
+            let entry = json!({ "id": "u1", "role": "user", "createdAt": 1_762_000_000_000_i64,
+                "parts": [part("u1", &zeron_proto::TurnLabel::Message { from: "Ada".into() }.message("hello"))] });
+            let view = Rc::new(View {
+                session: app.host.shared("t.session", Value::Nil),
+                messages: app.host.shared("t.messages", Value::List(Rc::from([]))),
+                subagents: app.host.shared("t.subagents", Value::List(Rc::from([]))),
+                draft: app.host.shared("t.draft", draft_value("", "")),
+                rpc: RefCell::default(),
+                open: RefCell::new(Some(Open { id: "c".into(), entries: vec![Entry::new(entry)], heard: true, ..Open::default() })),
+                pending: RefCell::default(),
+                generation: Cell::new(0),
+                snapshot: Cell::new(false),
+            });
+            chats.views.borrow_mut().push(Rc::downgrade(&view));
+            let speaker_id = || -> Option<String> {
+                let Value::List(rows) = view.messages.signal().with_untracked(Clone::clone) else { panic!("rows") };
+                rows.first()?.field("speaker")?.field("id").map(text)
+            };
+            view.publish_messages();
+            assert_eq!(speaker_id(), None, "no bot rows heard yet: the name alone");
+            chats.hear_bots(&Frame::for_tests(&json!([{ "id": "ada", "name": "Ada" }]), None, "id"));
+            assert_eq!(speaker_id().as_deref(), Some("ada"), "the arriving bot's id is republished into the label");
+            chats.hear_bots(&Frame::for_tests(
+                &json!([{ "id": "ada", "name": "Ada" }, { "id": "ada2", "name": "Ada" }]),
+                None,
+                "id",
+            ));
+            assert_eq!(speaker_id(), None, "the duplicate name drops the id and republishes");
+            chats.chats.borrow_mut().clear();
+            chats.bots.borrow_mut().clear();
+            chats.views.borrow_mut().clear();
+        });
+    }
+
+    /// A folded row carries the same speaker resolution as a whole row (issue
+    /// #718/#730), including a name normalized by `one_line`.
+    #[test]
+    fn folded_turn_labels_unfold_with_the_normalized_speaker_id() {
+        use super::{RowContext, built_for};
+        let bots = std::collections::HashMap::from([(
+            "ada".to_owned(),
+            json!({ "id": "ada", "name": "  A[da]\n" }),
+        )]);
+        let context = Rc::new(RowContext {
+            doc: "doc".into(),
+            device: None,
+            model: None,
+            bot: Some("ada".into()),
+            speakers: speaker_ids(&bots),
+        });
+        let entry = json!({ "id": "u1", "role": "user", "createdAt": 0,
+            "parts": [{ "kind": "text", "id": "t", "text": zeron_proto::TurnLabel::Message { from: "  A[da]\n".into() }.message("hello") }] });
+        let whole = built_for(&entry, &context, false).row.expect("a whole row");
+        let folded = built_for(&entry, &context, true).row.expect("a folded row");
+        assert!(matches!(folded, Value::Folded(_)), "{folded:?}");
+        assert_eq!(folded.to_json(), whole.to_json());
+        let speaker = folded.field("speaker").expect("a speaker");
+        assert_eq!(speaker.field("name").map(text).as_deref(), Some("A da"));
+        assert_eq!(speaker.field("id").map(text).as_deref(), Some("ada"));
+    }
+
+    /// A chat let go of and reopened keeps the context its rows were built
+    /// with, so a speaker change while it was closed invalidates stale rows
+    /// (issue #730); unchanged speakers keep them.
+    #[test]
+    fn let_go_reopen_rebuilds_rows_when_speakers_changed() {
+        use super::{Chats, Entry, Open, RowContext, build_context, built_for};
+        let chats = Rc::new(Chats::default());
+        chats.chats.borrow_mut().insert("c".into(), json!({ "id": "c", "botId": "ada" }));
+        chats.bots.borrow_mut().insert("ada".into(), json!({ "id": "ada", "name": "Ada" }));
+        let said = |id: &str, from: &str| json!({ "id": id, "role": "user", "createdAt": 0,
+            "parts": [{ "kind": "text", "id": "t", "text": zeron_proto::TurnLabel::Message { from: from.into() }.message("hi") }] });
+        let old_context = Rc::new(RowContext {
+            doc: "c".into(),
+            device: None,
+            model: None,
+            bot: Some("ada".into()),
+            speakers: speaker_ids(&chats.bots.borrow()),
+        });
+        let ada = said("u1", "Ada");
+        let bo = said("u2", "Bo");
+        let bo_row = built_for(&bo, &old_context, false);
+        assert!(bo_row.row.as_ref().and_then(|r| r.field("speaker")).and_then(|s| s.field("id")).is_none_or(|v| matches!(v, Value::Nil)));
+        let open = Open {
+            id: "c".into(),
+            entries: vec![Entry::new(ada.clone()), Entry::new(bo.clone())],
+            heard: true,
+            row_context: Some(old_context.clone()),
+            built_model: Some(None),
+            built: HashMap::from([
+                (Rc::from("u1"), built_for(&ada, &old_context, false)),
+                (Rc::from("u2"), bo_row),
+            ]),
+            ..Open::default()
+        };
+        chats.keep_let_go(Some(open));
+        // A bot named Bo arrives while the chat is closed.
+        chats.bots.borrow_mut().insert("bo".into(), json!({ "id": "bo", "name": "Bo" }));
+        let mut reopened = chats.take_let_go("c").expect("kept");
+        assert!(reopened.row_context.is_some(), "the kept context lets reopen compare its speakers");
+        assert_eq!(reopened.built.len(), 2, "held rows are kept until the context is checked");
+        let context = build_context(&mut reopened, &chats);
+        assert!(reopened.built.is_empty(), "rows built before the speaker change are cleared");
+        assert_eq!(context.speakers.get("Bo").map(String::as_str), Some("bo"));
+        let rebuilt = built_for(&bo, &context, false).row.expect("a rebuilt row");
+        assert_eq!(rebuilt.field("speaker").and_then(|s| s.field("id")).map(text).as_deref(), Some("bo"));
+
+        // Reopening with the same speakers keeps what was built.
+        let same = said("u3", "Ada");
+        let same_context = Rc::new(RowContext {
+            doc: "same".into(),
+            device: None,
+            model: None,
+            bot: None,
+            speakers: speaker_ids(&chats.bots.borrow()),
+        });
+        let same_open = Open {
+            id: "same".into(),
+            entries: vec![Entry::new(same.clone())],
+            heard: true,
+            row_context: Some(same_context.clone()),
+            built_model: Some(None),
+            built: HashMap::from([(Rc::from("u3"), built_for(&same, &same_context, false))]),
+            ..Open::default()
+        };
+        chats.keep_let_go(Some(same_open));
+        let mut same = chats.take_let_go("same").expect("kept");
+        let _ = build_context(&mut same, &chats);
+        assert!(same.built.contains_key("u3"), "unchanged speakers keep held rows");
     }
 
     /// Backstage coordination (issue #57): the machinery's rows keep what the
