@@ -67,7 +67,8 @@ pub struct SessionRow {
     pub title: String,
     pub has_title: bool,
     pub preview: Option<String>,
-    /// `None` = projectless session (runs in the host's home folder).
+    /// `None` = projectless session (its own scratch folder, or the legacy
+    /// host home for rows created before scratch folders).
     pub project: Option<ProjectRef>,
     pub device_id: String,
     pub device_name: Option<String>,
@@ -128,6 +129,12 @@ pub struct SessionRow {
     /// ([`Chat::bot_id`]). `None` on every chat a person started, and on rows
     /// written before bots existed (they read as the person's own).
     pub bot_id: Option<String>,
+    /// A plain workspace session ([`zeron_proto::Chat::is_plain_session`], ADR
+    /// 0089): it uses only its workspace and its `ChatConfig` and inherits no
+    /// bot home, memory, instructions, subbot/role, or ledger. True on every
+    /// row without a `bot_id`, including rows from before bots existed; UI
+    /// classification (Bots vs Chats) reads this rather than re-deriving it.
+    pub is_plain_session: bool,
     /// This row is that bot's one main conversation
     /// (`Bot::conversation_chat_id` — the default address for automations,
     /// notifications and work that names no chat).
@@ -597,6 +604,7 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.waiting_since_ms.hash(&mut h);
     row.child_asks.hash(&mut h);
     row.bot_id.hash(&mut h);
+    row.is_plain_session.hash(&mut h);
     row.is_bot_conversation.hash(&mut h);
     row.is_bot_user_chat.hash(&mut h);
     row.is_bot_child_thread.hash(&mut h);
@@ -770,8 +778,9 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         waits_on_process,
         is_bot_conversation,
         is_bot_user_chat,
-        is_bot_child_thread: chat.bot_id.is_some() && !is_bot_user_chat,
+        is_bot_child_thread: chat.is_bot_chat() && !is_bot_user_chat,
         bot_id: chat.bot_id.clone(),
+        is_plain_session: chat.is_plain_session(),
     };
     row.revision = hash_row(&row);
     // Unchanged rows keep their Arc across snapshots (pointer-equal diffing).
@@ -1201,6 +1210,13 @@ mod tests {
         let mine = snapshot.session("chat-mine").unwrap();
         assert_eq!(mine.bot_id, None);
         assert!(!mine.is_bot_conversation && !mine.is_bot_child_thread);
+        assert!(
+            mine.is_plain_session,
+            "a chat with no bot is a plain workspace session"
+        );
+        assert!(!conversation.is_plain_session);
+        assert!(!second.is_plain_session);
+        assert!(!thread.is_plain_session);
 
         // The Dashboard's conversations: the main conversation first, then the
         // chats made after it in the order they were made, and never a thread

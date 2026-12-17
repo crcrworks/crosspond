@@ -484,6 +484,9 @@ pub struct SessionRow {
     /// (synced `Chat::botId`). `None` on every chat a person started — group
     /// rows by this, never by parsing titles or handles out of prose.
     pub bot_id: Option<String>,
+    /// A plain workspace session (`bot_id = None`, ADR 0089): only its
+    /// workspace and `ChatConfig`, with no bot home, memory or role.
+    pub is_plain_session: bool,
     /// This row is a bot's one main conversation (the default address for
     /// automations, notifications and unattributed work).
     pub is_bot_conversation: bool,
@@ -543,6 +546,7 @@ impl From<&zc::SessionRow> for SessionRow {
             woke_at_ms: r.woke_at_ms,
             waits_on_process: r.waits_on_process,
             bot_id: r.bot_id.clone(),
+            is_plain_session: r.is_plain_session,
             is_bot_conversation: r.is_bot_conversation,
             is_bot_user_chat: r.is_bot_user_chat,
             is_bot_child_thread: r.is_bot_child_thread,
@@ -1800,6 +1804,7 @@ mod tests {
             woke_at_ms: None,
             waits_on_process: false,
             bot_id: bot.map(str::to_owned),
+            is_plain_session: bot.is_none(),
             is_bot_conversation: bot.is_some(),
             is_bot_user_chat: bot.is_some(),
             is_bot_child_thread: false,
