@@ -128,7 +128,7 @@ jobs:
           if (-not ($output -contains "Data dir: $expected")) {
             throw 'Windows startup did not select LOCALAPPDATA/Zeron'
           }
-          if (-not ($output -match '^Mode:\s+local only$')) {
+          if (-not ($output -match '^Mode:\s+local$')) {
             throw 'An isolated Windows startup must select local-only mode'
           }
       - name: Record the pass (CI skips this job while its inputs stay the same)

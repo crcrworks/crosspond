@@ -1,0 +1,10 @@
+# The engine's shipped assets are build inputs (`include_str!`): the browser
+# skill and the bundled `development` workflow are seeded into bot homes
+# verbatim and checksummed, so they must be byte-identical on every platform.
+# Without this, a Windows checkout (core.autocrlf=true, as on the CI runners)
+# rewrites them with CRLF — breaking the LF-anchored frontmatter/stage checks
+# a harness-facing skill is read by (`---\nname: …`, `  - implement\n`), and
+# seeding CRLF files. `eol=lf` pins the working-tree copies regardless of
+# autocrlf; the blobs are already LF.
+crates/engine/skills/** text eol=lf
+crates/engine/workflows/** text eol=lf
