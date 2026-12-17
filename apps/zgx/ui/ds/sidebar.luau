@@ -460,6 +460,7 @@ local function BotsSection(
 	selected: State<string?>,
 	compact: State<boolean>,
 	choose_bots: (pending: boolean?) -> (),
+	hidden: () -> boolean,
 	wiring: { [string]: any }
 ): Node
 	local bots_open: State<boolean> = props.bots_open or ui.use_state(true)
@@ -673,6 +674,7 @@ local function BotsSection(
 		grow = 1,
 		shrink = 1,
 		min_h = 0,
+		hidden = hidden,
 		gap = "$zeron.list.gap",
 		ui.show(function(): boolean
 			return #bot_list:get() > 0
@@ -5877,7 +5879,9 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- second surface). The rail shows none of it: a bot's row is its name,
 	-- its state and its running threads, none of which an icon says.
 	if props.bots and not is_island then
-		table.insert(body, ui.show(tabs.bots_shown, BotsSection(props, tabs.bot_list, selected, compact, tabs.choose_bots, {
+		table.insert(body, BotsSection(props, tabs.bot_list, selected, compact, tabs.choose_bots, function(): boolean
+			return not tabs.bots_shown()
+		end, {
 			marked = marked,
 			mark_through = mark_through,
 			unmark_all = unmark_all,
@@ -5895,7 +5899,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			card_rest = card_rest,
 			card_leave = card_leave,
 			card_hide = card_hide,
-		})))
+		}))
 	end
 	if props.notice then
 		table.insert(body, ui.show(tabs.chats_shown, props.notice))
@@ -5903,9 +5907,12 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- (The Chats tab's list: what plugins place in the sidebar by, and its
 	-- sessions, in order, under them. It fills the sidebar's middle on its
 	-- own as the Bots tab's viewport does, each scrolling inside its height.)
-	table.insert(body, ui.show(tabs.chats_shown, ui.column {
+	table.insert(body, ui.column {
 		id = if is_island then nil else "sidebar",
 		provide = { sessions = order },
+		hidden = function(): boolean
+			return not tabs.chats_shown()
+		end,
 		w_full = true,
 		grow = 1,
 		min_h = 0,
@@ -5926,7 +5933,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 			color = "$text.tertiary",
 		}),
 		middle,
-	}))
+	})
 	-- The foot: a tip over you, a row's gap between them as between the
 	-- rows at the top, so the two read as one list.
 	local feet: { any } = {}

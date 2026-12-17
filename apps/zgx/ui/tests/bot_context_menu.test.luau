@@ -90,8 +90,10 @@ test("bot menu: a chat in a bot's tree opens the Chat section's own menu, item f
 	app:key("Escape")
 	settle(app)
 	expect(shows(app, ACTIONS, "Rename")).to_be(false)
-	-- (The Chat section's row beside it, the same list: one menu, not a copy
-	-- of it.)
+	-- (The Chat section's row beside it, on the Chats tab, the same list: one
+	-- menu, not a copy of it.)
+	app:click('#sidebar-tabs >> role:radio "Chats"')
+	app:frames(30)
 	menu(app, PLAIN_CHAT)
 	for _, item in { "Rename", "Pin", "Copy", "Move to", "Archive", "Delete…" } do
 		expect(shows(app, ACTIONS, item)).to_be(true)
