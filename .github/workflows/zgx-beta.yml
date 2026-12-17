@@ -78,7 +78,8 @@ jobs:
           case "$number" in
             ''|*[!0-9]*) echo "the beta number '$number' is not a number"; exit 1 ;;
           esac
-          stable="$(curl -fsS --retry 3 https://github.com/crcrworks/crosspond/releases/latest/download/latest.txt)"
+          stable="$(curl -fsSL --retry 3 https://github.com/crcrworks/crosspond/releases/latest/download/latest.txt)"
+          test -n "$stable" || { echo "couldn't read the latest stable version from Crosspond's GitHub release"; exit 1; }
           # A beta is of the next release: newer than the stable it carries.
           if [ "$(printf '%s\n%s\n' "$stable" "$workspace" | sort -V | tail -1)" != "$workspace" ] || [ "$stable" = "$workspace" ]; then
             echo "the workspace's $workspace isn't newer than stable $stable: bump it first"; exit 1
