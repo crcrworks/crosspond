@@ -508,7 +508,10 @@
       "activity": "聊天",
       "working": "进行中",
       "asleep": "已休眠",
-      "bot_thread": "{name}’s thread"
+      "bot_thread": "{name}’s thread",
+      "tabs": "侧边栏标签",
+      "tab_bots": "机器人",
+      "tab_chats": "对话"
     },
     "git": {
       "pull_request": "拉取请求",

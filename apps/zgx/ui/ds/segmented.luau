@@ -6,7 +6,8 @@
 -- `Segmented { value = state, options = { { value = false, label = "Light" }, { value = true, label = "Dark" } } }`.
 
 -- (A label may be a message, `ui.t`, drawn as it is.)
-export type Option = { value: any, label: string | Message | () -> string }
+export type Option = { value: any, label: string | Message | () -> string, -- (A mark after the label: a count, a state dot; a tab's badge.)
+	trail: Node? }
 export type Props = {
 	value: State<any>,
 	options: { Option },
@@ -91,6 +92,7 @@ return function(props: Props): Node
 				-- script was told a pass late (a control rebuilt, a reload).
 				relative = true,
 				role = "radio",
+				label = option.label,
 				checked = chosen,
 				focusable = true,
 				variants = recipe { chosen = chosen },
@@ -135,10 +137,15 @@ return function(props: Props): Node
 						aria_hidden = true,
 					}
 				end, { absolute = true, left = 0, right = 0, top = 0, bottom = 0 }),
-				ui.text {
-					option.label,
-					text_size = "$font.size.sm",
-					weight = "$font.weight.medium",
+				ui.row {
+					items = "center",
+					gap = "$zeron.space.tight",
+					ui.text {
+						option.label,
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+					},
+					option.trail,
 				},
 			}
 		)
