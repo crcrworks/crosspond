@@ -500,6 +500,9 @@ struct RawPath {
     name: String,
     entry: String,
     stages: Vec<String>,
+    /// Who says done on this path, overriding the template's `mergeMode` when
+    /// set. Absent means the template's.
+    merge_mode: Option<MergeMode>,
 }
 
 /// One stage contract as the file spells it, for the same reason.
@@ -888,6 +891,7 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                     .iter()
                     .map(|stage| stage.trim().to_string())
                     .collect(),
+                merge_mode: path.merge_mode,
             })
             .collect(),
         transitions: raw
@@ -3490,6 +3494,83 @@ impl WorkflowStore {
                 template.stages_of(run.path.as_deref()).join(", ")
             ));
         }
+        // Declared transitions move the run (issue #301, #653): when the
+        // template declares them, a hand `advance` may only take a step the
+        // template actually declares out of this stage on this run's path.
+        // `transition_targets_on` resolves path modifiers and outcomes the same
+        // way `select_transition` does, so a manual move cannot jump to a stage
+        // the engine itself would never take from here. A template with no
+        // transitions stays the compatibility path the bot walks.
+        if !template.transitions.is_empty() {
+            let allowed = template.transition_targets_on(&run.stage, run.path.as_deref());
+            let declared = allowed
+                .iter()
+                .any(|target| target.eq_ignore_ascii_case(stage));
+            // An exhausted loop's declared `on_exhaust` fallback is a declared
+            // transition too, even when a path modifier overrides the same
+            // trigger's normal target (issue #653): the engine selected it on
+            // purpose for this run's exhausted loop, so the gate lets the edge
+            // through.
+            let exhausted_fallback = edge
+                .as_deref()
+                .map(str::trim)
+                .filter(|edge| !edge.is_empty())
+                .is_some_and(|named| {
+                    template.loops.iter().any(|looped| {
+                        let (Some(limit), Some(exhaust)) =
+                            (looped.limit, looped.on_exhaust.as_ref())
+                        else {
+                            return false;
+                        };
+                        if run.loop_count(&looped.edge) < limit {
+                            return false;
+                        }
+                        let Some(fallback) = resolve_exhaust_fallback(
+                            &template,
+                            &looped.edge,
+                            exhaust.edge.trim(),
+                            &run.stage,
+                        ) else {
+                            return false;
+                        };
+                        fallback.from.eq_ignore_ascii_case(&run.stage)
+                            && fallback.to.eq_ignore_ascii_case(stage)
+                            && fallback
+                                .edge
+                                .as_deref()
+                                .is_some_and(|edge| edge.eq_ignore_ascii_case(named))
+                            && template.path_includes(run.path.as_deref(), &fallback.to)
+                            && match fallback.path.as_deref() {
+                                None => true,
+                                Some(modifier) => run.path.as_deref().is_some_and(|path| {
+                                    path.trim().eq_ignore_ascii_case(modifier.trim())
+                                }),
+                            }
+                            && fallback.when.as_ref().is_none_or(|when| {
+                                when.evaluate(run, &template).unwrap_or(false)
+                            })
+                    })
+                });
+            if !declared && !exhausted_fallback {
+                let on_path = match run.path.as_deref() {
+                    Some(path) => format!(" on path `{path}`"),
+                    None => String::new(),
+                };
+                return Err(format!(
+                    "`{stage}` is not a stage the {} workflow declares a transition to from \
+                     `{}`{}: from here it may only move to {} — a manual advance takes a \
+                     declared transition, not an undeclared jump",
+                    template.id,
+                    run.stage,
+                    on_path,
+                    if allowed.is_empty() {
+                        "no declared stage".to_string()
+                    } else {
+                        allowed.join(", ")
+                    }
+                ));
+            }
+        }
         // Output contracts (issue #87): a stage hands over what it declared,
         // and the store refuses the move while one is missing — naming it —
         // so the next stage and the judge read a deliverable, not a summary.
@@ -3647,7 +3728,9 @@ impl WorkflowStore {
         template: &WorkflowTemplate,
         stage: &str,
     ) -> Result<(), String> {
-        if !(template.is_finished(stage) && template.merge_mode == MergeMode::Confirm) {
+        if !(template.is_finished(stage)
+            && template.merge_mode_for(run.path.as_deref()) == MergeMode::Confirm)
+        {
             return Ok(());
         }
         let Some(verdict) = run.unspent_person_verdict(&run.stage).cloned() else {
@@ -3702,7 +3785,9 @@ impl WorkflowStore {
         let Some(stage) = template.stage_name(to) else {
             return Ok(false);
         };
-        if !(template.is_finished(stage) && template.merge_mode == MergeMode::Confirm) {
+        if !(template.is_finished(stage)
+            && template.merge_mode_for(run.path.as_deref()) == MergeMode::Confirm)
+        {
             return Ok(false);
         }
         if Self::check_confirm(&run, &template, stage).is_ok() {
@@ -3735,7 +3820,9 @@ impl WorkflowStore {
             .get(id)
             .ok_or_else(|| format!("no such workflow run: {id}"))?;
         let template = template_of(&run);
-        if template.merge_mode != MergeMode::Confirm || template.is_finished(&run.stage) {
+        if template.merge_mode_for(run.path.as_deref()) != MergeMode::Confirm
+            || template.is_finished(&run.stage)
+        {
             return Ok(None);
         }
         // The move the person's word would allow, exactly as the template
@@ -4752,6 +4839,170 @@ mod tests {
         assert!(done.verdicts.iter().all(|verdict| !verdict.is_person()));
     }
 
+    /// A path's `mergeMode` overrides the template's in every merge gate
+    /// (issue #784): a path can require the person on an auto template, and a
+    /// path can finish on the reviewer on a confirm template.
+    #[test]
+    fn a_paths_merge_mode_overrides_the_templates_in_the_merge_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+
+        // Template `auto`, but the `feature` path is `confirm`.
+        let mut cautious = development_template();
+        cautious
+            .paths
+            .iter_mut()
+            .find(|path| path.name == "feature")
+            .unwrap()
+            .merge_mode = Some(MergeMode::Confirm);
+        let mut new = new_run("chat:t1", "t1");
+        new.template = Some(cautious);
+        new.path = Some("feature".into());
+        let run = store.start(new, now).unwrap();
+        let run = hand_over(&store, &run, now);
+        let run = store
+            .advance(&run.id, "review", Some("implement-review"), None, now)
+            .unwrap();
+        let run = reviewed(&store, &run, now);
+        let run = store
+            .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
+            .unwrap();
+        let run = hand_over(&store, &run, now);
+        let run = reviewed(&store, &run, now);
+        assert_eq!(run.stage, "merge-proposal");
+        let refused = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("confirm"), "{refused}");
+        assert!(refused.contains("person"), "{refused}");
+        assert!(
+            store
+                .awaiting_person(&run.id, "done", Some("merge-done"))
+                .unwrap(),
+            "the path's confirm wait is the person's gate"
+        );
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                None,
+                "I approve",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let done = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+
+        // Template `confirm`, but the `feature` path is `auto`.
+        let mut quick = development_template();
+        quick.merge_mode = MergeMode::Confirm;
+        quick
+            .paths
+            .iter_mut()
+            .find(|path| path.name == "feature")
+            .unwrap()
+            .merge_mode = Some(MergeMode::Auto);
+        let mut new = new_run("chat:t2", "t2");
+        new.template = Some(quick);
+        new.path = Some("feature".into());
+        let run = store.start(new, now).unwrap();
+        let run = hand_over(&store, &run, now);
+        let run = store
+            .advance(&run.id, "review", Some("implement-review"), None, now)
+            .unwrap();
+        let run = reviewed(&store, &run, now);
+        let run = store
+            .advance(&run.id, "merge-proposal", Some("review-merge"), None, now)
+            .unwrap();
+        let run = hand_over(&store, &run, now);
+        let run = reviewed(&store, &run, now);
+        assert!(
+            !store
+                .awaiting_person(&run.id, "done", Some("merge-done"))
+                .unwrap()
+        );
+        assert_eq!(store.person_merge_pending(&run.id).unwrap(), None);
+        let done = store
+            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+        assert!(done.verdicts.iter().all(|verdict| !verdict.is_person()));
+    }
+
+    /// A manual `advance` may only take a declared transition when the template
+    /// declares transitions (issue #784): an undeclared jump is refused, and
+    /// path-scoped transitions are resolved through the run's path. Templates
+    /// with no transitions keep the compatibility path.
+    #[test]
+    fn a_manual_advance_cannot_jump_to_an_undeclared_transition() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = hand_over(&store, &run, now);
+        // `implement` declares only `implement -> review`; `fix` is in the
+        // feature path but is not a declared move out of `implement`.
+        let refused = store
+            .advance(&run.id, "fix", Some("review-fix"), None, now)
+            .unwrap_err();
+        assert!(refused.contains("declared transition"), "{refused}");
+        assert!(
+            refused.contains("fix") && refused.contains("implement"),
+            "{refused}"
+        );
+        assert_eq!(store.get(&run.id).unwrap().stage, "implement");
+
+        // A path modifier overrides an unqualified edge: on `tiny`,
+        // `review -> done` is replaced by `review -> fix`, so `done` is not a
+        // declared move on that path even though both stages are in its set.
+        let yaml = "\
+title: Routes
+entry: implement
+terminal: done
+stages: [implement, review, fix, done]
+paths:
+  - name: feature
+    entry: implement
+    stages: [implement, review, fix, done]
+  - name: tiny
+    entry: implement
+    stages: [implement, review, fix, done]
+transitions:
+  - { from: implement, on: deliverables, to: review }
+  - { from: review, on: advance, to: done }
+  - { from: review, on: advance, to: fix, path: tiny }
+  - { from: fix, on: deliverables, to: done }
+";
+        let (template, _) = parse_template(yaml, "routes").expect("the routes template loads");
+        let mut tiny = row_for_template(&template, "review");
+        tiny.path = Some("tiny".into());
+        let refused = WorkflowStore::check_move(&tiny, "done", None)
+            .err()
+            .expect("an undeclared path-scoped move is refused");
+        assert!(refused.contains("declared transition"), "{refused}");
+        assert!(refused.contains("fix"), "{refused}");
+        let mut feature = row_for_template(&template, "review");
+        feature.path = Some("feature".into());
+        assert!(WorkflowStore::check_move(&feature, "done", None).is_ok());
+
+        // A template that declares no transitions keeps the compatibility walk.
+        let (legacy, _) = parse_template(
+            "title: Legacy\nentry: implement\nterminal: done\nstages: [implement, review, done]\n",
+            "legacy",
+        )
+        .expect("the legacy template loads");
+        let legacy_run = row_for_template(&legacy, "implement");
+        assert!(WorkflowStore::check_move(&legacy_run, "review", None).is_ok());
+    }
+
     #[test]
     fn a_task_has_one_unfinished_run_and_a_restart_finds_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -5038,6 +5289,7 @@ mod tests {
             name: "nowhere".into(),
             entry: "implement".into(),
             stages: vec!["implement".into(), "shipping".into()],
+            merge_mode: None,
         });
         let refused = validate_template(&broken).expect_err("a path naming an undeclared stage");
         assert!(refused.contains("shipping"), "{refused}");
@@ -5733,6 +5985,75 @@ skill: procedure.md
             MergeMode::Auto
         );
         let rejected = library.rejection("by-nobody").expect("the unknown mode");
+        assert!(
+            rejected.error.contains("mergeMode") || rejected.error.contains("variant"),
+            "{}",
+            rejected.error
+        );
+    }
+
+    /// A path can override the template's merge mode (issue #784): YAML parses
+    /// `mergeMode` on each path, the view reports it, and an unset path falls
+    /// back to the template's mode.
+    #[test]
+    fn a_path_can_declare_its_own_merge_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        let yaml = "\
+title: T
+entry: draft
+terminal: shipped
+mergeMode: auto
+stages: [draft, review, shipped]
+paths:
+  - name: quick
+    entry: draft
+    stages: [draft, review, shipped]
+  - name: careful
+    entry: draft
+    stages: [draft, review, shipped]
+    mergeMode: confirm
+transitions:
+  - { from: draft, on: deliverables, to: review }
+  - { from: review, on: advance, to: shipped }
+";
+        std::fs::write(workflows.join("routed.yaml"), yaml).unwrap();
+        std::fs::write(
+            workflows.join("bad-path.yaml"),
+            yaml.replace("mergeMode: confirm", "mergeMode: sometimes"),
+        )
+        .unwrap();
+        let library = TemplateLibrary::for_bot_home(dir.path());
+        let template = &library
+            .get("routed")
+            .expect("the path mergeMode loads")
+            .template;
+        assert_eq!(template.merge_mode, MergeMode::Auto);
+        assert_eq!(template.path("quick").unwrap().merge_mode, None);
+        assert_eq!(
+            template.path("careful").unwrap().merge_mode,
+            Some(MergeMode::Confirm)
+        );
+        assert_eq!(
+            template.finishing_mode("review", Some("quick")),
+            Some(MergeMode::Auto)
+        );
+        assert_eq!(
+            template.finishing_mode("review", Some("careful")),
+            Some(MergeMode::Confirm)
+        );
+        let listed = library.view();
+        let routed = listed["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == "routed")
+            .expect("the routed template is listed");
+        assert_eq!(routed["paths"][1]["mergeMode"], "confirm");
+        let rejected = library
+            .rejection("bad-path")
+            .expect("an unknown path merge mode is refused");
         assert!(
             rejected.error.contains("mergeMode") || rejected.error.contains("variant"),
             "{}",
@@ -7425,6 +7746,7 @@ transitions:
             name: "x".into(),
             entry: "draft".into(),
             stages: vec!["draft".into(), "review".into(), "shipped".into()],
+            merge_mode: None,
         });
         let mut ambiguous_run = run.clone();
         ambiguous_run.loops.insert("review-draft".into(), 1);
