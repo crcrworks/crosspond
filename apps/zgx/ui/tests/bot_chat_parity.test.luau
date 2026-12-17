@@ -1,9 +1,9 @@
 -- A bot's chat rows take the same sidebar behaviours a regular session row
 -- does (issue #743), except Pin / Move to (issue #742): drag to a session tab
 -- or a split pane, inline rename on a double click, Shift-click picking out
--- several with their shared menu, the hover card, the idle time in the corner
--- (and Sleep's countdown / Woke's alarm), and the open highlight while in the
--- split. On ui/shell_fixture.luau.
+-- several with their shared menu, the hover card, no idle time in the corner
+-- (issue #761; Sleep's countdown / Woke's alarm still stand), and the open
+-- highlight while in the split. On ui/shell_fixture.luau.
 
 local SIDE = "#shell-sidebar"
 local ACTIVITY = "screens/shell/activity.luau::shell_sidebar_activity"
@@ -38,10 +38,11 @@ local function said(app: any): string
 	return (app:state("calls") :: any) or ""
 end
 
-test("bot chat parity: idle corner shows its time, and Sleep counts down while Woke wears the alarm", function()
+test("bot chat parity: idle corner shows no time, and Sleep counts down while Woke wears the alarm", function()
 	local app = open(false)
-	-- An idle chat's corner says when it moved, as a session's does.
-	expect(app:tree(CHAT):find('"now"', 1, true) ~= nil).to_be(true)
+	-- An idle chat's corner says nothing for when it moved (issue #761), as
+	-- a session row's does not.
+	expect(app:tree(CHAT):find('"now"', 1, true) == nil).to_be(true)
 	-- The shared menu's Sleep works on a bot chat row (Activity on).
 	app:set_state(ACTIVITY, true)
 	app:frames(40)
@@ -61,7 +62,7 @@ test("bot chat parity: idle corner shows its time, and Sleep counts down while W
 	settle(app)
 	app:click('role:menuitem "Wake"')
 	settle(app)
-	expect(app:tree(CHAT):find('"now"', 1, true) ~= nil).to_be(true)
+	expect(app:tree(CHAT):find('"now"', 1, true) == nil).to_be(true)
 	-- Put to sleep and woken by the engine's state (the fixture's commands):
 	-- asleep counts down, woke shows the alarm.
 	app:command("sleep_bot_umi")
