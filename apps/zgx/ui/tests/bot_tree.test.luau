@@ -308,9 +308,9 @@ test("a row's branch in a bot's tree ends at the row's own mark", function()
 		expect(l.y).to_be(r.y)
 		expect(l.h).to_be(r.h)
 	end
-	-- (A chat made under the bot: the main conversation has no row to draw a
-	-- branch over, issue #220.)
-	one_row("#bot-chat-bot-umi-2", "#bot-chat-bot-umi-2-line", glyph_x(app, "#bot-chat-bot-umi-2"))
+	-- (A read chat under the bot, at its glyph: an unread chat's leading
+	-- slot holds its badge instead (issue #728), read in the test below.)
+	one_row("#bot-chat-bot-umi", "#bot-chat-bot-umi-line", glyph_x(app, "#bot-chat-bot-umi"))
 	expect(app:error()).to_be(nil)
 end)
 
@@ -323,17 +323,28 @@ test("a bot's chats stand on the tree's one indent grid, where a project's sessi
 	local session = row(app, "Fix the build")
 	expect(session ~= nil).to_be(true)
 	local want = (session :: Row).lead
-	for _, label in { "Wiki articles", "Changelog draft" } do
+	-- (A read chat's first mark is its glyph, on the session's lead; the
+	-- unread chat's first mark is now its badge's numeral (issue #728),
+	-- asserted below, so only the read chat is read here.)
+	for _, label in { "Changelog draft" } do
 		local r = row(app, label)
 		expect(r ~= nil).to_be(true)
 		expect((r :: Row).lead).to_be(want)
 	end
-	-- (And the step is the row's own: the glyph 29 points in from the row's
-	-- left edge — the 21-point gutter off the bot's trunk and the 8 to the
-	-- glyph — however many chats hang there.)
-	for _, target in { "#bot-chat-bot-umi-2", "#bot-chat-bot-umi-3" } do
-		expect(glyph_x(app, target) - box(app, target).x).to_be(29)
-	end
+	-- (Its title stands on the same offset from its row's edge either way.)
+	local wiki_row = box(app, "#bot-chat-bot-umi-2")
+	local change_row = box(app, "#bot-chat-bot-umi-3")
+	expect(box(app, '#bot-chat-bot-umi-2 >> ~"Wiki articles"').x - wiki_row.x).to_be(box(app, '#bot-chat-bot-umi-3 >> ~"Changelog draft"').x - change_row.x)
+	-- (And the step is the row's own: a read chat's glyph 29 points in from
+	-- the row's left edge — the 21-point gutter off the bot's trunk and the
+	-- 8 to the glyph — however many chats hang there.)
+	expect(glyph_x(app, "#bot-chat-bot-umi-3") - box(app, "#bot-chat-bot-umi-3").x).to_be(29)
+	-- (An unread chat's badge stands in that same leading slot, centred on
+	-- the slot (the 21-point gutter and its 30 points), in place of the
+	-- glyph (issue #728).)
+	local unread_row = box(app, "#bot-chat-bot-umi-2")
+	local badge = box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"')
+	expect(badge.x + badge.w / 2).to_be(unread_row.x + 21 + 15)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -349,9 +360,10 @@ test("a row's words and marks cross its middle, so no row's text sits above anot
 		expect(y ~= nil).to_be(true)
 		expect((y :: number) + size / 2).to_be(r.y + r.h / 2)
 	end
-	centred("#bot-chat-bot-umi-2", 14)
+	-- (A read chat's glyph centres on its row; an unread chat has no glyph
+	-- there — its badge stands in the slot instead (issue #728).)
 	centred("#bot-chat-bot-umi-3", 14)
-	centred("#bot-chat-bot-umi-2", 14)
+	expect(image_y(app, "#bot-chat-bot-umi-2", 14)).to_be(nil)
 	-- (The unread count is a badge, not an image: its box centres on the row
 	-- too, and the numeral rides it.)
 	local badge = box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"')
@@ -365,10 +377,31 @@ test("a row's words and marks cross its middle, so no row's text sits above anot
 	expect(app:error()).to_be(nil)
 end)
 
+test("an unread bot chat wears its unread badge in its leading slot, in place of its chat icon", function()
+	local app = open()
+	-- (Issue #728: the badge stands where the chat icon stood — centred in
+	-- the leading slot (21 points of gutter, then the row's 30), on the
+	-- row's middle — and the trailing edge keeps only the thread count
+	-- and the corner, so the title keeps their old width.)
+	local row_box = box(app, "#bot-chat-bot-umi-2")
+	local badge = box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"')
+	expect(badge.x + badge.w / 2).to_be(row_box.x + 21 + 15)
+	expect(badge.y + badge.h / 2).to_be(row_box.y + row_box.h / 2)
+	expect(image_y(app, "#bot-chat-bot-umi-2", 14)).to_be(nil)
+	-- (All read: the badge goes and the chat icon takes the slot back, the
+	-- done check in the corner beside it.)
+	app:command("fixture.umi_chat_all_read")
+	app:frames(30)
+	expect(app:has('#bot-chat-bot-umi-2 >> ~"unread messages"')).to_be(false)
+	expect(image_y(app, "#bot-chat-bot-umi-2", 14) ~= nil).to_be(true)
+	expect(app:has('#bot-chat-bot-umi-2 >> role:group "Completed"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a working chat's spinner takes the row's corner, and the unread count beside it does not move", function()
 	local app = shapes()
-	-- (Umi's wiki chat at rest: its unread count is the last mark on its row,
-	-- and the row's trailing inset is the slot a working spinner takes — the
+	-- (Umi's wiki chat at rest: its unread count stands in its leading slot
+	-- (issue #728), and the row's trailing inset is the slot a working spinner takes — the
 	-- 16 points a session row's corner keeps at the line's 8-point `pr`.)
 	local row = box(app, "#bot-chat-bot-umi-2")
 	local badge = box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"')
@@ -406,8 +439,8 @@ end)
 
 test("a done check steps aside where the unread count already says it", function()
 	local app = shapes()
-	-- (Umi's wiki chat at rest: its two unread messages are the last mark on
-	-- its row, and its corner's 16-point slot is empty. Its turn ending unseen
+	-- (Umi's wiki chat at rest: its two unread messages stand in its leading
+	-- slot (issue #728), and its corner's 16-point slot is empty. Its turn ending unseen
 	-- would draw the done check beside the count that already says the same
 	-- thing (issue #226).)
 	local chat = box(app, "#bot-chat-bot-umi-2")
@@ -556,7 +589,7 @@ test("a chat waiting on its background work wears the background mark, not the r
 end)
 
 -- A bot's child chat runs a thread: the count stands on that chat's own row,
--- between its unread count and its corner, as a session row says it (issue
+-- beside its corner, as a session row says it (issue
 -- #233). It is the background mark and its numeral, not a working ring.
 test("a bot child chat counts its running thread beside the background mark", function()
 	local app = open()
@@ -567,7 +600,8 @@ test("a bot child chat counts its running thread beside the background mark", fu
 	expect(app:has(mark)).to_be(true)
 	expect(app:has(`{mark} >> role:img`)).to_be(true)
 	expect(app:has(`{mark} >> "1"`)).to_be(true)
-	-- (The row's trailing order: unread, the count, then the corner's state.)
+	-- (The row's order: its unread badge in the leading slot (issue #728),
+	-- then the count, then the corner's state.)
 	local badge = box(app, `{row} >> ~"2 unread messages"`)
 	local count = box(app, mark)
 	local corner = box(app, `{row} >> role:group "Working"`)
@@ -741,7 +775,7 @@ test("a chat of a bot archives from its corner under the pointer, as a chat's ow
 	local own_row = box(app, '.session-row >> ~"Fix the build"')
 	expect(own_row.x + own_row.w - (own.x + own.w)).to_be(inset)
 	-- (Its spinner's slot is the corner's own 16 points, and the unread count
-	-- beside it stays put as the archive comes: the action stands where the
+	-- in its leading slot stays put as the archive comes: the action stands where the
 	-- state stood, so nothing of the row shifts (issues #222 and #223).)
 	app:command("fixture.umi_chat_working")
 	app:frames(30)
