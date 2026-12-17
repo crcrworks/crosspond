@@ -346,102 +346,14 @@ fn response_data(frame: Value) -> Result<Value, HarnessError> {
         )))
     }
 }
-#[async_trait]
-impl Harness for PiHarness {
-    fn id(&self) -> HarnessId {
-        HarnessId::Pi
-    }
-    fn display_name(&self) -> &str {
-        "Pi"
-    }
-    fn supports_steering(&self) -> bool {
-        true
-    }
-    fn steering_mode(&self) -> SteeringMode {
-        SteeringMode::StepBoundary
-    }
-    fn reasoning_levels(&self) -> &[ReasoningLevel] {
-        &[]
-    }
-    fn installed(&self) -> bool {
-        self.resolve_executable().is_ok()
-    }
-    fn executable_path(&self) -> Option<PathBuf> {
-        self.resolve_executable().ok()
-    }
-    fn deterministic_turn_end(&self) -> bool {
-        true
-    }
-    /// `set_model` and `set_thinking_level` change the live process. Clearing
-    /// either back to the default cannot be expressed that way.
-    fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
-        let model = |r: &RunRequest| r.model.as_deref().filter(|m| *m != "default").is_some();
-        live.cwd == next.cwd
-            && (model(next) || !model(live))
-            && (thinking_selected(next) || !thinking_selected(live))
-    }
-    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
-        Ok(self.model_catalog(false).await?.models)
-    }
-    fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
-        let root = sessions::agent_dir(self.agent_dir.clone());
-        crate::model_context::context(
-            HarnessId::Pi,
-            &self.resolve_executable()?,
-            &[root.join("models.json"), root.join("settings.json")],
-        )
-        .map(Some)
-    }
-    async fn model_catalog(&self, force: bool) -> Result<crate::ModelCatalog, HarnessError> {
-        self.models_cache
-            .get_with_timeout(
-                force,
-                Duration::from_secs(65),
-                || Ok(self.model_context()?.expect("Pi model context").key()),
-                || async {
-                    let value = self.probe(&std::env::current_dir()?, true).await?;
-                    serde_json::from_value(value).map_err(|e| HarnessError::Protocol(e.to_string()))
-                },
-            )
-            .await
-    }
-    async fn commands(&self) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
-        self.commands_for(&std::env::current_dir()?).await
-    }
-    async fn commands_for(
-        &self,
-        cwd: &Path,
-    ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
-        self.workspace_commands
-            .get(cwd, async {
-                Ok(catalog::commands(&self.probe(cwd, false).await?))
-            })
-            .await
-    }
-    async fn skills(
-        &self,
-        cwd: &Path,
-    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
-        let mut skills = crate::skills::discover(HarnessId::Pi, cwd).await?;
-        let commands = self.commands_for(cwd).await?;
-        crate::skills::attach_advertised_commands(HarnessId::Pi, &mut skills, &commands);
-        Ok(Some(skills))
-    }
-    fn fallback_models(&self) -> Vec<Model> {
-        vec![Model {
-            default: false,
-            id: "default".into(),
-            label: "Pi default".into(),
-            provider: None,
-            description: Some("Model configured in Pi".into()),
-            reasoning_levels: vec![],
-            options: vec![],
-        }]
-    }
-    async fn run(
+impl PiHarness {
+    /// Run a normal turn, or the isolated title turn (which launches Pi with
+    /// all tools and user context disabled).
+    async fn run_with_mode(
         &self,
         request: RunRequest,
         controls: RunControls,
+        title_only: bool,
     ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
         let mut request = request;
         let store = sessions::Store::new(self.session_store.clone(), self.agent_dir.clone());
@@ -478,7 +390,22 @@ impl Harness for PiHarness {
             });
         }
         let mut args = args;
-        if request.zeron_mcp_only {
+        if title_only {
+            // A title run is a one-shot Q&A with no tools, extensions,
+            // skills, project context, session persistence or MCP servers.
+            args.extend(
+                [
+                    "--no-tools",
+                    "--no-session",
+                    "--no-extensions",
+                    "--no-skills",
+                    "--no-context-files",
+                    "--no-prompt-templates",
+                    "--no-mcp",
+                ]
+                .map(str::to_owned),
+            );
+        } else if request.zeron_mcp_only {
             let version = self
                 .resolve_executable()
                 .ok()
@@ -571,6 +498,115 @@ impl Harness for PiHarness {
             futures::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|v| (v, rx)) })
                 .boxed(),
         )
+    }
+}
+
+#[async_trait]
+impl Harness for PiHarness {
+    fn id(&self) -> HarnessId {
+        HarnessId::Pi
+    }
+    fn display_name(&self) -> &str {
+        "Pi"
+    }
+    fn supports_steering(&self) -> bool {
+        true
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::StepBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    fn installed(&self) -> bool {
+        self.resolve_executable().is_ok()
+    }
+    fn executable_path(&self) -> Option<PathBuf> {
+        self.resolve_executable().ok()
+    }
+    fn deterministic_turn_end(&self) -> bool {
+        true
+    }
+    /// `set_model` and `set_thinking_level` change the live process. Clearing
+    /// either back to the default cannot be expressed that way.
+    fn reconfigures_in_place(&self, live: &RunRequest, next: &RunRequest) -> bool {
+        let model = |r: &RunRequest| r.model.as_deref().filter(|m| *m != "default").is_some();
+        live.cwd == next.cwd
+            && (model(next) || !model(live))
+            && (thinking_selected(next) || !thinking_selected(live))
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(self.model_catalog(false).await?.models)
+    }
+    fn model_context(&self) -> Result<Option<crate::ModelContext>, HarnessError> {
+        let root = sessions::agent_dir(self.agent_dir.clone());
+        crate::model_context::context(
+            HarnessId::Pi,
+            &self.resolve_executable()?,
+            &[root.join("models.json"), root.join("settings.json")],
+        )
+        .map(Some)
+    }
+    async fn model_catalog(&self, force: bool) -> Result<crate::ModelCatalog, HarnessError> {
+        self.models_cache
+            .get_with_timeout(
+                force,
+                Duration::from_secs(65),
+                || Ok(self.model_context()?.expect("Pi model context").key()),
+                || async {
+                    let value = self.probe(&std::env::current_dir()?, true).await?;
+                    serde_json::from_value(value).map_err(|e| HarnessError::Protocol(e.to_string()))
+                },
+            )
+            .await
+    }
+    async fn commands(&self) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+        self.commands_for(&std::env::current_dir()?).await
+    }
+    async fn commands_for(
+        &self,
+        cwd: &Path,
+    ) -> Result<Vec<zeron_proto::SlashCommand>, HarnessError> {
+        self.workspace_commands
+            .get(cwd, async {
+                Ok(catalog::commands(&self.probe(cwd, false).await?))
+            })
+            .await
+    }
+    async fn skills(
+        &self,
+        cwd: &Path,
+    ) -> Result<Option<Vec<zeron_proto::invocation::Skill>>, HarnessError> {
+        let mut skills = crate::skills::discover(HarnessId::Pi, cwd).await?;
+        let commands = self.commands_for(cwd).await?;
+        crate::skills::attach_advertised_commands(HarnessId::Pi, &mut skills, &commands);
+        Ok(Some(skills))
+    }
+    fn fallback_models(&self) -> Vec<Model> {
+        vec![Model {
+            default: false,
+            id: "default".into(),
+            label: "Pi default".into(),
+            provider: None,
+            description: Some("Model configured in Pi".into()),
+            reasoning_levels: vec![],
+            options: vec![],
+        }]
+    }
+    async fn run_title(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.run_with_mode(crate::isolated_title_request(request), controls, true)
+            .await
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.run_with_mode(request, controls, false).await
     }
 }
 #[derive(Clone)]

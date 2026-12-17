@@ -389,14 +389,15 @@ pub struct Chat {
     /// the same actor there; the identity itself lives on the subbot's row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subbot_id: Option<String>,
-    /// Whether the engine made this chat's title itself rather than a person
-    /// (the placeholder a bot's additional chat is made with, "Ada 2").
-    /// `Some(true)`: the auto-titler may replace it once the chat has content,
-    /// exactly as it names a chat with no title at all (issue #225).
-    /// `Some(false)`: a name landed — a content title or a person's rename — so
-    /// the first real name sticks. `None`: the row was written before the flag
-    /// existed, where a bot's additional chat is recognised by its
-    /// placeholder's shape instead (see `crates/engine/src/titles.rs`).
+    /// Whether the engine wrote this chat's title itself rather than a person.
+    /// `Some(true)`: an engine-managed title — the bot placeholder ("Ada 2"),
+    /// an AI summary, or a fallback excerpt — which the auto-titler may upgrade
+    /// or update when the topic changes (issue #225, #741).
+    /// `Some(false)`: a person's or explicit rename landed, so the titler
+    /// leaves it alone. `None`: the row was written before the flag existed;
+    /// an untitled chat or a bot additional chat wearing its placeholder shape
+    /// is still titler-owned, while any legacy real title is protected (see
+    /// `crates/engine/src/titles.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_auto: Option<bool>,
     /// The number this chat was made with in its bot's placeholder name ("Ada

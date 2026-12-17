@@ -390,6 +390,17 @@ impl Harness for CursorHarness {
     // listing (the cursor-agent TUI's slash commands are client-side only),
     // so the trait's empty default is the honest answer, not a gap.
 
+    /// Title runs reuse the shim with an isolated read-only request: quota
+    /// and account handling stay, while no session, MCP server, attachment or
+    /// approval reaches the model.
+    async fn run_title(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.run(crate::isolated_title_request(request), controls)
+            .await
+    }
     async fn run(
         &self,
         mut request: RunRequest,

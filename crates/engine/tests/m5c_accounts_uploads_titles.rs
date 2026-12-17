@@ -5,13 +5,17 @@
 //! Account tests use explicit `AgentAccountsConfig` paths under a tempdir (never
 //! the real `~/.claude` / `~/.codex`), so they are hermetic and parallel-safe.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64_URL;
+use futures::{StreamExt, stream::BoxStream};
 use sha2::{Digest as _, Sha256};
 
 use zeron_engine::{
@@ -19,9 +23,10 @@ use zeron_engine::{
     worktree_branch_from_title,
 };
 use zeron_harness::mock::MockHarness;
+use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_proto::{
     AgentAccountsSnapshot, AgentEvent, AgentLoginMode, AgentLoginStatus, DoneStatus, HarnessId,
-    SandboxLevel,
+    Model, ReasoningLevel, RunRequest, SandboxLevel, SteeringMode,
 };
 use zeron_rpc::methods;
 
@@ -168,6 +173,137 @@ fn assemble_with_mock(dir: &Path, script: Vec<AgentEvent>) -> EngineCore {
     EngineCore::assemble(dir, Arc::new(registry), HarnessId::Mock, None).expect("engine assembles")
 }
 
+/// A driver that answers chat turns briefly and titles from a prompt-keyed
+/// table, using the isolated title-request helper like the production Pi/ACP
+/// drivers do — proving those drivers get AI summaries instead of a permanent
+/// prompt excerpt.
+struct TitleScriptHarness {
+    id: HarnessId,
+    fail_titles: AtomicBool,
+    titles: Mutex<HashMap<String, String>>,
+    title_prompts: Mutex<Vec<String>>,
+}
+
+impl TitleScriptHarness {
+    fn new(id: HarnessId) -> Self {
+        Self {
+            id,
+            fail_titles: AtomicBool::new(false),
+            titles: Mutex::new(HashMap::new()),
+            title_prompts: Mutex::new(Vec::new()),
+        }
+    }
+    fn title_for(&self, prompt: &str, title: &str) {
+        self.titles
+            .lock()
+            .unwrap()
+            .insert(prompt.to_owned(), title.to_owned());
+    }
+    fn fail_titles(&self, fail: bool) {
+        self.fail_titles.store(fail, Ordering::SeqCst);
+    }
+    fn title_prompts(&self) -> Vec<String> {
+        self.title_prompts.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl Harness for TitleScriptHarness {
+    fn id(&self) -> HarnessId {
+        self.id
+    }
+    fn display_name(&self) -> &str {
+        "Title script"
+    }
+    fn supports_steering(&self) -> bool {
+        false
+    }
+    fn steering_mode(&self) -> SteeringMode {
+        SteeringMode::TurnBoundary
+    }
+    fn reasoning_levels(&self) -> &[ReasoningLevel] {
+        &[]
+    }
+    async fn models(&self) -> Result<Vec<Model>, HarnessError> {
+        Ok(vec![Model {
+            default: false,
+            id: "small-title-model".into(),
+            label: "Small title".into(),
+            provider: None,
+            description: None,
+            reasoning_levels: vec![],
+            options: vec![],
+        }])
+    }
+    async fn run_title(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.run(zeron_harness::isolated_title_request(request), controls)
+            .await
+    }
+    async fn run(
+        &self,
+        request: RunRequest,
+        _controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        let is_title = request
+            .prompt
+            .starts_with(zeron_harness::TITLE_INSTRUCTIONS);
+        let done = AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        };
+        if is_title {
+            self.title_prompts
+                .lock()
+                .unwrap()
+                .push(request.prompt.clone());
+            if self.fail_titles.load(Ordering::SeqCst) {
+                return Ok(futures::stream::iter(vec![Ok(done)]).boxed());
+            }
+            let latest = request
+                .prompt
+                .lines()
+                .find(|line| line.starts_with('{'))
+                .and_then(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .and_then(|data| data["latest_request"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let title = self
+                .titles
+                .lock()
+                .unwrap()
+                .get(&latest)
+                .cloned()
+                .unwrap_or_else(|| "Untitled".into());
+            return Ok(futures::stream::iter(vec![
+                Ok(AgentEvent::TextDelta { text: title }),
+                Ok(done),
+            ])
+            .boxed());
+        }
+        Ok(futures::stream::iter(vec![
+            Ok(AgentEvent::TextDelta {
+                text: "noted".into(),
+            }),
+            Ok(done),
+        ])
+        .boxed())
+    }
+}
+
+fn assemble_with_title_harness(dir: &Path, id: HarnessId) -> (Arc<TitleScriptHarness>, EngineCore) {
+    std::fs::create_dir_all(dir).expect("data dir");
+    let harness = Arc::new(TitleScriptHarness::new(id));
+    let registry = HarnessRegistry::new();
+    registry.register(harness.clone());
+    let core = EngineCore::assemble(dir, Arc::new(registry), id, None).expect("engine assembles");
+    (harness, core)
+}
+
 async fn git(cwd: &Path, args: &[&str]) {
     let output = tokio::process::Command::new("git")
         .args(args)
@@ -208,6 +344,16 @@ async fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+async fn wait_idle(core: &EngineCore, chat_id: &str) {
+    wait_for("session idle", || {
+        core.sessions
+            .session_status(chat_id)
+            .filter(|row| row.status == zeron_proto::SessionStatus::Idle)
+            .map(|_| ())
+    })
+    .await;
 }
 
 // ---------------------------------------------------------------------------
@@ -1048,6 +1194,263 @@ async fn titling_e2e_names_chat_and_renames_worktree_branch() {
     tokio::time::sleep(Duration::from_millis(400)).await;
     let chat = core.workspace.chat(chat_id).expect("chat").expect("row");
     assert_eq!(chat.title.as_deref(), Some("My Custom Name"));
+    core.shutdown().await;
+}
+
+fn chat_request(prompt: &str, cwd: &str) -> RunRequest {
+    RunRequest {
+        reply_to: None,
+        mcp: None,
+        prompt: prompt.into(),
+        harness: None,
+        model: None,
+        reasoning: None,
+        model_options: serde_json::Map::new(),
+        cwd: cwd.into(),
+        sandbox: SandboxLevel::WorkspaceWrite,
+        auto_approve: true,
+        access: Default::default(),
+        plan: false,
+        code_mode: false,
+        zeron_mcp_only: false,
+        attachments: Vec::new(),
+        worktree: None,
+        resume: None,
+        env: Default::default(),
+        extra_mcp: Vec::new(),
+    }
+}
+
+/// Issue #741: a generated title is updated when the conversation moves to a
+/// new topic; the prompt carries the recent conversation and the current
+/// title; a same-topic-looking candidate does not churn the title;
+/// manual renames are protected; and later auto updates never move the
+/// worktree branch again.
+#[tokio::test]
+async fn ai_title_updates_on_topic_change_and_protects_manual_renames() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let repo_dir = tmp.path().join("repo");
+    init_repo(&repo_dir).await;
+    let data = tmp.path().join("data");
+    let repos = Repos::with_worktrees_root(&data, "device-test", tmp.path().join("worktrees"));
+    let worktree = repos
+        .create_worktree(&repo_dir, "main")
+        .await
+        .expect("worktree");
+    let (harness, core) = assemble_with_title_harness(&data, HarnessId::Mock);
+    harness.title_for("please fix the login flow", "Fix Login Flow");
+    harness.title_for("now plan the weekend trip", "Weekend Trip Plan");
+    harness.title_for("same topic again", "weekend trip plan.");
+    harness.title_for("manual topic", "Should Not Apply");
+
+    let chat_id = "chat-auto-update";
+    core.workspace
+        .create_space(
+            "space-title-update",
+            &core.device_id,
+            &repo_dir.to_string_lossy(),
+            None,
+            true,
+        )
+        .expect("create space");
+    core.workspace
+        .create_chat(
+            chat_id,
+            Some("space-title-update"),
+            None,
+            None,
+            Some(worktree.path.clone()),
+        )
+        .expect("create chat");
+    core.workspace
+        .set_chat_branch(chat_id, &worktree.branch)
+        .expect("set branch");
+
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("please fix the login flow", &worktree.path),
+            None,
+        )
+        .await
+        .expect("dispatch first turn");
+    let chat = wait_for("first AI title", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("Fix Login Flow"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true), "AI title stays updateable");
+    wait_idle(&core, chat_id).await;
+    assert_eq!(chat.branch.as_deref(), Some("zeron/fix-login-flow"));
+
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("now plan the weekend trip", &worktree.path),
+            None,
+        )
+        .await
+        .expect("dispatch topic change");
+    let chat = wait_for("topic title update", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("Weekend Trip Plan"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true));
+    wait_idle(&core, chat_id).await;
+    assert_eq!(
+        chat.branch.as_deref(),
+        Some("zeron/fix-login-flow"),
+        "a later auto title must not rename the worktree branch"
+    );
+    let head = tokio::process::Command::new("git")
+        .args(["branch", "--show-current"])
+        .current_dir(&worktree.path)
+        .output()
+        .await
+        .expect("git");
+    assert_eq!(
+        String::from_utf8_lossy(&head.stdout).trim(),
+        "zeron/fix-login-flow"
+    );
+    let prompts = harness.title_prompts();
+    assert_eq!(prompts.len(), 2, "{prompts:?}");
+    let update_prompt = &prompts[1];
+    assert!(update_prompt.contains("\"current_title\":\"Fix Login Flow\""));
+    assert!(update_prompt.contains("please fix the login flow"));
+    assert!(update_prompt.contains("now plan the weekend trip"));
+    assert!(update_prompt.contains("Keep the current title unchanged"));
+
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("same topic again", &worktree.path),
+            None,
+        )
+        .await
+        .expect("dispatch same topic");
+    wait_for("same-topic title check", || {
+        (harness.title_prompts().len() >= 3).then_some(())
+    })
+    .await;
+    let chat = core.workspace.chat(chat_id).unwrap().unwrap();
+    assert_eq!(
+        chat.title.as_deref(),
+        Some("Weekend Trip Plan"),
+        "a case/punctuation-only candidate must not churn the title"
+    );
+    wait_idle(&core, chat_id).await;
+
+    core.workspace
+        .rename_chat(chat_id, "My Custom Name")
+        .expect("manual rename");
+    let title_runs = harness.title_prompts().len();
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Mock,
+            chat_request("manual topic", &worktree.path),
+            None,
+        )
+        .await
+        .expect("dispatch after manual rename");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let chat = core.workspace.chat(chat_id).unwrap().unwrap();
+    assert_eq!(chat.title.as_deref(), Some("My Custom Name"));
+    assert_eq!(chat.title_auto, Some(false));
+    assert_eq!(
+        harness.title_prompts().len(),
+        title_runs,
+        "a manual title must not trigger a title model run"
+    );
+    core.shutdown().await;
+}
+
+/// Issue #741: a fallback title is written with titleAuto=true (not settled)
+/// and the next completed turn replaces it with an AI summary — here on a
+/// harness (Pi) outside the old Codex/Claude/Mock allowlist.
+#[tokio::test]
+async fn fallback_title_is_retried_on_the_next_turn_for_other_harnesses() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let data = tmp.path().join("data");
+    let cwd = tmp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let (harness, core) = assemble_with_title_harness(&data, HarnessId::Pi);
+    harness.fail_titles(true);
+    harness.title_for("sort the invoices by client", "sort the invoices by client");
+    harness.title_for("請求書を顧客別に整理して", "請求書の顧客別整理");
+    let chat_id = "chat-fallback-retry";
+    core.workspace
+        .create_chat(
+            chat_id,
+            None,
+            Some(&core.device_id),
+            None,
+            Some(cwd.to_string_lossy().into_owned()),
+        )
+        .expect("create chat");
+
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Pi,
+            chat_request("sort the invoices by client", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch first turn");
+    let chat = wait_for("fallback title", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("sort the invoices by client"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true), "fallback title is not settled");
+    wait_idle(&core, chat_id).await;
+    harness.fail_titles(false);
+
+    core.sessions
+        .dispatch(
+            chat_id,
+            HarnessId::Pi,
+            chat_request("請求書を顧客別に整理して", &cwd.to_string_lossy()),
+            None,
+        )
+        .await
+        .expect("dispatch second turn");
+    let chat = wait_for("AI summary replaces fallback", || {
+        core.workspace
+            .chat(chat_id)
+            .ok()
+            .flatten()
+            .filter(|c| c.title.as_deref() == Some("請求書の顧客別整理"))
+    })
+    .await;
+    assert_eq!(chat.title_auto, Some(true));
+    let prompts = harness.title_prompts();
+    assert!(
+        prompts
+            .iter()
+            .any(|p| p.contains("請求書を顧客別に整理して")),
+        "{prompts:?}"
+    );
+    assert!(
+        prompts
+            .iter()
+            .any(|p| p.contains("sort the invoices by client")),
+        "later title run carries recent conversation context: {prompts:?}"
+    );
     core.shutdown().await;
 }
 

@@ -674,6 +674,16 @@ impl Harness for OpencodeHarness {
         result
     }
 
+    /// Title runs use the isolated read-only request: no session resume,
+    /// MCP servers, attachments, approvals or plan/code mode.
+    async fn run_title(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.run(crate::isolated_title_request(request), controls)
+            .await
+    }
     async fn run(
         &self,
         mut request: RunRequest,

@@ -874,9 +874,10 @@ pub(crate) struct RawChat {
     /// bot's `worker`.
     #[serde(default)]
     subbot_id: Option<String>,
-    /// The engine's own placeholder title, replaceable by the auto-titler
-    /// (issue #225). Absent on legacy rows, where `None` keeps the placeholder
-    /// shape test; `Some(false)` means a real name landed.
+    /// The engine's own title (placeholder, AI summary, or fallback excerpt),
+    /// replaceable/updateable by the auto-titler (issue #225, #741). Absent on
+    /// legacy rows, where `None` keeps the placeholder shape test; `Some(false)`
+    /// means a person's or explicit name landed and is protected.
     #[serde(default)]
     title_auto: Option<bool>,
     /// The number this chat was made with (issue #267): the engine's placeholder

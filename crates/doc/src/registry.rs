@@ -3083,9 +3083,8 @@ impl RegistryDoc {
             KIND_CHATS,
             chat_id,
             OpKind::Update,
-            // (A person's name — or a content-derived one — settles what the
-            // chat is called: it is no longer the engine's placeholder, so
-            // the auto-titler leaves it alone, issue #225.)
+            // (A person's or explicit name settles what the chat is called:
+            // the auto-titler leaves it alone, issues #225 and #741.)
             fields([("title", json!(title)), ("titleAuto", json!(false))]),
         );
         Ok(true)
@@ -3108,9 +3107,10 @@ impl RegistryDoc {
         Ok(true)
     }
 
-    /// Name a chat with the engine's own placeholder ("Ada 2"), marked so the
-    /// auto-titler may replace it once the chat has content (issue #225). A
-    /// person's rename ([`Self::rename_chat`]) clears the mark.
+    /// Name a chat with the engine's own title — its placeholder ("Ada 2"),
+    /// an AI summary, or a fallback excerpt — marked so the auto-titler may
+    /// upgrade or update it later (issues #225 and #741). A person's rename
+    /// ([`Self::rename_chat`]) clears the mark.
     pub fn rename_chat_auto(&mut self, chat_id: &str, title: &str) -> Result<bool, DocError> {
         if !self.row_exists(KIND_CHATS, chat_id) {
             return Ok(false);

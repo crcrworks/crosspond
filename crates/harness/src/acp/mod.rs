@@ -4518,6 +4518,17 @@ impl Harness for AcpHarness {
         Ok(commands)
     }
 
+    /// Title runs use the isolated request: a fresh session in the scratch
+    /// folder, no resume/MCP/attachments, and supervised access (non-read
+    /// permissions are declined by the title run's empty answer mailbox).
+    async fn run_title(
+        &self,
+        request: RunRequest,
+        controls: RunControls,
+    ) -> Result<BoxStream<'static, Result<AgentEvent, HarnessError>>, HarnessError> {
+        self.run(crate::isolated_title_request(request), controls)
+            .await
+    }
     async fn run(
         &self,
         request: RunRequest,
