@@ -455,7 +455,12 @@ impl Supervisor {
             .as_deref()
             .map(str::trim)
             .filter(|name| !name.is_empty());
+        let explicit_recipe = requested.is_some();
         let resolved = resolve_recipe(&settings, requested).map_err(DesktopError::refused)?;
+        // A single start's mount list is validated as a whole before any of it
+        // is applied: duplicate names or guest paths must not silently replace
+        // one another in `pending_mounts`.
+        validate_mounts(&options.mounts).map_err(DesktopError::refused)?;
         for mount in &options.mounts {
             self.share_mount(owner, mount).await?;
         }
@@ -465,7 +470,8 @@ impl Supervisor {
         let existing = self.machines.lock().await.get(owner).cloned();
         if let Some(machine) = existing {
             if machine.state == State::Ready {
-                if let Some(running) = machine.recipe.as_deref()
+                if explicit_recipe
+                    && let Some(running) = machine.recipe.as_deref()
                     && running != resolved.name
                 {
                     return Err(DesktopError::refused(format!(
@@ -492,7 +498,8 @@ impl Supervisor {
         if let Some(machine) = existing
             && machine.state == State::Ready
         {
-            if let Some(running) = machine.recipe.as_deref()
+            if explicit_recipe
+                && let Some(running) = machine.recipe.as_deref()
                 && running != resolved.name
             {
                 return Err(DesktopError::refused(format!(
@@ -1443,6 +1450,20 @@ impl Supervisor {
             }
             resolved.host = Some(canonical.display().to_string());
         }
+        // Validate the new mount against the owner's complete mount set so a
+        // different name cannot reuse an already taken guest path.
+        let settings_mounts = self.settings().await.mounts;
+        let pending = self
+            .pending_mounts
+            .lock()
+            .await
+            .get(owner)
+            .cloned()
+            .unwrap_or_default();
+        let mut configured = settings_mounts;
+        for mount in pending {
+            replace_mount(&mut configured, mount);
+        }
         let running = {
             let mut machines = self.machines.lock().await;
             match machines.get_mut(owner) {
@@ -1457,14 +1478,28 @@ impl Supervisor {
                             resolved.name
                         )));
                     }
+                    let mut candidate = machine.mounts.clone();
+                    candidate.push(resolved.clone());
+                    validate_mounts(&candidate).map_err(DesktopError::refused)?;
                     Some(machine.machine.clone())
                 }
                 Some(machine) => {
+                    let mut candidate = configured.clone();
+                    for mount in &machine.mounts {
+                        replace_mount(&mut candidate, mount.clone());
+                    }
+                    replace_mount(&mut candidate, resolved.clone());
+                    validate_mounts(&candidate).map_err(DesktopError::refused)?;
                     replace_mount(&mut machine.mounts, resolved.clone());
                     sync_worktree(machine);
                     None
                 }
-                None => None,
+                None => {
+                    let mut candidate = configured;
+                    replace_mount(&mut candidate, resolved.clone());
+                    validate_mounts(&candidate).map_err(DesktopError::refused)?;
+                    None
+                }
             }
         };
         self.register_pending_mount(owner, resolved.clone()).await;

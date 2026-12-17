@@ -945,6 +945,11 @@ async fn the_builtin_rust_dev_recipe_is_selected_per_start_and_cannot_be_swapped
         .unwrap_err()
         .to_string();
     assert!(err.contains("already running recipe `rust-dev`"), "{err}");
+    // An unspecified start reuses the running machine; only an explicit
+    // different recipe is refused.
+    let reused = supervisor.ensure("task-a", true).await.unwrap();
+    assert_eq!(reused.machine, machine.machine);
+    assert_eq!(reused.recipe.as_deref(), Some("rust-dev"));
     let err = supervisor
         .ensure_with(
             "task-b",
@@ -1175,6 +1180,19 @@ async fn a_named_mount_can_be_added_to_a_running_machine_and_reserved_paths_are_
         .unwrap_err()
         .to_string();
     assert!(err.contains("already on the GUI machine"), "{err}");
+    let err = supervisor
+        .share_mount(
+            "task-a",
+            &zeron_desktop::NamedMount::ro(
+                "same-path-other-name",
+                &path.display().to_string(),
+                "/reference",
+            ),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("share the guest path"), "{err}");
 
     let mut settings = supervisor.settings().await;
     settings.mounts = vec![zeron_desktop::NamedMount::ro(
@@ -1188,6 +1206,53 @@ async fn a_named_mount_can_be_added_to_a_running_machine_and_reserved_paths_are_
         .unwrap_err()
         .to_string();
     assert!(err.contains("reserved guest path"), "{err}");
+}
+
+#[tokio::test]
+async fn a_start_with_duplicate_mount_specs_is_refused_before_booting() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let first = std::fs::canonicalize(first.path()).unwrap();
+    let second = std::fs::canonicalize(second.path()).unwrap();
+    let err = supervisor
+        .ensure_with(
+            "task-a",
+            true,
+            zeron_desktop::StartOptions {
+                recipe: None,
+                mounts: vec![
+                    zeron_desktop::NamedMount::ro("ref", &first.display().to_string(), "/ref1"),
+                    zeron_desktop::NamedMount::ro("ref", &second.display().to_string(), "/ref2"),
+                ],
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("two mounts are named `ref`"), "{err}");
+    let err = supervisor
+        .ensure_with(
+            "task-a",
+            true,
+            zeron_desktop::StartOptions {
+                recipe: None,
+                mounts: vec![
+                    zeron_desktop::NamedMount::ro("a", &first.display().to_string(), "/same"),
+                    zeron_desktop::NamedMount::ro("b", &second.display().to_string(), "/same"),
+                ],
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("share the guest path"), "{err}");
+    assert!(
+        !fake.calls().contains("machine create"),
+        "a rejected mount list never boots: {}",
+        fake.calls()
+    );
 }
 
 #[tokio::test]
