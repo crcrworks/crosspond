@@ -436,10 +436,12 @@ test("a working chat's spinner takes the row's corner, and the unread count besi
 	expect(box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"').x).to_be(badge.x)
 	expect(box(app, "#bot-chat-bot-umi-2").x).to_be(row.x)
 	-- (The person's own working row keeps its corner on the same inset: one
-	-- trailing edge for every row of the tree.)
+	-- trailing edge for every row of the tree, seen on the Chats tab.)
+	tab(app, "Chats")
 	local own = box(app, '.session-row >> ~"Fix the build"')
 	local own_corner = box(app, '.session-row >> ~"Working"')
 	expect(own_corner.x + own_corner.w).to_be(own.x + own.w - 8)
+	tab(app, "Bots")
 	-- (Back at rest, it is gone again and nothing has moved.)
 	app:command("fixture.umi_chat_resting")
 	app:frames(30)
