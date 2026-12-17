@@ -689,10 +689,12 @@ fn http_client_with_timeouts(connect: Duration, read: Duration) -> anyhow::Resul
 
 fn validate_release_override(value: &str) -> anyhow::Result<String> {
     let url = reqwest::Url::parse(value.trim()).context("invalid update feed URL")?;
-    // A test install's local feed, in a debug build only: release builds can't be
-    // pointed anywhere but HTTPS.
-    let local_test_feed =
-        cfg!(debug_assertions) && url.scheme() == "http" && url.host_str() == Some("127.0.0.1");
+    // A test install's local feed, in tests and debug builds only: release
+    // binaries can't be pointed anywhere but HTTPS (`cfg!(test)` is never true
+    // in a release binary, only in its test harness).
+    let local_test_feed = (cfg!(test) || cfg!(debug_assertions))
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1");
     anyhow::ensure!(
         local_test_feed || (url.scheme() == "https" && url.host_str().is_some()),
         "update feed must use HTTPS"
@@ -726,9 +728,10 @@ fn release_base(edge_url: &str) -> anyhow::Result<String> {
     if let Some(url) = windows::release_url()? {
         return Ok(url.trim_end_matches('/').to_owned());
     }
-    // Local integration tests serve a feed from a 127.0.0.1 edge URL; a
-    // release build can't use a plain-HTTP feed.
-    if cfg!(debug_assertions)
+    // Local tests serve a feed from a 127.0.0.1 edge URL; a release binary
+    // can't use a plain-HTTP feed. (`cfg!(test)` covers `cargo test --release`,
+    // as Windows CI runs, without enabling it in shipped binaries.)
+    if (cfg!(test) || cfg!(debug_assertions))
         && let Ok(url) = reqwest::Url::parse(edge_url)
         && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
