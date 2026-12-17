@@ -380,8 +380,11 @@ impl Supervisor {
                 ))
             })?;
         }
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+        }
         self.write_helper_support()?;
         Ok(self.helper_dir.clone())
     }
@@ -393,14 +396,17 @@ impl Supervisor {
     /// starts a VM whose workload is `/bin/sh: can't open start.sh`, which
     /// used to look like a machine that simply never drew a frame.
     fn write_helper_support(&self) -> Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
         std::fs::create_dir_all(&self.helper_dir).map_err(|err| {
             DesktopError::Io(format!("can't create {}: {err}", self.helper_dir.display()))
         })?;
         let script = self.helper_dir.join("start.sh");
         std::fs::write(&script, START_SCRIPT)
             .map_err(|err| DesktopError::Io(format!("can't write the start script: {err}")))?;
-        let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+        }
         std::fs::write(self.helper_dir.join("VERSION"), self.helper_version())
             .map_err(|err| DesktopError::Io(format!("can't write the helper version: {err}")))?;
         Ok(())
@@ -596,9 +602,9 @@ impl Supervisor {
         create.kill_on_drop(true);
         clean(&mut create);
         create
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+            .stdin(zeron_harness::process::Stdio::null())
+            .stdout(zeron_harness::process::Stdio::piped())
+            .stderr(zeron_harness::process::Stdio::piped());
         let create_timeout = Duration::from_secs(self.create_timeout.load(Ordering::Relaxed));
         let created = match tokio::time::timeout(create_timeout, create.output()).await {
             Ok(Ok(output)) => output,
@@ -634,9 +640,9 @@ impl Supervisor {
                 crate::environment::VNC_ENV,
                 format!("127.0.0.1:{}", spec.vnc_port),
             )
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+            .stdin(zeron_harness::process::Stdio::null())
+            .stdout(zeron_harness::process::Stdio::piped())
+            .stderr(zeron_harness::process::Stdio::piped());
         let start_timeout = Duration::from_secs(self.start_timeout.load(Ordering::Relaxed));
         let started = match tokio::time::timeout(start_timeout, start.output()).await {
             Ok(Ok(output)) => output,
@@ -1633,7 +1639,7 @@ impl Supervisor {
         command
             .args(args)
             .kill_on_drop(true)
-            .stdin(std::process::Stdio::null());
+            .stdin(zeron_harness::process::Stdio::null());
         let output = command.output().await.map_err(|err| {
             DesktopError::Smolvm(format!(
                 "couldn't run {program} (the GUI machine runtime; see `DesktopRuntime` and \
