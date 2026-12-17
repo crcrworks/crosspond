@@ -118,6 +118,7 @@ impl Harness for HeldHarness {
                 prefill: None,
                 multiline: false,
                 multi_select: false,
+                ..Default::default()
             }])
         });
         let finish = self.finish.subscribe();

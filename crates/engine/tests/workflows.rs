@@ -7805,3 +7805,266 @@ transitions:
     );
     assert_eq!(run.loop_count("review-fix"), 1, "the exhausted edge was not counted");
 }
+
+/// Issue #745: an escalated judgment is issued as a generic, person-only
+/// approval card in the ledger (listed from the conversation), and answering
+/// it records the person's verdict through the same path as the sidebar —
+/// `judge: "person"`, the ledger's `check_move`, and the declared next step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_escalated_review_is_a_person_only_approval_card() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the criteria are checked"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "escalate", "reason": "the criteria contradict each other" }),
+    )
+    .await;
+
+    // The card exists in the durable ledger for the conversation, person-only,
+    // with its structured kind and workflow consumer address.
+    let card = rig
+        .rpc(
+            methods::LIST_INPUT_REQUESTS,
+            json!({ "chatId": chat }),
+        )
+        .await
+        .expect("list cards")["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "workflow_escalate" && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str())
+        .cloned()
+        .expect("a workflow_escalate card");
+    assert_eq!(card["requiresHuman"], true, "{card}");
+    assert_eq!(card["metadata"]["consumer"]["stage"], "review", "{card}");
+    let card_chat = card["chatId"].as_str().expect("chat id").to_string();
+    let request_id = card["id"].as_str().expect("request id").to_string();
+    let question_id = card["questions"][0]["id"].as_str().expect("question id").to_string();
+
+    // A bot/MCP caller cannot resolve the person-only card.
+    let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(
+        rig.core.rpc_service(),
+        chat.clone(),
+    ));
+    let refused = agent
+        .call(
+            methods::QUEUE_COMMAND,
+            json!({
+                "chatId": card_chat,
+                "command": {
+                    "kind": "respondInput",
+                    "requestId": request_id,
+                    "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+                }
+            }),
+        )
+        .await
+        .expect("queue agent answer");
+    let command_id = refused["commandId"].as_str().expect("command id");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let commands = rig
+            .core
+            .doc_host
+            .open(&card_chat)
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap();
+        if let Some(entry) = commands.into_iter().find(|c| c.id == command_id)
+            && entry.status != zeron_doc::SessionCommandStatus::Pending
+        {
+            assert_ne!(entry.status, zeron_doc::SessionCommandStatus::Applied);
+            let resolution = entry.resolution.unwrap_or_default();
+            assert!(resolution.contains("requires a person"), "{resolution}");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "agent answer settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "review");
+
+    // The person answers through the card: recorded as the person's verdict
+    // (`judge: "person"`) and the run takes the declared advance out of review.
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": card_chat,
+            "requestId": request_id,
+            "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+        }),
+    )
+    .await
+    .expect("person answers the card");
+    rig.wait_for("the run to take the person's verdict", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| run.stage != "review")
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    let person = run
+        .verdicts
+        .iter()
+        .rev()
+        .find(|v| v.is_person())
+        .expect("the person's verdict on the ledger");
+    assert_eq!(person.stage, "review");
+    assert_eq!(person.verdict, zeron_proto::Verdict::Advance);
+    let row = rig
+        .core
+        .doc_host
+        .input_ledger()
+        .unwrap()
+        .get(&request_id, chrono::Utc::now().timestamp_millis())
+        .unwrap()
+        .expect("the card row");
+    assert_eq!(row.status, zeron_proto::InputRequestStatus::Approved);
+    assert_eq!(row.answered_by.as_ref().map(|a| a.kind.as_str()), Some("human"));
+    assert!(
+        rig.core
+            .doc_host
+            .open(&card_chat)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .flat_map(|e| e.parts.clone())
+            .any(|p| matches!(
+                p,
+                zeron_doc::MessagePart::Input { request_id: rid, resolved: true, .. }
+                    if rid == request_id
+            )),
+        "the transcript card is resolved with the ledger"
+    );
+}
+
+/// Issue #745: a `confirm` workflow's last gate is also a generic approval
+/// card; approving it records the person's verdict and drives the same merge
+/// step the sidebar's `RecordWorkflowVerdict` does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirm_gate_is_an_approval_card_that_merges_and_finishes() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the approved proposal is merged"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    let proposing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(certified["run"]["stage"], "merge-proposal", "{certified}");
+
+    let card = rig
+        .rpc(
+            methods::LIST_INPUT_REQUESTS,
+            json!({ "chatId": chat }),
+        )
+        .await
+        .expect("list cards")["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "workflow_confirm" && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str())
+        .cloned()
+        .expect("a workflow_confirm card");
+    assert_eq!(card["requiresHuman"], true, "{card}");
+    assert_eq!(card["metadata"]["consumer"]["stage"], "merge-proposal", "{card}");
+    let card_chat = card["chatId"].as_str().expect("chat id").to_string();
+    let request_id = card["id"].as_str().expect("request id").to_string();
+    let question_id = card["questions"][0]["id"].as_str().expect("question id").to_string();
+
+    let before = rig.forge.requests().len();
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": card_chat,
+            "requestId": request_id,
+            "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+        }),
+    )
+    .await
+    .expect("person approves the confirm card");
+    rig.wait_for("the confirm to merge and finish", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| run.stage == "done")
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "done");
+    let person = run
+        .verdicts
+        .iter()
+        .rev()
+        .find(|v| v.is_person())
+        .expect("a person verdict");
+    assert_eq!(person.stage, "merge-proposal");
+    assert_eq!(person.verdict, zeron_proto::Verdict::Advance);
+    assert!(
+        rig.forge.merges().iter().any(|url| url.ends_with("/pull/1")),
+        "the person's approval drove the merge step: {:?}",
+        rig.forge.merges()
+    );
+    assert!(rig.forge.requests().len() > before);
+    let row = rig
+        .core
+        .doc_host
+        .input_ledger()
+        .unwrap()
+        .get(&request_id, chrono::Utc::now().timestamp_millis())
+        .unwrap()
+        .expect("the card row");
+    assert_eq!(row.status, zeron_proto::InputRequestStatus::Approved);
+    assert_eq!(row.answered_by.as_ref().map(|a| a.kind.as_str()), Some("human"));
+}

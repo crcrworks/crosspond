@@ -2,7 +2,10 @@
 //! before what its [`AccessMode`] does not cover; every driver asks the same
 //! way — a yes/no question through [`crate::RunControls::request_input`] —
 //! so an approval reads alike whichever agent raised it.
-use zeron_proto::{AccessMode, UserInputAnswer, UserInputQuestion};
+use zeron_proto::{
+    AccessMode, InputAction, InputRequestMetadata, InputTarget, UserInputAnswer, UserInputKind,
+    UserInputQuestion,
+};
 
 pub const ALLOW: &str = "Yes";
 pub const DENY: &str = "No";
@@ -30,15 +33,34 @@ pub fn allowed_without_asking(access: AccessMode, action: Action) -> bool {
 /// A yes/no approval question: `header` names the kind ("Approve command"),
 /// `question` says what and ends asking ("… Allow it?").
 pub fn question(header: impl Into<String>, question: impl Into<String>) -> UserInputQuestion {
+    let header = header.into();
+    let title = match header.as_str() {
+        "Approve command" => "Run this command?",
+        "Approve file change" => "Make this change?",
+        "Approve plan" => "Start implementing this plan?",
+        "Approve access" => "Allow this access?",
+        _ => "Allow this?",
+    };
     UserInputQuestion {
         note: None,
         id: uuid::Uuid::new_v4().to_string(),
-        header: header.into(),
+        header,
         question: question.into(),
         options: vec![ALLOW.into(), DENY.into()],
         multi_select: false,
         prefill: None,
         multiline: false,
+        kind: UserInputKind::Approval,
+        metadata: Some(InputRequestMetadata {
+            requires_human: true,
+            title: Some(title.into()),
+            actions: vec![
+                InputAction::new("allow_once", "Allow once", "approve"),
+                InputAction::new("allow_always", "Always allow", "approve"),
+                InputAction::new("deny", "Deny", "deny"),
+            ],
+            ..Default::default()
+        }),
     }
 }
 
@@ -54,39 +76,55 @@ pub fn approved(question: &UserInputQuestion, answers: &[UserInputAnswer]) -> bo
 /// "`agent` wants to run `command`. Allow it?"
 pub fn command(agent: &str, command: &str) -> UserInputQuestion {
     let command = command.trim();
-    question(
+    let mut q = question(
         "Approve command",
         if command.is_empty() {
             format!("{agent} wants to run a command. Allow it?")
         } else {
             format!("{agent} wants to run `{command}`. Allow it?")
         },
-    )
+    );
+    if let Some(m) = q.metadata.as_mut() {
+        m.command = (!command.is_empty()).then(|| command.to_owned());
+        m.target = Some(InputTarget::new("command", command));
+    }
+    q
 }
 
 /// "`agent` wants to modify a, b. Allow it?"
 pub fn edit(agent: &str, paths: &[&str]) -> UserInputQuestion {
-    question(
+    let mut q = question(
         "Approve file change",
         if paths.is_empty() {
             format!("{agent} wants to modify files. Allow it?")
         } else {
             format!("{agent} wants to modify {}. Allow it?", paths.join(", "))
         },
-    )
+    );
+    if let Some(m) = q.metadata.as_mut() {
+        let target = paths.join(", ");
+        m.command = (!target.is_empty()).then(|| target.clone());
+        m.target = Some(InputTarget::new("file", target));
+    }
+    q
 }
 
 /// "`agent` wants to use `tool`. Allow it?", with what it says it is for.
 pub fn tool(agent: &str, tool: &str, detail: Option<&str>) -> UserInputQuestion {
-    let detail = detail
-        .map(str::trim)
-        .filter(|d| !d.is_empty())
-        .map(|d| format!(" ({d})"))
-        .unwrap_or_default();
-    question(
+    let raw_detail = detail.map(str::trim).filter(|d| !d.is_empty());
+    let detail = raw_detail.map(|d| format!(" ({d})")).unwrap_or_default();
+    let mut q = question(
         "Approve tool",
         format!("{agent} wants to use {tool}{detail}. Allow it?"),
-    )
+    );
+    if let Some(m) = q.metadata.as_mut() {
+        m.target = Some(InputTarget::new("tool", tool));
+        m.command = Some(tool.into());
+        if let Some(d) = raw_detail {
+            m.reason = Some(d.into());
+        }
+    }
+    q
 }
 
 #[cfg(test)]

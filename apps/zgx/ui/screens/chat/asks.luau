@@ -22,6 +22,10 @@ local T = require("@ds/transcript")
 
 local M = {}
 
+-- Which pending card in a chat is on the composer, by chat id (issue #745):
+-- a chat with several cards answers them one at a time.
+local picked_by_chat = ui.state("chat_ask_pick", {} :: { [string]: number })
+
 -- A queued message edited in a chat's composer, by whichever composer shows
 -- that chat: `text` its draft, `editing` which message and the draft it set
 -- aside (put back as the edit ends), `focus` gives it the keys, `say` a
@@ -135,9 +139,48 @@ export type Bind = {
 }
 
 function M.bind(b: Bind): { [string]: any }
-	local ask = ui.computed(function(): store.Ask?
+	-- Which of a chat's pending asks is on the composer (issue #745: a chat
+	-- may have several at once; they are answered one at a time).
+	local function ask_list(): { any }
 		local s = b.session()
-		return if s then s.ask else nil
+		local list = if s and type(s.asks) == "table" then s.asks else nil
+		if list and #list > 0 then
+			return list
+		end
+		local a = if s then s.ask else nil
+		return if a then { a } else {}
+	end
+	local function picked_index(): number
+		local id = b.id() or ""
+		return picked_by_chat:get()[id] or 0
+	end
+	local function set_picked_index(index: number)
+		local id = b.id() or ""
+		local now = table.clone(picked_by_chat:peek())
+		now[id] = index
+		picked_by_chat:set(now)
+	end
+	local ask = ui.computed(function(): store.Ask?
+		local list = ask_list()
+		if #list == 0 then
+			return nil
+		end
+		local i = (picked_index() % #list) + 1
+		return list[i]
+	end)
+	local ask_counts = ui.computed(function(): any
+		local s = b.session()
+		if s and type(s.ask_counts) == "table" then
+			return s.ask_counts
+		end
+		local list = ask_list()
+		local approvals = 0
+		for _, a in list do
+			if a.kind == "approval" then
+				approvals += 1
+			end
+		end
+		return { total = #list, approvals = approvals, questions = #list - approvals }
 	end)
 	local question = ui.computed(function(): any
 		local a = ask:get()
@@ -209,8 +252,25 @@ function M.bind(b: Bind): { [string]: any }
 				b.chosen:set(now)
 			end, function() end)
 		end),
-		-- (The engine allows once, each time it's asked.)
-		can_always = false,
+		-- "Always allow" is offered only for a structured tool/command
+		-- approval whose metadata says it can be granted (issue #745).
+		can_always = function(): boolean
+			local a = approval:peek()
+			return a ~= nil and a.can_always == true
+		end,
+		ask_counts = ask_counts,
+		on_prev_ask = function()
+			local list = ask_list()
+			if #list > 1 then
+				set_picked_index((picked_index() - 1) % #list)
+			end
+		end,
+		on_next_ask = function()
+			local list = ask_list()
+			if #list > 1 then
+				set_picked_index((picked_index() + 1) % #list)
+			end
+		end,
 		on_approve = function(scope: string)
 			local id, a = b.id(), ask:peek()
 			if id and a then

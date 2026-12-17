@@ -2718,6 +2718,12 @@ pub struct WorkflowAttention {
     /// is unspent (issue #339), so whose wait it is has to be on the record.
     #[serde(default)]
     pub for_person: bool,
+    /// The durable input/approval ledger card this wait is shown on (issue
+    /// #745). The attention row stays the workflow's navigation/task mark; the
+    /// ledger row is the decision's state, so the sidebar can point at one card
+    /// instead of keeping a second answer state of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     pub at: DateTime<Utc>,
 }
 

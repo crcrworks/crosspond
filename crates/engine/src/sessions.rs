@@ -30,7 +30,8 @@ use zeron_doc::{
 };
 use zeron_harness::{CancellationToken, Harness, RunControls, SteerMessage, TurnControl};
 use zeron_proto::{
-    AgentEvent, DoneStatus, HarnessId, RunRequest, Session, SessionStatus, UserInputAnswer,
+    AgentEvent, DoneStatus, HarnessId, InputActor, InputGrantSpec, InputRequestRecord,
+    InputRequestMetadata, RunRequest, Session, SessionStatus, UserInputAnswer,
     UserInputQuestion,
 };
 use zeron_proto::collaboration::TurnFailureKind;
@@ -64,6 +65,18 @@ pub enum SteerOutcome {
 }
 
 type PendingInputs = Arc<Mutex<HashMap<String, oneshot::Sender<Vec<UserInputAnswer>>>>>;
+
+/// What resolving a `RespondInput` did (issue #745): a live run took the
+/// answer, the durable ledger resolved a request whose run is gone, or the
+/// request was unknown/rejected. The doc host owns the transcript sync and the
+/// orphan-turn fallback from the same answer.
+#[derive(Debug, Clone)]
+pub enum RespondInputOutcome {
+    Live(Option<InputRequestRecord>),
+    LedgerOnly(InputRequestRecord),
+    Unknown,
+    Rejected(String),
+}
 
 /// A harness-native session id plus the cwd it was created under. Harness
 /// session stores are cwd-scoped (claude keys conversations by project
@@ -1871,15 +1884,81 @@ impl SessionsEngine {
         let (engine_tx, engine_rx) = mpsc::unbounded_channel::<AgentEvent>();
         let pending_inputs: PendingInputs = Arc::new(Mutex::new(HashMap::new()));
 
-        // Input bridge: the harness asks questions; we mint the request id, park the
-        // resolver for `respond_input`, and surface the event through the run pipeline.
+        // Input bridge: the harness asks questions; we mint the request id,
+        // register it in the durable ledger (issue #745), park the resolver
+        // for `respond_input`, and surface the event through the run pipeline.
         let request_input = {
             let pending = pending_inputs.clone();
             let engine_tx = engine_tx.clone();
-            Box::new(move |questions: Vec<UserInputQuestion>| {
+            let ledger = self.inner.doc_host().and_then(|h| h.input_ledger());
+            let source_chat = chat_id.to_string();
+            let source_run = run_id.clone();
+            let source_info = {
+                let host = self.inner.doc_host();
+                let row = host
+                    .as_ref()
+                    .and_then(|h| h.workspace())
+                    .and_then(|ws| ws.chat(chat_id).ok().flatten());
+                (row.as_ref().and_then(|c| c.parent_chat_id.clone()), row.and_then(|c| c.bot_id))
+            };
+            Box::new(move |mut questions: Vec<UserInputQuestion>| {
                 let (mut tx, rx) = oneshot::channel();
                 let (answer_tx, answer_rx) = oneshot::channel();
                 let request_id = new_id();
+                let now = crate::now_ms();
+                let stamp = InputRequestMetadata {
+                    source_chat_id: Some(source_chat.clone()),
+                    source_run_id: Some(source_run.clone()),
+                    source_bot_id: source_info.1.clone(),
+                    parent_chat_id: source_info.0.clone(),
+                    ..Default::default()
+                };
+                crate::input_ledger::stamp_questions(&mut questions, &stamp);
+                let expires_at = now + crate::input_ledger::DEFAULT_INPUT_TTL_MS;
+                for q in questions.iter_mut() {
+                    if let Some(meta) = q.metadata.as_mut()
+                        && meta.expires_at.is_none()
+                    {
+                        meta.expires_at = Some(expires_at);
+                    }
+                }
+                let mut record = crate::input_ledger::record_from_questions(
+                    request_id.clone(),
+                    source_chat.clone(),
+                    Some(source_run.clone()),
+                    source_info.0.clone(),
+                    source_info.1.clone(),
+                    questions.clone(),
+                    now,
+                );
+                let mut auto_answers = None;
+                if let Some(ledger) = &ledger {
+                    record.chat_id = source_chat.clone();
+                    record.created_at = now;
+                    match ledger.register(record, now) {
+                        Ok((_, Some(answers))) => auto_answers = Some(answers),
+                        Ok((_, None)) => {}
+                        Err(err) => {
+                            tracing::warn!(chat = %source_chat, request = %request_id, %err,
+                                "input request could not be registered in the ledger");
+                        }
+                    }
+                }
+                if let Some(answers) = auto_answers {
+                    // A human-issued "Always allow" grant already covers it:
+                    // surface the card, mark it resolved, and hand the harness
+                    // its answer without parking a resolver.
+                    let _ = engine_tx.send(AgentEvent::InputRequested {
+                        request_id: request_id.clone(),
+                        questions,
+                    });
+                    let _ = engine_tx.send(AgentEvent::InputResolved {
+                        request_id,
+                        answers: Some(answers.clone()),
+                    });
+                    let _ = tx.send(answers);
+                    return rx;
+                }
                 lock(&pending).insert(request_id.clone(), answer_tx);
                 let _ = engine_tx.send(AgentEvent::InputRequested {
                     request_id: request_id.clone(),
@@ -1887,12 +1966,23 @@ impl SessionsEngine {
                 });
                 let pending = pending.clone();
                 let engine_tx = engine_tx.clone();
+                let ledger = ledger.clone();
+                let source_chat = source_chat.clone();
+                let source_run = source_run.clone();
                 tokio::spawn(async move {
                     tokio::select! {
                         // A dropped resolver stays an error for the harness, as before.
                         answer = answer_rx => if let Ok(answer) = answer { let _ = tx.send(answer); },
                         _ = tx.closed() => {
                             lock(&pending).remove(&request_id);
+                            if let Some(ledger) = &ledger {
+                                let _ = ledger.cancel(
+                                    &request_id,
+                                    InputActor::system(),
+                                    crate::now_ms(),
+                                );
+                            }
+                            let _ = (&source_chat, &source_run);
                             // The run stopped waiting: closed unanswered.
                             let _ = engine_tx.send(AgentEvent::InputResolved {
                                 request_id,
@@ -2681,31 +2771,105 @@ impl SessionsEngine {
             .is_some_and(|h| h.engine_tx.send(event).is_ok())
     }
 
-    /// Resolve a pending `request_input` question set. Empty `answers` close
-    /// it unanswered — the harness answers with its own decline. Returns
-    /// `false` when no such request is pending (unknown id, or the run
-    /// already settled).
+    /// Resolve a pending `request_input` question set as the person (the
+    /// adapter tests' direct path). Empty `answers` close it unanswered — the
+    /// harness answers with its own decline. Returns `false` when no such
+    /// request is pending (unknown id, or the run already settled).
     pub fn respond_input(
         &self,
         chat_id: &str,
         request_id: &str,
         answers: Vec<UserInputAnswer>,
     ) -> Result<bool, EngineError> {
+        let actor = InputActor::human(None, "direct");
+        match self.respond_input_as(chat_id, request_id, answers, actor, None)? {
+            RespondInputOutcome::Live(_) => Ok(true),
+            _ => Ok(false),
+        }
+    }
+
+    /// Resolve a request through the durable ledger and, when its run is
+    /// still waiting, deliver the answer into the live resolver. The ledger
+    /// is the authority on permissions (human-only, self-approval), state
+    /// (already-resolved/unknown refused), answerer and timestamp; the
+    /// transcript is synced by the caller from the same result.
+    pub fn respond_input_as(
+        &self,
+        chat_id: &str,
+        request_id: &str,
+        answers: Vec<UserInputAnswer>,
+        actor: InputActor,
+        grant: Option<InputGrantSpec>,
+    ) -> Result<RespondInputOutcome, EngineError> {
+        let now = crate::now_ms();
+        let doc_host = self.inner.doc_host();
+        let ledger = doc_host
+            .as_ref()
+            .and_then(|h| h.input_ledger());
+        let mut resolved = None;
+        let mut target_chat = chat_id.to_string();
+        if let Some(ledger) = &ledger {
+            match ledger.get(request_id, now) {
+                Ok(Some(row)) => {
+                    // A parent conversation may answer a descendant's card
+                    // (issue #745 §5): the ledger resolves the source chat's
+                    // row, and the answer reaches the source run there.
+                    let related = row.chat_id == chat_id || {
+                        let Some(host) = doc_host.as_ref() else {
+                            return Ok(RespondInputOutcome::Unknown);
+                        };
+                        let Some(ws) = host.workspace() else {
+                            return Ok(RespondInputOutcome::Unknown);
+                        };
+                        let rows: Vec<(String, Option<String>)> = ws
+                            .read_chats()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|chat| (chat.id, chat.parent_chat_id))
+                            .collect();
+                        crate::input_ledger::subtree(chat_id, &rows).contains(&row.chat_id)
+                    };
+                    if !related {
+                        return Ok(RespondInputOutcome::Unknown);
+                    }
+                    target_chat = row.chat_id.clone();
+                    match ledger.resolve(request_id, answers.clone(), actor, grant, now) {
+                        Ok(row) => resolved = Some(row),
+                        Err(crate::input_ledger::LedgerError::NotFound) => {}
+                        Err(crate::input_ledger::LedgerError::AlreadyResolved(status)) => {
+                            return Ok(RespondInputOutcome::Rejected(format!(
+                                "input request is already {}",
+                                status.as_str()
+                            )));
+                        }
+                        Err(err) => return Ok(RespondInputOutcome::Rejected(err.to_string())),
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    return Ok(RespondInputOutcome::Rejected(err.to_string()));
+                }
+            }
+        }
         let target = lock(&self.inner.runs)
-            .get(chat_id)
+            .get(&target_chat)
             .map(|h| (h.pending_inputs.clone(), h.engine_tx.clone()));
-        let Some((pending, engine_tx)) = target else {
-            return Ok(false);
-        };
-        let Some(resolver) = lock(&pending).remove(request_id) else {
-            return Ok(false);
-        };
-        let _ = resolver.send(answers.clone());
-        let _ = engine_tx.send(AgentEvent::InputResolved {
-            request_id: request_id.to_string(),
-            answers: Some(answers),
-        });
-        Ok(true)
+        if let Some((pending, engine_tx)) = target
+            && let Some(resolver) = lock(&pending).remove(request_id)
+        {
+            let _ = resolver.send(answers.clone());
+            let _ = engine_tx.send(AgentEvent::InputResolved {
+                request_id: request_id.to_string(),
+                answers: Some(answers),
+            });
+            return Ok(RespondInputOutcome::Live(resolved));
+        }
+        if let Some(row) = resolved {
+            return Ok(RespondInputOutcome::LedgerOnly(row));
+        }
+        // A row that exists but was not pending was refused above; an unknown
+        // id with no live resolver is a stale/buggy answer.
+        Ok(RespondInputOutcome::Unknown)
     }
 
     /// Boot recovery has a revival of this chat on its way.
@@ -7664,7 +7828,12 @@ async fn drive_run(
             let pending = lock(&inner.runs)
                 .get(&chat_id)
                 .map(|h| h.pending_inputs.clone());
-            let known = pending.is_some_and(|p| lock(&p).contains_key(request_id));
+            let known = pending.is_some_and(|p| lock(&p).contains_key(request_id))
+                || inner
+                    .doc_host()
+                    .and_then(|h| h.input_ledger())
+                    .and_then(|l| l.get(request_id, crate::now_ms()).ok().flatten())
+                    .is_some_and(|row| row.chat_id == chat_id);
             if !known {
                 tracing::warn!(
                     chat = %chat_id,
@@ -8185,6 +8354,17 @@ async fn drive_run(
         }
 
         if let AgentEvent::Done { status, .. } = &event {
+            // The run ended normally: any request it still had open is
+            // cancelled in the durable ledger (a crashed run never reaches
+            // this, so its ledger row stays pending across a restart).
+            if let Some(ledger) = inner.doc_host().and_then(|h| h.input_ledger()) {
+                let _ = ledger.cancel_for_run(
+                    &chat_id,
+                    &run_id,
+                    InputActor::system(),
+                    crate::now_ms(),
+                );
+            }
             // A question still pending at turn end can never be legitimately
             // answered (its turn is over): drain the resolvers NOW, or a late
             // `respond_input` finds one, emits InputResolved, and un-parks

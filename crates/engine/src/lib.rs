@@ -64,6 +64,7 @@ pub mod commitments;
 pub mod credentials;
 pub mod deferred;
 pub mod delegation;
+pub mod input_ledger;
 pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
@@ -698,6 +699,8 @@ impl EngineCore {
         // ledger is the only record of that which outlives the restart.
         let workflows = workflows::WorkflowStore::open(profile.store_root());
         doc_host.set_workflows(workflows);
+        let input_ledger = input_ledger::InputLedger::open(profile.store_root());
+        doc_host.set_input_ledger(input_ledger);
         // Recovering clears the journals' marks of what to resume, which a
         // rollback doesn't restore: it waits with all other new work.
         if !holds_work {
@@ -1313,7 +1316,18 @@ impl EngineCore {
         rpc = rpc
             .with_settings_dir(self.repos.data_dir().to_path_buf(), hosts_file)
             .with_viewer(self.viewer());
-        Arc::new(rpc)
+        let rpc = Arc::new(rpc);
+        {
+            let rpc = rpc.clone();
+            self.doc_host
+                .set_workflow_input_resolver(Arc::new(move |run, verdict, reason| {
+                    let rpc = rpc.clone();
+                    Box::pin(async move {
+                        rpc.resolve_workflow_input(&run, &verdict, &reason).await
+                    })
+                }));
+        }
+        rpc
     }
 
     /// Revoke every account-scoped transport before any slower graceful

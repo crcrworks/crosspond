@@ -455,6 +455,7 @@ impl From<&zc::ComposerState> for ComposerState {
                         multi_select: q.multi_select,
                         prefill: q.prefill.clone(),
                         multiline: q.multiline,
+                        ..Default::default()
                     })
                     .collect(),
             }),

@@ -874,6 +874,7 @@ impl Runner {
                 multi_select: q["selection"]["mode"] == "multiple",
                 prefill: None,
                 multiline: false,
+                ..Default::default()
             })
             .collect();
         let answers = (input)(questions.clone());
@@ -1067,6 +1068,7 @@ mod tests {
             multi_select: multi,
             prefill: None,
             multiline: false,
+            ..Default::default()
         }
     }
 

@@ -3839,9 +3839,39 @@ impl WorkflowStore {
                 stage,
                 reason,
                 for_person,
+                request_id: None,
                 at: now,
             });
             run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// Link the person-wait row to the generic approval card that carries
+    /// the decision (issue #745), so the sidebar's attention and the ledger
+    /// name the same request rather than keeping two independent truths.
+    pub fn link_attention_request(
+        &self,
+        id: &str,
+        stage: &str,
+        request_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let stage = stage.trim().to_string();
+        let request_id = request_id.to_string();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            if let Some(attention) = run.attention.as_mut()
+                && attention.stage.eq_ignore_ascii_case(&stage)
+            {
+                attention.request_id = Some(request_id);
+                run.updated_at = now;
+            }
             Ok(run.clone())
         })
     }

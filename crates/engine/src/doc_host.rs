@@ -449,6 +449,23 @@ struct DocHostInner {
     /// skill-driven procedure — its stage, its loop counts and its frozen
     /// acceptance criteria (issue #46, ADR 0021).
     workflows: OnceLock<crate::workflows::WorkflowStore>,
+    /// Durable input/approval request ledger and "Always allow" grants (issue
+    /// #745): outlives the run and engine restarts, independent of the
+    /// transcript that displays it.
+    input_ledger: OnceLock<crate::input_ledger::InputLedger>,
+    /// The workflow consumer a resolved workflow approval card is handed to
+    /// (issue #745): the engine wires the RPC service's person-verdict path
+    /// here, so a card resolves through the same `RecordWorkflowVerdict` /
+    /// `check_confirm` / `check_move` route as the sidebar.
+    workflow_input_resolver: Mutex<
+        Option<
+            Arc<
+                dyn Fn(String, String, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+                    + Send
+                    + Sync,
+            >,
+        >,
+    >,
     /// Tasks (engine assembly): the durable containers a bot groups its threads
     /// into — pure data, with a workflow attachment at most (issue #47, ADR
     /// 0022).
@@ -1703,6 +1720,8 @@ impl DocHost {
                 commitments: OnceLock::new(),
                 reply_expectations: OnceLock::new(),
                 workflows: OnceLock::new(),
+                input_ledger: OnceLock::new(),
+                workflow_input_resolver: Mutex::new(None),
                 task_ledger: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
@@ -2217,6 +2236,307 @@ impl DocHost {
     /// The workflow ledger, when this assembly has one.
     pub fn workflows(&self) -> Option<crate::workflows::WorkflowStore> {
         self.inner.workflows.get().cloned()
+    }
+
+    /// Wire the durable input/approval ledger (engine assembly).
+    pub fn set_input_ledger(&self, ledger: crate::input_ledger::InputLedger) {
+        let _ = self.inner.input_ledger.set(ledger);
+    }
+
+    /// The input/approval ledger, when this assembly has one.
+    pub fn input_ledger(&self) -> Option<crate::input_ledger::InputLedger> {
+        self.inner.input_ledger.get().cloned()
+    }
+
+    /// Wire the workflow approval-card consumer (engine RPC assembly).
+    pub fn set_workflow_input_resolver(
+        &self,
+        resolver: Arc<
+            dyn Fn(String, String, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
+                + Send
+                + Sync,
+        >,
+    ) {
+        *lock(&self.inner.workflow_input_resolver) = Some(resolver);
+    }
+
+    /// Pending (or all) input requests visible from `chat_id` — its own plus
+    /// every descendant thread when `descendants` is true (issue #745). With
+    /// no `chat_id`, every pending request in the ledger.
+    pub fn list_input_requests(
+        &self,
+        chat_id: Option<&str>,
+        descendants: bool,
+        include_resolved: bool,
+    ) -> Result<Vec<zeron_proto::InputRequestRecord>, EngineError> {
+        let Some(ledger) = self.input_ledger() else {
+            // Bare doc-host tests without the ledger: derive the open parts
+            // from the chat's transcript so older paths still see them.
+            let Some(chat_id) = chat_id else {
+                return Ok(Vec::new());
+            };
+            let handle = self.open(chat_id)?;
+            let entries = handle.doc.read_entries_shared()?;
+            let mut out = Vec::new();
+            for entry in entries.iter() {
+                for part in entry.parts.iter() {
+                    if let MessagePart::Input {
+                        request_id,
+                        questions,
+                        resolved,
+                        answers,
+                        ..
+                    } = part
+                    {
+                        if include_resolved || !*resolved {
+                            let now = now_ms();
+                            out.push(crate::input_ledger::record_from_questions(
+                                request_id.clone(),
+                                chat_id.to_string(),
+                                None,
+                                None,
+                                None,
+                                questions.clone(),
+                                entry.created_at,
+                            ));
+                            let _ = now;
+                            if let Some(row) = out.last_mut() {
+                                row.status = if *resolved {
+                                    zeron_proto::InputRequestStatus::Answered
+                                } else {
+                                    zeron_proto::InputRequestStatus::Pending
+                                };
+                                row.answers = answers.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(out);
+        };
+        let now = now_ms();
+        // A request whose source chat was archived or deleted must not wait
+        // forever: cancel it before listing (the ledger keeps the cancelled
+        // row for audit; the transcript, when it still exists, is stamped).
+        if let Some(ws) = self.workspace()
+            && let Ok(chats) = ws.read_chats()
+        {
+            let by_id: std::collections::HashMap<String, bool> = chats
+                .into_iter()
+                .map(|chat| (chat.id, chat.archived))
+                .collect();
+            if let Ok(pending) = ledger.list(None, true, now) {
+                for row in pending {
+                    let gone = by_id.get(&row.chat_id).is_none_or(|archived| *archived);
+                    if gone
+                        && ledger
+                            .cancel(&row.id, zeron_proto::InputActor::system(), now)
+                            .is_ok()
+                    {
+                        let _ = self.resolve_input_part(&row.chat_id, &row.id, &[]);
+                    }
+                }
+            }
+        }
+        let scope = match chat_id {
+            Some(chat_id) => {
+                let mut ids = std::collections::HashSet::new();
+                ids.insert(chat_id.to_string());
+                if descendants && let Some(ws) = self.workspace() {
+                    let rows: Vec<(String, Option<String>)> = ws
+                        .read_chats()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|chat| (chat.id, chat.parent_chat_id))
+                        .collect();
+                    ids.extend(crate::input_ledger::subtree(chat_id, &rows));
+                }
+                Some(ids)
+            }
+            None => None,
+        };
+        ledger
+            .list(scope.as_ref(), !include_resolved, now)
+            .map_err(|err| EngineError::Other(err.to_string()))
+    }
+
+    /// Record an input/approval card directly in a chat's transcript (for a
+    /// ledger-only request such as a workflow gate) and resolve it later in
+    /// step with the ledger.
+    pub fn emit_input_request(
+        &self,
+        chat_id: &str,
+        record: &zeron_proto::InputRequestRecord,
+    ) -> Result<(), EngineError> {
+        let handle = self.open(chat_id)?;
+        handle.doc.append_input_request(
+            &record.id,
+            record.questions.clone(),
+            record.created_at,
+            &self.inner.config.device_id,
+        )?;
+        self.kick_drains();
+        Ok(())
+    }
+
+    /// Keep a transcript card in step with a ledger resolution made outside
+    /// the live run bridge (or after the run died).
+    pub fn resolve_input_part(
+        &self,
+        chat_id: &str,
+        request_id: &str,
+        answers: &[zeron_proto::UserInputAnswer],
+    ) -> Result<bool, EngineError> {
+        let handle = self.open(chat_id)?;
+        Ok(handle.doc.resolve_input(request_id, answers)?)
+    }
+
+    /// Resolve workflow cards for a run/stage when the sidebar's
+    /// `RecordWorkflowVerdict` (or a merged pull request) settles the same
+    /// question: the ledger row and its transcript part close together, so
+    /// neither surface shows a stale card.
+    pub fn close_workflow_input_requests(
+        &self,
+        run_id: &str,
+        stage: &str,
+        verdict: &str,
+        actor: zeron_proto::InputActor,
+    ) {
+        let Some(ledger) = self.input_ledger() else {
+            return;
+        };
+        let now = now_ms();
+        let Ok(rows) = ledger.list(None, true, now) else {
+            return;
+        };
+        let status = match verdict {
+            "advance" => zeron_proto::InputRequestStatus::Approved,
+            "loopBack" => zeron_proto::InputRequestStatus::Denied,
+            "escalate" => zeron_proto::InputRequestStatus::Answered,
+            _ => zeron_proto::InputRequestStatus::Answered,
+        };
+        let label = match verdict {
+            "advance" => "Yes",
+            "loopBack" => "No",
+            other => other,
+        };
+        for row in rows {
+            let same_consumer = row
+                .metadata
+                .consumer
+                .as_ref()
+                .and_then(|c| c.get("workflowRunId"))
+                .and_then(|v| v.as_str())
+                == Some(run_id)
+                && row
+                    .metadata
+                    .consumer
+                    .as_ref()
+                    .and_then(|c| c.get("stage"))
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|s| s == stage);
+            if !same_consumer {
+                continue;
+            }
+            let answers: Vec<zeron_proto::UserInputAnswer> = row
+                .questions
+                .iter()
+                .map(|q| zeron_proto::UserInputAnswer {
+                    question_id: q.id.clone(),
+                    labels: vec![label.to_string()],
+                })
+                .collect();
+            if ledger
+                .close_external(&row.id, status, answers.clone(), actor.clone(), now)
+                .is_ok()
+            {
+                let _ = self.resolve_input_part(&row.chat_id, &row.id, &answers);
+            }
+        }
+    }
+
+    /// Hand a resolved workflow approval card to the RPC service's person
+    /// verdict path. The verdict word is `advance`/`loopBack`/`escalate`.
+    async fn consume_input_request(
+        &self,
+        row: &zeron_proto::InputRequestRecord,
+    ) -> Result<(), String> {
+        let Some(consumer) = row.metadata.consumer.as_ref() else {
+            return Ok(());
+        };
+        let Some(run_id) = consumer.get("workflowRunId").and_then(|v| v.as_str()) else {
+            return Ok(());
+        };
+        let answers = row.answers.clone().unwrap_or_default();
+        let labels: Vec<String> = answers
+            .iter()
+            .flat_map(|a| a.labels.iter())
+            .map(|l| l.trim().to_ascii_lowercase())
+            .collect();
+        let verdict = match row.kind {
+            zeron_proto::UserInputKind::WorkflowConfirm
+            | zeron_proto::UserInputKind::WorkflowEscalate
+            | zeron_proto::UserInputKind::WorkflowForceAdvance => {
+                if let Some(explicit) = labels.iter().find_map(|l| match l.as_str() {
+                    "advance" | "loopback" | "loop_back" | "escalate" => Some(match l.as_str() {
+                        "advance" => "advance",
+                        "escalate" => "escalate",
+                        _ => "loopBack",
+                    }),
+                    _ => None,
+                }) {
+                    explicit.to_string()
+                } else if matches!(
+                    row.status,
+                    zeron_proto::InputRequestStatus::Approved
+                ) {
+                    "advance".into()
+                } else if matches!(
+                    row.status,
+                    zeron_proto::InputRequestStatus::Denied
+                ) {
+                    "loopBack".into()
+                } else {
+                    "escalate".into()
+                }
+            }
+            _ => return Ok(()),
+        };
+        let picked = labels.join(", ");
+        let reason = if picked.is_empty() {
+            format!("the person answered the approval card with `{verdict}`")
+        } else {
+            format!("the person answered the approval card (`{picked}`)")
+        };
+        let resolver = lock(&self.inner.workflow_input_resolver).clone();
+        let Some(resolver) = resolver else {
+            // No RPC hook yet (bare host): still record the person's verdict
+            // in the workflow ledger so the state is durable.
+            if let Some(store) = self.workflows() {
+                let verdict_word = match verdict.as_str() {
+                    "advance" => zeron_proto::Verdict::Advance,
+                    "loopBack" => zeron_proto::Verdict::LoopBack,
+                    _ => zeron_proto::Verdict::Escalate,
+                };
+                let thread = None;
+                if let Some(run) = store.get(run_id) {
+                    let _ = store.record_verdict(
+                        &run.id,
+                        verdict_word,
+                        None,
+                        &reason,
+                        &[],
+                        &[],
+                        "person",
+                        thread,
+                        None,
+                        chrono::Utc::now(),
+                    );
+                }
+            }
+            return Ok(());
+        };
+        resolver(run_id.to_string(), verdict, reason).await
     }
 
     /// Wire the task ledger (engine assembly): `StartTask` writes to it, and
@@ -8529,16 +8849,94 @@ impl DocHost {
             SessionCommandPayload::RespondInput {
                 request_id,
                 answers,
+                actor,
+                grant,
             } => {
-                if sessions.respond_input(chat_id, request_id, answers.clone())? {
-                    return Ok((SessionCommandStatus::Applied, None));
+                let actor = actor.clone().unwrap_or_else(|| {
+                    zeron_proto::InputActor::human(
+                        Some(self.inner.config.device_id.clone()),
+                        "command",
+                    )
+                });
+                let outcome = sessions.respond_input_as(
+                    chat_id,
+                    request_id,
+                    answers.clone(),
+                    actor,
+                    grant.clone(),
+                )?;
+                match outcome {
+                    crate::sessions::RespondInputOutcome::Live(_) => {
+                        return Ok((SessionCommandStatus::Applied, None));
+                    }
+                    crate::sessions::RespondInputOutcome::Rejected(why) => {
+                        return Ok((SessionCommandStatus::Rejected, Some(why)));
+                    }
+                    crate::sessions::RespondInputOutcome::LedgerOnly(row) => {
+                        // The ledger resolved it, but its run is gone (or it
+                        // was a ledger-only card such as a workflow gate):
+                        // stamp the transcript part and hand the result to
+                        // the consumer / orphan-turn fallback.
+                        let source_chat = row.chat_id.clone();
+                        if let Err(err) =
+                            self.resolve_input_part(&source_chat, request_id, &answers)
+                        {
+                            tracing::warn!(chat = %source_chat, request = %request_id, error = %err,
+                                "resolved input transcript part could not be stamped");
+                        }
+                        if let Err(err) = self.consume_input_request(&row).await {
+                            tracing::warn!(chat = %source_chat, request = %request_id, error = %err,
+                                "input request consumer failed");
+                        }
+                        if row.kind == zeron_proto::UserInputKind::Question {
+                            if answers.is_empty() {
+                                return Ok((
+                                    SessionCommandStatus::Applied,
+                                    Some("closed unanswered".into()),
+                                ));
+                            }
+                            let questions = row.questions.clone();
+                            let request = sessions
+                                .last_request(&source_chat)
+                                .or_else(|| self.request_from_chat_row(&source_chat, ""));
+                            let Some(mut request) = request else {
+                                return Ok((
+                                    SessionCommandStatus::Applied,
+                                    Some("answered (no run to resume)".into()),
+                                ));
+                            };
+                            request.prompt = respond_input_prompt(&questions, &answers);
+                            request.resume = None; // dispatch re-derives the harness session
+                            request.reply_to = None;
+                            request.attachments = Vec::new();
+                            let harness = self.harness_for_turn(&source_chat, &mut request);
+                            self.dispatch_with_source_context(
+                                sessions, &source_chat, harness, request, None,
+                            )
+                            .await?;
+                            return Ok((
+                                SessionCommandStatus::Applied,
+                                Some("answered as new turn".into()),
+                            ));
+                        }
+                        let resolution = match row.status {
+                            zeron_proto::InputRequestStatus::Denied => "denied",
+                            zeron_proto::InputRequestStatus::Approved => "approved",
+                            zeron_proto::InputRequestStatus::Cancelled => "closed unanswered",
+                            _ => row.status.as_str(),
+                        };
+                        return Ok((
+                            SessionCommandStatus::Applied,
+                            Some(resolution.to_string()),
+                        ));
+                    }
+                    crate::sessions::RespondInputOutcome::Unknown => {}
                 }
-                // No live resolver. Only a request id the doc shows as an
-                // OPEN question on a SETTLED entry gets the orphan fallback:
-                // a mismatched or already-resolved id is a stale/buggy answer
-                // and must still reject, and a still-streaming entry's
-                // question belongs to the live run (a just-consumed resolver
-                // racing a second answer must not spawn a duplicate turn).
+                // Legacy/no-ledger fallback: only a request id the doc shows
+                // as an OPEN question on a SETTLED entry gets the orphan
+                // fallback; a mismatched or already-resolved id is still
+                // rejected, and a streaming entry's question belongs to the
+                // live run.
                 let questions = handle.doc.read_entries_shared().ok().and_then(|entries| {
                     entries
                         .iter()
@@ -8574,10 +8972,7 @@ impl DocHost {
                 // The run died under the question (engine restart, crash).
                 // The question is still open in the doc and the command is
                 // durable, so honor it anyway — stamp the part resolved and
-                // deliver the answers as the next (resumed) turn, the same
-                // fallback a dead-run steer takes. The question UI stays up
-                // until the user answers (user requirement); this is what
-                // makes that answer still WORK.
+                // deliver the answers as the next (resumed) turn.
                 let request = sessions
                     .last_request(chat_id)
                     .or_else(|| self.request_from_chat_row(chat_id, ""));

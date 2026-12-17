@@ -35,7 +35,8 @@ pub use device_room::{
     serve_peer_frames,
 };
 pub use server::{
-    agent_service, serve_connection, serve_connection_as, serve_ws_listener, serve_ws_listener_scoped,
+    agent_service, serve_connection, serve_connection_as, serve_ws_listener,
+    serve_ws_listener_scoped,
 };
 
 /// RPC method names — single source of truth for both ends.
@@ -118,6 +119,25 @@ pub mod methods {
     pub const LIST_SKILLS: &str = "ListSkills";
     pub const LIST_COMMANDS: &str = "ListCommands";
     pub const QUEUE_COMMAND: &str = "QueueCommand";
+    /// `ListInputRequests {chatId?, descendants?, includeResolved?}` →
+    /// `{requests, approvals, questions}`: the durable input/approval ledger's
+    /// rows, optionally scoped to a chat and all its descendant threads.
+    pub const LIST_INPUT_REQUESTS: &str = "ListInputRequests";
+    /// Alias of `ListInputRequests` for callers that name the pending view.
+    pub const LIST_PENDING_INPUTS: &str = "ListPendingInputs";
+    /// `RespondInput {chatId, requestId, answers, grant?}` → the command id:
+    /// answer a ledger request through the same durable command path as the
+    /// composer (`QueueCommand respondInput`), with the caller stamped as the
+    /// actor by the engine (a bot/MCP caller cannot answer a person-only card).
+    pub const RESPOND_INPUT: &str = "RespondInput";
+    /// `CancelInputRequest {requestId}` → the cancelled row: cancel a pending
+    /// request (the run/consumer no longer waits on it).
+    pub const CANCEL_INPUT_REQUEST: &str = "CancelInputRequest";
+    /// `ListInputGrants {active?}` → `{grants}`: every "Always allow" grant,
+    /// including revoked and expired rows for management.
+    pub const LIST_INPUT_GRANTS: &str = "ListInputGrants";
+    /// `RevokeInputGrant {id}` → `{grant}`: revoke an "Always allow" grant.
+    pub const REVOKE_INPUT_GRANT: &str = "RevokeInputGrant";
     /// `WarmStart {chatId, request, typed}` → `{outcome}`: start (or renew) a
     /// new chat's agent before its first message, for the id the chat will
     /// be created with (engine `warm_start`).
@@ -1716,8 +1736,7 @@ pub fn local_only(method: &str) -> bool {
     matches!(
         method,
         // This device's background engine: whether it outlives its app.
-            | methods::GET_BACKGROUND_SETTINGS
-            | methods::SET_BACKGROUND_SETTINGS
+        |methods::GET_BACKGROUND_SETTINGS| methods::SET_BACKGROUND_SETTINGS
             // This host's direct-sync pairing string carries its bearer: a
             // paired peer asking through the relay would be handed the
             // credential the relay itself authenticates with.
@@ -1903,6 +1922,10 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::MUTATE
             | methods::QUEUE_MESSAGE
             | methods::QUEUE_COMMAND
+            // A bot may list pending approval cards under its own conversation
+            // (issue #745); the ledger refuses it resolving a person-only one.
+            | methods::LIST_INPUT_REQUESTS
+            | methods::LIST_PENDING_INPUTS
             // Showing the person something in the calling chat.
             | methods::PUBLISH_VISUAL
             | methods::PUBLISH_IMAGE
@@ -3068,13 +3091,10 @@ mod tests {
 
         // The shared token + `x-zeron-chat: victim` still arrives as an agent
         // with no chat: the header is never the caller's identity.
-        let spoofed = dial_with(
-            &url,
-            &tokens.agent,
-            Some((ipc_auth::CHAT_HEADER, "victim")),
-        )
-        .await;
-        let seen = spoofed.call(methods::PUBLISH_VISUAL, serde_json::json!({})).await;
+        let spoofed = dial_with(&url, &tokens.agent, Some((ipc_auth::CHAT_HEADER, "victim"))).await;
+        let seen = spoofed
+            .call(methods::PUBLISH_VISUAL, serde_json::json!({}))
+            .await;
         match seen {
             Err(RpcError::Failed(message)) => assert!(
                 message.contains("names none") || message.contains("acts on the calling chat only"),
@@ -3115,7 +3135,9 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            refused.to_string().contains("acts on the calling chat only"),
+            refused
+                .to_string()
+                .contains("acts on the calling chat only"),
             "{refused}"
         );
         // The app's full token is the person: no chat claim applies.
@@ -3151,10 +3173,9 @@ mod tests {
     async fn dial_with(url: &str, token: &str, headers: Option<(&str, &str)>) -> RpcClient {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let mut request = url.into_client_request().unwrap();
-        request.headers_mut().insert(
-            "authorization",
-            format!("Bearer {token}").parse().unwrap(),
-        );
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {token}").parse().unwrap());
         if let Some((name, value)) = headers {
             request.headers_mut().insert(
                 tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(name.as_bytes())
