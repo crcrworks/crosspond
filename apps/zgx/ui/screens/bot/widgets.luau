@@ -59,6 +59,16 @@ local function plugin_key(plugin: string, widget: string): string
 	return `plugin-{plugin}-{widget}`
 end
 
+-- When an automation next fires, in words: "in 2h", or "due now" when it is
+-- under a minute away or overdue (never "in now").
+local function next_when(at: number): string
+	local ahead = at - os.time()
+	if ahead < 60 then
+		return locale.s("automations.due_now")
+	end
+	return locale.s("automations.in", { age = status.ago(ahead) })
+end
+
 local function known_builtin(id: string): boolean
 	for _, w in CATALOG do
 		if w.id == id then
@@ -566,7 +576,7 @@ local function kpi_widget(
 			end
 		end
 		local next_word = if next_at < math.huge
-			then locale.s("automations.in", { age = status.ago(math.max(0, next_at - os.time())) })
+			then next_when(next_at)
 			else locale.s("bot_dashboard.widgets.no_next")
 
 		return {
@@ -777,7 +787,7 @@ local function automation_widget(bot: string, height: () -> number): Node
 					function(): string
 						local parts: { string } = { r.trigger }
 						if r.next > 0 then
-							local when = locale.s("automations.in", { age = status.ago(math.max(0, r.next - os.time())) })
+							local when = next_when(r.next)
 							table.insert(parts, locale.s("bot_dashboard.widgets.automation_next", { when = when }))
 						end
 						if r.lastStatus == "completed" and r.lastAt > 0 then

@@ -40,12 +40,16 @@ end
 
 -- When it next fires, exactly and in short: "Dec 3, 2026 at 07:00 (in 2h)".
 -- A row with no slot ahead (an event, or a one-shot that has run) says so
--- rather than showing a stale moment.
+-- rather than showing a stale moment. A slot under a minute away (or overdue)
+-- reads "due now" rather than the age's "in now".
 local function next_word(row: AutomationStore.Row): string
 	if row.next <= 0 then
 		return locale.s("automations.detail.no_next")
 	end
-	local ahead = math.max(0, row.next - math.max(os.time(), 0))
+	local ahead = row.next - math.max(os.time(), 0)
+	if ahead < 60 then
+		return locale.s("automations.detail.next_due_now", { at = locale.exact(row.next) })
+	end
 	return locale.s("automations.detail.next_at", {
 		at = locale.exact(row.next),
 		age = status.ago(ahead),
@@ -198,12 +202,15 @@ local function problem(row: AutomationStore.Row): Node?
 	}
 end
 
--- When it fires next ("in 2h", "in 3d"); a one-shot that has run has no next
--- slot and says what came of it instead.
+-- When it fires next ("in 2h", "in 3d", "due now"); a one-shot that has run
+-- has no next slot and says what came of it instead.
 local function when(row: AutomationStore.Row): string
 	if row.next > 0 then
 		local now = math.max(os.time(), 0)
-		local ahead = math.max(0, row.next - now)
+		local ahead = row.next - now
+		if ahead < 60 then
+			return locale.s("automations.due_now")
+		end
 		return locale.s("automations.in", { age = status.ago(ahead) })
 	end
 	if row.lastStatus == "completed" then
@@ -364,7 +371,7 @@ function M.Automations(props: Props): Node
 					ui.row {
 						items = "center",
 						gap = "$zeron.space.tight",
-						Icon { name = if r.paused then "action-play" else "stop", size = 12 },
+						Icon { name = if r.paused then "action-play" else "pause", size = 12 },
 						ui.text {
 							function(): string
 								return if r.paused
