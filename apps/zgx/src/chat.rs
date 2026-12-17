@@ -3550,8 +3550,17 @@ impl View {
                     paths.push(at)
                 }
                 Err(why) => {
-                    // Failed before it could go: the prompt says so.
-                    self.mark_failed(&id, &message_id, None);
+                    // A local refusal (a folder, or a file over the cap) never
+                    // built a run to send again: let the composer restore the
+                    // draft, rather than leaving an unsendable "Not delivered"
+                    // row behind.
+                    if why == "folder" || why == "too_large" {
+                        self.forget_pending(&id, &message_id);
+                        self.publish_messages();
+                    } else {
+                        // Failed before it could go: the prompt says so.
+                        self.mark_failed(&id, &message_id, None);
+                    }
                     return Err(why);
                 }
             }
@@ -4607,6 +4616,9 @@ async fn upload_as(
     let owned = path.to_owned();
     let encoded = off_thread(move || -> Result<String, Outcome> {
         let meta = std::fs::metadata(&owned).map_err(|_| "failed")?;
+        if meta.is_dir() {
+            return Err("folder");
+        }
         if !meta.is_file() {
             return Err("failed");
         }
