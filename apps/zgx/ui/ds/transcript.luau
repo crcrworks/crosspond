@@ -108,9 +108,9 @@ export type Message = {
 	text: string,
 	-- A person's: what came with it.
 	attachments: { UserMessage.Attachment }?,
-	-- When it was sent, or a reply settled ("Jul 1, 4:12 PM"), and the
-	-- words its Copy copies: under it, shown on hover. A reply being
-	-- written has neither yet.
+	-- When it was sent, or a reply settled ("Jul 1, 4:12 PM"), shown in the
+	-- message's header, and the words its context menu's Copy copies. A reply
+	-- being written has neither yet.
 	at: string?,
 	copy: string?,
 	-- A reply's model, for naming who said a selection.
@@ -164,8 +164,8 @@ export type Message = {
 	-- when it was written (`ds/reply_ref`'s target), drawn over its words
 	-- and read even where the target can't be found.
 	reply: ReplyRef.Target?,
-	-- When it was said, in milliseconds (`at` is the same moment, as a strip
-	-- says it): what a reply's snapshot keeps of when.
+	-- When it was said, in milliseconds (`at` is the same moment, in the
+	-- header's words): what a reply's snapshot keeps of when.
 	ms: number?,
 	-- The user message whose turn this answer closed (issue #64): the engine
 	-- stamps every assistant entry it writes with the prompt that caused it, so
@@ -450,17 +450,10 @@ local function trace(what: string, ...: any)
 	end
 end
 
--- The lane under a message, as Crosspond's (transcript.rs, the hover strip):
--- always there, so nothing moves as it shows; under the pointer, the
--- message's time and Copy, then what plugins add (`chat.message.actions`).
--- A person's sits under their bubble's right edge, a reply's on its text's
--- left. 8 above its 24-point line.
+-- The foot lane a reply holds only while it is being written (its working
+-- state). A settled message reserves no bottom lane: its time sits in the
+-- header and its actions are in the right-click menu.
 local LANE = 32
-local LANE_TOP = 8
-
--- The messages copied a moment ago (each for 1.2 s, then gone): one map,
--- holding only those, not a state per message.
-local COPIED = ui.state("transcript_copied", {} :: { [string]: boolean })
 
 -- The entry a reply just took the reader back to, marked a moment so it's
 -- found as it comes into view: one map, as the copied one, not a state per
@@ -503,118 +496,22 @@ local function unread_separator(): Node
 	}
 end
 
-local function strip(m: Message, row: State<Message>, hovered: () -> boolean, on_delete: (() -> ())?): Node
-	local mine = m.role == "user"
-	local function set_copied(on: boolean)
-		local all = table.clone(COPIED:peek())
-		all[m.id] = if on then true else nil
-		COPIED:set(all)
-	end
-	local function is_copied(): boolean
-		return COPIED:get()[m.id] == true
-	end
-	local stop: (() -> ())? = nil
-	local function copy()
-		local words = row:peek().copy
-		if not words then
-			return
-		end
-		ui.clipboard.write(words)
-		set_copied(true)
-		if stop then
-			stop()
-		end
-		-- (Crosspond clears it after 1.2 s.)
-		stop = ui.after(1200, function()
-			stop = nil
-			set_copied(false)
-		end)
-	end
-	return ui.row {
-		w_full = true,
-		h = LANE,
-		pt = ui.raw(LANE_TOP, "Crosspond's 8 over the lane's 24-point line"),
-		items = "center",
-		justify = if mine then "end" else "start",
-		selectable = false,
-		ui.presence(function(): string?
-			-- (Never while a reply is written. A settled message shows it
-			-- with or without its time: a time missing, as on a platform
-			-- that couldn't read one, mustn't take Copy with it.)
-			local now = row:get()
-			return if hovered() and (now.at or now.copy or (mine and on_delete ~= nil)) and not now.streaming then "shown" else nil
-		end, function(): Node
-			return ui.row {
-				class = "message-actions",
-				gap = "$space.2",
-				items = "center",
-				ui.text {
-					function(): string
-						return row:get().at or ""
-					end,
-					text_size = "$font.size.sm",
-					color = "$text.secondary",
-					opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
-				},
-				ui.show(
-					function(): boolean
-						return row:get().copy ~= nil
-					end,
-					ui.button {
-						label = locale.t("ds.transcript.copy_message"),
-						tooltip = locale.s("ds.transcript.copy_message"),
-						w = 24,
-						h = 24,
-						p = 0,
-						items = "center",
-						justify = "center",
-						rounded = "$radius.md",
-						bg = "#00000000",
-						color = "$text.secondary",
-						hover = { bg = "$zeron.secondary.bg" },
-						active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring,
-						cursor = "pointer",
-						on_click = copy,
-						Icon {
-							name = function()
-								return if is_copied() then "check" else "copy"
-							end,
-							size = 14,
-						},
-					}
-				),
-				-- The person's own message: gone for good, asked once more.
-				ui.show(
-					function(): boolean
-						local now = row:get()
-						return on_delete ~= nil and mine and not now.streaming
-							and now.waiting ~= "sending" and now.waiting ~= "working"
-					end,
-					ui.button {
-						label = locale.t("ds.transcript.delete_message"),
-						tooltip = locale.s("ds.transcript.delete_message"),
-						w = 24,
-						h = 24,
-						p = 0,
-						items = "center",
-						justify = "center",
-						rounded = "$radius.md",
-						bg = "#00000000",
-						color = "$text.secondary",
-						hover = { bg = "$zeron.secondary.bg" },
-						active = { bg = "$zeron.secondary.hover" },
-						focus = control.ring,
-						cursor = "pointer",
-						on_click = on_delete,
-						Icon { name = "trash-bin-minimalistic", size = 14 },
-					}
-				),
-				-- Where plugins add a message's actions: beside Copy.
-				ui.row { hook = "chat.message.actions", gap = "$space.2", items = "center" },
-			}
-		end, { enter = { opacity = { 0, 1 }, duration = 150 } }),
-	}
+-- A message's time, quiet, where the message's header carries it.
+local function stamp(time: () -> string?): Node
+	return ui.show(function(): boolean
+		local at = time()
+		return at ~= nil and at ~= ""
+	end, ui.text {
+		function(): string
+			local at = time()
+			return at or ""
+		end,
+		literal = true,
+		shrink = 0,
+		text_size = "$font.size.xs",
+		color = "$text.secondary",
+		opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
+	})
 end
 
 -- Where the chat moved to another agent: `[mark] From → [mark] To`, muted,
@@ -626,18 +523,6 @@ local function switch_side(name: string?, mark: Mark.Name?): Node
 		min_w = 0,
 		if mark then ui.div { aria_hidden = true, Mark { name = mark, size = 14, bare = true } } else nil,
 		ui.text { name or "", literal = true, truncate = true, weight = "$font.weight.medium" },
-	}
-end
-
--- A card's own lane, as a reply's is (issue #64): an overlay at the card's foot,
--- pulled up under its words, so the card keeps the rhythm of the cards around it
--- and its time and Copy cost the row no height. Issue #293.
-local function lane(m: Message, state: State<Message>, hovered: () -> boolean, on_delete: (() -> ())?): Node
-	return ui.overlay {
-		w_full = true,
-		h = LANE,
-		mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
-		strip(m, state, hovered, on_delete),
 	}
 end
 
@@ -755,7 +640,7 @@ end
 -- over its bubble (Crosspond's `render_agent_sender`). The chat's title as it is
 -- now, and a click opens it in the panel; one that isn't listed reads as it
 -- did when sent.
-local function sender_line(m: Message, props: Props): Node
+local function sender_line(m: Message, props: Props, time: () -> string?): Node
 	local from = m.sender :: { chat: string, title: string }
 	local function now(): { title: string, mark: Mark.Name? }?
 		return if props.chat_of then props.chat_of(from.chat) else nil
@@ -813,9 +698,9 @@ local function sender_line(m: Message, props: Props): Node
 					props.open_link(`zeron-chat:{from.chat}`)
 				end
 			end
-			return ui.row { w_full = true, justify = "end", ui.button(line) }
+			return ui.row { w_full = true, justify = "end", items = "center", gap = "$space.2", ui.button(line), stamp(time) }
 		end
-		return ui.row { w_full = true, justify = "end", ui.row(line) }
+		return ui.row { w_full = true, justify = "end", items = "center", gap = "$space.2", ui.row(line), stamp(time) }
 	end, { w_full = true, pb = ui.raw(6, "Crosspond's USER_CAPTION_GAP") })
 end
 
@@ -1020,6 +905,9 @@ type View = {
 	-- A chat work was handed to: as it's listed now, and what opens it.
 	chat_of: ((id: string) -> { title: string, mark: Mark.Name?, status: string?, detail: string? }?)?,
 	open_chat: ((chat: string, title: string) -> ())?,
+	-- When it was said, for a message that is not drawn as a speaker card (an
+	-- ordinary chat's reply): shown above its words at its right.
+	time: (() -> string?)?,
 	-- A message text's find (its key: `<id>:u`, `<id>:<block>`, `<id>:r`).
 	find: ((key: string) -> any)?,
 	-- What stands at the reply's foot, inside its own box: the threads its turn
@@ -1552,7 +1440,6 @@ local function reply(
 	m: Message,
 	row: State<Message>,
 	draft: State<Draft>?,
-	hovered: () -> boolean,
 	compact: (() -> boolean)?,
 	view: View?,
 	-- Drawn inside a speaker card (a bot's own conversation, issue #55): the
@@ -1583,6 +1470,9 @@ local function reply(
 		provide = if card then nil else { message = m.id },
 		w_full = true,
 		gap = "$space.3",
+		if not card and view and view.time
+			then ui.row { w_full = true, justify = "end", stamp(view.time) }
+			else nil,
 		if m.runs ~= nil or (m.blocks ~= nil and m.streaming)
 			-- Its blocks set aside by the host (a long settled reply), or
 			-- soon may be (one being written, once it settles): as its row
@@ -1654,17 +1544,16 @@ local function reply(
 		-- (The threads its turn handed out (issue #256): at the foot of the
 		-- reply's words, where the bot announced the work.)
 		if view then view.footer else nil,
-		-- Its foot, one lane: while the turn runs, that it's working and how
-		-- long; once it settles, its time and Copy on hover. The lane keeps
-		-- its height through the change, so the end of a turn moves nothing.
-		ui.overlay {
+		-- Its foot, only while the turn runs: that it's working and how long.
+		-- A settled reply keeps no bottom lane (its time is in the header, its
+		-- Copy in the right-click menu).
+		ui.show(function(): boolean
+			return now().streaming == true
+		end, ui.overlay {
 			w_full = true,
 			h = LANE,
 			mt = ui.raw(-12, "the lane sits under the text, not a block gap below it"),
 			ui.presence(function()
-				if not now().streaming then
-					return nil
-				end
 				-- (No turn to speak of: why, in the working word's place.)
 				local said = view and view.turn_state and view.turn_state(now(), false)
 				return if said then "said" else "working"
@@ -1690,8 +1579,7 @@ local function reply(
 					},
 				}
 			end, { exit = { opacity = 0, duration = 160 } }),
-			strip(m, row, hovered),
-		},
+		}),
 	}
 end
 
@@ -2426,12 +2314,10 @@ local function Transcript(props: Props): Node
 			end)
 		end
 	end)
-	-- The message under the pointer, its lane shown ("" for none), by id:
-	-- each row's `on_hover` says so as the pointer crosses into it, and as
-	-- content scrolls under a still pointer (zgx hovers again what the
-	-- resting pointer is over once layout moves it): the lane goes with the
-	-- pointer, never with a row scrolled away, and a scroll's frames run
-	-- nothing here.
+	-- The message under the pointer ("" for none), by id: each row's
+	-- `on_hover` says so as the pointer crosses into it, and as content
+	-- scrolls under a still pointer (zgx hovers again what the resting
+	-- pointer is over once layout moves it).
 	local hover = ui.state(`transcript_hover{kept}`, "")
 	local function set_hover(id: string)
 		if hover:peek() ~= id then
@@ -2930,7 +2816,7 @@ local function Transcript(props: Props): Node
 		local function speech(): boolean
 			return m.role == "bot" or m.role == "assistant" or (mine and m.speaker ~= nil and m.speaker.kind == "bot")
 		end
-		-- Crosspond's gaps: a message opens 16 under the lane of the one before;
+		-- Crosspond's gaps: a message opens 16 under the message before it;
 		-- a prompt sits 6 under the switch seam over it.
 		local function pt(): number
 			if mine and index:get() > 1 then
@@ -2951,8 +2837,10 @@ local function Transcript(props: Props): Node
 			end
 			return TURN_GAP
 		end
-		local function hovered(): boolean
-			return hover:get() == m.id
+		-- The row's time as its header reads it: never while it is being written.
+		local function when(): string?
+			local now = state:get()
+			return if now.streaming then nil else now.at
 		end
 		-- (A prompt still on its way isn't offered: it hasn't failed, and
 		-- deleting its local copy would only hide a send that still goes.)
@@ -3197,9 +3085,10 @@ local function Transcript(props: Props): Node
 				}
 			end
 		end
-		-- (Each row's menu offers Reply and Mark unread — issue #293's Reply
-		-- moved off the lane into the right-click menu — and a tool's or
-		-- thought's own line opens the same two for what it says.)
+		-- (Each row's menu offers Reply, Copy and Mark unread — Copy moved
+		-- here from the old bottom lane — plus Delete on a person's own
+		-- settled message; a tool's or thought's line opens the same menu for
+		-- what it says.)
 		--
 		-- The handlers are handed over whenever the transcript answers at all,
 		-- and never only where the row stood when it was built: a row made
@@ -3221,10 +3110,11 @@ local function Transcript(props: Props): Node
 			end
 		end else nil
 		local function open_message_menu(e: PointerEvent): { Node }?
-			if state:peek().streaming then
+			local now = state:peek()
+			if now.streaming then
 				return nil
 			end
-			return MenuAt.show(e, {
+			local items: { any } = {
 				{
 					label = locale.t("ds.transcript.reply"),
 					icon = "chat-round-line",
@@ -3232,6 +3122,17 @@ local function Transcript(props: Props): Node
 					on_select = function()
 						if props.on_reply then
 							choose_reply()
+						end
+					end,
+				},
+				{
+					label = locale.t("ds.transcript.copy_message"),
+					icon = "copy",
+					disabled = now.copy == nil,
+					on_select = function()
+						local words = state:peek().copy
+						if words then
+							ui.clipboard.write(words)
 						end
 					end,
 				},
@@ -3246,7 +3147,16 @@ local function Transcript(props: Props): Node
 						end
 					end,
 				},
-			})
+			}
+			if props.on_delete ~= nil and m.role == "user" and not (m.speaker and m.speaker.kind == "bot")
+				and now.waiting ~= "sending" and now.waiting ~= "working" then
+				table.insert(items, {
+					label = locale.t("ds.transcript.delete_message"),
+					icon = "trash-bin-minimalistic",
+					on_select = choose_delete,
+				})
+			end
+			return MenuAt.show(e, items)
 		end
 		return ui.row {
 			ref = outer,
@@ -3281,8 +3191,8 @@ local function Transcript(props: Props): Node
 			min_h = need,
 			ui.column {
 				ref = inner,
-				-- A prompt's own inner height (its words and strip, excluding
-				-- its top gap and any runway): `need()` adds the live top gap
+				-- A prompt's own inner height (its words and waiting line,
+				-- excluding its top gap and any runway): `need()` adds the live top gap
 				-- (SEAM_GAP or TURN_GAP) so a switch seam arriving above never
 				-- stales the pin.
 				on_resize = if mine
@@ -3295,9 +3205,8 @@ local function Transcript(props: Props): Node
 				w_full = true,
 				max_w = measure,
 				min_w = 0,
-				-- Anywhere on a message shows its lane (Crosspond's entry hover),
-				-- the seam's too. A secondary click opens its menu (Reply,
-				-- Mark unread).
+				-- Hover marks the message under the pointer; a secondary click
+				-- opens its menu (Reply, Copy, Mark unread, Delete).
 				on_hover = function(inside: boolean)
 					if inside then
 						set_hover(m.id)
@@ -3315,12 +3224,8 @@ local function Transcript(props: Props): Node
 				if m.role == "switch" then seam(m)
 					elseif m.role == "bot" then BotMessage {
 						m = m,
+						time = when,
 						open_chat = props.open_sender,
-						-- (Its foot, as a reply's card has one: the lane holding
-						-- its time and its Copy. Issue #293.)
-						footer = function(): Node
-							return lane(m, state, hovered)
-						end,
 					}
 					-- (The machinery that woke it: backstage coordination, a compact
 					-- row the reader opens for the rest — never the person's words
@@ -3328,9 +3233,7 @@ local function Transcript(props: Props): Node
 					elseif m.role == "notice" then Backstage { m = m, open_thread = open_thread }
 					elseif m.role == "automation" then AutomationCard {
 						m = m,
-						footer = function(): Node
-							return lane(m, state, hovered)
-						end,
+						time = when,
 					}
 					elseif m.role == "wake" then ui.column {
 						w_full = true,
@@ -3344,18 +3247,13 @@ local function Transcript(props: Props): Node
 					-- the label and the machinery note under it are not on the
 					-- page (`chat.rs` cuts the note, never the words).
 					--
-					-- Its foot, as the conversation's own bot's card has one: the
-					-- lane holding its time and its Copy. The one row mail kept
-					-- out of the lane was the one worth answering (issue #389),
-					-- which is the point of a reply reference.
+					-- Its time sits in the card header; its Copy is in the menu.
 					elseif mine and m.speaker and m.speaker.kind == "bot" then ui.column {
 						w_full = true,
 						BotMessage {
 							m = m,
+							time = when,
 							open_chat = props.open_sender,
-							footer = function(): Node
-								return lane(m, state, hovered)
-							end,
 						},
 						-- (Until its reply begins, the only word on the turn.)
 						waiting_line(state, nil, props.turn_state),
@@ -3367,7 +3265,7 @@ local function Transcript(props: Props): Node
 						class = "message message-user",
 						provide = { message = m.id },
 						w_full = true,
-						if m.sender then sender_line(m, props) else nil,
+						if m.sender then sender_line(m, props, when) else nil,
 						-- (A prompt with no words has no bubble to hold its
 						-- reference (issue #111): it stands over the row.)
 						if m.text == "" then reference() else nil,
@@ -3383,13 +3281,14 @@ local function Transcript(props: Props): Node
 							now = function(): any
 								return state:get()
 							end,
+							time = if m.sender then nil else when,
 							open = props.open_link,
 							link_menu = props.link_menu,
 							pictures = props.sent_pictures,
 							audio = props.sent_audio,
 							find = if find_for then find_for(`{m.id}:u`) else nil,
 						},
-						strip(m, state, hovered, choose_delete),
+						ui.row { hook = "chat.message.actions", w_full = true, justify = "end", gap = "$space.2", items = "center" },
 						waiting_line(state, props.on_retry, props.turn_state, choose_delete),
 					}
 					-- A bot's own reply (issue #55): its speaker card, with its work
@@ -3405,12 +3304,13 @@ local function Transcript(props: Props): Node
 						SpeakerCard {
 						speaker = says_now,
 						id = m.id,
+						time = when,
 						-- (Still a reply to a plugin's selector: the card is what a
 						-- reply is now.)
 						hook = "chat.message.reply",
 						class = "message message-assistant message-bot-speech",
 						body = function(): Node
-							return reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }, true)
+							return reply(m, state, props.draft, props.compact, { time = when, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }, true)
 						end,
 						},
 					}
@@ -3418,7 +3318,7 @@ local function Transcript(props: Props): Node
 						w_full = true,
 						reference(),
 						answered(),
-						reply(m, state, props.draft, hovered, props.compact, { turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }),
+						reply(m, state, props.draft, props.compact, { time = when, turn_state = props.turn_state, view = list, offset = offset, at_end = at_end, row = outer, pictures = props.pictures, audio = props.audio, shown_pictures = props.sent_pictures, open = props.open_link, link_menu = props.link_menu, link_chip = props.link_chip, open_subagent = props.on_open_subagent, chat_of = props.chat_of, open_chat = props.open_sender, find = find_for, on_reply = answer, answered = answer_block, answering = answerable, on_unread = unread_this, footer = chips }),
 					},
 			},
 			-- Where a reply just took the reader (issue #64): the entry it
