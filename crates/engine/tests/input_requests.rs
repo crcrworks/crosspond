@@ -856,3 +856,65 @@ async fn a_denial_never_creates_an_always_allow_grant() {
     assert_eq!(next.status, InputRequestStatus::Pending);
     assert!(next.grant_id.is_none());
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expiry_seen_by_get_first_still_syncs_on_list_and_expire_is_read_only_when_clean() {
+    let rig = Rig::new();
+    rig.chat("expiring-get", None);
+    let old = chrono::Utc::now().timestamp_millis() - 10_000;
+    let question = UserInputQuestion {
+        id: "q-exp-get".into(),
+        header: "Approve command".into(),
+        question: "Run `true`?".into(),
+        options: vec!["Yes".into(), "No".into()],
+        kind: UserInputKind::Approval,
+        metadata: Some(InputRequestMetadata {
+            requires_human: true,
+            target: Some(InputTarget::new("command", "true")),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut record = zeron_engine::input_ledger::record_from_questions(
+        "req-exp-get".into(),
+        "expiring-get".into(),
+        None,
+        None,
+        None,
+        vec![question],
+        old,
+    );
+    record.expires_at = Some(old + 1);
+    record.metadata.expires_at = Some(old + 1);
+    let ledger = rig.core.doc_host.input_ledger().unwrap();
+    let (saved, _) = ledger.register(record, old).unwrap();
+    rig.core.doc_host.emit_input_request("expiring-get", &saved).unwrap();
+    // First touch is get (the RespondInput path), not list.
+    let expired = ledger.get("req-exp-get", old + 5).unwrap().unwrap();
+    assert_eq!(expired.status, InputRequestStatus::Expired);
+    let listed = rig
+        .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": "expiring-get" }))
+        .await
+        .expect("list after get expiry");
+    assert_eq!(listed["pending"], 0, "{listed}");
+    let part = rig
+        .core
+        .doc_host
+        .open("expiring-get")
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap()
+        .into_iter()
+        .flat_map(|e| e.parts.clone())
+        .find(|p| matches!(p, zeron_doc::MessagePart::Input { request_id, .. } if request_id == "req-exp-get"))
+        .expect("transcript card");
+    assert!(matches!(part, zeron_doc::MessagePart::Input { resolved: true, .. }));
+
+    // A clean expire writes nothing: the ledger file's mtime stays put.
+    let path = ledger.path().to_path_buf();
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(ledger.expire(old + 10_000).unwrap().is_empty());
+    let after = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(after, before, "expire rewrote a clean ledger");
+}

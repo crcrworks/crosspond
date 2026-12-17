@@ -2830,6 +2830,11 @@ impl SessionsEngine {
     ) -> Result<RespondInputOutcome, EngineError> {
         let now = crate::now_ms();
         let doc_host = self.inner.doc_host();
+        // Expire stale cards and sync their transcript/run state on this path
+        // too (a RespondInput that never listed first), not only on listing.
+        if let Some(host) = doc_host.as_ref() {
+            host.sync_expired_inputs(now);
+        }
         let ledger = doc_host
             .as_ref()
             .and_then(|h| h.input_ledger());

@@ -143,7 +143,6 @@ impl InputLedger {
     ) -> Result<T, LedgerError> {
         let mut state = lock(&self.inner.state);
         let mut next = state.clone();
-        next.expired_events.clear();
         expire_in(&mut next, now_ms);
         let out = change(&mut next)?;
         prune(&mut next);
@@ -153,10 +152,21 @@ impl InputLedger {
     }
 
     /// Expire every pending request past its deadline and return the rows
-    /// that just expired, so the caller can sync their transcript cards and
-    /// release any live run waiting on them.
+    /// that expired (including rows another read already marked expired but
+    /// has not handed to a caller yet), so the caller can sync their transcript
+    /// cards and release any live run waiting on them. A call that changes
+    /// nothing writes nothing.
     pub fn expire(&self, now_ms: i64) -> Result<Vec<InputRequestRecord>, LedgerError> {
-        self.update(now_ms, |state| Ok(std::mem::take(&mut state.expired_events)))
+        let mut state = lock(&self.inner.state);
+        let mut next = state.clone();
+        expire_in(&mut next, now_ms);
+        if next.expired_events.is_empty() {
+            return Ok(Vec::new());
+        }
+        let events = std::mem::take(&mut next.expired_events);
+        self.write(&next)?;
+        *state = next;
+        Ok(events)
     }
 
     /// Register a new request. Returns the stored row and, when an active
