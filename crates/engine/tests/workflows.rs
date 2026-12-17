@@ -2227,6 +2227,9 @@ transitions:
   - from: draft
     on: deliverables
     to: built
+  - from: built
+    on: deliverables
+    to: shipped
 ";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -7677,4 +7680,128 @@ async fn a_task_started_on_a_path_walks_that_path() {
         Some("bug-fix"),
         "the path is frozen on the run"
     );
+}
+
+/// Issue #653: the YAML graph extensions work together end to end — a `path`
+/// modifier chooses the route, a declarative `when` condition gates an exit on
+/// ledger facts, and an exhausted capped loop takes its declared `on_exhaust`
+/// fallback automatically.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_when_and_on_exhaust_template_walks_the_declared_graph() {
+    const GRAPH_YAML: &str = "\
+title: Graph
+entry: draft
+terminal: shipped
+stages: [draft, review, fix, shipped]
+paths:
+  - name: tiny
+    entry: draft
+    stages: [draft, review, shipped]
+  - name: full
+    entry: draft
+    stages: [draft, review, fix, shipped]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+  - stage: fix
+    produces: [fix-report]
+loops:
+  - edge: draft-review
+  - edge: fix-shipped
+  - edge: shipped-review
+  - edge: review-fix
+    limit: 1
+    on_exhaust: review-shipped
+  - edge: fix-review
+  - edge: review-shipped
+transitions:
+  - { from: draft, on: deliverables, to: review, edge: draft-review }
+  - { from: review, on: advance, to: fix, edge: fix-shipped, path: full }
+  - { from: review, on: advance, to: shipped, edge: shipped-review, path: tiny }
+  - { from: review, on: advance, to: shipped, edge: review-shipped }
+  - { from: review, on: loopBack, to: fix, edge: review-fix }
+  - from: fix
+    on: deliverables
+    to: review
+    edge: fix-review
+    when: path == full and artifact:fix-report and loops.review-fix >= 1
+";
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "graph", GRAPH_YAML, "# Graph\n");
+    let tools = rig.tools(&chat);
+
+    // The `tiny` route's path modifier wins on `review`'s advance.
+    let tiny = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "graph",
+            "path": "tiny",
+            "criteria": ["the small route finishes without a fix round"],
+        }),
+    )
+    .await;
+    let tiny_id = tiny["run"]["id"].as_str().expect("a run").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    let tiny_done = rig_verdict(&rig, &tiny_id, "advance", "the draft is sound").await;
+    assert_eq!(tiny_done["run"]["stage"], "shipped", "{tiny_done}");
+    assert_eq!(tiny_done["run"]["finished"], true, "{tiny_done}");
+
+    // The `full` route falls back to its own advance edge, then loops once.
+    let full = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "graph",
+            "path": "full",
+            "criteria": ["the full route loops once and then ships"],
+        }),
+    )
+    .await;
+    let full_id = full["run"]["id"].as_str().expect("a run").to_string();
+    call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    let first_review = rig_verdict(&rig, &full_id, "loopBack", "one fix round").await;
+    assert_eq!(first_review["run"]["stage"], "fix", "{first_review}");
+    // `fix`'s exit is gated on the artifact and the loop fact; both hold.
+    let back_in_review = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "the finding, fixed" }),
+    )
+    .await;
+    assert_eq!(back_in_review["run"]["stage"], "review", "{back_in_review}");
+    assert_eq!(
+        back_in_review["run"]["loopsView"]["review-fix"]["count"], 1,
+        "{back_in_review}"
+    );
+    // The second loopBack finds `review-fix` at its cap and takes the declared
+    // `on_exhaust: review-shipped` fallback instead of asking a fourth time.
+    let exhausted = rig_verdict(&rig, &full_id, "loopBack", "still a finding").await;
+    assert_eq!(exhausted["run"]["stage"], "shipped", "{exhausted}");
+    let run = rig.store().get(&full_id).expect("the run");
+    let last = run.history.last().expect("a history row");
+    assert_eq!(last.to, "shipped", "{last:?}");
+    assert_eq!(last.edge.as_deref(), Some("review-shipped"), "{last:?}");
+    assert!(
+        last.note
+            .as_deref()
+            .is_some_and(|note| note.contains("exhausted") && note.contains("fallback")),
+        "the history row records the exhaustion fallback: {last:?}"
+    );
+    assert_eq!(run.loop_count("review-fix"), 1, "the exhausted edge was not counted");
 }

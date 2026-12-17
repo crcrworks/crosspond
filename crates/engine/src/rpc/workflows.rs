@@ -1019,10 +1019,23 @@ impl EngineRpc {
                 return driven;
             }
         }
-        let Some(step) = template.transition(&run.stage, on).cloned() else {
-            return driven;
-        };
-        self.take_step(store, run, &step, on, &mut driven).await;
+        match workflows::select_transition(&template, run, on, None) {
+            workflows::TransitionSelection::None => {}
+            workflows::TransitionSelection::Refused { reason, for_person } => {
+                self.attention(store, run, &reason, for_person, &mut driven);
+            }
+            workflows::TransitionSelection::Take(chosen) => {
+                self.take_step(
+                    store,
+                    run,
+                    &chosen.step,
+                    on,
+                    chosen.note.as_deref(),
+                    &mut driven,
+                )
+                .await;
+            }
+        }
         driven
     }
 
@@ -1037,12 +1050,13 @@ impl EngineRpc {
         run: &WorkflowRun,
         step: &zeron_proto::workflow::WorkflowTransition,
         on: TransitionOn,
+        note_override: Option<&str>,
         driven: &mut Driven,
     ) {
-        let note = match on {
+        let note = note_override.map(str::to_string).unwrap_or_else(|| match on {
             TransitionOn::LoopBack => format!("the engine sent it back to `{}`", step.to),
             _ => format!("the engine moved it to `{}`", step.to),
-        };
+        });
         // The gate `advance` enforces is this gate too (issue #292): a move the
         // ledger would refuse publishes nothing, and a forge step that refuses
         // keeps the run where it is — the refusal is the exception below, not a
@@ -1127,11 +1141,23 @@ impl EngineRpc {
         if run.live_fanout().is_some() || template.transitions.is_empty() {
             return driven;
         }
-        let Some(step) = template.outcome_transition(&run.stage, outcome).cloned() else {
-            return driven;
-        };
-        self.take_step(store, run, &step, TransitionOn::Outcome, &mut driven)
-            .await;
+        match workflows::select_transition(&template, run, TransitionOn::Outcome, Some(outcome)) {
+            workflows::TransitionSelection::None => {}
+            workflows::TransitionSelection::Refused { reason, for_person } => {
+                self.attention(store, run, &reason, for_person, &mut driven);
+            }
+            workflows::TransitionSelection::Take(chosen) => {
+                self.take_step(
+                    store,
+                    run,
+                    &chosen.step,
+                    TransitionOn::Outcome,
+                    chosen.note.as_deref(),
+                    &mut driven,
+                )
+                .await;
+            }
+        }
         driven
     }
 
@@ -1609,7 +1635,7 @@ impl EngineRpc {
                 .iter()
                 .filter(|outcome| {
                     template
-                        .outcome_transition(&run.stage, outcome)
+                        .outcome_transition_on_path(&run.stage, outcome, run.path.as_deref())
                         .is_some_and(|step| template.is_finished(&step.to))
                 })
                 .cloned()
