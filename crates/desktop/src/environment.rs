@@ -16,8 +16,13 @@
 //! not mean rebuilding and redistributing an image. The guest's disk holds
 //! nothing of it.
 //!
+//! **Named environment recipes** bundle an image with its install/cache/verify
+//! declarations (issue #572), and **named mounts** generalize the fixed
+//! `/workspace` share to `ro`/`rw` host mounts plus machine-local scratch.
+//!
 //! Everything here is configuration and string building: [`Supervisor`] runs it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -39,6 +44,21 @@ pub const CACHE_MOUNT: &str = "/cache";
 /// disk is discarded with the machine, which is exactly the lifetime a
 /// `target/` should have.
 pub const CARGO_TARGET_DIR: &str = "/tmp/crosspond-cargo-target";
+/// Guest root for machine-local scratch (issue #572). Never a host mount: it
+/// lives on the disposable guest disk and is discarded with the machine. Each
+/// named mount gets its own subdirectory here so two workspaces in one machine
+/// never share scratch state.
+pub const SCRATCH_ROOT: &str = "/tmp/crosspond-scratch";
+/// The compatibility name and guest path for a worktree mount.
+pub const WORKTREE_MOUNT_NAME: &str = "worktree";
+pub const WORKSPACE_MOUNT: &str = "/workspace";
+/// The default environment recipe. A start that names none behaves exactly as
+/// it did before recipes existed (issue #572, backward compatibility).
+pub const DEFAULT_RECIPE: &str = "base";
+/// The built-in dev image recipe: the OS floor plus a pinned Rust/Node
+/// toolchain (scripts/desktop/build-image.sh, FLAVOR=dev).
+pub const RUST_DEV_IMAGE: &str = "ghcr.io/crcrworks/crosspond-desktop-dev:1-rust1.100.0-node22";
+pub const BUILTIN_RECIPES: &[&str] = &["base", "rust-dev"];
 /// The rustc wrapper every guest command is given (issue #572). It is a shim
 /// the start script writes into the guest, not `sccache` by name: only the dev
 /// image carries sccache, so naming it directly would break cargo on the base
@@ -77,6 +97,7 @@ pub const GUEST_ENV: &[(&str, &str)] = &[
     ("CARGO_TARGET_DIR", CARGO_TARGET_DIR),
     ("CARGO_INCREMENTAL", "0"),
     ("RUSTC_WRAPPER", RUSTC_WRAPPER),
+    ("CROSSPOND_SCRATCH_DIR", SCRATCH_ROOT),
     ("XDG_RUNTIME_DIR", "/run/xdg"),
     ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/xdg/bus"),
     ("WAYLAND_DISPLAY", "wayland-0"),
@@ -96,6 +117,322 @@ pub const VNC_ENV: &str = "SMOLVM_VNC";
 
 /// A machine the person has to build once (see [`ImagePlan`]).
 pub const DEFAULT_IMAGE: &str = "ghcr.io/crcrworks/crosspond-desktop:1";
+
+/// How a named mount is exposed in the guest: read-only or read-write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MountMode {
+    Ro,
+    #[default]
+    Rw,
+}
+
+impl MountMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ro => "ro",
+            Self::Rw => "rw",
+        }
+    }
+}
+
+/// A named mount a machine may have (issue #572). `host` names a host folder
+/// to share; when it is absent the mount is **machine-local scratch** — a
+/// directory created inside the disposable guest, never a host share and gone
+/// with the machine. The legacy `worktree` is `{ name: "worktree", host: ...,
+/// guest: "/workspace", mode: "rw" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedMount {
+    pub name: String,
+    /// Absolute path inside the guest.
+    pub guest: String,
+    /// Host folder to share. Absent means machine-local scratch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub mode: MountMode,
+}
+
+impl NamedMount {
+    pub fn rw(name: &str, host: &str, guest: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            guest: guest.to_owned(),
+            host: Some(host.to_owned()),
+            mode: MountMode::Rw,
+        }
+    }
+
+    pub fn ro(name: &str, host: &str, guest: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            guest: guest.to_owned(),
+            host: Some(host.to_owned()),
+            mode: MountMode::Ro,
+        }
+    }
+
+    pub fn scratch(name: &str, guest: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            guest: guest.to_owned(),
+            host: None,
+            mode: MountMode::Rw,
+        }
+    }
+
+    pub fn is_scratch(&self) -> bool {
+        self.host
+            .as_deref()
+            .is_none_or(|host| host.trim().is_empty())
+    }
+
+    /// Where this named mount's isolated machine-local scratch lives.
+    pub fn scratch_dir(&self) -> String {
+        format!("{SCRATCH_ROOT}/{}", self.name)
+    }
+}
+
+/// A shared cache directory a recipe declares (issue #572): the environment
+/// variable that points at it and the directory name under [`CACHE_MOUNT`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheDecl {
+    pub env: String,
+    pub dir: String,
+}
+
+/// A named environment recipe: what image to boot, what to install into a
+/// fresh machine, which shared cache directories it needs, and how to verify
+/// the result. Built-ins are `base` and `rust-dev`; `DesktopSettings::recipes`
+/// adds or extends the set under new names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EnvironmentRecipe {
+    /// Image to boot; absent keeps `DesktopSettings::image` (the base recipe's
+    /// current behavior).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Commands run in the guest on every fresh machine, with the cache mounted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub install: Vec<String>,
+    /// Extra cache directories/env vars this recipe needs under `/cache`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cache: Vec<CacheDecl>,
+    /// Commands run after install; any failure fails the start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verify: Vec<String>,
+}
+
+/// The built-in recipes, before any config additions.
+pub fn builtin_recipes() -> BTreeMap<String, EnvironmentRecipe> {
+    let mut recipes = BTreeMap::new();
+    recipes.insert(DEFAULT_RECIPE.to_owned(), EnvironmentRecipe::default());
+    recipes.insert(
+        "rust-dev".to_owned(),
+        EnvironmentRecipe {
+            image: Some(RUST_DEV_IMAGE.to_owned()),
+            install: Vec::new(),
+            cache: Vec::new(),
+            verify: vec![
+                "rustc --version".to_owned(),
+                "cargo --version".to_owned(),
+                "node --version".to_owned(),
+            ],
+        },
+    );
+    recipes
+}
+
+/// A recipe resolved for one start: its name, the image it selects and the
+/// commands/cache declarations the supervisor applies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRecipe {
+    pub name: String,
+    pub image: String,
+    pub install: Vec<String>,
+    pub cache: Vec<CacheDecl>,
+    pub verify: Vec<String>,
+}
+
+impl ResolvedRecipe {
+    /// The extra cache environment this recipe declares (the common cache
+    /// variables are always exported when a cache is mounted).
+    pub fn cache_env(&self) -> Result<Vec<(String, String)>, String> {
+        validate_cache_decls(&self.cache)?;
+        Ok(self
+            .cache
+            .iter()
+            .map(|decl| {
+                (
+                    decl.env.clone(),
+                    format!("{CACHE_MOUNT}/{}", decl.dir.trim_matches('/')),
+                )
+            })
+            .collect())
+    }
+}
+
+/// Resolve the recipe for a start: an explicit name wins, then the setting's
+/// default, then `base`. Unknown names are refused by name.
+pub fn resolve_recipe(
+    settings: &DesktopSettings,
+    requested: Option<&str>,
+) -> Result<ResolvedRecipe, String> {
+    settings.validate_recipes()?;
+    let explicit = requested.map(str::trim).filter(|name| !name.is_empty());
+    let configured = settings.recipe.trim();
+    let name = explicit
+        .or_else(|| (!configured.is_empty()).then_some(configured))
+        .unwrap_or(DEFAULT_RECIPE);
+    let builtins = builtin_recipes();
+    let recipe = builtins
+        .get(name)
+        .or_else(|| settings.recipes.get(name))
+        .cloned()
+        .ok_or_else(|| {
+            let custom: Vec<&str> = settings.recipes.keys().map(String::as_str).collect();
+            format!(
+                "`{name}` is not a desktop environment recipe (built-in: {}{})",
+                BUILTIN_RECIPES.join(", "),
+                if custom.is_empty() {
+                    String::new()
+                } else {
+                    format!("; configured: {}", custom.join(", "))
+                }
+            )
+        })?;
+    validate_cache_decls(&recipe.cache)?;
+    validate_commands(&recipe.install, "install")?;
+    validate_commands(&recipe.verify, "verify")?;
+    let image = recipe
+        .image
+        .as_deref()
+        .map(str::trim)
+        .filter(|image| !image.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if settings.image.trim().is_empty() {
+                DEFAULT_IMAGE.to_owned()
+            } else {
+                settings.image.clone()
+            }
+        });
+    Ok(ResolvedRecipe {
+        name: name.to_owned(),
+        image,
+        install: recipe.install,
+        cache: recipe.cache,
+        verify: recipe.verify,
+    })
+}
+
+fn validate_commands(commands: &[String], field: &str) -> Result<(), String> {
+    for command in commands {
+        if command.trim().is_empty() {
+            return Err(format!("a desktop recipe `{field}` command is empty"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_cache_decls(decls: &[CacheDecl]) -> Result<(), String> {
+    for decl in decls {
+        let env = decl.env.trim();
+        let mut chars = env.chars();
+        let valid_env = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !valid_env {
+            return Err(format!(
+                "`{}` is not a valid cache environment variable name",
+                decl.env
+            ));
+        }
+        let dir = decl.dir.trim().trim_matches('/');
+        if dir.is_empty()
+            || dir
+                .split('/')
+                .any(|part| part.is_empty() || part == "." || part == "..")
+            || decl.dir.trim().starts_with('/')
+        {
+            return Err(format!(
+                "`{}` is not a safe cache directory under {CACHE_MOUNT}",
+                decl.dir
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn valid_mount_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+}
+
+/// Validate a set of named mounts: unique safe names and guest paths, absolute
+/// guest paths, no reserved guest locations, and scratch mounts always rw.
+pub fn validate_mounts(mounts: &[NamedMount]) -> Result<(), String> {
+    let mut names = std::collections::HashSet::new();
+    let mut guests = std::collections::HashSet::new();
+    for mount in mounts {
+        if !valid_mount_name(&mount.name) {
+            return Err(format!(
+                "`{}` is not a mount name (use letters, digits, `-`, `_`, `.`, starting with a letter or digit)",
+                mount.name
+            ));
+        }
+        if !names.insert(mount.name.as_str()) {
+            return Err(format!("two mounts are named `{}`", mount.name));
+        }
+        let guest = mount.guest.trim();
+        let absolute =
+            guest.starts_with('/') && guest.split('/').all(|part| part != ".." && part != ".");
+        if !absolute {
+            return Err(format!(
+                "mount `{}` needs an absolute guest path without `.` or `..`: `{}`",
+                mount.name, mount.guest
+            ));
+        }
+        let normalized = guest.trim_end_matches('/');
+        let reserved = normalized.is_empty()
+            || normalized == HELPER_MOUNT
+            || normalized.starts_with(&format!("{HELPER_MOUNT}/"))
+            || normalized == CACHE_MOUNT
+            || normalized.starts_with(&format!("{CACHE_MOUNT}/"))
+            || normalized == SCRATCH_ROOT
+            || normalized.starts_with(&format!("{SCRATCH_ROOT}/"));
+        if reserved {
+            return Err(format!(
+                "mount `{}` cannot use the reserved guest path `{}`",
+                mount.name, mount.guest
+            ));
+        }
+        if !guests.insert(normalized) {
+            return Err(format!("two mounts share the guest path `{guest}`"));
+        }
+        if let Some(host) = mount.host.as_deref() {
+            if host.trim().is_empty() {
+                return Err(format!(
+                    "mount `{}` has an empty host path; omit `host` for machine-local scratch",
+                    mount.name
+                ));
+            }
+        } else if mount.mode != MountMode::Rw {
+            return Err(format!("scratch mount `{}` must be read-write", mount.name));
+        }
+    }
+    Ok(())
+}
 
 /// What a GUI machine is made of. Serialized under the data dir
 /// (`desktop.json`), so a restart finds the same picture.
@@ -134,6 +471,15 @@ pub struct DesktopSettings {
     pub vnc_base_port: u16,
     /// Whether the screenshot's crop and downscale are applied.
     pub screenshot_max_side: u32,
+    /// Default named environment recipe for starts that name none. Empty means
+    /// `base`, which is the pre-recipe behavior (issue #572).
+    pub recipe: String,
+    /// Additional named environment recipes, on top of the built-ins `base`
+    /// and `rust-dev`. A custom recipe may not replace a built-in name.
+    pub recipes: BTreeMap<String, EnvironmentRecipe>,
+    /// Named mounts every machine gets at start. Per-start `mounts` and the
+    /// legacy `worktree` are merged in by name.
+    pub mounts: Vec<NamedMount>,
 }
 
 impl Default for DesktopSettings {
@@ -151,6 +497,9 @@ impl Default for DesktopSettings {
             keep_after_task: false,
             vnc_base_port: 5900,
             screenshot_max_side: 1280,
+            recipe: String::new(),
+            recipes: BTreeMap::new(),
+            mounts: Vec::new(),
         }
     }
 }
@@ -167,6 +516,40 @@ impl DesktopSettings {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
+    }
+
+    /// Check the recipe and mount declarations that do not need the
+    /// filesystem (start still validates host paths and checks that they exist).
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_recipes()?;
+        validate_mounts(&self.mounts)?;
+        Ok(())
+    }
+
+    fn validate_recipes(&self) -> Result<(), String> {
+        for (name, recipe) in &self.recipes {
+            if !valid_mount_name(name) {
+                return Err(format!(
+                    "`{name}` is not a recipe name (use letters, digits, `-`, `_`, `.`, starting with a letter or digit)"
+                ));
+            }
+            if BUILTIN_RECIPES.contains(&name.as_str()) {
+                return Err(format!(
+                    "`{name}` is a built-in desktop recipe and cannot be redefined; choose another name"
+                ));
+            }
+            if recipe
+                .image
+                .as_deref()
+                .is_some_and(|image| image.trim().is_empty())
+            {
+                return Err(format!("recipe `{name}` has an empty image"));
+            }
+            validate_commands(&recipe.install, "install")?;
+            validate_commands(&recipe.verify, "verify")?;
+            validate_cache_decls(&recipe.cache)?;
+        }
+        Ok(())
     }
 
     /// Resolved display dimensions, with a sane floor.
@@ -194,6 +577,8 @@ pub struct LaunchSpec {
     pub args: Vec<String>,
     /// The display port this machine's RFB will listen on (loopback).
     pub vnc_port: u16,
+    /// Named mounts this launch carries (host-backed and scratch).
+    pub mounts: Vec<NamedMount>,
 }
 
 /// The guest's start script: bridge the container's `/dev` and udev gaps, start
@@ -218,7 +603,7 @@ chmod 1777 /tmp/.X11-unix
 # a guest build never writes the mounted worktree's target/. The wrapper is a
 # shim, not sccache by name -- the base image has no sccache (and no Rust), so
 # cargo there must fall through to plain rustc instead of failing to find it.
-mkdir -p /tmp/crosspond-cargo-target
+mkdir -p /tmp/crosspond-cargo-target /tmp/crosspond-scratch
 cat > /usr/local/bin/crosspond-rustc-wrapper <<'WRAPPER'
 #!/bin/sh
 if command -v sccache >/dev/null 2>&1; then
@@ -359,13 +744,7 @@ impl LaunchSpec {
         // A `.smolmachine` pack or a checkpoint boots with `--from`; a
         // registry reference (what build-image.sh publishes) or the local
         // `docker save` archive it writes boots with `--image`.
-        let (source_flag, source) = if settings.image.ends_with(".smolmachine")
-            || settings.image.ends_with(".smolcheckpoint")
-        {
-            ("--from", settings.image.clone())
-        } else {
-            ("--image", settings.image.clone())
-        };
+        let (source_flag, source) = image_source(&settings.image);
         let args = vec![
             "machine".to_owned(),
             "create".to_owned(),
@@ -398,6 +777,21 @@ impl LaunchSpec {
             // The range this machine's port comes from; the supervisor assigns
             // the free one it actually gets.
             vnc_port: settings.vnc_base_port,
+            mounts: Vec::new(),
+        }
+    }
+
+    /// Replace the boot image (a resolved recipe's image wins over the
+    /// setting's default).
+    pub fn set_image(&mut self, image: &str) {
+        let (source_flag, source) = image_source(image);
+        if let Some(at) = self
+            .args
+            .iter()
+            .position(|arg| arg == "--image" || arg == "--from")
+        {
+            self.args[at] = source_flag.to_owned();
+            self.args[at + 1] = source;
         }
     }
 
@@ -414,18 +808,41 @@ impl LaunchSpec {
 }
 
 impl LaunchSpec {
-    /// Mount `host` at `guest`, read-write: the explicit slice of this machine
-    /// a caller agreed to share (a worktree), and nothing else.
+    /// Add a named mount. A host-backed mount becomes a smolvm `--volume` with
+    /// its explicit `ro`/`rw` mode; a scratch mount (no host) adds no volume —
+    /// it is a directory created inside the disposable guest.
+    pub fn mount(&mut self, mount: &NamedMount) {
+        if let Some(host) = mount.host.as_deref() {
+            let at = self
+                .args
+                .iter()
+                .position(|arg| arg == "--")
+                .unwrap_or(self.args.len());
+            self.args.splice(
+                at..at,
+                [
+                    "--volume".to_owned(),
+                    format!("{host}:{}:{}", mount.guest, mount.mode.as_str()),
+                ],
+            );
+        }
+        self.mounts.push(mount.clone());
+    }
+
+    /// Mount `host` at `guest`, read-write: the legacy worktree share, kept
+    /// as a shorthand for an unnamed (worktree) mount.
     pub fn share(&mut self, host: &str, guest: &str) {
-        let at = self
-            .args
-            .iter()
-            .position(|arg| arg == "--")
-            .unwrap_or(self.args.len());
-        self.args.splice(
-            at..at,
-            ["--volume".to_owned(), format!("{host}:{guest}:rw")],
-        );
+        self.mount(&NamedMount::rw(WORKTREE_MOUNT_NAME, host, guest));
+    }
+}
+
+/// A `.smolmachine` pack or a checkpoint boots with `--from`; a registry
+/// reference or a local `docker save` archive boots with `--image`.
+fn image_source(image: &str) -> (&'static str, String) {
+    if image.ends_with(".smolmachine") || image.ends_with(".smolcheckpoint") {
+        ("--from", image.to_owned())
+    } else {
+        ("--image", image.to_owned())
     }
 }
 
@@ -720,6 +1137,204 @@ mod tests {
             "rustc:--crate-name x\n",
             "without sccache the shim falls through to the plain compiler"
         );
+    }
+
+    #[test]
+    fn a_default_start_stays_on_the_base_recipe_and_configured_image() {
+        let mut settings = DesktopSettings::default();
+        settings.image = "example/base:7".into();
+        let recipe = resolve_recipe(&settings, None).unwrap();
+        assert_eq!(recipe.name, DEFAULT_RECIPE);
+        assert_eq!(recipe.image, "example/base:7");
+        assert!(recipe.install.is_empty() && recipe.verify.is_empty());
+        // A setting that names `base` or a recipe still defaults cleanly when
+        // left empty (the backward-compatible path).
+        settings.recipe = "rust-dev".into();
+        let recipe = resolve_recipe(&settings, None).unwrap();
+        assert_eq!(recipe.name, "rust-dev");
+        assert_eq!(recipe.image, RUST_DEV_IMAGE);
+    }
+
+    #[test]
+    fn the_builtin_rust_dev_recipe_selects_the_dev_image_and_verifies_its_tools() {
+        let recipe = resolve_recipe(&DesktopSettings::default(), Some("rust-dev")).unwrap();
+        assert_eq!(recipe.image, RUST_DEV_IMAGE);
+        assert_eq!(
+            recipe.verify,
+            vec!["rustc --version", "cargo --version", "node --version"]
+        );
+        assert!(recipe.install.is_empty());
+    }
+
+    #[test]
+    fn a_configured_recipe_declares_install_cache_and_verify() {
+        let mut settings = DesktopSettings::default();
+        settings.recipes.insert(
+            "python-dev".into(),
+            EnvironmentRecipe {
+                image: None,
+                install: vec!["apk add --no-cache python3".into()],
+                cache: vec![CacheDecl {
+                    env: "PIP_CACHE_DIR".into(),
+                    dir: "pip".into(),
+                }],
+                verify: vec!["python3 --version".into()],
+            },
+        );
+        settings.validate().unwrap();
+        let recipe = resolve_recipe(&settings, Some("python-dev")).unwrap();
+        assert_eq!(recipe.name, "python-dev");
+        assert_eq!(recipe.install, ["apk add --no-cache python3"]);
+        assert_eq!(recipe.verify, ["python3 --version"]);
+        assert_eq!(
+            recipe.cache_env().unwrap(),
+            vec![("PIP_CACHE_DIR".into(), "/cache/pip".into())]
+        );
+        let unknown = resolve_recipe(&settings, Some("nope")).unwrap_err();
+        assert!(
+            unknown.contains("not a desktop environment recipe"),
+            "{unknown}"
+        );
+    }
+
+    #[test]
+    fn recipes_do_not_redefine_builtins_and_cache_dirs_stay_under_cache() {
+        let mut settings = DesktopSettings::default();
+        settings
+            .recipes
+            .insert("base".into(), EnvironmentRecipe::default());
+        let err = settings.validate().unwrap_err();
+        assert!(err.contains("built-in"), "{err}");
+
+        let mut settings = DesktopSettings::default();
+        settings.recipes.insert(
+            "escape".into(),
+            EnvironmentRecipe {
+                cache: vec![CacheDecl {
+                    env: "PIP_CACHE_DIR".into(),
+                    dir: "../escape".into(),
+                }],
+                ..Default::default()
+            },
+        );
+        let err = resolve_recipe(&settings, Some("escape")).unwrap_err();
+        assert!(err.contains("not a safe cache directory"), "{err}");
+
+        let mut settings = DesktopSettings::default();
+        settings.recipes.insert(
+            "badenv".into(),
+            EnvironmentRecipe {
+                cache: vec![CacheDecl {
+                    env: "1BAD".into(),
+                    dir: "ok".into(),
+                }],
+                ..Default::default()
+            },
+        );
+        let err = settings.validate().unwrap_err();
+        assert!(err.contains("not a valid cache environment"), "{err}");
+    }
+
+    #[test]
+    fn named_mounts_support_ro_rw_and_machine_local_scratch() {
+        let mounts = vec![
+            NamedMount::ro("reference", "/host/reference", "/reference"),
+            NamedMount::rw("worktree", "/host/worktree", "/workspace"),
+            NamedMount::scratch("scratch", "/scratch"),
+        ];
+        validate_mounts(&mounts).unwrap();
+        let mut settings = DesktopSettings::default();
+        settings.mounts = mounts.clone();
+        let mut spec = LaunchSpec::new("task-a", &settings, Path::new("/h"), "e", "smolvm");
+        for mount in &mounts {
+            spec.mount(mount);
+        }
+        let line = spec.args.join(" ");
+        assert!(line.contains("/host/reference:/reference:ro"), "{line}");
+        assert!(line.contains("/host/worktree:/workspace:rw"), "{line}");
+        assert!(
+            !line.contains(":/scratch"),
+            "a scratch mount is never a host volume: {line}"
+        );
+        assert_eq!(spec.mounts.len(), 3);
+        assert_eq!(
+            NamedMount::scratch("scratch", "/scratch").scratch_dir(),
+            "/tmp/crosspond-scratch/scratch"
+        );
+    }
+
+    #[test]
+    fn mount_validation_refuses_duplicates_reserved_paths_and_ro_scratch() {
+        let dup_name = vec![
+            NamedMount::ro("ref", "/a", "/ref"),
+            NamedMount::rw("ref", "/b", "/other"),
+        ];
+        assert!(
+            validate_mounts(&dup_name)
+                .unwrap_err()
+                .contains("two mounts are named")
+        );
+        let dup_guest = vec![
+            NamedMount::ro("a", "/a", "/same"),
+            NamedMount::ro("b", "/b", "/same"),
+        ];
+        assert!(
+            validate_mounts(&dup_guest)
+                .unwrap_err()
+                .contains("share the guest path")
+        );
+        for reserved in [
+            "/",
+            "/run/crosspond",
+            "/cache",
+            "/cache/cargo",
+            "/tmp/crosspond-scratch",
+        ] {
+            let mounts = vec![NamedMount::ro("x", "/host", reserved)];
+            let err = validate_mounts(&mounts).unwrap_err();
+            assert!(err.contains("reserved guest path"), "{reserved}: {err}");
+        }
+        let relative = vec![NamedMount::ro("x", "/host", "relative")];
+        assert!(
+            validate_mounts(&relative)
+                .unwrap_err()
+                .contains("absolute guest path")
+        );
+        let mut scratch = NamedMount::scratch("s", "/scratch");
+        scratch.mode = MountMode::Ro;
+        let err = validate_mounts(&[scratch]).unwrap_err();
+        assert!(err.contains("scratch mount"), "{err}");
+    }
+
+    #[test]
+    fn old_settings_load_with_recipe_defaults_and_new_fields_parse_from_json() {
+        let old: DesktopSettings = serde_json::from_str(r#"{"image":"x:1"}"#).unwrap();
+        assert_eq!(old.image, "x:1");
+        assert!(old.recipe.is_empty());
+        assert!(old.recipes.is_empty() && old.mounts.is_empty());
+
+        let parsed: DesktopSettings = serde_json::from_str(
+            r#"{
+              "recipe": "python-dev",
+              "recipes": {
+                "python-dev": {
+                  "install": ["apk add python3"],
+                  "cache": [{"env": "PIP_CACHE_DIR", "dir": "pip"}],
+                  "verify": ["python3 --version"]
+                }
+              },
+              "mounts": [
+                {"name": "reference", "host": "/host/ref", "guest": "/reference", "mode": "ro"},
+                {"name": "scratch", "guest": "/scratch"}
+              ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.recipe, "python-dev");
+        assert_eq!(parsed.recipes["python-dev"].install, ["apk add python3"]);
+        assert_eq!(parsed.mounts[0].mode, MountMode::Ro);
+        assert!(parsed.mounts[1].is_scratch());
+        assert_eq!(parsed.mounts[1].mode, MountMode::Rw);
     }
 
     #[test]

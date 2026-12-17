@@ -55,6 +55,9 @@ never writes this file):
   "image": "ghcr.io/crcrworks/crosspond-desktop:1",
   "cacheDir": "",
   "cacheMaxBytes": 21474836480,
+  "recipe": "",
+  "recipes": {},
+  "mounts": [],
   "smolvm": "",
   "display": "1280x800",
   "cpus": 2,
@@ -159,16 +162,19 @@ download. Without `fetch` it never touches the network.
 A `smolvm` that is already installed keeps working untouched: `PATH` is the
 last lookup before the download, and an explicit `smolvm` beats everything.
 
-For Linux verification, pin the dev image instead:
+For Linux verification, select the built-in `rust-dev` recipe (or pin its image
+directly with `image`):
 
 ```json
 {
-  "image": "ghcr.io/crcrworks/crosspond-desktop-dev:1-rust1.100.0-node22"
+  "recipe": "rust-dev"
 }
 ```
 
 Its tag carries the toolchain version, so updating the toolchain means building
-and pinning a new tag; an old tag is never silently replaced.
+and pinning a new tag; an old tag is never silently replaced. See *Named
+environment recipes and mounts* below for the recipe fields and the per-start
+selection.
 
 ## The shared cache (issue #572)
 
@@ -196,8 +202,9 @@ path inside the home must be under the data dir: a cache holds public downloads
 and compiler output, never `~/.zeron`, a key or a provider credential.
 
 The machine's own disk, its process state, its logins and its windows are still
-discarded with the task. `/workspace` is still the explicit worktree mount, and
-`target/` stays inside each machine at the fixed guest path
+discarded with the task. `/workspace` is the legacy `worktree` mount (now one
+named mount among others), and `target/` stays inside each machine at the fixed
+guest path
 `CARGO_TARGET_DIR=/tmp/crosspond-cargo-target`, whether or not a cache is
 mounted: without the pin a guest `cargo build` in `/workspace` would write the
 host worktree's `target/`, mixing host and guest artifacts. It is not under
@@ -219,11 +226,103 @@ recently modified files first. It runs only while no machine is live, so it
 cannot remove a file from under a build. A cache hit or miss changes speed
 only: tests are always executed, and a lock file change simply misses.
 
+A recipe may declare extra cache directories and their environment variables
+(see the next section). Those are created under `/cache` and exported beside
+the common declarations above; when the cache is turned off, neither the
+mount nor the variables are present.
+
+## Named environment recipes and mounts (issue #572)
+
+Issue #572's first slices added a shared cache, a dev image and the
+machine-local `CARGO_TARGET_DIR`. This is generalized so desktop machines are
+not tied to one image, one `/workspace` share or one hardcoded cache setup:
+
+- **Named environment recipes** describe an image plus what a fresh machine
+  must install, which shared cache directories it uses, and how to verify the
+  result. Built-ins are `base` (the OS floor and the configured `image`, with
+  no install/verify: the default and the backward-compatible behavior) and
+  `rust-dev` (`ghcr.io/crcrworks/crosspond-desktop-dev:1-rust1.100.0-node22`,
+  no install, verifies `rustc --version`, `cargo --version` and
+  `node --version`). Additional recipes are declared in `desktop.json`:
+- **Named mounts** replace the fixed single `/workspace` share with a list of
+  `{name, host?, guest, mode}` entries. `mode` is `ro` or `rw`; omitting `host`
+  makes a **machine-local scratch** mount — a directory created inside the
+  disposable guest, never a host share, discarded with the machine. The legacy
+  `worktree` argument remains an alias for `{name: "worktree", guest:
+  "/workspace", mode: "rw"}`.
+
+```json
+{
+  "recipe": "base",
+  "recipes": {
+    "python-dev": {
+      "image": "ghcr.io/crcrworks/crosspond-desktop:1",
+      "install": ["apk add --no-cache python3 py3-pip"],
+      "cache": [{ "env": "PIP_CACHE_DIR", "dir": "pip" }],
+      "verify": ["python3 --version"]
+    }
+  },
+  "mounts": [
+    { "name": "reference", "host": "/path/to/reference", "guest": "/reference", "mode": "ro" },
+    { "name": "scratch", "guest": "/scratch" }
+  ]
+}
+```
+
+A recipe is selected per start: the `desktop` tool's `start` accepts `recipe`
+(and named `mounts`), the `Desktop` RPC carries the same fields, and
+`DesktopSettings.recipe` is the default when a start names none. Empty means
+`base`. The resolved recipe name and mounts are recorded on the machine row
+and in `DesktopStatus`; a running machine keeps its recipe (ask for another
+and the start is refused rather than silently ignored), while a named mount
+can still be added live with `smolvm machine mount add` (issue #572's
+`share_mount`, and the existing `worktree` alias).
+
+Recipe fields:
+
+| field | meaning |
+| --- | --- |
+| `image` | image to boot; absent keeps `DesktopSettings.image` |
+| `install` | commands run in the guest on every fresh machine, with the cache mounted; a non-zero exit fails the start |
+| `cache` | extra shared cache declarations `{env, dir}`; `dir` is a relative path under `/cache` (no absolute paths or `..`), `env` is a valid environment variable name |
+| `verify` | commands run after install; a non-zero exit fails the start and removes the machine, so a broken recipe never reaches the caller as ready |
+
+Mount rules:
+
+- names are unique, non-empty and made of letters, digits, `-`, `_`, `.`;
+  guest paths are absolute, unique, and may not be `/`, `/run/crosspond` (the
+  helper), `/cache` or `/tmp/crosspond-scratch` (the machine-local scratch
+  root);
+- an explicit `host` folder is the only way host files enter the machine;
+  scratch mounts never become a smolvm `--volume`;
+- every named mount gets its own scratch directory at
+  `/tmp/crosspond-scratch/<name>` inside the guest, and `CARGO_TARGET_DIR` stays
+  `/tmp/crosspond-cargo-target` — never the host worktree's `target/` and never
+  the shared `/cache`, so concurrent machines and multiple workspaces in one
+  machine do not mix build output. `CROSSPOND_SCRATCH_DIR` names the scratch
+  root for a shell.
+
+The invariants from #572 still hold: the cache and scratch hold only public
+downloads, toolchains and disposable build output; no home folder, key or
+provider credential is mounted by the engine; machines and their process state,
+logins and windows are discarded with the task; and a cache hit changes speed
+only, never a test result.
+
+**Next step (not in this slice): clean-environment snapshots.** After these
+recipes and mounts, the planned second step is to prepare a clean environment
+snapshot (image + installed recipe state) and fork new machines from it,
+keyed by recipe name, image tag, toolchain version and (when relevant) the
+`Cargo.lock` hash, with TTL/GC and the same "failed preparation is not active"
+rule. Before enabling it, verify on a real machine that host mounts such as
+`/workspace` and `/cache` are not baked into the snapshot; if they are, use the
+host-side CoW-clone alternative instead. Snapshots never include task source,
+secrets, login state or running processes.
+
 ## The pieces
 
 | where | what |
 | --- | --- |
-| `crates/desktop` | the lifecycle (`supervisor`), the launch shape and start script (`environment`), the shared cache and its GC (`cache`), the host's RFB reader (`rfb`), key/pointer input (`input`), the screenshot's crop and PNG (`image`) |
+| `crates/desktop` | the lifecycle (`supervisor`), the launch shape, environment recipes, named mounts and start script (`environment`), the shared cache and its GC (`cache`), the host's RFB reader (`rfb`), key/pointer input (`input`), the screenshot's crop and PNG (`image`) |
 | `crates/desktop/helper` | the AT-SPI2 operation helper: a static musl arm64 binary, **not** in the image |
 | `crates/engine/src/rpc/desktop.rs` | `Desktop*` RPCs, the live stream, the takeover, ownership, the reaper, display tickets |
 | `apps/zgx/src/desktop_viewer.rs` | the app's half: the stream drawn into a `host:desktop:<tab>` picture, the state the pane shows, the person's input mapped to the guest's pixels |
@@ -235,9 +334,11 @@ only: tests are always executed, and a lock file change simply misses.
 - **Ownership**: the engine resolves the task (or thread) from the calling chat;
   an agent cannot reach another task's machine by naming it.
 - **Isolation**: a micro VM. Nothing of `~/.zeron`, no key, no credential, no
-  home folder; the only shares are the helper (read-only), an explicitly named
-  `worktree` (read-write, `/workspace`), and the dedicated cache directory
-  (read-write, `/cache`, public downloads only).
+  home folder; the only shares are the helper (read-only), explicitly named
+  host mounts (each with its declared `ro`/`rw` mode — the legacy `worktree`
+  is one named `worktree` at `/workspace`, read-write), and the dedicated cache
+  directory (read-write, `/cache`, public downloads only). Scratch mounts and
+  the per-mount scratch directories live only inside the disposable guest.
 - **Display**: `SMOLVM_VNC` binds `127.0.0.1`; the port has no authentication
   (smolvm's own documentation says so), so a viewer and a screenshot go through
   a two-minute ticket the engine mints for a caller it has already
@@ -277,9 +378,13 @@ only: tests are always executed, and a lock file change simply misses.
   `{data dir}/runtime/smolvm-<version>` (fetched, pinned, checksum-verified,
   installed once), else a `smolvm` on `PATH`, else a first-use download. The
   download is what a start does; a status call only reads the disk.
-- **The only folder inside**: a `worktree` a caller names is mounted at
-  `/workspace` read-write — on the first start if it was named before one, and
-  live (`smolvm machine mount add`) if the machine was already running.
+- **Named mounts**: settings may declare named mounts, a start may add them
+  per call, and the legacy `worktree` is the named `worktree` mount at
+  `/workspace` read-write. A mount is present on the first start if named
+  before one, and can be added live (`smolvm machine mount add` for a host
+  mount; a guest `mkdir` for a scratch mount) if the machine is already
+  running. Unknown recipes and invalid/duplicate/reserved mounts are refused
+  by name.
 
 ## Measurements (this Mac, M1 Max, macOS 27.2, smolvm 1.40.4)
 
@@ -374,6 +479,8 @@ only a row that names a machine, and the lane checks the same thing.
   the person's clipboard.
 
 ## Not in this slice
+- Clean-environment snapshots and forks (the next #572 step; policy recorded
+  in the issue and under *Named environment recipes and mounts* above).
 - macOS guests (Apple's two-per-host quota makes "one per task" impossible; a
   pool-and-queue design, a later issue).
 - Windows guests, GPU passthrough, audio, Cloud sandboxes.

@@ -860,6 +860,402 @@ async fn a_folder_named_for_a_running_machine_is_mounted_live() {
 }
 
 #[tokio::test]
+async fn a_configured_recipe_runs_its_install_cache_and_verify() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let mut settings = supervisor.settings().await;
+    settings.recipes.insert(
+        "python-dev".into(),
+        zeron_desktop::EnvironmentRecipe {
+            image: None,
+            install: vec!["apk add --no-cache python3".into()],
+            cache: vec![zeron_desktop::CacheDecl {
+                env: "PIP_CACHE_DIR".into(),
+                dir: "pip".into(),
+            }],
+            verify: vec!["python3 --version".into()],
+        },
+    );
+    settings.recipe = "python-dev".into();
+    supervisor.set_settings(settings).await.unwrap();
+    // An unspecified start uses the configured default recipe.
+    let machine = supervisor.ensure("task-a", true).await.unwrap();
+    assert_eq!(machine.recipe.as_deref(), Some("python-dev"));
+    assert!(machine.mounts.is_empty());
+    // A per-start recipe overrides the configured default.
+    let overridden = supervisor
+        .ensure_with(
+            "task-b",
+            true,
+            zeron_desktop::StartOptions {
+                recipe: Some("base".into()),
+                mounts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(overridden.recipe.as_deref(), Some("base"));
+    let calls = fake.calls();
+    assert!(calls.contains("apk add --no-cache python3"), "{calls}");
+    assert!(calls.contains("python3 --version"), "{calls}");
+    assert!(calls.contains("PIP_CACHE_DIR=/cache/pip"), "{calls}");
+    assert!(
+        fake.dir.path().join("data/desktop/cache/pip").is_dir(),
+        "the declared cache directory is created under /cache: {calls}"
+    );
+}
+
+#[tokio::test]
+async fn the_builtin_rust_dev_recipe_is_selected_per_start_and_cannot_be_swapped_while_running() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let machine = supervisor
+        .ensure_with(
+            "task-a",
+            true,
+            zeron_desktop::StartOptions {
+                recipe: Some("rust-dev".into()),
+                mounts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(machine.recipe.as_deref(), Some("rust-dev"));
+    let calls = fake.calls();
+    assert!(
+        calls.contains("--image ghcr.io/crcrworks/crosspond-desktop-dev:1-rust1.100.0-node22"),
+        "{calls}"
+    );
+    for check in ["rustc --version", "cargo --version", "node --version"] {
+        assert!(
+            calls.contains(check),
+            "missing recipe verification `{check}`: {calls}"
+        );
+    }
+    let err = supervisor
+        .ensure_with(
+            "task-a",
+            true,
+            zeron_desktop::StartOptions {
+                recipe: Some("base".into()),
+                mounts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already running recipe `rust-dev`"), "{err}");
+    // An unspecified start reuses the running machine; only an explicit
+    // different recipe is refused.
+    let reused = supervisor.ensure("task-a", true).await.unwrap();
+    assert_eq!(reused.machine, machine.machine);
+    assert_eq!(reused.recipe.as_deref(), Some("rust-dev"));
+    let err = supervisor
+        .ensure_with(
+            "task-b",
+            true,
+            zeron_desktop::StartOptions {
+                recipe: Some("missing-recipe".into()),
+                mounts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not a desktop environment recipe"), "{err}");
+    assert!(
+        !fake.calls().contains("crosspond-task-b"),
+        "an unknown recipe never boots"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_recipe_verification_marks_the_start_failed_and_removes_the_machine() {
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(data.join("desktop/helper")).unwrap();
+    std::fs::write(data.join("desktop/helper/zeron-atspi-helper"), b"helper").unwrap();
+    let log = fake.dir.path().join("calls.log");
+    let script = fake.dir.path().join("verify-fails");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+echo "$@" >> {log}
+case "$1 $2" in
+  "machine create") echo created ;;
+  "machine start") echo started ;;
+  "machine delete") echo deleted ;;
+  "machine stop") echo stopped ;;
+  "machine exec")
+    case "$*" in
+      *"go version"*) echo "go: not found" >&2; exit 1 ;;
+    esac
+    echo '{{"ok":true}}' ;;
+  *) echo other ;;
+esac
+"#,
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let supervisor = Supervisor::open(&data, "engine-1");
+    supervisor.without_display_probe();
+    let mut settings = zeron_desktop::DesktopSettings {
+        smolvm: script.display().to_string(),
+        ..Default::default()
+    };
+    settings.recipes.insert(
+        "go-dev".into(),
+        zeron_desktop::EnvironmentRecipe {
+            install: vec!["apk add go".into()],
+            verify: vec!["go version".into()],
+            ..Default::default()
+        },
+    );
+    supervisor.set_settings(settings).await.unwrap();
+    let err = supervisor
+        .ensure_with(
+            "task-a",
+            true,
+            zeron_desktop::StartOptions {
+                recipe: Some("go-dev".into()),
+                mounts: Vec::new(),
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("verification failed"), "{err}");
+    assert!(supervisor.get("task-a").await.is_none());
+    let row = supervisor
+        .row("task-a")
+        .await
+        .expect("the error row is kept");
+    assert_eq!(row.state, State::Error);
+    assert!(
+        row.reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("verification failed")),
+        "{:?}",
+        row.reason
+    );
+    assert!(
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("machine delete --force --name crosspond-task-a"),
+        "a failed verification does not leave the machine behind"
+    );
+}
+
+#[tokio::test]
+async fn named_mounts_mount_ro_and_rw_and_scratch_stays_machine_local() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let reference = tempfile::tempdir().unwrap();
+    let worktree = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let reference_path = std::fs::canonicalize(reference.path()).unwrap();
+    let worktree_path = std::fs::canonicalize(worktree.path()).unwrap();
+    let config_path = std::fs::canonicalize(config.path()).unwrap();
+    let mut settings = supervisor.settings().await;
+    settings.mounts = vec![zeron_desktop::NamedMount::ro(
+        "reference",
+        &reference_path.display().to_string(),
+        "/reference",
+    )];
+    supervisor.set_settings(settings).await.unwrap();
+    let machine = supervisor
+        .ensure_with(
+            "task-a",
+            true,
+            zeron_desktop::StartOptions {
+                recipe: None,
+                mounts: vec![
+                    zeron_desktop::NamedMount::rw(
+                        "worktree",
+                        &worktree_path.display().to_string(),
+                        "/workspace",
+                    ),
+                    zeron_desktop::NamedMount::scratch("scratch", "/scratch"),
+                    zeron_desktop::NamedMount::ro(
+                        "config",
+                        &config_path.display().to_string(),
+                        "/config",
+                    ),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(machine.recipe.as_deref(), Some("base"));
+    assert_eq!(machine.mounts.len(), 4);
+    assert_eq!(
+        machine.worktree.as_deref(),
+        Some(worktree_path.display().to_string().as_str())
+    );
+    let calls = fake.calls();
+    assert!(
+        calls.contains(&format!("{}:/reference:ro", reference_path.display())),
+        "{calls}"
+    );
+    assert!(
+        calls.contains(&format!("{}:/workspace:rw", worktree_path.display())),
+        "{calls}"
+    );
+    assert!(
+        calls.contains(&format!("{}:/config:ro", config_path.display())),
+        "{calls}"
+    );
+    assert!(
+        !calls.contains(":/scratch"),
+        "a scratch mount is not a host volume: {calls}"
+    );
+    assert!(
+        calls.contains("'/tmp/crosspond-scratch/scratch'"),
+        "each named mount gets its isolated scratch: {calls}"
+    );
+    assert!(
+        calls.contains("'/scratch'"),
+        "a scratch mount is created inside the guest: {calls}"
+    );
+    let summary = machine.summary();
+    assert!(
+        summary["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|mount| mount["name"] == "scratch" && mount.get("host").is_none()),
+        "{summary}"
+    );
+}
+
+#[tokio::test]
+async fn a_named_mount_can_be_added_to_a_running_machine_and_reserved_paths_are_refused() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    supervisor.ensure("task-a", true).await.unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let path = std::fs::canonicalize(folder.path()).unwrap();
+    supervisor
+        .share_mount(
+            "task-a",
+            &zeron_desktop::NamedMount::ro("reference", &path.display().to_string(), "/reference"),
+        )
+        .await
+        .unwrap();
+    let calls = fake.calls();
+    assert!(
+        calls.contains("machine mount add --name crosspond-task-a"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains(&format!("{}:/reference:ro", path.display())),
+        "{calls}"
+    );
+    supervisor
+        .share_mount(
+            "task-a",
+            &zeron_desktop::NamedMount::scratch("scratch", "/scratch"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        fake.calls()
+            .contains("mkdir -p '/scratch' '/tmp/crosspond-scratch/scratch'"),
+        "{}",
+        fake.calls()
+    );
+    let err = supervisor
+        .share_mount(
+            "task-a",
+            &zeron_desktop::NamedMount::rw("reference", &path.display().to_string(), "/other"),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("already on the GUI machine"), "{err}");
+    let err = supervisor
+        .share_mount(
+            "task-a",
+            &zeron_desktop::NamedMount::ro(
+                "same-path-other-name",
+                &path.display().to_string(),
+                "/reference",
+            ),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("share the guest path"), "{err}");
+
+    let mut settings = supervisor.settings().await;
+    settings.mounts = vec![zeron_desktop::NamedMount::ro(
+        "cache-alias",
+        &path.display().to_string(),
+        "/cache",
+    )];
+    let err = supervisor
+        .set_settings(settings)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("reserved guest path"), "{err}");
+}
+
+#[tokio::test]
+async fn a_start_with_duplicate_mount_specs_is_refused_before_booting() {
+    let fake = Fake::new();
+    let supervisor = supervisor(&fake).await;
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let first = std::fs::canonicalize(first.path()).unwrap();
+    let second = std::fs::canonicalize(second.path()).unwrap();
+    let err = supervisor
+        .ensure_with(
+            "task-a",
+            true,
+            zeron_desktop::StartOptions {
+                recipe: None,
+                mounts: vec![
+                    zeron_desktop::NamedMount::ro("ref", &first.display().to_string(), "/ref1"),
+                    zeron_desktop::NamedMount::ro("ref", &second.display().to_string(), "/ref2"),
+                ],
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("two mounts are named `ref`"), "{err}");
+    let err = supervisor
+        .ensure_with(
+            "task-a",
+            true,
+            zeron_desktop::StartOptions {
+                recipe: None,
+                mounts: vec![
+                    zeron_desktop::NamedMount::ro("a", &first.display().to_string(), "/same"),
+                    zeron_desktop::NamedMount::ro("b", &second.display().to_string(), "/same"),
+                ],
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("share the guest path"), "{err}");
+    assert!(
+        !fake.calls().contains("machine create"),
+        "a rejected mount list never boots: {}",
+        fake.calls()
+    );
+}
+
+#[tokio::test]
 async fn a_ticket_expires() {
     let fake = Fake::new();
     let supervisor = supervisor(&fake).await;

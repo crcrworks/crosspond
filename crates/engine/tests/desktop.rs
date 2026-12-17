@@ -473,10 +473,16 @@ case "$1 $2" in
   "machine delete") echo deleted ;;
   "machine mount") echo mounted ;;
   "machine ls") echo '[]' ;;
+  "machine exec")
+    case "$*" in
+      *"/run/crosspond/VERSION"*) echo {version} ;;
+      *) echo '{{"ok":true}}' ;;
+    esac ;;
   *) echo other ;;
 esac
 "#,
                 log = log.display(),
+                version = env!("CARGO_PKG_VERSION"),
             ),
         )
         .unwrap();
@@ -740,6 +746,60 @@ async fn a_folder_shared_with_a_running_machine_is_mounted_without_a_restart() {
         !calls.contains("machine stop"),
         "sharing a folder restarted the machine: {calls}"
     );
+}
+
+#[tokio::test]
+async fn a_start_can_select_a_recipe_and_named_mounts() {
+    let fake = Fake::new();
+    let (core, _dir) = engine_with(&fake).await;
+    let reference = tempfile::tempdir().unwrap();
+    let reference_path = std::fs::canonicalize(reference.path()).unwrap();
+    let client = memory_client(core.rpc_service());
+    let started = client
+        .call(
+            methods::DESKTOP,
+            json!({
+                "action": "start",
+                "chatId": "chat-t",
+                "recipe": "rust-dev",
+                "mounts": [
+                    {
+                        "name": "reference",
+                        "host": reference_path.display().to_string(),
+                        "guest": "/reference",
+                        "mode": "ro"
+                    },
+                    { "name": "scratch", "guest": "/scratch" }
+                ]
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(started["recipe"], "rust-dev", "{started}");
+    let mounts = started["mounts"].as_array().expect("mounts are recorded");
+    assert!(
+        mounts
+            .iter()
+            .any(|mount| mount["name"] == "reference" && mount["mode"] == "ro"),
+        "{started}"
+    );
+    assert!(
+        mounts
+            .iter()
+            .any(|mount| mount["name"] == "scratch" && mount.get("host").is_none()),
+        "{started}"
+    );
+    let calls = fake.calls();
+    assert!(
+        calls.contains("--image ghcr.io/crcrworks/crosspond-desktop-dev:1-rust1.100.0-node22"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains(&format!("{}:/reference:ro", reference_path.display())),
+        "{calls}"
+    );
+    assert!(!calls.contains(":/scratch"), "{calls}");
+    assert!(calls.contains("'/scratch'"), "{calls}");
 }
 
 #[tokio::test]

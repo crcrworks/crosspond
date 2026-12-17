@@ -46,7 +46,7 @@ const ACTIONS: &[&str] = &[
     "screenshot",
 ];
 
-const DESCRIPTION: &str = "A Linux GUI machine for this task (or this thread when it has no task), which you start and operate: a real desktop with a browser, for what a shell cannot do — a browser login or OAuth flow, a desktop installer, checking a layout, or a screenshot to see how something looks. Start one on the first use (`start`; it takes a few seconds — the first start on a device also fetches the pinned smolvm runtime once, and its reply says how far that is — and then stays for the whole task, so a login survives review). **Operate it through the accessibility tree, not by pixel**: `tree` lists roles, names, values, bounds and states; `find` gets one element by `role` and `nameContains`; `activate`, `set_text`, `set_value`, `focus` and `scroll` act on that element's `id` and return it as it is afterwards, so the next step reads the difference rather than guessing. `run` executes a shell command **inside** the machine (start a browser, read a log); `key` sends one key or chord (e.g. `Return`, `Tab`, `ctrl+l`) to the focused window, for what the tree does not carry (a canvas, WebGL, a custom-drawn UI); `click` at `x`/`y` is the last resort. Only when the look itself is the question, call `screenshot` — it returns a PNG of the host's framebuffer (one image, cropped to `element` when you name one) and costs far more than a tree line. `status` and `stop` do what they say; an idle machine stops by itself and one whose task closes goes with it. The machine is a micro VM: it sees no file of yours except an explicit `worktree`.";
+const DESCRIPTION: &str = "A Linux GUI machine for this task (or this thread when it has no task), started on first use (`start`) and kept for the task, so a login survives review; the first start on a device also fetches smolvm once. Operate it through the accessibility tree, not pixels: `tree` lists roles, names, values, bounds and states; `find` gets one element by role or nameContains; `activate`, `set_text`, `set_value`, `focus` and `scroll` act on its id and return it afterwards. `run` runs a shell command **inside** the machine; `key` sends a key or chord (e.g. `Return`, `ctrl+l`); `click` at x/y is the last resort. Call `screenshot` only when the look is the question: a PNG of the host framebuffer, cropped to `element` if named. `status` and `stop` do what they say; idle machines stop themselves and a closed task's goes with it. The machine is a micro VM and sees no file of yours except explicitly named mounts (`worktree` is /workspace rw); `start` can choose a `recipe` and named `mounts`.";
 
 const INPUT_SCHEMA: &str = r#"{
   "type": "object",
@@ -72,7 +72,9 @@ const INPUT_SCHEMA: &str = r#"{
     "maxSide": { "type": "integer", "description": "`screenshot`: the longest side of the image in pixels (default 1280)." },
     "command": { "type": "string", "description": "`run`: a shell command **inside** the machine, e.g. starting a browser or reading a log." },
     "timeoutSecs": { "type": "integer", "description": "`run`: how long it may take (default 60, at most 600)." },
-    "worktree": { "type": "string", "description": "`start`: an absolute folder to share with the machine, read-write. Nothing else of this host is visible in it." }
+    "worktree": { "type": "string", "description": "`start`: folder to share rw at /workspace (legacy `worktree` mount)." },
+    "recipe": { "type": "string", "description": "`start`: named environment recipe (`base`, `rust-dev`, or a recipe from desktop.json `recipes`)." },
+    "mounts": { "type": "array", "items": { "type": "object", "properties": { "name": { "type": "string" }, "host": { "type": "string" }, "guest": { "type": "string" }, "mode": { "type": "string", "enum": ["ro", "rw"] } }, "required": ["name", "guest"] }, "description": "`start`: named mounts; omit host for machine-local scratch." }
   },
   "required": ["action"]
 }"#;
@@ -106,6 +108,8 @@ pub(super) struct DesktopArgs {
     element: Option<String>,
     max_side: Option<u32>,
     worktree: Option<String>,
+    recipe: Option<String>,
+    mounts: Option<Vec<Value>>,
     command: Option<String>,
     timeout_secs: Option<u64>,
 }
@@ -134,6 +138,17 @@ impl Tools {
             .filter(|w| !w.is_empty());
         if let Some(worktree) = worktree {
             params["worktree"] = json!(worktree);
+        }
+        let recipe = args
+            .recipe
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty());
+        if let Some(recipe) = recipe {
+            params["recipe"] = json!(recipe);
+        }
+        if let Some(mounts) = args.mounts.as_ref().filter(|m| !m.is_empty()) {
+            params["mounts"] = json!(mounts);
         }
         match action.as_str() {
             "tree" => {
