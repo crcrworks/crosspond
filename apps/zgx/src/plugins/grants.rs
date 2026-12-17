@@ -80,7 +80,7 @@ pub const ACTIONS: &[(&str, &str)] = &[
 pub const NEVER_REPLACED: &[&str] = &["@app/screens/plugins", "@app/screens/shell/settings"];
 
 /// Each plugin's own actions (`plugin.<id>.<name>`).
-pub const OWN_ACTIONS: &[&str] = &["result", "ack", "send", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "github_call", "store_set", "setting_status", "open_url", "notify", "cost", "run", "db", "service_call", "agents", "menu_run", "compose_comment", "draft", "draft_of", "file", "block"];
+pub const OWN_ACTIONS: &[&str] = &["result", "ack", "send", "menus", "toast", "problem", "open_tab", "add_page", "add_widget", "github_watch", "github_call", "store_set", "setting_status", "open_url", "notify", "cost", "run", "db", "service_call", "agents", "menu_run", "compose_comment", "draft", "draft_of", "file", "block"];
 /// Each plugin's own shared state, to read (`plugin.<id>.<name>`).
 pub const OWN_SHARED: &[&str] = &["calls", "inbox", "records", "github", "store", "settings", "locales", "menu_items", "composed", "drafts"];
 
@@ -99,6 +99,11 @@ pub fn page_selector(id: &str) -> String {
     format!(".plugin-page.plugin-{id}")
 }
 
+/// Where plugin `id`'s Bot Dashboard widgets are drawn, as the SDK places them.
+pub fn widget_selector(id: &str) -> String {
+    format!(".plugin-widget.plugin-{id}")
+}
+
 /// May `module` be replaced by a plugin allowed "ui.replace"? Granted as
 /// that module alone (`OverrideModule`), never `*`.
 pub fn replaceable(module: &str) -> bool {
@@ -111,9 +116,9 @@ pub fn replaceable(module: &str) -> bool {
 /// May a plugin allowed "ui.change" be given `target`? Only an element's
 /// selector, as zgx reads one: a target naming a module or everything (`*`)
 /// is never given (zgx's `OverrideElement` doesn't reach modules anyway); nor
-/// Crosspond's plugin placeholders (`.plugin-…`: a plugin's tabs, pages and the
-/// Unverified badge, each plugin's own through "panel.tabs" and
-/// "pages.add" alone). The engine refuses such a manifest too
+/// Crosspond's plugin placeholders (`.plugin-…`: a plugin's tabs, pages, widgets
+/// and the Unverified badge, each plugin's own through "panel.tabs",
+/// "pages.add" and "widgets.add" alone). The engine refuses such a manifest too
 /// (`change_target_problem`); this holds whatever it lists.
 pub fn change_target(target: &str) -> bool {
     let trimmed = target.trim();
@@ -253,6 +258,7 @@ pub fn capabilities(id: &str, permissions: &[String], change: &[String], replace
             // which only this plugin may fill (replace).
             "panel.tabs" => out.push(Capability::OverrideElement(tab_selector(id))),
             "pages.add" => out.push(Capability::OverrideElement(page_selector(id))),
+            "widgets.add" => out.push(Capability::OverrideElement(widget_selector(id))),
             "navigate" => out.push(named("zeron.navigate")),
             "compose" => out.push(named("zeron.compose")),
             // Reading the composer's draft (`zeron.draft`); taking it and
@@ -334,14 +340,15 @@ mod tests {
     }
 
     #[test]
-    fn tabs_and_pages_fill_only_the_plugin_s_own_placeholders() {
-        let got = capabilities("prs", &s(&["panel.tabs", "pages.add"]), &[], &[]);
+    fn tabs_pages_and_widgets_fill_only_the_plugin_s_own_placeholders() {
+        let got = capabilities("prs", &s(&["panel.tabs", "pages.add", "widgets.add"]), &[], &[]);
         assert_eq!(
             got,
             vec![
                 own("prs"),
                 Capability::OverrideElement(".plugin-tab.plugin-prs".into()),
                 Capability::OverrideElement(".plugin-page.plugin-prs".into()),
+                Capability::OverrideElement(".plugin-widget.plugin-prs".into()),
             ]
         );
     }
@@ -364,6 +371,7 @@ mod tests {
                 ".row[2]",
                 ".plugin-tab.plugin-github",
                 ".plugin-page",
+                ".plugin-widget.plugin-github",
                 "#panel >> .plugin-unverified",
                 // (Holding what you decide with: refused only until zgx keeps
                 // private controls over a replaced ancestor, R8 (c).)

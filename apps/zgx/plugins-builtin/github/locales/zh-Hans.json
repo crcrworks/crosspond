@@ -274,5 +274,19 @@
       "failing": "检查未通过",
       "running": "检查运行中"
     }
+  },
+  "widget": {
+    "title": "GitHub 概览",
+    "description": "Issue、拉取请求与 CI",
+    "issues": "分配给你的未关闭 Issue",
+    "prs": "打开的拉取请求",
+    "review": "等待你的审查",
+    "ci": "检查失败",
+    "refresh": "刷新",
+    "retry": "重试",
+    "loading": "正在载入 GitHub…",
+    "failed": "无法载入 GitHub",
+    "no_repository_short": "尚无仓库",
+    "no_repository": "将此 bot 关联到项目，或在 GitHub 插件设置中指定仓库（owner/name）。"
   }
 }

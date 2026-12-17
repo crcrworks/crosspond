@@ -109,6 +109,10 @@
 --                                                            ("panel.tabs")
 --   zeron.page { id, title, icon?, build = function(page) return <node> end }
 --       a page of your own, listed in the sidebar           ("pages.add")
+--   zeron.widget { id, title, description?, span?, height?, build = function(widget) return <node> end }
+--       a Bot Dashboard widget of your own, offered in its add palette
+--       (not in the default layout): `widget` is { id, plugin, bot, projects }
+--                                                           ("widgets.add")
 --       (What a place gives, `page` and `tab` among it, is read-only: hand
 --       a component props of its own, `Board { page = page }`, not `page`.)
 --   zeron.store(key, default)  what it keeps between runs: :get(), :set(v)
@@ -362,7 +366,7 @@ return function(id: string): any
 	type Build = (props: any) -> Node
 	-- `fill`: what it puts there fills the room the element it replaces
 	-- had (a panel's tab, a page), rather than taking only what it needs.
-	type Place = { at: string, before: Build?, after: Build?, replace: Build?, fill: boolean? }
+	type Place = { at: string, before: Build?, after: Build?, replace: Build?, fill: boolean?, w_full: boolean? }
 	-- What building this plugin's nodes costs, by place: how many builds,
 	-- their time in all and at most, and the most time in one frame (a
 	-- frame: builds within 16 ms of each other). Told to Crosspond at most twice
@@ -414,7 +418,7 @@ return function(id: string): any
 				spent(p.at, (os.clock() - started) * 1000)
 				building, capturing = was, was_capturing
 				if ok then
-					return ui.div { ref = here, w_full = p.fill, h_full = p.fill, node }
+					return ui.div { ref = here, w_full = p.fill or p.w_full, h_full = p.fill, node }
 				end
 				if type(node) == "table" and getmetatable(node) == NEED then
 					ui.invoke(`{prefix}.problem`, { need = node.need, at = p.at })
@@ -567,6 +571,61 @@ return function(id: string): any
 				local draw = pages[shown.id]
 				if not draw then
 					error(`{id} has no page {shown.id}`)
+				end
+				return draw(shown)
+			end,
+		}
+	end
+
+	-- Bot Dashboard widgets of this plugin's own ("widgets.add"), offered in
+	-- the Dashboard's add-widget palette, never in its default layout. `build`
+	-- draws the widget's body, given `widget` = { id, plugin, bot, projects }
+	-- (`projects`: the project ids this bot is linked to); the Dashboard draws
+	-- its card, title, height cap and inner scroll around it. `title` and
+	-- `description` may be functions (`zeron.t(...)`), following the language.
+	-- `span` is 1..6 columns and `height` the default cap in points.
+	local widget_kinds: { [string]: (widget: any) -> Node } = {}
+	local widgets_placed = false
+	function M.widget(widget: { id: string, title: string | () -> string, description: string | (() -> string)?, span: number?, height: number?, build: (widget: any) -> Node })
+		assert(type(widget) == "table" and type(widget.id) == "string" and widget.id ~= "", "zeron.widget needs an id")
+		assert(type(widget.build) == "function", "zeron.widget needs a build function")
+		widget_kinds[widget.id] = widget.build
+		local function fields(): { [string]: any }
+			local title = if type(widget.title) == "function" then (widget.title :: any)() else widget.title
+			local desc = if type(widget.description) == "function" then (widget.description :: any)() else widget.description
+			return {
+				id = widget.id,
+				title = tostring(title or widget.id),
+				description = tostring(desc or ""),
+				span = widget.span,
+				height = widget.height,
+			}
+		end
+		if type(widget.title) == "function" or type(widget.description) == "function" then
+			local said: string? = nil
+			ui.effect(function()
+				local now = fields()
+				local key = `{now.title}\0{now.description}`
+				if key ~= said then
+					said = key
+					ui.invoke(`{prefix}.add_widget`, now)
+				end
+			end)
+		else
+			ui.invoke(`{prefix}.add_widget`, fields())
+		end
+		if widgets_placed then
+			return
+		end
+		widgets_placed = true
+		M.place {
+			at = `.plugin-widget.plugin-{id}`,
+			w_full = true,
+			replace = function(): Node
+				local shown = M.need("widget")
+				local draw = widget_kinds[shown.id]
+				if not draw then
+					error(`{id} has no widget {shown.id}`)
 				end
 				return draw(shown)
 			end,

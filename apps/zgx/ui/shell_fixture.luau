@@ -688,6 +688,20 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot linked to a project (ADR 0013, issue #305): Umi works in Atlas, so
+-- a plugin widget on its Dashboard can resolve the bot's repository.
+ui.command {
+	id = "fixture.bot_project",
+	title = "Fixture: a bot linked to the Atlas project",
+	run = function()
+		for _, b in model.bots do
+			if b.id == "umi" then
+				b.projects = { { spaceId = "atlas", linkedAt = "2026-01-02T03:04:05Z" } }
+			end
+		end
+		publish()
+	end,
+}
 -- A bot made while the app runs, as `CreateBot` + `OpenBotConversation`
 -- leave it on the bots' list (working at once).
 ui.command {

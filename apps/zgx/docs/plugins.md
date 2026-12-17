@@ -49,6 +49,7 @@ Your own plugins are signed as yours, and re-signed and reloaded each time you s
 | `files.read` | read file paths, and folders: a session's (`cwd`) and a project's (`path`) (without it a file is an id of the plugin's own) |
 | `panel.tabs` | open tabs of its own in a chat's panel |
 | `pages.add` | add pages of its own to the sidebar |
+| `widgets.add` | add widgets of its own to a Bot Dashboard's add-widget palette (never its default layout) |
 | `navigate` | open chats and pages (`zeron.open`) |
 | `links.open` | open http(s) links (`zeron.open_url`), where you open links (Settings → Links) |
 | `notifications` | send you notifications (`zeron.notify`), as Zeron's own: Settings → Notifications decides whether they show, a few a minute at most |
@@ -225,6 +226,7 @@ Zeron draws that row on your settings page: "Use as wallpaper", and while it's o
 | `zeron.need("panel").open_tab { kind, title, icon?, data? }` | a tab of yours in the chat's panel; asked again, the one there is brought forward (found by `data.key` when you give one, else by its title) | `panel.tabs` |
 | `zeron.tab(kind, function(tab) return node end)` | how a kind of your tabs draws (`tab` = `{ kind, title, data }`) | `panel.tabs` |
 | `zeron.page { id, title, icon?, build = function(page) … end }` | a page of yours, in the sidebar (`title` may be `zeron.t("…")`, following the language) | `pages.add` |
+| `zeron.widget { id, title, description?, span?, height?, build = function(widget) … end }` | a widget of yours in a Bot Dashboard's add-widget palette (`widget` = `{ id, plugin, bot, projects }`; `title`/`description` may be `zeron.t("…")`) | `widgets.add` |
 | `zeron.menu { kind = "session" \| "file" \| "<plugin>.<menu>", id, label, run }` | an item in a row's menu (`run` gets `{ id }` or `{ path, session }`), or in a menu another plugin offers (its context) | `ui.add` |
 | `zeron.menu_entries(name, context)` | the items others added to a menu of yours (`<id>.<name>`), as ContextMenu entries | |
 | `zeron.store(key, default)` | kept between runs (1 MB): `:get()`, `:peek()`, `:set(v)` | (always) |

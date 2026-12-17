@@ -22,6 +22,7 @@ pub const KNOWN_PERMISSIONS: &[&str] = &[
     "files.read",
     "panel.tabs",
     "pages.add",
+    "widgets.add",
     "github",
     "github.write",
     "links.open",
@@ -107,7 +108,7 @@ pub fn valid_service_path(path: &str) -> bool {
 /// between ancestors. It never names a module (`@app/…`: zgx would let
 /// the plugin run as the app), everything (`*`), a node's number, row or
 /// nth match, or Crosspond's plugin placeholders (`.plugin-…`, each plugin's
-/// own through "panel.tabs" and "pages.add" alone).
+/// own through "panel.tabs", "pages.add" and "widgets.add" alone).
 pub fn change_target_problem(target: &str) -> Option<String> {
     let refuse = |why: &str| Some(format!("It can't change \"{target}\": {why}"));
     if target.len() > 200 || target.chars().any(char::is_control) {

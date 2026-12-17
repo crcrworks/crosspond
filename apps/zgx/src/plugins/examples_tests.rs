@@ -198,6 +198,15 @@ fn gh_answer(world: &serde_json::Value, asked: &serde_json::Value) -> Option<ser
             }
             return out(json!({ "data": { "viewer": { "login": viewer }, "repository": repository } }));
         }
+        if query.contains("q_issues") {
+            let ov = &world["overview"];
+            return out(json!({ "data": {
+                "issues": { "issueCount": ov["issues"].as_u64().unwrap_or(0) },
+                "prs": { "issueCount": ov["prs"].as_u64().unwrap_or(0) },
+                "review": { "issueCount": ov["review"].as_u64().unwrap_or(0) },
+                "ci": { "issueCount": ov["ci"].as_u64().unwrap_or(0) },
+            } }));
+        }
         if query.contains("search(") {
             let q = vars["q"].as_str().unwrap_or_default();
             if let Some(rest) = q.split("head:").nth(1) {
@@ -304,7 +313,7 @@ pub(super) fn shell_with(items: Vec<Item>, github: World) -> (TestApp, Heard) {
             expose_own(&host, &id);
             // (Its own words, as the bridge publishes them.)
             super::locales::publish(&host, &id, Path::new(item.json["snapshot"].as_str().unwrap()));
-            for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "open_url", "setting_status", "cost"] {
+            for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "add_widget", "github_watch", "open_url", "setting_status", "cost"] {
                 let (heard, key) = (heard.clone(), format!("plugin.{id}.{name}"));
                 host.action(key.clone(), move |v: zgx_script::Value| heard.borrow_mut().push((key.clone(), v.to_json())));
             }
@@ -1055,7 +1064,7 @@ fn viewer_with(github: serde_json::Value) -> (TestApp, Heard) {
         expose_own(&host, "github");
         // (Its own words, as the bridge publishes them.)
         super::locales::publish(&host, "github", &super::builtin_dir().join("github"));
-        for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "store_set", "cost"] {
+        for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "add_widget", "github_watch", "store_set", "cost"] {
             host.action(format!("plugin.github.{name}"), |_| {});
         }
         {
@@ -1739,7 +1748,7 @@ fn board() -> (TestApp, Heard) {
             "p4": { "name": "Cedar", "path": "/srv/cedar", "repository": "commit:cedar", "created": 100, "here": false },
             "p5": { "name": "cedar-clone", "path": "/work/cedar", "repository": "commit:cedar", "created": 200, "here": true },
         } })));
-        for name in ["result", "ack", "menus", "toast", "add_page", "github_watch", "open_url", "cost"] {
+        for name in ["result", "ack", "menus", "toast", "add_page", "add_widget", "github_watch", "open_url", "cost"] {
             host.action(format!("plugin.github.{name}"), |_| {});
         }
         {
@@ -1864,6 +1873,83 @@ fn github_s_page_is_titled_in_the_language_shown() {
     app.host.set_state("settings_language", json_value(&json!("en"))).unwrap();
     app.frames(10);
     assert_eq!(titles(&heard).last().map(String::as_str), Some("Pull requests"), "{:?}", titles(&heard));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn github_s_overview_widget_is_opt_in_and_reads_only_while_added() {
+    let items = vec![builtin("github")];
+    let github = world(json!({
+        "viewer": "ada", "repository": "zeronsh/zgx", "branches": {},
+        "overview": { "issues": 3, "prs": 5, "review": 2, "ci": 1 },
+    }));
+    let (mut app, heard) = shell_with(items.clone(), github.clone());
+    assert_eq!(app.error(), None, "the shell with GitHub failed");
+    publish_records(&app, &items);
+    app.frames(10);
+    // The plugin registers its widget through zeron.widget (add_widget), in
+    // the add palette's vocabulary, with its bounds.
+    let asked: Vec<serde_json::Value> = said(&heard, "plugin.github.add_widget")
+        .iter()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(
+        (asked[0]["id"].as_str(), asked[0]["title"].as_str(), asked[0]["span"].as_i64(), asked[0]["height"].as_i64()),
+        (Some("overview"), Some("GitHub overview"), Some(3), Some(300)),
+        "{asked:?}"
+    );
+    // The bridge's side: what plugins.widgets lists, with the plugin's name.
+    let mut listed = asked[0].clone();
+    listed["plugin"] = json!("github");
+    listed["plugin_name"] = json!("GitHub");
+    let published = listed.clone();
+    app.host.shared("plugins.widgets", zgx_script::Value::Nil).set(json_value(&json!([published])));
+    app.host.run_command("fixture.bot_chats");
+    app.host.run_command("fixture.bot_project");
+    app.host.run_command("fixture.bot_work");
+    app.frames(30);
+    app.click("#shell-sidebar >> role:button \"Umi\"");
+    app.frames(30);
+    // Not in the default layout, and its gh summary is not asked for until
+    // the person adds it from the palette.
+    assert!(app.find("#bot-dashboard-widget-plugin-github-overview").is_none(), "{}", app.tree());
+    let summary_asked = |heard: &Heard| runs(heard).iter().any(|r| ran(r, &["q_issues"]));
+    app.frames(30);
+    assert!(!summary_asked(&heard), "asked before it was added: {:?}", runs(&heard));
+    app.click("#bot-dashboard-edit");
+    app.frames(20);
+    app.click("#bot-dashboard-widget-add");
+    app.frames(10);
+    assert!(app.target("#bot-dashboard-widget-palette-plugin-github-overview").is_ok(), "{}", app.tree());
+    app.click("#bot-dashboard-widget-add-plugin-github-overview");
+    app.frames(20);
+    // Added: its card, inner scroll and body draw; gh resolves the bot's
+    // linked project (Atlas -> zeronsh/zgx) and reads the summary, cached.
+    assert!(app.target("#bot-dashboard-widget-plugin-github-overview-scroll").is_ok(), "{}", app.tree());
+    assert!(app.target("#bot-dashboard-widget-plugin-github-overview >> .github-widget").is_ok(), "{}", app.tree());
+    assert!(app.wait_until(|_| summary_asked(&heard)), "the overview wasn't asked: {:?}", runs(&heard));
+    assert!(app.wait_until(|app| app.find("#github-widget-issues-num").is_some_and(|_| app.text("#github-widget-issues-num") == "3")), "{}", app.tree());
+    assert_eq!(app.text("#github-widget-prs-num"), "5");
+    assert_eq!(app.text("#github-widget-review-num"), "2");
+    assert_eq!(app.text("#github-widget-ci-num"), "1");
+    assert_eq!(app.text("#github-widget-repo"), "zeronsh/zgx");
+    assert!(!said(&heard, "plugin.github.problem").iter().any(|p| p.contains("error")), "{:?}", said(&heard, "plugin.github.problem"));
+    // A repository named in the plugin's settings wins over the bot's linked
+    // project, and the widget follows the setting as it changes.
+    app.host.shared("plugin.github.settings", zgx_script::Value::Nil).set(json_value(&json!({ "repository": "acme/other" })));
+    app.frames(20);
+    assert!(app.wait_until(|app| app.text("#github-widget-repo") == "acme/other"), "{}", app.tree());
+    assert!(app.wait_until(|_| runs(&heard).iter().any(|r| ran(r, &["repo:acme/other"]))), "{:?}", runs(&heard));
+    // Plugin off: its widget metadata goes, its placeholder and widget are
+    // gone, and nothing more is asked of GitHub for it.
+    app.host.shared("plugins.widgets", zgx_script::Value::Nil).set(json_value(&json!([])));
+    app.frames(30);
+    assert!(app.find(".plugin-widget.plugin-github").is_none(), "{}", app.tree());
+    assert!(app.find("#bot-dashboard-widget-plugin-github-overview").is_none(), "{}", app.tree());
+    let before = runs(&heard).len();
+    app.frames(60);
+    assert_eq!(runs(&heard).len(), before, "asked while the plugin is off: {:?}", runs(&heard));
     assert_eq!(app.error(), None);
 }
 
@@ -2747,7 +2833,7 @@ fn git_in_within(
             let id = item.id().to_string();
             expose_own(&host, &id);
             super::locales::publish(&host, &id, Path::new(item.json["snapshot"].as_str().unwrap()));
-            for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "store_set", "cost", "open_url", "notify", "compose_comment"] {
+            for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "add_widget", "github_watch", "store_set", "cost", "open_url", "notify", "compose_comment"] {
                 let (calls, key) = (calls.clone(), format!("plugin.{id}.{name}"));
                 host.action(key.clone(), move |v: zgx_script::Value| calls.borrow_mut().push((key.clone(), v.to_json())));
             }
@@ -3917,7 +4003,7 @@ fn settings_pages_lay_out_at_full_width_with_plugins_loaded() {
             let items = &items[..1];
             for item in items {
                 expose_own(&app.host, item.id());
-                for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "open_url", "setting_status", "cost"] {
+                for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "add_widget", "github_watch", "open_url", "setting_status", "cost"] {
                     app.host.action(format!("plugin.{}.{name}", item.id()), |_| {});
                 }
             }
@@ -3960,7 +4046,7 @@ fn shell_with_agents(items: Vec<Item>, answer: serde_json::Value) -> (TestApp, H
             let id = item.id().to_string();
             expose_own(&host, &id);
             super::locales::publish(&host, &id, Path::new(item.json["snapshot"].as_str().unwrap()));
-            for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "github_watch", "open_url", "setting_status", "cost", "store_set", "service_call"] {
+            for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "add_widget", "github_watch", "open_url", "setting_status", "cost", "store_set", "service_call"] {
                 let (heard, key) = (heard.clone(), format!("plugin.{id}.{name}"));
                 host.action(key.clone(), move |v: zgx_script::Value| heard.borrow_mut().push((key.clone(), v.to_json())));
             }

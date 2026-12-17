@@ -18,6 +18,22 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "widgets",
+	title = "A plugin lists Bot Dashboard widgets",
+	run = function()
+		ui.shared("plugins.widgets", {} :: { any }):set({
+			{ plugin = "demo", plugin_name = "Demo", id = "hello", title = "Hello widget", description = "A demo widget", span = 3, height = 160 },
+		})
+	end,
+}
+ui.command {
+	id = "widgets_empty",
+	title = "A plugin has no Bot Dashboard widgets (off)",
+	run = function()
+		ui.shared("plugins.widgets", {} :: { any }):set({})
+	end,
+}
+ui.command {
 	id = "tab",
 	title = "A plugin opens a tab in the open session's panel",
 	run = function()

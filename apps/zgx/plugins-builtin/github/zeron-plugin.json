@@ -13,6 +13,7 @@
     "navigate",
     "links.open",
     "pages.add",
+    "widgets.add",
     "notifications",
     "network",
     "github",
@@ -30,6 +31,13 @@
       "label": "Open pull request links in Crosspond",
       "description": "A pull request link in a chat opens here, beside the chat. Off, it opens where your other links do.",
       "default": true
+    },
+    {
+      "id": "repository",
+      "kind": "text",
+      "label": "GitHub widget repository",
+      "description": "owner/name shown by the GitHub widget on a bot's Dashboard. Empty uses the bot's linked project repository.",
+      "default": ""
     }
   ]
 }

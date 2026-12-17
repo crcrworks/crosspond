@@ -97,7 +97,7 @@ fn app_of(root: &Path, source: &str, items: &[Item], extra: Vec<zgx_script::Plug
             host.shared(&format!("plugin.{id}.calls"), vlist(Vec::new()));
             host.shared(&format!("plugin.{id}.inbox"), vlist(Vec::new()));
             host.shared(&format!("plugin.{id}.records"), Value::Nil).set(json_value(&records::records_with(&item.permissions(), &item.change(), &sources())));
-            for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "cost"] {
+            for name in ["result", "ack", "menus", "toast", "problem", "open_tab", "add_page", "add_widget", "cost"] {
                 let (log, key) = (log.clone(), format!("plugin.{id}.{name}"));
                 host.action(key.clone(), move |v: Value| log.borrow_mut().push((key.clone(), v.to_json())));
             }
@@ -1032,6 +1032,58 @@ zeron.tab("pr", function(tab) return ui.text { id = "drawn", "PR" } end)
     a.frames(3);
     assert!(a.find("drawn").is_none());
     assert!(has_text(&mut a, "placeholder"));
+}
+
+/// A Bot Dashboard placeholder of a plugin widget, giving its bot and linked
+/// projects, as `widgets.luau` draws one.
+const WIDGET_APP: &str = r##"
+local function slot()
+    return ui.column {
+        provide = { widget = { id = "hello", plugin = "wid", bot = "umi", projects = { "atlas" } } },
+        ui.column { class = "plugin-widget plugin-wid", w_full = true, ui.text { "placeholder" } },
+    }
+end
+return ui.column { id = "root", slot(), slot() }
+"##;
+
+#[test]
+fn a_widget_registers_and_fills_each_dashboard_placeholder_with_widgets_add() {
+    let init = r##"
+local zeron = require("./zeron")("wid")
+zeron.widget {
+    id = "hello",
+    title = "Hello widget",
+    description = "A widget of its own",
+    span = 4,
+    height = 260,
+    build = function(w)
+        return ui.text { id = "drawn", `Widget {w.bot} {w.id} {#w.projects}` }
+    end,
+}
+"##;
+    let root = dir("widget");
+    let item = plugin(&root, "wid", init, &["widgets.add"], &[], &[]);
+    let (mut a, heard) = app_of(&root, WIDGET_APP, &[item], vec![]);
+    a.frames(4);
+    assert_eq!(a.error(), None);
+    let heard = heard.borrow();
+    let (_, asked) = heard.iter().find(|(k, _)| k == "plugin.wid.add_widget").expect("registered its widget");
+    let asked: serde_json::Value = serde_json::from_str(asked).unwrap();
+    assert_eq!(
+        (asked["id"].as_str(), asked["title"].as_str(), asked["description"].as_str(), asked["span"].as_i64(), asked["height"].as_i64()),
+        (Some("hello"), Some("Hello widget"), Some("A widget of its own"), Some(4), Some(260)),
+        "{asked}"
+    );
+    assert!(has_text(&mut a, "Widget umi hello 1"), "{}", a.tree());
+    assert!(!has_text(&mut a, "placeholder"));
+
+    // Without "widgets.add" its placeholder is not its to fill.
+    let root = dir("widget-not");
+    let item = plugin(&root, "wid", init, &[], &[], &[]);
+    let (mut b, _) = app_of(&root, WIDGET_APP, &[item], vec![]);
+    b.frames(4);
+    assert!(!has_text(&mut b, "Widget umi hello 1"));
+    assert!(has_text(&mut b, "placeholder"));
 }
 
 #[test]
