@@ -1317,16 +1317,7 @@ impl EngineCore {
             .with_settings_dir(self.repos.data_dir().to_path_buf(), hosts_file)
             .with_viewer(self.viewer());
         let rpc = Arc::new(rpc);
-        {
-            let rpc = rpc.clone();
-            self.doc_host
-                .set_workflow_input_resolver(Arc::new(move |run, verdict, reason| {
-                    let rpc = rpc.clone();
-                    Box::pin(async move {
-                        rpc.resolve_workflow_input(&run, &verdict, &reason).await
-                    })
-                }));
-        }
+        self.doc_host.set_workflow_rpc(&rpc);
         rpc
     }
 

@@ -69,6 +69,10 @@ impl std::error::Error for LedgerError {}
 struct State {
     requests: Vec<InputRequestRecord>,
     grants: Vec<InputGrant>,
+    /// Rows that expired in the latest ledger operation, for callers that can
+    /// sync the transcript / release live resolvers. Not persisted.
+    #[serde(skip)]
+    expired_events: Vec<InputRequestRecord>,
 }
 
 struct Store {
@@ -139,12 +143,20 @@ impl InputLedger {
     ) -> Result<T, LedgerError> {
         let mut state = lock(&self.inner.state);
         let mut next = state.clone();
+        next.expired_events.clear();
         expire_in(&mut next, now_ms);
         let out = change(&mut next)?;
         prune(&mut next);
         self.write(&next)?;
         *state = next;
         Ok(out)
+    }
+
+    /// Expire every pending request past its deadline and return the rows
+    /// that just expired, so the caller can sync their transcript cards and
+    /// release any live run waiting on them.
+    pub fn expire(&self, now_ms: i64) -> Result<Vec<InputRequestRecord>, LedgerError> {
+        self.update(now_ms, |state| Ok(std::mem::take(&mut state.expired_events)))
     }
 
     /// Register a new request. Returns the stored row and, when an active
@@ -340,7 +352,7 @@ impl InputLedger {
             updated.answers = Some(answers.clone());
             updated.answered_by = Some(actor.clone());
             updated.answered_at = Some(now_ms);
-            if wants_grant {
+            if wants_grant && status == InputRequestStatus::Approved {
                 let spec = grant.as_ref().expect("checked above");
                 let target_key = spec
                     .target_key
@@ -555,7 +567,7 @@ fn prune(state: &mut State) {
 }
 
 fn expire_in(state: &mut State, now_ms: i64) -> bool {
-    let mut changed = false;
+    let mut expired = Vec::new();
     for row in state.requests.iter_mut() {
         if row.status.is_pending()
             && row
@@ -567,9 +579,11 @@ fn expire_in(state: &mut State, now_ms: i64) -> bool {
             row.answers = Some(Vec::new());
             row.answered_by = Some(InputActor::system());
             row.answered_at = Some(now_ms);
-            changed = true;
+            expired.push(row.clone());
         }
     }
+    let changed = !expired.is_empty();
+    state.expired_events.extend(expired);
     changed
 }
 

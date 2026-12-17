@@ -2771,6 +2771,33 @@ impl SessionsEngine {
             .is_some_and(|h| h.engine_tx.send(event).is_ok())
     }
 
+    /// Release a live run still waiting on `request_id` when its ledger
+    /// request is cancelled or expires: close the harness resolver with empty
+    /// answers and fold `InputResolved`, so the session is not left parked in
+    /// `AwaitingInput` with no way to answer. Returns whether a live resolver
+    /// was waiting.
+    pub fn cancel_pending_input(
+        &self,
+        chat_id: &str,
+        request_id: &str,
+    ) -> Result<bool, EngineError> {
+        let target = lock(&self.inner.runs)
+            .get(chat_id)
+            .map(|h| (h.pending_inputs.clone(), h.engine_tx.clone()));
+        let Some((pending, engine_tx)) = target else {
+            return Ok(false);
+        };
+        let Some(resolver) = lock(&pending).remove(request_id) else {
+            return Ok(false);
+        };
+        let _ = resolver.send(Vec::new());
+        let _ = engine_tx.send(AgentEvent::InputResolved {
+            request_id: request_id.to_string(),
+            answers: Some(Vec::new()),
+        });
+        Ok(true)
+    }
+
     /// Resolve a pending `request_input` question set as the person (the
     /// adapter tests' direct path). Empty `answers` close it unanswered — the
     /// harness answers with its own decline. Returns `false` when no such

@@ -453,19 +453,12 @@ struct DocHostInner {
     /// #745): outlives the run and engine restarts, independent of the
     /// transcript that displays it.
     input_ledger: OnceLock<crate::input_ledger::InputLedger>,
-    /// The workflow consumer a resolved workflow approval card is handed to
-    /// (issue #745): the engine wires the RPC service's person-verdict path
-    /// here, so a card resolves through the same `RecordWorkflowVerdict` /
-    /// `check_confirm` / `check_move` route as the sidebar.
-    workflow_input_resolver: Mutex<
-        Option<
-            Arc<
-                dyn Fn(String, String, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
-                    + Send
-                    + Sync,
-            >,
-        >,
-    >,
+    /// The RPC service a resolved workflow approval card is handed to (issue
+    /// #745): the engine wires a weak reference here, so a card resolves
+    /// through the same `RecordWorkflowVerdict` / `check_confirm` /
+    /// `check_move` route as the sidebar without keeping the RPC service (and
+    /// through it this host) alive after the engine retires.
+    workflow_rpc: Mutex<Option<std::sync::Weak<crate::rpc::EngineRpc>>>,
     /// Tasks (engine assembly): the durable containers a bot groups its threads
     /// into — pure data, with a workflow attachment at most (issue #47, ADR
     /// 0022).
@@ -1721,7 +1714,7 @@ impl DocHost {
                 reply_expectations: OnceLock::new(),
                 workflows: OnceLock::new(),
                 input_ledger: OnceLock::new(),
-                workflow_input_resolver: Mutex::new(None),
+                workflow_rpc: Mutex::new(None),
                 task_ledger: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
@@ -2248,16 +2241,30 @@ impl DocHost {
         self.inner.input_ledger.get().cloned()
     }
 
-    /// Wire the workflow approval-card consumer (engine RPC assembly).
-    pub fn set_workflow_input_resolver(
-        &self,
-        resolver: Arc<
-            dyn Fn(String, String, String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>
-                + Send
-                + Sync,
-        >,
-    ) {
-        *lock(&self.inner.workflow_input_resolver) = Some(resolver);
+    /// Wire the RPC service that consumes resolved workflow approval cards
+    /// (engine RPC assembly). Weak on purpose: a strong `Arc<EngineRpc>` here
+    /// would form a host ↔ RPC cycle and keep a retired engine alive.
+    pub fn set_workflow_rpc(&self, rpc: &Arc<crate::rpc::EngineRpc>) {
+        *lock(&self.inner.workflow_rpc) = Some(Arc::downgrade(rpc));
+    }
+
+    /// Expire stale pending requests and make every surface agree: the
+    /// transcript card is stamped resolved and a live run still waiting on it
+    /// is released (issue #745).
+    pub fn sync_expired_inputs(&self, now_ms: i64) {
+        let Some(ledger) = self.input_ledger() else {
+            return;
+        };
+        let Ok(expired) = ledger.expire(now_ms) else {
+            return;
+        };
+        let sessions = self.sessions();
+        for row in expired {
+            let _ = self.resolve_input_part(&row.chat_id, &row.id, &[]);
+            if let Some(sessions) = sessions.as_ref() {
+                let _ = sessions.cancel_pending_input(&row.chat_id, &row.id);
+            }
+        }
     }
 
     /// Pending (or all) input requests visible from `chat_id` — its own plus
@@ -2315,6 +2322,7 @@ impl DocHost {
             return Ok(out);
         };
         let now = now_ms();
+        self.sync_expired_inputs(now);
         // A request whose source chat was archived or deleted must not wait
         // forever: cancel it before listing (the ledger keeps the cancelled
         // row for audit; the transcript, when it still exists, is stamped).
@@ -2508,8 +2516,10 @@ impl DocHost {
         } else {
             format!("the person answered the approval card (`{picked}`)")
         };
-        let resolver = lock(&self.inner.workflow_input_resolver).clone();
-        let Some(resolver) = resolver else {
+        let rpc = lock(&self.inner.workflow_rpc)
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        let Some(rpc) = rpc else {
             // No RPC hook yet (bare host): still record the person's verdict
             // in the workflow ledger so the state is durable.
             if let Some(store) = self.workflows() {
@@ -2536,7 +2546,7 @@ impl DocHost {
             }
             return Ok(());
         };
-        resolver(run_id.to_string(), verdict, reason).await
+        rpc.resolve_workflow_input(run_id, &verdict, &reason).await
     }
 
     /// Wire the task ledger (engine assembly): `StartTask` writes to it, and

@@ -3821,6 +3821,28 @@ impl crate::remote_terminals::Relay for EngineRpc {
 }
 
 impl EngineRpc {
+    /// Wait until a queued command reaches a terminal status (or a short
+    /// bound elapses). Used for `RespondInput` so a workflow approval card's
+    /// consumer runs while this RPC service is still alive.
+    async fn await_command(&self, chat_id: &str, command_id: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let settled = self
+                .doc_host
+                .open(chat_id)
+                .ok()
+                .and_then(|handle| handle.doc().read_commands().ok())
+                .and_then(|commands| commands.into_iter().find(|c| c.id == command_id))
+                .is_some_and(|entry| {
+                    !matches!(entry.status, zeron_doc::SessionCommandStatus::Pending)
+                });
+            if settled || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// Delegated work and whether it's on ([`crate::delegation`]). Not async,
     /// and out of `handle`'s match: every arm's locals are that future's, and
     /// a debug build's threads run near their end in it.
@@ -4466,16 +4488,23 @@ impl RpcService for EngineRpc {
                         self.doc_host.device_id(),
                     ));
                 }
+                let respond_input = matches!(p.command, SessionCommandPayload::RespondInput { .. });
                 let command_id = self
                     .doc_host
                     .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                if respond_input {
+                    // Keep this RPC service (and its workflow consumer hook)
+                    // alive while the queued answer executes, and report the
+                    // settled outcome before returning.
+                    self.await_command(&p.chat_id, &command_id).await;
+                }
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
             }
             methods::LIST_INPUT_REQUESTS | methods::LIST_PENDING_INPUTS => {
                 self.list_input_requests(params)
             }
-            methods::RESPOND_INPUT => self.respond_input_rpc(params),
+            methods::RESPOND_INPUT => Box::pin(self.respond_input_rpc(params)).await,
             methods::CANCEL_INPUT_REQUEST => self.cancel_input_request(params),
             methods::LIST_INPUT_GRANTS => self.list_input_grants(params),
             methods::REVOKE_INPUT_GRANT => self.revoke_input_grant(params),

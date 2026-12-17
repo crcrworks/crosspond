@@ -12243,6 +12243,7 @@ mod approval_parts_tests {
             }]
         });
         let value = ask_value(&part, 0).expect("an ask");
+        let value = super::json_of(&value).expect("ask json");
         assert_eq!(value["kind"].as_str(), Some("approval"));
         let a = &value["approval"];
         assert_eq!(a["title"].as_str(), Some("Approve finishing this workflow?"));
@@ -12260,6 +12261,7 @@ mod approval_parts_tests {
             }]
         });
         let value = ask_value(&legacy, 0).expect("an ask");
+        let value = super::json_of(&value).expect("ask json");
         assert_eq!(value["approval"]["command"].as_str(), Some("ls"));
         assert_eq!(value["approval"]["detail"].as_str(), Some("safe"));
         assert_eq!(value["approval"]["can_always"].as_bool(), Some(true));

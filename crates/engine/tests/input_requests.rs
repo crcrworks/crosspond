@@ -722,3 +722,137 @@ async fn archiving_a_chat_cancels_its_pending_requests_instead_of_leaking_them()
         .expect("list resolved");
     assert_eq!(all["requests"][0]["status"], "cancelled", "{all}");
 }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancelling_a_live_request_releases_the_waiting_run() {
+    let rig = Rig::new();
+    rig.chat(APPROVAL_CHAT, None);
+    rig.core
+        .doc_host
+        .queue_command(
+            APPROVAL_CHAT,
+            zeron_doc::SessionCommandPayload::Run {
+                request: run_request("run the tests"),
+                message_id: "m-cancel".into(),
+            },
+        )
+        .unwrap();
+    rig.wait_until("the approval to wait", |rig| {
+        rig.core.sessions.session_status(APPROVAL_CHAT).map(|s| s.status)
+            == Some(SessionStatus::AwaitingInput)
+    })
+    .await;
+    let listed = rig
+        .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": APPROVAL_CHAT }))
+        .await
+        .expect("list");
+    let request_id = listed["requests"][0]["id"].as_str().unwrap().to_string();
+    rig.rpc(methods::CANCEL_INPUT_REQUEST, json!({ "requestId": request_id }))
+        .await
+        .expect("cancel");
+    rig.wait_until("the run to be released from AwaitingInput", |rig| {
+        rig.core.sessions.session_status(APPROVAL_CHAT).map(|s| s.status) != Some(SessionStatus::AwaitingInput)
+    })
+    .await;
+    assert_eq!(rig.ledger_record(&request_id).status, InputRequestStatus::Cancelled);
+    let part = rig
+        .core
+        .doc_host
+        .open(APPROVAL_CHAT)
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap()
+        .into_iter()
+        .flat_map(|e| e.parts.clone())
+        .find(|p| matches!(p, zeron_doc::MessagePart::Input { request_id: rid, .. } if rid == &request_id))
+        .expect("transcript card");
+    assert!(matches!(part, zeron_doc::MessagePart::Input { resolved: true, .. }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expiry_resolves_the_transcript_card_too() {
+    let rig = Rig::new();
+    rig.chat("expiring", None);
+    let old = chrono::Utc::now().timestamp_millis() - 10_000;
+    let question = UserInputQuestion {
+        id: "q-exp".into(),
+        header: "Approve command".into(),
+        question: "Run `true`?".into(),
+        options: vec!["Yes".into(), "No".into()],
+        kind: UserInputKind::Approval,
+        metadata: Some(InputRequestMetadata {
+            requires_human: true,
+            target: Some(InputTarget::new("command", "true")),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let mut record = zeron_engine::input_ledger::record_from_questions(
+        "req-expiring".into(),
+        "expiring".into(),
+        None,
+        None,
+        None,
+        vec![question],
+        old,
+    );
+    record.expires_at = Some(old + 1);
+    record.metadata.expires_at = Some(old + 1);
+    let ledger = rig.core.doc_host.input_ledger().unwrap();
+    let (saved, _) = ledger.register(record, old).unwrap();
+    rig.core.doc_host.emit_input_request("expiring", &saved).unwrap();
+    let listed = rig
+        .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": "expiring" }))
+        .await
+        .expect("list after expiry");
+    assert_eq!(listed["pending"], 0, "{listed}");
+    assert_eq!(rig.ledger_record("req-expiring").status, InputRequestStatus::Expired);
+    let part = rig
+        .core
+        .doc_host
+        .open("expiring")
+        .unwrap()
+        .doc()
+        .read_entries()
+        .unwrap()
+        .into_iter()
+        .flat_map(|e| e.parts.clone())
+        .find(|p| matches!(p, zeron_doc::MessagePart::Input { request_id, .. } if request_id == "req-expiring"))
+        .expect("transcript card");
+    assert!(matches!(part, zeron_doc::MessagePart::Input { resolved: true, .. }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_denial_never_creates_an_always_allow_grant() {
+    let rig = Rig::new();
+    rig.chat(APPROVAL_CHAT, None);
+    rig.pending_approval("req-deny-grant", APPROVAL_CHAT, "cargo test --workspace");
+    let answered = rig
+        .rpc(
+            methods::RESPOND_INPUT,
+            json!({
+                "chatId": APPROVAL_CHAT,
+                "requestId": "req-deny-grant",
+                "answers": [{ "questionId": "q-req-deny-grant", "labels": ["No"] }],
+                "grant": { "scope": "always" }
+            }),
+        )
+        .await
+        .expect("deny with grant request");
+    let (status, _) = rig
+        .wait_command_status(APPROVAL_CHAT, answered["commandId"].as_str().unwrap())
+        .await;
+    assert_eq!(status, "applied");
+    let denied = rig.ledger_record("req-deny-grant");
+    assert_eq!(denied.status, InputRequestStatus::Denied);
+    assert!(denied.grant_id.is_none(), "denial created grant: {:?}", denied.grant_id);
+    let grants = rig
+        .rpc(methods::LIST_INPUT_GRANTS, json!({ "active": true }))
+        .await
+        .expect("list grants");
+    assert_eq!(grants["grants"].as_array().unwrap().len(), 0, "{grants}");
+    // The next matching request is not auto-approved.
+    let next = rig.pending_approval("req-next-after-deny", APPROVAL_CHAT, "cargo test --workspace");
+    assert_eq!(next.status, InputRequestStatus::Pending);
+    assert!(next.grant_id.is_none());
+}

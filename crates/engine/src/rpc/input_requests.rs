@@ -72,7 +72,7 @@ impl EngineRpc {
         }))
     }
 
-    pub(super) fn respond_input_rpc(
+    pub(super) async fn respond_input_rpc(
         &self,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
@@ -101,6 +101,7 @@ impl EngineRpc {
                 Vec::new(),
             )
             .map_err(|err| RpcError::Failed(err.to_string()))?;
+        self.await_command(&p.chat_id, &command_id).await;
         RpcReply::value(&json!({ "commandId": command_id }))
     }
 
@@ -122,9 +123,10 @@ impl EngineRpc {
         let row = ledger
             .cancel(&p.request_id, actor, crate::now_ms())
             .map_err(|err| RpcError::Failed(err.to_string()))?;
-        let _ = self
-            .doc_host
-            .resolve_input_part(&row.chat_id, &row.id, &[]);
+        // Close the transcript card and release a live waiting run, so cancel
+        // really means "the run/consumer no longer waits on it".
+        let _ = self.doc_host.resolve_input_part(&row.chat_id, &row.id, &[]);
+        let _ = self.sessions.cancel_pending_input(&row.chat_id, &row.id);
         RpcReply::value(&json!({ "request": row }))
     }
 
