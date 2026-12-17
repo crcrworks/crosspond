@@ -185,7 +185,7 @@ A machine is disposable; the **inputs** it needs are not. When
 | `SCCACHE_DIR` | `sccache/` | sccache's content-addressed objects |
 | `CARGO_TARGET_DIR` | *(guest-local)* `/tmp/crosspond-cargo-target` | compiled output; always set, cache or not, never `/workspace/target` |
 | `CARGO_INCREMENTAL` | *(guest)* `0` | incremental output is not sccache-cacheable |
-| `RUSTC_WRAPPER` | *(guest)* `/usr/local/bin/crosspond-rustc-wrapper` | shim the start script installs: execs `sccache` when executable (dev image), else plain rustc |
+| `RUSTC_WRAPPER` | *(guest)* `/usr/local/bin/crosspond-rustc-wrapper` | shim the start script installs: starts the sccache server if absent, execs `sccache` when executable (dev image), else plain rustc |
 | `PATH` | `cargo/bin` | a base image's rustup-installed tools stay reachable |
 | (apk) | `apk/` | the start script links `/var/cache/apk` here |
 
@@ -207,6 +207,12 @@ deliberate exception — its objects are content-addressed and safe to write
 concurrently — enabled through the start script's wrapper shim so a base image
 without sccache still builds (plain rustc fallback), with
 `CARGO_INCREMENTAL=0` because incremental compilations are not cacheable.
+sccache's client would auto-start its server when `127.0.0.1:4226` refuses the
+connection, but libkrun's TSI network answers a closed loopback port with
+`EACCES` (`Permission denied (os error 13)`), so the start script starts the
+server itself with `SCCACHE_IDLE_TIMEOUT=0` when `/cache` is mounted and
+`sccache` is executable; the rustc shim repeats that start as a fallback if the
+server is gone, keeping cargo off the EACCES auto-start path.
 
 Garbage collection keeps the cache under `cacheMaxBytes` by deleting the least
 recently modified files first. It runs only while no machine is live, so it
