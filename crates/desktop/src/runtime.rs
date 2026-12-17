@@ -336,6 +336,7 @@ pub async fn install(
         .map_err(|err| format!("can't install the runtime at {}: {err}", dir.display()))?;
     let _ = std::fs::remove_file(&archive);
     let program = dir.join("smolvm");
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         let _ = std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755));
@@ -453,8 +454,11 @@ fn extract(archive: &Path, dest: &Path) -> Result<(), String> {
             relative.file_name().and_then(|name| name.to_str()),
             Some("smolvm" | "smolvm-bin")
         ) {
-            use std::os::unix::fs::PermissionsExt as _;
-            let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
+            }
         }
     }
     if !dest.join("smolvm").is_file() {
@@ -555,6 +559,7 @@ mod tests {
         encoder.finish().unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn unpacking_drops_the_releases_top_directory_and_keeps_the_modes() {
         let dir = tempfile::tempdir().unwrap();
