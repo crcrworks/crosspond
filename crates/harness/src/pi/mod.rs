@@ -392,7 +392,7 @@ impl PiHarness {
         let mut args = args;
         if title_only {
             // A title run is a one-shot Q&A with no tools, extensions,
-            // skills, project context, session persistence or MCP servers.
+            // skills, project context or session persistence.
             args.extend(
                 [
                     "--no-tools",
@@ -401,11 +401,12 @@ impl PiHarness {
                     "--no-skills",
                     "--no-context-files",
                     "--no-prompt-templates",
-                    "--no-mcp",
                 ]
                 .map(str::to_owned),
             );
-        } else if request.zeron_mcp_only {
+        }
+        if title_only || request.zeron_mcp_only {
+            // Older Pi (0.85.1-1.0.3) refuses `--no-mcp` as an unknown option.
             let version = self
                 .resolve_executable()
                 .ok()

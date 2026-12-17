@@ -1052,3 +1052,32 @@ async fn a_rejected_steer_reports_and_the_turn_goes_on() {
         "{events:?}"
     );
 }
+
+#[tokio::test]
+async fn a_title_run_completes_on_pi_0_85_1_without_the_newer_no_mcp_flag() {
+    let dir = tempfile::tempdir().unwrap();
+    let (c, tx, _) = controls();
+    drop(tx);
+    let stream = harness()
+        .run_title(request(dir.path(), "title me"), c)
+        .await
+        .unwrap();
+    let events: Vec<_> = tokio::time::timeout(
+        Duration::from_secs(5),
+        stream.map(Result::unwrap).collect(),
+    )
+    .await
+    .unwrap();
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::TextDelta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("title me"), "{events:?}");
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Done { status, .. } if *status == DoneStatus::Completed)),
+        "{events:?}"
+    );
+}

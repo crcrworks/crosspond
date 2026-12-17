@@ -30,6 +30,12 @@ fn main() {
         println!("0.85.1");
         return;
     }
+    // This fixture reports Pi 0.85.1, which predates `--no-mcp` (Pi 1.0.4):
+    // the real CLI exits on the unknown option.
+    if args.iter().any(|a| a == "--no-mcp") {
+        eprintln!("error: unknown option '--no-mcp'");
+        std::process::exit(2);
+    }
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_secs(30));
         std::process::exit(99);
