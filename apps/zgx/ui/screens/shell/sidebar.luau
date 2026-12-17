@@ -1063,7 +1063,7 @@ end
 -- "Star on GitHub", over you at the foot, until it's put away (its × or
 -- following it), and then never again on this Mac: Crosspond's, to where its
 -- landing page links.
-local REPO = "https://github.com/zeronsh/comet"
+local REPO = "https://github.com/crcrworks/crosspond"
 local starred = ui.persist("shell_star_banner_dismissed", false)
 function star(): Node
 	local function away()

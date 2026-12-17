@@ -2,7 +2,7 @@
 //! `ws://127.0.0.1:{port}`, one JSON object per message. Requests are
 //! `{id, method, params}`; replies `{id, ok}` or `{id, err}`; watches stream
 //! `{id, item}` until `{id, done}` and stop with `{id, cancel: true}`
-//! (crates/rpc/src/lib.rs in zeronsh/zeron).
+//! (crates/rpc/src/lib.rs in crcrworks/crosspond).
 //!
 //! The engine refuses a handshake without `Authorization: Bearer <token>`,
 //! the token it writes to `{data_dir}/ipc-token` on every start

@@ -122,9 +122,10 @@ pub async fn update(edge_url: &str, check_only: bool) -> anyhow::Result<()> {
         InstallKind::Unmanaged => {
             bail!(
                 "this binary is not update-managed (source build or hand-copied).\n\
-                 Linux: curl -fsSL https://zeron.sh/install.sh | sh, or run install.sh from the release tarball\n\
+                 Linux: download the Linux tarball from {}, then run install.sh from it\n\
                  macOS: download the new Crosspond.app dmg, or rebuild from source.\n\
                  Windows: install with the Crosspond setup .exe from {}, or rebuild from source.",
+                zeron_update::LATEST_RELEASE_PAGE,
                 zeron_update::LATEST_RELEASE_PAGE
             )
         }

@@ -263,7 +263,7 @@ fn zeron_dark() -> ThemeVariant {
         source: source(
             "zeron-dark",
             "native",
-            "https://github.com/zeronsh/comet",
+            "https://github.com/crcrworks/crosspond",
             "d138049",
             "MIT",
         ),
@@ -297,7 +297,7 @@ fn zeron_light() -> ThemeVariant {
         source: source(
             "zeron-light",
             "native",
-            "https://github.com/zeronsh/comet",
+            "https://github.com/crcrworks/crosspond",
             "d138049",
             "MIT",
         ),

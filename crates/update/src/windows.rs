@@ -259,22 +259,30 @@ fn remove_whole(dir: &Path) -> bool {
     true
 }
 
-/// An installation the old app's updater moved to the zgx app still names
-/// that app's feed, the GitHub release marked latest, which has no beta
-/// channel beside it: from its first launch as the zgx app it follows the
-/// edge's (stable at its root, beta in `beta/`), as a zgx package names. A
-/// feed someone set themselves stays.
-fn leave_github_feed(directory: &Path) {
+/// Upstream feeds an older Windows install may name. The Crosspond feed is
+/// GitHub Releases only now, so the first launch of the packaged app moves
+/// these to [`GITHUB_LATEST`]. A feed someone set themselves stays.
+const LEGACY_FEEDS: &[&str] = &[
+    "https://github.com/zeronsh/zeron/releases/latest/download",
+    "https://zeron.sh/releases",
+    "https://edge.zeron.sh/releases",
+    "https://comet.zeron.sh/releases",
+];
+
+fn migrate_legacy_feed(directory: &Path) {
     let config = directory.join(CONFIG);
-    let on_github = std::fs::read(&config)
+    let legacy = std::fs::read(&config)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
-        .is_some_and(|c| c.releases_url.trim().trim_end_matches('/') == GITHUB_LATEST);
-    if !on_github {
+        .is_some_and(|c| {
+            let url = c.releases_url.trim().trim_end_matches('/');
+            LEGACY_FEEDS.contains(&url)
+        });
+    if !legacy {
         return;
     }
     let new = directory.join(format!(".{CONFIG}.new"));
-    let json = serde_json::json!({ "releases_url": EDGE_FEED }).to_string();
+    let json = serde_json::json!({ "releases_url": GITHUB_LATEST }).to_string();
     if std::fs::write(&new, json).and_then(|()| std::fs::rename(&new, &config)).is_err() {
         let _ = std::fs::remove_file(&new);
     }
@@ -317,7 +325,7 @@ pub async fn stage(
         || packaged()
         || version_files(directory, super::app_version()).is_dir()
     {
-        let base = manifest.channel.base(&super::release_base(edge_url)?);
+        let base = manifest.download_base(edge_url)?;
         return stage_package(&base, manifest, directory).await;
     }
     let file = artifact(&manifest.version);
@@ -423,7 +431,7 @@ pub async fn complete_install(
     if latest != version && !super::version_newer(&latest, version) {
         bail!("the release feed offers Crosspond {latest}, which is older than this Crosspond {version}");
     }
-    let base = manifest.channel.base(&super::release_base(edge_url)?);
+    let base = manifest.download_base(edge_url)?;
     let staged = stage_package(&base, &manifest, directory).await?;
     // A trial (or anything not run as the installed `zeron.exe`) can't
     // replace the installation; it installs only its own version's files.
@@ -450,26 +458,30 @@ pub async fn complete_install(
     Ok(Completion::Updated(latest))
 }
 
-/// The GitHub release marked latest, the feed the old app's Windows installs name.
-const GITHUB_LATEST: &str = "https://github.com/zeronsh/zeron/releases/latest/download";
-/// The edge's feed, the zgx app's: stable at its root, the beta channel in `beta/`.
-const EDGE_FEED: &str = "https://zeron.sh/releases";
+/// The Crosspond GitHub release feed: the release marked latest, where every
+/// `zeron-update.json` points. Stable and beta releases each keep their own
+/// tag (`v<version>` or `beta-v<version>`) with that release's `manifest.json`.
+const GITHUB_LATEST: &str = super::RELEASE_FEED;
 
 /// Where the feed keeps `version`'s own files, and its manifest: a GitHub
-/// release of its own (`releases/download/v<version>`, whose `manifest.json`
-/// is that release's), or on the edge, the files of every release side by
-/// side with `manifest-<version>.json` (release.yml). `None` when there's
-/// none to be had.
+/// release of its own (`releases/download/v<version>` for stable,
+/// `releases/download/beta-v<version>` for beta, each with its `manifest.json`),
+/// or on another feed, the files of every release side by side with
+/// `manifest-<version>.json`. `None` when there's none to be had.
 async fn pinned_release(edge_url: &str, version: &str) -> Option<(String, super::Manifest)> {
     let channel = super::Channel::of_version(version);
     let feed = super::release_base(edge_url).ok()?;
     let (base, manifest_url) = match feed.strip_suffix("/releases/latest/download") {
-        Some(repository) if channel == super::Channel::Stable => {
-            let base = format!("{repository}/releases/download/v{version}");
+        Some(repository) => {
+            let tag = match channel {
+                super::Channel::Stable => format!("v{version}"),
+                super::Channel::Beta => format!("beta-v{version}"),
+            };
+            let base = format!("{repository}/releases/download/{tag}");
             let url = format!("{base}/manifest.json");
             (base, url)
         }
-        _ => {
+        None => {
             let base = channel.base(&feed);
             let url = format!("{base}/manifest-{version}.json");
             (base, url)
@@ -754,7 +766,7 @@ pub fn cleanup_previous_image() {
             let beta = super::Channel::of_version(own) == super::Channel::Beta;
             remove_version_files(directory, (beta || packaged()).then_some(own));
             if packaged() {
-                leave_github_feed(directory);
+                migrate_legacy_feed(directory);
             }
         }
     }
@@ -1077,14 +1089,26 @@ mod tests {
     }
 
     #[test]
-    fn only_the_old_app_s_github_feed_moves_to_the_edge() {
+    fn legacy_feeds_move_to_the_crosspond_github_release_feed() {
         let install = tempfile::tempdir().unwrap();
         let config = install.path().join(CONFIG);
-        std::fs::write(&config, format!(r#"{{"releases_url":"{GITHUB_LATEST}/"}}"#)).unwrap();
-        leave_github_feed(install.path());
-        assert!(std::fs::read_to_string(&config).unwrap().contains(EDGE_FEED));
+        for legacy in [
+            "https://github.com/zeronsh/zeron/releases/latest/download",
+            "https://zeron.sh/releases/",
+            "https://edge.zeron.sh/releases",
+        ] {
+            std::fs::write(&config, format!(r#"{{"releases_url":"{legacy}"}}"#)).unwrap();
+            migrate_legacy_feed(install.path());
+            assert_eq!(
+                std::fs::read_to_string(&config).unwrap(),
+                format!(r#"{{"releases_url":"{GITHUB_LATEST}"}}"#)
+            );
+        }
+        std::fs::write(&config, format!(r#"{{"releases_url":"{GITHUB_LATEST}"}}"#)).unwrap();
+        migrate_legacy_feed(install.path());
+        assert!(std::fs::read_to_string(&config).unwrap().contains("crcrworks/crosspond"));
         std::fs::write(&config, r#"{"releases_url":"https://example.com/feed"}"#).unwrap();
-        leave_github_feed(install.path());
+        migrate_legacy_feed(install.path());
         assert!(std::fs::read_to_string(&config).unwrap().contains("example.com"));
     }
 
