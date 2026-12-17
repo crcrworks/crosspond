@@ -264,7 +264,7 @@ fn zeron_dark() -> ThemeVariant {
             "zeron-dark",
             "native",
             "https://github.com/crcrworks/crosspond",
-            "d138049",
+            "52f08ff2d2fb8d90c2408f66b894ef1f1b589c57",
             "MIT",
         ),
     })
@@ -298,7 +298,7 @@ fn zeron_light() -> ThemeVariant {
             "zeron-light",
             "native",
             "https://github.com/crcrworks/crosspond",
-            "d138049",
+            "52f08ff2d2fb8d90c2408f66b894ef1f1b589c57",
             "MIT",
         ),
     })

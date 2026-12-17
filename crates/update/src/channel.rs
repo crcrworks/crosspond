@@ -13,8 +13,9 @@
 //!
 //!   stable  `{feed}/manifest.json` (and `latest.txt`), where `{feed}` is
 //!           `https://github.com/crcrworks/crosspond/releases/latest/download`
-//!   beta    the newest `beta-v*` GitHub prerelease's `manifest.json`
-//!           (other feeds keep their `beta/` subdirectory)
+//!   beta    the newer of that stable release and the newest `beta-v*` GitHub
+//!           prerelease's `manifest.json` (other feeds keep their `beta/`
+//!           subdirectory)
 //!
 //! Opting in: a "Get beta updates" choice in the app (`select`), or a beta
 //! download whose first launch claims the channel (`claim_for_beta_build`).

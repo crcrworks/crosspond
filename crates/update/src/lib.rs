@@ -9,9 +9,10 @@
 //! `https://github.com/crcrworks/crosspond/releases/latest/download/*`.
 //! `manifest.json` carries the latest version plus a sha256 per artifact;
 //! `latest.txt` (version only) remains as the fallback for releases published
-//! before the manifest existed. Beta prereleases are GitHub releases tagged
-//! `beta-v<version>`, discovered through the GitHub Releases API and read from
-//! that tag's own download base.
+//! before the manifest existed. The beta channel follows the newer of that
+//! latest stable release and the newest `beta-v<version>` GitHub prerelease
+//! (discovered through the GitHub Releases API), so beta users graduate to a
+//! newer stable release when one ships.
 //!
 //! Install kinds and their update paths:
 //! - **Managed** (`~/.zeron/app/<ver>` + `current` symlink — the curl|sh
@@ -123,6 +124,22 @@ const RELEASE_METADATA_TIMEOUT: Duration = Duration::from_secs(60);
 /// The stable release feed: the assets on the GitHub release marked latest.
 pub const RELEASE_FEED: &str =
     "https://github.com/crcrworks/crosspond/releases/latest/download";
+
+/// Upstream feeds an older Windows install may still name. The packaged app
+/// translates these to [`RELEASE_FEED`] before reading or completing an install.
+#[cfg(any(windows, test))]
+const LEGACY_RELEASE_FEEDS: &[&str] = &[
+    "https://github.com/zeronsh/zeron/releases/latest/download",
+    "https://zeron.sh/releases",
+    "https://edge.zeron.sh/releases",
+    "https://comet.zeron.sh/releases",
+];
+
+#[cfg(any(windows, test))]
+fn is_legacy_release_feed(url: &str) -> bool {
+    let url = url.trim().trim_end_matches('/');
+    LEGACY_RELEASE_FEEDS.contains(&url)
+}
 
 // ---------------------------------------------------------------------------
 // Release metadata
@@ -407,16 +424,49 @@ pub async fn fetch_latest(edge_url: &str) -> anyhow::Result<Manifest> {
 
 /// [`fetch_latest`] from `channel`'s feed.
 pub async fn fetch_latest_on(edge_url: &str, channel: Channel) -> anyhow::Result<Manifest> {
-    let stable = release_base(edge_url)?;
-    let (mut manifest, feed_base) = match channel {
-        Channel::Stable => (fetch_latest_from(&stable).await?, None),
-        Channel::Beta => match github_beta_feed(&stable).await? {
-            Some(base) => (fetch_latest_from(&base).await?, Some(base)),
-            None => (fetch_latest_from(&channel.base(&stable)).await?, None),
-        },
+    let stable_base = release_base(edge_url)?;
+    match channel {
+        Channel::Stable => {
+            let mut manifest = fetch_latest_from(&stable_base).await?;
+            manifest.channel = Channel::Stable;
+            Ok(manifest)
+        }
+        Channel::Beta => fetch_beta_on(&stable_base).await,
+    }
+}
+
+/// The beta channel's release: the newer of the latest stable release and the
+/// newest `beta-v*` GitHub prerelease (stable outranks its own betas). Falls
+/// back to stable when no beta exists or GitHub's releases API can't be read.
+/// Other feeds keep their `beta/` subdirectory.
+async fn fetch_beta_on(stable_base: &str) -> anyhow::Result<Manifest> {
+    let Some(repository) = github_repository(stable_base) else {
+        let base = Channel::Beta.base(stable_base);
+        let mut manifest = fetch_latest_from(&base).await?;
+        manifest.channel = Channel::Beta;
+        return Ok(manifest);
     };
-    manifest.channel = channel;
-    manifest.feed_base = feed_base;
+    let stable_base = stable_base.trim_end_matches('/');
+    let stable_manifest = fetch_latest_from(stable_base).await?;
+    let beta_tag = github_beta_tag(repository).await;
+    if let Some(tag) =
+        beta_tag_to_follow(stable_manifest.version.trim(), beta_tag.as_deref())
+    {
+        let base = format!("https://github.com/{repository}/releases/download/{tag}");
+        match fetch_latest_from(&base).await {
+            Ok(mut manifest) => {
+                manifest.channel = Channel::Beta;
+                manifest.feed_base = Some(base);
+                return Ok(manifest);
+            }
+            Err(err) => {
+                tracing::warn!(error = %format!("{err:#}"), "reading the beta release failed; falling back to stable");
+            }
+        }
+    }
+    let mut manifest = stable_manifest;
+    manifest.channel = Channel::Beta;
+    manifest.feed_base = Some(stable_base.to_owned());
     Ok(manifest)
 }
 
@@ -463,36 +513,48 @@ fn newest_beta_tag(releases: &[GitHubRelease]) -> Option<String> {
     best.map(|(_, tag)| tag)
 }
 
-/// The release-specific feed base for the newest `beta-v*` prerelease when
-/// `stable` is a GitHub latest-release feed. Other feeds keep their `beta/`
-/// subdirectory (or a `ZERON_RELEASES_URL` test feed).
-async fn github_beta_feed(stable: &str) -> anyhow::Result<Option<String>> {
-    let Some(repository) = github_repository(stable) else {
-        return Ok(None);
-    };
-    let api = format!("https://api.github.com/repos/{repository}/releases?per_page=30");
-    let client = http_client()?;
-    let response = fetch_release_metadata_with_limits(
+/// The newest non-draft `beta-v*` prerelease tag, or `None` when there is none
+/// or GitHub's API can't be read (rate-limited, offline). A beta user then
+/// follows the stable release instead of failing the check.
+async fn github_beta_tag(repository: &str) -> Option<String> {
+    let api = format!("https://api.github.com/repos/{repository}/releases?per_page=100");
+    let client = http_client().ok()?;
+    let response = match fetch_release_metadata_with_limits(
         &client,
         &api,
         RELEASE_METADATA_TIMEOUT,
-        RELEASE_METADATA_MAX_BYTES * 4,
+        RELEASE_METADATA_MAX_BYTES * 8,
     )
     .await
-    .with_context(|| format!("listing GitHub releases from {api}"))?;
-    anyhow::ensure!(
-        response.status.is_success(),
-        "listing GitHub releases: HTTP {}",
-        response.status
-    );
-    let releases: Vec<GitHubRelease> =
-        serde_json::from_slice(&response.body).context("parsing GitHub releases")?;
-    let Some(tag) = newest_beta_tag(&releases) else {
-        bail!("no beta release found for {repository}");
+    {
+        Ok(response) if response.status.is_success() => response,
+        Ok(response) => {
+            tracing::warn!(status = %response.status, "listing GitHub releases; falling back to stable");
+            return None;
+        }
+        Err(err) => {
+            tracing::warn!(error = %format!("{err:#}"), "listing GitHub releases failed; falling back to stable");
+            return None;
+        }
     };
-    Ok(Some(format!(
-        "https://github.com/{repository}/releases/download/{tag}"
-    )))
+    let releases: Vec<GitHubRelease> = match serde_json::from_slice(&response.body) {
+        Ok(releases) => releases,
+        Err(err) => {
+            tracing::warn!(error = %err, "parsing GitHub releases; falling back to stable");
+            return None;
+        }
+    };
+    newest_beta_tag(&releases)
+}
+
+/// The `beta-v*` tag the beta channel should follow, when it is newer than the
+/// latest stable release. `None` means the latest stable release wins.
+fn beta_tag_to_follow<'a>(stable_version: &str, beta_tag: Option<&'a str>) -> Option<&'a str> {
+    let tag = beta_tag?;
+    let beta_version = tag.strip_prefix("beta-v")?;
+    let stable = parse_version(stable_version)?;
+    let beta = parse_version(beta_version)?;
+    (beta > stable).then_some(tag)
 }
 
 async fn fetch_latest_from(base: &str) -> anyhow::Result<Manifest> {
@@ -3662,6 +3724,27 @@ mod tests {
     }
 
     #[test]
+    fn legacy_release_feeds_are_recognized() {
+        for legacy in [
+            "https://github.com/zeronsh/zeron/releases/latest/download",
+            "https://github.com/zeronsh/zeron/releases/latest/download/",
+            "https://zeron.sh/releases",
+            "https://zeron.sh/releases/",
+            "https://edge.zeron.sh/releases",
+            "https://comet.zeron.sh/releases",
+        ] {
+            assert!(is_legacy_release_feed(legacy), "{legacy}");
+        }
+        for current in [
+            RELEASE_FEED,
+            "https://example.com/feed",
+            "https://github.com/crcrworks/crosspond/releases/latest/download",
+        ] {
+            assert!(!is_legacy_release_feed(current), "{current}");
+        }
+    }
+
+    #[test]
     fn newest_beta_tag_picks_the_highest_prerelease() {
         let release = |tag: &str, prerelease: bool, draft: bool| GitHubRelease {
             tag_name: tag.into(),
@@ -3678,6 +3761,25 @@ mod tests {
         ];
         assert_eq!(newest_beta_tag(&releases).as_deref(), Some("beta-v0.3.22-beta.10"));
         assert_eq!(newest_beta_tag(&[]), None);
+    }
+
+    #[test]
+    fn beta_follows_a_newer_prerelease_or_graduates_to_stable() {
+        assert_eq!(
+            beta_tag_to_follow("0.3.22", Some("beta-v0.3.23-beta.1")),
+            Some("beta-v0.3.23-beta.1")
+        );
+        assert_eq!(
+            beta_tag_to_follow("0.3.21", Some("beta-v0.3.22-beta.10")),
+            Some("beta-v0.3.22-beta.10")
+        );
+        // Stable outranks its own betas and older betas.
+        assert_eq!(beta_tag_to_follow("0.3.22", Some("beta-v0.3.22-beta.10")), None);
+        assert_eq!(beta_tag_to_follow("0.3.22", Some("beta-v0.3.21-beta.9")), None);
+        // No beta release at all, or unparseable versions: stay on stable.
+        assert_eq!(beta_tag_to_follow("0.3.22", None), None);
+        assert_eq!(beta_tag_to_follow("garbage", Some("beta-v0.3.22-beta.1")), None);
+        assert_eq!(beta_tag_to_follow("0.3.22", Some("not-a-beta-tag")), None);
     }
 
     #[test]

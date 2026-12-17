@@ -104,7 +104,18 @@ pub(super) fn release_url() -> anyhow::Result<Option<String>> {
     }
     let config: Config = serde_json::from_slice(&std::fs::read(exe.with_file_name(CONFIG))?)
         .context("reading Windows update configuration")?;
-    super::validate_release_override(&config.releases_url).map(Some)
+    super::validate_release_override(configured_feed_url(&config.releases_url)).map(Some)
+}
+
+/// The feed URL a `zeron-update.json` names, translating a legacy upstream
+/// feed before any updater or install-completion read uses it.
+fn configured_feed_url(url: &str) -> &str {
+    let url = url.trim();
+    if super::is_legacy_release_feed(url) {
+        GITHUB_LATEST
+    } else {
+        url
+    }
 }
 
 pub fn artifact(version: &str) -> String {
@@ -259,25 +270,16 @@ fn remove_whole(dir: &Path) -> bool {
     true
 }
 
-/// Upstream feeds an older Windows install may name. The Crosspond feed is
-/// GitHub Releases only now, so the first launch of the packaged app moves
-/// these to [`GITHUB_LATEST`]. A feed someone set themselves stays.
-const LEGACY_FEEDS: &[&str] = &[
-    "https://github.com/zeronsh/zeron/releases/latest/download",
-    "https://zeron.sh/releases",
-    "https://edge.zeron.sh/releases",
-    "https://comet.zeron.sh/releases",
-];
-
-fn migrate_legacy_feed(directory: &Path) {
+/// Move a legacy upstream feed in `directory`'s `zeron-update.json` to
+/// [`GITHUB_LATEST`] before an install reads or completes from it. A feed
+/// someone set themselves stays. Also called from the packaged app's startup
+/// before `complete_install`, not only from cleanup after it.
+pub fn migrate_legacy_feed(directory: &Path) {
     let config = directory.join(CONFIG);
     let legacy = std::fs::read(&config)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Config>(&bytes).ok())
-        .is_some_and(|c| {
-            let url = c.releases_url.trim().trim_end_matches('/');
-            LEGACY_FEEDS.contains(&url)
-        });
+        .is_some_and(|c| super::is_legacy_release_feed(&c.releases_url));
     if !legacy {
         return;
     }
@@ -394,6 +396,7 @@ pub async fn complete_install(
 ) -> anyhow::Result<Completion> {
     ensure!(valid_version(version), "invalid Windows release version");
     let _lock = lock_completion(directory).await?;
+    migrate_legacy_feed(directory);
     if files_complete(&version_files(directory, version)) {
         return Ok(Completion::Complete);
     }
@@ -1110,6 +1113,38 @@ mod tests {
         std::fs::write(&config, r#"{"releases_url":"https://example.com/feed"}"#).unwrap();
         migrate_legacy_feed(install.path());
         assert!(std::fs::read_to_string(&config).unwrap().contains("example.com"));
+    }
+
+    #[test]
+    fn legacy_feed_is_migrated_before_completion_uses_it() {
+        let install = tempfile::tempdir().unwrap();
+        let exe = install.path().join("zeron.exe");
+        std::fs::write(&exe, b"old app").unwrap();
+        let config = install.path().join(CONFIG);
+        std::fs::write(&config, r#"{"releases_url":"https://zeron.sh/releases"}"#).unwrap();
+        // The old app's single-file install needs completion from the feed.
+        assert_eq!(incomplete_install(&exe, "0.3.21").as_deref(), Some(install.path()));
+        // Startup migrates the config before complete_install reads it.
+        migrate_legacy_feed(install.path());
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            format!(r#"{{"releases_url":"{GITHUB_LATEST}"}}"#)
+        );
+    }
+
+    #[test]
+    fn legacy_feed_urls_are_translated_when_read() {
+        for legacy in [
+            "https://github.com/zeronsh/zeron/releases/latest/download",
+            "https://zeron.sh/releases",
+            "https://edge.zeron.sh/releases",
+            "https://comet.zeron.sh/releases",
+            "https://zeron.sh/releases/",
+        ] {
+            assert_eq!(configured_feed_url(legacy), GITHUB_LATEST, "{legacy}");
+        }
+        assert_eq!(configured_feed_url("https://example.com/feed"), "https://example.com/feed");
+        assert_eq!(configured_feed_url(GITHUB_LATEST), GITHUB_LATEST);
     }
 
     #[test]
