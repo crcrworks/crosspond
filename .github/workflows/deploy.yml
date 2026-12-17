@@ -1,10 +1,12 @@
 name: deploy
 
-# Autodeploy the edge Worker + Durable Objects (session/device rooms, R2,
-# WorkOS auth routes, Cloud control plane) on every push to main that touches
-# edge/, and the credential vault (edge/vault) — behind its own approval —
-# when edge/vault/ changes. Skips gracefully until the CLOUDFLARE_API_TOKEN
-# secret is configured (until then: `npm -C edge run deploy` from a
+# Deploy the edge Worker + Durable Objects (session/device rooms, R2, WorkOS
+# auth routes, Cloud control plane), the credential vault (edge/vault) — behind
+# its own approval — the landing page, and the www-redirect worker. Manual
+# dispatch only (`workflow_dispatch`): automatic push-to-main deploys are
+# disabled until Crosspond has its own landing/edge Cloudflare targets instead
+# of upstream zeron.sh. Skips gracefully until the CLOUDFLARE_API_TOKEN secret
+# is configured (until then: `npm -C edge run deploy` from a
 # wrangler-authenticated machine).
 #
 # The token needs: Workers Scripts (edit), Workers Routes (edit) on zeron.sh,
@@ -18,8 +20,6 @@ name: deploy
 # any other branch fails at those jobs instead of deploying it.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
