@@ -746,7 +746,9 @@ export type FrameProps = {
 	h: (number | () -> number)?,
 	hovered: State<boolean>?,
 	selected: (() -> boolean)?,
-	on_click: (() -> ())?,
+	-- Open, but not what's selected (others are picked out): the quiet wash.
+	current: (() -> boolean)?,
+	on_click: ((e: any) -> ())?,
 	-- How far in it starts (under a group, past its tree's gutter).
 	indent: (() -> number)?,
 	-- Its content's across-the-row alignment: centred (a bot's row, whose
@@ -810,6 +812,7 @@ function M.Frame(r: FrameProps): Node
 		selected = function(): boolean
 			return r.selected ~= nil and r.selected()
 		end,
+		current = r.current,
 		on_click = r.on_click,
 		on_hover = function(inside: boolean)
 			hovered:set(inside)
