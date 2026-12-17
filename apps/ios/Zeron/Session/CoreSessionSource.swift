@@ -151,12 +151,15 @@ final class CoreSessionSource: SessionSource {
         }
         next.placeholder = "Message \(row?.harnessLabel ?? "the agent")"
         var chips: [ComposerChip] = []
+        // A bot chat's model and reasoning effort belong to the bot, not the
+        // per-chat composer: hide both chips (issue #725).
+        let showsModelChips = Self.showsModelAndEffortChips(isBotUserChat: row?.isBotUserChat == true)
         // No model chip on a host that cannot answer its picker: the header
         // says offline instead of advertising a model as if it were live.
-        if !hostOffline, let model = row?.modelLabel ?? row.flatMap({ defaultModel(for: $0)?.label }) ?? row?.harnessLabel {
+        if showsModelChips, !hostOffline, let model = row?.modelLabel ?? row.flatMap({ defaultModel(for: $0)?.label }) ?? row?.harnessLabel {
             chips.append(ComposerChip(id: "model", title: model, symbol: nil, icon: BrandMarks.image(for: row?.harness ?? "claude-code", side: 13)))
         }
-        if let r = row?.reasoning, !r.isEmpty {
+        if showsModelChips, let r = row?.reasoning, !r.isEmpty {
             chips.append(ComposerChip(id: "effort", title: reasoningLabel(level: r), symbol: "gauge.with.dots.needle.67percent"))
         }
         if let pr = row?.pullRequest {
@@ -299,6 +302,12 @@ final class CoreSessionSource: SessionSource {
                 Toast.show("Couldn't reach the bots: \(error)", in: Self.keyWindow)
             }
         }
+    }
+
+    /// Bot chats configure their model and effort in bot settings, never in
+    /// the composer's model/effort chips (issue #725).
+    static func showsModelAndEffortChips(isBotUserChat: Bool) -> Bool {
+        !isBotUserChat
     }
 
     private var sendFailure: String?
