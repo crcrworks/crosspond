@@ -64,6 +64,12 @@ paths:
   - name: feature
     entry: implement
     stages: [implement, review, fix, merge-proposal, done]
+  - name: tiny
+    entry: implement
+    # The lightweight route: the same implement → review → fix loop, but the
+    # reviewer's `advance` on `review` finishes and merges instead of opening a
+    # merge-proposal (issue #648).
+    stages: [implement, review, fix, done]
   - name: bug-fix
     entry: reproduce
     stages: [reproduce, root-cause, fix, review, merge-proposal, done]
@@ -91,6 +97,9 @@ loops:
   - edge: fix-review
   - edge: review-merge
   - edge: merge-done
+  # `tiny`: the same fix loop, finishing on the reviewer's advance out of
+  # `review` into `done`.
+  - edge: review-done
   # `bug-fix`
   - edge: reproduce-root-cause
   - edge: root-cause-fix
@@ -150,8 +159,10 @@ contracts:
     # Independent reviewers: none of them wrote what they read.
     fanout: true
     # The judgment the move consumes is posted as a review of the pull request
-    # (issue #292).
-    publishes: [post-review]
+    # (issue #292). On `tiny`, `review` is the last gate, so its advance into
+    # `done` also takes `merge-pr` (issue #648); on longer paths the same step
+    # waits for the terminal move out of `merge-proposal`.
+    publishes: [post-review, merge-pr]
 
   - stage: fix
     role: implementer
@@ -306,6 +317,14 @@ transitions:
     on: loopBack
     to: fix
     edge: review-fix
+
+  # `tiny`: the lightweight route shares the implement/review/fix transitions
+  # and finishes on the reviewer's advance out of `review`.
+  - from: review
+    on: advance
+    to: done
+    edge: review-done
+    path: tiny
 
   # `bug-fix`
   - from: reproduce
