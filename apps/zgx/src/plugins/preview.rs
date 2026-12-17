@@ -95,6 +95,20 @@ pub const BLOCKED: &[&str] = &[
     "home.save_action",
     "sessions.delete",
     "sessions.remove_device",
+    // (Direct sync's host book, pairing credentials and device approvals:
+    // a template's preview must not read the pairing string or change who
+    // this machine talks to.)
+    "settings.direct_sync",
+    "settings.direct_sync_qr",
+    "settings.direct_devices",
+    "settings.direct_hosts",
+    "settings.direct_discover",
+    "settings.direct_validate",
+    "settings.set_direct_sync",
+    "settings.add_direct_host",
+    "settings.activate_direct_host",
+    "settings.remove_direct_host",
+    "settings.resolve_direct_device",
     "projects.clone",
     "projects.delete",
     "github.disconnect",

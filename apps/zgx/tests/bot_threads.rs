@@ -62,7 +62,7 @@ fn the_native_subagents_pill_holds_the_open_threads_and_lists_them() {
     app.click("role:button \"Open Audit the parser's fuzz targets\"");
     app.frames(10);
     let said = state(&app, "calls");
-    assert!(said.contains("open_lane:s2:side_chat:k9"), "{said}");
+    assert!(said.contains("open_lane:s2:subagent:k9"), "{said}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 
@@ -88,7 +88,7 @@ fn a_queued_thread_is_a_running_row_too() {
     app.click("role:button \"Open Sweep the flaky tests\"");
     app.frames(10);
     let said = state(&app, "calls");
-    assert!(said.contains("open_lane:z1:side_chat:k13"), "{said}");
+    assert!(said.contains("open_lane:z1:subagent:k13"), "{said}");
     assert!(app.error().is_none(), "{:?}", app.error());
 }
 

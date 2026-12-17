@@ -184,7 +184,7 @@ local calls = ui.state("calls", "")
 -- What a stamp probe saw ("moved" / "unchanged"): account/bot_threads.stamp
 -- is what decides a thread store re-reads, and a review thread is a
 -- grandchild of the conversation it belongs to (issue #408).
-local stamp_probe = ui.state("stamp_probe", "")
+local stamp_seen = ui.state("thread_stamp", "")
 local function note(what: string)
 	table.insert(said, what)
 	calls:set(table.concat(said, ","))
@@ -487,7 +487,7 @@ do
 		id = "thread_stamp_capture",
 		title = "Remember the thread store's stamp",
 		run = function()
-			stamp_probe:set(require("@account/bot_threads").stamp("s2"))
+			stamp_seen:set(require("@account/bot_threads").stamp("s2"))
 		end,
 	}
 	ui.command {
@@ -541,7 +541,7 @@ do
 		title = "Did the thread store's stamp move?",
 		run = function()
 			local after = require("@account/bot_threads").stamp("s2")
-			stamp_probe:set(if stamp_probe:peek() == after then "unchanged" else "moved")
+			stamp_seen:set(if stamp_seen:peek() == after then "unchanged" else "moved")
 		end,
 	}
 	-- The bot carried the turn on with a second reply (a run after an
