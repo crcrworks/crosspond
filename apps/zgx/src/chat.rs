@@ -2016,12 +2016,16 @@ impl Chats {
     }
 
     /// A frame of the bots (`WatchBots`): their rows by id, so a chat's send
-    /// reads the bot's own mode without a call (issue #428). One row's move
-    /// costs that row — the list changes when a bot is made, renamed,
-    /// archived, or its settings written, never while a chat works. Nothing is
-    /// republished for it: the panes read `sessions`, not this.
+    /// reads the bot's own mode without a call (issue #428), and an open
+    /// session resolves a bot home cwd by its row. One row's move costs that
+    /// row — the list changes when a bot is made, renamed, archived, or its
+    /// settings written, never while a chat works — and its open views are
+    /// republished so a home-relative cwd resolves.
     fn hear_bots(&self, frame: &engine::lists::Frame) {
         frame.apply_to_map(&mut self.bots.borrow_mut());
+        // A bot's home resolves its chats' home-relative cwd in the session
+        // row (`session_value`): republish so an open bot chat sees the path.
+        self.publish_views();
     }
 
     /// What a message sent while a turn runs in chat `chat` does (issue #428):
@@ -7717,6 +7721,16 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let chat = chat.unwrap_or(Json::Null);
     let config = &chats.shown_config(&open.id, &chat);
     let s = |j: &Json| j.as_str().map(Value::from).unwrap_or(Value::Nil);
+    // A bot home is stored home-relative (`~/.zeron/bots/<id>`); its bot row
+    // carries the absolute folder on the device that holds it, which reply
+    // pictures, audio and files read paths by.
+    let cwd = {
+        let bots = chats.bots.borrow();
+        crate::sessions::resolved_cwd(
+            chat["cwd"].as_str(),
+            bots.values().filter_map(|b| b["home"].as_str()),
+        )
+    };
     let harness = config["harness"].as_str().unwrap_or("claude-code");
     let model = config["model"]
         .as_str()
@@ -7776,8 +7790,8 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("title", s(&chat["title"])),
         ("project", s(&chat["spaceId"])),
         ("device", s(&chat["deviceId"])),
-        // Its folder on that device (a reply's pictures resolve by it).
-        ("cwd", s(&chat["cwd"])),
+        // Its folder on that device (a reply's pictures and audio resolve by it).
+        ("cwd", cwd.map_or(Value::Nil, |cwd| Value::from(cwd.as_str()))),
         ("harness", Value::from(harness)),
         // The agent the chat records (nil until its config is known, where
         // `harness` stands in as Claude Code): whose `/` commands and skills
@@ -9378,6 +9392,65 @@ mod tests {
             subbot(&chats),
             None,
             "a row written before the kind existed was a thread when it had a parent, and runs as the bot itself"
+        );
+    }
+
+    /// A bot chat's cwd is stored home-relative (`~/.zeron/bots/<id>`); its
+    /// bot row gives the absolute home on the device that holds it, so an open
+    /// chat hands reply pictures and audio a whole path to resolve relative
+    /// references by.
+    #[test]
+    fn a_bot_chat_s_cwd_resolves_to_the_bots_home() {
+        use super::{Chats, Open, session_value, text};
+        use serde_json::json;
+        let chats = Chats::default();
+        let open = Open { id: "c".into(), ..Open::default() };
+        let cwd = |chats: &Chats| {
+            session_value(chats, &open, false)
+                .field("cwd")
+                .map(text)
+                .filter(|c| !c.is_empty())
+        };
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "cwd": "~/.zeron/bots/ada" }),
+        );
+        assert_eq!(
+            cwd(&chats).as_deref(),
+            Some("~/.zeron/bots/ada"),
+            "stored home-relative until the bot row is heard"
+        );
+        chats.bots.borrow_mut().insert(
+            "ada".into(),
+            json!({ "id": "ada", "name": "Ada", "home": "/Users/me/.zeron/bots/ada" }),
+        );
+        assert_eq!(
+            cwd(&chats).as_deref(),
+            Some("/Users/me/.zeron/bots/ada"),
+            "the bot's absolute home on its device"
+        );
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "cwd": "~/.zeron/bots/ada/notes" }),
+        );
+        assert_eq!(
+            cwd(&chats).as_deref(),
+            Some("/Users/me/.zeron/bots/ada/notes"),
+            "a folder inside the home follows it"
+        );
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "cwd": "/work/app" }),
+        );
+        assert_eq!(cwd(&chats).as_deref(), Some("/work/app"));
+        chats.chats.borrow_mut().insert(
+            "c".into(),
+            json!({ "id": "c", "deviceId": "mac", "cwd": "~/.zeron/scratch/2026-11-01-a1b2c3d4" }),
+        );
+        assert_eq!(
+            cwd(&chats).as_deref(),
+            Some("~/.zeron/scratch/2026-11-01-a1b2c3d4"),
+            "other home-relative folders pass through"
         );
     }
 

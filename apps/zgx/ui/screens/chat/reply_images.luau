@@ -1,9 +1,11 @@
 -- The pictures a reply names (`![alt](path)`), as Crosspond's transcript draws
 -- them (crates/ui/src/reply_images.rs): only a path on the chat's own device,
 -- absolute or in the chat's folder, of a PNG, JPEG or WebP by its name. No
--- URL is ever fetched (`http:`, `file:`, `data:`…), and `~`, network and
--- device paths are refused: those stay what the reply wrote (their alt
--- text). The engine reads each from strictly inside the chat's folder,
+-- URL is ever fetched (`http:`, `file:`, `data:`…), and `~` in a picture
+-- reference, network and device paths are refused: those stay what the reply
+-- wrote (their alt text). (The chat's folder itself may be home-relative —
+-- `~/.zeron/bots/<id>`, which the host resolves to its absolute home — and
+-- joins as written.) The engine reads each from strictly inside the chat's folder,
 -- never through a link (`files.chat_image`), and it is kept here as a file
 -- named by its bytes.
 --
@@ -71,6 +73,13 @@ function M.whole(path: string): boolean
 	return string.sub(path, 1, 1) == "/" or string.match(path, "^%a:[\\/]") ~= nil
 end
 
+-- A chat folder may itself be home-relative (`~/.zeron/bots/<id>`): the host
+-- normally expands it, and joining as written keeps a fixture or older row
+-- working too.
+local function home_relative(path: string): boolean
+	return string.sub(path, 1, 2) == "~/"
+end
+
 -- The path of a picture a reply names, in a chat whose folder is `cwd`, or
 -- nil when it isn't one to draw.
 function M.path(src: string, cwd: string?): string?
@@ -90,11 +99,11 @@ function M.path(src: string, cwd: string?): string?
 		return src
 	end
 	-- Relative: in the chat's folder, which must be a path of its own.
-	if not cwd or not M.whole(cwd) then
+	if not cwd or (not M.whole(cwd) and not home_relative(cwd)) then
 		return nil
 	end
 	-- (A Windows folder's own separator, as its device reads it.)
-	local sep = if string.sub(cwd, 1, 1) == "/" then "/" else "\\"
+	local sep = if string.sub(cwd, 1, 1) == "/" or home_relative(cwd) then "/" else "\\"
 	local rel = string.gsub(src, "^%.[\\/]", "")
 	return (string.gsub(cwd, "[\\/]+$", "")) .. sep .. rel
 end

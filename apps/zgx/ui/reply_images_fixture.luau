@@ -16,13 +16,15 @@ local ReplyImages = require("@app/screens/chat/reply_images")
 -- isn't there, so `ui.image` says so.)
 
 local reads = ui.state("test_reply_reads", "")
+local cwd = ui.state("test_reply_cwd", "/work")
 local generation = ui.state("test_reply_generation", 1)
 
 local pictures = ReplyImages.for_session(function(): any
-	return { id = "chat-1", cwd = "/work" }
+	return { id = "chat-1", cwd = cwd:get() }
 end, function(_target: any, path: string): any
 	reads:set(reads:peek() .. path .. "\n")
 	local rel = string.match(path, "^/work/(.*)$")
+		or string.match(path, "^~/.zeron/bots/[^/]+/(.*)$")
 	return {
 		after = function(_self: any, ok: (any) -> (), err: (any) -> ())
 			if rel == "pruned.png" then

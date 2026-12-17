@@ -626,6 +626,7 @@ impl Layout {
         known: &HashSet<&str>,
         now: i64,
         icons: u64,
+        bot_homes: &[String],
     ) -> Layout {
         #[cfg(test)]
         BUILT_WHOLE.with(|n| n.set(n.get() + 1));
@@ -694,7 +695,7 @@ impl Layout {
             match place_of(c) {
                 Place::Top => {
                     let (side_chats, working) = counts(&layout, id);
-                    let value = top_row(rows, c, id, known, live(id), at, side_chats, working);
+                    let value = top_row(rows, c, id, known, live(id), at, side_chats, working, bot_homes);
                     layout.top_at.insert(id.to_owned(), layout.top.len());
                     layout.top.push(value);
                 }
@@ -708,7 +709,7 @@ impl Layout {
         for (_, c) in gone {
             let id = c["id"].as_str().unwrap_or_default();
             let (side_chats, working) = counts(&layout, id);
-            let value = top_row(rows, c, id, known, live(id), at, side_chats, working);
+            let value = top_row(rows, c, id, known, live(id), at, side_chats, working, bot_homes);
             layout.gone_at.insert(id.to_owned(), layout.gone.len());
             layout.gone.push(value);
         }
@@ -874,6 +875,41 @@ fn child_row(
     );
 }
 
+/// A chat's cwd as scripts read it: a bot's home is stored home-relative
+/// (`~/.zeron/bots/<name>[/…]`, ADR 0012) because the creating device cannot
+/// know the host's home. The bot row carries the absolute home on the device
+/// that holds it, so path readers (reply pictures and audio, files) get a
+/// whole path there. Any other cwd passes through as stored.
+pub(crate) fn resolved_cwd<'a>(
+    cwd: Option<&str>,
+    bot_homes: impl Iterator<Item = &'a str>,
+) -> Option<String> {
+    let cwd = cwd.map(str::trim).filter(|cwd| !cwd.is_empty())?;
+    let Some(rest) = cwd
+        .strip_prefix(zeron_proto::projectless::BOTS_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+    else {
+        return Some(cwd.to_owned());
+    };
+    let (name, tail) = match rest.split_once('/') {
+        Some((name, tail)) => (name, Some(tail)),
+        None => (rest, None),
+    };
+    if name.is_empty() || name == "." || name == ".." {
+        return Some(cwd.to_owned());
+    }
+    for home in bot_homes {
+        let home = home.trim_end_matches(['/', '\\']);
+        if !home.is_empty() && home.rsplit(['/', '\\']).next() == Some(name) {
+            return Some(match tail.filter(|tail| !tail.is_empty()) {
+                Some(tail) => zeron_proto::device_paths::child_folder(home, tail),
+                None => home.to_owned(),
+            });
+        }
+    }
+    Some(cwd.to_owned())
+}
+
 /// The named subbot a bot-owned chat's words belong to (ADR 0046, issue #385).
 /// A thread that names none runs as the bot itself (issue #639), so it carries
 /// none and its words read as the bot.
@@ -907,6 +943,7 @@ fn top_row(
     at: chrono::DateTime<chrono::Utc>,
     side_chats: usize,
     working_side_chats: u32,
+    bot_homes: &[String],
 ) -> Value {
     let harness = c["config"]["harness"].as_str();
     // A project that isn't known (deleted, or not yet synced) leaves the
@@ -968,7 +1005,13 @@ fn top_row(
             Value::from(c["deviceId"].as_str().unwrap_or_default()),
         ),
         ("branch", opt(c["branch"].as_str())),
-        ("cwd", opt(c["cwd"].as_str())),
+        // (A bot home is stored home-relative; its row gives the absolute
+        // folder on the device that holds it, as scripts' path reads need.)
+        (
+            "cwd",
+            resolved_cwd(c["cwd"].as_str(), bot_homes.iter().map(String::as_str))
+                .map_or(Value::Nil, |cwd| Value::from(cwd.as_str())),
+        ),
         // The branch its latest run started on, as the engine stamped it
         // (`sourceContext`): what its pull request is looked up by, as the
         // shipping app's sidebar does.
@@ -2163,7 +2206,10 @@ impl Sessions {
             }
             Slot::Bots => {
                 frame.apply_to_list(&mut self.bots.borrow_mut(), &mut self.bots_at.borrow_mut());
-                // (A bot made, renamed or archived changes what `@` offers.)
+                // (A bot made, renamed or archived changes what `@` offers; its
+                // home resolves the chat rows' home-relative cwd too.)
+                self.rows.borrow_mut().clear();
+                *self.layout.borrow_mut() = None;
             }
             Slot::Devices | Slot::Live => {
                 if matches!(slot, Slot::Devices) {
@@ -2230,6 +2276,8 @@ impl Sessions {
                     return;
                 }
                 self.bots_at.borrow_mut().forget();
+                self.rows.borrow_mut().clear();
+                *self.layout.borrow_mut() = None;
             }
             Slot::Connectivity => {
                 if !replace_changed(&self.connectivity, item) {
@@ -2704,6 +2752,14 @@ impl Sessions {
         let at = chrono::DateTime::from_timestamp(now, 0).unwrap_or_default();
         let live_rows = self.live_rows.borrow();
         let live = |id: &str| live_rows.winner(id, at);
+        let bot_homes: Vec<String> = self
+            .bots
+            .borrow()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|b| b["home"].as_str().map(str::to_owned))
+            .collect();
         let chats = self.chats.borrow();
         let all = chats.as_array().map(Vec::as_slice).unwrap_or_default();
         let mut index = self.chats_at.borrow_mut();
@@ -2720,7 +2776,7 @@ impl Sessions {
                 && index.covers(all)
         });
         let Some(since) = current.map(|l| l.built_at) else {
-            let built = Layout::build(all, &mut rows, &live, at, known, now, icons);
+            let built = Layout::build(all, &mut rows, &live, at, known, now, icons, &bot_homes);
             let lists = built.values();
             *layout = Some(built);
             return lists;
@@ -2786,7 +2842,7 @@ impl Sessions {
             let Some(c) = entry(id, &mut index) else {
                 continue;
             };
-            let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working);
+            let value = top_row(&mut rows, c, id, known, live(id), at, side_chats, working, &bot_homes);
             if !matches!((&list[pos], &value), (Value::Map(a), Value::Map(b)) if Rc::ptr_eq(a, b)) {
                 list[pos] = value;
                 *changed = true;
@@ -4570,6 +4626,40 @@ mod tests {
             { "chatId": "a", "deviceId": "d", "status": "working", "updatedAt": "2099-01-01T00:00:00Z" },
         ]));
         s
+    }
+
+    /// A bot chat's cwd is stored home-relative (`~/.zeron/bots/<id>`); its
+    /// bot row gives the absolute home on the device that holds it, so the
+    /// rows scripts read carry a whole path for reply pictures and audio.
+    #[test]
+    fn a_bot_home_cwd_resolves_through_the_bots_row() {
+        let s = super::Sessions::default();
+        s.set_chats(json!([
+            { "id": "bot", "title": "Ada", "deviceId": "mac", "cwd": "~/.zeron/bots/ada", "createdAt": "2026-11-01T10:00:00Z", "config": { "harness": "claude-code" } },
+            { "id": "notes", "title": "Notes", "deviceId": "mac", "cwd": "~/.zeron/bots/ada/notes", "createdAt": "2026-11-01T10:01:00Z", "config": { "harness": "claude-code" } },
+            { "id": "proj", "title": "Proj", "deviceId": "mac", "cwd": "/work/app", "createdAt": "2026-11-01T10:02:00Z", "config": { "harness": "claude-code" } },
+            { "id": "scratch", "title": "Scratch", "deviceId": "mac", "cwd": "~/.zeron/scratch/2026-11-01-a1b2c3d4", "createdAt": "2026-11-01T10:03:00Z", "config": { "harness": "claude-code" } },
+        ]));
+        let cwd = |v: &zgx_script::Value, id: &str| chat(v, id).field("cwd").map(crate::auth::text);
+        let before = s.value();
+        assert_eq!(cwd(&before, "bot").as_deref(), Some("~/.zeron/bots/ada"), "until the bot row comes");
+        s.heard(
+            Slot::Bots,
+            json!([{ "id": "ada", "name": "Ada", "home": "/Users/me/.zeron/bots/ada" }]),
+        );
+        let after = s.value();
+        assert_eq!(cwd(&after, "bot").as_deref(), Some("/Users/me/.zeron/bots/ada"));
+        assert_eq!(
+            cwd(&after, "notes").as_deref(),
+            Some("/Users/me/.zeron/bots/ada/notes"),
+            "a folder inside the bot's home follows it"
+        );
+        assert_eq!(cwd(&after, "proj").as_deref(), Some("/work/app"));
+        assert_eq!(
+            cwd(&after, "scratch").as_deref(),
+            Some("~/.zeron/scratch/2026-11-01-a1b2c3d4"),
+            "other home-relative folders pass through"
+        );
     }
 
     fn chat<'a>(v: &'a zgx_script::Value, id: &str) -> &'a zgx_script::Value {
