@@ -4341,6 +4341,35 @@ impl DocHost {
                 .unwrap_or(false)
     }
 
+    /// A non-host whose room lost state re-pushes its whole local oplog:
+    /// batches acked by the old room are gone from the outbox, yet a viewer's
+    /// bootstrap ops may still be absent from the host's checkpoint, and every
+    /// later write causally depends on them. Readers dedupe by import;
+    /// parked rows apply once their deps land.
+    fn repush_local_oplog_after_reset(&self, handle: &ChatDocHandle, chat_id: &str) {
+        match crate::chat2_host::publication_updates(handle.doc.doc()) {
+            Ok(updates) => {
+                for bytes in updates {
+                    let batch_id = uuid::Uuid::new_v4().to_string();
+                    if self
+                        .inner
+                        .store
+                        .enqueue_chat_update(chat_id, &batch_id, &bytes)
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    if let Some(client) = &*lock(&handle.chat2) {
+                        client.enqueue_batch(batch_id, bytes);
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, %err, "chat2: reset re-push export failed");
+            }
+        }
+    }
+
     /// Install a supervised chat2 client. Construction is local-first; only
     /// caught_up() proves the checkpoint and row replay actually completed.
     fn spawn_chat2_join(&self, edge: EdgeConfig, handle: &Arc<ChatDocHandle>, cursor: u64) {
@@ -4432,6 +4461,7 @@ impl DocHost {
                         };
                         let mut events = client.events();
                         let mut lifecycle_events = client.events();
+                        let server_resets;
                         {
                             // Store + drain under ONE client-lock critical
                             // section: the subscription pushes to the buffer
@@ -4456,40 +4486,16 @@ impl DocHost {
                             for (batch_id, update) in pending {
                                 client.enqueue_batch(batch_id, update);
                             }
-                            // The room lost state this client had already
-                            // acked (a restarted direct room, a wiped edge
-                            // room): batches acked against the old room are
-                            // gone from the outbox, but this doc's local ops
-                            // may not be in the room's new checkpoint either
-                            // — a viewer's bootstrap ops never enter the
-                            // host's snapshot, and a queued command of ours
-                            // causally depends on them, so the host parks
-                            // the command row forever (its checkpoint repair
-                            // can only fetch the host's own snapshot). The
-                            // host heals this shape with its checkpoint;
-                            // a non-host re-pushes its full local oplog
-                            // ranges so every dep is in the room again.
-                            // Readers dedupe by import; parked rows apply
-                            // once their deps land.
-                            if relay_state.is_none()
-                                && client.stats().server_resets > 0
-                                && !host.is_host(&chat)
-                            {
-                                match crate::chat2_host::publication_updates(handle.doc.doc()) {
-                                    Ok(updates) => {
-                                        for bytes in updates {
-                                            let batch_id = uuid::Uuid::new_v4().to_string();
-                                            if host.inner.store.enqueue_chat_update(&chat, &batch_id, &bytes).is_ok() {
-                                                client.enqueue_batch(batch_id, bytes);
-                                            }
-                                        }
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(chat = %chat, %err, "chat2: reset re-push export failed");
-                                    }
-                                }
-                            }
+                            server_resets = client.stats().server_resets;
                             *client_slot = Some(client);
+                        }
+                        if !host.is_host(&chat)
+                            && server_resets > 0
+                            && !lock(&handle.chat2)
+                                .as_ref()
+                                .is_some_and(|client| client.relay_room())
+                        {
+                            host.repush_local_oplog_after_reset(&handle, &chat);
                         }
                         tracing::info!(chat = %chat, "chat2 client admitted (catch-up pending)");
                         match relay_state.clone() {
@@ -4596,6 +4602,37 @@ impl DocHost {
                                             let Some(handle) = weak.upgrade() else { return };
                                             tracing::warn!(chat = %chat, "chat2 push rejected; compensating via checkpoint");
                                             host.spawn_chat2_checkpoint(&handle, "push-rejected");
+                                        }
+                                        Ok(_) => {}
+                                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                                        Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                                    }
+                                }
+                            });
+                        } else {
+                            // A non-host has no checkpoint to post: when a
+                            // stored-row room comes back empty, re-push its
+                            // local oplog so every op the host is missing
+                            // (including this device's bootstrap ops) is
+                            // available as a row again. A room that offers the
+                            // relay layer has its own recovery driven by peers.
+                            let host = host.clone();
+                            let weak = weak.clone();
+                            let chat = chat.clone();
+                            host.clone().spawn_sync_worker(cancel.clone(), async move {
+                                use zeron_sync::chat_client::ChatEvent;
+                                loop {
+                                    match events.recv().await {
+                                        Ok(ChatEvent::ServerReset) => {
+                                            let Some(handle) = weak.upgrade() else { return };
+                                            let relay_room = lock(&handle.chat2)
+                                                .as_ref()
+                                                .is_some_and(|client| client.relay_room());
+                                            if relay_room {
+                                                continue;
+                                            }
+                                            tracing::warn!(chat = %chat, "chat2 room reset; re-pushing local oplog");
+                                            host.repush_local_oplog_after_reset(&handle, &chat);
                                         }
                                         Ok(_) => {}
                                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}

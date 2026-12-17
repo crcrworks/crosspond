@@ -1009,7 +1009,11 @@ impl Room {
     /// Liveness hint (view attached / foreground): probe or redial now.
     pub(crate) fn kick(&self) {
         if let Some(client) = &lock(&self.slot).client {
-            if client.stats().connected {
+            let stats = client.stats();
+            // A first join still in handshake is not a dropped socket:
+            // redialing it here raced the dial and sent a second hello.
+            let joined_before = stats.rejoins > 0 || stats.disconnects > 0;
+            if stats.connected || !joined_before {
                 client.probe();
             } else {
                 client.redial();

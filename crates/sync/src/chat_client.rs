@@ -2019,6 +2019,19 @@ impl Actor {
                     serde_json::from_value::<wire::StateHeader>(state_frame.header.clone())
                 {
                     lock(&shared).server = Some(state);
+                    // The HTTPS pull is a join too: signal a server that came
+                    // back behind our cursor exactly like the socket hello
+                    // does, so hosts re-seed and non-hosts re-push their ops.
+                    if cursor > state.head_seq {
+                        sink.reset_cursor(0);
+                        flags.server_resets.fetch_add(1, Relaxed);
+                        tracing::warn!(
+                            cursor,
+                            head_seq = state.head_seq,
+                            "chat2: server lost state (headSeq < cursor) over HTTPS — treating as fresh"
+                        );
+                        let _ = events.send(ChatEvent::ServerReset);
+                    }
                     apply_cursor_amnesty(&shared, sink.as_ref(), &state, &amnesty);
                     let repaired_cursor = lock(&shared).cursor;
                     if repaired_cursor < cursor && cursor <= state.head_seq {
@@ -2045,9 +2058,6 @@ impl Actor {
                     let plan = plan_catch_up(cursor, &state, contained || deferred);
                     if repair_causal_history || cursor > state.head_seq {
                         was_live = false;
-                    }
-                    if cursor > state.head_seq {
-                        sink.reset_cursor(0);
                     }
                     if let CatchUpPlan::CheckpointThenRows { .. } = plan {
                         was_live = false;
