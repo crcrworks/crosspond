@@ -277,6 +277,11 @@ pub struct Bridge {
     /// the sidebar draws (`plugins.pages`).
     pages: RefCell<BTreeMap<String, Vec<Json>>>,
     pages_shared: Shared,
+    /// Each plugin's Bot Dashboard widgets (`add_widget`), in the order
+    /// added, and the list the Dashboard's add palette draws
+    /// (`plugins.widgets`).
+    widgets: RefCell<BTreeMap<String, Vec<Json>>>,
+    widgets_shared: Shared,
     /// The main window's view, for zgx's report of what's in it.
     view: RefCell<Option<zgx::compose::ViewHandle>>,
     /// Each plugin's GitHub ("github", lent by proxy): what it hears of the
@@ -621,6 +626,8 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
         problems: RefCell::default(),
         pages: RefCell::default(),
         pages_shared: host.shared("plugins.pages", vlist(Vec::new())),
+        widgets: RefCell::default(),
+        widgets_shared: host.shared("plugins.widgets", vlist(Vec::new())),
         view: RefCell::default(),
         gh: RefCell::default(),
         stores: RefCell::default(),
@@ -1579,6 +1586,12 @@ impl Bridge {
         self.pages.borrow_mut().retain(|id, _| loading.contains(id));
         if self.pages.borrow().len() != before {
             self.publish_pages();
+        }
+        // And their Bot Dashboard widgets.
+        let before = self.widgets.borrow().len();
+        self.widgets.borrow_mut().retain(|id, _| loading.contains(id));
+        if self.widgets.borrow().len() != before {
+            self.publish_widgets();
         }
         self.publish_page();
         let (sources, list) = self.sources(false);
@@ -2789,6 +2802,14 @@ impl Bridge {
                 }
             }
         });
+        host.action(format!("plugin.{id}.add_widget"), {
+            let (me, plugin) = (me.clone(), plugin.clone());
+            move |asked| {
+                if let Some(b) = me.upgrade() {
+                    b.add_widget(&plugin, &value_json(&asked));
+                }
+            }
+        });
     }
 
     /// A web link a plugin opens ("links.open"): where Crosspond opens links
@@ -3140,6 +3161,51 @@ impl Bridge {
         self.pages_shared.set(vlist(list));
     }
 
+    /// A Bot Dashboard widget of the plugin's own, listed in the add palette
+    /// ("widgets.add"), never in the default layout until the person adds it.
+    fn add_widget(&self, plugin: &str, asked: &Json) {
+        let Some(item) = self.item(plugin) else { return };
+        if !item.may("widgets.add") {
+            eprintln!("zeron-zgx: plugin {plugin}: add_widget without \"widgets.add\"");
+            return;
+        }
+        let widget = match surfaces::widget(asked) {
+            Ok(widget) => widget,
+            Err(why) => return eprintln!("zeron-zgx: plugin {plugin}: {why}"),
+        };
+        {
+            let mut widgets = self.widgets.borrow_mut();
+            let list = widgets.entry(plugin.to_string()).or_default();
+            let full = list.len() >= MAX_WIDGETS;
+            match list.iter_mut().find(|w| w["id"] == widget["id"]) {
+                Some(same) if *same == widget => return,
+                Some(same) => *same = widget,
+                None if full => return eprintln!("zeron-zgx: plugin {plugin}: at most {MAX_WIDGETS} widgets"),
+                None => list.push(widget),
+            }
+        }
+        self.publish_widgets();
+    }
+
+    fn publish_widgets(&self) {
+        let list: Vec<Value> = self
+            .widgets
+            .borrow()
+            .iter()
+            .flat_map(|(plugin, widgets)| {
+                let name = self.item(plugin).map(|i| i.name().to_string()).unwrap_or_else(|| plugin.clone());
+                widgets.iter().map(move |w| {
+                    let mut w = w.clone();
+                    w["plugin"] = json!(plugin);
+                    w["plugin_name"] = json!(name);
+                    json_value(&w)
+                }).collect::<Vec<_>>()
+            })
+            .collect();
+        // (Set with no borrow held: the Dashboard's effects run at once.)
+        self.widgets_shared.set(vlist(list));
+    }
+
     /// What the host knows of plugin `id` for `plugin_status`: whether it's
     /// on here, and what its row says (stopped working, not shown in this
     /// template, a node's problem), with its pages.
@@ -3155,6 +3221,9 @@ impl Bridge {
         }
         if let Some(pages) = self.pages.borrow().get(plugin) {
             out["pages"] = json!(pages);
+        }
+        if let Some(widgets) = self.widgets.borrow().get(plugin) {
+            out["widgets"] = json!(widgets);
         }
         // Each of its contributions, as zgx counts it now.
         let contributions: Vec<Json> = self
@@ -3755,6 +3824,8 @@ async fn call_on(me: &Weak<Bridge>, device: Option<String>, method: &str, params
 
 /// At most this many pages a plugin.
 const MAX_PAGES: usize = 8;
+/// At most this many Bot Dashboard widgets a plugin.
+const MAX_WIDGETS: usize = 8;
 /// At most this many sessions' pull requests watched for a plugin.
 const MAX_WATCHED: usize = 200;
 /// Sessions whose last-heard pull request is kept while unwatched (above

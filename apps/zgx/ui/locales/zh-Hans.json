@@ -4374,6 +4374,7 @@
         "move_up": "将 {name} 前移",
         "move_down": "将 {name} 后移",
         "size_label": "将 {name} 设为 {size} 尺寸",
+        "from_plugin": "来自 {plugin}",
         "empty": "所有组件都已隐藏。在编辑模式中重新添加一个。",
         "kpi_caption": "一览",
         "kpi_foot": "点击各单元格或前往相应界面查看详情",
@@ -4571,6 +4572,9 @@
         },
         "pages_add": {
           "title": "向侧边栏添加页面"
+        },
+        "widgets_add": {
+          "title": "向机器人的仪表盘添加组件"
         },
         "github": {
           "title": "查看你在 GitHub 上的拉取请求",

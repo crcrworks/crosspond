@@ -4344,6 +4344,7 @@
         "move_up": "Move {name} earlier",
         "move_down": "Move {name} later",
         "size_label": "Size {size} for {name}",
+        "from_plugin": "From {plugin}",
         "empty": "All widgets are hidden. Add one back in edit mode.",
         "kpi_caption": "At a glance",
         "kpi_foot": "Details open from each cell and the screens around it",
@@ -4541,6 +4542,9 @@
         },
         "pages_add": {
           "title": "Add pages to the sidebar"
+        },
+        "widgets_add": {
+          "title": "Add widgets to a bot's Dashboard"
         },
         "github": {
           "title": "See your pull requests on GitHub",

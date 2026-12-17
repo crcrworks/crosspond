@@ -16,6 +16,9 @@
 --
 -- Step 3: the pull request board, a page of its own (board.luau). And
 -- notifications as your pull requests move (notices.luau).
+--
+-- Step 4: a GitHub overview widget for the Bot Dashboard's add-widget palette
+-- (overview.luau), opt-in and asked only while it is on a Dashboard.
 
 local zeron = require("./zeron")("github")
 local Badge = require("./badge")
@@ -28,6 +31,8 @@ local Viewer = require("./viewer")(zeron, pulls)
 local Board = require("./board")(zeron, pulls, Viewer)
 -- Merged and closed pull requests, said (notices.luau).
 require("./notices")(zeron, watch)
+-- Its Bot Dashboard widget, offered in the add palette ("widgets.add").
+require("./overview")(zeron, pulls)
 
 zeron.place {
 	at = ".session-title",

@@ -30,7 +30,7 @@ local dashboards = require("@account/dashboards")
 
 local M = {}
 
-type Entry = { id: string, span: number, hidden: boolean, height: number }
+type Entry = { id: string, span: number, hidden: boolean, height: number, plugin: string?, widget: string? }
 
 local SUB = "$font.size.xs"
 local COLUMNS = 6
@@ -51,17 +51,21 @@ local CATALOG: { { id: string, span: number, height: number } } = {
 
 local usage_range = ui.state("bot_dashboard_usage_days", 30)
 
-local function default_height(id: string): number
-	for _, w in CATALOG do
-		if w.id == id then
-			return w.height
-		end
-	end
-	return 300
-end
-
 local function clamp_height(height: number): number
 	return math.clamp(math.floor(height), MIN_HEIGHT, MAX_HEIGHT)
+end
+
+local function plugin_key(plugin: string, widget: string): string
+	return `plugin-{plugin}-{widget}`
+end
+
+local function known_builtin(id: string): boolean
+	for _, w in CATALOG do
+		if w.id == id then
+			return true
+		end
+	end
+	return false
 end
 
 local function default_list(): { Entry }
@@ -72,32 +76,39 @@ local function default_list(): { Entry }
 	return out
 end
 
-local function known(id: string): boolean
-	for _, w in CATALOG do
-		if w.id == id then
-			return true
-		end
-	end
-	return false
-end
-
--- Whatever was saved, made whole: known widgets only, each once, with any
--- widget a later build adds filled in at its default place.
+-- Whatever was saved, made whole: built-in widgets this build knows, and
+-- plugin widgets it kept (even while their plugin is off, so the person's
+-- placement is there again when it comes back), each once, with any built-in
+-- widget a later build adds filled in at its default place. Plugin widgets
+-- are never added to the default layout.
 local function normalize(list: any): { Entry }
 	local out: { Entry } = {}
 	local seen: { [string]: boolean } = {}
 	if type(list) == "table" then
 		for _, e in ipairs(list) do
-			if type(e) == "table" and type(e.id) == "string" and known(e.id) and not seen[e.id] then
-				seen[e.id] = true
-				local span = tonumber(e.span) or 3
-				local height = tonumber(e.height) or default_height(e.id)
-				table.insert(out, {
-					id = e.id,
-					span = math.clamp(math.floor(span), 1, COLUMNS),
-					hidden = e.hidden == true,
-					height = clamp_height(height),
-				})
+			if type(e) == "table" and type(e.id) == "string" then
+				local plugin: string? = nil
+				local widget: string? = nil
+				if type(e.plugin) == "string" and string.match(e.plugin, "^[%w%-_]+$") and type(e.widget) == "string" and string.match(e.widget, "^[%w%-_]+$") then
+					plugin = e.plugin
+					widget = e.widget
+				elseif not known_builtin(e.id) then
+					continue
+				end
+				local id = if plugin and widget then plugin_key(plugin, widget) else e.id
+				if not seen[id] then
+					seen[id] = true
+					local span = tonumber(e.span) or 3
+					local height = tonumber(e.height) or 300
+					table.insert(out, {
+						id = id,
+						span = math.clamp(math.floor(span), 1, COLUMNS),
+						hidden = e.hidden == true,
+						height = clamp_height(height),
+						plugin = plugin,
+						widget = widget,
+					})
+				end
 			end
 		end
 	end
@@ -109,8 +120,58 @@ local function normalize(list: any): { Entry }
 	return out
 end
 
+-- Each plugin widget in the Dashboard's add palette, as Crosspond's plugin
+-- host lists them (`plugins.widgets`), read again as a plugin loads, changes
+-- its words or turns off.
+local plugin_widgets_shared = ui.shared("plugins.widgets", {} :: { any })
+local plugin_widgets = ui.computed(function(): { { id: string, plugin: string, widget: string, title: string, description: string, plugin_name: string, span: number, height: number } }
+	local out = {}
+	for _, w in (plugin_widgets_shared:get() or {}) do
+		if type(w) == "table" and type(w.plugin) == "string" and string.match(w.plugin, "^[%w%-_]+$") and type(w.id) == "string" and string.match(w.id, "^[%w%-_]+$") then
+			table.insert(out, {
+				id = plugin_key(w.plugin, w.id),
+				plugin = w.plugin,
+				widget = w.id,
+				title = tostring(w.title or w.id),
+				description = if type(w.description) == "string" then w.description else "",
+				plugin_name = tostring(w.plugin_name or w.plugin),
+				span = math.clamp(math.floor(tonumber(w.span) or 3), 1, COLUMNS),
+				height = clamp_height(tonumber(w.height) or 300),
+			})
+		end
+	end
+	return out
+end)
+
+local function plugin_meta(id: string): any
+	for _, w in plugin_widgets:get() do
+		if w.id == id then
+			return w
+		end
+	end
+	return nil
+end
+
+local function default_height(id: string): number
+	for _, w in CATALOG do
+		if w.id == id then
+			return w.height
+		end
+	end
+	local plugin = plugin_meta(id)
+	return if plugin then plugin.height else 300
+end
+
 local function title_of(id: string): string
 	return locale.s(`bot_dashboard.widgets.title.{id}`)
+end
+
+local function title_of_entry(e: Entry): string
+	if e.plugin then
+		local meta = plugin_meta(e.id)
+		return if meta then meta.title else e.id
+	end
+	return title_of(e.id)
 end
 
 -- Per bot on this device: saved layouts, plus the draft an edit session works
@@ -167,6 +228,8 @@ local function adjust_height(bot: string, id: string, delta: number)
 			span = e.span,
 			hidden = e.hidden,
 			height = clamp_height(e.height + delta),
+			plugin = e.plugin,
+			widget = e.widget,
 		}
 	end)
 end
@@ -259,19 +322,23 @@ local function add_widget(bot: string, id: string)
 		for _, e in list do
 			if e.id == id then
 				found = true
-				table.insert(out, { id = e.id, span = e.span, hidden = false, height = e.height })
+				table.insert(out, { id = e.id, span = e.span, hidden = false, height = e.height, plugin = e.plugin, widget = e.widget })
 			else
 				table.insert(out, e)
 			end
 		end
 		if not found then
-			local span, height = 3, 300
+			local span, height, plugin, widget = 3, 300, nil, nil
 			for _, w in CATALOG do
 				if w.id == id then
 					span, height = w.span, w.height
 				end
 			end
-			table.insert(out, { id = id, span = span, hidden = false, height = height })
+			local meta = plugin_meta(id)
+			if meta then
+				span, height, plugin, widget = meta.span, meta.height, meta.plugin, meta.widget
+			end
+			table.insert(out, { id = id, span = span, hidden = false, height = height, plugin = plugin, widget = widget })
 		end
 		return out
 	end)
@@ -919,6 +986,53 @@ local function usage_widget(bot: string, height: () -> number): Node
 	})
 end
 
+-- A widget a plugin added ("zeron.widget"): the Dashboard draws its card,
+-- title, height cap and CappedScroll as for its own widgets, and gives the
+-- plugin's placeholder the bot and its linked projects to draw the body
+-- from. With the plugin off the widget is not listed at all, so nothing of
+-- it is built or asked.
+local function plugin_projects(bot: string): { string }
+	local out: { string } = {}
+	local b = sections.live_bot(bot)
+	if b ~= nil and type(b.projects) == "table" then
+		for _, link in b.projects do
+			local id = if type(link) == "table" then (link.spaceId or link.id) else nil
+			if type(id) == "string" and id ~= "" then
+				table.insert(out, id)
+			end
+		end
+	end
+	return out
+end
+
+local function plugin_widget(bot: string, meta: any, height: () -> number): Node
+	return sections.card(`bot-dashboard-{meta.id}-card`, {
+		sections.heading(`bot-dashboard-{meta.id}`, meta.title, function(): string
+			return if meta.description ~= "" then meta.description else meta.plugin_name
+		end),
+		sections.rule(),
+		CappedScroll {
+			scroll_id = `bot-dashboard-widget-{meta.id}-scroll`,
+			max_h = height,
+			ui.column {
+				w_full = true,
+				provide = {
+					widget = {
+						id = meta.widget,
+						plugin = meta.plugin,
+						bot = bot,
+						projects = plugin_projects(bot),
+					},
+				},
+				ui.column {
+					class = `plugin-widget plugin-{meta.plugin}`,
+					w_full = true,
+				},
+			},
+		},
+	})
+end
+
 export type GridProps = {
 	bot: string,
 	opening_chat: (id: string, title: string) -> (),
@@ -936,7 +1050,14 @@ local function widget_content(id: string, bot: string, props: GridProps, height:
 	if id == "usage" then
 		return usage_widget(bot, height)
 	end
-	return kpi_widget(bot, props.new_chat, props.opening_chat, height)
+	if id == "kpi" then
+		return kpi_widget(bot, props.new_chat, props.opening_chat, height)
+	end
+	local meta = plugin_meta(id)
+	if meta then
+		return plugin_widget(bot, meta, height)
+	end
+	return ui.div {}
 end
 
 local function control_button(props: {
@@ -1005,8 +1126,14 @@ function M.Grid(props: GridProps): Node
 		end)
 		local listed = ui.computed(function(): { Entry }
 			local out: { Entry } = {}
+			local reg: { [string]: boolean } = {}
+			for _, w in plugin_widgets:get() do
+				reg[w.id] = true
+			end
 			for _, e in source:get() do
-				if not e.hidden then
+				-- (A plugin widget whose plugin is off stays in the saved layout
+				-- but isn't drawn until it's on again.)
+				if not e.hidden and (e.plugin == nil or reg[e.id] == true) then
 					table.insert(out, e)
 				end
 			end
@@ -1036,12 +1163,12 @@ function M.Grid(props: GridProps): Node
 				local function size_button(label: string, span: number): Node
 					return control_button {
 						id = `bot-dashboard-widget-{e.id}-size-{span}`,
-						label = locale.s("bot_dashboard.widgets.size_label", { name = title_of(e.id), size = label }),
+						label = locale.s("bot_dashboard.widgets.size_label", { name = title_of_entry(e), size = label }),
 						text = label,
 						lit = span_now == span,
 						on_click = function()
 							set_entry(bot, e.id, function(cur: Entry): Entry
-								return { id = cur.id, span = span, hidden = cur.hidden, height = cur.height }
+								return { id = cur.id, span = span, hidden = cur.hidden, height = cur.height, plugin = cur.plugin, widget = cur.widget }
 							end)
 						end,
 					}
@@ -1062,7 +1189,7 @@ function M.Grid(props: GridProps): Node
 					border_color = "$zeron.settings.edge",
 					control_button {
 						id = `bot-dashboard-widget-{e.id}-up`,
-						label = locale.s("bot_dashboard.widgets.move_up", { name = title_of(e.id) }),
+						label = locale.s("bot_dashboard.widgets.move_up", { name = title_of_entry(e) }),
 						icon = "alt-arrow-up",
 						on_click = function()
 							move_by(bot, e.id, -1)
@@ -1070,7 +1197,7 @@ function M.Grid(props: GridProps): Node
 					},
 					control_button {
 						id = `bot-dashboard-widget-{e.id}-down`,
-						label = locale.s("bot_dashboard.widgets.move_down", { name = title_of(e.id) }),
+						label = locale.s("bot_dashboard.widgets.move_down", { name = title_of_entry(e) }),
 						icon = "alt-arrow-down",
 						on_click = function()
 							move_by(bot, e.id, 1)
@@ -1081,7 +1208,7 @@ function M.Grid(props: GridProps): Node
 					size_button("L", 6),
 					control_button {
 						id = `bot-dashboard-widget-{e.id}-height-shorter`,
-						label = locale.s("bot_dashboard.widgets.height_shorter", { name = title_of(e.id) }),
+						label = locale.s("bot_dashboard.widgets.height_shorter", { name = title_of_entry(e) }),
 						icon = "minus",
 						on_click = function()
 							adjust_height(bot, e.id, -HEIGHT_STEP)
@@ -1097,7 +1224,7 @@ function M.Grid(props: GridProps): Node
 					},
 					control_button {
 						id = `bot-dashboard-widget-{e.id}-height-taller`,
-						label = locale.s("bot_dashboard.widgets.height_taller", { name = title_of(e.id) }),
+						label = locale.s("bot_dashboard.widgets.height_taller", { name = title_of_entry(e) }),
 						icon = "plus",
 						on_click = function()
 							adjust_height(bot, e.id, HEIGHT_STEP)
@@ -1105,11 +1232,11 @@ function M.Grid(props: GridProps): Node
 					},
 					control_button {
 						id = `bot-dashboard-widget-{e.id}-hide`,
-						label = locale.s("bot_dashboard.widgets.hide", { name = title_of(e.id) }),
+						label = locale.s("bot_dashboard.widgets.hide", { name = title_of_entry(e) }),
 						icon = "close",
 						on_click = function()
 							set_entry(bot, e.id, function(cur: Entry): Entry
-								return { id = cur.id, span = cur.span, hidden = true, height = cur.height }
+								return { id = cur.id, span = cur.span, hidden = true, height = cur.height, plugin = cur.plugin, widget = cur.widget }
 							end)
 						end,
 					},
@@ -1178,7 +1305,7 @@ function M.Grid(props: GridProps): Node
 								return
 							end
 							set_entry(bot, e.id, function(row: Entry): Entry
-								return { id = row.id, span = next_span, hidden = row.hidden, height = row.height }
+								return { id = row.id, span = next_span, hidden = row.hidden, height = row.height, plugin = row.plugin, widget = row.widget }
 							end)
 						end,
 						on_release = function()
@@ -1341,7 +1468,7 @@ function M.Grid(props: GridProps): Node
 
 		local function palette(): Node
 			local items: { Node } = {}
-			for _, w in CATALOG do
+			local function palette_item(w: { id: string, title: string, desc: string })
 				local function entry(): Entry?
 					for _, e in draft_for(bot) do
 						if e.id == w.id then
@@ -1370,7 +1497,7 @@ function M.Grid(props: GridProps): Node
 						min_w = 0,
 						gap = "$zeron.space.hair",
 						ui.text {
-							title_of(w.id),
+							w.title,
 							w_full = true,
 							truncate = true,
 							text_size = "$font.size.sm",
@@ -1379,9 +1506,10 @@ function M.Grid(props: GridProps): Node
 						},
 						ui.text {
 							function(): string
-								return if placed()
-									then locale.s("bot_dashboard.widgets.placed")
-									else locale.s("bot_dashboard.widgets.hidden_desc")
+								if placed() then
+									return locale.s("bot_dashboard.widgets.placed")
+								end
+								return if w.desc ~= "" then w.desc else locale.s("bot_dashboard.widgets.hidden_desc")
 							end,
 							w_full = true,
 							truncate = true,
@@ -1406,7 +1534,7 @@ function M.Grid(props: GridProps): Node
 						disabled = function(): boolean
 							return placed()
 						end,
-						label = locale.s("bot_dashboard.widgets.add_named", { name = title_of(w.id) }),
+						label = locale.s("bot_dashboard.widgets.add_named", { name = w.title }),
 						on_click = function()
 							add_widget(bot, w.id)
 						end,
@@ -1422,6 +1550,16 @@ function M.Grid(props: GridProps): Node
 						},
 					},
 				})
+			end
+			for _, w in CATALOG do
+				palette_item { id = w.id, title = title_of(w.id), desc = "" }
+			end
+			for _, w in plugin_widgets:get() do
+				palette_item {
+					id = w.id,
+					title = w.title,
+					desc = if w.description ~= "" then w.description else locale.s("bot_dashboard.widgets.from_plugin", { plugin = w.plugin_name }),
+				}
 			end
 			return ui.column {
 				id = "bot-dashboard-widget-palette",

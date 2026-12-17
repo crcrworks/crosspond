@@ -69,6 +69,24 @@ pub fn page(asked: &Json) -> Result<Json, String> {
     Ok(out)
 }
 
+/// `add_widget { id, title, description?, span?, height? }` as the host takes
+/// it, or why not. A widget's span and height are bounded as the Dashboard's
+/// own are (1..6 columns, 160..800 points).
+pub fn widget(asked: &Json) -> Result<Json, String> {
+    let id = name(&asked["id"], 40).ok_or("add_widget needs an `id`: letters, digits, - and _")?;
+    let heading = title(&asked["title"], 60).ok_or("add_widget needs a `title`")?;
+    let mut out = json!({
+        "id": id,
+        "title": heading,
+        "span": asked["span"].as_f64().map(|n| n.floor().clamp(1., 6.) as i64).unwrap_or(3),
+        "height": asked["height"].as_f64().map(|n| n.floor().clamp(160., 800.) as i64).unwrap_or(300),
+    });
+    if let Some(description) = title(&asked["description"], 160) {
+        out["description"] = json!(description);
+    }
+    Ok(out)
+}
+
 fn data(value: &Json) -> Result<Json, String> {
     if value.is_null() {
         return Ok(Json::Null);
@@ -235,6 +253,18 @@ mod tests {
     fn a_page_is_an_id_and_a_title() {
         assert_eq!(page(&json!({ "id": "prs", "title": "Pull requests" })).unwrap(), json!({ "id": "prs", "title": "Pull requests" }));
         assert!(page(&json!({ "title": "x" })).is_err());
+    }
+
+    #[test]
+    fn a_widget_is_checked_and_kept_within_the_dashboard_s_bounds() {
+        let w = widget(&json!({ "id": "overview", "title": "GitHub overview", "description": "Issues and PRs", "span": 3, "height": 300 })).unwrap();
+        assert_eq!(w, json!({ "id": "overview", "title": "GitHub overview", "description": "Issues and PRs", "span": 3, "height": 300 }));
+        let bounded = widget(&json!({ "id": "overview", "title": "T", "span": 99, "height": 2 })).unwrap();
+        assert_eq!((bounded["span"].as_i64(), bounded["height"].as_i64()), (Some(6), Some(160)));
+        let high = widget(&json!({ "id": "overview", "title": "T", "span": 0, "height": 9999 })).unwrap();
+        assert_eq!((high["span"].as_i64(), high["height"].as_i64()), (Some(1), Some(800)));
+        assert!(widget(&json!({ "id": "bad id", "title": "T" })).is_err());
+        assert!(widget(&json!({ "id": "overview" })).is_err());
     }
 
     #[test]

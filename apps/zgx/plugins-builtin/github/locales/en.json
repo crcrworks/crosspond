@@ -274,5 +274,19 @@
       "failing": "Checks failing",
       "running": "Checks running"
     }
+  },
+  "widget": {
+    "title": "GitHub overview",
+    "description": "Issues, pull requests and CI",
+    "issues": "Open issues assigned to you",
+    "prs": "Open pull requests",
+    "review": "Waiting for your review",
+    "ci": "Failing checks",
+    "refresh": "Refresh",
+    "retry": "Try again",
+    "loading": "Loading GitHub…",
+    "failed": "Couldn't load GitHub",
+    "no_repository_short": "No repository yet",
+    "no_repository": "Link a project to this bot, or set a repository (owner/name) in the GitHub plugin's settings."
   }
 }
