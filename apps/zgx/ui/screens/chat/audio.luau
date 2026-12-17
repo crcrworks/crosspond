@@ -2,7 +2,9 @@
 -- read from the chat's device and played inline (ds/reply_audio):
 -- MP3, WAV, FLAC, M4A, AAC, Ogg and AIFF. Only a path on the chat's own
 -- device, absolute or in its folder, of an audio extension; no URL is ever
--- fetched and `~`, network and device paths stay links.
+-- fetched and `~` in a reference, network and device paths stay links. (The
+-- chat's folder itself may be home-relative — `~/.zeron/bots/<id>`, which
+-- the host resolves to its absolute home — and joins as written.)
 --
 -- The engine reads a named file from strictly inside the chat's folder
 -- (`ReadChatAudioChunk`, the same jail and signature checks as reply images);
@@ -83,6 +85,13 @@ function M.whole(path: string): boolean
 	return string.sub(path, 1, 1) == "/" or string.match(path, "^%a:[\\/]") ~= nil
 end
 
+-- A chat folder may itself be home-relative (`~/.zeron/bots/<id>`): the host
+-- normally expands it, and joining as written keeps a fixture or older row
+-- working too.
+local function home_relative(path: string): boolean
+	return string.sub(path, 1, 2) == "~/"
+end
+
 -- The path of an audio file a reply names, in a chat whose folder is `cwd`,
 -- or nil when it isn't one to play.
 function M.path(src: string, cwd: string?): string?
@@ -99,10 +108,10 @@ function M.path(src: string, cwd: string?): string?
 	if M.whole(src) then
 		return src
 	end
-	if not cwd or not M.whole(cwd) then
+	if not cwd or (not M.whole(cwd) and not home_relative(cwd)) then
 		return nil
 	end
-	local sep = if string.sub(cwd, 1, 1) == "/" then "/" else "\\"
+	local sep = if string.sub(cwd, 1, 1) == "/" or home_relative(cwd) then "/" else "\\"
 	local rel = string.gsub(src, "^%.[\\/]", "")
 	return (string.gsub(cwd, "[\\/]+$", "")) .. sep .. rel
 end

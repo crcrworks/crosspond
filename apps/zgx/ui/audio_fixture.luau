@@ -8,6 +8,7 @@ local T = require("@ds/transcript")
 local Audio = require("@app/screens/chat/audio")
 
 local reads = ui.state("fixture_audio_reads", "")
+local cwd = ui.state("fixture_audio_cwd", "/work")
 local commands = ui.state("fixture_audio_commands", "")
 local playback = ui.state("fixture_audio_playback", { track = "", status = "stopped", positionMs = 0, durationMs = 30000 })
 local duration = 30000
@@ -57,7 +58,9 @@ end
 local function stub(prefix: string): (target: any, path: string) -> any
 	return function(_target: any, path: string): any
 		reads:set(reads:peek() .. path .. "\n")
-		local rel = string.match(path, "^" .. prefix .. "(.*)$") or path
+		local rel = string.match(path, "^" .. prefix .. "(.*)$")
+			or string.match(path, "^~/.zeron/bots/[^/]+/(.*)$")
+			or path
 		return {
 			after = function(_self: any, ok: (any) -> (), err: (any) -> ())
 				if string.sub(rel, 1, 7) == "assets/" then
@@ -71,7 +74,7 @@ local function stub(prefix: string): (target: any, path: string) -> any
 end
 
 local function session(): any
-	return { id = "chat-1", cwd = "/work", device = "far", here = "mac" }
+	return { id = "chat-1", cwd = cwd:get(), device = "far", here = "mac" }
 end
 local audio = Audio.for_session(session, stub("/work/"))
 local sent = Audio.for_attachments(session, stub(""))
