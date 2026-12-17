@@ -1436,7 +1436,8 @@ impl EngineRpc {
                 .is_some_and(|verdict| !verdict.allows_a_move());
             let kind = if escalated {
                 Some(zeron_proto::UserInputKind::WorkflowEscalate)
-            } else if template.merge_mode == zeron_proto::workflow::MergeMode::Confirm
+            } else if template.merge_mode_for(run.path.as_deref())
+                == zeron_proto::workflow::MergeMode::Confirm
                 && reason.contains("`confirm`")
             {
                 Some(zeron_proto::UserInputKind::WorkflowConfirm)
@@ -3482,11 +3483,17 @@ impl EngineRpc {
         object.insert(
             "pathView".into(),
             match run.path.as_deref().and_then(|name| template.path(name)) {
-                Some(path) => json!({
-                    "name": path.name,
-                    "entry": path.entry,
-                    "stages": path.stages,
-                }),
+                Some(path) => {
+                    let mut view = json!({
+                        "name": path.name,
+                        "entry": path.entry,
+                        "stages": path.stages,
+                    });
+                    if let Some(mode) = path.merge_mode {
+                        view["mergeMode"] = json!(mode.as_str());
+                    }
+                    view
+                }
                 None => serde_json::Value::Null,
             },
         );
