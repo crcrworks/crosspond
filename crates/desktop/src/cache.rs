@@ -37,6 +37,14 @@ pub fn resolve(settings: &DesktopSettings, data_dir: &Path) -> Result<Option<Pat
     if settings.cache_max_bytes == 0 {
         return Ok(None);
     }
+    resolve_dir(settings, data_dir).map(Some)
+}
+
+/// The dedicated cache directory even when the cache is turned off. A restored
+/// snapshot may have captured `/cache` while the current settings disabled it;
+/// the checkpoint still requires that mount to be named, so it gets this safe
+/// directory (and the guest still exports no cache variables when off).
+pub fn resolve_dir(settings: &DesktopSettings, data_dir: &Path) -> Result<PathBuf, String> {
     let configured = settings.cache_dir.trim();
     let path = if configured.is_empty() {
         data_dir.join("desktop").join("cache")
@@ -57,7 +65,7 @@ pub fn resolve(settings: &DesktopSettings, data_dir: &Path) -> Result<Option<Pat
     let path = std::fs::canonicalize(&path)
         .map_err(|err| format!("can't read the desktop cache at {}: {err}", path.display()))?;
     refuse_unsafe(&path, data_dir)?;
-    Ok(Some(path))
+    Ok(path)
 }
 
 /// A cache has to be a directory of its own: not `/`, the home folder, or any
