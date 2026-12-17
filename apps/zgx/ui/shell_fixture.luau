@@ -2011,6 +2011,28 @@ ui.command {
 		stub.sleep("a3", os.time() + 2 * 3600 + 60)
 	end,
 }
+-- A bot chat put to sleep, and woken from sleep (its corner counts down, then
+-- wears the alarm): bot chat rows read the same state as a session's.
+ui.command {
+	id = "sleep_bot_umi",
+	title = "Umi's wiki chat sleeps",
+	run = function()
+		stub.sleep("bot-umi-2", os.time() + 2 * 3600 + 60)
+	end,
+}
+ui.command {
+	id = "woke_bot_umi",
+	title = "Umi's wiki chat woke from sleep",
+	run = function()
+		local c = find("bot-umi-2")
+		if c then
+			c.sleep_until = nil
+			c.woke = os.time() - 30
+			c.updated = os.time() - 30
+			publish()
+		end
+	end,
+}
 -- Woken from sleep (its time came), not looked at since.
 ui.command {
 	id = "woke",

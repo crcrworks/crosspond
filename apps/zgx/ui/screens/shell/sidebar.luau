@@ -542,13 +542,24 @@ local bots = ui.computed(function(): { any }
 		-- (One chat's row shape: what its own row says. Its state and unread
 		-- count are said on the chat row, never copied onto the bot's.)
 		local function entry(c: any): any
+			-- (The Activity view's Sleep/Wake state, as the Chat section's rows
+			-- read it: woken from sleep and not looked at since wears the
+			-- alarm, and asleep its corner counts down to when it wakes.)
+			local act = activity.on:get()
+			local status = (ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status) :: any
+			if act and c.woke and (status == nil or status == "done") then
+				status = "woke"
+			end
+			local on_shelf = activity.shelf(c, status)
 			return {
 				id = c.id,
 				title = c.title,
 				-- (What it asks of you beats what it does, and what a thread under
 				-- it asks is its to raise — at every level below it, as the Chat
 				-- section's rows do (issue #382).)
-				status = (ASKED[asked[c.id] or ""] or asked_under(c, asked) or c.status) :: any,
+				status = status,
+				-- (Its corner at rest: when it moved, or asleep when it wakes.)
+				time = if on_shelf == "asleep" and c.sleep_until then activity.wakes_in(c.sleep_until) else c.updated,
 				-- (How many of its messages the person has not read: the
 				-- engine's count on the chat row, issue #161.)
 				unread = c.unread or 0,
@@ -562,6 +573,10 @@ local bots = ui.computed(function(): { any }
 				-- the tiebreak — issue #259.)
 				updated = c.updated,
 				created = c.created,
+				sleep_until = c.sleep_until,
+				woke = c.woke,
+				shelf = on_shelf,
+				rank = if act then activity.rank(c, on_shelf) else nil,
 				-- (Nothing said in it yet — the host reads it off the chat row's
 				-- `lastMessageAt` — so the row can be one the bot's `+` opens
 				-- instead of making another, issue #212. Empty chats take no row

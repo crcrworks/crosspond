@@ -434,7 +434,8 @@ local function BotsSection(
 	chats_ref: any,
 	selected: State<string?>,
 	compact: State<boolean>,
-	total: () -> number
+	total: () -> number,
+	wiring: { [string]: any }
 ): Node
 	local bots = props.bots :: any
 	local bots_open: State<boolean> = props.bots_open or ui.use_state(true)
@@ -541,6 +542,20 @@ local function BotsSection(
 			-- (A chat of it takes the Chat section's own menu, by id: one
 			-- menu for every chat, wherever its row stands, issue #224.)
 			menu = props.menu,
+			-- (The chats picked out together: the sidebar's own selection, so
+			-- a Shift-click spans the bots' chats and the sessions below.)
+			menu_many = props.menu_many,
+			marked = wiring.marked,
+			mark_through = wiring.mark_through,
+			unmark_all = wiring.unmark_all,
+			picked_ids = wiring.picked_ids,
+			-- (Inline rename: the same row field the sessions below take.)
+			renaming_session = wiring.renaming_session,
+			on_rename = props.on_rename,
+			-- (The shared hover card, as the sessions below show it.)
+			card_rest = wiring.card_rest,
+			card_leave = wiring.card_leave,
+			card_hide = wiring.card_hide,
 			-- (The bot's own row: what of that menu means something for a
 			-- bot, issue #224.)
 			menu_bot = props.bot_menu,
@@ -4184,6 +4199,18 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local ids: { string } = {}
 			local shown: { string } = {}
 			local picks: { string } = {}
+			-- (The bots' chats come before the list, as the bots stand above
+			-- it; hidden while their section is folded, none is picked.)
+			if props.bots and (props.bots_open == nil or props.bots_open:get()) then
+				local all_bots = control.value(props.bots)
+				if type(all_bots) == "table" then
+					for _, b in all_bots do
+						for _, c in BotRow.chats_in_order(b.chats or {}) do
+							table.insert(picks, c.id)
+						end
+					end
+				end
+			end
 			for _, it in s.items do
 				-- (One leaving is gone already, for the keys.)
 				if it.kind == "session" and not it.leaving then
@@ -4748,7 +4775,16 @@ fn layer(input:LayerInput)->vec4<f32> {
 			-- Sessions dropped on it land where it shows; sections, among yours.
 			-- (A split pane's head carried over it isn't a row to place.)
 			drop_when = function(payload: any): boolean
-				return type(payload) == "table" and payload.split_pane == nil and (payload.session ~= nil or payload.section ~= nil)
+				if type(payload) ~= "table" or payload.split_pane ~= nil then
+					return false
+				end
+				if payload.section ~= nil then
+					return true
+				end
+				-- (Only the sessions this list holds take a place in it: a bot's
+				-- chat has none here yet — its row still drags to the tabs and
+				-- split panes.)
+				return payload.session ~= nil and index:peek().by_id[payload.session] ~= nil
 			end,
 			on_drag_over = function(payload: any, e)
 				drag_y = e.y
@@ -5558,7 +5594,25 @@ fn layer(input:LayerInput)->vec4<f32> {
 	if props.bots and not is_island then
 		table.insert(body, BotsSection(props, body_ref, chats_ref, selected, compact, function(): number
 			return list_total
-		end))
+		end, {
+			marked = marked,
+			mark_through = mark_through,
+			unmark_all = unmark_all,
+			picked_ids = function(): { string }
+				local out: { string } = {}
+				local all = if marked then marked:peek() else {}
+				for _, id in pickable do
+					if all[id] then
+						table.insert(out, id)
+					end
+				end
+				return out
+			end,
+			renaming_session = session_renaming,
+			card_rest = card_rest,
+			card_leave = card_leave,
+			card_hide = card_hide,
+		}))
 	end
 	if props.notice then
 		table.insert(body, props.notice)

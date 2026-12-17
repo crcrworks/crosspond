@@ -63,6 +63,7 @@
 
 local Avatar = require("@self/avatar")
 local ContextMenu = require("@self/context_menu")
+local EditorMenu = require("@self/editor_menu")
 local Icon = require("@self/icon")
 local IconButton = require("@self/icon_button")
 local SessionRow = require("@self/session_row")
@@ -70,6 +71,15 @@ local locale = require("@self/locale")
 local status = require("@self/status")
 
 local M = {}
+
+-- The page's split chats (screens/shell/split, which keeps these): whether a
+-- chat is in the split showing (its row reads as open), and whether a chat is
+-- being dragged (the split shows where it can land).
+local split_grouped = ui.shared("split.grouped", {} :: { string })
+local split_dragging = ui.shared("split.dragging", false)
+local function in_split(id: string): boolean
+	return table.find(split_grouped:get(), id) ~= nil
+end
 
 -- A bot's chats, in the order its branch draws them: newest first by when
 -- each last moved (its last message, else when it was made), the id as the
@@ -115,12 +125,20 @@ export type Chat = {
 	id: string,
 	title: string?,
 	status: status.Kind?,
+	-- (Its corner at rest when idle: when it last moved, or while asleep when
+	-- it wakes — as a session row's `time`.)
+	time: (number | string)?,
 	unread: number?,
 	subagents: number?,
 	-- (When it last moved: its last message, else when it was made. The
 	-- branch's order is this, newest first, the id as the tiebreak.)
 	updated: number?,
 	created: number?,
+	-- (The Activity view's Sleep/Wake state, as sessions carry it.)
+	sleep_until: number?,
+	woke: number?,
+	shelf: string?,
+	rank: number?,
 }
 
 export type BranchProps = {
@@ -141,6 +159,25 @@ export type BranchProps = {
 	-- (A chat's menu on a secondary click, by its id: the Chat section's
 	-- own session menu, entries and all (issue #224).)
 	menu: ((id: string) -> { ContextMenu.Entry }?)?,
+	-- (The menu of several chats picked out together, by their ids in the
+	-- sidebar's order.)
+	menu_many: ((ids: { string }) -> { ContextMenu.Entry }?)?,
+	-- (Which chats are picked out together, by id, and how a Shift-click
+	-- changes that, as a session row's are.)
+	marked: State<{ [string]: boolean }>?,
+	mark_through: ((id: string) -> ())?,
+	unmark_all: (() -> ())?,
+	-- (The ids picked out, in the sidebar's order: what `menu_many` gets.)
+	picked_ids: (() -> { string })?,
+	-- (The chat renamed in its row (a double click starts it, as a session
+	-- row's does), and where the new name goes.)
+	renaming_session: State<string?>?,
+	on_rename: ((id: string, title: string) -> ())?,
+	-- (The chat's hover card, as a session row's: rest on it and the caller
+	-- shows its card beside the row's box; a press puts it away.)
+	card_rest: ((id: string, el: any) -> ())?,
+	card_leave: ((id: string) -> ())?,
+	card_hide: ((cold: boolean?) -> ())?,
 	-- (The bot's own row's menu on a secondary click, given the bot: the
 	-- items of a session's menu that mean something for a bot (issue #224).)
 	menu_bot: ((bot: Bot) -> { ContextMenu.Entry }?)?,
@@ -292,6 +329,10 @@ end
 function M.BotBranch(props: BranchProps): Node
 	local bot = props.bot
 	local compact = props.compact == true
+	-- (The chat renamed in its row, and the chat being dragged: the caller's
+	-- state where it has one, else the branch's own.)
+	local renaming: State<string?> = props.renaming_session or ui.use_state(nil :: string?)
+	local dragging_chat = ui.use_state(nil :: string?)
 	-- (Its chats as the shell hands them over, newest first — the rule the
 	-- phone's bot rows settled for the same branch (ADR 0033's #227 revision,
 	-- and ADR 0043's #259 revision): by when they last moved, the id as the
@@ -322,6 +363,112 @@ function M.BotBranch(props: BranchProps): Node
 		-- (Its own pointer, as a session row's: what trails its words turns
 		-- to its archive while it is rested on.)
 		local hovered = ui.use_state(false)
+		local marked = props.marked
+		local function is_open(): boolean
+			return (props.open ~= nil and (props.open :: any)(c.id)) or in_split(c.id)
+		end
+		local function picked(): boolean
+			return marked ~= nil and marked:get()[c.id] == true
+		end
+		local function any_marked(): boolean
+			return marked ~= nil and next(marked:get()) ~= nil
+		end
+		local function strong(): boolean
+			local now = current(c)
+			return now.status ~= nil or is_open() or picked()
+		end
+		-- (Its title, or (renamed in its row) a field over it: the title
+		-- selected, ↩ or leaving it keeps a changed name, Esc keeps the old.)
+		local function editing(): boolean
+			return renaming:get() == c.id
+		end
+		local draft = ui.use_state(c.title or "")
+		local function rename_done(keep: boolean)
+			if renaming:peek() ~= c.id then
+				return
+			end
+			renaming:set(nil)
+			local v = string.match(draft:peek(), "^%s*(.-)%s*$") or ""
+			if keep and v ~= (current(c).title or "") and props.on_rename then
+				(props.on_rename :: any)(c.id, v)
+			end
+		end
+		local title: Node = ui.show(
+			editing,
+			ui.input(EditorMenu.on({
+				value = draft,
+				label = locale.t("ds.sidebar.session_name"),
+				placeholder = locale.t("ds.sidebar.session_name"),
+				grow = 1,
+				min_w = 0,
+				h = 20,
+				px = 0,
+				border = 0,
+				bg = "#00000000",
+				focus = { border = 0, outline = 0 },
+				text_size = "$font.size.md",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+				select_on_focus = true,
+				on_key = function(e): boolean
+					if e.key == "Enter" then
+						rename_done(true)
+						return true
+					elseif e.key == "Escape" then
+						rename_done(false)
+						return true
+					end
+					return false
+				end,
+				on_blur = function()
+					rename_done(true)
+				end,
+				on_mount = function(el)
+					draft:set(current(c).title or "")
+					if el:focus() then
+						return
+					end
+					local tries = 0
+					local function take()
+						if renaming:peek() ~= c.id then
+							return
+						end
+						tries += 1
+						if not el:focus() and tries < 10 then
+							ui.after(16, take)
+						end
+					end
+					ui.after(16, take)
+				end,
+			})),
+			SessionRow.label(function(): string
+				return current(c).title or ""
+			end, strong)
+		)
+		-- (Its card, as the pointer rests on it or leaves: the sidebar's own
+		-- card rules, so a bot's chat shows the same card a session does.)
+		local card_ref = ui.ref()
+		if props.card_rest or props.card_leave then
+			local was = false
+			ui.effect(function()
+				local on = hovered:get()
+				if on and not was then
+					if props.card_rest then
+						(props.card_rest :: any)(c.id, card_ref)
+					end
+				elseif was and not on then
+					if props.card_leave then
+						(props.card_leave :: any)(c.id)
+					end
+				end
+				was = on
+			end)
+			ui.on_cleanup(function()
+				if props.card_leave then
+					(props.card_leave :: any)(c.id)
+				end
+			end)
+		end
 		local body = SessionRow.Frame {
 			name = function(): string
 				return current(c).title or ""
@@ -355,11 +502,7 @@ function M.BotBranch(props: BranchProps): Node
 					w_full = true,
 					items = "center",
 					gap = "$zeron.space.tight",
-					SessionRow.label(function(): string
-						return current(c).title or ""
-					end, function(): boolean
-						return current(c).status ~= nil
-					end),
+					title,
 					ui.div { grow = 1, min_w = 0 },
 					-- (How many of its threads run now: the background mark and its
 					-- count, between its title and the corner (issue #233).
@@ -376,7 +519,7 @@ function M.BotBranch(props: BranchProps): Node
 					SessionRow.Corner {
 						cur = function(): SessionRow.Session
 							local now = current(c)
-							return { id = now.id, title = now.title or "", status = now.status, unread = now.unread }
+							return { id = now.id, title = now.title or "", status = now.status, unread = now.unread, time = now.time or now.updated }
 						end,
 						hovered = hovered,
 						action = if props.on_archive
@@ -393,26 +536,55 @@ function M.BotBranch(props: BranchProps): Node
 			indent = function(): number
 				return SessionRow.gutter(tree)
 			end,
-			-- (Which chat is open, by id: the main conversation is no chat row
-			-- here, so this asks only about the ones that hang under the bot,
-			-- issue #220.)
-			selected = if props.open
-				then function(): boolean
-					return (props.open :: any)(c.id)
+			-- (Some picked out: they're what's selected, the one open quieter;
+			-- otherwise open by its own id, or because it is in the split.)
+			selected = function(): boolean
+				if marked ~= nil and any_marked() then
+					return picked()
 				end
-				else nil,
-			on_click = if props.on_chat
-				then function()
+				return is_open()
+			end,
+			current = if marked then is_open else nil,
+			on_click = function(e: any)
+				if marked ~= nil and e ~= nil and e.shift and props.mark_through then
+					(props.mark_through :: any)(c.id)
+					return
+				end
+				if props.unmark_all then
+					(props.unmark_all :: any)()
+				end
+				if props.on_chat then
 					(props.on_chat :: any)(current(c))
 				end
-				else nil,
+			end,
 			class = "bot-chat-row",
 			id = `bot-chat-{c.id}`,
 		}
+		-- (A press puts its card away and starts an inline rename on a double
+		-- click (not with ⇧ held, which picks it out), as a session row's
+		-- does; the field opens once the click is over.)
+		body = ui.div {
+			ref = card_ref,
+			w_full = true,
+			shrink = 0,
+			relative = true,
+			on_press = function(e: PointerEvent)
+				if props.card_hide then
+					(props.card_hide :: any)(true)
+				end
+				if e.clicks == 2 and not e.shift and props.on_rename then
+					ui.after(0, function()
+						renaming:set(c.id)
+					end)
+				end
+			end,
+			body,
+		}
 		-- (Its menu on a secondary click: the shell's session menu, by id, as a
 		-- person's own row takes it — the Chat section's own entries, issue
-		-- #224.)
-		local menu = props.menu
+		-- #224. On one of several picked out, theirs; on another, its own and
+		-- they're let go.)
+		local menu, menu_many = props.menu, props.menu_many
 		if menu then
 			body = ContextMenu {
 				label = locale.t("ds.sidebar.session_actions"),
@@ -420,16 +592,85 @@ function M.BotBranch(props: BranchProps): Node
 				w_full = true,
 				shrink = 0,
 				items = function(): any
+					if marked and menu_many then
+						local all = marked:peek()
+						if all[c.id] then
+							local ids: { string } = {}
+							if props.picked_ids then
+								ids = (props.picked_ids :: any)()
+							else
+								for id in all do
+									table.insert(ids, id)
+								end
+							end
+							if #ids > 1 then
+								return (menu_many :: any)(ids)
+							end
+						elseif props.unmark_all then
+							(props.unmark_all :: any)()
+						end
+					end
 					return (menu :: any)(c.id)
 				end,
 				body,
 			}
 		end
-		return SessionRow.on_tree(body, function(): SessionRow.Tree
+		local with_tree = SessionRow.on_tree(body, function(): SessionRow.Tree
 			return tree
 		end, function(): number
 			return MARK_LEAD
 		end, 0, `bot-chat-{c.id}-line`)
+		-- (Dragged by its row: a chat joins a session tab or a split pane,
+		-- carrying `{ session = c.id }` as a session row does; its preview is
+		-- the row it lifted from.)
+		local row_ref = ui.ref()
+		local function dragged(): boolean
+			return dragging_chat:get() == c.id
+		end
+		return ui.div {
+			ref = row_ref,
+			w_full = true,
+			shrink = 0,
+			opacity = function(): number
+				return if dragged() then 0 else 1
+			end,
+			on_drag = function(): any
+				dragging_chat:set(c.id)
+				split_dragging:set(true)
+				return { session = c.id }
+			end,
+			drag_preview = function(): Node
+				local r = row_ref:peek()
+				local now = current(c)
+				local w = if r and r.width and r.width > 0 then r.width else 220
+				return ui.row {
+					w = w,
+					h = SessionRow.SLOT,
+					shrink = 0,
+					items = "start",
+					rounded = "$radius.md",
+					bg = "$background",
+					shadow = "$shadow.sm",
+					ui.div {
+						w = SessionRow.SLOT,
+						h = SessionRow.SLOT,
+						shrink = 0,
+						items = "center",
+						justify = "center",
+						color = "$text.secondary",
+						Icon { name = "chat-round-line", size = 14, color = "$text.secondary" },
+					},
+					SessionRow.line(SessionRow.label(function(): string
+						return now.title or ""
+					end)),
+				}
+			end,
+			on_drag_end = function(_payload: any, _accepted: boolean)
+				dragging_chat:set(nil)
+				split_dragging:set(false)
+			end,
+			with_tree,
+		}
 	end
 	local function chat_branch(c: Chat): Node
 		local function is_last(): boolean
