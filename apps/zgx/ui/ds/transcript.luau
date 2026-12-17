@@ -3137,9 +3137,11 @@ local function Transcript(props: Props): Node
 		-- Who speaks this row: the entry's own speaker when the engine stamped
 		-- one (a collaboration thread, issue #159 — the chat's bot is only the
 		-- host there), named by the screen that has the bot rows; otherwise the
-		-- conversation's own bot.
-		local says: Speaker? = if m.speaker ~= nil and m.speaker.kind == "bot" and (m.speaker.id or "") ~= ""
-			then (function(): Speaker
+		-- conversation's own bot. Read as a function by the speaker card, so a
+		-- subbot catalog that loads after the row was built renames it in place
+		-- (issue #717).
+		local function says_now(): Speaker?
+			if m.speaker ~= nil and m.speaker.kind == "bot" and (m.speaker.id or "") ~= "" then
 				local id = m.speaker.id :: string
 				-- (Named from the bot rows the screen holds, when it holds them.)
 				local named = if props.speaker_of then props.speaker_of(id) else nil
@@ -3153,9 +3155,12 @@ local function Transcript(props: Props): Node
 					return own
 				end
 				return { kind = "bot", id = id, name = m.speaker.name, handle = m.speaker.handle }
-			end)()
-			elseif props.speaker then props.speaker()
-			else nil
+			elseif props.speaker then
+				return props.speaker()
+			end
+			return nil
+		end
+		local says = says_now
 		-- The threads this reply's turn started (issue #234, #256): a chip each,
 		-- at the foot of the bot's own message. The work is the bot's, so the
 		-- chip stands where it announced the thread, never on the prompt it

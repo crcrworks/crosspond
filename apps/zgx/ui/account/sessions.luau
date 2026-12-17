@@ -369,6 +369,18 @@ function M.chat_speaker(bot: string?, subbot: string?): Speaker?
 	return M.subbot_speaker(subbot, fallback)
 end
 
+-- The name a surface shows for a speaker (issue #717): the resolved subbot's
+-- name when one is named and known, else the bot's name, else the surface's
+-- own fallback. Callers read it inside the row's text function, so a subbot
+-- catalog that lands after the row was built names it in place.
+function M.speaker_name(speaker: Speaker?, fallback: string): string
+	local name = if speaker then speaker.name else nil
+	if name ~= nil and name ~= "" then
+		return name
+	end
+	return fallback
+end
+
 local function quietly(): (any) -> ()
 	return function() end
 end

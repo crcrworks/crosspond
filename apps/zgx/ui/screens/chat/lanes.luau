@@ -267,6 +267,22 @@ end
 -- conversation. Both surfaces that list a thread use it -- the tray for the
 -- loose ones, the task strip for a task's (issue #424) -- so a thread's Stop
 -- and its ask read the same on either.
+-- What a child chat's row says under its title: its identity (the subbot it
+-- runs as, or the parent bot when it names no subbot — issue #717/#639), and
+-- what it runs on where that isn't the one it was started from.
+local function child_detail(c: any): string?
+	local parts: { string } = {}
+	local who = sessions.speaker_name(sessions.chat_speaker(c.bot, c.subbot), "")
+	if who ~= "" then
+		table.insert(parts, who)
+	end
+	local ran = sessions.ran_on(c)
+	if ran ~= nil and ran ~= "" then
+		table.insert(parts, ran)
+	end
+	return if #parts > 0 then table.concat(parts, " · ") else nil
+end
+
 function M.child_row(session: string?, chat: string): any
 	for _, c in sessions.descendants(session) do
 		if c.id == chat then
@@ -282,7 +298,7 @@ function M.child_row(session: string?, chat: string): any
 				title = c.title,
 				-- (A collaboration thread is a child chat too, but not the host's
 				-- own work on one agent: it says what it is, ADR 0036, #159.)
-				detail = if c.child_kind == "collaboration" then locale.s("ds.chat.collaboration_child") else sessions.ran_on(c),
+				detail = if c.child_kind == "collaboration" then locale.s("ds.chat.collaboration_child") else child_detail(c),
 			}
 			local st = c.status
 			if st == nil then

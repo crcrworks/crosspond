@@ -28,7 +28,10 @@ export type Speaker = {
 }
 
 export type Props = {
-	speaker: Speaker,
+	-- The speaker, or a function reading who speaks now: a transcript row whose
+	-- speaker's name arrives later (the subbot catalog loading, issue #717)
+	-- passes the function and its card renames in place.
+	speaker: Speaker | (() -> Speaker?),
 	-- The transcript row it draws: what lands in it, and a plugin's selector.
 	id: string?,
 	-- (Built where it's shown: a translated message is the runtime's, not state.)
@@ -48,7 +51,11 @@ export type Props = {
 
 return ui.component(function(props: Props): Node
 	local function speaker(): Speaker
-		return props.speaker or {}
+		local said = props.speaker
+		if type(said) == "function" then
+			return (said :: () -> Speaker?)() or {}
+		end
+		return (said :: Speaker?) or {}
 	end
 	-- Who speaks: the engine's name for the bot, and a bot with no name yet
 	-- still reads as one.
@@ -91,14 +98,27 @@ return ui.component(function(props: Props): Node
 			items = "center",
 			gap = "$space.2",
 			min_w = 0,
-			Avatar {
-				-- (A card from a bot the profile doesn't know (an old mention,
-				-- mail from a bot since archived) still gets a face of its own,
-				-- from the name it was given.)
-				seed = if (speaker().id or "") ~= "" then speaker().id :: string else name(),
-				size = 20,
-				label = name(),
-			},
+			-- (Its face follows who speaks: when a subbot's name arrives after the
+			-- card was built, its avatar takes the subbot's seed and label too —
+			-- issue #717.)
+			ui.presence(function(): string
+				local s = speaker()
+				return if (s.id or "") ~= "" then s.id :: string else name()
+			end, function(seed: string): Node
+				return ui.div {
+					w = 20,
+					h = 20,
+					shrink = 0,
+					Avatar {
+						-- (A card from a bot the profile doesn't know (an old mention,
+						-- mail from a bot since archived) still gets a face of its own,
+						-- from the name it was given.)
+						seed = seed,
+						size = 20,
+						label = name,
+					},
+				}
+			end, { w = 20, h = 20, shrink = 0 }),
 			ui.text {
 				name,
 				literal = true,

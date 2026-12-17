@@ -20,6 +20,8 @@
 local control = require("@self/control")
 local locale = require("@self/locale")
 local status = require("@self/status")
+local subbots = require("@account/subbots")
+local sessions = require("@account/sessions")
 
 local M = {}
 
@@ -29,6 +31,8 @@ export type Chip = {
 	title: string,
 	brief: string?,
 	status: string,
+	bot: string?,
+	subbot: string?,
 }
 
 -- The thread's state as ds/status draws a chat's: working while it works,
@@ -70,6 +74,14 @@ local function word(t: Chip): string?
 		return locale.s("chat.child_strip.queued")
 	end
 	return nil
+end
+
+-- The identity the chip names (issue #717): the subbot the thread runs as,
+-- or its parent bot when it names no subbot (issue #639). Empty before a bot
+-- or subbot is known (the text then draws nothing).
+local function bot_name(t: Chip): string
+	local said = sessions.chat_speaker(t.bot, t.subbot)
+	return sessions.speaker_name(said, "")
 end
 
 -- What it is called: its title, the brief's first line when the row has none,
@@ -138,6 +150,19 @@ local function chip(t: Chip, live: () -> Chip, open: ((chat: string, title: stri
 			weight = "$font.weight.medium",
 			color = "$text.primary",
 		},
+		-- (Whose thread it is: its subbot's name, or the parent bot's when it
+		-- names no subbot. Issue #717.)
+		ui.show(function(): boolean
+			return bot_name(now()) ~= ""
+		end, ui.text {
+			function(): string
+				return bot_name(now())
+			end,
+			literal = true,
+			shrink = 0,
+			text_size = "$font.size.xs",
+			color = "$text.tertiary",
+		}),
 		ui.show(function(): boolean
 			return word(now()) ~= nil
 		end, ui.text {
@@ -160,6 +185,7 @@ export type Props = {
 }
 
 function M.ThreadChips(props: Props): Node
+	pcall(subbots.ensure)
 	local list = ui.computed(function(): { Chip }
 		return props.threads()
 	end)

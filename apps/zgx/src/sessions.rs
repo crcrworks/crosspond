@@ -931,6 +931,90 @@ pub(crate) fn thread_identity(chat: &Json) -> Option<String> {
     None
 }
 
+/// A `ListBotThreads` row as scripts see it (issue #717): the subbot the
+/// thread runs as is carried beside its bot, so a thread list names the
+/// subbot instead of the parent bot. `subbot` is absent where the thread runs
+/// as the bot itself (issue #639).
+fn bot_thread_row(t: &Json) -> Value {
+    let opt = |key: &str| {
+        t[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or(Value::Nil, Value::from)
+    };
+    Value::record([
+        (
+            "id",
+            Value::from(t["threadId"].as_str().unwrap_or_default()),
+        ),
+        ("bot", Value::from(t["botId"].as_str().unwrap_or_default())),
+        ("subbot", opt("subbotId")),
+        (
+            "chat",
+            Value::from(t["childChatId"].as_str().unwrap_or_default()),
+        ),
+        (
+            "parent",
+            Value::from(t["parentChatId"].as_str().unwrap_or_default()),
+        ),
+        (
+            "turn",
+            Value::from(t["parentTurnId"].as_str().unwrap_or_default()),
+        ),
+        // Where its chip stands, when that is not the turn above (issue #352):
+        // a run's reviewer is parented to the chat that did the work, and its
+        // chip belongs to the conversation turn that started the task.
+        ("chip_chat", opt("chipChatId")),
+        ("chip_turn", opt("chipTurnId")),
+        (
+            "title",
+            Value::from(t["title"].as_str().unwrap_or_default()),
+        ),
+        (
+            "brief",
+            Value::from(t["brief"].as_str().unwrap_or_default()),
+        ),
+        (
+            "device",
+            Value::from(t["deviceId"].as_str().unwrap_or_default()),
+        ),
+        (
+            "status",
+            Value::from(t["status"].as_str().unwrap_or_default()),
+        ),
+        ("harness", opt("harness")),
+        ("model", opt("model")),
+        (
+            "created",
+            Value::from(
+                t["createdAt"]
+                    .as_str()
+                    .and_then(unix_seconds)
+                    .map_or(0.0, |at| at as f64),
+            ),
+        ),
+        (
+            "updated",
+            Value::from(
+                t["updatedAt"]
+                    .as_str()
+                    .and_then(unix_seconds)
+                    .map_or(0.0, |at| at as f64),
+            ),
+        ),
+        (
+            "settled",
+            Value::from(
+                t["settledAt"]
+                    .as_str()
+                    .and_then(unix_seconds)
+                    .map_or(0.0, |at| at as f64),
+            ),
+        ),
+        ("result", opt("resultTurnId")),
+    ])
+}
+
 /// A top-level chat as scripts see it (side chats and a voice call's
 /// orchestrator are another's), built again if what it shows moved.
 #[allow(clippy::too_many_arguments)]
@@ -1487,85 +1571,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|t| {
-                    let opt = |key: &str| {
-                        t[key]
-                            .as_str()
-                            .filter(|s| !s.is_empty())
-                            .map_or(Value::Nil, Value::from)
-                    };
-                    Value::record([
-                        (
-                            "id",
-                            Value::from(t["threadId"].as_str().unwrap_or_default()),
-                        ),
-                        ("bot", Value::from(t["botId"].as_str().unwrap_or_default())),
-                        (
-                            "chat",
-                            Value::from(t["childChatId"].as_str().unwrap_or_default()),
-                        ),
-                        (
-                            "parent",
-                            Value::from(t["parentChatId"].as_str().unwrap_or_default()),
-                        ),
-                        (
-                            "turn",
-                            Value::from(t["parentTurnId"].as_str().unwrap_or_default()),
-                        ),
-                        // Where its chip stands, when that is not the turn
-                        // above (issue #352): a run's reviewer is parented to
-                        // the chat that did the work, and its chip belongs to
-                        // the conversation turn that started the task.
-                        ("chip_chat", opt("chipChatId")),
-                        ("chip_turn", opt("chipTurnId")),
-                        (
-                            "title",
-                            Value::from(t["title"].as_str().unwrap_or_default()),
-                        ),
-                        (
-                            "brief",
-                            Value::from(t["brief"].as_str().unwrap_or_default()),
-                        ),
-                        (
-                            "device",
-                            Value::from(t["deviceId"].as_str().unwrap_or_default()),
-                        ),
-                        (
-                            "status",
-                            Value::from(t["status"].as_str().unwrap_or_default()),
-                        ),
-                        ("harness", opt("harness")),
-                        ("model", opt("model")),
-                        (
-                            "created",
-                            Value::from(
-                                t["createdAt"]
-                                    .as_str()
-                                    .and_then(unix_seconds)
-                                    .map_or(0.0, |at| at as f64),
-                            ),
-                        ),
-                        (
-                            "updated",
-                            Value::from(
-                                t["updatedAt"]
-                                    .as_str()
-                                    .and_then(unix_seconds)
-                                    .map_or(0.0, |at| at as f64),
-                            ),
-                        ),
-                        (
-                            "settled",
-                            Value::from(
-                                t["settledAt"]
-                                    .as_str()
-                                    .and_then(unix_seconds)
-                                    .map_or(0.0, |at| at as f64),
-                            ),
-                        ),
-                        ("result", opt("resultTurnId")),
-                    ])
-                })
+                .map(bot_thread_row)
                 .collect();
             Ok(Value::record([("threads", Value::List(threads.into()))]))
         }
@@ -4062,6 +4068,29 @@ pub(crate) fn unix_seconds(stamp: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    /// A thread listed through the app says the subbot it runs as (issue
+    /// #717), beside its bot, and carries none when it runs as the bot itself.
+    #[test]
+    fn a_listed_bot_thread_says_its_subbot() {
+        let named = super::bot_thread_row(&serde_json::json!({
+            "threadId": "t1", "botId": "ada", "parentChatId": "c1",
+            "parentTurnId": "u1", "childChatId": "k1", "deviceId": "mac",
+            "title": "Review", "brief": "Read it", "subbotId": "s11",
+            "status": "running", "createdAt": "2026-12-01T10:00:00Z",
+            "updatedAt": "2026-12-01T10:01:00Z"
+        }));
+        assert_eq!(named.field("bot").map(super::text).as_deref(), Some("ada"));
+        assert_eq!(named.field("subbot").map(super::text).as_deref(), Some("s11"));
+        let plain = super::bot_thread_row(&serde_json::json!({
+            "threadId": "t2", "botId": "ada", "parentChatId": "c1",
+            "parentTurnId": "u1", "childChatId": "k2", "deviceId": "mac",
+            "title": "Audit", "brief": "Check it",
+            "status": "completed", "createdAt": "2026-12-01T10:00:00Z",
+            "updatedAt": "2026-12-01T10:01:00Z"
+        }));
+        assert!(matches!(plain.field("subbot"), Some(Value::Nil)), "an unnamed thread names no subbot");
+    }
+
     /// The bot settings host actions mirror `SetBotMcpServers` and
     /// `SetBotToolProfile` (issue #659/#676): the bot id, a whole MCP
     /// attachment list, and either profile/categories or the whole profile

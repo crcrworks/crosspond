@@ -685,6 +685,7 @@ threads.seed("z1", {
 	{
 		id = "bt1",
 		bot = "Ada",
+		subbot = "s11",
 		chat = "k9",
 		parent = "z1",
 		turn = "t1",
@@ -730,6 +731,7 @@ threads.seed("z1", {
 	{
 		id = "btr1",
 		bot = "Ada",
+		subbot = "s11",
 		chat = "k9r",
 		parent = "k9",
 		turn = "t9",

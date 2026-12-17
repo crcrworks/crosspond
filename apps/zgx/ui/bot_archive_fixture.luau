@@ -12,6 +12,7 @@ local ds = require("@ds")
 ds.setup()
 
 local sessions = require("@account/sessions")
+local subbots = require("@account/subbots")
 local threads = require("@account/bot_threads")
 local chat_store = require("@app/screens/chat/store")
 local Panel = require("@app/screens/panel")
@@ -47,6 +48,12 @@ chat_store.catalog:set(({
 -- (The model registry is no longer the pane's: a thread runs the model of the
 -- subbot it was started as, issue #243.)
 
+-- A subbot identity for one thread (issue #717); bt2 names none, so it keeps
+-- the parent bot (issue #639).
+subbots.seed(({
+	{ id = "s11", name = "Ada's reviewer", description = "Reviews a diff.", scope = "own", owner = "Ada", device = "mac", model = { inherit = true }, memory = "own", readOnly = true, done = false, worker = false },
+}) :: any)
+
 -- Ada's threads as the engine lists them, oldest first: two still open, one
 -- long settled. Created in an order that is not their titles', so a list
 -- kept in creation order reads differently from the archive's (newest first).
@@ -54,6 +61,7 @@ threads.seed("z1", {
 	{
 		id = "bt1",
 		bot = "Ada",
+		subbot = "s11",
 		chat = "k9",
 		parent = "z1",
 		turn = "t1",
