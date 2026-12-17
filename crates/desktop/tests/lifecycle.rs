@@ -36,6 +36,15 @@ case "$1 $2" in
   "machine ls") cat {state} ;;
   "machine stop") echo stopped ;;
   "machine delete") echo deleted ;;
+  "machine checkpoint")
+    prev=""
+    for arg in "$@"; do
+      if [ "$prev" = "-o" ] || [ "$prev" = "--output" ]; then
+        printf 'checkpoint:%s' "$arg" > "$arg"
+      fi
+      prev="$arg"
+    done
+    echo checkpointed ;;
   "machine exec")
     shift 3
     # the exec's command is after `--name <name> --`
@@ -1045,11 +1054,18 @@ esac
         "{:?}",
         row.reason
     );
+    let calls = std::fs::read_to_string(&log).unwrap();
     assert!(
-        std::fs::read_to_string(&log)
-            .unwrap()
-            .contains("machine delete --force --name crosspond-task-a"),
-        "a failed verification does not leave the machine behind"
+        calls.contains("machine delete --force --name crosspond-builder-"),
+        "a failed verification does not leave the clean builder behind: {calls}"
+    );
+    let snapshots = data.join("desktop/snapshots");
+    let leftovers: Vec<_> = std::fs::read_dir(&snapshots)
+        .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(
+        leftovers.is_empty(),
+        "a failed preparation promoted a snapshot: {leftovers:?}"
     );
 }
 
@@ -1267,6 +1283,379 @@ async fn a_ticket_expires() {
         supervisor.redeem(&ticket).await,
         None,
         "an expired ticket opens nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_clean_builder_promotes_a_snapshot_and_restore_re_resolves_mounts() {
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, Some(fake.program())).await;
+    let archive = fake.dir.path().join("base.tar");
+    std::fs::write(&archive, b"base image v1").unwrap();
+    let reference_a = tempfile::tempdir().unwrap();
+    let reference_a = std::fs::canonicalize(reference_a.path()).unwrap();
+    let reference_b = tempfile::tempdir().unwrap();
+    let reference_b = std::fs::canonicalize(reference_b.path()).unwrap();
+    let cache_a = tempfile::tempdir().unwrap();
+    let cache_a = std::fs::canonicalize(cache_a.path()).unwrap();
+    let cache_b = tempfile::tempdir().unwrap();
+    let cache_b = std::fs::canonicalize(cache_b.path()).unwrap();
+    let mut settings = supervisor.settings().await;
+    settings.image = archive.display().to_string();
+    settings.recipe = "python-dev".into();
+    settings.cache_dir = cache_a.display().to_string();
+    settings.max_running = 10;
+    settings.recipes.insert(
+        "python-dev".into(),
+        zeron_desktop::EnvironmentRecipe {
+            install: vec!["apk add --no-cache python3".into()],
+            cache: vec![zeron_desktop::CacheDecl {
+                env: "PIP_CACHE_DIR".into(),
+                dir: "pip".into(),
+            }],
+            verify: vec!["python3 --version".into()],
+            ..Default::default()
+        },
+    );
+    settings.mounts = vec![zeron_desktop::NamedMount::ro(
+        "reference",
+        &reference_a.display().to_string(),
+        "/reference",
+    )];
+    supervisor.set_settings(settings.clone()).await.unwrap();
+
+    let first = supervisor.ensure("task-a", true).await.unwrap();
+    let key = first.snapshot.clone().expect("a snapshot key is recorded");
+    assert!(!first.snapshot_hit, "the first use built the snapshot");
+    assert!(
+        first.mounts.iter().any(|m| m.name == "reference"),
+        "the named mount is still recorded on the machine"
+    );
+    let store = zeron_desktop::snapshot::SnapshotStore::new(&data);
+    let checkpoint = store.checkpoint_path(&key);
+    let metadata_path = store.metadata_path(&key);
+    assert!(checkpoint.is_file(), "the promoted checkpoint is there");
+    assert!(metadata_path.is_file(), "its metadata is there");
+    let metadata = std::fs::read_to_string(&metadata_path).unwrap();
+    assert!(
+        metadata.contains("\"helper\"") && metadata.contains("\"cache\""),
+        "only logical mount names are recorded: {metadata}"
+    );
+    assert!(
+        !metadata.contains(&reference_a.display().to_string())
+            && !metadata.contains(&reference_b.display().to_string())
+            && !metadata.contains(&cache_a.display().to_string()),
+        "no host path belongs in snapshot metadata: {metadata}"
+    );
+    let calls = fake.calls();
+    let builder_create = calls
+        .lines()
+        .find(|line| line.starts_with("machine create --name crosspond-builder-"))
+        .unwrap_or_default();
+    assert!(
+        builder_create.contains(&format!("--image {}", archive.display())),
+        "the builder boots the recipe's image: {builder_create}"
+    );
+    assert!(
+        !builder_create.contains(":/reference:"),
+        "the clean builder has no task source mounts: {builder_create}"
+    );
+    let target_create = calls
+        .lines()
+        .find(|line| line.starts_with("machine create --name crosspond-task-a"))
+        .unwrap_or_default();
+    assert!(
+        target_create.contains("--from")
+            && target_create.contains(&checkpoint.display().to_string()),
+        "the target machine restores from the promoted checkpoint: {target_create}"
+    );
+    assert!(
+        target_create.contains(&format!("{}:/cache:rw", cache_a.display())),
+        "the captured cache mount is re-resolved to the current host path: {target_create}"
+    );
+    assert!(
+        target_create.contains(&format!("{}:/run/crosspond:ro", data.join("desktop/helper").display())),
+        "the captured helper mount is re-resolved: {target_create}"
+    );
+    assert!(
+        !target_create.contains(":/reference:"),
+        "a named mount that was not in the clean builder is attached live: {target_create}"
+    );
+    assert!(
+        !target_create.contains("-- /bin/sh"),
+        "a live checkpoint carries its workload command: {target_create}"
+    );
+    assert!(
+        calls.contains(&format!(
+            "machine mount add --name crosspond-task-a --volume {}:/reference:ro",
+            reference_a.display()
+        )),
+        "the named mount is attached to the restored machine live: {calls}"
+    );
+    assert_eq!(
+        calls.matches("apk add --no-cache python3").count(),
+        1,
+        "the recipe ran on the builder only: {calls}"
+    );
+    assert_eq!(
+        calls.matches("python3 --version").count(),
+        1,
+        "verification ran on the builder only: {calls}"
+    );
+    assert_eq!(
+        calls.matches("machine checkpoint").count(),
+        1,
+        "one checkpoint was produced: {calls}"
+    );
+
+    // Change the cache directory and the named mount's host path, but keep
+    // the recipe and image: a second owner restores the same snapshot and
+    // gets the new host paths — never the builder's.
+    settings.cache_dir = cache_b.display().to_string();
+    settings.mounts = vec![zeron_desktop::NamedMount::ro(
+        "reference",
+        &reference_b.display().to_string(),
+        "/reference",
+    )];
+    supervisor.set_settings(settings).await.unwrap();
+    let second = supervisor.ensure("task-b", true).await.unwrap();
+    assert_eq!(second.snapshot.as_deref(), Some(key.as_str()));
+    assert!(second.snapshot_hit, "the second use reused the snapshot");
+    let calls = fake.calls();
+    assert_eq!(
+        calls.matches("machine checkpoint").count(),
+        1,
+        "no second builder ran: {calls}"
+    );
+    let second_create = calls
+        .lines()
+        .filter(|line| line.starts_with("machine create --name crosspond-task-b"))
+        .next_back()
+        .unwrap_or_default();
+    assert!(
+        second_create.contains(&format!("{}:/cache:rw", cache_b.display())),
+        "restore relocated /cache to the current setting: {second_create}"
+    );
+    assert!(
+        !second_create.contains(&format!("{}:/cache:rw", cache_a.display())),
+        "the old cache host path is not reused: {second_create}"
+    );
+    assert!(
+        calls.contains(&format!(
+            "machine mount add --name crosspond-task-b --volume {}:/reference:ro",
+            reference_b.display()
+        )),
+        "the named mount is attached from the new host path: {calls}"
+    );
+    assert!(
+        !calls.contains(&format!("{}/reference:ro", reference_a.display())),
+        "the restored machine never sees the builder's other host path: {calls}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_snapshot_promotion_is_discarded_and_the_start_falls_back() {
+    let fake = Fake::new();
+    let script = fake.program();
+    let body = std::fs::read_to_string(&script).unwrap();
+    std::fs::write(
+        &script,
+        body.replace(
+            "    echo checkpointed ;;",
+            "    echo 'checkpoint refused' >&2; exit 2 ;;",
+        ),
+    )
+    .unwrap();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, Some(script)).await;
+    let archive = fake.dir.path().join("base.tar");
+    std::fs::write(&archive, b"base image v1").unwrap();
+    let mut settings = supervisor.settings().await;
+    settings.image = archive.display().to_string();
+    settings.recipe = "python-dev".into();
+    settings.recipes.insert(
+        "python-dev".into(),
+        zeron_desktop::EnvironmentRecipe {
+            install: vec!["apk add python3".into()],
+            verify: vec!["python3 --version".into()],
+            ..Default::default()
+        },
+    );
+    supervisor.set_settings(settings).await.unwrap();
+    let machine = supervisor.ensure("task-a", true).await.unwrap();
+    assert_eq!(machine.state, State::Ready);
+    assert!(
+        machine.snapshot.is_none() && !machine.snapshot_hit,
+        "a failed snapshot is not recorded as used: {machine:?}"
+    );
+    let snapshots = data.join("desktop/snapshots");
+    let leftovers: Vec<_> = std::fs::read_dir(&snapshots)
+        .map(|entries| entries.flatten().map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(
+        leftovers.is_empty(),
+        "nothing was promoted or left temporary: {leftovers:?}"
+    );
+    let calls = fake.calls();
+    assert!(
+        calls.contains("machine checkpoint --name crosspond-builder-"),
+        "the snapshot was attempted on the clean builder: {calls}"
+    );
+    assert!(
+        calls.contains("machine delete --force --name crosspond-builder-"),
+        "the builder was removed after the failed checkpoint: {calls}"
+    );
+    let target_create = calls
+        .lines()
+        .find(|line| line.starts_with("machine create --name crosspond-task-a"))
+        .unwrap_or_default();
+    assert!(
+        target_create.contains(&format!("--image {}", archive.display())),
+        "the fallback booted directly from the image: {target_create}"
+    );
+    assert_eq!(
+        calls.matches("apk add python3").count(),
+        2,
+        "the fallback prepared the direct machine itself: {calls}"
+    );
+}
+
+#[tokio::test]
+async fn snapshots_keep_only_the_generation_cap_and_drop_the_oldest() {
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, Some(fake.program())).await;
+    let archive = fake.dir.path().join("base.tar");
+    std::fs::write(&archive, b"base image v1").unwrap();
+    let mut settings = supervisor.settings().await;
+    settings.image = archive.display().to_string();
+    settings.recipe = "python-dev".into();
+    settings.max_running = 10;
+    assert_eq!(settings.snapshot_generations, 2, "2 generations is the default");
+    supervisor.set_settings(settings.clone()).await.unwrap();
+    let mut keys = Vec::new();
+    for (owner, command) in [
+        ("task-a", "apk add python3"),
+        ("task-b", "apk add python3 go"),
+        ("task-c", "apk add python3 go nodejs"),
+    ] {
+        settings.recipes.insert(
+            "python-dev".into(),
+            zeron_desktop::EnvironmentRecipe {
+                install: vec![command.to_owned()],
+                ..Default::default()
+            },
+        );
+        supervisor.set_settings(settings.clone()).await.unwrap();
+        let machine = supervisor.ensure(owner, true).await.unwrap();
+        keys.push(machine.snapshot.clone().unwrap());
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_ne!(keys[0], keys[1]);
+    assert_ne!(keys[1], keys[2]);
+    let store = zeron_desktop::snapshot::SnapshotStore::new(&data);
+    assert!(!store.metadata_path(&keys[0]).exists());
+    assert!(!store.checkpoint_path(&keys[0]).exists());
+    assert!(store.metadata_path(&keys[1]).is_file());
+    assert!(store.metadata_path(&keys[2]).is_file());
+    let checkpoint_files = std::fs::read_dir(store.dir())
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".smolcheckpoint"))
+        .count();
+    assert_eq!(checkpoint_files, 2, "the cap keeps two generations");
+}
+
+#[tokio::test]
+async fn restore_attaches_cache_live_when_the_builder_did_not_capture_one() {
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, Some(fake.program())).await;
+    let archive = fake.dir.path().join("base.tar");
+    std::fs::write(&archive, b"base image v1").unwrap();
+    let mut settings = supervisor.settings().await;
+    settings.image = archive.display().to_string();
+    settings.recipe = "python-dev".into();
+    settings.max_running = 10;
+    settings.cache_max_bytes = 0;
+    settings.recipes.insert(
+        "python-dev".into(),
+        zeron_desktop::EnvironmentRecipe {
+            install: vec!["apk add python3".into()],
+            ..Default::default()
+        },
+    );
+    supervisor.set_settings(settings.clone()).await.unwrap();
+    let first = supervisor.ensure("task-a", true).await.unwrap();
+    let key = first.snapshot.clone().unwrap();
+    let store = zeron_desktop::snapshot::SnapshotStore::new(&data);
+    let metadata: zeron_desktop::SnapshotMetadata =
+        serde_json::from_slice(&std::fs::read(store.metadata_path(&key)).unwrap()).unwrap();
+    assert!(
+        metadata.mounts.iter().all(|mount| mount.name != "cache"),
+        "no cache mount was captured with the cache off: {:?}",
+        metadata.mounts
+    );
+    // Turn the cache on: the same snapshot restores and the cache is attached
+    // live after start (the checkpoint cannot add a new create-time mount).
+    settings.cache_max_bytes = 20 * 1024 * 1024 * 1024;
+    supervisor.set_settings(settings).await.unwrap();
+    let second = supervisor.ensure("task-b", true).await.unwrap();
+    assert!(second.snapshot_hit);
+    let calls = fake.calls();
+    let second_create = calls
+        .lines()
+        .find(|line| line.starts_with("machine create --name crosspond-task-b"))
+        .unwrap_or_default();
+    assert!(
+        !second_create.contains(":/cache:"),
+        "an uncaptured mount must not be passed to a live-checkpoint restore: {second_create}"
+    );
+    let cache = std::fs::canonicalize(data.join("desktop/cache")).unwrap();
+    assert!(
+        calls.contains(&format!(
+            "machine mount add --name crosspond-task-b --volume {}:/cache:rw",
+            cache.display()
+        )),
+        "the cache is attached live from its logical name: {calls}"
+    );
+}
+
+#[tokio::test]
+async fn a_captured_cache_is_relocated_even_when_the_cache_is_now_off() {
+    let fake = Fake::new();
+    let data = fake.dir.path().join("data");
+    let supervisor = supervisor_with(&data, Some(fake.program())).await;
+    let archive = fake.dir.path().join("base.tar");
+    std::fs::write(&archive, b"base image v1").unwrap();
+    let mut settings = supervisor.settings().await;
+    settings.image = archive.display().to_string();
+    settings.recipe = "python-dev".into();
+    settings.max_running = 10;
+    settings.recipes.insert(
+        "python-dev".into(),
+        zeron_desktop::EnvironmentRecipe {
+            install: vec!["apk add python3".into()],
+            ..Default::default()
+        },
+    );
+    supervisor.set_settings(settings.clone()).await.unwrap();
+    let first = supervisor.ensure("task-a", true).await.unwrap();
+    assert!(!first.snapshot_hit);
+    let cache = std::fs::canonicalize(data.join("desktop/cache")).unwrap();
+    settings.cache_max_bytes = 0;
+    supervisor.set_settings(settings).await.unwrap();
+    let second = supervisor.ensure("task-b", true).await.unwrap();
+    assert!(second.snapshot_hit);
+    let calls = fake.calls();
+    let second_create = calls
+        .lines()
+        .find(|line| line.starts_with("machine create --name crosspond-task-b"))
+        .unwrap_or_default();
+    assert!(
+        second_create.contains(&format!("{}:/cache:rw", cache.display())),
+        "the captured cache mount is still named for the restore: {second_create}"
     );
 }
 

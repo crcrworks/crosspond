@@ -1982,9 +1982,10 @@ pub struct NewRun {
     /// of the chat row.
     pub cwd: Option<String>,
     pub workflow: String,
-    /// The named route the run walks (issue #419): `feature`, `bug-fix`,
-    /// `perf`, `why`, `swarm-race`. The engine refuses a name the template does
-    /// not declare, and starts the run at the path's entry with the path frozen
+    /// The named route the run walks (issue #419): `feature`, `tiny`,
+    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. The engine refuses
+    /// a name the template does not declare, and starts the run at the path's
+    /// entry with the path frozen
     /// beside the criteria. `None` is the template's own default route, which is
     /// what every run did before paths existed.
     pub path: Option<String>,
@@ -4867,6 +4868,7 @@ mod tests {
             template.path_names(),
             [
                 "feature",
+                "tiny",
                 "bug-fix",
                 "perf",
                 "why",
@@ -4878,6 +4880,15 @@ mod tests {
             template.path("feature").map(|path| path.stages.clone()),
             Some(
                 ["implement", "review", "fix", "merge-proposal", "done"]
+                    .iter()
+                    .map(|stage| stage.to_string())
+                    .collect::<Vec<String>>()
+            )
+        );
+        assert_eq!(
+            template.path("tiny").map(|path| path.stages.clone()),
+            Some(
+                ["implement", "review", "fix", "done"]
                     .iter()
                     .map(|stage| stage.to_string())
                     .collect::<Vec<String>>()
@@ -4895,6 +4906,7 @@ mod tests {
             "fix-review",
             "review-merge",
             "merge-done",
+            "review-done",
             "reproduce-root-cause",
             "root-cause-fix",
             "root-cause-done",
@@ -4931,7 +4943,7 @@ mod tests {
         // code.
         assert_eq!(
             template.transitions.len(),
-            28,
+            29,
             "every stage's step is declared, routes included"
         );
         assert_eq!(template.contracts.len(), 18);
@@ -5032,26 +5044,48 @@ mod tests {
         // renamed last stage gets the same `auto`/`confirm` answer — and a
         // branching stage is not mistaken for an unconditional last gate.
         assert_eq!(
-            template.finishing_mode("merge-proposal"),
+            template.finishing_mode("merge-proposal", Some("feature")),
             Some(MergeMode::Auto)
         );
-        assert_eq!(template.finishing_mode("review"), None);
-        let words = |stage: &str| {
+        // Issue #648: `review -> done` belongs to `tiny` only, so `feature`'s
+        // `review` is not a finishing stage while `tiny`'s is.
+        assert_eq!(template.finishing_mode("review", Some("feature")), None);
+        assert_eq!(template.finishing_mode("review", None), None);
+        assert_eq!(
+            template.finishing_mode("review", Some("tiny")),
+            Some(MergeMode::Auto)
+        );
+        let words = |stage: &str, path: Option<&str>| {
             template
-                .finishing_transitions(stage)
+                .finishing_transitions(stage, path)
                 .into_iter()
                 .map(|step| step.outcome.as_deref().unwrap_or("advance"))
                 .collect::<Vec<&str>>()
         };
-        assert_eq!(words("merge-proposal"), ["advance"]);
-        assert_eq!(words("root-cause"), ["no-change"]);
-        assert_eq!(words("measure"), ["budget-met"]);
-        assert_eq!(words("decide"), ["conclusion"]);
-        assert!(words("review").is_empty());
+        assert_eq!(words("merge-proposal", Some("feature")), ["advance"]);
+        assert_eq!(words("review", Some("tiny")), ["advance"]);
+        assert!(words("review", Some("feature")).is_empty());
+        assert_eq!(words("root-cause", Some("bug-fix")), ["no-change"]);
+        assert_eq!(words("measure", Some("perf")), ["budget-met"]);
+        assert_eq!(words("decide", Some("why")), ["conclusion"]);
+        // The lightweight path keeps the forge steps: the issue and pull request
+        // publish as before, and the terminal review advance merges.
+        assert_eq!(
+            template
+                .publishes("review")
+                .iter()
+                .map(|declared| declared.step)
+                .collect::<Vec<_>>(),
+            [PublishStep::Review, PublishStep::Merge]
+        );
         let mut confirming = template.clone();
         confirming.merge_mode = MergeMode::Confirm;
         assert_eq!(
-            confirming.finishing_mode("merge-proposal"),
+            confirming.finishing_mode("merge-proposal", Some("feature")),
+            Some(MergeMode::Confirm)
+        );
+        assert_eq!(
+            confirming.finishing_mode("review", Some("tiny")),
             Some(MergeMode::Confirm)
         );
         // Issue #301: the procedure no longer asks the bot to open the review —
@@ -5849,7 +5883,9 @@ skill: procedure.md
 
     /// The bundled `development` merges on the person's approval (issue #377):
     /// `merge-proposal` declares `merge-pr` after its `post-review`, and the
-    /// policy is `skip` so a run with no pull request still finishes.
+    /// policy is `skip` so a run with no pull request still finishes. `review`
+    /// declares the same pair for the `tiny` path's terminal advance (issue
+    /// #648), where `review` is the last gate.
     #[test]
     fn the_bundled_development_merges_the_pull_request_the_person_approved() {
         let template = development_template();
@@ -5860,9 +5896,25 @@ skill: procedure.md
                 PublishDeclaration::skip(PublishStep::Merge)
             ]
         );
-        // Nothing else merges: a stage that did would merge before anyone
-        // approved the proposal.
-        for stage in ["implement", "review", "fix", "done"] {
+        assert_eq!(
+            template.publishes("review"),
+            [
+                PublishDeclaration::skip(PublishStep::Review),
+                PublishDeclaration::skip(PublishStep::Merge)
+            ]
+        );
+        // `review` merges only on the move that finishes a `tiny` run, never on
+        // the `feature` advance to `merge-proposal` or a loop-back.
+        assert!(template.publishes_on(PublishStep::Merge, TransitionOn::Advance, "done"));
+        assert!(!template.publishes_on(
+            PublishStep::Merge,
+            TransitionOn::Advance,
+            "merge-proposal"
+        ));
+        assert!(!template.publishes_on(PublishStep::Merge, TransitionOn::LoopBack, "fix"));
+        // No other stage merges: one that did would merge before anyone
+        // approved the work.
+        for stage in ["implement", "fix", "done"] {
             assert!(
                 !template
                     .publishes(stage)

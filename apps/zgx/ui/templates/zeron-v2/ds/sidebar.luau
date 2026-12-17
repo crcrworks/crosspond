@@ -5205,8 +5205,41 @@ fn layer(input:LayerInput)->vec4<f32> {
 		-- (A bot row being dragged among the bots, issue #697.)
 		local bots_drag = {
 			id = ui.use_state(nil :: string?),
+			-- (Where a held bot would land among the rows, by `bot_slot`
+			-- (issue #758): the gap before that row, `#all` past the last;
+			-- nil off the bots or where it would land back where it was.)
+			slot = ui.use_state(nil :: number?),
 			refs = {} :: { [string]: any },
 		}
+		-- (The slot a held bot would land in now, unless that's where it
+		-- already stands: where the insert line stands while it is dragged
+		-- (issue #758). The drop recomputes it with the same `bot_slot`, so
+		-- the line and the landing never disagree.)
+		local function bot_insert(): number?
+			local dragged = bots_drag.id:get()
+			local slot = bots_drag.slot:get()
+			if dragged == nil or slot == nil then
+				return nil
+			end
+			for j, b in bot_list:get() do
+				if b.id == dragged then
+					local from0 = j - 1
+					local at = if slot > from0 then slot - 1 else slot
+					return if at == from0 then nil else slot
+				end
+			end
+			return nil
+		end
+		local function insert_line(id: string): Node
+			return ui.div {
+				id = id,
+				w_full = true,
+				h = 2,
+				shrink = 0,
+				rounded = "$radius.full",
+				bg = "$accent",
+			}
+		end
 		local function bot_row(b: any): Node
 			local row_ref = ui.ref()
 			bots_drag.refs[b.id] = row_ref
@@ -5238,12 +5271,31 @@ fn layer(input:LayerInput)->vec4<f32> {
 			if props.on_bots_reorder == nil then
 				return row
 			end
-			return ui.div {
+			-- (The insert line above this row while a held bot would land
+			-- before it (issue #758).)
+			return ui.column {
+				w_full = true,
+				shrink = 0,
+				gap = 0,
+				ui.show(function(): boolean
+					local slot = bot_insert()
+					if slot == nil then
+						return false
+					end
+					for j, now in bot_list:get() do
+						if now.id == b.id then
+							return slot == j - 1
+						end
+					end
+					return false
+				end, insert_line(`bot-insert-{b.id}`)),
+				ui.div {
 				ref = row_ref,
 				w_full = true,
 				shrink = 0,
 				on_drag = function(): any
 					bots_drag.id:set(b.id)
+					bots_drag.slot:set(nil)
 					return { bot = b.id }
 				end,
 				drag_preview = function(): Node
@@ -5271,11 +5323,13 @@ fn layer(input:LayerInput)->vec4<f32> {
 				end,
 				on_drag_end = function(_payload: any, _accepted: boolean)
 					bots_drag.id:set(nil)
+					bots_drag.slot:set(nil)
 				end,
 				opacity = function(): number
 					return if bots_drag.id:get() == b.id then 0.4 else 1
 				end,
 				row,
+				},
 			}
 		end
 		table.insert(body, ui.column {
@@ -5308,6 +5362,16 @@ fn layer(input:LayerInput)->vec4<f32> {
 				drop_when = function(payload: any): boolean
 					return type(payload) == "table" and type(payload.bot) == "string"
 				end,
+				-- (Where the held bot would land, as the pointer moves over
+				-- the bots: the insert line follows it (issue #758).)
+				on_drag_over = function(payload: any, ev: any)
+					if type(payload) == "table" and type(payload.bot) == "string" then
+						bots_drag.slot:set(bot_slot(bot_list:peek(), bots_drag.refs, ev.y))
+					end
+				end,
+				on_drag_leave = function()
+					bots_drag.slot:set(nil)
+				end,
 				on_drop = function(payload: any, ev: any)
 					local from = payload.bot
 					local all = bot_list:peek()
@@ -5334,6 +5398,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 						end
 					end
 					bots_drag.id:set(nil)
+					bots_drag.slot:set(nil)
 				end,
 				ui.each(bot_list, bot_row, {
 					key = function(b: any): string
@@ -5343,6 +5408,11 @@ fn layer(input:LayerInput)->vec4<f32> {
 					gap = "$zeron.list.gap",
 					animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
 				}),
+				-- (Past the last row: the insert line at the foot (issue #758).)
+				ui.show(function(): boolean
+					local slot = bot_insert()
+					return slot ~= nil and slot == #bot_list:get()
+				end, insert_line("bot-insert-end")),
 			}),
 		})
 	end

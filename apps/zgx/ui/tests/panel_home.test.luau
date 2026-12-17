@@ -632,12 +632,14 @@ test("side chats and subagents are the sidebar's rows: its header, its pager, it
 	expect(left_of(app, '#panel-home-side-list >> "Why does the sync test flake?"')).to_be(with_mark)
 end)
 
--- What a lane's row says, its corner included ("Completed", a time).
+-- What a lane's row says, its corner included ("Completed", and no time:
+-- a lane row is a session row, and a session row shows no relative time,
+-- issue #761).
 local function lane_row(app: any, label: string): string
 	return app:tree(`role:button "{label}"`)
 end
 
-test("a finished lane shows its check until its tab is opened, then its time; finishing again shows it again", function()
+test("a finished lane shows its check until its tab is opened, then nothing; finishing again shows it again", function()
 	local app = home()
 	-- A finished subagent, never opened: its check.
 	expect(lane_row(app, "Open subagent read the docs")).to_contain("Completed")
@@ -646,9 +648,10 @@ test("a finished lane shows its check until its tab is opened, then its time; fi
 		return calls(app):find("watch:chat-1--sub--2:frozen", 1, true) ~= nil
 	end)).to_be(true)
 	back_home(app)
-	-- Seen: its time.
+	-- Seen: the check is gone, and no relative time stands in its place
+	-- (the lane moved 5m ago; the row no longer says so).
 	expect(lane_row(app, "Open subagent read the docs")).never.to_contain("Completed")
-	expect(lane_row(app, "Open subagent read the docs")).to_contain("5m")
+	expect(lane_row(app, "Open subagent read the docs")).never.to_contain("5m")
 
 	-- A side chat finishes: its check; opened, gone.
 	app:command("side_done")

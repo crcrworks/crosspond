@@ -558,7 +558,8 @@ local bots = ui.computed(function(): { any }
 				-- it asks is its to raise — at every level below it, as the Chat
 				-- section's rows do (issue #382).)
 				status = status,
-				-- (Its corner at rest: when it moved, or asleep when it wakes.)
+				-- (Its corner at rest: nothing for when it moved (issue #761);
+				-- asleep, when it wakes, as a string.)
 				time = if on_shelf == "asleep" and c.sleep_until then activity.wakes_in(c.sleep_until) else c.updated,
 				-- (How many of its messages the person has not read: the
 				-- engine's count on the chat row, issue #161.)

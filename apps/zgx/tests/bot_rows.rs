@@ -762,3 +762,71 @@ fn a_bot_drag_hides_the_chat_tree_until_it_ends_or_is_cancelled() {
     );
     assert_eq!(app.error(), None, "the shell errored");
 }
+
+/// While a bot is held among the bots, a line stands where it would land
+/// (issue #758): at the foot past the last row, or before the row it would
+/// precede — and nowhere while it would land back where it was. Letting go
+/// (here, Escape) takes the line away with the drag.
+#[test]
+fn a_bot_drag_shows_where_it_would_land() {
+    let mut app = shell_with_bot_chats();
+    let sora = row_of("Sora");
+    let before = app.bounds(&sora);
+    let (x, y) = (before.x + 40., before.y + before.height / 2.);
+    let button = PointerButton::Primary;
+    bot_pointer(&mut app, InputEvent::PointerMove { x, y });
+    bot_pointer(&mut app, InputEvent::PointerDown { x, y, button });
+    bot_pointer(&mut app, InputEvent::PointerMove { x: x + 16., y: y + 8. });
+    bot_pointer(&mut app, InputEvent::PointerMove { x: x + 20., y: y + 20. });
+    app.frames(10);
+    assert!(app.ui.input.drag_state().is_some(), "a drag under way");
+    // (Still over its own place: no line, a drop here changes nothing.)
+    assert!(
+        app.find("#bot-insert-sora").is_none() && app.find("#bot-insert-end").is_none(),
+        "a line stood over the bot's own place:\n{}",
+        app.tree()
+    );
+    // (Past Umi's middle: it would land after Umi, and the foot says so.
+    // The rows have compacted (their trees hid), so read Umi where it stands.)
+    let umi = app.bounds(&row_of("Umi"));
+    bot_pointer(
+        &mut app,
+        InputEvent::PointerMove { x, y: umi.y + umi.height + 2. },
+    );
+    app.frames(10);
+    assert!(
+        app.find("#bot-insert-end").is_some(),
+        "no insert line past the last row:\n{}",
+        app.tree()
+    );
+    // (Back over Umi's top half is still its own place: the line goes.)
+    bot_pointer(
+        &mut app,
+        InputEvent::PointerMove { x, y: umi.y + umi.height / 4. },
+    );
+    app.frames(10);
+    assert!(
+        app.find("#bot-insert-end").is_none(),
+        "the insert line stayed over its own place:\n{}",
+        app.tree()
+    );
+    // (Esc ends it: no line, the trees back, the order as it was.)
+    app.key(Key::Escape);
+    app.frames(10);
+    bot_pointer(
+        &mut app,
+        InputEvent::PointerUp { x, y: umi.y + umi.height / 4., button },
+    );
+    app.frames(20);
+    assert!(
+        app.find("#bot-insert-end").is_none() && app.find("#bot-insert-umi").is_none(),
+        "an insert line outlived the drag:\n{}",
+        app.tree()
+    );
+    assert!(app.find("#bot-chat-bot-sora").is_some(), "{}", app.tree());
+    assert!(
+        app.bounds(&row_of("Sora")).y < app.bounds(&row_of("Umi")).y,
+        "the order changed on a cancelled drag"
+    );
+    assert_eq!(app.error(), None, "the shell errored");
+}

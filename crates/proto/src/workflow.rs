@@ -1498,9 +1498,10 @@ impl<'de> Deserialize<'de> for WorkflowWhen {
     }
 }
 
-/// One named route through a template (issue #419): `feature`, `bug-fix`,
-/// `perf`, `why`, `swarm-race`. It names where the run starts and which stages
-/// it may occupy; the routes themselves are still the template's transitions,
+/// One named route through a template (issue #419): `feature`, `tiny`,
+/// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. It names where the run
+/// starts and which stages it may occupy; the routes themselves are still the
+/// template's transitions,
 /// so a path is a name over stages that already exist rather than a graph of its
 /// own.
 ///
@@ -1922,8 +1923,8 @@ impl WorkflowTemplate {
         }
     }
 
-    /// The declared moves out of `stage` that end the run (issue #578): an
-    /// `advance` or a named outcome routed into the terminal stage. A
+    /// The declared moves out of `stage` on `path` that end the run (issue
+    /// #578): an `advance` or a named outcome routed into the terminal stage. A
     /// `loopBack` is not one — it is the judgment rejecting the stage.
     ///
     /// A branching stage can have one move to the terminal and other moves that
@@ -1931,25 +1932,40 @@ impl WorkflowTemplate {
     /// goes to `fix`. The list is therefore the words that finish, not a claim
     /// that every completion of the stage does.
     ///
+    /// Path-aware (issue #648): eligibility follows
+    /// [`WorkflowTemplate::transition_candidates`], so a path modifier wins
+    /// over an unqualified fallback and another path's modifier is not a
+    /// candidate. A `review -> done` edge declared only for `tiny` therefore
+    /// does not make `review` a finishing stage on `feature`.
+    ///
     /// This is the template's own shape, not a stage name: a method whose last
     /// gate is called `jury` gets the same answer as `development`'s
-    /// `merge-proposal`.
-    pub fn finishing_transitions(&self, stage: &str) -> Vec<&WorkflowTransition> {
+    /// `merge-proposal` or `tiny`'s `review`.
+    pub fn finishing_transitions(
+        &self,
+        stage: &str,
+        path: Option<&str>,
+    ) -> Vec<&WorkflowTransition> {
         self.transitions
             .iter()
             .filter(|step| {
                 step.from.eq_ignore_ascii_case(stage.trim())
                     && matches!(step.on, TransitionOn::Advance | TransitionOn::Outcome)
                     && self.is_finished(&step.to)
+                    && self
+                        .transition_candidates(stage, step.on, path, step.outcome.as_deref())
+                        .iter()
+                        .any(|candidate| std::ptr::eq(*candidate, *step))
             })
             .collect()
     }
 
-    /// Who says the last word for the moves out of `stage` that end the run:
-    /// `auto` takes the judgment, `confirm` waits for the person. `None` when
-    /// no declared move from this stage reaches the terminal stage.
-    pub fn finishing_mode(&self, stage: &str) -> Option<MergeMode> {
-        (!self.finishing_transitions(stage).is_empty()).then_some(self.merge_mode)
+    /// Who says the last word for the moves out of `stage` on `path` that end
+    /// the run: `auto` takes the judgment, `confirm` waits for the person. `None`
+    /// when no declared move from this stage reaches the terminal stage on that
+    /// path.
+    pub fn finishing_mode(&self, stage: &str, path: Option<&str>) -> Option<MergeMode> {
+        (!self.finishing_transitions(stage, path).is_empty()).then_some(self.merge_mode)
     }
 
     /// Whether a run in `stage` is finished.
@@ -2585,9 +2601,10 @@ pub struct WorkflowRun {
     pub cwd: Option<String>,
     /// The workflow's id (`development`, or a template the bot wrote).
     pub workflow: String,
-    /// The named route the run walks (issue #419): `feature`, `bug-fix`,
-    /// `perf`, `why`, `swarm-race`. Frozen with the criteria at start, so the
-    /// stages it excludes are never entered, offered or recorded. `None` for a
+    /// The named route the run walks (issue #419): `feature`, `tiny`,
+    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. Frozen with the
+    /// criteria at start, so the stages it excludes are never entered, offered
+    /// or recorded. `None` for a
     /// run that named none (the template's own default route) and for a row
     /// written before paths existed: those walk every stage, as they always did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3637,6 +3654,79 @@ mod tests {
         assert_eq!(ChildStatus::parse("PASS"), Some(ChildStatus::Pass));
         assert_eq!(ChildStatus::parse("blocked"), Some(ChildStatus::Blocked));
         assert_eq!(ChildStatus::parse("maybe"), None);
+    }
+
+    #[test]
+    fn finishing_transitions_are_path_aware() {
+        let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "routes",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "review", "fix", "merge-proposal", "done"],
+            "paths": [
+                {
+                    "name": "feature",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "fix", "merge-proposal", "done"]
+                },
+                {
+                    "name": "tiny",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "fix", "done"]
+                },
+            ],
+            "transitions": [
+                { "from": "review", "on": "advance", "to": "merge-proposal" },
+                { "from": "review", "on": "advance", "to": "done", "path": "tiny" },
+                { "from": "review", "on": "loopBack", "to": "fix" },
+            ],
+        }))
+        .unwrap();
+        // The `tiny` edge reaches the terminal stage, but it is not a candidate
+        // on `feature`: `review` is not a finishing stage there.
+        assert!(
+            template
+                .finishing_transitions("review", Some("feature"))
+                .is_empty()
+        );
+        assert!(template.finishing_transitions("review", None).is_empty());
+        assert_eq!(template.finishing_mode("review", Some("feature")), None);
+        assert_eq!(
+            template.finishing_mode("review", Some("tiny")),
+            Some(MergeMode::Auto)
+        );
+        let tiny = template.finishing_transitions("review", Some("tiny"));
+        assert_eq!(
+            tiny.iter().map(|step| step.to.as_str()).collect::<Vec<_>>(),
+            ["done"]
+        );
+
+        // A path modifier for one path wins over an unqualified finishing edge:
+        // on `tiny`, `review` advances to `fix`, so it no longer finishes there.
+        let overridden: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "override",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "review", "fix", "done"],
+            "paths": [
+                { "name": "feature", "entry": "implement", "stages": ["implement", "review", "done"] },
+                { "name": "tiny", "entry": "implement", "stages": ["implement", "review", "fix", "done"] },
+            ],
+            "transitions": [
+                { "from": "review", "on": "advance", "to": "done" },
+                { "from": "review", "on": "advance", "to": "fix", "path": "tiny" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            overridden.finishing_mode("review", Some("feature")),
+            Some(MergeMode::Auto)
+        );
+        assert_eq!(
+            overridden.finishing_mode("review", Some("tiny")),
+            None,
+            "the path's own edge overrides the unqualified finish"
+        );
     }
 
     #[test]

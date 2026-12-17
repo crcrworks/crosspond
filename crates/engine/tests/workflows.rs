@@ -7682,6 +7682,142 @@ async fn a_task_started_on_a_path_walks_that_path() {
     );
 }
 
+/// Issue #648: the lightweight `tiny` path reuses implement → review → fix and
+/// finishes on the reviewer's advance out of `review` into `done`, keeping the
+/// issue, pull request and merge steps while skipping `merge-proposal`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tiny_run_finishes_on_the_reviewers_advance_and_merges_the_pull_request() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "tiny",
+            "criteria": ["the typo is fixed", "cargo test passes"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["path"], "tiny", "{started}");
+    assert_eq!(started["run"]["stage"], "implement", "{started}");
+    assert_eq!(
+        started["run"]["pathView"]["stages"],
+        json!(["implement", "review", "fix", "done"]),
+        "{started}"
+    );
+    assert_eq!(started["run"]["nextStages"], json!(["review"]));
+    // Start still files the task's issue.
+    assert_eq!(started["run"]["publications"][0]["step"], "publish-issue");
+    assert_eq!(started["run"]["publications"][0]["published"], true);
+
+    // implement → review: publish-pr opens the pull request and the judged
+    // stage opens its reviewer; no merge-proposal is offered.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "fixed the typo in the parser." }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    assert_eq!(
+        handed["run"]["nextStages"],
+        json!(["fix", "done"]),
+        "{handed}"
+    );
+    assert_eq!(handed["run"]["contract"]["decides"], "reviewer");
+    let rows = handed["run"]["publications"]
+        .as_array()
+        .expect("publications");
+    assert_eq!(
+        rows.iter()
+            .map(|row| row["step"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["publish-issue", "publish-pr"],
+        "{handed}"
+    );
+    assert_eq!(rows[1]["published"], true);
+    assert_eq!(rows[1]["url"], "https://github.com/acme/zeron/pull/1");
+
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("the reviewer's chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+
+    // loopBack → fix → review stays on the shared capped loop and publishes the
+    // fix's commits to the same pull request.
+    let looped = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "loopBack",
+            "reason": "the typo is fixed but the test is missing",
+            "inputs": ["implementation-report"],
+        }),
+    )
+    .await;
+    assert_eq!(looped["run"]["stage"], "fix", "{looped}");
+    let fixed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "fix-report", "content": "added the regression test." }),
+    )
+    .await;
+    assert_eq!(fixed["run"]["stage"], "review", "{fixed}");
+    let rows = fixed["run"]["publications"]
+        .as_array()
+        .expect("publications");
+    let pushes: Vec<&str> = rows
+        .iter()
+        .filter(|row| row["step"] == "publish-pr" && row["published"] == true)
+        .filter_map(|row| row["stage"].as_str())
+        .collect();
+    assert_eq!(pushes, ["implement", "fix"], "{fixed}");
+
+    // The second verdict advances directly to done: the engine posts the review
+    // and merges the pull request on that terminal move.
+    let finished = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "reason": "the typo and its test are complete",
+            "inputs": ["implementation-report", "fix-report"],
+        }),
+    )
+    .await;
+    assert_eq!(finished["run"]["stage"], "done", "{finished}");
+    assert_eq!(finished["run"]["finished"], true, "{finished}");
+    assert_eq!(finished["run"]["nextStages"], json!([]));
+    assert_eq!(finished["run"]["loopsView"]["review-done"]["count"], 1);
+    let run = rig.store().get(&run_id).expect("the run");
+    assert!(run.history.iter().all(|step| step.to != "merge-proposal"));
+    assert_eq!(
+        run.publications
+            .iter()
+            .filter(|row| row.stage == "review" && row.step == PublishStep::Review)
+            .count(),
+        2,
+        "both verdicts posted to the pull request: {run:?}"
+    );
+    let merge = run
+        .publications
+        .iter()
+        .find(|row| row.step == PublishStep::Merge)
+        .expect("the terminal review move merged the pull request");
+    assert_eq!(merge.stage, "review", "{merge:?}");
+    assert_eq!(merge.published, true, "{merge:?}");
+    assert_eq!(
+        merge.url.as_deref(),
+        Some("https://github.com/acme/zeron/pull/1"),
+        "{merge:?}"
+    );
+    assert_eq!(rig.forge.merges(), ["https://github.com/acme/zeron/pull/1"]);
+}
+
 /// Issue #653: the YAML graph extensions work together end to end — a `path`
 /// modifier chooses the route, a declarative `when` condition gates an exit on
 /// ledger facts, and an exhausted capped loop takes its declared `on_exhaust`

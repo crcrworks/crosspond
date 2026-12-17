@@ -748,6 +748,8 @@ mod tests {
             worktree: None,
             recipe: None,
             mounts: Vec::new(),
+            snapshot: None,
+            snapshot_hit: false,
         };
         let summary = machine.summary();
         assert_eq!(summary["state"], "ready");

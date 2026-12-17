@@ -11,10 +11,12 @@
 --   SessionRow.line(text, ...)            a compact row's line: its words and
 --                                         what sits at its end
 --   SessionRow.label(text, strong?)       a title, faded where it's cut
---   SessionRow.hint(text)                 a quiet note ("⌘N", a time, a count)
+--   SessionRow.hint(text)                 a quiet note ("⌘N", a count)
 --   SessionRow.mark(cur, strong)          its harness's mark, faint at rest
 --   SessionRow.state(kind)                its state's glyph, in its hue
---   SessionRow.standing(cur)              its corner: its state, else its time
+--   SessionRow.standing(cur)              its corner: its state, else nothing
+--                                         (an asleep chat's wake countdown,
+--                                         carried as a string `time`, stands)
 --   SessionRow.Corner { cur, hovered, jump?, action? }
 --                                         the corner as a row wears it: its
 --                                         action under the pointer, ⌘N while
@@ -192,16 +194,20 @@ function M.state(kind: status.Kind): Node
 	}
 end
 
--- When it last moved, as a corner reads it.
+-- What a corner says for a chat with no state: nothing for how long ago it
+-- moved (issue #761 — the sidebar's rows no longer carry a relative time).
+-- A string `time` is not an age but a status already said in words — an
+-- asleep chat's countdown to when it wakes — and stands as it is.
 function M.when(s: Session): string
 	local t = s.time
-	if type(t) == "number" then
-		return status.ago(status.since(t))
+	if type(t) == "string" then
+		return t
 	end
-	return t or ""
+	return ""
 end
 
--- Its corner at rest: its state's glyph, else how long ago it moved.
+-- Its corner at rest: its state's glyph, else nothing (an asleep chat's
+-- wake countdown, a string `time`, in its place).
 function M.standing(cur: () -> Session): Node
 	return ui.presence(function(): string
 		return cur().status or "time"
@@ -238,11 +244,11 @@ export type CornerProps = {
 	action: Node?,
 }
 
--- The corner as a row wears it: its state (or time) at rest; under the
+-- The corner as a row wears it: its state at rest; under the
 -- pointer, its action, its glyph on the state's own centre; ⌘ held alone,
 -- its jump's keys in its place (as Crosspond's). The two share one box as wide
 -- as the wider (what's at rest stays, unseen, so its width holds): ⌘1 fits
--- where a time stood and nothing moves, and a wider Ctrl+1 widens the
+-- in the corner's own width and nothing moves, and a wider Ctrl+1 widens the
 -- corner, the badges before it giving way, never drawn over.
 function M.Corner(props: CornerProps): Node
 	local hovered = props.hovered

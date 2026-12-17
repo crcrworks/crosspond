@@ -1,8 +1,8 @@
 //! The sidebar's words keep the scheme's ink as the scheme switches (Light,
 //! Dark, Light, System, Dark, Light), in every state a row takes: a session
 //! at rest and one under the pointer in `text.secondary`; working, asking,
-//! done (unseen) and selected in `text.primary`; times and the "Projects"
-//! heading in `text.tertiary`; a group's header in `text.primary`. Before zgx
+//! done (unseen) and selected in `text.primary`; the "Projects" heading
+//! in `text.tertiary`; a group's header in `text.primary`. Before zgx
 //! d81d2c33 (#1439) a style re-run that saw nothing of its own change kept a
 //! text's colour from the first switch: a light theme after a dark one left
 //! the rows at rest in the dark scheme's ink (white on the light sidebar),
@@ -11,8 +11,8 @@
 //! Read off the scene, where zgx paints it (the Lua test kit can't see
 //! colours): every shown text node in the sidebar with a row's words,
 //! against the window's token, on the shell's own fixture
-//! (ui/shell_fixture.luau). (A row under the pointer shows its action in
-//! its corner, not its time: the times read are the others'.)
+//! (ui/shell_fixture.luau). (Since issue #761 a row at rest shows no
+//! relative time in its corner, so no time's ink is read here.)
 
 use std::path::PathBuf;
 
@@ -97,7 +97,7 @@ fn sidebar_rows_wear_each_schemes_ink_in_every_state() {
         }
         scheme(&mut app, which);
         let root = app.ui.theme().root().clone();
-        let expect: [(&str, &str, ColorToken); 9] = [
+        let expect: [(&str, &str, ColorToken); 7] = [
             ("Write the docs", "at rest", tok::TEXT_SECONDARY),
             (
                 "Answer the review",
@@ -109,8 +109,6 @@ fn sidebar_rows_wear_each_schemes_ink_in_every_state() {
             ("Ship the release", "asking", tok::TEXT_PRIMARY),
             ("Borealis", "a group's header", tok::TEXT_PRIMARY),
             ("Projects", "the heading", tok::TEXT_TERTIARY),
-            ("1h", "a time", tok::TEXT_TERTIARY),
-            ("2h", "a time, its row selected", tok::TEXT_TERTIARY),
         ];
         for (words, state, token) in expect {
             let want = root.color_untracked(token);

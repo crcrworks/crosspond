@@ -80,9 +80,10 @@ impl EngineRpc {
             chat_id: Option<String>,
             #[serde(default)]
             workflow: Option<String>,
-            /// The named route the run walks (issue #419): `feature`, `bug-fix`,
-            /// `perf`, `why`, `swarm-race`. Omitted is the template's own
-            /// default route; a name it does not declare is refused by name.
+            /// The named route the run walks (issue #419): `feature`, `tiny`,
+            /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. Omitted is
+            /// the template's own default route; a name it does not declare is
+            /// refused by name.
             #[serde(default)]
             path: Option<String>,
             #[serde(default)]
@@ -1656,7 +1657,7 @@ impl EngineRpc {
                 }
             ));
         }
-        if let Some(note) = finishing_note(&template, &run.stage, true) {
+        if let Some(note) = finishing_note(&template, &run.stage, run.path.as_deref(), true) {
             prompt.push('\n');
             prompt.push_str(&note);
         }
@@ -3212,10 +3213,12 @@ impl EngineRpc {
             // Issue #578: when completing this stage is the run's last move,
             // who says the word that finishes it — so a reader does not have to
             // combine `mergeMode` with the transition table itself.
-            "decides": template.finishing_mode(&run.stage).map(|mode| match mode {
-                zeron_proto::workflow::MergeMode::Auto => "reviewer",
-                zeron_proto::workflow::MergeMode::Confirm => "person",
-            }),
+            "decides": template
+                .finishing_mode(&run.stage, run.path.as_deref())
+                .map(|mode| match mode {
+                    zeron_proto::workflow::MergeMode::Auto => "reviewer",
+                    zeron_proto::workflow::MergeMode::Confirm => "person",
+                }),
             // Issue #292: what the engine writes to the forge when this stage
             // is left, and what the gate does when there is nowhere to publish
             // to (ADR 0061) — so a reader sees the gate rather than meeting it
@@ -3436,11 +3439,12 @@ fn evidence_complete(
 fn finishing_note(
     template: &zeron_proto::workflow::WorkflowTemplate,
     stage: &str,
+    path: Option<&str>,
     reviewer: bool,
 ) -> Option<String> {
-    let mode = template.finishing_mode(stage)?;
+    let mode = template.finishing_mode(stage, path)?;
     let terminal = template.terminal.trim();
-    let transitions = template.finishing_transitions(stage);
+    let transitions = template.finishing_transitions(stage, path);
     let routes: Vec<String> = transitions
         .iter()
         .map(|step| match step.on {
@@ -3676,7 +3680,7 @@ fn stage_brief(
              naming it as above (one call per deliverable).\n",
         );
     }
-    if let Some(note) = finishing_note(template, &run.stage, false) {
+    if let Some(note) = finishing_note(template, &run.stage, run.path.as_deref(), false) {
         prompt.push('\n');
         prompt.push_str(&note);
     }

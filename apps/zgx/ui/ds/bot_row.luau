@@ -125,8 +125,8 @@ export type Chat = {
 	id: string,
 	title: string?,
 	status: status.Kind?,
-	-- (Its corner at rest when idle: when it last moved, or while asleep when
-	-- it wakes — as a session row's `time`.)
+	-- (Its corner at rest when idle: nothing for when it last moved (issue
+	-- #761); while asleep, when it wakes — as a session row's `time`.)
 	time: (number | string)?,
 	unread: number?,
 	subagents: number?,

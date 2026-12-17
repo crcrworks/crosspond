@@ -480,6 +480,10 @@ pub struct DesktopSettings {
     /// Named mounts every machine gets at start. Per-start `mounts` and the
     /// legacy `worktree` are merged in by name.
     pub mounts: Vec<NamedMount>,
+    /// How many clean-environment snapshots to keep per recipe (issue #572,
+    /// second stage). `2` keeps the current preparation and one predecessor;
+    /// `0` turns snapshots off (every machine prepares itself as before).
+    pub snapshot_generations: usize,
 }
 
 impl Default for DesktopSettings {
@@ -500,6 +504,7 @@ impl Default for DesktopSettings {
             recipe: String::new(),
             recipes: BTreeMap::new(),
             mounts: Vec::new(),
+            snapshot_generations: 2,
         }
     }
 }
@@ -781,6 +786,50 @@ impl LaunchSpec {
         }
     }
 
+    /// The launch shape for a machine restored from a clean-environment
+    /// snapshot (issue #572, second stage).
+    ///
+    /// A live checkpoint fixes its resources, network/GPU devices and workload
+    /// command (smolvm refuses to set them on restore), so this shape carries
+    /// only the name, the checkpoint, the labels (which replace the builder's)
+    /// and the helper mount. The builder captured the operation helper (and
+    /// the shared cache when one was mounted); restore relocates those by
+    /// logical name, and per-task named mounts are attached live after the
+    /// restored machine starts — they were deliberately not in the builder's
+    /// checkpoint.
+    pub fn restoring(
+        name: &str,
+        owner: &str,
+        helper_dir: &Path,
+        engine_id: &str,
+        program: &str,
+        checkpoint: &Path,
+    ) -> Self {
+        let args = vec![
+            "machine".to_owned(),
+            "create".to_owned(),
+            "--name".to_owned(),
+            name.to_owned(),
+            "--from".to_owned(),
+            checkpoint.display().to_string(),
+            "--label".to_owned(),
+            format!("crosspond.engine={engine_id}"),
+            "--label".to_owned(),
+            format!("crosspond.owner={owner}"),
+            "--label".to_owned(),
+            "crosspond.desktop=1".to_owned(),
+            "--volume".to_owned(),
+            format!("{}:{HELPER_MOUNT}:ro", helper_dir.display()),
+        ];
+        Self {
+            name: name.to_owned(),
+            program: program.to_owned(),
+            args,
+            vnc_port: 0,
+            mounts: Vec::new(),
+        }
+    }
+
     /// Replace the boot image (a resolved recipe's image wins over the
     /// setting's default).
     pub fn set_image(&mut self, image: &str) {
@@ -793,6 +842,14 @@ impl LaunchSpec {
             self.args[at] = source_flag.to_owned();
             self.args[at + 1] = source;
         }
+    }
+
+    /// Drop `--gpu` from a create shape. smolvm's portable checkpoint refuses a
+    /// machine with Vulkan GPU state ("does not support Vulkan GPU state"); a
+    /// clean builder therefore runs on the software-GL floor, which still
+    /// drives the virtio-gpu scanout the display is captured from.
+    pub fn without_gpu(&mut self) {
+        self.args.retain(|arg| arg != "--gpu");
     }
 
     /// Start a machine `create` already registered: what reads the display
@@ -1312,6 +1369,10 @@ mod tests {
         assert_eq!(old.image, "x:1");
         assert!(old.recipe.is_empty());
         assert!(old.recipes.is_empty() && old.mounts.is_empty());
+        assert_eq!(old.snapshot_generations, 2);
+        let generations: DesktopSettings =
+            serde_json::from_str(r#"{"snapshotGenerations": 3}"#).unwrap();
+        assert_eq!(generations.snapshot_generations, 3);
 
         let parsed: DesktopSettings = serde_json::from_str(
             r#"{
