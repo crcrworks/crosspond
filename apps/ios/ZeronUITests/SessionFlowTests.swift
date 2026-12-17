@@ -59,6 +59,18 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "reply-complete")
     }
 
+    /// A bot user chat keeps the bot's avatar and name in the navigation bar
+    /// between Back and the action pill (issue #721).
+    func testBotChatShowsBotIdentityInHeader() {
+        let app = launch(["-route", "chat:chat-hermes"])
+        let header = app.descendants(matching: .any).matching(identifier: "session-bot-header").firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 10), "bot identity in the chat header")
+        XCTAssertTrue(header.label.contains("Hermes"))
+        XCTAssertGreaterThan(header.frame.width, 40, "avatar and name are laid out, not a zero-size title view")
+        XCTAssertFalse(header.frame.isEmpty)
+        snapshot(app, "bot-header")
+    }
+
     /// Leaving a session with a long draft and coming back rests the
     /// composer as a preview of whole lines (ending in "…"), not a scrolled
     /// box with the next line sliced through the bottom edge.
