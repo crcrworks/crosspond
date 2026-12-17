@@ -8900,19 +8900,28 @@ public struct BoxPrim: Equatable, Hashable {
     public var scroller: UInt32?
     /**
      * For a formula's fills (rules, decoration lines): the UTF-16 offset of
-     * its placeholder, so the streaming veil fades them with the formula's
+     * its placeholder, so the streaming veil fades it with the formula's
      * glyphs. `None`: painted with the row's settled boxes.
      */
     public var start: UInt32?
+    /**
+     * Which corners the box rounds (and, for a hairline, which edges it
+     * strokes). Card slices use top/bottom/neither to continue across rows.
+     */
+    public var corners: BoxCorners
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(x: Float, y: Float, w: Float, h: Float, radius: Float, style: BoxStyle, color: ColorRole, scroller: UInt32?, 
         /**
          * For a formula's fills (rules, decoration lines): the UTF-16 offset of
-         * its placeholder, so the streaming veil fades them with the formula's
+         * its placeholder, so the streaming veil fades it with the formula's
          * glyphs. `None`: painted with the row's settled boxes.
-         */start: UInt32?) {
+         */start: UInt32?, 
+        /**
+         * Which corners the box rounds (and, for a hairline, which edges it
+         * strokes). Card slices use top/bottom/neither to continue across rows.
+         */corners: BoxCorners) {
         self.x = x
         self.y = y
         self.w = w
@@ -8922,6 +8931,7 @@ public struct BoxPrim: Equatable, Hashable {
         self.color = color
         self.scroller = scroller
         self.start = start
+        self.corners = corners
     }
 
     
@@ -8948,7 +8958,8 @@ public struct FfiConverterTypeBoxPrim: FfiConverterRustBuffer {
                 style: FfiConverterTypeBoxStyle.read(from: &buf), 
                 color: FfiConverterTypeColorRole.read(from: &buf), 
                 scroller: FfiConverterOptionUInt32.read(from: &buf), 
-                start: FfiConverterOptionUInt32.read(from: &buf)
+                start: FfiConverterOptionUInt32.read(from: &buf), 
+                corners: FfiConverterTypeBoxCorners.read(from: &buf)
         )
     }
 
@@ -8962,6 +8973,7 @@ public struct FfiConverterTypeBoxPrim: FfiConverterRustBuffer {
         FfiConverterTypeColorRole.write(value.color, into: &buf)
         FfiConverterOptionUInt32.write(value.scroller, into: &buf)
         FfiConverterOptionUInt32.write(value.start, into: &buf)
+        FfiConverterTypeBoxCorners.write(value.corners, into: &buf)
     }
 }
 
@@ -17274,6 +17286,90 @@ public func FfiConverterTypeWorktreeSpec_lower(_ value: WorktreeSpec) -> RustBuf
 }
 
 
+/**
+ * Which corners a box rounds, and (for a hairline) which edges it strokes.
+ * Speaker-card slices use top/bottom/neither to continue across rows.
+ */
+
+public enum BoxCorners: Equatable, Hashable {
+    
+    case all
+    case top
+    case bottom
+    case none
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension BoxCorners: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBoxCorners: FfiConverterRustBuffer {
+    typealias SwiftType = BoxCorners
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BoxCorners {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .all
+        
+        case 2: return .top
+        
+        case 3: return .bottom
+        
+        case 4: return .none
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: BoxCorners, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .all:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .top:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .bottom:
+            writeInt(&buf, Int32(3))
+        
+        
+        case .none:
+            writeInt(&buf, Int32(4))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBoxCorners_lift(_ buf: RustBuffer) throws -> BoxCorners {
+    return try FfiConverterTypeBoxCorners.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBoxCorners_lower(_ value: BoxCorners) -> RustBuffer {
+    return FfiConverterTypeBoxCorners.lower(value)
+}
+
+
+
 
 public enum BoxStyle: Equatable, Hashable {
     
@@ -17705,6 +17801,14 @@ public enum ColorRole: Equatable, Hashable {
      * An error card's text and icon: a lighter red that reads on the wash.
      */
     case dangerSoft
+    /**
+     * A speaker card's fill (desktop `surface.base`).
+     */
+    case speakerCard
+    /**
+     * A speaker card's hairline edge (desktop `border.subtle`).
+     */
+    case speakerCardBorder
 
 
 
@@ -17821,6 +17925,10 @@ public struct FfiConverterTypeColorRole: FfiConverterRustBuffer {
         case 47: return .dangerWash
         
         case 48: return .dangerSoft
+        
+        case 49: return .speakerCard
+        
+        case 50: return .speakerCardBorder
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -18020,6 +18128,14 @@ public struct FfiConverterTypeColorRole: FfiConverterRustBuffer {
         
         case .dangerSoft:
             writeInt(&buf, Int32(48))
+        
+        
+        case .speakerCard:
+            writeInt(&buf, Int32(49))
+        
+        
+        case .speakerCardBorder:
+            writeInt(&buf, Int32(50))
         
         }
     }
@@ -19795,6 +19911,11 @@ public enum RowKind: Equatable, Hashable {
      */
     case botReply
     /**
+     * A speaker card's header (avatar and bot name/handle), at the top of a
+     * bot turn's card.
+     */
+    case speaker
+    /**
      * An automation's card, said in the conversation it was made from.
      */
     case automation
@@ -19847,11 +19968,13 @@ public struct FfiConverterTypeRowKind: FfiConverterRustBuffer {
         
         case 10: return .botReply
         
-        case 11: return .automation
+        case 11: return .speaker
         
-        case 12: return .backstage
+        case 12: return .automation
         
-        case 13: return .threadChip
+        case 13: return .backstage
+        
+        case 14: return .threadChip
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -19901,16 +20024,20 @@ public struct FfiConverterTypeRowKind: FfiConverterRustBuffer {
             writeInt(&buf, Int32(10))
         
         
-        case .automation:
+        case .speaker:
             writeInt(&buf, Int32(11))
         
         
-        case .backstage:
+        case .automation:
             writeInt(&buf, Int32(12))
         
         
-        case .threadChip:
+        case .backstage:
             writeInt(&buf, Int32(13))
+        
+        
+        case .threadChip:
+            writeInt(&buf, Int32(14))
         
         }
     }

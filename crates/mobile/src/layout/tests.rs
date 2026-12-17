@@ -1798,24 +1798,80 @@ fn a_bot_conversation_folds_mail_backstage() {
     assert!(d.text.contains("can you check the parser?"), "opened: {}", d.text);
 }
 
-/// Speakers group: a bot's name rides over the first turn of its run only.
+/// A bot turn in its own conversation is a desktop-style speaker card
+/// (issue #55): a header naming the bot, its body rows inside the same
+/// rounded wash and hairline, and each turn its own card.
 #[test]
-fn a_bot_conversation_names_a_speaker_run_once() {
+fn a_bot_turns_are_speaker_cards() {
     let mut w = worker(390.0);
     w.input = bot_input(vec![
         entry("u1", MessageRole::User, vec![text("t0", "morning")], None),
-        entry("a1", MessageRole::Assistant, vec![text("t0", "First answer.")], None),
-        entry("a2", MessageRole::Assistant, vec![text("t0", "Second answer.")], None),
+        entry("a1", MessageRole::Assistant, vec![text("t0", "First answer.\n\nSecond paragraph.")], None),
+        entry("a2", MessageRole::Assistant, vec![text("t0", "Another answer.")], None),
     ]);
     let frame = w.pass();
-    let speakers: Vec<u32> = (0..frame.row_count())
-        .filter(|i| frame.display(*i).unwrap().copy_text.starts_with("Hermes"))
+    assert_eq!(frame.placement(0).unwrap().kind, RowKind::User);
+    let headers: Vec<u32> = (0..frame.row_count())
+        .filter(|i| frame.placement(*i).unwrap().kind == RowKind::Speaker)
         .collect();
-    assert_eq!(speakers.len(), 1, "one speaker line for the run");
-    assert_eq!(frame.placement(speakers[0]).unwrap().kind, RowKind::Chip);
-    let d = frame.display(speakers[0]).unwrap();
-    assert!(d.text.contains("Hermes") && d.text.contains("@hermes"), "{}", d.text);
-    assert!(d.runs.first().unwrap().x < 40.0, "the speaker line is not a bubble");
+    assert_eq!(headers.len(), 2, "each bot turn opens its own card");
+    let hd = frame.display(headers[0]).unwrap();
+    assert!(hd.text.contains("Hermes") && hd.text.contains("@hermes"), "{}", hd.text);
+    assert!(hd.text.contains("HE"), "avatar initials: {}", hd.text);
+    assert!(hd.boxes.iter().any(|b| b.color == display::ColorRole::SpeakerCard && b.corners == display::BoxCorners::Top));
+    assert!(hd.boxes.iter().any(|b| b.color == display::ColorRole::SpeakerCardBorder && b.corners == display::BoxCorners::Top));
+    // The answer's markdown sits inside the card: its rows carry the card
+    // fill too, and the last one closes the bottom corners.
+    let body: Vec<u32> = (headers[0] + 1..headers[1]).collect();
+    assert!(body.len() >= 2, "header plus its markdown blocks: {body:?}");
+    for i in &body {
+        let d = frame.display(*i).unwrap();
+        assert!(d.boxes.iter().any(|b| b.color == display::ColorRole::SpeakerCard), "row {i} is in the card");
+        assert!(d.runs.iter().all(|r| r.x >= 34.0), "body is inset inside the card: {:?}", d.runs);
+    }
+    let last = frame.display(*body.last().unwrap()).unwrap();
+    assert!(last.boxes.iter().any(|b| b.color == display::ColorRole::SpeakerCard && b.corners == display::BoxCorners::Bottom));
+    // A person's message stays their right-hand bubble.
+    let user = frame.display(0).unwrap();
+    assert!(user.boxes.iter().any(|b| b.color == display::ColorRole::UserBubble));
+    assert!(user.boxes.iter().all(|b| b.color != display::ColorRole::SpeakerCard));
+}
+
+/// A running bot turn keeps its one working line inside the speaker card.
+#[test]
+fn a_running_bot_turn_keeps_its_working_line_inside_the_card() {
+    let answer = Arc::new(zeron_doc::schema::SessionMessageEntry {
+        answers: None,
+        speaker_bot_id: None,
+        reply_to: None,
+        id: "a1".into(),
+        role: MessageRole::Assistant,
+        parts: vec![text("t0", "Working on it.")],
+        created_at: 0,
+        device_id: String::new(),
+        status: Some(MessageStatus::Streaming),
+        continuation_of: None,
+        duration_ms: None,
+    });
+    let mut w = worker(390.0);
+    let mut input = bot_input(vec![
+        entry("u1", MessageRole::User, vec![text("t0", "ship it")], None),
+        answer,
+    ]);
+    input.working = true;
+    input.streaming = true;
+    w.input = input;
+    let frame = w.pass();
+    let working: Vec<u32> = (0..frame.row_count())
+        .filter(|i| frame.placement(*i).unwrap().kind == RowKind::Working)
+        .collect();
+    assert_eq!(working.len(), 1, "exactly one working state");
+    let wd = frame.display(working[0]).unwrap();
+    assert!(wd.boxes.iter().any(|b| b.color == display::ColorRole::SpeakerCard && b.corners == display::BoxCorners::Bottom));
+    assert!(wd.widgets.iter().any(|w| matches!(w.kind, display::WidgetKind::Working { .. })));
+    // The answer row before it no longer closes the card.
+    let body = frame.display(working[0] - 1).unwrap();
+    assert!(body.boxes.iter().any(|b| b.color == display::ColorRole::SpeakerCard && b.corners == display::BoxCorners::None));
 }
 
 /// A wake that asks the person (or reports a failure) starts open: nothing

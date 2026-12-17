@@ -26,6 +26,9 @@ enum Palette {
     static let success = dynamic(0x15803D, 0x34D399)
     static let warning = dynamic(0xA16207, 0xFACC15)
     static let userBubble = dynamic(0xFFFFFF, 0x19191C)
+    /// Desktop `surface.base` / `border.subtle`: a bot turn's speaker card.
+    static let speakerCard = dual(UIColor(white: 1, alpha: 0.40), UIColor(white: 1, alpha: 0.031))
+    static let speakerCardBorder = dual(UIColor(white: 0, alpha: 0.09), UIColor(white: 1, alpha: 0.039))
     static let codeBackground = dynamic(0xFAFAFB, 0x0B0B0D)
     static let codeBorder = dynamic(0xE4E4E8, 0x1F1F23)
     static let chip = dynamic(0xE7E7EB, 0x1C1C20)
@@ -95,6 +98,8 @@ enum Palette {
         // Error cards: a red wash, and a lighter red that reads on it.
         case .dangerWash: dual(UIColor(hex: 0xDC2626, alpha: 0.08), UIColor(hex: 0xF87171, alpha: 0.12))
         case .dangerSoft: dynamic(0xB91C1C, 0xFCA5A5)
+        case .speakerCard: speakerCard
+        case .speakerCardBorder: speakerCardBorder
         }
     }
 }

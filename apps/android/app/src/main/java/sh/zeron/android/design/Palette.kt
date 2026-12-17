@@ -67,6 +67,8 @@ class TranscriptPalette(dark: Boolean, scheme: ColorScheme) {
                 ColorRole.AGENT_CARD -> w(0.03f, 0.03f)
                 ColorRole.AGENT_CARD_BORDER -> w(0.0945f, 0.07f)
                 ColorRole.AGENT_TILE -> w(0.08f, 0.08f)
+                ColorRole.SPEAKER_CARD -> Color.White.copy(alpha = if (dark) 0.031f else 0.40f).toArgb()
+                ColorRole.SPEAKER_CARD_BORDER -> if (dark) Color.White.copy(alpha = 0.039f).toArgb() else Color.Black.copy(alpha = 0.09f).toArgb()
                 ColorRole.DIFF_ADD_WASH -> c(0x15803D, 0x34D399, 0.055f)
                 ColorRole.DIFF_DEL_WASH -> c(0xDC2626, 0xF87171, 0.055f)
                 ColorRole.DIFF_ADD_BAR -> c(0x15803D, 0x34D399, 0.55f)

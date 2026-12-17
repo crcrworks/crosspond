@@ -66,6 +66,10 @@ pub enum ColorRole {
     DangerWash,
     /// An error card's text and icon: a lighter red that reads on the wash.
     DangerSoft,
+    /// A speaker card's fill (desktop `surface.base`).
+    SpeakerCard,
+    /// A speaker card's hairline edge (desktop `border.subtle`).
+    SpeakerCardBorder,
 }
 
 /// Text decorations, painted relative to the run's baseline.
@@ -168,6 +172,16 @@ pub enum BoxStyle {
     Hairline,
 }
 
+/// Which corners a box rounds, and (for a hairline) which edges it strokes.
+/// Speaker-card slices use top/bottom/neither to continue across rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum BoxCorners {
+    All,
+    Top,
+    Bottom,
+    None,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct BoxPrim {
     pub x: f32,
@@ -179,9 +193,12 @@ pub struct BoxPrim {
     pub color: ColorRole,
     pub scroller: Option<u32>,
     /// For a formula's fills (rules, decoration lines): the UTF-16 offset of
-    /// its placeholder, so the streaming veil fades them with the formula's
+    /// its placeholder, so the streaming veil fades it with the formula's
     /// glyphs. `None`: painted with the row's settled boxes.
     pub start: Option<u32>,
+    /// Which corners the box rounds (and, for a hairline, which edges it
+    /// strokes). Card slices use top/bottom/neither to continue across rows.
+    pub corners: BoxCorners,
 }
 
 /// A tappable link region (one per fragment; multi-line links repeat).
@@ -334,6 +351,10 @@ impl DisplayBuilder {
     }
 
     pub fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: ColorRole) {
+        self.fill_corners(x, y, w, h, radius, BoxCorners::All, color);
+    }
+
+    pub fn fill_corners(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, corners: BoxCorners, color: ColorRole) {
         self.boxes.push(BoxPrim {
             x,
             y,
@@ -344,10 +365,15 @@ impl DisplayBuilder {
             color,
             scroller: self.scroller,
             start: None,
+            corners,
         });
     }
 
     pub fn hairline(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: ColorRole) {
+        self.hairline_corners(x, y, w, h, radius, BoxCorners::All, color);
+    }
+
+    pub fn hairline_corners(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, corners: BoxCorners, color: ColorRole) {
         self.boxes.push(BoxPrim {
             x,
             y,
@@ -358,7 +384,43 @@ impl DisplayBuilder {
             color,
             scroller: self.scroller,
             start: None,
+            corners,
         });
+    }
+
+    /// A speaker card slice's fill and hairline, inserted before boxes at
+    /// `at` so the card paints behind any content box it holds.
+    pub fn insert_card_chrome(
+        &mut self,
+        at: usize,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        corners: BoxCorners,
+        fill: ColorRole,
+        border: ColorRole,
+    ) {
+        let card = BoxPrim {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            style: BoxStyle::Fill,
+            color: fill,
+            scroller: None,
+            start: None,
+            corners,
+        };
+        let edge = BoxPrim {
+            style: BoxStyle::Hairline,
+            color: border,
+            ..card.clone()
+        };
+        let at = at.min(self.boxes.len());
+        self.boxes.splice(at..at, [card, edge]);
     }
 
     /// A formula with its baseline origin at (`x`, `y`), drawn at `scale`

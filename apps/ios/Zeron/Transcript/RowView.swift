@@ -174,6 +174,7 @@ final class RowView: UIView {
         case .visual: "row-visual"
         case .reply: "row-reply"
         case .botReply: "row-bot-reply"
+        case .speaker: "row-speaker"
         case .automation: "row-automation"
         case .backstage: "row-backstage"
         case .threadChip: "row-thread-chip"
