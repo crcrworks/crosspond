@@ -856,7 +856,13 @@ local function SidebarTabs(
 				end
 			end
 		end
-		tab_state:set("chats")
+		-- (An ordinary chat takes the Chats side; a chat not yet listed anywhere
+		-- — an empty bot chat made by a Dashboard's `+`, a new chat still on its
+		-- way — leaves the tab where it is rather than guessing.)
+		local ix = index:peek()
+		if ix.by_id[id] ~= nil or ix.archived[id] ~= nil then
+			tab_state:set("chats")
+		end
 	end)
 	-- What each side says while it is not the one showing: its unread total
 	-- (every row's count added up) and its most pressing state, in the
