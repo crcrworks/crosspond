@@ -269,6 +269,8 @@ function M.permission(item: any, permission: string): Line
 		return line(false, "split-columns", "plugins.words.permission.panel_tabs.title")
 	elseif permission == "pages.add" then
 		return line(false, "list", "plugins.words.permission.pages_add.title")
+	elseif permission == "widgets.add" then
+		return line(false, "widget", "plugins.words.permission.widgets_add.title")
 	elseif permission == "github" then
 		return line(false, "pull-request", "plugins.words.permission.github.title", "plugins.words.permission.github.detail")
 	elseif permission == "github.write" then

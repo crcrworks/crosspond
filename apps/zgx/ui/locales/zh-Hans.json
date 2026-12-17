@@ -4573,6 +4573,9 @@
         "pages_add": {
           "title": "向侧边栏添加页面"
         },
+        "widgets_add": {
+          "title": "向机器人的仪表盘添加组件"
+        },
         "github": {
           "title": "查看你在 GitHub 上的拉取请求",
           "detail": "通过你已登录的 GitHub CLI (gh) 查看。插件不会看到你的登录信息。"

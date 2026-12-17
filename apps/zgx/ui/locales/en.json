@@ -4543,6 +4543,9 @@
         "pages_add": {
           "title": "Add pages to the sidebar"
         },
+        "widgets_add": {
+          "title": "Add widgets to a bot's Dashboard"
+        },
         "github": {
           "title": "See your pull requests on GitHub",
           "detail": "Through the GitHub CLI you're signed in to (gh). The plugin never sees your login."
