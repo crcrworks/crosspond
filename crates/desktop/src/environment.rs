@@ -222,6 +222,10 @@ mkdir -p /tmp/crosspond-cargo-target
 cat > /usr/local/bin/crosspond-rustc-wrapper <<'WRAPPER'
 #!/bin/sh
 if command -v sccache >/dev/null 2>&1; then
+  # libkrun's TSI network answers a closed loopback port with EACCES instead of
+  # ECONNREFUSED, so sccache cannot auto-start its server on 127.0.0.1:4226.
+  # Start it explicitly; "Address in use" just means it is already up.
+  SCCACHE_IDLE_TIMEOUT=0 sccache --start-server >/dev/null 2>&1 || true
   exec sccache "$@"
 fi
 exec "$@"
@@ -257,6 +261,14 @@ if [ -d /cache ]; then
     rm -rf /var/cache/apk
   fi
   [ -e /var/cache/apk ] || ln -s /cache/apk /var/cache/apk
+  # sccache's client auto-starts its server only on ECONNREFUSED from
+  # 127.0.0.1:4226; libkrun's TSI network answers a closed loopback port with
+  # EACCES ("Permission denied (os error 13)"), so the server never starts.
+  # Start it here with no idle timeout, and let the wrapper retry if it is gone.
+  if command -v sccache >/dev/null 2>&1; then
+    SCCACHE_DIR=/cache/sccache SCCACHE_IDLE_TIMEOUT=0 sccache --start-server \
+      > /run/sccache.log 2>&1 || true
+  fi
 fi
 
 # A session bus (D-Bus needs a machine id, which a container lacks).
@@ -610,6 +622,103 @@ mod tests {
         assert!(
             START_SCRIPT.contains("exec \"$@\""),
             "without sccache the shim must exec rustc unchanged, never fail"
+        );
+    }
+
+    #[test]
+    fn the_start_script_prestarts_sccache_with_the_shared_cache() {
+        let cache = START_SCRIPT
+            .find("if [ -d /cache ]")
+            .expect("the cache block is present");
+        let start = START_SCRIPT
+            .find("SCCACHE_DIR=/cache/sccache SCCACHE_IDLE_TIMEOUT=0 sccache --start-server")
+            .expect("the server starts against the shared cache and never idles out");
+        assert!(
+            start > cache,
+            "the pre-start lives inside the cache-gated block, not on a base machine"
+        );
+        assert!(
+            START_SCRIPT.contains("command -v sccache"),
+            "the pre-start is skipped when sccache is not executable"
+        );
+    }
+
+    #[cfg(unix)]
+    fn wrapper_script() -> String {
+        let marker = "cat > /usr/local/bin/crosspond-rustc-wrapper <<'WRAPPER'\n";
+        let start = START_SCRIPT.find(marker).expect("wrapper heredoc") + marker.len();
+        let end = START_SCRIPT[start..]
+            .find("\nWRAPPER\n")
+            .expect("wrapper heredoc end")
+            + start;
+        START_SCRIPT[start..end].to_owned()
+    }
+
+    #[cfg(unix)]
+    fn write_executable(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_rustc_wrapper_starts_sccache_as_a_fallback_and_execs_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let log = dir.path().join("log");
+        write_executable(
+            &bin.join("sccache"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--start-server\" ]; then\n  echo \"start:$SCCACHE_IDLE_TIMEOUT\" >> \"{}\"\n  exit 2\nfi\necho \"run:$*\" >> \"{}\"\n",
+                log.display(),
+                log.display()
+            ),
+        );
+        let wrapper = dir.path().join("crosspond-rustc-wrapper");
+        write_executable(&wrapper, &wrapper_script());
+        let output = std::process::Command::new(&wrapper)
+            .args(["rustc", "--version"])
+            .env_clear()
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "a failed start (already running) must not stop the wrapper: {output:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "start:0\nrun:rustc --version\n",
+            "the shim tries the server with idle timeout 0, then runs sccache"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_rustc_wrapper_execs_rustc_unchanged_without_sccache() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let log = dir.path().join("log");
+        write_executable(
+            &bin.join("rustc"),
+            &format!("#!/bin/sh\necho \"rustc:$*\" >> \"{}\"\n", log.display()),
+        );
+        let wrapper = dir.path().join("crosspond-rustc-wrapper");
+        write_executable(&wrapper, &wrapper_script());
+        let output = std::process::Command::new(&wrapper)
+            .args(["rustc", "--crate-name", "x"])
+            .env_clear()
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "rustc:--crate-name x\n",
+            "without sccache the shim falls through to the plain compiler"
         );
     }
 
