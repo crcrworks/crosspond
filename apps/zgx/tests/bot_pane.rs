@@ -281,6 +281,9 @@ fn the_pane_s_settings_edit_the_bot_s_name_and_model() {
     let (mut app, calls) = pane_with_calls();
     app.click("#panel-bot-info-gear");
     app.frames(30);
+    // Groups start closed (issue #740): open Model for its picker.
+    app.click("#panel-bot-info-group-model");
+    app.frames(30);
     let tree = app.tree();
     // Its own model, in its picker (the binding's, in the picker's spelling),
     // and the effort that model declares.
@@ -348,7 +351,9 @@ fn the_pane_s_settings_edit_the_bot_s_name_and_model() {
     // (The effort it ran, still declared by the model picked.)
     assert_eq!(wrote[0]["reasoning"], "high");
 
-    // Its name, from the field beside it.
+    // Its name, from the field beside it (in Profile, also closed at first).
+    app.click("#panel-bot-info-group-profile");
+    app.frames(30);
     app.fill("role:textbox \"Name\"", "Adah");
     app.frames(5);
     app.click("#panel-bot-info-name-save");
@@ -502,6 +507,16 @@ fn a_settings_group_is_a_card_that_holds_its_open_content() {
     let mut app = pane();
     app.click("#panel-bot-info-gear");
     app.frames(30);
+    // Closed at first (issue #740): the card is its title row alone, and a
+    // click opens it. Folded again below, it comes back to this.
+    let shut = app.bounds("#panel-bot-info-group-profile-card");
+    assert!(
+        app.find("#panel-bot-info-group-profile-body").is_none(),
+        "a group started open: {}",
+        app.tree()
+    );
+    app.click("#panel-bot-info-group-profile");
+    app.frames(30);
     // A card per group, open: a title row, a hairline, and its content in
     // from the card's edge rather than nearly flush with it.
     let card = app.bounds("#panel-bot-info-group-profile-card");
@@ -527,7 +542,7 @@ fn a_settings_group_is_a_card_that_holds_its_open_content() {
     app.frames(30);
     let folded = app.bounds("#panel-bot-info-group-profile-card");
     assert!(
-        folded.height < card.height,
+        folded.height < card.height && folded.height <= shut.height + 2.,
         "a folded group is as tall as an open one: {folded:?} was {card:?}"
     );
     assert!(
@@ -621,6 +636,8 @@ fn the_pane_fits_its_least_width() {
         );
     }
 
+    app.click("#panel-bot-info-group-model");
+    app.frames(30);
     // The model picker in that width (issue #97: the composer's own): its chip
     // stands in the pane, and its panel — the picker's whole self, opened —
     // stays inside the window rather than running off the pane's edge.
@@ -683,6 +700,8 @@ fn the_pane_does_not_offer_a_model_s_own_options() {
     app.frames(30);
     app.click("#panel-bot-info-gear");
     app.frames(30);
+    app.click("#panel-bot-info-group-model");
+    app.frames(30);
     assert!(
         app.find("#panel-bot-info-model >> \"Fusion\"").is_some(),
         "the pane does not name the bot's model: {}",
@@ -717,6 +736,8 @@ fn the_pane_does_not_offer_a_model_s_own_options() {
 fn the_model_section_holds_the_bot_s_model_and_its_worker_together() {
     let mut app = pane();
     app.click("#panel-bot-info-gear");
+    app.frames(30);
+    app.click("#panel-bot-info-group-model");
     app.frames(30);
     let tree = app.tree();
     assert!(
@@ -757,6 +778,8 @@ fn a_refused_bot_binding_is_said_and_the_picker_reverts() {
     let (mut app, calls) = pane_with(true);
     app.click("#panel-bot-info-gear");
     app.frames(30);
+    app.click("#panel-bot-info-group-model");
+    app.frames(30);
     open_picker(&mut app, "#panel-bot-info-model");
     pick(&mut app, "#panel-bot-info-model", "Claude Code", "Sonnet 5");
     assert!(
@@ -794,6 +817,8 @@ fn the_settings_hold_the_thread_limits_and_each_one_says_whose_number_it_is() {
         "{}",
         app.tree()
     );
+    app.click("#panel-bot-info-group-limits");
+    app.frames(30);
     // There is no per-turn cap (issue #453): the row is gone, not disabled.
     assert!(
         app.find("#panel-bot-info-limits-per-turn").is_none(),
@@ -846,6 +871,8 @@ fn the_settings_hold_the_send_mode_and_say_whose_choice_it_is() {
         "{}",
         app.tree()
     );
+    app.click("#panel-bot-info-group-send-mode");
+    app.frames(30);
     assert!(
         app.find("#panel-bot-info-send-mode >> role:radiogroup")
             .is_some(),
@@ -907,6 +934,8 @@ fn the_settings_hold_per_bot_mcp_servers_and_zeron_tool_profile() {
         app.tree()
     );
 
+    app.click("#panel-bot-info-group-mcp");
+    app.frames(30);
     app.click("#panel-bot-info-mcp-notion >> role:switch");
     app.frames(20);
     assert!(
@@ -921,6 +950,8 @@ fn the_settings_hold_per_bot_mcp_servers_and_zeron_tool_profile() {
         serde_json::json!(["linear", "plugin-git", "notion"])
     );
 
+    app.click("#panel-bot-info-group-tools");
+    app.frames(30);
     app.click("#panel-bot-info-tool-plugins >> role:switch");
     app.frames(20);
     assert!(

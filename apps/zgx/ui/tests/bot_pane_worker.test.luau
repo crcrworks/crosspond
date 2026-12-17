@@ -19,6 +19,9 @@ test("a bot's Model card reads what its threads run, as a setting rather than an
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
+	-- Groups start closed (issue #740): open Model, which holds this part.
+	app:click("#panel-bot-info-group-model")
+	app:frames(30)
 	-- It stands in the Model card, under the Threads part, with no card of its own.
 	expect(app:has("#panel-bot-info-group-model-body")).to_be(true)
 	expect(app:has("#panel-bot-info-model-part-worker")).to_be(true)
@@ -43,6 +46,9 @@ test("the threads model and its read-only switch write that row, and nothing els
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
+	-- Groups start closed (issue #740): open Model, which holds this part.
+	app:click("#panel-bot-info-group-model")
+	app:frames(30)
 	-- The model its runs use: picked here, written on the bot's threads setting
 	-- (issue #639), not the bot's own model and not a subbot's.
 	app:click("#panel-bot-info-worker-model >> role:button")
@@ -62,6 +68,9 @@ test("a threads model already configured shows, and what its rows write stays af
 	app:resize(460, 1500)
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
+	app:frames(30)
+	-- Groups start closed (issue #740): open Model, which holds this part.
+	app:click("#panel-bot-info-group-model")
 	app:frames(30)
 	-- (The bug #371: the account's list holds no worker, so a pane that read
 	-- only that list showed nothing configured at all — the picker said the

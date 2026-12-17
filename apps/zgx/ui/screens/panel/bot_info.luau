@@ -422,12 +422,14 @@ end
 -- A settings group: its title row (a chevron, the title, a summary at its
 -- end) and, open, its rows under it — one card around both, split by a
 -- hairline at the title. Its open state is kept for the pane (per
--- conversation), so a group left open stays open.
+-- conversation), so a group left open stays open — but a group never
+-- touched starts closed (issue #740): the stack is ten groups long, and
+-- opening every body buries the headers it exists to be scanned by.
 local function group(chat: string, key: string, title: string, summary: () -> string, body: () -> Node, embedded: boolean?): Node
 	local k = `{chat}/{key}`
 	local function is_open(): boolean
 		local kept = open_groups:get()[k]
-		return kept == nil or kept
+		return kept == true
 	end
 	local contents = {
 		ui.button {
@@ -2342,8 +2344,8 @@ local function settings_groups(anchor: string, bot: sessions.Bot?, servers: { an
 				end
 				local mode = send_mode.resolved(b)
 				return if mode == "steer"
-					then locale.s("panel.bot_info.send_mode.steer"):get()
-					else locale.s("panel.bot_info.send_mode.queue"):get()
+					then locale.s("panel.bot_info.send_mode.steer")
+					else locale.s("panel.bot_info.send_mode.queue")
 			end, function(): Node
 				if bot == nil then
 					return nil

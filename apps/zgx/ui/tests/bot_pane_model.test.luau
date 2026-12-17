@@ -15,6 +15,13 @@ test("a bot's Model section has conversation, threads and workflow roles, each a
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
+	-- Every settings group starts closed (issue #740): only its header shows.
+	for _, key in { "profile", "model", "limits", "send-mode", "projects", "mcp", "tools", "skills", "memory", "automations" } do
+		expect(app:has(`#panel-bot-info-group-{key}`)).to_be(true)
+		expect(app:has(`#panel-bot-info-group-{key}-body`)).to_be(false)
+	end
+	app:click("#panel-bot-info-group-model")
+	app:frames(30)
 	expect(app:has("#panel-bot-info-group-model-body")).to_be(true)
 	-- The model the bot's own conversation runs, as the catalog names it.
 	expect(app:has('#panel-bot-info-model >> ~"Opus 4.5"')).to_be(true)
