@@ -408,16 +408,19 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              settle. Take a new snapshot after the page moves: an old ref is refused as stale. A password, \
              a payment or a confirmation is the person's. No JavaScript."
         }
+        // Shorter than the text it replaces, and naming `recipe`/`mounts`,
+        // because those fields (issue #572) left the compact declaration at
+        // 1724 bytes over the 1536 budget (issue #754): the schema skeleton
+        // alone is 989 bytes, so the words have ~547 to spend.
         super::desktop::DESKTOP => {
-            "A Linux GUI machine for this task (or thread), for what a shell cannot do: a browser \
-             login or OAuth flow, an installer, checking a layout. `start` boots one; it stays for \
-             the task. **Operate it through the accessibility tree, not by pixel**: `tree` lists \
-             roles, names, values, bounds, states; `find` gets one by `role`/`nameContains`; \
-             `activate`, `set_text`, `set_value`, `focus`, `scroll` act on its `id` and return it \
-             afterwards. `run` is a shell **inside** the machine; `key` reaches what the tree \
-             cannot; `click` at `x`/`y` is the last resort. `screenshot` only when the look itself \
-             is the question: one PNG, dearer than a tree line. `status`/`stop`; an idle machine \
-             stops itself. The only folder it sees is an explicit `worktree`."
+            "Linux GUI machine for this task/thread: browser login, installer, layout \
+             check. `start` boots it (a `recipe`; named `mounts`, `worktree`=/workspace \
+             rw - only host folders it sees) and keeps it for the task; `status`/`stop`; \
+             idle stops itself. Use the a11y tree, not pixels: `tree` lists \
+             roles/names/values/bounds/states, `find` gets one by `role`/`nameContains`; \
+             `activate`/`set_text`/`set_value`/`focus`/`scroll` act on `id`, return it. \
+             `run`: shell **inside**. `key`: key/chord. `click` x/y: last resort. \
+             `screenshot` only for looks."
         }
         super::SHOW_VISUAL => {
             "Show an interactive visual (chart, table, dashboard, diagram, simulation, 3D view) \
