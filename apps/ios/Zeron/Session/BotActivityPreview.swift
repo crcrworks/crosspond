@@ -8,7 +8,7 @@ import UIKit
 /// so this is how the layout is checked. `-bot-preview-tasks` /
 /// `-bot-preview-threads` open the tray on that tab, `-bot-preview-sheet`
 /// opens the first task's sheet, and `-bot-preview-offline` draws the host-away
-/// state.
+/// state in the tray.
 final class BotActivityPreviewController: UIViewController {
     private let strip = CompanionStrip()
     private let composer = ComposerBar()
@@ -50,18 +50,12 @@ final class BotActivityPreviewController: UIViewController {
         strip.translatesAutoresizingMaskIntoConstraints = false
         strip.onTasks = { [weak self] in self?.showTray(.tasks) }
         strip.onThreads = { [weak self] in self?.showTray(.threads) }
-        strip.onTap = { [weak self] section in
-            if section == .sideChats { Toast.show("Existing side chats stay here", in: self?.view.window) }
-        }
         var state = CompanionStrip.State()
         state.tasks = Self.tasks.count
         state.waitingTasks = Self.tasks.filter { $0.status == "waitingUser" }.count
         state.threads = Self.threads.count
         state.runningThreads = Self.threads.filter { $0.status == "running" }.count
         state.askingThreads = Self.threads.filter { $0.status == "awaitingInput" }.count
-        state.agents = 1
-        state.runningAgents = 1
-        state.hostOffline = offline
         strip.apply(state)
 
         composer.placeholder = "Message"

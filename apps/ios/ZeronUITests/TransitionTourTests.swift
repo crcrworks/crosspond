@@ -27,8 +27,12 @@ final class TransitionTourTests: XCTestCase {
         sleep(1)
         list.swipeDown(velocity: .slow)
         sleep(1)
-        // New-session sheet in and out.
-        app.buttons["new-session"].tap()
+        // New-session sheet in and out (opened from its route: the home
+        // footer's new-chat button is gone, issue #711).
+        app.terminate()
+        app.launchArguments = ["-demo", "-route", "new"]
+        app.launch()
+        XCTAssertTrue(app.navigationBars["New Session"].waitForExistence(timeout: 10))
         sleep(2)
         app.navigationBars["New Session"].buttons.firstMatch.tap()
         sleep(2)

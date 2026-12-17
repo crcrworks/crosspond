@@ -14,32 +14,15 @@ final class VoiceFlowTests: XCTestCase {
         return app
     }
 
-    /// Stage → transcript → back: the bottom bar's live voice button reopens the stage.
-    func testLiveStripReopensTheStageAfterTheTranscript() {
-        let app = launch(["-voice-stage"])
-        let stage = app.otherElements["voice-stage"]
-        XCTAssertTrue(stage.waitForExistence(timeout: 10))
-        app.buttons["voice-transcript"].tap()
-        XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
-        XCTAssertFalse(stage.exists)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        let strip = app.descendants(matching: .any)["voice-live"].firstMatch
-        XCTAssertTrue(strip.waitForExistence(timeout: 5))
-        strip.tap()
-        XCTAssertTrue(stage.waitForExistence(timeout: 5), "the live strip opens the call stage")
-    }
-
-    /// Minimizing the stage and tapping the live voice button brings it back.
-    func testLiveStripReopensAMinimizedStage() {
+    /// The home footer carries no voice button (issue #711): the call stage
+    /// still opens on its own, and minimizing leaves no live strip on home.
+    func testHomeFooterHasNoVoiceButton() {
         let app = launch(["-voice-stage"])
         let stage = app.otherElements["voice-stage"]
         XCTAssertTrue(stage.waitForExistence(timeout: 10))
         app.buttons["voice-minimize"].tap()
-        let strip = app.descendants(matching: .any)["voice-live"].firstMatch
-        XCTAssertTrue(strip.waitForExistence(timeout: 5))
-        sleep(1)
-        strip.tap()
-        XCTAssertTrue(stage.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["bottom-voice"].waitForExistence(timeout: 2))
+        XCTAssertFalse(app.buttons["voice-live"].exists)
     }
 
     /// Settings → Voice lists hosts and call tips; the voice is a pop-up menu.

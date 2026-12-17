@@ -202,7 +202,7 @@ final class BotActivityStore {
         Task { @MainActor [weak self] in
             // An old engine has no ledger to answer with, and a host that is
             // away answers with nothing: either way the last rows stand.
-            let tasks = try? await client.listTasks(deviceId: device, botId: botId, chatId: nil, open: true)
+            let tasks = try? await client.listTasks(deviceId: device, botId: botId, chatId: chatId, open: true)
             let threads = try? await client.listBotThreads(deviceId: device, botId: botId, chatId: chatId)
             let runs = try? await client.listWorkflowRuns(deviceId: device, chatId: chatId, active: true)
             guard let self else { return }

@@ -977,7 +977,10 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 				local why = if type(err) == "table" and err.message then tostring(err.message) else nil
 				notice:set({
 					tone = "danger",
-					text = if is_unsent and why then why else locale.s("chat.lane_tab.didnt_send"),
+					text = if why == "folder" then locale.s("chat.composer.folder_attachment")
+						elseif why == "too_large" then locale.s("chat.composer.attachment_too_large")
+						elseif is_unsent and why then why
+						else locale.s("chat.lane_tab.didnt_send"),
 					dismissable = true,
 				})
 			end

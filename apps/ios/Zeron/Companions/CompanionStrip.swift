@@ -1,9 +1,9 @@
 import UIKit
 
-/// Glass chips above the composer for what's working alongside the session
-/// — the bot's open tasks and child threads, "2 working" while subagents
-/// run, side chats, live terminals — each a tap from its tray / sheet
-/// (issue #674). Nothing shows when there's nothing alongside.
+/// Glass chips above the composer for this chat's work alongside it: the
+/// conversation's open Tasks and child Threads, each a tap from its tray
+/// (issue #674, issue #711). Only what belongs to this chat shows; nothing
+/// shows when there is nothing alongside.
 final class CompanionStrip: UIView {
     struct State: Equatable {
         /// A bot conversation's open tasks (the desktop's Tasks tray).
@@ -14,34 +14,16 @@ final class CompanionStrip: UIView {
         var runningThreads = 0
         /// Threads waiting on the person (`awaitingInput`).
         var askingThreads = 0
-        var agents = 0
-        var runningAgents = 0
-        /// Delegated subagents asking the person something.
-        var askingAgents = 0
-        var sideChats = 0
-        var terminals = 0
-        var liveTerminals = 0
-        /// The bot ledger's host is away: say so instead of reading as "all
-        /// done" when there is nothing else to show (issue #139, #674).
-        var hostOffline = false
 
-        var isEmpty: Bool {
-            tasks == 0 && threads == 0 && agents == 0 && sideChats == 0 && terminals == 0 && !hostOffline
-        }
+        var isEmpty: Bool { tasks == 0 && threads == 0 }
     }
 
     var onTasks: (() -> Void)?
     var onThreads: (() -> Void)?
-    var onOffline: (() -> Void)?
-    var onTap: ((CompanionsViewController.Section) -> Void)?
     private(set) var state = State()
     private let stack = UIStackView()
-    private let offline = CompanionChip()
     private let tasks = CompanionChip()
     private let threads = CompanionChip()
-    private let agents = CompanionChip()
-    private let sides = CompanionChip()
-    private let terminals = CompanionChip()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -55,15 +37,11 @@ final class CompanionStrip: UIView {
             stack.leadingAnchor.constraint(equalTo: leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
-        for (chip, id) in [(offline, "chip-host-offline"), (tasks, "chip-tasks"), (threads, "chip-threads"), (agents, "chip-agents"), (sides, "chip-side-chats"), (terminals, "chip-terminals")] {
+        for (chip, id) in [(tasks, "chip-tasks"), (threads, "chip-threads")] {
             chip.accessibilityIdentifier = id
             chip.isHidden = true
             stack.addArrangedSubview(chip)
         }
-        offline.addAction(UIAction { [weak self] _ in
-            UISelectionFeedbackGenerator().selectionChanged()
-            self?.onOffline?()
-        }, for: .touchUpInside)
         tasks.addAction(UIAction { [weak self] _ in
             UISelectionFeedbackGenerator().selectionChanged()
             self?.onTasks?()
@@ -72,12 +50,6 @@ final class CompanionStrip: UIView {
             UISelectionFeedbackGenerator().selectionChanged()
             self?.onThreads?()
         }, for: .touchUpInside)
-        for (chip, section) in [(agents, CompanionsViewController.Section.agents), (sides, .sideChats), (terminals, .terminals)] {
-            chip.addAction(UIAction { [weak self] _ in
-                UISelectionFeedbackGenerator().selectionChanged()
-                self?.onTap?(section)
-            }, for: .touchUpInside)
-        }
         setContentHuggingPriority(.required, for: .horizontal)
     }
 
@@ -86,14 +58,6 @@ final class CompanionStrip: UIView {
     func apply(_ s: State) {
         guard s != state else { return }
         state = s
-        offline.isHidden = !s.hostOffline
-        offline.configure(
-            glyph: .dot(Palette.warning),
-            symbol: nil,
-            text: "Host offline",
-            label: "Host offline — showing what was last read",
-            tint: Palette.warning
-        )
         tasks.isHidden = s.tasks == 0
         tasks.configure(
             glyph: s.waitingTasks > 0 ? .dot(Palette.warning) : nil,
@@ -112,23 +76,6 @@ final class CompanionStrip: UIView {
             text: "Threads \(s.threads)",
             label: "\(s.threads) thread\(s.threads == 1 ? "" : "s")" + (s.askingThreads > 0 ? ", \(s.askingThreads) waiting on you" : (s.runningThreads > 0 ? ", \(s.runningThreads) working" : "")),
             tint: s.askingThreads > 0 ? Palette.warning : nil
-        )
-        agents.isHidden = s.agents == 0
-        if s.askingAgents > 0 {
-            agents.configure(glyph: .dot(Palette.warning), symbol: "tool-bot", text: "\(s.askingAgents) need\(s.askingAgents == 1 ? "s" : "") you", label: "\(s.askingAgents) subagent\(s.askingAgents == 1 ? "" : "s") need\(s.askingAgents == 1 ? "s" : "") you", tint: Palette.warning)
-        } else if s.runningAgents > 0 {
-            agents.configure(glyph: .spinner, symbol: nil, text: "\(s.runningAgents) working", label: "\(s.runningAgents) subagents working")
-        } else {
-            agents.configure(glyph: nil, symbol: "tool-bot", text: "\(s.agents)", label: "\(s.agents) subagents")
-        }
-        sides.isHidden = s.sideChats == 0
-        sides.configure(glyph: nil, symbol: "bubble.left.and.bubble.right", text: "\(s.sideChats)", label: "\(s.sideChats) side chats")
-        terminals.isHidden = s.terminals == 0
-        terminals.configure(
-            glyph: s.liveTerminals > 0 ? .dot(StatusTone.done) : nil,
-            symbol: "apple.terminal",
-            text: "\(s.terminals)",
-            label: "\(s.terminals) terminals"
         )
     }
 }

@@ -430,20 +430,17 @@ final class SplitRootController: UISplitViewController, UISplitViewControllerDel
 /// The iPad sidebar: the phone's Sessions page in its own navigation stack
 /// (sections, folders, Archived push inside it), search in the bar, and
 /// the actions in a toolbar at the bottom: Settings and options on the
-/// left, new session on the right, within thumb reach.
+/// left, within thumb reach.
 final class SidebarViewController: UIViewController, UISearchResultsUpdating {
     private let app: AppModel
     private let list: SessionsViewController
     private let nav: UINavigationController
     private let search = UISearchController(searchResultsController: nil)
-    private var voiceBar: VoiceBarItem?
     /// A zero-size, invisible toolbar item: where it lands is the middle of
     /// the toolbar's row. iOS 26 draws the toolbar outside `nav.toolbar`
     /// (that view isn't even in the window), so the row can't be measured
     /// any other public way.
     private let toolbarProbe = UIView(frame: .zero)
-    private var voiceToken: AnyObject?
-    private var workspaceToken: AnyObject?
 
     var currentChatId: String? {
         get { list.currentChatId }
@@ -491,13 +488,6 @@ final class SidebarViewController: UIViewController, UISearchResultsUpdating {
         let options = UIBarButtonItem(image: UIImage(systemName: "ellipsis"), menu: list.optionsMenu())
         options.accessibilityIdentifier = "sessions-options"
         options.accessibilityLabel = "Options"
-        let compose = UIBarButtonItem(image: UIImage(systemName: "plus"), primaryAction: UIAction { [weak self] _ in
-            self?.router?.presentNewSession(prompt: nil)
-        })
-        compose.style = .prominent
-        compose.tintColor = Palette.accent
-        compose.accessibilityLabel = "New session"
-        compose.accessibilityIdentifier = "new-session"
         list.navigationItem.rightBarButtonItem = nil
         let hide = UIBarButtonItem(image: UIImage(systemName: "sidebar.left"), primaryAction: UIAction { [weak self] _ in
             (self?.splitViewController as? SplitRootController)?.setSidebarShown(false)
@@ -510,21 +500,8 @@ final class SidebarViewController: UIViewController, UISearchResultsUpdating {
         probe.hidesSharedBackground = true
         probe.sharesBackground = false
         probe.isAccessibilityElement = false
-        list.toolbarItems = [settings, options, .flexibleSpace(), probe, compose]
+        list.toolbarItems = [settings, options, .flexibleSpace(), probe]
         nav.isToolbarHidden = false
-        // Voice beside compose, once a host can run it.
-        let voiceBar = VoiceBarItem(app: app, host: self)
-        self.voiceBar = voiceBar
-        let syncVoice = { [weak self, weak voiceBar] in
-            guard let self, let voiceBar else { return }
-            let items = voiceBar.visible ? [settings, options, .flexibleSpace(), probe, voiceBar.item, compose] : [settings, options, .flexibleSpace(), probe, compose]
-            if self.list.toolbarItems?.count != items.count {
-                self.list.setToolbarItems(items, animated: self.view.window != nil)
-            }
-        }
-        voiceToken = app.voice.observe(syncVoice)
-        workspaceToken = app.observe(syncVoice)
-        syncVoice()
 
         // A hairline between the sidebar and the main column.
         let edge = UIView()

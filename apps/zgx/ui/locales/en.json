@@ -3706,6 +3706,8 @@
       "edit_conflict": "The queued message changed meanwhile: your edit wasn't saved",
       "edit_not_saved": "Your edit wasn't saved",
       "didnt_send": "Your message didn't send",
+      "folder_attachment": "Folders can't be attached — attach the files inside it.",
+      "attachment_too_large": "That file is larger than 24 MB.",
       "didnt_remove": "Couldn't remove that message",
       "starting_cloud": "Starting a Cloud machine…",
       "starting": "Starting the chat…",

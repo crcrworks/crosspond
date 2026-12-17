@@ -234,12 +234,15 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 if collapsible {
                     let working = botsHere.contains { $0.state == .working } || s.sessions.contains { $0.status == .working }
                     let asking = botsHere.contains { $0.needsYou } || s.sessions.contains { $0.status == .awaiting }
+                    // The Bots header has no running indicator (issue #711):
+                    // its rows already say what each bot is doing.
+                    let running: StatusGlyph.Kind? = s.id == "bots" || !working ? nil : .spinner
                     let state = SectionHeaderCell.State(
                         id: s.id,
                         title: header,
                         count: botsHere.isEmpty ? s.sessions.count : botsHere.count,
                         collapsed: isCollapsed(s.id),
-                        live: working ? .spinner : asking ? .dot(StatusTone.input) : nil
+                        live: running ?? (asking ? .dot(StatusTone.input) : nil)
                     )
                     if let old = headerStates[s.id], old != state { changed.append(.header(s.id)) }
                     headerStates[s.id] = state
@@ -437,8 +440,8 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     /// The `+` on a bot's home row (issue #595): one more conversation of that
     /// bot, then open it. The same `NewBotChat` the Dashboard's Conversations
     /// `+` calls (issue #180/#496); this is only the shortcut from the row.
-    /// The footer's New session is left alone: it makes a project session,
-    /// which is another object and another picker.
+    /// The home footer no longer carries New session (issue #711): it makes a
+    /// project session, which is another object and another picker.
     private func newBotConversation(_ id: String) {
         guard !makingBotConversations.contains(id),
               let bot = botRows[id] ?? app.bots.first(where: { $0.id == id }) else { return }
@@ -891,7 +894,7 @@ class SessionsViewController: SessionListController {
         case "recent" where app.frontPage.sessions.isEmpty:
             let foldersEmpty = app.frontPage.sectionSessions.values.allSatisfy(\.isEmpty)
             guard foldersEmpty, app.frontPage.projectGroups.isEmpty else { return nil }
-            return ("No chats yet", "Start one with New session.")
+            return ("No chats yet", "Chats started on a host show up here.")
         default:
             return nil
         }

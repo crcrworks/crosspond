@@ -139,12 +139,15 @@ final class SessionFlowTests: XCTestCase {
     }
 
     /// The bottom bar's Search filters the list in place; leaving search
-    /// brings the bar (and New session) back.
+    /// brings the bar back. The footer's new-chat and voice buttons are gone
+    /// (issue #711).
     func testBottomBarSearch() {
         let app = launch()
         XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
-        let compose = app.buttons["new-session"]
-        XCTAssertTrue(compose.waitForExistence(timeout: 5))
+        let settings = app.buttons["bottom-settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["new-session"].exists, "new chat stays off the footer")
+        XCTAssertFalse(app.buttons["bottom-voice"].exists, "voice stays off the footer")
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5), "search in the bottom bar")
         field.tap()
@@ -155,8 +158,8 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "bottom-bar-search")
         // The system's close button beside the field.
         app.buttons["close"].firstMatch.tap()
-        XCTAssertTrue(compose.waitForExistence(timeout: 5), "bar back after search")
-        XCTAssertTrue(compose.isHittable, "New session usable after search")
+        XCTAssertTrue(settings.waitForExistence(timeout: 5), "bar back after search")
+        XCTAssertTrue(settings.isHittable, "Settings usable after search")
     }
 
     /// Tapping a link in the transcript opens it (in-app Safari for web).
@@ -216,7 +219,7 @@ final class SessionFlowTests: XCTestCase {
         let app = launch(["-route", "chat:\(chatId)"])
         XCTAssertTrue(app.staticTexts["Couldn't open session. Try again."].waitForExistence(timeout: 10))
         XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["bottom-settings"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.scrollViews["transcript"].exists, "failed open must not present a conversation")
         XCTAssertFalse(app.staticTexts["Unavailable"].exists)
 
@@ -239,18 +242,18 @@ final class SessionFlowTests: XCTestCase {
         snapshot(app, "bottom-bar")
         app.buttons["bottom-settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["new-session"].exists, "the bar stays on the front page")
+        XCTAssertFalse(app.buttons["bottom-settings"].exists, "the bar stays on the front page")
         snapshot(app, "settings")
         app.navigationBars["Settings"].buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Sessions"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["bottom-settings"].waitForExistence(timeout: 5))
         // Regression: popping a screen that hides the bottom bar brought a
         // (hidden) tab bar back over the bottom bar on device.
         XCTAssertFalse(app.tabBars.firstMatch.exists, "no tab bar after Settings")
         app.cells["session-chat-cjk"].firstMatch.tap()
         XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.buttons["new-session"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["bottom-settings"].waitForExistence(timeout: 5))
         sleep(1)
         XCTAssertFalse(app.tabBars.firstMatch.exists, "no tab bar after a session")
         snapshot(app, "bottom-bar-after-pop")
@@ -384,11 +387,8 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertTrue(size.waitForExistence(timeout: 5))
     }
 
-    func testNewSessionFromAccessory() {
-        let app = launch()
-        let accessory = app.buttons["new-session"]
-        XCTAssertTrue(accessory.waitForExistence(timeout: 10))
-        accessory.tap()
+    func testNewSessionFromRoute() {
+        let app = launch(["-route", "new"])
         let input = app.textViews["composer-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         snapshot(app, "new-session")
@@ -559,15 +559,12 @@ final class SessionFlowTests: XCTestCase {
         XCTAssertFalse(chip.label.contains("Claude Code"), "chip shows a model, got \(chip.label)")
     }
 
-    /// Closing the new-session page keeps what was typed and the options
-    /// picked; sending clears the text for next time.
-    func testNewSessionRemembersDraftWhenClosed() {
-        let app = launch()
-        let accessory = app.buttons["new-session"]
-        XCTAssertTrue(accessory.waitForExistence(timeout: 10))
-        accessory.tap()
+    /// The new-session sheet still opens from its route and dismisses cleanly
+    /// now that the home footer's new-chat button is gone (issue #711).
+    func testNewSessionSheetClosesCleanly() {
+        let app = launch(["-route", "new"])
         let input = app.textViews["composer-input"]
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        XCTAssertTrue(input.waitForExistence(timeout: 10))
         input.typeText("Half-written idea")
         let effort = app.buttons["composer-chip-effort"]
         XCTAssertTrue(effort.waitForExistence(timeout: 5))
@@ -579,20 +576,8 @@ final class SessionFlowTests: XCTestCase {
         let top = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
         top.press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.98)))
         XCTAssertTrue(input.waitForNonExistence(timeout: 5), "sheet dismissed")
-
-        accessory.tap()
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
-        XCTAssertEqual(input.value as? String, "Half-written idea", "typed text comes back")
-        XCTAssertTrue(app.buttons["composer-chip-effort"].label.contains("Low"), "picked effort comes back")
-
-        // Sending uses it up: the next page starts empty.
-        app.buttons["composer-send"].tap()
-        XCTAssertTrue(app.scrollViews["transcript"].waitForExistence(timeout: 10))
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(accessory.waitForExistence(timeout: 5))
-        accessory.tap()
-        XCTAssertTrue(input.waitForExistence(timeout: 5))
-        XCTAssertNotEqual(input.value as? String, "Half-written idea")
+        XCTAssertTrue(app.buttons["bottom-settings"].waitForExistence(timeout: 5), "back on the home page")
+        XCTAssertFalse(app.buttons["new-session"].exists, "no footer new-chat button")
     }
 
     func testEffortPickerInNewSession() {
@@ -792,7 +777,7 @@ final class SessionFlowTests: XCTestCase {
         start.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)), withVelocity: .slow, thenHoldForDuration: 0.3)
         sleep(1)
         XCTAssertTrue(input.exists, "still on the session")
-        XCTAssertFalse(app.buttons["new-session"].isHittable, "no bottom bar over the session")
+        XCTAssertFalse(app.buttons["bottom-settings"].isHittable, "no bottom bar over the session")
         // The reply keeps streaming to completion.
         XCTAssertTrue(app.staticTexts.matching(identifier: "row-markdown").element(boundBy: 0).waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["Send message"].waitForExistence(timeout: 40), "turn settles (updates still arriving)")
@@ -832,9 +817,9 @@ final class SessionFlowTests: XCTestCase {
         app.buttons["Queue message"].tap()
         XCTAssertTrue(app.buttons["More queue actions"].waitForExistence(timeout: 5))
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        let accessory = app.buttons["new-session"]
-        XCTAssertTrue(accessory.waitForExistence(timeout: 5))
-        XCTAssertGreaterThan(accessory.frame.minY, app.windows.firstMatch.frame.height * 0.6, "accessory sits above the tab bar")
+        let settings = app.buttons["bottom-settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(settings.frame.minY, app.windows.firstMatch.frame.height * 0.6, "bottom bar sits above the tab bar")
         app.cells["session-chat-home"].firstMatch.tap()
         let more = app.buttons["More queue actions"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
