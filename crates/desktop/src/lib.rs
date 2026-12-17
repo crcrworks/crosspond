@@ -19,10 +19,12 @@ pub mod rfb;
 pub mod runtime;
 pub mod supervisor;
 
-pub use environment::{DesktopSettings, LaunchSpec};
+pub use environment::{
+    CacheDecl, DesktopSettings, EnvironmentRecipe, LaunchSpec, MountMode, NamedMount,
+};
 pub use image::{crop_and_shrink, image_block, to_png};
 pub use rfb::{Framebuffer, RfbClient};
 pub use runtime::{RuntimeStatus, VERSION as SMOLVM_VERSION};
 pub use supervisor::{
-    Desktop, DesktopError, LiveFrame, LiveSession, State, Supervisor, TICKET_TTL,
+    Desktop, DesktopError, LiveFrame, LiveSession, StartOptions, State, Supervisor, TICKET_TTL,
 };

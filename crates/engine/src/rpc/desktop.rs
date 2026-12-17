@@ -21,7 +21,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 use zeron_desktop::supervisor::DesktopError;
-use zeron_desktop::{Desktop, DesktopSettings, Supervisor};
+use zeron_desktop::{Desktop, DesktopSettings, NamedMount, StartOptions, Supervisor};
 use zeron_rpc::{RpcError, RpcReply, methods};
 
 use super::{EngineRpc, parse_params};
@@ -523,6 +523,13 @@ impl EngineRpc {
             /// An explicit folder to share with the machine, read-write.
             #[serde(default)]
             worktree: Option<String>,
+            /// A named environment recipe for this start (built-in or from
+            /// `desktop.json` `recipes`).
+            #[serde(default)]
+            recipe: Option<String>,
+            /// Named mounts for this start (host-backed `ro`/`rw` or scratch).
+            #[serde(default)]
+            mounts: Option<Vec<NamedMount>>,
             /// `run`: a shell command inside the machine.
             #[serde(default)]
             command: Option<String>,
@@ -547,7 +554,14 @@ impl EngineRpc {
                         .map_err(failed)?;
                 }
                 let machine = desktop
-                    .ensure(&owner, call.is_task.unwrap_or(is_task))
+                    .ensure_with(
+                        &owner,
+                        call.is_task.unwrap_or(is_task),
+                        StartOptions {
+                            recipe: call.recipe.clone(),
+                            mounts: call.mounts.clone().unwrap_or_default(),
+                        },
+                    )
                     .await
                     .map_err(failed)?;
                 let helper = desktop.probe_helper(&owner).await.ok();
@@ -732,6 +746,8 @@ mod tests {
             started_at: chrono::Utc::now(),
             last_used: None,
             worktree: None,
+            recipe: None,
+            mounts: Vec::new(),
         };
         let summary = machine.summary();
         assert_eq!(summary["state"], "ready");

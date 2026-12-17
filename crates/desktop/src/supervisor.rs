@@ -21,8 +21,10 @@
 //!   a login survives the round trip between implementation and review.
 //! - **Isolation is the VM boundary.** Nothing of `~/.zeron`, no SSH key, no
 //!   provider credential and no home folder is mounted. The only shares are the
-//!   helper directory (read-only, `/run/crosspond`) and, when a caller asks for
-//!   one, an explicit worktree.
+//!   helper directory (read-only, `/run/crosspond`), the dedicated cache and,
+//!   when a caller explicitly names them, named host mounts with their declared
+//!   `ro`/`rw` mode (the legacy `worktree` is one at `/workspace`). Scratch
+//!   mounts and per-mount scratch directories live only inside the guest.
 //! - **The display never leaves loopback.** `SMOLVM_VNC` binds `127.0.0.1`,
 //!   and the port a viewer or a screenshot uses is handed out by this module
 //!   under a short-lived ticket, so Crosspond's own authentication is the only
@@ -58,7 +60,8 @@ use tokio::sync::Mutex;
 
 use crate::environment::{
     CACHE_ENV, CACHE_MOUNT, DEFAULT_IMAGE, DesktopSettings, HELPER_BINARY, HELPER_MOUNT,
-    LaunchSpec, START_SCRIPT,
+    LaunchSpec, NamedMount, ResolvedRecipe, SCRATCH_ROOT, START_SCRIPT, WORKSPACE_MOUNT,
+    WORKTREE_MOUNT_NAME, resolve_recipe, validate_mounts,
 };
 use crate::rfb::{Framebuffer, RfbClient};
 use crate::runtime::RuntimeStatus;
@@ -118,9 +121,16 @@ pub struct Desktop {
     /// The last moment this machine was used (`ready`, a call, a screenshot).
     #[serde(skip)]
     pub last_used: Option<Instant>,
-    /// An explicit worktree shared with the machine, when one was asked for.
+    /// An explicit worktree shared with the machine, when one was asked for
+    /// (the compatibility name of the `worktree` mount at `/workspace`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    /// The named environment recipe this machine started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<String>,
+    /// Named mounts (host-backed and machine-local scratch) this machine has.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<NamedMount>,
 }
 
 impl Desktop {
@@ -135,6 +145,8 @@ impl Desktop {
             "helperVersion": self.helper_version,
             "startedAt": self.started_at,
             "worktree": self.worktree,
+            "recipe": self.recipe,
+            "mounts": self.mounts,
             "viewer": format!("127.0.0.1:{}", self.vnc_port),
         })
     }
@@ -159,6 +171,15 @@ impl DesktopError {
 
 type Result<T> = std::result::Result<T, DesktopError>;
 
+/// Per-start choices (issue #572): the named environment recipe and any named
+/// mounts requested for this start. Both are optional so the default start is
+/// exactly the pre-recipe behavior.
+#[derive(Debug, Clone, Default)]
+pub struct StartOptions {
+    pub recipe: Option<String>,
+    pub mounts: Vec<NamedMount>,
+}
+
 /// How smolvm is reached and what a machine is made of.
 pub struct Supervisor {
     settings: Mutex<DesktopSettings>,
@@ -172,10 +193,11 @@ pub struct Supervisor {
     /// Taken under `machines` while a machine is being started, so two calls
     /// for one owner do not boot two.
     starting: Mutex<()>,
-    /// Folders a caller named for an owner that has no machine yet (the engine
-    /// calls `share_worktree` before `ensure`), so the first start mounts it.
-    /// A folder named for a *running* machine is mounted live instead.
-    pending_worktrees: Mutex<HashMap<String, String>>,
+    /// Named mounts a caller asked for on an owner that has no machine yet
+    /// (from `share_mount`, `share_worktree`, or `ensure_with`), so the first
+    /// start mounts them. A mount named for a *running* machine is added live
+    /// instead.
+    pending_mounts: Mutex<HashMap<String, Vec<NamedMount>>>,
     /// Serializes cache garbage collection, which only runs while no machine is
     /// live (issue #572).
     cache_gc: Mutex<()>,
@@ -219,6 +241,9 @@ const DISPLAY_WAIT: Duration = Duration::from_secs(120);
 /// One display probe: connect, handshake and one frame. Longer than the RFB
 /// client's own IO timeout, so a slow guest still gets a full attempt.
 const DISPLAY_PROBE: Duration = Duration::from_secs(15);
+/// One recipe install/verify command inside a fresh guest. Long enough for an
+/// `apk add` or toolchain setup, bounded so a wedged step does not hold a start.
+const RECIPE_STEP_TIMEOUT: Duration = Duration::from_secs(600);
 
 struct Ticket {
     owner: String,
@@ -257,7 +282,7 @@ impl Supervisor {
             engine_id: engine_id.to_owned(),
             helper_dir: data_dir.join("desktop").join("helper"),
             machines: Mutex::new(HashMap::new()),
-            pending_worktrees: Mutex::new(HashMap::new()),
+            pending_mounts: Mutex::new(HashMap::new()),
             cache_gc: Mutex::new(()),
             starting: Mutex::new(()),
             tickets: Mutex::new(HashMap::new()),
@@ -283,6 +308,7 @@ impl Supervisor {
         // Refuse a cache that would expose the home or the data dir before it
         // is written down, rather than at the next start.
         crate::cache::resolve(&settings, &self.data_dir).map_err(DesktopError::refused)?;
+        settings.validate().map_err(DesktopError::refused)?;
         let bytes = serde_json::to_vec_pretty(&settings)
             .map_err(|err| DesktopError::Io(format!("settings are not JSON: {err}")))?;
         std::fs::write(DesktopSettings::path(&self.data_dir), bytes)
@@ -406,14 +432,47 @@ impl Supervisor {
         Ok(())
     }
 
-    /// The machine `owner` has, starting one if it has none.
+    /// The machine `owner` has, starting one if it has none. The pre-recipe
+    /// entry point: same as `ensure_with` with no recipe or mount override.
     pub async fn ensure(&self, owner: &str, is_task: bool) -> Result<Desktop> {
+        self.ensure_with(owner, is_task, StartOptions::default())
+            .await
+    }
+
+    /// The machine `owner` has, starting one with the given per-start recipe
+    /// and mounts if it has none (issue #572). A running machine keeps its
+    /// recipe; asking for another recipe is refused rather than silently
+    /// ignored. Mounts named for a running machine are added live.
+    pub async fn ensure_with(
+        &self,
+        owner: &str,
+        is_task: bool,
+        options: StartOptions,
+    ) -> Result<Desktop> {
+        let settings = self.settings().await;
+        let requested = options
+            .recipe
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let resolved = resolve_recipe(&settings, requested).map_err(DesktopError::refused)?;
+        for mount in &options.mounts {
+            self.share_mount(owner, mount).await?;
+        }
         // Bound before the `if let`, so the map's lock is released: `touch`
         // below takes it again, and a guard held by the scrutinee would
         // deadlock against it.
         let existing = self.machines.lock().await.get(owner).cloned();
         if let Some(machine) = existing {
             if machine.state == State::Ready {
+                if let Some(running) = machine.recipe.as_deref()
+                    && running != resolved.name
+                {
+                    return Err(DesktopError::refused(format!(
+                        "the GUI machine for {owner} is already running recipe `{running}`; stop it before starting it with `{}`",
+                        resolved.name
+                    )));
+                }
                 self.touch(owner).await;
                 return Ok(machine);
             }
@@ -433,14 +492,27 @@ impl Supervisor {
         if let Some(machine) = existing
             && machine.state == State::Ready
         {
+            if let Some(running) = machine.recipe.as_deref()
+                && running != resolved.name
+            {
+                return Err(DesktopError::refused(format!(
+                    "the GUI machine for {owner} is already running recipe `{running}`; stop it before starting it with `{}`",
+                    resolved.name
+                )));
+            }
             return Ok(machine);
         }
         self.evict_past_limit().await?;
-        let started = self.start(owner, is_task).await?;
+        let started = self.start(owner, is_task, &resolved).await?;
         Ok(started)
     }
 
-    async fn start(&self, owner: &str, is_task: bool) -> Result<Desktop> {
+    async fn start(
+        &self,
+        owner: &str,
+        is_task: bool,
+        resolved: &ResolvedRecipe,
+    ) -> Result<Desktop> {
         let settings = self.settings().await;
         let helper = self.helper_path();
         if !helper.is_file() {
@@ -484,6 +556,8 @@ impl Supervisor {
             started_at: chrono::Utc::now(),
             last_used: None,
             worktree: None,
+            recipe: Some(resolved.name.clone()),
+            mounts: Vec::new(),
         };
         self.machines
             .lock()
@@ -514,41 +588,78 @@ impl Supervisor {
             &program,
         );
         spec.vnc_port = slot;
+        spec.set_image(&resolved.image);
         // The inputs outlive the machine: package downloads and compiler caches
         // live in a host directory mounted read-write at `/cache`. Only public
-        // artifacts belong there; the worktree and its `target/` stay the
-        // machine's own (issue #572).
+        // artifacts belong there; the mounted workspaces and their `target/`
+        // stay the machine's own (issue #572).
         if let Some(cache) =
             crate::cache::resolve(&settings, &self.data_dir).map_err(DesktopError::refused)?
         {
             self.collect_cache(&cache, settings.cache_max_bytes).await;
+            for decl in &resolved.cache {
+                let dir = cache.join(decl.dir.trim().trim_matches('/'));
+                std::fs::create_dir_all(&dir).map_err(|err| {
+                    DesktopError::Io(format!(
+                        "can't create the recipe `{}` cache at {}: {err}",
+                        resolved.name,
+                        dir.display()
+                    ))
+                })?;
+            }
             let host = cache.display().to_string();
             spec.share(&host, CACHE_MOUNT);
         }
-        // Only a folder a caller explicitly named: the machine has no other
-        // view of this host. It may have been recorded on an earlier row (a
-        // restart) or named before the first start (`share_worktree` then
-        // `ensure`), so both are read.
-        let worktree = match self
-            .machines
-            .lock()
-            .await
-            .get(owner)
-            .and_then(|machine| machine.worktree.clone())
-        {
-            Some(worktree) => Some(worktree),
-            None => self.pending_worktrees.lock().await.get(owner).cloned(),
-        };
-        if let Some(worktree) = worktree.as_deref() {
-            spec.share(worktree, "/workspace");
+        // Only mounts a person or caller explicitly named — from settings,
+        // from a previous `share_mount`/`share_worktree` call, or from this
+        // start's options. Settings provide defaults; pending names replace a
+        // same-named default. Nothing else of the host is ever mounted.
+        let mut effective = settings.mounts.clone();
+        if let Some(pending) = self.pending_mounts.lock().await.get(owner).cloned() {
+            for mount in pending {
+                if let Some(at) = effective.iter().position(|m| m.name == mount.name) {
+                    effective[at] = mount;
+                } else {
+                    effective.push(mount);
+                }
+            }
+        }
+        validate_mounts(&effective).map_err(DesktopError::refused)?;
+        for mount in &mut effective {
+            if let Some(host) = mount.host.as_deref() {
+                let canonical = std::fs::canonicalize(host).map_err(|err| {
+                    DesktopError::refused(format!(
+                        "`{host}` (mount `{}`) is not a folder this engine can see: {err}",
+                        mount.name
+                    ))
+                })?;
+                if !canonical.is_dir() {
+                    return Err(DesktopError::refused(format!(
+                        "`{host}` (mount `{}`) is not a folder",
+                        mount.name
+                    )));
+                }
+                mount.host = Some(canonical.display().to_string());
+            }
+            spec.mount(mount);
         }
         machine.machine = spec.name.clone();
-        machine.worktree = worktree;
+        machine.mounts = effective.clone();
+        machine.worktree = effective
+            .iter()
+            .find(|mount| mount.name == WORKTREE_MOUNT_NAME)
+            .and_then(|mount| mount.host.clone());
         self.machines
             .lock()
             .await
             .insert(owner.to_owned(), machine.clone());
-        let outcome = self.launch(&spec, &settings).await;
+        let outcome = match self.launch(&spec, &settings).await {
+            Ok(()) => self.apply_recipe(owner, resolved, &effective).await,
+            Err(err) => Err(err),
+        };
+        if outcome.is_err() {
+            self.discard_machine(&spec.name).await;
+        }
         let mut machines = self.machines.lock().await;
         match outcome {
             Ok(()) => {
@@ -567,6 +678,63 @@ impl Supervisor {
                 Err(err)
             }
         }
+    }
+
+    /// Create the machine's machine-local scratch directories (the legacy cargo
+    /// target and a per-mount scratch under [`SCRATCH_ROOT`]), then run the
+    /// recipe's install and verify commands inside the guest. A failed command
+    /// fails the start, so a broken recipe never reaches the caller as ready.
+    async fn apply_recipe(
+        &self,
+        owner: &str,
+        recipe: &ResolvedRecipe,
+        mounts: &[NamedMount],
+    ) -> Result<()> {
+        let mut dirs = vec![
+            crate::environment::CARGO_TARGET_DIR.to_owned(),
+            SCRATCH_ROOT.to_owned(),
+        ];
+        for mount in mounts {
+            dirs.push(mount.scratch_dir());
+            if mount.is_scratch() {
+                dirs.push(mount.guest.clone());
+            }
+        }
+        dirs.sort();
+        dirs.dedup();
+        let quoted: Vec<String> = dirs
+            .iter()
+            .map(|dir| format!("'{}'", dir.replace('\'', "'\\''")))
+            .collect();
+        let mkdir = format!("mkdir -p {}", quoted.join(" "));
+        self.run(owner, &mkdir, Duration::from_secs(30))
+            .await
+            .map_err(|err| {
+                DesktopError::refused(format!(
+                    "could not prepare the machine's scratch directories: {err}"
+                ))
+            })?;
+        for command in &recipe.install {
+            self.run(owner, command, RECIPE_STEP_TIMEOUT)
+                .await
+                .map_err(|err| {
+                    DesktopError::refused(format!(
+                        "recipe `{}` install failed (`{command}`): {err}",
+                        recipe.name
+                    ))
+                })?;
+        }
+        for command in &recipe.verify {
+            self.run(owner, command, RECIPE_STEP_TIMEOUT)
+                .await
+                .map_err(|err| {
+                    DesktopError::refused(format!(
+                        "recipe `{}` verification failed (`{command}`): {err}",
+                        recipe.name
+                    ))
+                })?;
+        }
+        Ok(())
     }
 
     /// Create one machine and start it, waiting for its display.
@@ -831,8 +999,14 @@ impl Supervisor {
     /// the cache variables when a cache is mounted. The start script's own
     /// environment is not inherited by a fresh `machine exec`, so this is the
     /// only place the variables reach an agent's shell.
-    async fn guest_env(&self) -> Vec<(String, String)> {
+    async fn guest_env(&self, owner: &str) -> Vec<(String, String)> {
         let settings = self.settings().await;
+        let recipe_name = self
+            .machines
+            .lock()
+            .await
+            .get(owner)
+            .and_then(|machine| machine.recipe.clone());
         let mut env: Vec<(String, String)> = crate::environment::GUEST_ENV
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
@@ -843,6 +1017,11 @@ impl Supervisor {
                     .iter()
                     .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
             );
+            if let Ok(recipe) = resolve_recipe(&settings, recipe_name.as_deref())
+                && let Ok(extra) = recipe.cache_env()
+            {
+                env.extend(extra);
+            }
         }
         env
     }
@@ -1238,56 +1417,109 @@ impl Supervisor {
         Ok((port, crate::image::crop_and_shrink(&frame, crop, limit)))
     }
 
-    /// Share an explicit folder with a machine: the one thing of the person's
-    /// that is allowed inside, and only when a caller names it.
+    /// Share an explicit named mount with a machine (issue #572): a host folder
+    /// with its `ro`/`rw` mode, or a machine-local scratch directory when
+    /// `host` is absent.
     ///
-    /// Named before the machine exists (the engine resolves the folder from the
-    /// call, then starts), it is kept until the start mounts it with
-    /// `-v ...:rw`. Named for a machine already running, it is mounted now
-    /// (`smolvm machine mount add`), so the answer is true of the machine the
-    /// caller is looking at rather than only of its next start. Nothing else of
-    /// the host — no home, no keys, no credentials — is ever mounted.
-    pub async fn share_worktree(&self, owner: &str, path: &str) -> Result<()> {
-        let canonical = std::fs::canonicalize(path).map_err(|err| {
-            DesktopError::refused(format!(
-                "`{path}` is not a folder this engine can see: {err}"
-            ))
-        })?;
-        let canonical = canonical.display().to_string();
+    /// Named before the machine exists (a caller names it before the start),
+    /// it is kept until the start mounts it. Named for a machine already
+    /// running, it is added live (`smolvm machine mount add` for a host share,
+    /// `mkdir` for scratch), so the answer is true of the machine the caller
+    /// is looking at rather than only of its next start. Nothing else of the
+    /// host — no home, no keys, no credentials — is ever mounted.
+    pub async fn share_mount(&self, owner: &str, mount: &NamedMount) -> Result<()> {
+        validate_mounts(std::slice::from_ref(mount)).map_err(DesktopError::refused)?;
+        let mut resolved = mount.clone();
+        if let Some(host) = mount.host.as_deref() {
+            let canonical = std::fs::canonicalize(host).map_err(|err| {
+                DesktopError::refused(format!(
+                    "`{host}` is not a folder this engine can see: {err}"
+                ))
+            })?;
+            if !canonical.is_dir() {
+                return Err(DesktopError::refused(format!(
+                    "`{host}` is not a folder this engine can see"
+                )));
+            }
+            resolved.host = Some(canonical.display().to_string());
+        }
         let running = {
             let mut machines = self.machines.lock().await;
             match machines.get_mut(owner) {
-                Some(machine) if machine.state == State::Ready => Some(machine.machine.clone()),
+                Some(machine) if machine.state == State::Ready => {
+                    if let Some(existing) = machine.mounts.iter().find(|m| m.name == resolved.name)
+                    {
+                        if existing == &resolved {
+                            return Ok(());
+                        }
+                        return Err(DesktopError::refused(format!(
+                            "mount `{}` is already on the GUI machine for {owner}",
+                            resolved.name
+                        )));
+                    }
+                    Some(machine.machine.clone())
+                }
                 Some(machine) => {
-                    machine.worktree = Some(canonical.clone());
+                    replace_mount(&mut machine.mounts, resolved.clone());
+                    sync_worktree(machine);
                     None
                 }
                 None => None,
             }
         };
-        self.pending_worktrees
-            .lock()
-            .await
-            .insert(owner.to_owned(), canonical.clone());
+        self.register_pending_mount(owner, resolved.clone()).await;
         let Some(machine) = running else {
             return Ok(());
         };
         // A live mount lasts until the machine stops; `start` mounts it again
-        // from the recorded folder, so a restart does not lose it.
-        self.run_smolvm(&[
-            "machine",
-            "mount",
-            "add",
-            "--name",
-            &machine,
-            "--volume",
-            &format!("{canonical}:/workspace"),
-        ])
-        .await?;
+        // from the recorded mounts, so a restart does not lose it.
+        if let Some(host) = resolved.host.as_deref() {
+            self.run_smolvm(&[
+                "machine",
+                "mount",
+                "add",
+                "--name",
+                &machine,
+                "--volume",
+                &format!("{host}:{}:{}", resolved.guest, resolved.mode.as_str()),
+            ])
+            .await?;
+        } else {
+            let cmd = format!(
+                "mkdir -p '{}' '{}'",
+                resolved.guest.replace('\'', "'\\''"),
+                resolved.scratch_dir().replace('\'', "'\\''")
+            );
+            self.run(owner, &cmd, Duration::from_secs(30))
+                .await
+                .map_err(|err| {
+                    DesktopError::refused(format!(
+                        "could not create scratch mount `{}` at {}: {err}",
+                        resolved.name, resolved.guest
+                    ))
+                })?;
+        }
         if let Some(machine) = self.machines.lock().await.get_mut(owner) {
-            machine.worktree = Some(canonical);
+            replace_mount(&mut machine.mounts, resolved);
+            sync_worktree(machine);
         }
         Ok(())
+    }
+
+    async fn register_pending_mount(&self, owner: &str, mount: NamedMount) {
+        let mut pending = self.pending_mounts.lock().await;
+        let mounts = pending.entry(owner.to_owned()).or_default();
+        replace_mount(mounts, mount);
+    }
+
+    /// The compatibility worktree share: a mount named `worktree` at
+    /// `/workspace`, read-write.
+    pub async fn share_worktree(&self, owner: &str, path: &str) -> Result<()> {
+        self.share_mount(
+            owner,
+            &NamedMount::rw(WORKTREE_MOUNT_NAME, path, WORKSPACE_MOUNT),
+        )
+        .await
     }
 
     /// A keystroke, typed text or a click, through the host's RFB session.
@@ -1426,7 +1658,7 @@ impl Supervisor {
             "--".to_owned(),
             "env".to_owned(),
         ];
-        let env = self.guest_env().await;
+        let env = self.guest_env(owner).await;
         args.extend(env.iter().map(|(key, value)| format!("{key}={value}")));
         args.push(format!("{HELPER_MOUNT}/{HELPER_BINARY}"));
         args.push(argument);
@@ -1465,7 +1697,7 @@ impl Supervisor {
             "--".to_owned(),
             "env".to_owned(),
         ];
-        let env = self.guest_env().await;
+        let env = self.guest_env(owner).await;
         args.extend(env.iter().map(|(key, value)| format!("{key}={value}")));
         args.push("/bin/sh".to_owned());
         args.push("-c".to_owned());
@@ -1700,6 +1932,22 @@ impl Supervisor {
         self.display_wait
             .store(display.as_secs().max(1), Ordering::Relaxed);
     }
+}
+
+fn replace_mount(mounts: &mut Vec<NamedMount>, mount: NamedMount) {
+    if let Some(at) = mounts.iter().position(|m| m.name == mount.name) {
+        mounts[at] = mount;
+    } else {
+        mounts.push(mount);
+    }
+}
+
+fn sync_worktree(machine: &mut Desktop) {
+    machine.worktree = machine
+        .mounts
+        .iter()
+        .find(|mount| mount.name == WORKTREE_MOUNT_NAME)
+        .and_then(|mount| mount.host.clone());
 }
 
 /// What one live update carries: a rectangle of RGBA pixels the viewer blits
