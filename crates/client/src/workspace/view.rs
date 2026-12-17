@@ -94,6 +94,12 @@ pub struct SessionRow {
     pub time_label: String,
     pub created_at_ms: i64,
     pub unseen: bool,
+    /// How many of its messages the person has not read, as the host engine
+    /// counted them on the chat row. Missing on older peers reads as 0.
+    pub unread_count: u32,
+    /// Subagents of this chat streaming now, staleness-gated like
+    /// [`SessionRow::indicator`] (45s): a row past the window counts none.
+    pub running_subagents: u32,
     pub archived: bool,
     pub pinned: bool,
     pub section_id: Option<String>,
@@ -577,6 +583,8 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.time_label.hash(&mut h);
     row.created_at_ms.hash(&mut h);
     row.unseen.hash(&mut h);
+    row.unread_count.hash(&mut h);
+    row.running_subagents.hash(&mut h);
     row.archived.hash(&mut h);
     row.pinned.hash(&mut h);
     row.section_id.hash(&mut h);
@@ -754,6 +762,8 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         time_label: relative_time_label(sort_key(chat).timestamp_millis(), now_ms),
         created_at_ms: chat.created_at.timestamp_millis(),
         unseen: zeron_proto::view::has_unseen_activity(chat, session),
+        unread_count: chat.unread_count,
+        running_subagents: zeron_proto::view::running_subagents(session, cx.now),
         archived: chat.archived,
         pinned: rc.pinned.contains(chat.id.as_str()),
         section_id: rc.section_of.get(chat.id.as_str()).map(|s| (*s).to_owned()),
@@ -1212,6 +1222,53 @@ mod tests {
             .collect();
         assert_eq!(conversations, ["chat-ada", "chat-ada-2"]);
         assert!(snapshot.bot_conversations("nobody").is_empty());
+    }
+
+    #[test]
+    fn rows_carry_unread_count_and_fresh_running_subagents() {
+        let now = "2026-12-16T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let fresh = now - chrono::Duration::seconds(10);
+        let stale = now - chrono::Duration::seconds(60);
+        let state = |updated_at: DateTime<Utc>| -> WorkspaceState {
+            serde_json::from_value(serde_json::json!({
+                "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
+                "spaces": [],
+                "chats": [
+                    {"id": "chat-1", "deviceId": "mac", "title": "Work", "archived": false,
+                     "createdAt": "2026-12-15T00:00:00Z", "unreadCount": 3}
+                ],
+                "sessions": [
+                    {"chatId": "chat-1", "deviceId": "mac", "status": "working",
+                     "startedAt": updated_at, "updatedAt": updated_at, "runningSubagents": 2}
+                ]
+            }))
+            .unwrap()
+        };
+        let derive = |state: &WorkspaceState| {
+            super::derive(
+                state,
+                None,
+                &DeriveContext {
+                    self_device_id: "phone",
+                    now,
+                    presence: &HashMap::new(),
+                    change_requests: &[],
+                    send_states: &HashMap::new(),
+                    synced: true,
+                    previous: None,
+                },
+            )
+        };
+        let snapshot = derive(&state(fresh));
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(row.unread_count, 3);
+        assert_eq!(row.running_subagents, 2);
+
+        // A session row nobody refreshed inside the 45s window counts none.
+        let snapshot = derive(&state(stale));
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(row.unread_count, 3, "unread is the engine's persisted count");
+        assert_eq!(row.running_subagents, 0);
     }
 
     #[test]

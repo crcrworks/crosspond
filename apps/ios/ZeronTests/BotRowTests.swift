@@ -155,10 +155,13 @@ final class BotRowTests: XCTestCase {
     }
 
     /// The main conversation's row reads what is happening: its own state,
-    /// and how many threads it is running underneath it.
-    func testMainConversationRowCarriesItsStateAndThreads() {
+    /// unread count, and how many subagents are running underneath it.
+    func testMainConversationRowCarriesItsStateAndCounts() {
         let chats = [
-            chat("chat_main", userChat: true, main: true, activity: BotActivity(working: true, lastActivity: 10)),
+            chat(
+                "chat_main", userChat: true, main: true,
+                activity: BotActivity(working: true, lastActivity: 10, unreadCount: 3, runningSubagents: 2)
+            ),
             chat("chat_thread", thread: true, parent: "chat_main", activity: BotActivity(working: true, lastActivity: 20)),
         ]
         let row = BotRows.row(input(), chats: chats)
@@ -166,7 +169,9 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(main?.id, "chat_main")
         XCTAssertEqual(main?.state, .working)
         XCTAssertEqual(main?.stateLabel, "Working")
-        XCTAssertEqual(main?.subline, "zeron @ MacBook Pro · 1 thread")
+        XCTAssertEqual(main?.subline, "zeron @ MacBook Pro")
+        XCTAssertEqual(main?.unreadCount, 3)
+        XCTAssertEqual(main?.runningSubagents, 2)
     }
 
     /// Newest first, then by id: the same rule the Chats list uses, so no
@@ -191,13 +196,15 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(failed.children.first?.state, .failed)
         XCTAssertEqual(failed.children.first?.badge, .failed(1))
 
-        let unseen = BotRows.row(input(), chats: [chat("chat_seen", userChat: true, activity: BotActivity(unseen: true))])
+        let unseen = BotRows.row(input(), chats: [chat("chat_seen", userChat: true, activity: BotActivity(unseen: true, unreadCount: 4))])
         XCTAssertEqual(unseen.children.first?.state, .idle)
-        XCTAssertEqual(unseen.children.first?.badge, .unread(1))
+        XCTAssertNil(unseen.children.first?.badge, "unread is the count pill's news, not a status badge")
+        XCTAssertEqual(unseen.children.first?.unreadCount, 4)
 
-        let running = BotRows.row(input(), chats: [chat("chat_run", userChat: true, activity: BotActivity(working: true))])
+        let running = BotRows.row(input(), chats: [chat("chat_run", userChat: true, activity: BotActivity(working: true, runningSubagents: 2))])
         XCTAssertEqual(running.children.first?.state, .working)
         XCTAssertNil(running.children.first?.badge)
+        XCTAssertEqual(running.children.first?.runningSubagents, 2)
 
         // A chat can carry both a question and a failure: the count shows the
         // failure, so a failed chat cannot hide behind a question (the
@@ -206,14 +213,16 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(both.children.first?.badge, .failed(1))
     }
 
-    /// Its second line names where it runs and the chats reporting to it that
-    /// are at work — the count the row model already has.
-    func testChildSublineNamesHostAndThreads() {
+    /// Its second line names where it runs; running subagents are a pill, not
+    /// a suffix on the subline (G5).
+    func testChildSublineNamesHostAndRunningSubagentsAreACount() {
         let chats = [
-            chat("chat_second", userChat: true, activity: BotActivity(lastActivity: 10)),
+            chat("chat_second", userChat: true, activity: BotActivity(lastActivity: 10, runningSubagents: 1)),
             chat("chat_sub", thread: true, parent: "chat_second", activity: BotActivity(working: true)),
         ]
-        XCTAssertEqual(BotRows.row(input(), chats: chats).children.first?.subline, "zeron @ MacBook Pro · 1 thread")
+        let child = BotRows.row(input(), chats: chats).children.first
+        XCTAssertEqual(child?.subline, "zeron @ MacBook Pro")
+        XCTAssertEqual(child?.runningSubagents, 1)
         XCTAssertEqual(BotRows.row(input(), chats: [chat("chat_second", userChat: true)]).children.first?.subline, "zeron @ MacBook Pro")
     }
 
@@ -221,11 +230,17 @@ final class BotRowTests: XCTestCase {
     /// says it cannot be reached, and the second line is when it was last
     /// known.
     func testOfflineHostChildrenClaimNothing() {
-        let chats = [chat("chat_second", userChat: true, activity: BotActivity(needsInput: true, lastActivity: 10), time: "2h")]
+        let chats = [chat(
+            "chat_second", userChat: true,
+            activity: BotActivity(needsInput: true, lastActivity: 10, unreadCount: 5, runningSubagents: 2),
+            time: "2h"
+        )]
         let row = BotRows.row(input(online: false), chats: chats)
         let child = row.children.first
         XCTAssertEqual(child?.state, .offline)
         XCTAssertNil(child?.badge)
+        XCTAssertEqual(child?.unreadCount, 0)
+        XCTAssertEqual(child?.runningSubagents, 0)
         XCTAssertEqual(child?.subline, "2h")
         XCTAssertEqual(child?.stateLabel, "Offline")
     }
@@ -356,6 +371,76 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(cell.chatIcon.accessibilityIdentifier, "bot-chat-icon")
         XCTAssertGreaterThanOrEqual(cell.chatIcon.frame.minX, BotChildCell.branchX + 9.0)
         XCTAssertLessThan(cell.chatIcon.frame.maxX, cell.bounds.width)
+    }
+
+    // MARK: Count pills (G5)
+
+    /// A bot child row draws its unread count and running subagents as pills,
+    /// each with its own accessible wording, and hides either at zero.
+    func testBotChildRowDrawsUnreadAndSubagentPills() {
+        let cell = BotChildCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotChildCell.height))
+        let main = chat(
+            "chat_main", userChat: true, main: true,
+            activity: BotActivity(working: true, lastActivity: 10, unreadCount: 3, runningSubagents: 2)
+        )
+        let vm = BotRows.row(input(), chats: [main]).children[0]
+        cell.configure(vm, last: true)
+        cell.layoutIfNeeded()
+        XCTAssertFalse(cell.unreadPill.isHidden)
+        XCTAssertEqual(cell.unreadPill.shownText, "3")
+        XCTAssertEqual(cell.unreadPill.accessibilityLabel, "3 unread messages")
+        XCTAssertFalse(cell.subagentsPill.isHidden)
+        XCTAssertEqual(cell.subagentsPill.shownText, "2")
+        XCTAssertEqual(cell.subagentsPill.accessibilityLabel, "2 subagents running")
+        XCTAssertTrue(cell.contentView.bounds.contains(cell.unreadPill.frame))
+        XCTAssertTrue(cell.contentView.bounds.contains(cell.subagentsPill.frame))
+        XCTAssertLessThanOrEqual(cell.subagentsPill.frame.maxX, cell.contentView.bounds.width)
+        XCTAssertLessThanOrEqual(cell.unreadPill.frame.maxX, cell.subagentsPill.frame.minX)
+
+        let quiet = chat("chat_quiet", userChat: true)
+        cell.configure(BotRows.row(input(), chats: [quiet]).children[0], last: true)
+        XCTAssertTrue(cell.unreadPill.isHidden)
+        XCTAssertTrue(cell.subagentsPill.isHidden)
+    }
+
+    /// An ordinary session row shows the same pills, capped at 99+.
+    func testSessionCellDrawsUnreadAndSubagentPills() {
+        let vm = SessionRowVM(
+            id: "chat-1",
+            title: "Chat",
+            projectName: "Project",
+            hasProject: true,
+            colorIndex: 0,
+            harness: "claude-code",
+            branch: nil,
+            pr: nil,
+            prNumber: nil,
+            status: .working,
+            timeLabel: "now",
+            unseen: false,
+            unreadCount: 120,
+            runningSubagents: 2,
+            pinned: false,
+            sendFailed: false
+        )
+        let cell = SessionCell(frame: CGRect(x: 0, y: 0, width: 390, height: SessionCell.height))
+        cell.configure(vm)
+        cell.layoutIfNeeded()
+        XCTAssertFalse(cell.unreadPill.isHidden)
+        XCTAssertEqual(cell.unreadPill.shownText, "99+")
+        XCTAssertEqual(cell.unreadPill.accessibilityLabel, "120 unread messages")
+        XCTAssertFalse(cell.subagentsPill.isHidden)
+        XCTAssertEqual(cell.subagentsPill.shownText, "2")
+        XCTAssertTrue(cell.contentView.bounds.contains(cell.unreadPill.frame))
+        XCTAssertTrue(cell.contentView.bounds.contains(cell.subagentsPill.frame))
+        XCTAssertLessThanOrEqual(cell.unreadPill.frame.maxX, cell.subagentsPill.frame.minX)
+
+        var quiet = vm
+        quiet.unreadCount = 0
+        quiet.runningSubagents = 0
+        cell.configure(quiet)
+        XCTAssertTrue(cell.unreadPill.isHidden)
+        XCTAssertTrue(cell.subagentsPill.isHidden)
     }
 
     // MARK: Words

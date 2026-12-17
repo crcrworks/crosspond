@@ -14284,6 +14284,16 @@ public struct SessionRow: Equatable, Hashable {
     public var timeLabel: String
     public var createdAtMs: Int64
     public var unseen: Bool
+    /**
+     * How many of its messages the person has not read, as the host engine
+     * counted them on the chat row.
+     */
+    public var unreadCount: UInt32
+    /**
+     * Subagents of this chat streaming now (45s staleness-gated, like
+     * `indicator`).
+     */
+    public var runningSubagents: UInt32
     public var archived: Bool
     public var pinned: Bool
     public var sectionId: String?
@@ -14386,7 +14396,15 @@ public struct SessionRow: Equatable, Hashable {
          */workingSinceMs: Int64?, lastActivityMs: Int64, 
         /**
          * `now` / `34m` / `4h` / `2d` at derive time.
-         */timeLabel: String, createdAtMs: Int64, unseen: Bool, archived: Bool, pinned: Bool, sectionId: String?, pullRequest: PullRequest?, 
+         */timeLabel: String, createdAtMs: Int64, unseen: Bool, 
+        /**
+         * How many of its messages the person has not read, as the host engine
+         * counted them on the chat row.
+         */unreadCount: UInt32, 
+        /**
+         * Subagents of this chat streaming now (45s staleness-gated, like
+         * `indicator`).
+         */runningSubagents: UInt32, archived: Bool, pinned: Bool, sectionId: String?, pullRequest: PullRequest?, 
         /**
          * Oldest unadopted send from this device (open sessions only).
          */sendState: SendState?, parentChatId: String?, 
@@ -14462,6 +14480,8 @@ public struct SessionRow: Equatable, Hashable {
         self.timeLabel = timeLabel
         self.createdAtMs = createdAtMs
         self.unseen = unseen
+        self.unreadCount = unreadCount
+        self.runningSubagents = runningSubagents
         self.archived = archived
         self.pinned = pinned
         self.sectionId = sectionId
@@ -14522,6 +14542,8 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 timeLabel: FfiConverterString.read(from: &buf), 
                 createdAtMs: FfiConverterInt64.read(from: &buf), 
                 unseen: FfiConverterBool.read(from: &buf), 
+                unreadCount: FfiConverterUInt32.read(from: &buf), 
+                runningSubagents: FfiConverterUInt32.read(from: &buf), 
                 archived: FfiConverterBool.read(from: &buf), 
                 pinned: FfiConverterBool.read(from: &buf), 
                 sectionId: FfiConverterOptionString.read(from: &buf), 
@@ -14568,6 +14590,8 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterString.write(value.timeLabel, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
         FfiConverterBool.write(value.unseen, into: &buf)
+        FfiConverterUInt32.write(value.unreadCount, into: &buf)
+        FfiConverterUInt32.write(value.runningSubagents, into: &buf)
         FfiConverterBool.write(value.archived, into: &buf)
         FfiConverterBool.write(value.pinned, into: &buf)
         FfiConverterOptionString.write(value.sectionId, into: &buf)

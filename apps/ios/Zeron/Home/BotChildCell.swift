@@ -4,12 +4,12 @@ import UIKit
 /// under the bot's own row (issue #227, ADR 0045): indented by 28pt with a
 /// hairline branch from the bot's avatar, a chat-round icon at its lead (the
 /// desktop bot chat row's `chat-round-line`, issue #651), two lines — its
-/// title and where it runs (and the threads it has under way) — and, at the
-/// trailing edge, what it is doing and the one count that needs the person.
+/// title and where it runs — and, at the trailing edge, what it is doing and
+/// the pills for unread messages and running subagents (G5).
 ///
 ///   [AT]  Atlas  @atlas ··················· Input
-///    │    [bubble] Audit #141 の残り ········· (1)
-///    └            zeron @ MacBook Pro · 1 thread
+///    │    [bubble] Audit #141 の残り ······ (1) [3] [⧉ 2]
+///    └            zeron @ MacBook Pro
 ///
 /// Laid out by hand like `BotCell` and `SessionCell` (fixed height, no Auto
 /// Layout solving), so a bot's tree costs the same to scroll as the chats
@@ -30,6 +30,8 @@ final class BotChildCell: UICollectionViewListCell {
     private let state = UILabel()
     private let glyph = StatusGlyph()
     private let badge = BotBadgeView()
+    let unreadPill = CountPillView(style: .unread)
+    let subagentsPill = CountPillView(style: .subagents)
     private var vm: BotChildRowVM?
     /// The session open beside this list (iPad sidebar): drawn as current.
     var isCurrent = false { didSet { if isCurrent != oldValue { setNeedsUpdateConfiguration() } } }
@@ -50,7 +52,7 @@ final class BotChildCell: UICollectionViewListCell {
         chatIcon.contentMode = .center
         chatIcon.isAccessibilityElement = false
         chatIcon.accessibilityIdentifier = "bot-chat-icon"
-        for v in [branch, chatIcon, title, subline, state, glyph, badge] as [UIView] { contentView.addSubview(v) }
+        for v in [branch, chatIcon, title, subline, state, glyph, badge, unreadPill, subagentsPill] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
@@ -116,12 +118,21 @@ final class BotChildCell: UICollectionViewListCell {
         } else {
             badge.isHidden = true
         }
+        unreadPill.configure(count: vm.unreadCount)
+        subagentsPill.configure(count: vm.runningSubagents)
         // An offline host's chats step back like its bot's row: last words,
         // nothing that reads as live.
         let dim: CGFloat = vm.state == .offline ? 0.5 : 1
-        [chatIcon, title, subline, state, glyph, badge].forEach { $0.alpha = dim }
+        [chatIcon, title, subline, state, glyph, badge, unreadPill, subagentsPill].forEach { $0.alpha = dim }
 
-        accessibilityLabel = [vm.title, vm.subline, corner.word, vm.badge.map { "\($0.count)" }]
+        accessibilityLabel = [
+            vm.title,
+            vm.subline,
+            corner.word,
+            vm.badge.map { "\($0.count)" },
+            unreadPill.isHidden ? nil : unreadPill.accessibilityLabel,
+            subagentsPill.isHidden ? nil : subagentsPill.accessibilityLabel,
+        ]
             .compactMap { $0 }.joined(separator: ", ")
         accessibilityIdentifier = "bot-chat-\(vm.id)"
         setNeedsLayout()
@@ -145,37 +156,42 @@ final class BotChildCell: UICollectionViewListCell {
         let top = ((b.height - blockH) / 2).rounded()
 
         // The trailing column keeps the row's far edge at its own width: the
-        // state line above, the one badge below.
+        // state line above, the pills below (unread, running subagents, and
+        // the attention badge when one applies).
         let stateH = (15 * k).rounded()
-        let badgeSide = (20 * k).rounded()
+        let pillH = (20 * k).rounded()
+        let pillGap = (4 * k).rounded()
         let stateWidth = ceil(state.sizeThatFits(CGSize(width: 160, height: stateH)).width)
         let glyphSide = glyph.isHidden ? 0 : (12 * k).rounded()
-        var column = stateWidth + glyphSide + (glyph.isHidden ? 0 : 5)
-        if !badge.isHidden { column = max(column, ceil(badge.intrinsicContentSize.width)) }
-        let columnX = b.width - right - column
-        let badgeTop = top + titleH + (subH - badgeSide) / 2
+        let topWidth = stateWidth + glyphSide + (glyph.isHidden ? 0 : 5)
+        let topX = b.width - right - topWidth
         let stateY = top
 
         if glyph.isHidden {
-            state.frame = CGRect(x: columnX, y: stateY + (stateH - state.font.lineHeight) / 2, width: stateWidth, height: stateH)
+            state.frame = CGRect(x: topX, y: stateY + (stateH - state.font.lineHeight) / 2, width: stateWidth, height: stateH)
         } else {
-            glyph.frame = CGRect(x: columnX, y: stateY + (stateH - glyphSide) / 2, width: glyphSide, height: glyphSide)
+            glyph.frame = CGRect(x: topX, y: stateY + (stateH - glyphSide) / 2, width: glyphSide, height: glyphSide)
             state.frame = CGRect(x: glyph.frame.maxX + 5, y: stateY + (stateH - state.font.lineHeight) / 2, width: stateWidth, height: stateH)
         }
-        if !badge.isHidden {
-            let w = ceil(badge.intrinsicContentSize.width)
-            badge.frame = CGRect(x: b.width - right - w, y: badgeTop, width: w, height: badgeSide)
+        let pillY = top + titleH + (subH - pillH) / 2
+        var pillX = b.width - right
+        var bottomLeft = pillX
+        for pill in [subagentsPill, unreadPill, badge] as [UIView] where !pill.isHidden {
+            let w = ceil(pill.intrinsicContentSize.width)
+            pill.frame = CGRect(x: pillX - w, y: pillY, width: w, height: pillH)
+            bottomLeft = pill.frame.minX
+            pillX = pill.frame.minX - pillGap
         }
         chatIcon.frame = CGRect(x: textX, y: top + ((blockH - iconSide) / 2).rounded(), width: iconSide, height: iconSide)
-        let textRight = columnX - 10
+        let textRight = min(topX, bottomLeft) - 10
         title.frame = CGRect(x: labelX, y: top, width: max(0, textRight - labelX), height: titleH)
         subline.frame = CGRect(x: labelX, y: top + titleH, width: max(0, textRight - labelX), height: subH)
     }
 }
 
-/// The one count at a chat row's far edge: a pill, tinted by what it counts
-/// (a question in the accent, a failure in danger, unseen and running calm).
-/// A bot's own row has none (issue #585): the count is the chat's.
+/// The attention badge at a bot chat row's far edge: a question in the
+/// accent, a failure in danger. Unread messages and running subagents have
+/// their own `CountPillView`s (G5). A bot's own row has none (issue #585).
 final class BotBadgeView: UIView {
     private let label = UILabel()
     private var size: CGFloat = 11.5
@@ -202,14 +218,6 @@ final class BotBadgeView: UIView {
             backgroundColor = Palette.danger.withAlphaComponent(0.18)
             label.textColor = Palette.danger
             label.font = Fonts.ui(.sansBold, size)
-        case .unread:
-            backgroundColor = Palette.controlFill
-            label.textColor = Palette.text
-            label.font = Fonts.ui(.sansBold, size)
-        case .running:
-            backgroundColor = Palette.controlFill
-            label.textColor = Palette.secondary
-            label.font = Fonts.ui(.sansMedium, size)
         }
     }
 
