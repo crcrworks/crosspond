@@ -495,6 +495,10 @@ fn the_next_chat_shortcuts_step_a_bots_chats_too() {
     w.press("cmd+1");
     assert_eq!(w.route(), "/session/a1", "⌘1 is the list's first");
     // Folded, the bots' rows show nowhere: the step goes by the list alone.
+    // (The ordinary chat opened above moved the sidebar to Chats; Bots is a
+    // click back.)
+    w.app.click("#sidebar-tabs >> role:radio \"Bots\"");
+    w.app.frames(30);
     w.app.click("#sidebar-bots >> role:button \"Bots\"");
     w.app.frames(40);
     w.press("cmd+5");
