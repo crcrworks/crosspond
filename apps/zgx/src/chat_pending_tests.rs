@@ -76,6 +76,71 @@ fn messages(view: &View) -> Json {
 }
 
 #[test]
+fn a_folder_attachment_is_not_left_as_an_unsendable_failed_prompt() {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let app = TestApp::new(|runtime| {
+        ScriptHost::new(
+            runtime,
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/activity_fixture.luau"),
+        )
+    });
+    let view = Rc::new(View {
+        session: app.host.shared("test.session", Value::Nil),
+        messages: app.host.shared("test.messages", Value::Nil),
+        draft: app.host.shared("test.draft", Value::Nil),
+        rpc: RefCell::default(),
+        open: RefCell::default(),
+        pending: RefCell::default(),
+        subagents: app.host.shared("test.subagents", Value::Nil),
+        generation: Cell::new(0),
+        snapshot: Cell::new(false),
+    });
+    CHATS.with(|chats| {
+        chats.made("new-chat", json!({ "id": "new-chat", "config": { "harness": "codex" } }));
+    });
+    view.open_chat(Some("new-chat".into()));
+    let folder = tempfile::tempdir().unwrap();
+    let sender = view.clone();
+    let future = sender.send(Value::record([
+        ("session", Value::from("new-chat")),
+        ("message_id", Value::from("folder-message")),
+        ("text", Value::from("look at this folder")),
+        ("fresh", Value::Bool(false)),
+        (
+            "attachments",
+            Value::List(
+                vec![Value::record([
+                    ("path", Value::from(folder.path().to_str().unwrap())),
+                    ("name", Value::from("svg")),
+                ])]
+                .into(),
+            ),
+        ),
+    ]));
+    let waker = std::task::Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    let outcome = loop {
+        if let std::task::Poll::Ready(outcome) = future.as_mut().poll(&mut cx) {
+            break outcome;
+        }
+        std::thread::park_timeout(std::time::Duration::from_millis(5));
+    };
+    println!("outcome={outcome:?} rows={}", messages(&view));
+    assert_eq!(outcome, Err("folder"), "a folder should be refused by name, not as a generic failed upload");
+    assert!(
+        !messages(&view).as_array().unwrap().iter().any(|m| m["waiting"] == "failed"),
+        "a folder must not leave a Not delivered — send again row: {}",
+        messages(&view)
+    );
+}
+
+#[test]
 fn first_prompt_survives_switching_chats_before_the_engine_saves_it() {
     let (_app, view, _sending) = pending_chat();
     let original = messages(&view);

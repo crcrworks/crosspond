@@ -3736,6 +3736,8 @@
       "edit_conflict": "队列中的消息已更改：你的编辑未保存",
       "edit_not_saved": "你的编辑未保存",
       "didnt_send": "消息未发送",
+      "folder_attachment": "无法附加文件夹——请附加其中的文件。",
+      "attachment_too_large": "该文件超过 24 MB。",
       "didnt_remove": "无法移除这条消息",
       "starting_cloud": "正在启动 Cloud 设备…",
       "starting": "正在开始对话…",

@@ -1245,7 +1245,11 @@ local function Composer(): Node
 						end
 					end
 				end, function(e: any)
-					own_notice:set { tone = "danger", key = "chat.composer.didnt_send", dismissable = true }
+					local why = if type(e) == "table" and e.message then tostring(e.message) else nil
+					local key = if why == "folder" then "chat.composer.folder_attachment"
+						elseif why == "too_large" then "chat.composer.attachment_too_large"
+						else "chat.composer.didnt_send"
+					own_notice:set { tone = "danger", key = key, dismissable = true }
 					if shared.text:peek() == "" then
 						ComposerAtoms.apply(shared.text, shared.atoms, if #raw_atoms > 0 then raw_draft else text_out, raw_atoms)
 					end
