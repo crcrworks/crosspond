@@ -3582,6 +3582,7 @@
     "ran": "已运行",
     "deleted": "已删除",
     "waiting": "等待中",
+    "due_now": "即将运行",
     "in": "{age}后",
     "blocked_why": "受阻：引擎重启后仍在准备，准备好之前不会触发。",
     "held_why": "你不在时暂挂。你下次说话后它会继续。",
@@ -3606,7 +3607,8 @@
       "last_run": "上次运行",
       "run_ran": "已运行",
       "run_failed": "失败",
-      "no_runs": "还没运行过"
+      "no_runs": "还没运行过",
+      "next_due_now": "{at}（即将运行）"
     },
     "card": {
       "made": "{name} 会唤醒 {bot}",

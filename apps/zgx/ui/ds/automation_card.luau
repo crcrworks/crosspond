@@ -2,11 +2,11 @@
 -- `MessagePart::Automation`): what fires when, for which bot, and — when the
 -- person has acted on it — that it is paused or has run.
 --
--- Not a bubble: nobody in this conversation wrote it, so the row is set like an
--- automation's own line (an icon, the name, the trigger in words) with the two
--- things the person does from here: pause/resume and delete. Both act on the
--- engine's row (the card carries its id), so the card in the conversation and
--- the row in the right sidebar are one thing, never two copies.
+-- Not a bubble: nobody in this conversation wrote it, so the row is a quiet
+-- bordered card of its own (an icon, the name, the trigger in words) with the
+-- two things the person does from here: pause/resume and delete. Both act on
+-- the engine's row (the card carries its id), so the card in the conversation
+-- and the row in the right sidebar are one thing, never two copies.
 --
 -- `AutomationCard { m }`, where `m` is the transcript row this draws (`role =
 -- "automation"`, `m.automation = { id, bot, name, trigger, card }`, and
@@ -67,6 +67,7 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 			return actionable_row()
 		end
 		return ui.row {
+			w_full = true,
 			gap = "$space.1",
 			items = "center",
 			ui.button {
@@ -75,7 +76,8 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 				px = "$space.2",
 				py = ui.raw(1, "a compact card action beside the card's text"),
 				bg = "#00000000",
-				hover = { bg = "$hover" },
+				color = "$text.secondary",
+				hover = { bg = "$hover", color = "$text.primary" },
 				focus = control.ring,
 				cursor = "pointer",
 				on_click = function()
@@ -84,7 +86,7 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 				ui.row {
 					items = "center",
 					gap = "$zeron.space.tight",
-					Icon { name = if paused then "action-play" else "stop", size = 12 },
+					Icon { name = if paused then "action-play" else "pause", size = 12 },
 					ui.text {
 						function(): string
 							return if paused
@@ -102,7 +104,8 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 				px = "$space.2",
 				py = ui.raw(1, "a compact card action beside the card's text"),
 				bg = "#00000000",
-				hover = { bg = "$hover" },
+				color = "$text.secondary",
+				hover = { bg = "$hover", color = "$text.primary" },
 				focus = control.ring,
 				cursor = "pointer",
 				on_click = function()
@@ -132,9 +135,17 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 		class = "message message-automation",
 		provide = { message = props.m.id },
 		w_full = true,
+		items = "start",
 		gap = "$space.2",
-		py = "$space.2",
+		px = "$space.4",
+		py = "$space.3",
+		rounded = "$radius.lg",
+		bg = "$surface.base",
+		border = 1,
+		border_color = "$border.subtle",
 		ui.row {
+			w_full = true,
+			min_w = 0,
 			selectable = false,
 			items = "center",
 			gap = "$space.2",
@@ -144,6 +155,8 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 					return row().name or "automation"
 				end,
 				literal = true,
+				grow = 1,
+				min_w = 0,
 				truncate = true,
 				text_size = "$font.size.sm",
 				weight = "$font.weight.medium",
@@ -161,6 +174,7 @@ return ui.component(function(props: { m: Message, footer: (() -> Node)? }): Node
 					end
 					return locale.s("automations.active")
 				end,
+				shrink = 0,
 				text_size = "$font.size.xs",
 				color = "$text.tertiary",
 			},

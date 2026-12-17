@@ -3552,6 +3552,7 @@
     "ran": "Ran",
     "deleted": "Deleted",
     "waiting": "Waiting",
+    "due_now": "due now",
     "in": "in {age}",
     "blocked_why": "Blocked: the engine is still settling after a restart, so nothing fires until it is ready.",
     "held_why": "Held while you are away. It fires again the next time you write.",
@@ -3576,7 +3577,8 @@
       "last_run": "Last run",
       "run_ran": "Ran",
       "run_failed": "Failed",
-      "no_runs": "Hasn't run yet"
+      "no_runs": "Hasn't run yet",
+      "next_due_now": "{at} (due now)"
     },
     "card": {
       "made": "{name} will wake {bot}",

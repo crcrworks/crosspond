@@ -2848,6 +2848,18 @@ ui.command {
 	end,
 }
 ui.command {
+	id = "fixture.automation_due",
+	title = "Fixture: automations due now",
+	run = function()
+		local automations = require("@account/automations")
+		local at = os.time()
+		automations.seed("umi", {
+			{ id = "a2", bot = "umi", name = "Due reminder", trigger = "Once at 09:00", status = "active", paused = false, keepRunning = false, next = at + 20, lastAt = 0 },
+			{ id = "a3", bot = "umi", name = "Overdue reminder", trigger = "Once at 08:00", status = "active", paused = false, keepRunning = false, next = at - 120, lastAt = 0 },
+		})
+	end,
+}
+ui.command {
 	id = "fixture.usage_unpriced",
 	title = "Fixture: usage with no cost estimate",
 	run = function()

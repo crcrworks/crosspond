@@ -143,8 +143,12 @@ impl Trigger {
                 }
             }
             Self::Once { at, timezone } => {
-                let zone = timezone.clone().unwrap_or_else(|| "UTC".to_string());
-                format!("once on {} ({zone})", at.format("%Y-%m-%d %H:%M"))
+                let zone_name = timezone.as_deref().unwrap_or("UTC");
+                let local = match zone_name.parse::<chrono_tz::Tz>() {
+                    Ok(zone) => at.with_timezone(&zone),
+                    Err(_) => at.with_timezone(&chrono_tz::UTC),
+                };
+                format!("once on {} ({zone_name})", local.format("%Y-%m-%d %H:%M"))
             }
             Self::Event { source, filters } => {
                 let source = source.as_deref().unwrap_or("an event");
@@ -376,6 +380,23 @@ mod tests {
         };
         assert_eq!(event.summary(), "when mail: from contains ada");
         assert_eq!(event.kind(), TriggerKind::Event);
+        // A one-shot's moment is shown in the zone it was configured in,
+        // not in UTC.
+        let at = DateTime::parse_from_rfc3339("2026-11-30T23:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let tokyo = Trigger::Once {
+            at,
+            timezone: Some("Asia/Tokyo".into()),
+        };
+        assert_eq!(tokyo.summary(), "once on 2026-12-01 08:00 (Asia/Tokyo)");
+        let utc = Trigger::Once { at, timezone: None };
+        assert_eq!(utc.summary(), "once on 2026-11-30 23:00 (UTC)");
+        let unknown = Trigger::Once {
+            at,
+            timezone: Some("Nowhere/Here".into()),
+        };
+        assert_eq!(unknown.summary(), "once on 2026-11-30 23:00 (Nowhere/Here)");
     }
 
     #[test]
