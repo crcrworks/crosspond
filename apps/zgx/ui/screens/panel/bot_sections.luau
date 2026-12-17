@@ -264,15 +264,23 @@ function M.thread_row(prefix: string, t: BotThreadsStore.Thread, opening: (child
 			ui.row {
 				gap = "$zeron.space.tight",
 				items = "center",
-				ui.text {
-					function(): string
-						return thread_identity(t)
-					end,
-					shrink = 0,
-					text_size = SUB,
-					color = "$text.tertiary",
-				},
-				ui.text { "·", text_size = SUB, color = "$text.tertiary" },
+				-- (A collaboration is not the host bot's own work: its row names
+				-- no host, as `bot_threads`/`bot_info` already read it.)
+				ui.show(function(): boolean
+					return t.kind ~= "collaboration"
+				end, ui.row {
+					gap = "$zeron.space.tight",
+					items = "center",
+					ui.text {
+						function(): string
+							return thread_identity(t)
+						end,
+						shrink = 0,
+						text_size = SUB,
+						color = "$text.tertiary",
+					},
+					ui.text { "·", text_size = SUB, color = "$text.tertiary" },
+				}),
 				ui.text {
 					function(): string
 						return thread_when(t)

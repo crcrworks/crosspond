@@ -128,6 +128,9 @@ export type WaitingOn = { id: string, kind: string, label: string, chat: string?
 export type Child = {
 	id: string,
 	parent: string,
+	-- The bot this chat belongs to (its host, for a child chat): with
+	-- `subbot`, who its words are (issue #717).
+	bot: string?,
 	title: string,
 	device: string,
 	status: string?,

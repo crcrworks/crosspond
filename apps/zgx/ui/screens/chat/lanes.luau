@@ -261,12 +261,6 @@ function M.child_ref(chat: string): string
 	return CHILD .. chat
 end
 
--- One child chat as a row reads it, from the chat's own status and the
--- thread's reading (a chat the engine still holds a thread open for is at
--- work even before its row says so). `nil` when the chat is not below this
--- conversation. Both surfaces that list a thread use it -- the tray for the
--- loose ones, the task strip for a task's (issue #424) -- so a thread's Stop
--- and its ask read the same on either.
 -- What a child chat's row says under its title: its identity (the subbot it
 -- runs as, or the parent bot when it names no subbot — issue #717/#639), and
 -- what it runs on where that isn't the one it was started from.
@@ -283,6 +277,12 @@ local function child_detail(c: any): string?
 	return if #parts > 0 then table.concat(parts, " · ") else nil
 end
 
+-- One child chat as a row reads it, from the chat's own status and the
+-- thread's reading (a chat the engine still holds a thread open for is at
+-- work even before its row says so). `nil` when the chat is not below this
+-- conversation. Both surfaces that list a thread use it -- the tray for the
+-- loose ones, the task strip for a task's (issue #424) -- so a thread's Stop
+-- and its ask read the same on either.
 function M.child_row(session: string?, chat: string): any
 	for _, c in sessions.descendants(session) do
 		if c.id == chat then

@@ -63,25 +63,27 @@ return ui.component(function(props: Props): Node
 		local said = speaker().name
 		return if said and said ~= "" then said else locale.s("ds.speaker_card.a_bot")
 	end
-	local function provided(): { [string]: string }
-		local ids: { [string]: string } = {}
-		if props.id then
-			ids.message = props.id
-		end
-		local id = speaker().id
-		if id and id ~= "" then
-			ids.speaker = id
-		end
-		return ids
-	end
 	return ui.column {
 		role = "article",
-		label = if props.label
-			then props.label()
-			else locale.t("ds.speaker_card.label", { name = name() }),
+		-- (Both reactive: a subbot catalog that loads after this card was built
+		-- renames it in place — its aria label and the speaker it provides
+		-- follow `speaker()` instead of freezing at build time, issue #717.)
+		label = function(): string
+			if props.label then
+				local said = props.label()
+				return if type(said) == "string" then said else (said :: Message):get()
+			end
+			return locale.s("ds.speaker_card.label", { name = name() })
+		end,
 		hook = props.hook or "chat.message.speaker",
 		class = props.class or "message message-bot-speech",
-		provide = provided(),
+		provide = {
+			message = props.id,
+			speaker = ui.computed(function(): string?
+				local id = speaker().id
+				return if id and id ~= "" then id else nil
+			end),
+		},
 		w_full = true,
 		items = "start",
 		gap = "$space.2",

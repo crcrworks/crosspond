@@ -3160,7 +3160,6 @@ local function Transcript(props: Props): Node
 			end
 			return nil
 		end
-		local says = says_now
 		-- The threads this reply's turn started (issue #234, #256): a chip each,
 		-- at the foot of the bot's own message. The work is the bot's, so the
 		-- chip stands where it announced the thread, never on the prompt it
@@ -3399,12 +3398,12 @@ local function Transcript(props: Props): Node
 					-- In a collaboration thread the entry itself names the member
 					-- whose turn it was (issue #159): the chat's bot is only the
 					-- host, so a row's own speaker wins over the conversation's.
-					elseif says ~= nil then ui.column {
+					elseif says_now() ~= nil then ui.column {
 						w_full = true,
 						reference(),
 						answered(),
 						SpeakerCard {
-						speaker = says :: Speaker,
+						speaker = says_now,
 						id = m.id,
 						-- (Still a reply to a plugin's selector: the card is what a
 						-- reply is now.)

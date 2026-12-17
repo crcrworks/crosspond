@@ -948,7 +948,13 @@ fn bot_thread_row(t: &Json) -> Value {
             Value::from(t["threadId"].as_str().unwrap_or_default()),
         ),
         ("bot", Value::from(t["botId"].as_str().unwrap_or_default())),
-        ("subbot", opt("subbotId")),
+        // (As `thread_identity` reads a chat: an empty id and a legacy
+        // `worker` alias — `worker` itself or `<botId>:worker`, which is the
+        // bot itself — name no subbot.)
+        (
+            "subbot",
+            thread_identity(t).map_or(Value::Nil, |s| Value::from(s.as_str())),
+        ),
         (
             "chat",
             Value::from(t["childChatId"].as_str().unwrap_or_default()),
@@ -4089,6 +4095,22 @@ mod tests {
             "updatedAt": "2026-12-01T10:01:00Z"
         }));
         assert!(matches!(plain.field("subbot"), Some(Value::Nil)), "an unnamed thread names no subbot");
+        // An empty id and every legacy `worker` spelling (`worker`, any case,
+        // or `<botId>:worker`) are the bot itself: no subbot, as
+        // `thread_identity` reads a chat.
+        for aliased in ["", "worker", "Worker", "ada:worker"] {
+            let legacy = super::bot_thread_row(&serde_json::json!({
+                "threadId": "t3", "botId": "ada", "parentChatId": "c1",
+                "parentTurnId": "u1", "childChatId": "k3", "deviceId": "mac",
+                "title": "Legacy", "brief": "Old row", "subbotId": aliased,
+                "status": "completed", "createdAt": "2026-12-01T10:00:00Z",
+                "updatedAt": "2026-12-01T10:01:00Z"
+            }));
+            assert!(
+                matches!(legacy.field("subbot"), Some(Value::Nil)),
+                "subbotId {aliased:?} names no subbot"
+            );
+        }
     }
 
     /// The bot settings host actions mirror `SetBotMcpServers` and
