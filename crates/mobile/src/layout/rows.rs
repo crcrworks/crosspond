@@ -2285,8 +2285,8 @@ fn place_bot_reply(c: &BotReplyCard, px: Px, x: f32, top: f32, cw: f32, mut out:
     let foot_h = c.footer.lh.max(c.open.as_ref().map_or(0.0, |o| o.lh));
     let h = pad_y * 2.0 + head_h + gap + body_h + gap + foot_h;
     if let Some(out) = out.as_deref_mut() {
-        out.fill(x, top, cw, h, px.v(CARD_RADIUS), ColorRole::AgentCard);
-        out.hairline(x, top, cw, h, px.v(CARD_RADIUS), ColorRole::AgentCardBorder);
+        out.fill(x, top, cw, h, px.v(CARD_RADIUS), ColorRole::SpeakerCard);
+        out.hairline(x, top, cw, h, px.v(CARD_RADIUS), ColorRole::SpeakerCardBorder);
         out.fill(x + px.v(1.0), top + pad_y * 0.5, bar, h - pad_y, bar, ColorRole::Accent);
         let ay = top + pad_y;
         out.fill(text_x, ay, avatar, avatar, px.v(7.0), ColorRole::AgentTile);

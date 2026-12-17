@@ -1941,8 +1941,10 @@ fn a_bot_reply_is_an_attributed_card() {
     assert!(d.text.contains("Hermes") && d.text.contains("@hermes"), "{}", d.text);
     assert!(d.text.contains("@you the fold keeps the first row"), "{}", d.text);
     assert!(d.links.iter().any(|l| l.url == "zeron-chat://open?id=chat-hermes"), "{:?}", d.links);
-    // The card is drawn: an agent wash, its hairline, and the accent bar.
-    assert!(d.boxes.iter().any(|b| b.color == display::ColorRole::AgentCard));
+    // The card is drawn with desktop's speaker-card wash, its hairline, and
+    // the accent bar.
+    assert!(d.boxes.iter().any(|b| b.color == display::ColorRole::SpeakerCard));
+    assert!(d.boxes.iter().any(|b| b.color == display::ColorRole::SpeakerCardBorder));
     assert!(d.boxes.iter().any(|b| b.color == display::ColorRole::Accent && b.w <= 3.0));
 }
 
