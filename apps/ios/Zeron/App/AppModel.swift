@@ -838,6 +838,30 @@ final class AppModel {
 
     // MARK: Bots
 
+    /// Every synced chat as the Bots tree classifies it. Shared by the home
+    /// rows and by the `+` rule, so both read the same chat fields.
+    static func botChatRows(_ rows: [String: SessionRow]) -> [BotChatRow] {
+        rows.values.map { row in
+            BotChatRow(
+                id: row.id,
+                botId: row.botId,
+                title: row.title,
+                harness: row.harness,
+                deviceName: row.deviceName,
+                deviceId: row.deviceId,
+                createdAt: TimeInterval(row.createdAtMs) / 1000,
+                isBotConversation: row.isBotConversation,
+                isBotUserChat: row.isBotUserChat,
+                isBotChildThread: row.isBotChildThread,
+                parentChatId: row.parentChatId,
+                archived: row.archived,
+                empty: row.empty,
+                activity: BotRows.activity(indicator: row.indicator, unseen: row.unseen, lastActivity: TimeInterval(row.lastActivityMs) / 1000),
+                timeLabel: row.timeLabel
+            )
+        }
+    }
+
     /// The home page's Bots rows: each bot with the synced chat that carries
     /// its conversation, the chats it started, and the last ledger its host
     /// answered with. Nothing here needs the desktop: a bot's identity and
@@ -847,22 +871,7 @@ final class AppModel {
         // Every synced chat as the tree classifies it: the bot's own row and
         // its ledger read its conversation and threads, and the chats under
         // it are those `SessionRow` already calls its user chats (issue #227).
-        let chats = rows.values.map { row in
-            BotChatRow(
-                id: row.id,
-                botId: row.botId,
-                title: row.title,
-                harness: row.harness,
-                deviceName: row.deviceName,
-                isBotConversation: row.isBotConversation,
-                isBotUserChat: row.isBotUserChat,
-                isBotChildThread: row.isBotChildThread,
-                parentChatId: row.parentChatId,
-                archived: row.archived,
-                activity: BotRows.activity(indicator: row.indicator, unseen: row.unseen, lastActivity: TimeInterval(row.lastActivityMs) / 1000),
-                timeLabel: row.timeLabel
-            )
-        }
+        let chats = Self.botChatRows(rows)
         let inputs = bots.map { bot -> BotRowInput in
             let device = byDevice[bot.deviceId]
             let conversationRow = bot.conversationChatId.flatMap { rows[$0] }
@@ -968,8 +977,19 @@ final class AppModel {
     /// frame, so this waits for it before answering, the way an open does.
     /// `completion` gets nil when the host refused the call (an unknown or
     /// archived bot, a leader that went away).
+    ///
+    /// Desktop's `+` rule (ADR 0044, issue #212): a chat with nothing said in
+    /// it yet is reopened rather than making a second empty chat. Only when no
+    /// empty chat of the bot exists on its device does this call `NewBotChat`.
     func newBotConversation(botId: String, completion: @escaping (String?) -> Void) {
         guard let client, let bot = bots.first(where: { $0.id == botId }) else { return completion(nil) }
+        if let empty = BotRows.newestEmptyChat(
+            botId: bot.id,
+            deviceId: bot.deviceId,
+            chats: Self.botChatRows(rows)
+        ) {
+            return completion(empty.id)
+        }
         Task { @MainActor in
             do {
                 let conversation = try await client.newBotConversation(
