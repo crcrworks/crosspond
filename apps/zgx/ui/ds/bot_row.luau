@@ -221,6 +221,13 @@ function M.BotRow(props: Props): Node
 		w_full = true,
 		h_full = true,
 		justify = "center",
+		-- (Past the leading slot by half a step (issue #776): its 22-point
+		-- avatar centred in the 30-point slot already ends 4 points before
+		-- the name could start, half the `$space.2` every other avatar and
+		-- its name keep (a person's row, a speaker card, this row's own drag
+		-- preview). With this the name stands 8 past the avatar, as a
+		-- session row's title stands 8 past its centred mark.)
+		pl = "$space.1",
 		pr = "$space.2",
 		gap = "$zeron.space.hair",
 		ui.row {
