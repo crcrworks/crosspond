@@ -22,9 +22,9 @@ impl RegistryAgent {
     pub fn new(registry_id: &str) -> Option<Self> {
         let valid = !registry_id.is_empty()
             && registry_id.len() <= 64
-            && registry_id
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.'))
+            && registry_id.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+            })
             && registry_id.as_bytes()[0].is_ascii_alphanumeric();
         valid.then(|| Self(intern(&format!("{REGISTRY_SLUG_PREFIX}{registry_id}"))))
     }
@@ -194,18 +194,34 @@ mod registry_slug_tests {
     fn registry_agents_round_trip_as_namespaced_slugs() {
         let id = HarnessId::from_slug("acp.gemini").expect("a registry slug");
         assert_eq!(id.as_str(), "acp.gemini");
-        assert_eq!(id.registry().map(RegistryAgent::registry_id), Some("gemini"));
-        assert_eq!(serde_json::to_value(id).unwrap(), serde_json::json!("acp.gemini"));
+        assert_eq!(
+            id.registry().map(RegistryAgent::registry_id),
+            Some("gemini")
+        );
+        assert_eq!(
+            serde_json::to_value(id).unwrap(),
+            serde_json::json!("acp.gemini")
+        );
         let back: HarnessId = serde_json::from_value(serde_json::json!("acp.gemini")).unwrap();
         assert_eq!(back, id);
         // Interned: the same slug is the same id, whichever way it came.
-        assert_eq!(RegistryAgent::new("gemini").map(HarnessId::Registry), Some(id));
+        assert_eq!(
+            RegistryAgent::new("gemini").map(HarnessId::Registry),
+            Some(id)
+        );
         // A built-in's slug stays the built-in, never a registry agent.
         assert_eq!(HarnessId::from_slug("cursor"), Some(HarnessId::Cursor));
         let cursor: HarnessId = serde_json::from_value(serde_json::json!("claude-code")).unwrap();
         assert_eq!(cursor, HarnessId::ClaudeCode);
         // Not a registry id: refused, as an unknown slug always was.
-        for bad in ["acp.", "acp.Gemini", "acp.../x", "acp.-x", "gemini", "acp.a/b"] {
+        for bad in [
+            "acp.",
+            "acp.Gemini",
+            "acp.../x",
+            "acp.-x",
+            "gemini",
+            "acp.a/b",
+        ] {
             assert_eq!(HarnessId::from_slug(bad), None, "{bad}");
         }
         assert!(serde_json::from_value::<HarnessId>(serde_json::json!("nope")).is_err());
@@ -981,7 +997,9 @@ impl McpServer {
     /// Whether this is Crosspond's server for a chat's run whose agent may say
     /// it waits on background work.
     pub fn waits_on_background(&self) -> bool {
-        self.env.get(Self::CHAT_ID_ENV).is_some_and(|id| !id.is_empty())
+        self.env
+            .get(Self::CHAT_ID_ENV)
+            .is_some_and(|id| !id.is_empty())
             && self
                 .env
                 .get(Self::WAITS_ON_BACKGROUND_ENV)
@@ -992,7 +1010,9 @@ impl McpServer {
     /// conversation or a thread it started): where a task's workflow is
     /// offered.
     pub fn bot_workspace(&self) -> bool {
-        self.env.get(Self::CHAT_ID_ENV).is_some_and(|id| !id.is_empty())
+        self.env
+            .get(Self::CHAT_ID_ENV)
+            .is_some_and(|id| !id.is_empty())
             && self
                 .env
                 .get(Self::BOT_WORKSPACE_ENV)
@@ -1377,12 +1397,56 @@ pub struct UserInputQuestion {
     /// knows the field can show it apart from what is asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// What this request asks of the person (issue #745). Absent on old rows
+    /// and on harnesses that emit an open question: both read as `question`,
+    /// which is never an approval.
+    #[serde(default)]
+    pub kind: crate::UserInputKind,
+    /// Structured request metadata: source, target, reason, whether a person
+    /// must answer, expiry, consumer return address, offered actions (issue
+    /// #745). Absent on legacy rows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<crate::InputRequestMetadata>,
+}
+
+impl Default for UserInputQuestion {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            header: String::new(),
+            question: String::new(),
+            options: Vec::new(),
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+            note: None,
+            kind: crate::UserInputKind::Question,
+            metadata: None,
+        }
+    }
+}
+
+impl UserInputQuestion {
+    /// This question's kind, or `question` for a legacy row.
+    pub fn kind(&self) -> crate::UserInputKind {
+        self.kind
+    }
+
+    /// Whether a person alone may resolve this question.
+    pub fn requires_human(&self) -> bool {
+        self.metadata
+            .as_ref()
+            .map(|m| m.requires_human)
+            .unwrap_or_else(|| self.kind.requires_human_by_default())
+    }
 }
 
 /// Whether these questions are an approval (may the agent run this?), which
-/// is the person's to give, rather than something it wants to know.
+/// is the person's to give, rather than something it wants to know. Decided
+/// from the structured [`UserInputQuestion::kind`] alone (issue #745): a
+/// header or an option label never makes something an approval.
 pub fn is_approval(questions: &[UserInputQuestion]) -> bool {
-    matches!(questions, [q] if q.options == ["Yes", "No"] && q.header.starts_with("Approve"))
+    questions.iter().any(|q| q.kind.is_approval())
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

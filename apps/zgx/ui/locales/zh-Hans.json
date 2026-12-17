@@ -872,7 +872,10 @@
       "approval": "批准",
       "close": "关闭而不回答",
       "close_esc": "关闭而不回答 · Esc",
-      "multi": "选择一个或多个选项。"
+      "multi": "选择一个或多个选项。",
+      "pending": "{approvals} 件批准 · {questions} 个问题",
+      "prev": "上一个请求",
+      "next": "下一个请求"
     },
     "composer_cargo": {
       "remove": "移除 {name}",

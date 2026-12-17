@@ -872,7 +872,10 @@
       "approval": "Approval",
       "close": "Close without answering",
       "close_esc": "Close without answering · Esc",
-      "multi": "Select one or more options."
+      "multi": "Select one or more options.",
+      "pending": "{approvals} approvals · {questions} questions",
+      "prev": "Previous request",
+      "next": "Next request"
     },
     "composer_cargo": {
       "remove": "Remove {name}",

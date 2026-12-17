@@ -4887,6 +4887,7 @@ fn map_questions(props: &Value) -> Vec<(String, UserInputQuestion)> {
                                 .get("multiple")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false),
+                            ..Default::default()
                         },
                     ))
                 })

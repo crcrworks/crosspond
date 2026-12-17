@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use zeron_proto::{RunRequest, UserInputAnswer};
+use zeron_proto::{InputActor, InputGrantSpec, RunRequest, UserInputAnswer};
 
 use crate::constants::COMMAND_DEFAULT_TTL_MS;
 
@@ -53,6 +53,14 @@ pub enum SessionCommandPayload {
     RespondInput {
         request_id: String,
         answers: Vec<UserInputAnswer>,
+        /// Who the engine recorded as answering: stamped from the transport's
+        /// caller when queued, never trusted from a client's assertion (issue
+        /// #745). Absent on old commands, which read as the local person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor: Option<InputActor>,
+        /// An "Always allow" grant request (human-only, bounded, revocable).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grant: Option<InputGrantSpec>,
     },
 }
 

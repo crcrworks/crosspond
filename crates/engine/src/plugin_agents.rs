@@ -162,7 +162,14 @@ impl AgentHost for EngineAgentHost {
     }
 
     fn answer(&self, chat: &str, request: &str, answers: Vec<UserInputAnswer>) -> Result<String, String> {
-        let payload = SessionCommandPayload::RespondInput { request_id: request.to_owned(), answers };
+        let mut actor = zeron_proto::InputActor::agent(None);
+        actor.client = Some("plugin".into());
+        let payload = SessionCommandPayload::RespondInput {
+            request_id: request.to_owned(),
+            answers,
+            actor: Some(actor),
+            grant: None,
+        };
         self.doc_host.queue_command_with_transfers(chat, payload, Vec::new()).map_err(|e| e.to_string())
     }
 
