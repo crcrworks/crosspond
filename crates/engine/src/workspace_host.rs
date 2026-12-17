@@ -4116,19 +4116,21 @@ mod tests {
             },
         )
         .unwrap();
-        // The session row and this boot's device row: in flight at most once
-        // plus one coalesced unsent op each.
-        assert!(host.read(|doc| doc.pending_ops_len()) <= 4);
+        // The coalesced session row (at most an in-flight head plus one tail),
+        // this boot's device row, the one-time migration marker, and the
+        // bundled preset row: one op each, plus at most one unsent session op
+        // while a push is in flight.
+        assert!(host.read(|doc| doc.pending_ops_len()) <= 6);
         for i in 0..100 {
             host.record_session(&running_session(Utc::now() + chrono::Duration::seconds(i)));
         }
-        assert!(host.read(|doc| doc.pending_ops_len()) <= 4);
+        assert!(host.read(|doc| doc.pending_ops_len()) <= 6);
         let saved = store.load_snapshot(REGISTRY_DOC_ID).unwrap().unwrap();
         assert!(
             RegistryDoc::from_bytes(&saved, "test-device")
                 .unwrap()
                 .pending_ops_len()
-                <= 4
+                <= 6
         );
     }
 
