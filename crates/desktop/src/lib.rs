@@ -17,6 +17,7 @@ pub mod image;
 pub mod input;
 pub mod rfb;
 pub mod runtime;
+pub mod snapshot;
 pub mod supervisor;
 
 pub use environment::{
@@ -25,6 +26,7 @@ pub use environment::{
 pub use image::{crop_and_shrink, image_block, to_png};
 pub use rfb::{Framebuffer, RfbClient};
 pub use runtime::{RuntimeStatus, VERSION as SMOLVM_VERSION};
+pub use snapshot::{SnapshotMetadata, SnapshotStore};
 pub use supervisor::{
     Desktop, DesktopError, LiveFrame, LiveSession, StartOptions, State, Supervisor, TICKET_TTL,
 };

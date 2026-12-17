@@ -58,6 +58,7 @@ never writes this file):
   "recipe": "",
   "recipes": {},
   "mounts": [],
+  "snapshotGenerations": 2,
   "smolvm": "",
   "display": "1280x800",
   "cpus": 2,
@@ -308,21 +309,106 @@ provider credential is mounted by the engine; machines and their process state,
 logins and windows are discarded with the task; and a cache hit changes speed
 only, never a test result.
 
-**Next step (not in this slice): clean-environment snapshots.** After these
-recipes and mounts, the planned second step is to prepare a clean environment
-snapshot (image + installed recipe state) and fork new machines from it,
-keyed by recipe name, image tag, toolchain version and (when relevant) the
-`Cargo.lock` hash, with TTL/GC and the same "failed preparation is not active"
-rule. Before enabling it, verify on a real machine that host mounts such as
-`/workspace` and `/cache` are not baked into the snapshot; if they are, use the
-host-side CoW-clone alternative instead. Snapshots never include task source,
-secrets, login state or running processes.
+## Clean-environment snapshots (issue #572, second stage)
+
+A recipe that does preparation (`install` or `verify` non-empty) is prepared
+**once**, on a dedicated **clean builder machine**, and later machines restore
+from the resulting `.smolcheckpoint` instead of running the recipe again.
+
+- **Key**: the recipe's content (name, image, `install`, `cache`, `verify`) plus
+  the base image's digest. A local archive file or unpacked rootfs is hashed by
+  content (SHA-256); a digest-pinned reference (`@sha256:…`) uses its digest; a
+  registry tag is resolved to its manifest digest through the registry HTTP API
+  (short timeout, one-minute in-memory cache). If a registry cannot answer
+  while offline, the reference itself is hashed as a deterministic fallback —
+  the start still runs and never fails over digest lookup. A changed recipe
+  command, cache declaration, or image digest addresses a different snapshot.
+- **Builder**: `crosspond-builder-<key prefix>` is a smolvm machine with the
+  recipe's image, the operation helper, the shared cache when enabled, and
+  **no task source, named mounts, login or window**. The builder's `install`
+  and `verify` run there; a recipe command failure fails the start (and removes
+  the builder). One build runs at a time; a second owner wanting the same key
+  waits and then reuses the promoted snapshot.
+- **Promotion is the only way to become active**: smolvm checkpoints into
+  `{data dir}/desktop/snapshots/.<key>.<id>.tmp.smolcheckpoint` (smolvm requires
+  the `.smolcheckpoint` suffix); on success the file is renamed to
+  `<key>.smolcheckpoint` and then `<key>.json` is renamed into place. Metadata
+  last is the promotion point; `find` requires both files and a matching key
+  and size. A failed or interrupted preparation removes the temporary file,
+  deletes the builder, and leaves no active snapshot. If the recipe succeeded
+  but the checkpoint command itself fails, the start **falls back** to a fresh
+  direct machine (and logs why) rather than failing the user's start.
+- **What is captured**: the builder runs the same desktop start script and
+  `machine checkpoint --host-mounts` records only the helper (`/run/crosspond`,
+  ro) and cache (`/cache`, rw) mounts **by logical name** in the snapshot
+  metadata — no host path, task id, source or credential is in the metadata.
+  smolvm's portable checkpoint refuses Vulkan GPU state, so the clean builder
+  and every machine restored from it run on the software-GL floor (no
+  `--gpu`); the virtio-gpu scanout the display reads is still there. Task
+  source, `/workspace`, named mounts, logins and windows never enter the
+  checkpoint.
+- **Restore**: `machine create --name … --from <checkpoint>` (a live checkpoint
+  fixes its resources, devices and workload command, so those flags are not
+  passed). Captured mounts are **re-resolved by logical name** from the current
+  settings: the helper from the engine's helper folder and `/cache` from the
+  current cache directory — even when the cache was moved or temporarily
+  disabled, the snapshot never points a restored machine at the builder's old
+  host path. The task's named mounts (and scratch mounts, and `/cache` when the
+  builder did not capture one) are attached live after the restored machine
+  starts with `machine mount add` / `mkdir`. The restored machine row carries
+  `snapshot: <key>` and `snapshotHit` (`true` when reused, `false` when this
+  start built it).
+- **Generations and GC**: `snapshotGenerations` (default **2**, the recommended
+  2–3) keeps the newest N snapshots per recipe name and removes older
+  metadata/checkpoint pairs; `0` turns snapshots off and removes them all. The
+  cap is enforced on every start (cache hit or miss), including orphaned
+  metadata/checkpoint files and temporary files older than an hour. Changing
+  the recipe or image digest makes a new key; the old generation is the first
+  to be collected when the cap is exceeded.
+- **Reaper safety**: a builder in progress is held in the supervisor's builder
+  set, so the orphan reaper never takes it away from a live build; a builder
+  left by a crashed engine is still a labeled `crosspond-…` machine and is
+  reaped at the next boot.
+
+### Verified on a real smolvm machine
+
+`cargo run -p zeron-desktop --example snapshot -- <data dir>` (macOS arm64 host, smolvm 1.40.4, base image
+`/tmp/crosspond-desktop-base.tar`, helper mounted, recipe `install` writing
+`/opt/prepared/marker`, `verify` checking it, cache dir `cacheA` and named
+mounts `/workspace` = `hostA`, `/reference` = `refA`; then cache dir `cacheB`
+and `/workspace` = `hostB`, `/reference` = `refB` for a second owner):
+
+- first start built the snapshot on the clean builder in **24.1 s** (including
+  hashing the 634 MB image archive, booting the builder, install/verify,
+  `machine checkpoint --host-mounts` writing **593,422,433 bytes**, deleting
+  the builder, and restoring the target);
+- second start (different owner) restored the same snapshot (`snapshotHit:
+  true`) in **15.1 s**, with **no** second checkpoint and no recipe install;
+- inside the restored machine: `/opt/prepared/marker` was **PREPARED** (the
+  recipe state came from the snapshot), `/workspace/marker.txt` was
+  **HOST_B_ONLY**, `/reference/marker.txt` was **REF_B_ONLY**,
+  `/cache/marker.txt` was **CACHE_B_ONLY**, the file written through `hostA` in
+  the first machine (`/workspace/from-guest-A.txt`) was **absent**, and a write
+  to the new `/reference` (ro) was refused by the read-only mount while a write
+  to the new `/workspace` landed on `hostB` (not `hostA`). A secrets scan of
+  the decompressed `.smolcheckpoint` (`zstd -dc | grep`) found none of the
+  host-only marker contents (`HOST_A_SECRET`, `REF_A_SECRET`,
+  `CACHE_A_SECRET`) and no `/tmp/cp572-real/...` host path — the checkpoint
+  carries the mount list, not the host contents.
+
+Snapshots never include task source, secrets, login state, windows or running
+task processes. A live checkpoint does carry the builder's own running
+environment processes (the start script and desktop floor), but the builder is
+dedicated and has none of the task's work to carry. The snapshot still needs
+`machine checkpoint --host-mounts` (smolvm's default checkpoint refuses any
+host mount), and restore requires naming every captured mount; the supervisor
+does that from the metadata's logical names.
 
 ## The pieces
 
 | where | what |
 | --- | --- |
-| `crates/desktop` | the lifecycle (`supervisor`), the launch shape, environment recipes, named mounts and start script (`environment`), the shared cache and its GC (`cache`), the host's RFB reader (`rfb`), key/pointer input (`input`), the screenshot's crop and PNG (`image`) |
+| `crates/desktop` | the lifecycle (`supervisor`), the launch shape, environment recipes, named mounts and start script (`environment`), the shared cache and its GC (`cache`), clean-environment snapshot keys/metadata/promotion/GC (`snapshot`), the host's RFB reader (`rfb`), key/pointer input (`input`), the screenshot's crop and PNG (`image`) |
 | `crates/desktop/helper` | the AT-SPI2 operation helper: a static musl arm64 binary, **not** in the image |
 | `crates/engine/src/rpc/desktop.rs` | `Desktop*` RPCs, the live stream, the takeover, ownership, the reaper, display tickets |
 | `apps/zgx/src/desktop_viewer.rs` | the app's half: the stream drawn into a `host:desktop:<tab>` picture, the state the pane shows, the person's input mapped to the guest's pixels |
@@ -385,6 +471,13 @@ secrets, login state or running processes.
   mount; a guest `mkdir` for a scratch mount) if the machine is already
   running. Unknown recipes and invalid/duplicate/reserved mounts are refused
   by name.
+- **Clean snapshots**: a recipe with install/verify is prepared once on a clean
+  builder (no task source or named mounts) and later starts restore the
+  promoted `.smolcheckpoint`; failed preparations never become active, and at
+  most `snapshotGenerations` (default 2) snapshots are kept per recipe. Restore
+  re-resolves the helper and `/cache` by logical name, attaches named mounts
+  live, and never uses the builder's old host paths; host-mount contents are
+  not baked into the checkpoint.
 
 ## Measurements (this Mac, M1 Max, macOS 27.2, smolvm 1.40.4)
 
@@ -479,8 +572,6 @@ only a row that names a machine, and the lane checks the same thing.
   the person's clipboard.
 
 ## Not in this slice
-- Clean-environment snapshots and forks (the next #572 step; policy recorded
-  in the issue and under *Named environment recipes and mounts* above).
 - macOS guests (Apple's two-per-host quota makes "one per task" impossible; a
   pool-and-queue design, a later issue).
 - Windows guests, GPU passthrough, audio, Cloud sandboxes.

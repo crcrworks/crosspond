@@ -60,11 +60,15 @@ use tokio::sync::Mutex;
 
 use crate::environment::{
     CACHE_ENV, CACHE_MOUNT, DEFAULT_IMAGE, DesktopSettings, HELPER_BINARY, HELPER_MOUNT,
-    LaunchSpec, NamedMount, ResolvedRecipe, SCRATCH_ROOT, START_SCRIPT, WORKSPACE_MOUNT,
-    WORKTREE_MOUNT_NAME, resolve_recipe, validate_mounts,
+    LaunchSpec, MountMode, NamedMount, ResolvedRecipe, SCRATCH_ROOT, START_SCRIPT,
+    WORKSPACE_MOUNT, WORKTREE_MOUNT_NAME, resolve_recipe, validate_mounts,
 };
 use crate::rfb::{Framebuffer, RfbClient};
 use crate::runtime::RuntimeStatus;
+use crate::snapshot::{
+    LOGICAL_CACHE, LOGICAL_HELPER, SNAPSHOT_VERSION, SnapshotMetadata, SnapshotMount,
+    SnapshotStore,
+};
 
 /// The state a machine can be in. The words match the Cloud provider contract
 /// (`edge/src/cloud/sandbox-provider.ts`) so a UI can draw both the same way.
@@ -131,6 +135,14 @@ pub struct Desktop {
     /// Named mounts (host-backed and machine-local scratch) this machine has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<NamedMount>,
+    /// The clean-environment snapshot key this machine used or built (issue
+    /// #572, second stage). Absent when the recipe needs no preparation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
+    /// Whether the snapshot already existed (`true`) or a clean builder made
+    /// it during this start (`false`).
+    #[serde(default)]
+    pub snapshot_hit: bool,
 }
 
 impl Desktop {
@@ -147,6 +159,8 @@ impl Desktop {
             "worktree": self.worktree,
             "recipe": self.recipe,
             "mounts": self.mounts,
+            "snapshot": self.snapshot,
+            "snapshotHit": self.snapshot_hit,
             "viewer": format!("127.0.0.1:{}", self.vnc_port),
         })
     }
@@ -201,6 +215,13 @@ pub struct Supervisor {
     /// Serializes cache garbage collection, which only runs while no machine is
     /// live (issue #572).
     cache_gc: Mutex<()>,
+    /// One clean-environment snapshot build at a time (issue #572, second
+    /// stage): two owners wanting the same key share one builder rather than
+    /// racing two checkpoints into the same file.
+    snapshot_build: Mutex<()>,
+    /// Builder machines currently being prepared, so the orphan reaper never
+    /// takes one away from a live build.
+    builders: Mutex<HashSet<String>>,
     /// Short-lived display tickets (issue #412: the display is unauthenticated,
     /// so a ticket stands in for Crosspond's authentication).
     tickets: Mutex<HashMap<String, Ticket>>,
@@ -256,6 +277,40 @@ impl Ticket {
     }
 }
 
+/// The result of trying to prepare a clean snapshot for a start.
+enum SnapshotBuild {
+    /// A promoted snapshot at this metadata.
+    Ready(SnapshotMetadata),
+    /// The recipe itself failed; the start fails with this.
+    Recipe(DesktopError),
+    /// The environment prepared but the checkpoint could not be promoted;
+    /// the start falls back to a direct machine.
+    Unavailable(String),
+}
+
+/// The shell command that creates every machine-local scratch directory a
+/// named mount set needs (cargo target, scratch root, per-mount scratch and
+/// scratch-mount guest directories).
+fn scratch_mkdir(mounts: &[NamedMount]) -> String {
+    let mut dirs = vec![
+        crate::environment::CARGO_TARGET_DIR.to_owned(),
+        SCRATCH_ROOT.to_owned(),
+    ];
+    for mount in mounts {
+        dirs.push(mount.scratch_dir());
+        if mount.is_scratch() {
+            dirs.push(mount.guest.clone());
+        }
+    }
+    dirs.sort();
+    dirs.dedup();
+    let quoted: Vec<String> = dirs
+        .iter()
+        .map(|dir| format!("'{}'", dir.replace('\'', "'\\''")))
+        .collect();
+    format!("mkdir -p {}", quoted.join(" "))
+}
+
 /// Where `now` comes from: a real clock, or a test's own.
 #[derive(Default)]
 struct Clock {
@@ -284,6 +339,8 @@ impl Supervisor {
             machines: Mutex::new(HashMap::new()),
             pending_mounts: Mutex::new(HashMap::new()),
             cache_gc: Mutex::new(()),
+            snapshot_build: Mutex::new(()),
+            builders: Mutex::new(HashSet::new()),
             starting: Mutex::new(()),
             tickets: Mutex::new(HashMap::new()),
             takeovers: Mutex::new(HashSet::new()),
@@ -537,11 +594,7 @@ impl Supervisor {
         let slot = self.next_port(&settings).await?;
         // The row goes in **before** the runtime is resolved, so a clean
         // install's first fetch is visible as a machine being provisioned
-        // instead of a status that says there is none (issue #474): the pane
-        // reads `DesktopStatus` while `desktop start` is still downloading.
-        // Its machine name is a placeholder — nothing of it reaches smolvm —
-        // and the real one replaces it below, once there is a runtime to
-        // start it with.
+        // instead of a status that says there is none (issue #474).
         let placeholder = LaunchSpec::named(
             &format!("crosspond-{}", crate::environment::slug(owner)),
             owner,
@@ -565,6 +618,8 @@ impl Supervisor {
             worktree: None,
             recipe: Some(resolved.name.clone()),
             mounts: Vec::new(),
+            snapshot: None,
+            snapshot_hit: false,
         };
         self.machines
             .lock()
@@ -575,8 +630,6 @@ impl Supervisor {
         let program = match self.program().await {
             Ok(program) => program,
             Err(err) => {
-                // Nothing to start with: the row keeps the reason, so the pane
-                // says why rather than nothing at all.
                 machine.state = State::Error;
                 machine.reason = Some(err.to_string());
                 self.machines
@@ -586,24 +639,12 @@ impl Supervisor {
                 return Err(err);
             }
         };
-        let mut spec = LaunchSpec::named(
-            &format!("crosspond-{}", crate::environment::slug(owner)),
-            owner,
-            &settings,
-            &self.helper_dir,
-            &self.engine_id,
-            &program,
-        );
-        spec.vnc_port = slot;
-        spec.set_image(&resolved.image);
-        // The inputs outlive the machine: package downloads and compiler caches
-        // live in a host directory mounted read-write at `/cache`. Only public
-        // artifacts belong there; the mounted workspaces and their `target/`
-        // stay the machine's own (issue #572).
-        if let Some(cache) =
-            crate::cache::resolve(&settings, &self.data_dir).map_err(DesktopError::refused)?
-        {
-            self.collect_cache(&cache, settings.cache_max_bytes).await;
+        // The inputs outlive the machine: public package downloads and compiler
+        // caches live in a host directory mounted read-write at `/cache`.
+        let resolved_cache = crate::cache::resolve(&settings, &self.data_dir)
+            .map_err(DesktopError::refused)?;
+        if let Some(cache) = &resolved_cache {
+            self.collect_cache(cache, settings.cache_max_bytes).await;
             for decl in &resolved.cache {
                 let dir = cache.join(decl.dir.trim().trim_matches('/'));
                 std::fs::create_dir_all(&dir).map_err(|err| {
@@ -614,8 +655,6 @@ impl Supervisor {
                     ))
                 })?;
             }
-            let host = cache.display().to_string();
-            spec.share(&host, CACHE_MOUNT);
         }
         // Only mounts a person or caller explicitly named — from settings,
         // from a previous `share_mount`/`share_worktree` call, or from this
@@ -648,20 +687,159 @@ impl Supervisor {
                 }
                 mount.host = Some(canonical.display().to_string());
             }
-            spec.mount(mount);
         }
+        // Clean-environment snapshots (issue #572, second stage): a recipe that
+        // prepares something (install or verify) gets its own clean builder
+        // machine, and new machines restore from the promoted checkpoint.
+        let mut snapshot_key_used: Option<String> = None;
+        let mut snapshot_hit = false;
+        let mut restored_from_snapshot = false;
+        let mut captured_mounts: Vec<SnapshotMount> = Vec::new();
+        let mut checkpoint: Option<PathBuf> = None;
+        if settings.snapshot_generations == 0 {
+            let _ = self.snapshots().prune_generations(0);
+        } else if !resolved.install.is_empty() || !resolved.verify.is_empty() {
+            // Keep the cap true even when this start is a cache hit.
+            let _ = self.snapshots().prune_generations(settings.snapshot_generations);
+            let image_digest = crate::snapshot::image_digest(&resolved.image).await;
+            let (key, recipe_digest) = crate::snapshot::snapshot_key(resolved, &image_digest);
+            let store = self.snapshots();
+            let found = store.find(&key).await;
+            let prepared = if let Some(metadata) = found {
+                snapshot_hit = true;
+                Some(metadata)
+            } else {
+                let _one_build = self.snapshot_build.lock().await;
+                // Another owner may have promoted the same key while this one
+                // waited for the build lock.
+                if let Some(metadata) = store.find(&key).await {
+                    snapshot_hit = true;
+                    Some(metadata)
+                } else {
+                    match self
+                        .build_snapshot(
+                            &program,
+                            &settings,
+                            resolved,
+                            &key,
+                            &recipe_digest,
+                            &image_digest,
+                            resolved_cache.as_deref(),
+                        )
+                        .await
+                    {
+                        SnapshotBuild::Ready(metadata) => {
+                            store.prune_generations(settings.snapshot_generations);
+                            Some(metadata)
+                        }
+                        SnapshotBuild::Recipe(err) => {
+                            let mut machines = self.machines.lock().await;
+                            if let Some(machine) = machines.get_mut(owner) {
+                                machine.state = State::Error;
+                                machine.reason = Some(err.to_string());
+                            }
+                            return Err(err);
+                        }
+                        SnapshotBuild::Unavailable(reason) => {
+                            tracing::info!(key = %key, error = %reason, "desktop: clean snapshot was not promoted; preparing the machine directly");
+                            None
+                        }
+                    }
+                }
+            };
+            if let Some(metadata) = prepared {
+                snapshot_key_used = Some(key.clone());
+                restored_from_snapshot = true;
+                checkpoint = Some(store.checkpoint_path(&key));
+                captured_mounts = metadata.mounts;
+            }
+        }
+        let machine_name = format!("crosspond-{}", crate::environment::slug(owner));
+        let spec = if let Some(checkpoint) = checkpoint.as_deref() {
+            // A live checkpoint fixes its resources, devices and workload
+            // command; restore relocates the mounts it captured by logical
+            // name. Task named mounts are attached live after the start
+            // (they were deliberately absent from the clean builder).
+            let mut spec = LaunchSpec::restoring(
+                &machine_name,
+                owner,
+                &self.helper_dir,
+                &self.engine_id,
+                &program,
+                checkpoint,
+            );
+            spec.vnc_port = slot;
+            for captured in &captured_mounts {
+                match captured.name.as_str() {
+                    LOGICAL_HELPER => {
+                        // `LaunchSpec::restoring` carries the helper mount.
+                    }
+                    LOGICAL_CACHE => {
+                        let host = crate::cache::resolve_dir(&settings, &self.data_dir)
+                            .map_err(DesktopError::refused)?;
+                        spec.mount(&NamedMount {
+                            name: LOGICAL_CACHE.to_owned(),
+                            host: Some(host.display().to_string()),
+                            guest: captured.guest.clone(),
+                            mode: captured.mode,
+                        });
+                    }
+                    other => {
+                        return Err(DesktopError::refused(format!(
+                            "the clean snapshot for recipe `{}` captured host mount `{other}`, which this engine cannot re-resolve; the snapshot is ignored and the recipe runs directly",
+                            resolved.name
+                        )));
+                    }
+                }
+            }
+            spec
+        } else {
+            let mut spec = LaunchSpec::named(
+                &machine_name,
+                owner,
+                &settings,
+                &self.helper_dir,
+                &self.engine_id,
+                &program,
+            );
+            spec.vnc_port = slot;
+            spec.set_image(&resolved.image);
+            if let Some(cache) = resolved_cache.as_deref() {
+                let host = cache.display().to_string();
+                spec.share(&host, CACHE_MOUNT);
+            }
+            for mount in &effective {
+                spec.mount(mount);
+            }
+            spec
+        };
         machine.machine = spec.name.clone();
         machine.mounts = effective.clone();
         machine.worktree = effective
             .iter()
             .find(|mount| mount.name == WORKTREE_MOUNT_NAME)
             .and_then(|mount| mount.host.clone());
+        machine.snapshot = snapshot_key_used;
+        machine.snapshot_hit = snapshot_hit;
         self.machines
             .lock()
             .await
             .insert(owner.to_owned(), machine.clone());
         let outcome = match self.launch(&spec, &settings).await {
-            Ok(()) => self.apply_recipe(owner, resolved, &effective).await,
+            Ok(()) => {
+                if restored_from_snapshot {
+                    self.finish_restored(
+                        &spec.name,
+                        resolved,
+                        &effective,
+                        &captured_mounts,
+                        resolved_cache.as_deref(),
+                    )
+                    .await
+                } else {
+                    self.apply_recipe(&spec.name, resolved, &effective).await
+                }
+            }
             Err(err) => Err(err),
         };
         if outcome.is_err() {
@@ -687,34 +865,216 @@ impl Supervisor {
         }
     }
 
+    fn snapshots(&self) -> SnapshotStore {
+        SnapshotStore::new(&self.data_dir)
+    }
+
+    /// Prepare `recipe` on a dedicated **clean builder machine** and promote
+    /// the resulting `.smolcheckpoint`. The builder has no task source and no
+    /// named mounts: only the helper and (when enabled) the shared cache.
+    ///
+    /// A recipe failure is the start's failure (and nothing is promoted). A
+    /// snapshot failure after the recipe succeeded is not fatal: the caller
+    /// falls back to a direct fresh machine, and the temporary file is removed
+    /// so a failed preparation never becomes active.
+    async fn build_snapshot(
+        &self,
+        program: &str,
+        settings: &DesktopSettings,
+        recipe: &ResolvedRecipe,
+        key: &str,
+        recipe_digest: &str,
+        image_digest: &str,
+        cache: Option<&Path>,
+    ) -> SnapshotBuild {
+        let store = self.snapshots();
+        if let Err(err) = tokio::fs::create_dir_all(store.dir()).await {
+            return SnapshotBuild::Unavailable(format!(
+                "can't create the snapshot store {}: {err}",
+                store.dir().display()
+            ));
+        }
+        let builder_name = format!("crosspond-builder-{}", &key[..key.len().min(16)]);
+        // smolvm requires a checkpoint output to end in `.smolcheckpoint`; the
+        // leading dot keeps a half-written one out of the same namespace as a
+        // promoted snapshot.
+        let temp = store.dir().join(format!(
+            ".{key}.{}.tmp.smolcheckpoint",
+            uuid::Uuid::new_v4().simple()
+        ));
+        self.builders.lock().await.insert(builder_name.clone());
+        let outcome = async {
+            let slot = match self.next_port(settings).await {
+                Ok(slot) => slot,
+                Err(err) => return SnapshotBuild::Unavailable(err.to_string()),
+            };
+            let mut spec = LaunchSpec::named(
+                &builder_name,
+                &format!("snapshot:{}", &key[..key.len().min(12)]),
+                settings,
+                &self.helper_dir,
+                &self.engine_id,
+                program,
+            );
+            spec.vnc_port = slot;
+            spec.set_image(&recipe.image);
+            // A live checkpoint cannot carry Vulkan GPU state, so the clean
+            // builder (and every machine restored from it) uses the
+            // software-GL floor; the virtio-gpu scanout the display reads is
+            // still there.
+            spec.without_gpu();
+            if let Some(cache) = cache {
+                let host = cache.display().to_string();
+                spec.share(&host, CACHE_MOUNT);
+            }
+            if let Err(err) = self.launch(&spec, settings).await {
+                self.discard_machine(&builder_name).await;
+                return SnapshotBuild::Recipe(err);
+            }
+            if let Err(err) = self.apply_recipe(&builder_name, recipe, &[]).await {
+                self.discard_machine(&builder_name).await;
+                return SnapshotBuild::Recipe(err);
+            }
+            let temp_arg = temp.display().to_string();
+            let checkpoint = tokio::time::timeout(
+                Duration::from_secs(600),
+                self.run_smolvm(&[
+                    "machine",
+                    "checkpoint",
+                    "--name",
+                    &builder_name,
+                    "--host-mounts",
+                    "--output",
+                    &temp_arg,
+                ]),
+            )
+            .await;
+            let checkpoint = match checkpoint {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(err)) => Err(err.to_string()),
+                Err(_) => Err("machine checkpoint did not finish within 600 s".to_owned()),
+            };
+            if let Err(err) = checkpoint {
+                let _ = tokio::fs::remove_file(&temp).await;
+                self.discard_machine(&builder_name).await;
+                return SnapshotBuild::Unavailable(err);
+            }
+            let mut mounts = vec![SnapshotMount {
+                name: LOGICAL_HELPER.to_owned(),
+                guest: HELPER_MOUNT.to_owned(),
+                mode: MountMode::Ro,
+            }];
+            if cache.is_some() {
+                mounts.push(SnapshotMount {
+                    name: LOGICAL_CACHE.to_owned(),
+                    guest: CACHE_MOUNT.to_owned(),
+                    mode: MountMode::Rw,
+                });
+            }
+            let metadata = SnapshotMetadata {
+                version: SNAPSHOT_VERSION,
+                key: key.to_owned(),
+                recipe: recipe.name.clone(),
+                recipe_digest: recipe_digest.to_owned(),
+                image: recipe.image.clone(),
+                image_digest: image_digest.to_owned(),
+                created_at: chrono::Utc::now(),
+                size_bytes: 0,
+                mounts,
+            };
+            let promoted = store.promote(&temp, metadata).await;
+            self.discard_machine(&builder_name).await;
+            match promoted {
+                Ok(metadata) => SnapshotBuild::Ready(metadata),
+                Err(err) => {
+                    let _ = tokio::fs::remove_file(&temp).await;
+                    SnapshotBuild::Unavailable(err)
+                }
+            }
+        }
+        .await;
+        self.builders.lock().await.remove(&builder_name);
+        outcome
+    }
+
+    /// Finish a machine restored from a clean snapshot: create the scratch
+    /// directories and attach the task's named host mounts (and the cache when
+    /// the snapshot did not capture one) live. Captured mounts were already
+    /// relocated at create by logical name; named mounts never were in the
+    /// clean builder, so they are mounted against this machine's fresh host
+    /// paths rather than the builder's.
+    async fn finish_restored(
+        &self,
+        machine: &str,
+        recipe: &ResolvedRecipe,
+        mounts: &[NamedMount],
+        captured: &[SnapshotMount],
+        cache: Option<&Path>,
+    ) -> Result<()> {
+        let mkdir = scratch_mkdir(mounts);
+        self.run_on(machine, Some(&recipe.name), &mkdir, Duration::from_secs(30))
+            .await
+            .map_err(|err| {
+                DesktopError::refused(format!(
+                    "could not prepare the restored machine's scratch directories: {err}"
+                ))
+            })?;
+        let captured_cache = captured.iter().any(|mount| mount.name == LOGICAL_CACHE);
+        if let Some(cache) = cache
+            && !captured_cache
+        {
+            let host = cache.display().to_string();
+            self.run_smolvm(&[
+                "machine",
+                "mount",
+                "add",
+                "--name",
+                machine,
+                "--volume",
+                &format!("{host}:{CACHE_MOUNT}:rw"),
+            ])
+            .await
+            .map_err(|err| {
+                DesktopError::refused(format!(
+                    "could not attach the shared cache to the restored machine: {err}"
+                ))
+            })?;
+        }
+        for mount in mounts {
+            if let Some(host) = mount.host.as_deref() {
+                self.run_smolvm(&[
+                    "machine",
+                    "mount",
+                    "add",
+                    "--name",
+                    machine,
+                    "--volume",
+                    &format!("{host}:{}:{}", mount.guest, mount.mode.as_str()),
+                ])
+                .await
+                .map_err(|err| {
+                    DesktopError::refused(format!(
+                        "could not attach mount `{}` to the restored machine: {err}",
+                        mount.name
+                    ))
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     /// Create the machine's machine-local scratch directories (the legacy cargo
-    /// target and a per-mount scratch under [`SCRATCH_ROOT`]), then run the
+    /// target and a per-mount scratch under [`SCRATCH_ROOT`]), then run a
     /// recipe's install and verify commands inside the guest. A failed command
     /// fails the start, so a broken recipe never reaches the caller as ready.
     async fn apply_recipe(
         &self,
-        owner: &str,
+        machine: &str,
         recipe: &ResolvedRecipe,
         mounts: &[NamedMount],
     ) -> Result<()> {
-        let mut dirs = vec![
-            crate::environment::CARGO_TARGET_DIR.to_owned(),
-            SCRATCH_ROOT.to_owned(),
-        ];
-        for mount in mounts {
-            dirs.push(mount.scratch_dir());
-            if mount.is_scratch() {
-                dirs.push(mount.guest.clone());
-            }
-        }
-        dirs.sort();
-        dirs.dedup();
-        let quoted: Vec<String> = dirs
-            .iter()
-            .map(|dir| format!("'{}'", dir.replace('\'', "'\\''")))
-            .collect();
-        let mkdir = format!("mkdir -p {}", quoted.join(" "));
-        self.run(owner, &mkdir, Duration::from_secs(30))
+        let mkdir = scratch_mkdir(mounts);
+        self.run_on(machine, Some(&recipe.name), &mkdir, Duration::from_secs(30))
             .await
             .map_err(|err| {
                 DesktopError::refused(format!(
@@ -722,24 +1082,34 @@ impl Supervisor {
                 ))
             })?;
         for command in &recipe.install {
-            self.run(owner, command, RECIPE_STEP_TIMEOUT)
-                .await
-                .map_err(|err| {
-                    DesktopError::refused(format!(
-                        "recipe `{}` install failed (`{command}`): {err}",
-                        recipe.name
-                    ))
-                })?;
+            self.run_on(
+                machine,
+                Some(&recipe.name),
+                command,
+                RECIPE_STEP_TIMEOUT,
+            )
+            .await
+            .map_err(|err| {
+                DesktopError::refused(format!(
+                    "recipe `{}` install failed (`{command}`): {err}",
+                    recipe.name
+                ))
+            })?;
         }
         for command in &recipe.verify {
-            self.run(owner, command, RECIPE_STEP_TIMEOUT)
-                .await
-                .map_err(|err| {
-                    DesktopError::refused(format!(
-                        "recipe `{}` verification failed (`{command}`): {err}",
-                        recipe.name
-                    ))
-                })?;
+            self.run_on(
+                machine,
+                Some(&recipe.name),
+                command,
+                RECIPE_STEP_TIMEOUT,
+            )
+            .await
+            .map_err(|err| {
+                DesktopError::refused(format!(
+                    "recipe `{}` verification failed (`{command}`): {err}",
+                    recipe.name
+                ))
+            })?;
         }
         Ok(())
     }
@@ -1007,13 +1377,20 @@ impl Supervisor {
     /// environment is not inherited by a fresh `machine exec`, so this is the
     /// only place the variables reach an agent's shell.
     async fn guest_env(&self, owner: &str) -> Vec<(String, String)> {
-        let settings = self.settings().await;
         let recipe_name = self
             .machines
             .lock()
             .await
             .get(owner)
             .and_then(|machine| machine.recipe.clone());
+        self.guest_env_for(recipe_name.as_deref()).await
+    }
+
+    /// The environment a guest command is given for a named recipe. A clean
+    /// builder machine is not in `machines`, so its commands pass the recipe
+    /// name directly.
+    async fn guest_env_for(&self, recipe_name: Option<&str>) -> Vec<(String, String)> {
+        let settings = self.settings().await;
         let mut env: Vec<(String, String)> = crate::environment::GUEST_ENV
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
@@ -1024,7 +1401,7 @@ impl Supervisor {
                     .iter()
                     .map(|(key, value)| ((*key).to_owned(), (*value).to_owned())),
             );
-            if let Ok(recipe) = resolve_recipe(&settings, recipe_name.as_deref())
+            if let Ok(recipe) = resolve_recipe(&settings, recipe_name)
                 && let Ok(extra) = recipe.cache_env()
             {
                 env.extend(extra);
@@ -1097,11 +1474,21 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Stop every machine (engine shutdown).
+    /// Stop every machine (engine shutdown), including a clean builder that
+    /// was being prepared when the engine is going away.
     pub async fn stop_all(&self, why: &str) {
         let owners: Vec<String> = self.machines.lock().await.keys().cloned().collect();
         for owner in owners {
             let _ = self.stop(&owner, why).await;
+        }
+        let builders: Vec<String> = self.builders.lock().await.iter().cloned().collect();
+        for builder in builders {
+            let _ = tokio::time::timeout(
+                Duration::from_secs(30),
+                self.run_smolvm(&["machine", "stop", "--name", &builder]),
+            )
+            .await;
+            self.delete_machine(&builder).await;
         }
     }
 
@@ -1159,13 +1546,14 @@ impl Supervisor {
         let output = self.run_smolvm(&["machine", "ls", "--json"]).await?;
         let listed: Vec<serde_json::Value> = serde_json::from_str(output.trim())
             .map_err(|err| DesktopError::Smolvm(format!("machine ls is not JSON: {err}")))?;
-        let held: Vec<String> = self
+        let mut held: Vec<String> = self
             .machines
             .lock()
             .await
             .values()
             .map(|m| m.machine.clone())
             .collect();
+        held.extend(self.builders.lock().await.iter().cloned());
         Ok(listed
             .iter()
             .filter_map(|machine| {
@@ -1189,13 +1577,14 @@ impl Supervisor {
         let output = self.run_smolvm(&["machine", "ls", "--json"]).await?;
         let listed: Vec<serde_json::Value> = serde_json::from_str(output.trim())
             .map_err(|err| DesktopError::Smolvm(format!("machine ls is not JSON: {err}")))?;
-        let held: Vec<String> = self
+        let mut held: Vec<String> = self
             .machines
             .lock()
             .await
             .values()
             .map(|m| m.machine.clone())
             .collect();
+        held.extend(self.builders.lock().await.iter().cloned());
         let mut reaped = 0;
         for machine in listed {
             let Some(name) = machine["name"].as_str() else {
@@ -1717,6 +2106,28 @@ impl Supervisor {
             .get(owner)
             .await
             .ok_or_else(|| DesktopError::refused(format!("there is no GUI machine for {owner}")))?;
+        let recipe_name = self
+            .machines
+            .lock()
+            .await
+            .get(owner)
+            .and_then(|machine| machine.recipe.clone());
+        let output = self
+            .run_on(&machine.machine, recipe_name.as_deref(), command, timeout)
+            .await?;
+        self.touch(owner).await;
+        Ok(output)
+    }
+
+    /// Run a shell command in a named machine (a live owner machine or a
+    /// dedicated clean builder, which has no owner row).
+    async fn run_on(
+        &self,
+        machine: &str,
+        recipe_name: Option<&str>,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<String> {
         if command.trim().is_empty() {
             return Err(DesktopError::refused("the command is empty"));
         }
@@ -1724,7 +2135,7 @@ impl Supervisor {
             "machine".to_owned(),
             "exec".to_owned(),
             "--name".to_owned(),
-            machine.machine.clone(),
+            machine.to_owned(),
             // A command that outlives its own call is the caller's business;
             // this one is bounded so a wedge does not hold the tool.
             "--timeout".to_owned(),
@@ -1732,15 +2143,13 @@ impl Supervisor {
             "--".to_owned(),
             "env".to_owned(),
         ];
-        let env = self.guest_env(owner).await;
+        let env = self.guest_env_for(recipe_name).await;
         args.extend(env.iter().map(|(key, value)| format!("{key}={value}")));
         args.push("/bin/sh".to_owned());
         args.push("-c".to_owned());
         args.push(command.to_owned());
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let output = self.run_smolvm(&args).await?;
-        self.touch(owner).await;
-        Ok(output)
+        self.run_smolvm(&args).await
     }
 
     /// The helper version a guest reports, when it can say.
