@@ -1003,12 +1003,17 @@ fn derive_pending(
             } => (message_id, prompt, PendingKind::Steer),
             _ => continue,
         };
-        if st.tracker.contains_id(message_id) {
+        if st.tracker.contains_id(message_id) || st.queue.iter().any(|q| q.id == *message_id) {
             continue;
         }
         let expired = now >= command.effective_expiry();
         let (live, dead) = match command.status {
             SessionCommandStatus::Pending => (!expired, expired),
+            SessionCommandStatus::Applied
+                if command.resolution.as_deref() == Some("cancelled by the Stop sent after it") =>
+            {
+                continue;
+            }
             SessionCommandStatus::Applied => (true, false),
             SessionCommandStatus::Rejected
             | SessionCommandStatus::Expired
@@ -1062,7 +1067,10 @@ fn derive_pending(
     // the store, for as long as that takes. Only a real failure reads as one.
     for send in &st.held {
         let message_id = send.payload.message_id().unwrap_or(&send.id);
-        if st.tracker.contains_id(message_id) || next.iter().any(|p| p.message_id == message_id) {
+        if st.tracker.contains_id(message_id)
+            || st.queue.iter().any(|q| q.id == *message_id)
+            || next.iter().any(|p| p.message_id == message_id)
+        {
             continue;
         }
         let parsed = attachments::parse_user_message(send.payload.prompt());
@@ -2379,6 +2387,49 @@ mod setup_placeholder_tests {
         st.commands[0].status = SessionCommandStatus::Rejected;
         derive_pending(&mut st, "phone", false, true, late);
         assert_eq!(st.pending[0].state, SendState::Failed);
+    }
+
+    #[test]
+    fn a_send_cancelled_by_stop_and_moved_to_queue_is_not_pending() {
+        let mut st = state_with_pending_send();
+        st.pending.clear();
+        st.echoes.clear();
+        st.commands = vec![zeron_doc::SessionCommandEntry {
+            id: "cmd1".into(),
+            payload: SessionCommandPayload::Steer {
+                prompt: "read the readme".into(),
+                message_id: Some("m1".into()),
+            },
+            issued_by: "phone".into(),
+            issued_at: 1_000,
+            based_on: None,
+            expires_at: None,
+            status: SessionCommandStatus::Applied,
+            resolution: Some("cancelled by the Stop sent after it".into()),
+        }];
+        st.queue = vec![zeron_doc::QueuedMessage {
+            id: "m1".into(),
+            text: "read the readme".into(),
+            attachments: Vec::new(),
+            hold_for_turn_end: false,
+            issued_by: "phone".into(),
+            issued_at: 1_000,
+            edited_at: None,
+            delivery_gate: None,
+            config: None,
+        }];
+        derive_pending(&mut st, "phone", false, false, 2_000);
+        assert!(
+            st.pending.is_empty(),
+            "message moved to paused queue after Stop must not stay pending/sending"
+        );
+        // Removing the row from the queue later must not resurrect a ghost pending send.
+        st.queue.clear();
+        derive_pending(&mut st, "phone", false, false, 3_000);
+        assert!(
+            st.pending.is_empty(),
+            "removing a Stop-cancelled queue row must not bring back Sending"
+        );
     }
 }
 
