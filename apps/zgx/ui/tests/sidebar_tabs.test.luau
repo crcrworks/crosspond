@@ -24,6 +24,11 @@ local function box(app: any, target: string): { x: number, y: number, w: number,
 	return { x = tonumber(x) :: number, y = tonumber(y) :: number, w = tonumber(w) :: number, h = tonumber(h) :: number }
 end
 
+local function hidden(app: any, target: string): boolean
+	local tree = app:tree(target)
+	return tree ~= "" and string.find(tree, " hidden", 1, true) ~= nil
+end
+
 test("the sidebar tabs: one side at a time, in the sidebar's height", function()
 	local app = open()
 	-- (No bots: the ordinary chat list alone, no empty Bots tab.)
@@ -39,13 +44,13 @@ test("the sidebar tabs: with bots, Bots is the default and Chats is one click aw
 	expect(app:has('#sidebar-tabs >> role:radio "Bots"')).to_be(true)
 	expect(app:has('#sidebar-tabs >> role:radio "Chats"')).to_be(true)
 	expect(app:has(`{SIDE} >> #sidebar-bots >> role:button "Umi"`)).to_be(true)
-	expect(app:has(`{SIDE} >> #sidebar`)).to_be(false)
+	expect(hidden(app, `{SIDE} >> #sidebar`)).to_be(true)
 	expect(app:has('#sidebar-tabs >> role:radio "Bots" >> "checked"')).to_be(false)
 	-- (Clicking Chats swaps the list.)
 	app:click('#sidebar-tabs >> role:radio "Chats"')
 	app:frames(30)
 	expect(app:has(`{SIDE} >> #sidebar >> role:button "Fix the build"`)).to_be(true)
-	expect(app:has(`{SIDE} >> #sidebar-bots`)).to_be(false)
+	expect(hidden(app, `{SIDE} >> #sidebar-bots`)).to_be(true)
 	-- (The active list runs from under the tabs to the foot's top, and the
 	-- bot list did too: no shared column squeezing either.)
 	local tabs = box(app, "#sidebar-tabs")
@@ -121,6 +126,6 @@ test("the sidebar tabs: opening a chat from elsewhere brings its side forward", 
 	app:set_state("shell_selected", "a2")
 	app:frames(30)
 	expect(app:has(`{SIDE} >> #sidebar >> role:button "Write the docs"`)).to_be(true)
-	expect(app:has(`{SIDE} >> #sidebar-bots`)).to_be(false)
+	expect(hidden(app, `{SIDE} >> #sidebar-bots`)).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
