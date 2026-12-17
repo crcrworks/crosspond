@@ -408,6 +408,18 @@ pub struct WorkflowTransition {
     /// a typo cannot invent a key no limit watches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<String>,
+    /// The path modifier (issue #653): the transition is a candidate for this
+    /// declared path, and unmodified transitions are the fallback a run without
+    /// a matching modifier takes. The path has to be one the template declares
+    /// and contain both `from` and `to`; validation refuses anything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// A small declarative condition over ledger facts (issue #653): loop
+    /// counts, artifacts, the chosen path, visits or join state. The edge is
+    /// eligible only when it holds; no runtime script runs and no evidence
+    /// content is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<WorkflowWhen>,
 }
 
 impl WorkflowTransition {
@@ -440,6 +452,1050 @@ pub struct WorkflowLoop {
     pub edge: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
+    /// The declared fallback transition to take when a crossing of this edge
+    /// reaches `limit` (issue #653): a transition from the same stage on a
+    /// different counter (or none), so the engine can move automatically
+    /// instead of stopping at the cap. An uncapped edge cannot have one.
+    #[serde(default, alias = "on_exhaust", skip_serializing_if = "Option::is_none")]
+    pub on_exhaust: Option<WorkflowLoopExhaust>,
+}
+
+/// Where a loop goes when it has used its cap (issue #653): a declared
+/// transition, named by its edge id (`review-merge`) or, as a convenience, by
+/// the destination stage it lands on from the same stage. The loader resolves
+/// and validates it; the engine takes only the declared transition.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowLoopExhaust {
+    /// The fallback transition's edge id, or its destination stage.
+    pub edge: String,
+}
+
+impl<'de> Deserialize<'de> for WorkflowLoopExhaust {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Named {
+            edge: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Written {
+            Name(String),
+            Named(Named),
+        }
+        Ok(match Written::deserialize(deserializer)? {
+            Written::Name(edge) => WorkflowLoopExhaust {
+                edge: edge.trim().to_string(),
+            },
+            Written::Named(Named { edge }) => WorkflowLoopExhaust {
+                edge: edge.trim().to_string(),
+            },
+        })
+    }
+}
+
+/// How a `when` condition compares a ledger count (issue #653): a closed set
+/// of arithmetic comparisons, never a script.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhenComparison {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl WhenComparison {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WhenComparison::Eq => "==",
+            WhenComparison::Ne => "!=",
+            WhenComparison::Lt => "<",
+            WhenComparison::Le => "<=",
+            WhenComparison::Gt => ">",
+            WhenComparison::Ge => ">=",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "==" | "=" | "eq" | "equals" => Some(WhenComparison::Eq),
+            "!=" | "ne" | "not-equal" | "not_equal" => Some(WhenComparison::Ne),
+            "<" | "lt" => Some(WhenComparison::Lt),
+            "<=" | "le" | "at-most" | "at_most" => Some(WhenComparison::Le),
+            ">" | "gt" => Some(WhenComparison::Gt),
+            ">=" | "ge" | "at-least" | "at_least" => Some(WhenComparison::Ge),
+            _ => None,
+        }
+    }
+
+    pub fn compare(self, actual: u32, expected: u32) -> bool {
+        match self {
+            WhenComparison::Eq => actual == expected,
+            WhenComparison::Ne => actual != expected,
+            WhenComparison::Lt => actual < expected,
+            WhenComparison::Le => actual <= expected,
+            WhenComparison::Gt => actual > expected,
+            WhenComparison::Ge => actual >= expected,
+        }
+    }
+}
+
+/// A small declarative condition over durable ledger facts (issue #653).
+///
+/// It is intentionally not a predicate language over the work: it may read the
+/// chosen path, loop counts, whether an artifact was recorded, the current
+/// visit and fan-out join state — never artifact text, verdict prose or a
+/// clock. The engine evaluates the same condition against the same ledger row
+/// the same way every time, and the loader validates every name it mentions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkflowWhen {
+    /// Every inner condition holds (the default reading of a mapping's keys).
+    All(Vec<WorkflowWhen>),
+    /// At least one inner condition holds.
+    Any(Vec<WorkflowWhen>),
+    /// The inner condition does not hold.
+    Not(Box<WorkflowWhen>),
+    /// The run walks this declared path.
+    PathEquals(String),
+    /// The run walks a different path (or none).
+    PathNotEquals(String),
+    /// A loop counter compares to a count.
+    Loop {
+        edge: String,
+        comparison: WhenComparison,
+        count: u32,
+    },
+    /// A loop counter has (or has not) reached its cap.
+    LoopExhausted { edge: String, exhausted: bool },
+    /// An artifact is present (or absent). With `stage`, it is that stage's
+    /// deliverable; without, any stage's.
+    Artifact {
+        stage: Option<String>,
+        name: String,
+        present: bool,
+    },
+    /// Visits to the current stage compare to a count.
+    Visit {
+        comparison: WhenComparison,
+        count: u32,
+    },
+    /// Fan-out join state of the current visit.
+    Fanout {
+        joined: Option<bool>,
+        satisfied: Option<bool>,
+        succeeded_at_least: Option<u32>,
+    },
+}
+
+impl WorkflowWhen {
+    /// The path condition, as an ergonomic constructor for callers and tests.
+    pub fn path(name: &str) -> Self {
+        WorkflowWhen::PathEquals(name.trim().to_string())
+    }
+
+    /// A loop-count condition, as an ergonomic constructor.
+    pub fn loop_count(edge: &str, comparison: WhenComparison, count: u32) -> Self {
+        WorkflowWhen::Loop {
+            edge: edge.trim().to_string(),
+            comparison,
+            count,
+        }
+    }
+
+    /// Whether `name` is a deliverable recorded on the run.
+    pub fn artifact(stage: Option<&str>, name: &str) -> Self {
+        WorkflowWhen::Artifact {
+            stage: stage.map(|stage| stage.trim().to_string()),
+            name: name.trim().to_string(),
+            present: true,
+        }
+    }
+
+    /// Evaluate this condition against the run's ledger facts only. A reference
+    /// to a name the template does not declare is an error rather than a silent
+    /// false, so a hand-built template cannot route on a phantom fact.
+    pub fn evaluate(&self, run: &WorkflowRun, template: &WorkflowTemplate) -> Result<bool, String> {
+        match self {
+            WorkflowWhen::All(parts) => {
+                for part in parts {
+                    if !part.evaluate(run, template)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            WorkflowWhen::Any(parts) => {
+                for part in parts {
+                    if part.evaluate(run, template)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            WorkflowWhen::Not(inner) => Ok(!inner.evaluate(run, template)?),
+            WorkflowWhen::PathEquals(name) => Ok(run
+                .path
+                .as_deref()
+                .is_some_and(|path| path.trim().eq_ignore_ascii_case(name.trim()))),
+            WorkflowWhen::PathNotEquals(name) => Ok(!run
+                .path
+                .as_deref()
+                .is_some_and(|path| path.trim().eq_ignore_ascii_case(name.trim()))),
+            WorkflowWhen::Loop {
+                edge,
+                comparison,
+                count,
+            } => {
+                let canonical = template.edge_name(edge).ok_or_else(|| {
+                    format!(
+                        "`{edge}` is not a loop edge of the {} workflow: its edges are {}",
+                        template.id,
+                        template.edges().join(", ")
+                    )
+                })?;
+                Ok(comparison.compare(run.loop_count(canonical), *count))
+            }
+            WorkflowWhen::LoopExhausted { edge, exhausted } => {
+                let canonical = template.edge_name(edge).ok_or_else(|| {
+                    format!(
+                        "`{edge}` is not a loop edge of the {} workflow: its edges are {}",
+                        template.id,
+                        template.edges().join(", ")
+                    )
+                })?;
+                let reached = template
+                    .loop_limit(canonical)
+                    .is_some_and(|limit| run.loop_count(canonical) >= limit);
+                Ok(reached == *exhausted)
+            }
+            WorkflowWhen::Artifact {
+                stage,
+                name,
+                present,
+            } => {
+                let found = match stage.as_deref() {
+                    Some(stage) => {
+                        let canonical = template.stage_name(stage).ok_or_else(|| {
+                            format!(
+                                "`{stage}` is not a stage of the {} workflow: its stages are {}",
+                                template.id,
+                                template.stages.join(", ")
+                            )
+                        })?;
+                        let artifact = template
+                            .artifact_name(canonical, name)
+                            .unwrap_or(name.as_str());
+                        run.artifacts.iter().rev().any(|recorded| {
+                            recorded.stage.eq_ignore_ascii_case(canonical)
+                                && recorded.name.eq_ignore_ascii_case(artifact)
+                        })
+                    }
+                    None => run
+                        .artifacts
+                        .iter()
+                        .rev()
+                        .any(|recorded| recorded.name.eq_ignore_ascii_case(name)),
+                };
+                Ok(found == *present)
+            }
+            WorkflowWhen::Visit { comparison, count } => {
+                Ok(comparison.compare(run.visit_of(&run.stage), *count))
+            }
+            WorkflowWhen::Fanout {
+                joined,
+                satisfied,
+                succeeded_at_least,
+            } => {
+                let visit = run.visit_of(&run.stage);
+                let fanout = run.fanouts.iter().rev().find(|fanout| {
+                    fanout.stage.eq_ignore_ascii_case(run.stage.trim()) && fanout.visit == visit
+                });
+                let actual_joined = fanout.is_some_and(|fanout| fanout.joined_at.is_some());
+                let actual_satisfied = fanout.is_some_and(WorkflowFanOut::satisfied);
+                let succeeded = fanout.map(WorkflowFanOut::succeeded).unwrap_or(0) as u32;
+                Ok(joined.is_none_or(|wanted| actual_joined == wanted)
+                    && satisfied.is_none_or(|wanted| actual_satisfied == wanted)
+                    && succeeded_at_least.is_none_or(|minimum| succeeded >= minimum))
+            }
+        }
+    }
+}
+
+fn when_truth(value: &serde_json::Value, at: &str) -> Result<bool, String> {
+    value
+        .as_bool()
+        .ok_or_else(|| format!("{at} must be true or false, not {value}"))
+}
+
+fn when_u32(value: &serde_json::Value, at: &str) -> Result<u32, String> {
+    let Some(number) = value.as_u64() else {
+        return Err(format!("{at} must be a non-negative integer, not {value}"));
+    };
+    u32::try_from(number).map_err(|_| format!("{at} must fit in 32 bits, not {number}"))
+}
+
+fn when_unquote(text: &str) -> String {
+    let text = text.trim();
+    if text.len() >= 2
+        && ((text.starts_with('"') && text.ends_with('"'))
+            || (text.starts_with('\'') && text.ends_with('\'')))
+    {
+        text[1..text.len() - 1].to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+fn when_comparison_fields(
+    map: &serde_json::Map<String, serde_json::Value>,
+    at: &str,
+) -> Result<Vec<(WhenComparison, u32)>, String> {
+    let mut out = Vec::new();
+    if let (Some(op), Some(value)) = (
+        map.get("op").or_else(|| map.get("comparison")),
+        map.get("count").or_else(|| map.get("value")),
+    ) {
+        let op_text = op
+            .as_str()
+            .ok_or_else(|| format!("{at}.op must be a comparison string, not {op}"))?;
+        let comparison = WhenComparison::parse(op_text).ok_or_else(|| {
+            format!("{at}.op `{op_text}` is not a comparison: use ==, !=, <, <=, > or >=")
+        })?;
+        out.push((comparison, when_u32(value, &format!("{at}.count"))?));
+    }
+    for (key, value) in map {
+        let (comparison, key_used) = match key.as_str() {
+            "equals" | "eq" | "exactly" => (Some(WhenComparison::Eq), true),
+            "not_equal" | "notEqual" | "ne" => (Some(WhenComparison::Ne), true),
+            "at_least" | "atLeast" | "min" | "gte" => (Some(WhenComparison::Ge), true),
+            "at_most" | "atMost" | "max" | "lte" => (Some(WhenComparison::Le), true),
+            "greater_than" | "greaterThan" | "gt" => (Some(WhenComparison::Gt), true),
+            "less_than" | "lessThan" | "lt" => (Some(WhenComparison::Lt), true),
+            _ => (None, false),
+        };
+        if key_used {
+            let comparison = comparison.unwrap();
+            let expected = when_u32(value, &format!("{at}.{key}"))?;
+            if !out
+                .iter()
+                .any(|(op, count)| *op == comparison && *count == expected)
+            {
+                out.push((comparison, expected));
+            }
+        }
+    }
+    if out.is_empty() {
+        return Err(format!(
+            "{at} has no comparison: use equals, at_least, at_most, less_than, greater_than, not_equal, or op with count"
+        ));
+    }
+    Ok(out)
+}
+
+fn when_from_value(value: serde_json::Value, at: &str) -> Result<WorkflowWhen, String> {
+    match value {
+        serde_json::Value::String(text) => {
+            parse_when_string(&text).map_err(|error| format!("{at}: {error}"))
+        }
+        serde_json::Value::Object(map) => when_from_object(map, at),
+        other => Err(format!(
+            "{at} must be a condition string or mapping, not {other}"
+        )),
+    }
+}
+
+fn when_from_object(
+    map: serde_json::Map<String, serde_json::Value>,
+    at: &str,
+) -> Result<WorkflowWhen, String> {
+    if map.is_empty() {
+        return Err(format!("{at} is an empty condition"));
+    }
+    let mut parts = Vec::new();
+    for (key, value) in map {
+        let key_at = format!("{at}.{key}");
+        match key.as_str() {
+            "all" => {
+                let Some(array) = value.as_array() else {
+                    return Err(format!("{key_at} must be a list of conditions"));
+                };
+                let mut inner = Vec::new();
+                for (index, item) in array.iter().enumerate() {
+                    inner.push(when_from_value(
+                        item.clone(),
+                        &format!("{key_at}[{index}]"),
+                    )?);
+                }
+                parts.push(WorkflowWhen::All(inner));
+            }
+            "any" => {
+                let Some(array) = value.as_array() else {
+                    return Err(format!("{key_at} must be a list of conditions"));
+                };
+                let mut inner = Vec::new();
+                for (index, item) in array.iter().enumerate() {
+                    inner.push(when_from_value(
+                        item.clone(),
+                        &format!("{key_at}[{index}]"),
+                    )?);
+                }
+                parts.push(WorkflowWhen::Any(inner));
+            }
+            "not" => parts.push(WorkflowWhen::Not(Box::new(when_from_value(
+                value, &key_at,
+            )?))),
+            "path" => match value {
+                serde_json::Value::String(name) => {
+                    parts.push(WorkflowWhen::PathEquals(name.trim().to_string()))
+                }
+                serde_json::Value::Object(path_map) => {
+                    for (path_key, path_value) in path_map {
+                        match path_key.as_str() {
+                            "equals" | "eq" | "name" => parts.push(WorkflowWhen::PathEquals(
+                                path_value
+                                    .as_str()
+                                    .ok_or_else(|| format!("{key_at}.{path_key} must be a string"))?
+                                    .trim()
+                                    .to_string(),
+                            )),
+                            "not" | "not_equals" | "notEquals" => {
+                                parts.push(WorkflowWhen::PathNotEquals(
+                                    path_value
+                                        .as_str()
+                                        .ok_or_else(|| {
+                                            format!("{key_at}.{path_key} must be a string")
+                                        })?
+                                        .trim()
+                                        .to_string(),
+                                ))
+                            }
+                            other => {
+                                return Err(format!(
+                                    "{key_at} has unknown key `{other}`: use equals or not"
+                                ));
+                            }
+                        }
+                    }
+                }
+                other => {
+                    return Err(format!(
+                        "{key_at} must be a path name or mapping, not {other}"
+                    ));
+                }
+            },
+            "path_not" | "pathNot" => {
+                let name = value
+                    .as_str()
+                    .ok_or_else(|| format!("{key_at} must be a path name"))?;
+                parts.push(WorkflowWhen::PathNotEquals(name.trim().to_string()));
+            }
+            "loop" => parts.push(when_loop(value, None, &key_at)?),
+            "loops" => {
+                let Some(loop_map) = value.as_object() else {
+                    return Err(format!("{key_at} must map loop edges to conditions"));
+                };
+                for (edge, condition) in loop_map {
+                    if edge.contains(' ') || edge.contains('>') || edge.contains('<') {
+                        return Err(format!("{key_at}.{edge} is not a loop edge name"));
+                    }
+                    parts.push(when_loop(
+                        condition.clone(),
+                        Some(edge),
+                        &format!("{key_at}.{edge}"),
+                    )?);
+                }
+            }
+            "artifact" => parts.push(when_artifact(value, &key_at)?),
+            "visit" | "visits" => {
+                if let Some(number) = value.as_u64() {
+                    parts.push(WorkflowWhen::Visit {
+                        comparison: WhenComparison::Eq,
+                        count: u32::try_from(number)
+                            .map_err(|_| format!("{key_at} must fit in 32 bits"))?,
+                    });
+                } else if let Some(visit_map) = value.as_object() {
+                    for (comparison, count) in when_comparison_fields(visit_map, &key_at)? {
+                        parts.push(WorkflowWhen::Visit { comparison, count });
+                    }
+                } else {
+                    return Err(format!("{key_at} must be a number or comparison mapping"));
+                }
+            }
+            "fanout" => {
+                let Some(fanout_map) = value.as_object() else {
+                    return Err(format!("{key_at} must be a mapping of join facts"));
+                };
+                let mut joined = None;
+                let mut satisfied = None;
+                let mut succeeded_at_least = None;
+                for (fact, fact_value) in fanout_map {
+                    match fact.as_str() {
+                        "joined" => {
+                            joined = Some(when_truth(fact_value, &format!("{key_at}.joined"))?)
+                        }
+                        "satisfied" => {
+                            satisfied =
+                                Some(when_truth(fact_value, &format!("{key_at}.satisfied"))?)
+                        }
+                        "succeeded_at_least" | "succeededAtLeast" | "succeeded_atleast" => {
+                            succeeded_at_least =
+                                Some(when_u32(fact_value, &format!("{key_at}.{fact}"))?)
+                        }
+                        other => {
+                            return Err(format!(
+                                "{key_at} has unknown fact `{other}`: use joined, satisfied or succeeded_at_least"
+                            ));
+                        }
+                    }
+                }
+                parts.push(WorkflowWhen::Fanout {
+                    joined,
+                    satisfied,
+                    succeeded_at_least,
+                });
+            }
+            other => {
+                return Err(format!(
+                    "{at} has unknown condition `{other}`: use path, loop, loops, artifact, visit, fanout, all, any or not"
+                ));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("{at} has no condition"));
+    }
+    Ok(if parts.len() == 1 {
+        parts.pop().unwrap()
+    } else {
+        WorkflowWhen::All(parts)
+    })
+}
+
+fn when_loop(
+    value: serde_json::Value,
+    edge: Option<&str>,
+    at: &str,
+) -> Result<WorkflowWhen, String> {
+    if let Some(number) = value.as_u64() {
+        let Some(edge) = edge else {
+            return Err(format!("{at} needs an `edge` name"));
+        };
+        return Ok(WorkflowWhen::Loop {
+            edge: edge.trim().to_string(),
+            comparison: WhenComparison::Eq,
+            count: u32::try_from(number).map_err(|_| format!("{at} must fit in 32 bits"))?,
+        });
+    }
+    let serde_json::Value::Object(map) = value else {
+        return Err(format!("{at} must be a number or a condition mapping"));
+    };
+    let named_edge = match map.get("edge").or_else(|| map.get("loop")) {
+        Some(edge_value) => Some(
+            edge_value
+                .as_str()
+                .ok_or_else(|| format!("{at}.edge must be a string"))?
+                .trim()
+                .to_string(),
+        ),
+        None => edge.map(str::to_string),
+    };
+    if let Some(exhausted_value) = map.get("exhausted") {
+        let Some(edge) = named_edge else {
+            return Err(format!("{at} needs an `edge` name"));
+        };
+        return Ok(WorkflowWhen::LoopExhausted {
+            edge,
+            exhausted: when_truth(exhausted_value, &format!("{at}.exhausted"))?,
+        });
+    }
+    let Some(edge) = named_edge else {
+        // `loop: { review-fix: { at_least: 2 } }` is shorthand for one loop.
+        if map.len() == 1 {
+            let (edge, condition) = map.iter().next().unwrap();
+            return when_loop(condition.clone(), Some(edge), at);
+        }
+        return Err(format!("{at} needs an `edge` name"));
+    };
+    let mut comparisons = when_comparison_fields(&map, at)?;
+    if comparisons.len() == 1 {
+        let (comparison, count) = comparisons.pop().unwrap();
+        Ok(WorkflowWhen::Loop {
+            edge,
+            comparison,
+            count,
+        })
+    } else {
+        Ok(WorkflowWhen::All(
+            comparisons
+                .into_iter()
+                .map(|(comparison, count)| WorkflowWhen::Loop {
+                    edge: edge.clone(),
+                    comparison,
+                    count,
+                })
+                .collect(),
+        ))
+    }
+}
+
+fn when_artifact(value: serde_json::Value, at: &str) -> Result<WorkflowWhen, String> {
+    match value {
+        serde_json::Value::String(name) => Ok(WorkflowWhen::Artifact {
+            stage: None,
+            name: when_unquote(&name),
+            present: true,
+        }),
+        serde_json::Value::Object(map) => {
+            let name = map
+                .get("name")
+                .or_else(|| map.get("artifact"))
+                .and_then(|value| value.as_str())
+                .ok_or_else(|| format!("{at} needs a `name`"))?
+                .trim()
+                .to_string();
+            let stage = map
+                .get("stage")
+                .and_then(|value| value.as_str())
+                .map(|stage| stage.trim().to_string());
+            let present = if let Some(present) = map.get("present") {
+                when_truth(present, &format!("{at}.present"))?
+            } else if let Some(absent) = map.get("absent") {
+                !when_truth(absent, &format!("{at}.absent"))?
+            } else {
+                true
+            };
+            for key in map.keys() {
+                if !matches!(
+                    key.as_str(),
+                    "name" | "artifact" | "stage" | "present" | "absent"
+                ) {
+                    return Err(format!(
+                        "{at} has unknown key `{key}`: use name, stage, present or absent"
+                    ));
+                }
+            }
+            Ok(WorkflowWhen::Artifact {
+                stage,
+                name,
+                present,
+            })
+        }
+        other => Err(format!(
+            "{at} must be an artifact name or mapping, not {other}"
+        )),
+    }
+}
+
+/// Split an expression on a top-level operator, respecting parentheses. Used
+/// only for the optional condition string form; the mapping form is canonical.
+fn when_split_top<'a>(text: &'a str, op: &str, word: Option<&str>) -> Vec<&'a str> {
+    let mut parts = Vec::new();
+    let mut depth = 0i32;
+    let mut start = 0usize;
+    let bytes = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let ch = bytes[index] as char;
+        if ch == '(' {
+            depth += 1;
+            index += 1;
+            continue;
+        }
+        if ch == ')' {
+            depth -= 1;
+            index += 1;
+            continue;
+        }
+        if depth == 0 {
+            if text[index..].starts_with(op) {
+                parts.push(text[start..index].trim());
+                index += op.len();
+                start = index;
+                continue;
+            }
+            if let Some(word) = word {
+                let remaining = &lower[index..];
+                if remaining.starts_with(word) {
+                    let before_ok = index == 0 || !bytes[index - 1].is_ascii_alphanumeric();
+                    let after = index + word.len();
+                    let after_ok = after >= bytes.len() || !bytes[after].is_ascii_alphanumeric();
+                    if before_ok && after_ok {
+                        parts.push(text[start..index].trim());
+                        index = after;
+                        start = index;
+                        continue;
+                    }
+                }
+            }
+        }
+        index += 1;
+    }
+    if !parts.is_empty() {
+        parts.push(text[start..].trim());
+    }
+    parts
+}
+
+fn when_strip_outer_parens(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim();
+        if !(trimmed.starts_with('(') && trimmed.ends_with(')')) {
+            return trimmed;
+        }
+        let mut depth = 0i32;
+        let mut wraps = true;
+        for (index, ch) in trimmed.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && index != trimmed.len() - 1 {
+                        wraps = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !wraps {
+            return trimmed;
+        }
+        text = &trimmed[1..trimmed.len() - 1];
+    }
+}
+
+fn parse_when_string(text: &str) -> Result<WorkflowWhen, String> {
+    let text = when_strip_outer_parens(text.trim());
+    if text.is_empty() {
+        return Err("an empty when condition".into());
+    }
+    let or_parts = when_split_top(text, "||", Some("or"));
+    if or_parts.len() > 1 {
+        let mut parts = Vec::new();
+        for part in or_parts {
+            parts.push(parse_when_string(part)?);
+        }
+        return Ok(WorkflowWhen::Any(parts));
+    }
+    let and_parts = when_split_top(text, "&&", Some("and"));
+    if and_parts.len() > 1 {
+        let mut parts = Vec::new();
+        for part in and_parts {
+            parts.push(parse_when_string(part)?);
+        }
+        return Ok(WorkflowWhen::All(parts));
+    }
+    if let Some(rest) = text.strip_prefix('!') {
+        return Ok(WorkflowWhen::Not(Box::new(parse_when_string(rest)?)));
+    }
+    let lower = text.to_ascii_lowercase();
+    for (prefix, present) in [
+        ("has_artifact(", true),
+        ("artifact_present(", true),
+        ("artifact_absent(", false),
+        ("artifact(", true),
+    ] {
+        if lower.starts_with(prefix) && text.ends_with(')') {
+            let inner = &text[prefix.len()..text.len() - 1];
+            let name = when_unquote(inner);
+            if name.is_empty() {
+                return Err("an artifact condition needs a name".into());
+            }
+            return Ok(WorkflowWhen::Artifact {
+                stage: None,
+                name,
+                present,
+            });
+        }
+    }
+    // Find the first comparison operator.
+    let mut found: Option<(usize, &str)> = None;
+    for op in [">=", "<=", "==", "!=", ">", "<"] {
+        if let Some(position) = text.find(op) {
+            if found.is_none_or(|(existing, existing_op)| {
+                position < existing || (position == existing && op.len() > existing_op.len())
+            }) {
+                found = Some((position, op));
+            }
+        }
+    }
+    if let Some((position, op)) = found {
+        let left = text[..position].trim();
+        let right = when_unquote(text[position + op.len()..].trim());
+        let comparison =
+            WhenComparison::parse(op).ok_or_else(|| format!("`{op}` is not a comparison"))?;
+        let left_lower = left.to_ascii_lowercase();
+        if left_lower == "path" {
+            return match comparison {
+                WhenComparison::Eq => Ok(WorkflowWhen::PathEquals(right)),
+                WhenComparison::Ne => Ok(WorkflowWhen::PathNotEquals(right)),
+                _ => Err(format!("path supports == and !=, not `{op}`")),
+            };
+        }
+        if matches!(left_lower.as_str(), "visit" | "visits" | "stage.visit") {
+            let count: u32 = right
+                .parse()
+                .map_err(|_| format!("`{right}` is not a non-negative integer"))?;
+            return Ok(WorkflowWhen::Visit { comparison, count });
+        }
+        if matches!(
+            left_lower.as_str(),
+            "fanout.joined" | "joined" | "fanout.satisfied" | "satisfied"
+        ) {
+            let wanted = match right.to_ascii_lowercase().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => return Err(format!("`{right}` is not true or false")),
+            };
+            let wanted = if matches!(comparison, WhenComparison::Eq) {
+                wanted
+            } else if matches!(comparison, WhenComparison::Ne) {
+                !wanted
+            } else {
+                return Err(format!("boolean conditions support == and !=, not `{op}`"));
+            };
+            return Ok(if left_lower.ends_with("joined") {
+                WorkflowWhen::Fanout {
+                    joined: Some(wanted),
+                    satisfied: None,
+                    succeeded_at_least: None,
+                }
+            } else {
+                WorkflowWhen::Fanout {
+                    joined: None,
+                    satisfied: Some(wanted),
+                    succeeded_at_least: None,
+                }
+            });
+        }
+        if left_lower == "fanout.succeeded" || left_lower == "fanout.succeeded_count" {
+            let count: u32 = right
+                .parse()
+                .map_err(|_| format!("`{right}` is not a non-negative integer"))?;
+            if !matches!(comparison, WhenComparison::Ge) {
+                return Err("fanout.succeeded supports >= only".into());
+            }
+            return Ok(WorkflowWhen::Fanout {
+                joined: None,
+                satisfied: None,
+                succeeded_at_least: Some(count),
+            });
+        }
+        if let Some(rest) = left_lower
+            .strip_prefix("loops.")
+            .or_else(|| left_lower.strip_prefix("loop."))
+            .or_else(|| left_lower.strip_prefix("loop_count."))
+        {
+            if let Some(edge) = rest.strip_suffix(".exhausted") {
+                let wanted = match right.to_ascii_lowercase().as_str() {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(format!("`{right}` is not true or false")),
+                };
+                let wanted = match comparison {
+                    WhenComparison::Eq => wanted,
+                    WhenComparison::Ne => !wanted,
+                    _ => return Err("exhausted supports == and != only".into()),
+                };
+                return Ok(WorkflowWhen::LoopExhausted {
+                    edge: edge.to_string(),
+                    exhausted: wanted,
+                });
+            }
+            let edge = rest.strip_suffix(".count").unwrap_or(rest);
+            let count: u32 = right
+                .parse()
+                .map_err(|_| format!("`{right}` is not a non-negative integer"))?;
+            return Ok(WorkflowWhen::Loop {
+                edge: edge.to_string(),
+                comparison,
+                count,
+            });
+        }
+        if left_lower == "artifact" {
+            return match comparison {
+                WhenComparison::Eq => Ok(WorkflowWhen::Artifact {
+                    stage: None,
+                    name: right,
+                    present: true,
+                }),
+                WhenComparison::Ne => Ok(WorkflowWhen::Artifact {
+                    stage: None,
+                    name: right,
+                    present: false,
+                }),
+                _ => Err("artifact supports == and != only".into()),
+            };
+        }
+        if let Some(rest) = left
+            .strip_prefix("artifact:")
+            .or_else(|| left.strip_prefix("artifact."))
+        {
+            let (stage, name) = match rest.split_once(':') {
+                Some((stage, name)) => (Some(stage.trim().to_string()), name.trim().to_string()),
+                None => (None, rest.trim().to_string()),
+            };
+            let present = match right.to_ascii_lowercase().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => {
+                    return Err(format!(
+                        "`{right}` is not true or false for artifact `{name}`"
+                    ));
+                }
+            };
+            let present = match comparison {
+                WhenComparison::Eq => present,
+                WhenComparison::Ne => !present,
+                _ => return Err("artifact presence supports == and != only".into()),
+            };
+            return Ok(WorkflowWhen::Artifact {
+                stage,
+                name,
+                present,
+            });
+        }
+        return Err(format!(
+            "unknown condition left side `{left}`: use path, loop.<edge>, artifact, visit or fanout"
+        ));
+    }
+    if let Some(rest) = lower
+        .strip_prefix("fanout.joined")
+        .or_else(|| lower.strip_prefix("fanout.satisfied"))
+    {
+        if rest.trim().is_empty() {
+            let joined = lower.starts_with("fanout.joined");
+            return Ok(if joined {
+                WorkflowWhen::Fanout {
+                    joined: Some(true),
+                    satisfied: None,
+                    succeeded_at_least: None,
+                }
+            } else {
+                WorkflowWhen::Fanout {
+                    joined: None,
+                    satisfied: Some(true),
+                    succeeded_at_least: None,
+                }
+            });
+        }
+    }
+    if let Some(rest) = lower
+        .strip_prefix("loops.")
+        .or_else(|| lower.strip_prefix("loop."))
+    {
+        if let Some(edge) = rest.strip_suffix(".exhausted") {
+            return Ok(WorkflowWhen::LoopExhausted {
+                edge: edge.to_string(),
+                exhausted: true,
+            });
+        }
+    }
+    for prefix in ["artifact:", "artifact."] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            let (stage, name) = match rest.split_once(':') {
+                Some((stage, name)) => (Some(stage.trim().to_string()), name.trim().to_string()),
+                None => (None, rest.trim().to_string()),
+            };
+            if name.is_empty() {
+                return Err("an artifact condition needs a name".into());
+            }
+            return Ok(WorkflowWhen::Artifact {
+                stage,
+                name,
+                present: true,
+            });
+        }
+    }
+    Err(format!(
+        "could not read when condition `{text}`: use `path == <name>`, `loops.<edge> >= <n>`, `artifact:<name>`, `visit >= <n>`, `fanout.joined`, or a mapping"
+    ))
+}
+
+impl Serialize for WorkflowWhen {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        let value = match self {
+            WorkflowWhen::All(parts) => serde_json::json!({
+                "all": parts.iter().map(WorkflowWhen::as_json).collect::<Vec<_>>()
+            }),
+            WorkflowWhen::Any(parts) => serde_json::json!({
+                "any": parts.iter().map(WorkflowWhen::as_json).collect::<Vec<_>>()
+            }),
+            WorkflowWhen::Not(inner) => serde_json::json!({ "not": inner.as_json() }),
+            WorkflowWhen::PathEquals(name) => serde_json::json!({ "path": name }),
+            WorkflowWhen::PathNotEquals(name) => serde_json::json!({ "path_not": name }),
+            WorkflowWhen::Loop {
+                edge,
+                comparison,
+                count,
+            } => serde_json::json!({
+                "loop": { "edge": edge, "op": comparison.as_str(), "count": count }
+            }),
+            WorkflowWhen::LoopExhausted { edge, exhausted } => serde_json::json!({
+                "loop": { "edge": edge, "exhausted": exhausted }
+            }),
+            WorkflowWhen::Artifact {
+                stage,
+                name,
+                present,
+            } => {
+                let mut artifact = serde_json::Map::new();
+                artifact.insert("name".into(), serde_json::json!(name));
+                if let Some(stage) = stage {
+                    artifact.insert("stage".into(), serde_json::json!(stage));
+                }
+                artifact.insert("present".into(), serde_json::json!(present));
+                serde_json::json!({ "artifact": artifact })
+            }
+            WorkflowWhen::Visit { comparison, count } => serde_json::json!({
+                "visit": { "op": comparison.as_str(), "count": count }
+            }),
+            WorkflowWhen::Fanout {
+                joined,
+                satisfied,
+                succeeded_at_least,
+            } => {
+                let mut fanout = serde_json::Map::new();
+                if let Some(joined) = joined {
+                    fanout.insert("joined".into(), serde_json::json!(joined));
+                }
+                if let Some(satisfied) = satisfied {
+                    fanout.insert("satisfied".into(), serde_json::json!(satisfied));
+                }
+                if let Some(count) = succeeded_at_least {
+                    fanout.insert("succeeded_at_least".into(), serde_json::json!(count));
+                }
+                serde_json::json!({ "fanout": fanout })
+            }
+        };
+        value.serialize(serializer)
+    }
+}
+
+impl WorkflowWhen {
+    fn as_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+    }
+}
+
+impl<'de> Deserialize<'de> for WorkflowWhen {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        when_from_value(value, "when").map_err(serde::de::Error::custom)
+    }
 }
 
 /// One named route through a template (issue #419): `feature`, `bug-fix`,
@@ -711,8 +1767,82 @@ impl WorkflowTemplate {
 
     /// The transition this template declares out of `from` on `on`, when it
     /// declares one: the engine's cue to move the run itself (issue #301).
+    /// This is the unqualified lookup; a run with a path resolves through
+    /// [`WorkflowTemplate::transition_candidates`] so its modified edge wins.
     pub fn transition(&self, from: &str, on: TransitionOn) -> Option<&WorkflowTransition> {
-        self.transitions.iter().find(|step| step.fires(from, on))
+        self.transition_candidates(from, on, None, None)
+            .into_iter()
+            .next()
+    }
+
+    /// The transitions out of `from` on `on` that may be candidates for a run
+    /// on `path` (issue #653): filtered by the path's stage set, then by the
+    /// path-modifier rule — a matching `path` modifier wins, otherwise
+    /// unqualified transitions are the fallback, and edges for another path are
+    /// never candidates. On `on: outcome`, `outcome` filters to that name.
+    ///
+    /// Conditions (`when`) are intentionally not evaluated here: the caller
+    /// has the ledger row, and selection refuses when zero or more than one
+    /// candidate is eligible rather than silently picking declaration order.
+    pub fn transition_candidates<'a>(
+        &'a self,
+        from: &str,
+        on: TransitionOn,
+        path: Option<&str>,
+        outcome: Option<&str>,
+    ) -> Vec<&'a WorkflowTransition> {
+        let path = path.map(str::trim).filter(|path| !path.is_empty());
+        let matching: Vec<&WorkflowTransition> = self
+            .transitions
+            .iter()
+            .filter(|step| {
+                step.from.eq_ignore_ascii_case(from.trim())
+                    && step.on == on
+                    && match (on, outcome) {
+                        (TransitionOn::Outcome, Some(outcome)) => step.routes(from, outcome),
+                        (TransitionOn::Outcome, None) => false,
+                        _ => true,
+                    }
+                    && self.path_includes(path, &step.to)
+            })
+            .collect();
+        if let Some(named) = path {
+            let on_path: Vec<&WorkflowTransition> = matching
+                .iter()
+                .copied()
+                .filter(|step| {
+                    step.path
+                        .as_deref()
+                        .is_some_and(|modifier| modifier.trim().eq_ignore_ascii_case(named))
+                })
+                .collect();
+            if !on_path.is_empty() {
+                on_path
+            } else {
+                matching
+                    .into_iter()
+                    .filter(|step| step.path.is_none())
+                    .collect()
+            }
+        } else {
+            matching
+                .into_iter()
+                .filter(|step| step.path.is_none())
+                .collect()
+        }
+    }
+
+    /// The path-qualified transition lookup for a run on `path`: the exact
+    /// modifier when one exists, otherwise the unqualified fallback.
+    pub fn transition_on_path(
+        &self,
+        from: &str,
+        on: TransitionOn,
+        path: Option<&str>,
+    ) -> Option<&WorkflowTransition> {
+        self.transition_candidates(from, on, path, None)
+            .into_iter()
+            .next()
     }
 
     /// The stages a run may move to from `from`, as the template declares them:
@@ -754,11 +1884,26 @@ impl WorkflowTemplate {
     }
 
     /// The transition an `outcome` verdict named on `from` takes (issue #419):
-    /// the declared route for that name, when the stage declares it.
+    /// the declared route for that name, when the stage declares it. This is
+    /// the unqualified lookup; a run on a path resolves through
+    /// [`WorkflowTemplate::outcome_transition_on_path`].
     pub fn outcome_transition(&self, from: &str, outcome: &str) -> Option<&WorkflowTransition> {
-        self.transitions
-            .iter()
-            .find(|step| step.routes(from, outcome))
+        self.transition_candidates(from, TransitionOn::Outcome, None, Some(outcome))
+            .into_iter()
+            .next()
+    }
+
+    /// The outcome route for a run on `path` (issue #653): an edge modified for
+    /// that path wins over the unqualified fallback.
+    pub fn outcome_transition_on_path(
+        &self,
+        from: &str,
+        outcome: &str,
+        path: Option<&str>,
+    ) -> Option<&WorkflowTransition> {
+        self.transition_candidates(from, TransitionOn::Outcome, path, Some(outcome))
+            .into_iter()
+            .next()
     }
 
     /// The outcomes a judged stage declares (issue #419), empty for one that
@@ -831,10 +1976,16 @@ impl WorkflowTemplate {
                 "entry": path.entry,
                 "stages": path.stages,
             })).collect::<Vec<serde_json::Value>>(),
-            "loops": self.loops.iter().map(|looped| serde_json::json!({
-                "edge": looped.edge,
-                "limit": looped.limit,
-            })).collect::<Vec<serde_json::Value>>(),
+            "loops": self.loops.iter().map(|looped| {
+                let mut view = serde_json::json!({
+                    "edge": looped.edge,
+                    "limit": looped.limit,
+                });
+                if let Some(exhaust) = &looped.on_exhaust {
+                    view["onExhaust"] = serde_json::json!({ "edge": exhaust.edge });
+                }
+                view
+            }).collect::<Vec<serde_json::Value>>(),
             // Where the engine walks the run itself (issue #301): read back so
             // a caller knows which moves it no longer has to make.
             "transitions": self.transitions.iter().map(|step| {
@@ -848,6 +1999,12 @@ impl WorkflowTemplate {
                 }
                 if let Some(edge) = &step.edge {
                     view["edge"] = serde_json::json!(edge);
+                }
+                if let Some(path) = &step.path {
+                    view["path"] = serde_json::json!(path);
+                }
+                if let Some(when) = &step.when {
+                    view["when"] = serde_json::to_value(when).unwrap_or(serde_json::Value::Null);
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),
@@ -2480,5 +3637,208 @@ mod tests {
         assert_eq!(ChildStatus::parse("PASS"), Some(ChildStatus::Pass));
         assert_eq!(ChildStatus::parse("blocked"), Some(ChildStatus::Blocked));
         assert_eq!(ChildStatus::parse("maybe"), None);
+    }
+
+    #[test]
+    fn path_modifiers_prefer_the_exact_path_and_fall_back_to_unqualified() {
+        let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "routes",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "review", "fix", "done"],
+            "paths": [
+                { "name": "feature", "entry": "implement", "stages": ["implement", "review", "fix", "done"] },
+                { "name": "tiny", "entry": "implement", "stages": ["implement", "review", "done"] },
+            ],
+            "transitions": [
+                { "from": "implement", "on": "deliverables", "to": "review" },
+                { "from": "review", "on": "advance", "to": "fix" },
+                { "from": "review", "on": "advance", "to": "done", "path": "tiny" },
+                { "from": "review", "on": "outcome", "outcome": "fixed", "to": "fix" },
+                { "from": "review", "on": "outcome", "outcome": "fixed", "to": "done", "path": "tiny" },
+            ],
+        }))
+        .unwrap();
+        // A `tiny` run gets the edge modified for `tiny`; a `feature` run has no
+        // modified edge so it falls back to the unmodified route.
+        assert_eq!(
+            template
+                .transition_on_path("review", TransitionOn::Advance, Some("tiny"))
+                .map(|step| step.to.as_str()),
+            Some("done")
+        );
+        assert_eq!(
+            template
+                .transition_on_path("review", TransitionOn::Advance, Some("feature"))
+                .map(|step| step.to.as_str()),
+            Some("fix")
+        );
+        assert_eq!(
+            template
+                .transition_on_path("review", TransitionOn::Advance, None)
+                .map(|step| step.to.as_str()),
+            Some("fix")
+        );
+        assert_eq!(
+            template
+                .outcome_transition_on_path("review", "fixed", Some("TINY"))
+                .map(|step| step.to.as_str()),
+            Some("done")
+        );
+        assert_eq!(
+            template
+                .outcome_transition_on_path("review", "fixed", Some("feature"))
+                .map(|step| step.to.as_str()),
+            Some("fix")
+        );
+        // An edge modified for another path is never a fallback for a path
+        // that has no matching edge.
+        let only_tiny: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "only-tiny",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "review", "done"],
+            "paths": [
+                { "name": "feature", "entry": "implement", "stages": ["implement", "review", "done"] },
+                { "name": "tiny", "entry": "implement", "stages": ["implement", "review", "done"] },
+            ],
+            "transitions": [
+                { "from": "review", "on": "advance", "to": "done", "path": "tiny" },
+            ],
+        }))
+        .unwrap();
+        assert!(
+            only_tiny
+                .transition_candidates("review", TransitionOn::Advance, Some("feature"), None)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn when_conditions_parse_and_evaluate_from_ledger_facts() {
+        let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "conditional",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "review", "done"],
+            "loops": [{ "edge": "review-fix", "limit": 3 }],
+            "contracts": [
+                { "stage": "implement", "produces": ["implementation-report"] },
+                { "stage": "review", "produces": ["review-report"], "judged": true },
+            ],
+            "transitions": [
+                { "from": "implement", "on": "deliverables", "to": "review" },
+                {
+                    "from": "review",
+                    "on": "advance",
+                    "to": "done",
+                    "when": "path == tiny and loops.review-fix >= 2 and artifact:review-report",
+                },
+                {
+                    "from": "review",
+                    "on": "loopBack",
+                    "to": "review",
+                    "when": { "loops": { "review-fix": { "less_than": 3 } } },
+                },
+            ],
+        }))
+        .unwrap();
+        let mut run = row();
+        run.path = Some("tiny".into());
+        run.stage = "review".into();
+        run.loops.insert("review-fix".into(), 2);
+        run.artifacts.push(WorkflowArtifact {
+            name: "review-report".into(),
+            stage: "review".into(),
+            visit: 1,
+            summary: String::new(),
+            file: "review-v1-review-report.md".into(),
+            bytes: 1,
+            author: "reviewer".into(),
+            at: run.created_at,
+        });
+        let advance = template
+            .transitions
+            .iter()
+            .find(|step| step.on == TransitionOn::Advance)
+            .unwrap();
+        assert_eq!(
+            advance.when.as_ref().unwrap().evaluate(&run, &template),
+            Ok(true)
+        );
+        let loop_back = template
+            .transitions
+            .iter()
+            .find(|step| step.on == TransitionOn::LoopBack)
+            .unwrap();
+        assert_eq!(
+            loop_back.when.as_ref().unwrap().evaluate(&run, &template),
+            Ok(true)
+        );
+        // Each clause is evaluated against the ledger, not the template's prose.
+        run.path = Some("feature".into());
+        assert_eq!(
+            advance.when.as_ref().unwrap().evaluate(&run, &template),
+            Ok(false)
+        );
+        run.path = Some("tiny".into());
+        run.artifacts.clear();
+        assert_eq!(
+            advance.when.as_ref().unwrap().evaluate(&run, &template),
+            Ok(false)
+        );
+        // Conditions round-trip through the frozen run's JSON.
+        let value = serde_json::to_value(advance.when.as_ref().unwrap()).unwrap();
+        let back: WorkflowWhen = serde_json::from_value(value).unwrap();
+        assert_eq!(&back, advance.when.as_ref().unwrap());
+        // The string and mapping forms name the same small vocabulary.
+        let parsed: WorkflowWhen =
+            serde_json::from_value(serde_json::json!("path == tiny and visit >= 1")).unwrap();
+        assert_eq!(
+            parsed,
+            WorkflowWhen::All(vec![
+                WorkflowWhen::PathEquals("tiny".into()),
+                WorkflowWhen::Visit {
+                    comparison: WhenComparison::Ge,
+                    count: 1
+                },
+            ])
+        );
+        let parsed: WorkflowWhen = serde_json::from_value(serde_json::json!({
+            "path": "tiny",
+            "artifact": { "stage": "review", "name": "review-report" },
+            "fanout": { "joined": true, "succeeded_at_least": 2 },
+        }))
+        .unwrap();
+        assert!(matches!(parsed, WorkflowWhen::All(_)));
+        // An unknown condition is a parse error, not a silent false.
+        assert!(serde_json::from_value::<WorkflowWhen>(serde_json::json!("mystery == 1")).is_err());
+    }
+
+    #[test]
+    fn a_loop_on_exhaust_reads_a_name_or_an_edge_mapping() {
+        let mut run = row();
+        run.loops.insert("review-fix".into(), 3);
+        let string_form: WorkflowLoop = serde_json::from_value(serde_json::json!({
+            "edge": "review-fix",
+            "limit": 3,
+            "on_exhaust": "review-merge",
+        }))
+        .unwrap();
+        let map_form: WorkflowLoop = serde_json::from_value(serde_json::json!({
+            "edge": "review-fix",
+            "limit": 3,
+            "onExhaust": { "edge": "review-merge" },
+        }))
+        .unwrap();
+        assert_eq!(string_form, map_form);
+        assert_eq!(
+            string_form
+                .on_exhaust
+                .as_ref()
+                .map(|exhaust| exhaust.edge.as_str()),
+            Some("review-merge")
+        );
+        assert_eq!(run.loop_count("review-fix"), 3);
     }
 }

@@ -101,8 +101,8 @@ const ARTIFACT_BYTES: usize = 64 * 1024;
 /// `zeron_proto` data (issue #145): a bot's own YAML and the bundled
 /// `development` are the same type, so the ledger validates one shape.
 pub use zeron_proto::workflow::{
-    MergeMode, StageContract, TransitionOn, WorkflowAttention, WorkflowLoop, WorkflowPath,
-    WorkflowTemplate, WorkflowTransition,
+    MergeMode, StageContract, TransitionOn, WhenComparison, WorkflowAttention, WorkflowLoop,
+    WorkflowLoopExhaust, WorkflowPath, WorkflowTemplate, WorkflowTransition, WorkflowWhen,
 };
 
 /// The shipped `development` procedure, as data: the bot reads it with the
@@ -466,6 +466,10 @@ struct RawTemplate {
 struct RawLoop {
     edge: String,
     limit: Option<u32>,
+    /// The fallback transition when the cap is reached (issue #653). Both the
+    /// snake_case YAML spelling and the canonical camelCase one are accepted.
+    #[serde(default, rename = "on_exhaust", alias = "onExhaust")]
+    on_exhaust: Option<WorkflowLoopExhaust>,
 }
 
 /// One declared transition as the file spells it (issue #301), strict for the
@@ -481,6 +485,10 @@ struct RawTransition {
     outcome: Option<String>,
     to: String,
     edge: Option<String>,
+    /// The path modifier (issue #653): the declared path this edge is for.
+    path: Option<String>,
+    /// The small declarative condition over ledger facts (issue #653).
+    when: Option<WorkflowWhen>,
 }
 
 /// One named path as the file spells it (issue #419): `name`, where it starts,
@@ -795,6 +803,9 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
             .map(|looped| WorkflowLoop {
                 edge: looped.edge.trim().to_string(),
                 limit: looped.limit,
+                on_exhaust: looped.on_exhaust.map(|exhaust| WorkflowLoopExhaust {
+                    edge: exhaust.edge.trim().to_string(),
+                }),
             })
             .collect(),
         contracts: {
@@ -909,6 +920,8 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                         .map(str::trim)
                         .filter(|edge| !edge.is_empty())
                         .map(str::to_string),
+                    path: step.path.as_deref().map(str::trim).map(str::to_string),
+                    when: step.when,
                 })
             })
             .collect::<Result<Vec<WorkflowTransition>, String>>()?,
@@ -996,6 +1009,102 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 template.stages.join(", ")
             ));
         }
+        if let Some(exhaust) = &looped.on_exhaust {
+            let target = exhaust.edge.trim();
+            if target.is_empty() {
+                return Err(format!(
+                    "`{id}` declares `on_exhaust` on edge `{}` with no destination: name the \
+                     fallback transition's edge or its destination stage",
+                    looped.edge
+                ));
+            }
+            if looped.limit.is_none() {
+                return Err(format!(
+                    "`{id}` declares `on_exhaust: {target}` on edge `{}` without a `limit`: an \
+                     uncapped edge never exhausts, so it cannot have an exhaustion fallback",
+                    looped.edge
+                ));
+            }
+            let by_edge: Vec<&WorkflowTransition> = template
+                .transitions
+                .iter()
+                .filter(|step| {
+                    step.edge
+                        .as_deref()
+                        .is_some_and(|edge| edge.eq_ignore_ascii_case(target))
+                })
+                .collect();
+            let candidates: Vec<&WorkflowTransition> = if !by_edge.is_empty() {
+                by_edge
+            } else {
+                template
+                    .transitions
+                    .iter()
+                    .filter(|step| {
+                        step.to
+                            .eq_ignore_ascii_case(template.stage_name(target).unwrap_or(""))
+                    })
+                    .collect()
+            };
+            if candidates.is_empty() {
+                return Err(format!(
+                    "`{id}` names `{target}` on `{}.on_exhaust`, which is neither a declared \
+                     transition edge nor a destination stage: its edges are {}",
+                    looped.edge,
+                    template.edges().join(", ")
+                ));
+            }
+            let counter_origins: Vec<&str> = template
+                .transitions
+                .iter()
+                .filter(|step| {
+                    step.edge
+                        .as_deref()
+                        .is_some_and(|edge| edge.eq_ignore_ascii_case(&looped.edge))
+                })
+                .map(|step| step.from.as_str())
+                .collect();
+            if counter_origins.is_empty() {
+                return Err(format!(
+                    "`{id}` declares `on_exhaust: {target}` on edge `{}`, and no transition uses \
+                     that edge: its edges are {}",
+                    looped.edge,
+                    template.edges().join(", ")
+                ));
+            }
+            let fallback = candidates.iter().copied().find(|step| {
+                counter_origins
+                    .iter()
+                    .any(|stage| stage.eq_ignore_ascii_case(step.from.trim()))
+                    && !step
+                        .edge
+                        .as_deref()
+                        .is_some_and(|edge| edge.eq_ignore_ascii_case(&looped.edge))
+            });
+            let Some(fallback) = fallback else {
+                if let Some(same) = candidates.iter().copied().find(|step| {
+                    step.edge
+                        .as_deref()
+                        .is_some_and(|edge| edge.eq_ignore_ascii_case(&looped.edge))
+                }) {
+                    return Err(format!(
+                        "`{id}` names `{target}` on `{}.on_exhaust`, which is on the same counter \
+                         `{}`: an exhaustion fallback must be a transition on a different counter \
+                         (or none)",
+                        looped.edge,
+                        same.edge.as_deref().unwrap_or(target)
+                    ));
+                }
+                return Err(format!(
+                    "`{id}` names `{target}` on `{}.on_exhaust`, but no fallback transition \
+                     leaves the same stage ({}): an exhaustion fallback has to leave the stage \
+                     the loop is used from",
+                    looped.edge,
+                    counter_origins.join(", ")
+                ));
+            };
+            let _ = fallback;
+        }
     }
     // The named routes (issue #419): a path names a start and a stage set, and
     // both have to be stages the template declares. A path that names a stage
@@ -1078,6 +1187,51 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 template.stages.join(", ")
             ));
         }
+        if let Some(path) = step.path.as_deref() {
+            let path = path.trim();
+            if path.is_empty() {
+                return Err(format!(
+                    "`{id}` declares an empty `path:` modifier on a transition out of `{}`: name \
+                     a declared path",
+                    step.from
+                ));
+            }
+            let declared = template.path_names();
+            if template.path(path).is_none() {
+                return Err(format!(
+                    "`{id}` declares a transition out of `{}` for path `{path}`, which is not a \
+                     declared path: it declares {}",
+                    step.from,
+                    if declared.is_empty() {
+                        "none".to_string()
+                    } else {
+                        declared.join(", ")
+                    }
+                ));
+            }
+            if !template.path_includes(Some(path), &step.from)
+                || !template.path_includes(Some(path), &step.to)
+            {
+                return Err(format!(
+                    "`{id}` declares a transition out of `{}` to `{}` for path `{path}`, whose \
+                     stage set must contain both `from` and `to`: its stages are {}",
+                    step.from,
+                    step.to,
+                    template
+                        .path(path)
+                        .map(|declared| declared.stages.join(", "))
+                        .unwrap_or_default()
+                ));
+            }
+        }
+        if let Some(when) = &step.when {
+            validate_when(
+                template,
+                when,
+                id,
+                &format!("transition out of `{}`", step.from),
+            )?;
+        }
         if step.on == TransitionOn::Deliverables && template.is_judged(&step.from) {
             return Err(format!(
                 "`{id}` declares a `deliverables` transition out of `{}`, which is judged: a \
@@ -1118,16 +1272,6 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                     )
                 });
             }
-            if template.transitions[..index]
-                .iter()
-                .any(|other| other.routes(&step.from, outcome))
-            {
-                return Err(format!(
-                    "`{id}` declares `outcome: {outcome}` twice out of `{}`: a name has one \
-                     next stage",
-                    step.from
-                ));
-            }
         } else if step.outcome.is_some() {
             return Err(format!(
                 "`{id}` declares `outcome:` on a `{}` transition out of `{}`: only `on: \
@@ -1136,13 +1280,47 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 step.from
             ));
         }
-        if template.transitions[..index].iter().any(|other| {
+        let step_path = step
+            .path
+            .as_deref()
+            .map(|path| path.trim().to_ascii_lowercase());
+        let duplicate = template.transitions[..index].iter().any(|other| {
             other.on == step.on
                 && other.from.eq_ignore_ascii_case(&step.from)
-                && step.on != TransitionOn::Outcome
-        }) {
+                && other.when == step.when
+                && other
+                    .path
+                    .as_deref()
+                    .map(|path| path.trim().to_ascii_lowercase())
+                    == step_path
+                && if step.on == TransitionOn::Outcome {
+                    other
+                        .outcome
+                        .as_deref()
+                        .unwrap_or("")
+                        .trim()
+                        .eq_ignore_ascii_case(step.outcome.as_deref().unwrap_or("").trim())
+                } else {
+                    true
+                }
+        });
+        if duplicate {
+            let qualifier = match (&step.path, &step.when) {
+                (Some(path), _) => format!(" for path `{path}`"),
+                (None, Some(_)) => " with the same `when`".to_string(),
+                (None, None) => String::new(),
+            };
+            if step.on == TransitionOn::Outcome {
+                return Err(format!(
+                    "`{id}` declares `outcome: {}` twice out of `{}`{qualifier}: a name has one \
+                     next stage",
+                    step.outcome.as_deref().unwrap_or(""),
+                    step.from
+                ));
+            }
             return Err(format!(
-                "`{id}` declares two `{}` transitions out of `{}`: a trigger has one next stage",
+                "`{id}` declares two `{}` transitions out of `{}`{qualifier}: a trigger has one \
+                 next stage",
                 step.on.as_str(),
                 step.from
             ));
@@ -1292,6 +1470,86 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
             contract.stage
         ));
     }
+    // Graph reachability (issue #653): a template that declares transitions is
+    // a graph, so every declared stage has to be reachable from an entry (the
+    // template's own entry, or any named path's entry — a template with routes
+    // has one root per route) and every stage has to be able to reach the
+    // terminal stage. Conditions, triggers, path modifiers and path stage sets
+    // are ignored: this is reachability, never guard satisfiability.
+    // Templates with no transitions remain the compatibility path the bot walks.
+    if !template.transitions.is_empty() {
+        let entry = template
+            .stage_name(&template.entry)
+            .unwrap_or(template.entry.as_str())
+            .to_string();
+        let terminal = template
+            .stage_name(&template.terminal)
+            .unwrap_or(template.terminal.as_str())
+            .to_string();
+        let mut roots: Vec<String> = vec![entry.clone()];
+        for path in &template.paths {
+            if let Some(stage) = template.stage_name(&path.entry)
+                && !roots.iter().any(|root| root.eq_ignore_ascii_case(stage))
+            {
+                roots.push(stage.to_string());
+            }
+        }
+        let mut reachable: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut queue: Vec<String> = roots
+            .iter()
+            .map(|stage| stage.to_ascii_lowercase())
+            .collect();
+        while let Some(stage) = queue.pop() {
+            if !reachable.insert(stage.clone()) {
+                continue;
+            }
+            for step in &template.transitions {
+                if step.from.eq_ignore_ascii_case(&stage)
+                    && let Some(to) = template.stage_name(&step.to)
+                {
+                    queue.push(to.to_ascii_lowercase());
+                }
+            }
+        }
+        for stage in &template.stages {
+            if !reachable.contains(&stage.to_ascii_lowercase()) {
+                return Err(format!(
+                    "`{id}` declares stage `{stage}`, which is not reachable from an entry stage \
+                     ({}) over its transitions: every stage has to be reachable from `entry` or \
+                     a path's `entry`",
+                    roots.join(", ")
+                ));
+            }
+        }
+        for stage in &template.stages {
+            let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            let mut queue = vec![stage.to_ascii_lowercase()];
+            let mut reaches = false;
+            while let Some(current) = queue.pop() {
+                if current.eq_ignore_ascii_case(&terminal) {
+                    reaches = true;
+                    break;
+                }
+                if !seen.insert(current.clone()) {
+                    continue;
+                }
+                for step in &template.transitions {
+                    if step.from.eq_ignore_ascii_case(&current)
+                        && let Some(to) = template.stage_name(&step.to)
+                    {
+                        queue.push(to.to_ascii_lowercase());
+                    }
+                }
+            }
+            if !reaches {
+                return Err(format!(
+                    "`{id}` declares stage `{stage}`, which cannot reach terminal stage \
+                     `{terminal}` over its transitions: every stage has to be able to reach the \
+                     terminal stage"
+                ));
+            }
+        }
+    }
     // A declared outcome must have a route (issue #419): a word a judgment may
     // name with no transition to take it is a verdict the run would sit on. The
     // exception is `escalate` — the person's word — which is a durable wait
@@ -1317,6 +1575,88 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+/// Validate a declarative `when` condition (issue #653): every path, loop edge,
+/// stage and artifact name it mentions has to be one the template declares, so
+/// a condition cannot silently test a fact that can never exist.
+fn validate_when(
+    template: &WorkflowTemplate,
+    when: &WorkflowWhen,
+    id: &str,
+    context: &str,
+) -> Result<(), String> {
+    match when {
+        WorkflowWhen::All(parts) | WorkflowWhen::Any(parts) => {
+            for part in parts {
+                validate_when(template, part, id, context)?;
+            }
+        }
+        WorkflowWhen::Not(inner) => validate_when(template, inner, id, context)?,
+        WorkflowWhen::PathEquals(path) | WorkflowWhen::PathNotEquals(path) => {
+            if template.path(path).is_none() {
+                let declared = template.path_names();
+                return Err(format!(
+                    "`{id}` declares a `when` condition on {context} naming path `{path}`, \
+                     which it does not declare: its paths are {}",
+                    if declared.is_empty() {
+                        "none".to_string()
+                    } else {
+                        declared.join(", ")
+                    }
+                ));
+            }
+        }
+        WorkflowWhen::Loop { edge, .. } | WorkflowWhen::LoopExhausted { edge, .. } => {
+            if !template.knows_edge(edge) {
+                return Err(format!(
+                    "`{id}` declares a `when` condition on {context} naming loop edge `{edge}`, \
+                     which it does not count: its edges are {}",
+                    template.edges().join(", ")
+                ));
+            }
+        }
+        WorkflowWhen::Artifact { stage, name, .. } => {
+            if name.trim().is_empty() {
+                return Err(format!(
+                    "`{id}` declares a `when` condition on {context} naming an empty artifact"
+                ));
+            }
+            if let Some(stage) = stage {
+                if !template.knows(stage) {
+                    return Err(format!(
+                        "`{id}` declares a `when` condition on {context} naming artifact `{name}` \
+                         on stage `{stage}`, which it does not declare: its stages are {}",
+                        template.stages.join(", ")
+                    ));
+                }
+                if template.artifact_name(stage, name).is_none() {
+                    let declared = template.produces(stage);
+                    return Err(format!(
+                        "`{id}` declares a `when` condition on {context} naming artifact `{name}` \
+                         on stage `{stage}`, which declares {}",
+                        if declared.is_empty() {
+                            "no deliverables".to_string()
+                        } else {
+                            format!("only {}", declared.join(", "))
+                        }
+                    ));
+                }
+            } else if !template.contracts.iter().any(|contract| {
+                contract
+                    .produces
+                    .iter()
+                    .any(|produced| produced.eq_ignore_ascii_case(name.trim()))
+            }) {
+                return Err(format!(
+                    "`{id}` declares a `when` condition on {context} naming artifact `{name}`, \
+                     which no contract produces"
+                ));
+            }
+        }
+        WorkflowWhen::Visit { .. } | WorkflowWhen::Fanout { .. } => {}
     }
     Ok(())
 }
@@ -1359,6 +1699,275 @@ fn half_names_stage(template: &WorkflowTemplate, half: &str) -> bool {
 /// were data.
 pub fn template_of(run: &WorkflowRun) -> WorkflowTemplate {
     run.template.clone().unwrap_or_else(development_template)
+}
+
+/// The transition selection the engine takes for one stage exit (issue #653).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransitionSelection {
+    /// No transition is declared for this stage and trigger at all: the
+    /// compatibility path, where the run's bot walks the template.
+    None,
+    /// Exactly one eligible transition (possibly an exhausted loop's declared
+    /// fallback).
+    Take(ChosenTransition),
+    /// Transitions were declared, but none could be taken or more than one was
+    /// eligible. `for_person` says whose wait it is.
+    Refused { reason: String, for_person: bool },
+}
+
+/// One selected transition and why it was taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenTransition {
+    pub step: WorkflowTransition,
+    /// The loop counter whose cap was reached when a declared `on_exhaust`
+    /// fallback was taken.
+    pub exhausted_loop: Option<String>,
+    /// A note for the history row, when exhaustion chose a fallback.
+    pub note: Option<String>,
+}
+
+/// Select the transition out of the run's stage for `on` (issue #653): path
+/// modifiers are preferred over unqualified fallbacks, declarative `when`
+/// conditions are evaluated against the run's ledger facts, and an exhausted
+/// loop takes its declared `on_exhaust` fallback. Ambiguity (more than one
+/// eligible edge) is refused rather than resolved by declaration order.
+pub fn select_transition(
+    template: &WorkflowTemplate,
+    run: &WorkflowRun,
+    on: TransitionOn,
+    outcome: Option<&str>,
+) -> TransitionSelection {
+    let from = run.stage.trim();
+    let declared_for_trigger = template.transitions.iter().any(|step| {
+        step.from.eq_ignore_ascii_case(from)
+            && step.on == on
+            && match (on, outcome) {
+                (TransitionOn::Outcome, Some(name)) => step.routes(from, name),
+                (TransitionOn::Outcome, None) => false,
+                _ => true,
+            }
+    });
+    if !declared_for_trigger {
+        return TransitionSelection::None;
+    }
+    let candidates = template.transition_candidates(from, on, run.path.as_deref(), outcome);
+    if candidates.is_empty() {
+        return TransitionSelection::Refused {
+            reason: format!(
+                "stage `{from}` declares a `{}` transition, but none is a candidate on path `{}` \
+                 (a path modifier or the path's stage set excludes every one): the run does not \
+                 move",
+                on.as_str(),
+                run.path.as_deref().unwrap_or("")
+            ),
+            for_person: false,
+        };
+    }
+    let described = |steps: &[&WorkflowTransition]| -> String {
+        steps
+            .iter()
+            .map(|step| match step.edge.as_deref() {
+                Some(edge) => format!("`{edge}` → `{}`", step.to),
+                None => format!("→ `{}`", step.to),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut eligible = Vec::new();
+    for step in &candidates {
+        let holds = match &step.when {
+            Some(when) => match when.evaluate(run, template) {
+                Ok(holds) => holds,
+                Err(reason) => {
+                    return TransitionSelection::Refused {
+                        reason: format!(
+                            "the `when` condition on the transition out of `{from}` could not be \
+                             evaluated: {reason}"
+                        ),
+                        for_person: false,
+                    };
+                }
+            },
+            None => true,
+        };
+        if holds {
+            eligible.push(*step);
+        }
+    }
+    match eligible.as_slice() {
+        [] => TransitionSelection::Refused {
+            reason: format!(
+                "stage `{from}` has no eligible `{}` transition on path `{}`: candidates {} — \
+                 their `when` conditions do not hold for this run's ledger facts",
+                on.as_str(),
+                run.path.as_deref().unwrap_or(""),
+                described(&candidates)
+            ),
+            for_person: false,
+        },
+        [only] => take_or_exhaust(template, run, only),
+        many => TransitionSelection::Refused {
+            reason: format!(
+                "stage `{from}` has more than one eligible `{}` transition on path `{}`: {} — \
+                 make their `when` conditions mutually exclusive",
+                on.as_str(),
+                run.path.as_deref().unwrap_or(""),
+                described(many)
+            ),
+            for_person: false,
+        },
+    }
+}
+
+/// Take the selected transition, or its declared `on_exhaust` fallback when its
+/// loop counter is at its cap (issue #653).
+fn take_or_exhaust(
+    template: &WorkflowTemplate,
+    run: &WorkflowRun,
+    step: &WorkflowTransition,
+) -> TransitionSelection {
+    let Some(edge) = step.edge.as_deref() else {
+        return TransitionSelection::Take(ChosenTransition {
+            step: step.clone(),
+            exhausted_loop: None,
+            note: None,
+        });
+    };
+    let Some(looped) = template
+        .loops
+        .iter()
+        .find(|looped| looped.edge.eq_ignore_ascii_case(edge))
+    else {
+        return TransitionSelection::Take(ChosenTransition {
+            step: step.clone(),
+            exhausted_loop: None,
+            note: None,
+        });
+    };
+    let Some(limit) = looped.limit else {
+        return TransitionSelection::Take(ChosenTransition {
+            step: step.clone(),
+            exhausted_loop: None,
+            note: None,
+        });
+    };
+    let count = run.loop_count(&looped.edge);
+    if count < limit {
+        return TransitionSelection::Take(ChosenTransition {
+            step: step.clone(),
+            exhausted_loop: None,
+            note: None,
+        });
+    }
+    let cap_refusal = format!(
+        "`{}` may be crossed at most {limit} times and this run has crossed it {count}: the \
+         loop is exhausted",
+        looped.edge
+    );
+    let Some(exhaust) = looped.on_exhaust.as_ref() else {
+        return TransitionSelection::Refused {
+            reason: format!(
+                "{cap_refusal} — read the procedure (`workflow_skill`) for what to do instead \
+                 of another round (propose what is there, or stop and ask the person; another \
+                 round is a new task, not a rewrite of this one)"
+            ),
+            for_person: true,
+        };
+    };
+    let target = exhaust.edge.trim();
+    let Some(fallback) = resolve_exhaust_fallback(template, &looped.edge, target, &run.stage)
+    else {
+        return TransitionSelection::Refused {
+            reason: format!(
+                "{cap_refusal} and its `on_exhaust: {target}` fallback is not a declared \
+                 transition out of `{}`",
+                run.stage
+            ),
+            for_person: true,
+        };
+    };
+    let path_ok = match fallback.path.as_deref() {
+        None => true,
+        Some(modifier) => run
+            .path
+            .as_deref()
+            .is_some_and(|path| path.trim().eq_ignore_ascii_case(modifier.trim())),
+    };
+    let stage_ok = fallback.from.eq_ignore_ascii_case(run.stage.trim())
+        && template.path_includes(run.path.as_deref(), &fallback.to);
+    let fallback_counter_ok = fallback
+        .edge
+        .as_deref()
+        .filter(|other| !other.eq_ignore_ascii_case(&looped.edge))
+        .and_then(|other| template.loop_limit(other).map(|limit| (other, limit)))
+        .is_none_or(|(other, limit)| run.loop_count(other) < limit);
+    let when_ok = match &fallback.when {
+        Some(when) => when.evaluate(run, template).unwrap_or(false),
+        None => true,
+    };
+    if !path_ok || !stage_ok || !fallback_counter_ok || !when_ok {
+        return TransitionSelection::Refused {
+            reason: format!(
+                "{cap_refusal} ({} of {limit} crossings) and its `on_exhaust: {target}` \
+                 fallback cannot be taken (path, stage, own counter or `when` condition not \
+                 eligible): neither route is open, so the person decides",
+                count
+            ),
+            for_person: true,
+        };
+    }
+    let fallback_name = fallback
+        .edge
+        .as_deref()
+        .unwrap_or(fallback.to.as_str())
+        .to_string();
+    TransitionSelection::Take(ChosenTransition {
+        step: fallback.clone(),
+        exhausted_loop: Some(looped.edge.clone()),
+        note: Some(format!(
+            "`{}` was exhausted at its limit of {limit} ({count} crossings): took fallback \
+             `{fallback_name}` to `{}` instead of `{}`",
+            looped.edge, fallback.to, edge
+        )),
+    })
+}
+
+/// Resolve an `on_exhaust` name from `stage` (issue #653): first as a declared
+/// transition edge id leaving that stage, otherwise as a destination stage of a
+/// transition leaving that stage (excluding the exhausted edge itself).
+fn resolve_exhaust_fallback<'a>(
+    template: &'a WorkflowTemplate,
+    loop_edge: &str,
+    target: &str,
+    stage: &str,
+) -> Option<&'a WorkflowTransition> {
+    let by_edge: Vec<&WorkflowTransition> = template
+        .transitions
+        .iter()
+        .filter(|step| {
+            step.edge
+                .as_deref()
+                .is_some_and(|edge| edge.eq_ignore_ascii_case(target))
+        })
+        .collect();
+    if !by_edge.is_empty() {
+        return by_edge.into_iter().find(|step| {
+            step.from.eq_ignore_ascii_case(stage)
+                && !step
+                    .edge
+                    .as_deref()
+                    .is_some_and(|edge| edge.eq_ignore_ascii_case(loop_edge))
+        });
+    }
+    let to = template.stage_name(target)?;
+    template.transitions.iter().find(|step| {
+        step.from.eq_ignore_ascii_case(stage)
+            && step.to.eq_ignore_ascii_case(to)
+            && !step
+                .edge
+                .as_deref()
+                .is_some_and(|edge| edge.eq_ignore_ascii_case(loop_edge))
+    })
 }
 
 /// What a caller handing the engine a new run gives it: the task, the chat
@@ -2961,17 +3570,22 @@ impl WorkflowStore {
             // A named outcome is routed by the template, not by the hand: the
             // `to` a caller asks for has to be the one the name's transition
             // lands on, so a stage cannot be walked somewhere its outcome does
-            // not say (issue #419).
-            if let Some(outcome) = verdict.outcome.as_deref()
-                && let Some(route) = template.outcome_transition(&verdict.stage, outcome)
-                && !route.to.eq_ignore_ascii_case(stage)
-            {
-                return Err(format!(
-                    "the judgment of stage `{}` was `{outcome}` ({}): the {} workflow routes \
-                     that name to `{}`, and this move names `{stage}` — take the step the \
-                     declared outcome takes",
-                    run.stage, verdict.id, template.id, route.to
-                ));
+            // not say (issue #419, extended to path/when edges by issue #653).
+            if let Some(outcome) = verdict.outcome.as_deref() {
+                match select_transition(&template, run, TransitionOn::Outcome, Some(outcome)) {
+                    TransitionSelection::Take(chosen)
+                        if !chosen.step.to.eq_ignore_ascii_case(stage) =>
+                    {
+                        return Err(format!(
+                            "the judgment of stage `{}` was `{outcome}` ({}): the {} workflow \
+                             routes that name to `{}`, and this move names `{stage}` — take the \
+                             step the declared outcome takes",
+                            run.stage, verdict.id, template.id, chosen.step.to
+                        ));
+                    }
+                    TransitionSelection::Take(_) | TransitionSelection::None => {}
+                    TransitionSelection::Refused { reason, .. } => return Err(reason),
+                }
             }
             verdict_id = Some(verdict.id);
         }
@@ -3052,7 +3666,9 @@ impl WorkflowStore {
         let routes_here = verdict
             .outcome
             .as_deref()
-            .and_then(|outcome| template.outcome_transition(&verdict.stage, outcome))
+            .and_then(|outcome| {
+                template.outcome_transition_on_path(&verdict.stage, outcome, run.path.as_deref())
+            })
             .is_some_and(|route| route.to.eq_ignore_ascii_case(stage));
         if verdict.verdict != Verdict::Advance && !routes_here {
             return Err(format!(
@@ -3124,7 +3740,7 @@ impl WorkflowStore {
         // The move the person's word would allow, exactly as the template
         // declares it: the last gate is the one that ends the run.
         let Some(step) = template
-            .transition(&run.stage, TransitionOn::Advance)
+            .transition_on_path(&run.stage, TransitionOn::Advance, run.path.as_deref())
             .cloned()
         else {
             return Ok(None);
@@ -3573,6 +4189,41 @@ mod tests {
 
     fn store(dir: &Path) -> WorkflowStore {
         WorkflowStore::open(dir)
+    }
+
+    /// A minimal ledger row for selection tests: the template's entry stage
+    /// or `stage`, with a frozen template and no history.
+    fn row_for_template(template: &WorkflowTemplate, stage: &str) -> WorkflowRun {
+        let now = Utc::now();
+        WorkflowRun {
+            id: "workflow-test".into(),
+            task_id: "chat:test".into(),
+            chat_id: Some("test".into()),
+            cwd: None,
+            workflow: template.id.clone(),
+            path: None,
+            template: Some(template.clone()),
+            stage: stage.into(),
+            criteria_frozen_at: Some(now),
+            criteria: vec!["tests pass".into()],
+            loops: Default::default(),
+            history: vec![WorkflowStep {
+                from: None,
+                to: stage.into(),
+                edge: None,
+                note: None,
+                verdict: None,
+                at: now,
+            }],
+            artifacts: Vec::new(),
+            verdicts: Vec::new(),
+            threads: Vec::new(),
+            fanouts: Vec::new(),
+            publications: Vec::new(),
+            attention: None,
+            created_at: now,
+            updated_at: now,
+        }
     }
 
     fn new_run(task: &str, chat: &str) -> NewRun {
@@ -4328,6 +4979,8 @@ mod tests {
             outcome: Some("good-enough".into()),
             to: "done".into(),
             edge: None,
+            path: None,
+            when: None,
         });
         let refused = validate_template(&broken).expect_err("an undeclared outcome routes nothing");
         assert!(refused.contains("good-enough"), "{refused}");
@@ -4929,7 +5582,8 @@ skill: procedure.md
                      contracts:\n  - stage: draft\n    produces: [draft-report]\n\
                      loops:\n  - edge: draft-audit\n\
                      transitions:\n\
-                     \x20 - from: draft\n    on: {on}\n    to: audit\n    edge: draft-audit\n"
+                     \x20 - from: draft\n    on: {on}\n    to: audit\n    edge: draft-audit\n\
+                     \x20 - from: audit\n    on: deliverables\n    to: shipped\n"
                 ),
             )
             .unwrap();
@@ -4942,7 +5596,8 @@ skill: procedure.md
             "title: T\nentry: draft\nterminal: shipped\n\
              stages: [draft, audit, shipped]\n\
              loops:\n  - edge: draft-audit\n\
-             transitions:\n  - from: draft\n    on: deliverables\n    to: audit\n    edge: draft-shipped\n",
+             transitions:\n  - from: draft\n    on: deliverables\n    to: audit\n    edge: draft-shipped\n\
+             \x20 - from: audit\n    on: deliverables\n    to: shipped\n",
         )
         .unwrap();
         let library = TemplateLibrary::for_bot_home(dir.path());
@@ -5336,6 +5991,7 @@ skill: procedure.md
             t.loops.push(WorkflowLoop {
                 edge: "review-nowhere".into(),
                 limit: None,
+                on_exhaust: None,
             })
         });
         assert!(dangling.contains("review-nowhere"), "{dangling}");
@@ -5343,6 +5999,7 @@ skill: procedure.md
             refused(|t| t.loops.push(WorkflowLoop {
                 edge: "review-fix".into(),
                 limit: None,
+                on_exhaust: None,
             }))
             .contains("twice")
         );
@@ -5350,6 +6007,7 @@ skill: procedure.md
             refused(|t| t.loops.push(WorkflowLoop {
                 edge: "done-done".into(),
                 limit: Some(0),
+                on_exhaust: None,
             }))
             .contains("caps `done-done` at 0")
         );
@@ -5392,6 +6050,8 @@ skill: procedure.md
                 outcome: None,
                 to: "done".into(),
                 edge: None,
+                path: None,
+                when: None,
             }))
             .contains("`nowhere`")
         );
@@ -5402,6 +6062,8 @@ skill: procedure.md
                 outcome: None,
                 to: "later".into(),
                 edge: None,
+                path: None,
+                when: None,
             }))
             .contains("`later`")
         );
@@ -5412,6 +6074,8 @@ skill: procedure.md
                 outcome: None,
                 to: "done".into(),
                 edge: None,
+                path: None,
+                when: None,
             }))
             .contains("two `advance` transitions")
         );
@@ -5422,6 +6086,8 @@ skill: procedure.md
                 outcome: None,
                 to: "fix".into(),
                 edge: Some("done-nowhere".into()),
+                path: None,
+                when: None,
             }))
             .contains("done-nowhere")
         );
@@ -5435,6 +6101,8 @@ skill: procedure.md
                 outcome: None,
                 to: "fix".into(),
                 edge: Some("review-fix".into()),
+                path: None,
+                when: None,
             }))
             .contains("which is judged")
         );
@@ -5450,6 +6118,7 @@ skill: procedure.md
         template.loops.push(WorkflowLoop {
             edge: "review-merge-proposal".into(),
             limit: None,
+            on_exhaust: None,
         });
         assert!(
             validate_template(&template).is_ok(),
@@ -6521,5 +7190,329 @@ skill: procedure.md
             .unwrap();
         assert_eq!(done.stage, "done");
         assert!(done.history.iter().all(|step| step.to != "merge-proposal"));
+    }
+
+    /// Issue #653: a `path:` modifier is a branch in the same graph — the
+    /// exact path wins, an unqualified edge is the fallback, and validation
+    /// refuses a modifier that names an undeclared path, leaves a stage out, or
+    /// duplicates a key.
+    #[test]
+    fn path_modifiers_select_their_path_and_are_validated() {
+        let yaml = "\
+title: Routes
+entry: implement
+terminal: done
+stages: [implement, review, fix, done]
+paths:
+  - name: feature
+    entry: implement
+    stages: [implement, review, fix, done]
+  - name: tiny
+    entry: implement
+    stages: [implement, review, done]
+contracts:
+  - stage: implement
+    produces: [implementation-report]
+  - stage: review
+    judged: true
+transitions:
+  - { from: implement, on: deliverables, to: review }
+  - { from: review, on: advance, to: fix }
+  - { from: review, on: advance, to: done, path: tiny }
+  - { from: fix, on: deliverables, to: done }
+";
+        let (template, _) = parse_template(yaml, "routes").expect("the paths template loads");
+        let mut run = row_for_template(&template, "review");
+        run.path = Some("tiny".into());
+        run.verdicts.push(WorkflowVerdict {
+            id: "v1".into(),
+            stage: "review".into(),
+            verdict: Verdict::Advance,
+            outcome: None,
+            reason: "done".into(),
+            inputs: Vec::new(),
+            scores: Vec::new(),
+            judge: "reviewer".into(),
+            thread: Some("reviewer".into()),
+            subbot: None,
+            at: run.created_at,
+        });
+        match select_transition(&template, &run, TransitionOn::Advance, None) {
+            TransitionSelection::Take(chosen) => assert_eq!(chosen.step.to, "done"),
+            other => panic!("expected the tiny edge, got {other:?}"),
+        }
+        run.path = Some("feature".into());
+        match select_transition(&template, &run, TransitionOn::Advance, None) {
+            TransitionSelection::Take(chosen) => assert_eq!(chosen.step.to, "fix"),
+            other => panic!("expected the unqualified fallback, got {other:?}"),
+        }
+        // No path named walks only unqualified edges.
+        run.path = None;
+        match select_transition(&template, &run, TransitionOn::Advance, None) {
+            TransitionSelection::Take(chosen) => assert_eq!(chosen.step.to, "fix"),
+            other => panic!("expected the unqualified edge, got {other:?}"),
+        }
+
+        // A path modifier naming an undeclared path is refused by name.
+        let mut broken = template.clone();
+        broken.transitions[2].path = Some("hotfix".into());
+        let refused = validate_template(&broken).expect_err("an undeclared path modifier");
+        assert!(refused.contains("hotfix"), "{refused}");
+        // A path modifier whose path does not contain both endpoints is refused.
+        let mut broken = template.clone();
+        broken.transitions[1].path = Some("tiny".into());
+        let refused = validate_template(&broken).expect_err("a path missing the endpoint");
+        assert!(
+            refused.contains("tiny") && refused.contains("fix"),
+            "{refused}"
+        );
+        // The same key twice with the same path is still a duplicate; a different
+        // path makes it a distinct key.
+        let mut broken = template.clone();
+        let duplicate = broken.transitions[2].clone();
+        broken.transitions.push(duplicate);
+        let refused = validate_template(&broken).expect_err("duplicate path key");
+        assert!(refused.contains("two `advance` transitions"), "{refused}");
+        assert!(refused.contains("tiny"), "{refused}");
+        let mut branched = template.clone();
+        let mut feature_edge = branched.transitions[2].clone();
+        feature_edge.path = Some("feature".into());
+        branched.transitions.push(feature_edge);
+        validate_template(&branched).expect("different path modifiers are distinct keys");
+    }
+
+    /// Issue #653: a `when` condition is declarative data over ledger facts
+    /// only, and selection refuses zero or multiple eligible edges rather than
+    /// choosing declaration order.
+    #[test]
+    fn when_conditions_branch_on_ledger_facts() {
+        let yaml = "\
+title: Conditional
+entry: draft
+terminal: shipped
+stages: [draft, review, shipped]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+loops:
+  - edge: review-draft
+    limit: 2
+  - edge: review-shipped
+transitions:
+  - { from: draft, on: deliverables, to: review }
+  - from: review
+    on: loopBack
+    to: draft
+    edge: review-draft
+    when:
+      loop: { edge: review-draft, less_than: 2 }
+  - from: review
+    on: loopBack
+    to: shipped
+    edge: review-shipped
+    when: loops.review-draft >= 2
+";
+        let (template, _) = parse_template(yaml, "conditional").expect("the when template loads");
+        let mut run = row_for_template(&template, "review");
+        run.loops.insert("review-draft".into(), 1);
+        match select_transition(&template, &run, TransitionOn::LoopBack, None) {
+            TransitionSelection::Take(chosen) => {
+                assert_eq!(chosen.step.to, "draft");
+                assert_eq!(chosen.exhausted_loop, None);
+            }
+            other => panic!("expected the conditional loop edge, got {other:?}"),
+        }
+        run.loops.insert("review-draft".into(), 2);
+        match select_transition(&template, &run, TransitionOn::LoopBack, None) {
+            TransitionSelection::Take(chosen) => assert_eq!(chosen.step.to, "shipped"),
+            other => panic!("expected the second branch, got {other:?}"),
+        }
+        // Both branches true is ambiguous and refuses rather than picking one.
+        let mut ambiguous = template.clone();
+        ambiguous.transitions[2].when = Some(WorkflowWhen::Any(vec![
+            WorkflowWhen::Loop {
+                edge: "review-draft".into(),
+                comparison: WhenComparison::Ge,
+                count: 0,
+            },
+            WorkflowWhen::PathEquals("x".into()),
+        ]));
+        ambiguous.paths.push(WorkflowPath {
+            name: "x".into(),
+            entry: "draft".into(),
+            stages: vec!["draft".into(), "review".into(), "shipped".into()],
+        });
+        let mut ambiguous_run = run.clone();
+        ambiguous_run.loops.insert("review-draft".into(), 1);
+        match select_transition(&ambiguous, &ambiguous_run, TransitionOn::LoopBack, None) {
+            TransitionSelection::Refused { reason, .. } => {
+                assert!(reason.contains("more than one eligible"), "{reason}")
+            }
+            other => panic!("expected ambiguity refusal, got {other:?}"),
+        }
+        // Validation refuses a condition naming facts the template does not have.
+        let mut broken = template.clone();
+        broken.transitions[1].when = Some(WorkflowWhen::loop_count(
+            "missing-edge",
+            WhenComparison::Ge,
+            2,
+        ));
+        let refused = validate_template(&broken).expect_err("an undeclared loop edge");
+        assert!(refused.contains("missing-edge"), "{refused}");
+        let mut broken = template.clone();
+        broken.transitions[1].when = Some(WorkflowWhen::path("missing-path"));
+        let refused = validate_template(&broken).expect_err("an undeclared path condition");
+        assert!(refused.contains("missing-path"), "{refused}");
+        let mut broken = template.clone();
+        broken.transitions[1].when = Some(WorkflowWhen::artifact(None, "missing-artifact"));
+        let refused = validate_template(&broken).expect_err("an undeclared artifact condition");
+        assert!(refused.contains("missing-artifact"), "{refused}");
+    }
+
+    /// Issue #653: an exhausted loop with a declared `on_exhaust` fallback moves
+    /// automatically along that declared edge; without one, or when the
+    /// fallback cannot be taken, it remains a refusal for the person.
+    #[test]
+    fn an_exhausted_loop_takes_its_declared_fallback() {
+        let yaml = "\
+title: Exhaust
+entry: draft
+terminal: shipped
+stages: [draft, review, fix, shipped]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+  - stage: fix
+    produces: [fix-report]
+loops:
+  - edge: draft-review
+  - edge: review-fix
+    limit: 2
+    on_exhaust: review-shipped
+  - edge: fix-review
+  - edge: review-shipped
+transitions:
+  - { from: draft, on: deliverables, to: review, edge: draft-review }
+  - { from: review, on: loopBack, to: fix, edge: review-fix }
+  - { from: review, on: advance, to: shipped, edge: review-shipped }
+  - { from: fix, on: deliverables, to: review, edge: fix-review }
+";
+        let (template, _) = parse_template(yaml, "exhaust").expect("the exhausted template loads");
+        let mut run = row_for_template(&template, "review");
+        run.loops.insert("review-fix".into(), 1);
+        match select_transition(&template, &run, TransitionOn::LoopBack, None) {
+            TransitionSelection::Take(chosen) => {
+                assert_eq!(chosen.step.to, "fix");
+                assert_eq!(chosen.exhausted_loop, None);
+            }
+            other => panic!("expected the loop edge under its cap, got {other:?}"),
+        }
+        run.loops.insert("review-fix".into(), 2);
+        match select_transition(&template, &run, TransitionOn::LoopBack, None) {
+            TransitionSelection::Take(chosen) => {
+                assert_eq!(chosen.step.to, "shipped");
+                assert_eq!(chosen.step.edge.as_deref(), Some("review-shipped"));
+                assert_eq!(chosen.exhausted_loop.as_deref(), Some("review-fix"));
+                assert!(
+                    chosen
+                        .note
+                        .as_deref()
+                        .is_some_and(|note| note.contains("fallback")),
+                    "{:?}",
+                    chosen.note
+                );
+            }
+            other => panic!("expected the declared fallback, got {other:?}"),
+        }
+        // Without an on_exhaust fallback the exhaustion still waits for the person.
+        let mut capped = template.clone();
+        capped.loops[1].on_exhaust = None;
+        match select_transition(&capped, &run, TransitionOn::LoopBack, None) {
+            TransitionSelection::Refused { reason, for_person } => {
+                assert!(reason.contains("exhausted"), "{reason}");
+                assert!(for_person, "an exhausted loop is the person's to decide");
+            }
+            other => panic!("expected an exhaustion refusal, got {other:?}"),
+        }
+        // The fallback may also be named by its destination stage.
+        let by_stage = yaml.replace("on_exhaust: review-shipped", "on_exhaust: shipped");
+        let (by_stage, _) = parse_template(&by_stage, "exhaust").expect("by-stage fallback loads");
+        match select_transition(&by_stage, &run, TransitionOn::LoopBack, None) {
+            TransitionSelection::Take(chosen) => assert_eq!(chosen.step.to, "shipped"),
+            other => panic!("expected the by-stage fallback, got {other:?}"),
+        }
+        // Validation refuses an on_exhaust that is uncapped, unknown, on the
+        // same counter, or leaves a different stage than the loop's origin.
+        let mut broken = template.clone();
+        broken.loops[1].limit = None;
+        let refused = validate_template(&broken).expect_err("an uncapped on_exhaust");
+        assert!(
+            refused.contains("on_exhaust") && refused.contains("limit"),
+            "{refused}"
+        );
+        let mut broken = template.clone();
+        broken.loops[1].on_exhaust = Some(WorkflowLoopExhaust {
+            edge: "nope".into(),
+        });
+        let refused = validate_template(&broken).expect_err("an unknown on_exhaust edge");
+        assert!(refused.contains("nope"), "{refused}");
+        let mut broken = template.clone();
+        broken.loops[1].on_exhaust = Some(WorkflowLoopExhaust {
+            edge: "review-fix".into(),
+        });
+        let refused = validate_template(&broken).expect_err("a same-counter on_exhaust");
+        assert!(refused.contains("same counter"), "{refused}");
+        let mut broken = template.clone();
+        broken.loops[1].on_exhaust = Some(WorkflowLoopExhaust {
+            edge: "fix-review".into(),
+        });
+        let refused = validate_template(&broken).expect_err("a fallback from another stage");
+        assert!(refused.contains("same stage"), "{refused}");
+    }
+
+    /// Issue #653: a template that declares transitions is validated as a graph
+    /// at load — all stages reachable from an entry, all stages able to reach the
+    /// terminal stage — while an edge-less template remains the compatibility
+    /// path the bot walks.
+    #[test]
+    fn declared_transitions_have_to_form_a_reachable_graph() {
+        let unreachable = "\
+title: Unreachable
+entry: draft
+terminal: shipped
+stages: [draft, orphan, shipped]
+transitions:
+  - { from: draft, on: deliverables, to: shipped }
+";
+        let refused = parse_template(unreachable, "unreachable").expect_err("an orphan stage");
+        assert!(refused.contains("orphan"), "{refused}");
+        assert!(refused.contains("reachable"), "{refused}");
+
+        let dead_end = "\
+title: Dead End
+entry: draft
+terminal: shipped
+stages: [draft, dead, shipped]
+transitions:
+  - { from: draft, on: deliverables, to: shipped }
+  - { from: draft, on: advance, to: dead }
+";
+        let refused = parse_template(dead_end, "dead-end").expect_err("a stage with no exit");
+        assert!(refused.contains("dead"), "{refused}");
+        assert!(refused.contains("terminal"), "{refused}");
+
+        // A template with no declared transitions is still offered: the bot
+        // walks it, so there is no graph to check.
+        let bot_walked = "\
+title: Bot Walked
+entry: draft
+terminal: shipped
+stages: [draft, shipped]
+";
+        parse_template(bot_walked, "bot-walked").expect("edge-less templates keep loading");
     }
 }
