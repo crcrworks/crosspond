@@ -21,6 +21,9 @@ test("a bot's workflow roles show the model each resolves to, and which layer an
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
+	-- Groups start closed (issue #740): open Model, which holds this part.
+	app:click("#panel-bot-info-group-model")
+	app:frames(30)
 	expect(app:has("#panel-bot-info-model-part-roles")).to_be(true)
 	-- The threads model, said with its layer: no subbot means the bot itself.
 	expect(app:tree("#panel-bot-info-role-implementer")).to_contain("the threads model → claude-code/fusion")
@@ -35,6 +38,9 @@ test("a bot's roles have no model picker; subbot binding alone is changed here",
 	app:resize(460, 1500)
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
+	app:frames(30)
+	-- Groups start closed (issue #740): open Model, which holds this part.
+	app:click("#panel-bot-info-group-model")
 	app:frames(30)
 	-- No per-role model picker in the Workflow roles part (issue #689).
 	expect(app:has("#panel-bot-info-role-model-implementer")).to_be(false)
@@ -55,6 +61,9 @@ test("a bot's role subbot is the same item, and overriding it writes only that b
 	app:resize(460, 2400)
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
+	app:frames(30)
+	-- Groups start closed (issue #740): open Model, which holds this part.
+	app:click("#panel-bot-info-group-model")
 	app:frames(30)
 	-- The bot itself is the first choice and what the row shows while no subbot
 	-- is bound.

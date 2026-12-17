@@ -20,6 +20,9 @@ local function open(): any
 	app:frames(30)
 	app:click("#panel-bot-info-gear")
 	app:frames(30)
+	-- Groups start closed (issue #740): open the one under test.
+	app:click("#panel-bot-info-group-projects")
+	app:frames(30)
 	return app
 end
 

@@ -223,6 +223,9 @@ test("a bot with no conversation still reads its skills from a chat it has", fun
 	app:frames(30)
 	expect(app:has("#bot-dashboard-settings")).to_be(true)
 	expect(app:state("fixture_skills_target")).to_be("bot-umi")
+	-- Groups start closed (issue #740): the skills chips are in Skills, opened.
+	app:click("#panel-bot-info-group-skills")
+	app:frames(30)
 	expect(app:has('~"wiki-reading"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
@@ -240,6 +243,8 @@ test("a legacy conversation with no kind is still a chat the bot has", function(
 	app:frames(30)
 	expect(app:has("#bot-dashboard-settings")).to_be(true)
 	expect(app:state("fixture_skills_target")).to_be("bot-umi")
+	app:click("#panel-bot-info-group-skills")
+	app:frames(30)
 	expect(app:has('~"wiki-reading"')).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

@@ -718,6 +718,9 @@ fn a_bot_row_expands_to_the_shared_detail_card_and_has_no_account_roles_section(
         opened.height > closed.height + 100.0,
         "the card did not grow around its detail: closed {closed:?} / open {opened:?}"
     );
+    // Groups start closed (issue #740): open Model for its parts and rows.
+    app.click("#panel-bot-info-group-model");
+    app.frames(30);
     // The shared detail card's groups: the same component and ids the bot
     // pane's settings view draws.
     for id in [
