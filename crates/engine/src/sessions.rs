@@ -2037,6 +2037,7 @@ impl SessionsEngine {
                     harness_id,
                     &request.prompt,
                     &request.cwd,
+                    &user_id,
                 )
             });
 
@@ -6164,6 +6165,7 @@ async fn drive_run(
         .doc_host()
         .and_then(|host| host.bot_prompt(&chat_id));
     let user_prompt = request.prompt.clone();
+    let turn_message_id = resume_state.user_message_id.clone();
     let run_cwd = request.cwd.clone();
     let resumed_session = request.resume.clone();
     if request.resume.is_none() {
@@ -8252,7 +8254,13 @@ async fn drive_run(
             if *status == DoneStatus::Completed
                 && let Some(titles) = inner.titles.get()
             {
-                titles.maybe_generate(&chat_id, harness_id, &user_prompt, &run_cwd);
+                titles.maybe_generate_for(
+                    &chat_id,
+                    harness_id,
+                    &user_prompt,
+                    &run_cwd,
+                    &turn_message_id,
+                );
             }
             // A turn stopped in place: the runtime lives on, parked like a
             // completed turn. Steers it had accepted but not yet delivered

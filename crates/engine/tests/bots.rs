@@ -2376,8 +2376,8 @@ async fn a_bot_chat_is_named_from_its_first_turn_not_left_a_placeholder() {
             .unwrap()
             .unwrap()
             .title_auto,
-        Some(false),
-        "a landed title is a name, not the engine's placeholder"
+        Some(true),
+        "an engine/fallback title stays eligible for a later AI summary"
     );
 
     // A person's rename outranks any later turn.
