@@ -37,6 +37,7 @@ local BotThreadsStore = require("@account/bot_threads")
 local TasksStore = require("@account/tasks")
 local AutomationsStore = require("@account/automations")
 local AutomationsSection = require("@app/screens/panel/automations")
+local subbots = require("@account/subbots")
 local sessions = require("@account/sessions")
 
 local M = {}
@@ -216,8 +217,16 @@ function M.threads_of(t: TasksStore.Task): { BotThreadsStore.Thread }
 	return out
 end
 
--- One thread's row: its state, its title, when it last moved.
+-- The identity a thread's row names (issue #717): the subbot it runs as, or
+-- its parent bot when it names no subbot (issue #639).
+local function thread_identity(t: BotThreadsStore.Thread): string
+	local said = sessions.chat_speaker(t.bot, t.subbot)
+	return sessions.speaker_name(said, locale.s("ds.bot_row.a_bot"))
+end
+
+-- One thread's row: its state, its title, its identity and when it last moved.
 function M.thread_row(prefix: string, t: BotThreadsStore.Thread, opening: (child: string, title: string) -> ()): Node
+	pcall(subbots.ensure)
 	return ui.button {
 		id = `{prefix}-thread-{t.id}`,
 		class = "bot-section-thread",
@@ -252,12 +261,33 @@ function M.thread_row(prefix: string, t: BotThreadsStore.Thread, opening: (child
 				weight = "$font.weight.medium",
 				color = "$text.primary",
 			},
-			ui.text {
-				function(): string
-					return thread_when(t)
-				end,
-				text_size = SUB,
-				color = "$text.tertiary",
+			ui.row {
+				gap = "$zeron.space.tight",
+				items = "center",
+				-- (A collaboration is not the host bot's own work: its row names
+				-- no host, as `bot_threads`/`bot_info` already read it.)
+				ui.show(function(): boolean
+					return t.kind ~= "collaboration"
+				end, ui.row {
+					gap = "$zeron.space.tight",
+					items = "center",
+					ui.text {
+						function(): string
+							return thread_identity(t)
+						end,
+						shrink = 0,
+						text_size = SUB,
+						color = "$text.tertiary",
+					},
+					ui.text { "·", text_size = SUB, color = "$text.tertiary" },
+				}),
+				ui.text {
+					function(): string
+						return thread_when(t)
+					end,
+					text_size = SUB,
+					color = "$text.tertiary",
+				},
 			},
 		},
 		badge.Badge {

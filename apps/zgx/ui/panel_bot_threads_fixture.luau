@@ -10,6 +10,7 @@ ui.theme.strict("warn")
 local ds = require("@ds")
 ds.setup()
 local BotThreads = require("@account/bot_threads")
+local subbots = require("@account/subbots")
 local PanelThreads = require("@app/screens/panel/bot_threads")
 local sessions = require("@account/sessions")
 
@@ -36,11 +37,18 @@ sessions.now:set(({
 	bots = { { id = "ada", name = "Ada", handle = "ada", device = "mac", here = true, conversation = "s2" } },
 }) :: any)
 
+-- The subbot identity one thread runs as (issue #717); another names none,
+-- so its row keeps the parent bot (issue #639).
+subbots.seed(({
+	{ id = "s11", name = "Ada's reviewer", description = "Reviews a diff.", scope = "own", owner = "ada", device = "mac", model = { inherit = true }, memory = "own", readOnly = true, done = false, worker = false },
+}) :: any)
+
 local at = os.time()
 BotThreads.seed("s2", {
 	{
 		id = "bt1",
 		bot = "ada",
+		subbot = "s11",
 		chat = "k9",
 		parent = "s2",
 		turn = "t1",

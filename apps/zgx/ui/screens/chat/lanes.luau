@@ -261,6 +261,22 @@ function M.child_ref(chat: string): string
 	return CHILD .. chat
 end
 
+-- What a child chat's row says under its title: its identity (the subbot it
+-- runs as, or the parent bot when it names no subbot — issue #717/#639), and
+-- what it runs on where that isn't the one it was started from.
+local function child_detail(c: any): string?
+	local parts: { string } = {}
+	local who = sessions.speaker_name(sessions.chat_speaker(c.bot, c.subbot), "")
+	if who ~= "" then
+		table.insert(parts, who)
+	end
+	local ran = sessions.ran_on(c)
+	if ran ~= nil and ran ~= "" then
+		table.insert(parts, ran)
+	end
+	return if #parts > 0 then table.concat(parts, " · ") else nil
+end
+
 -- One child chat as a row reads it, from the chat's own status and the
 -- thread's reading (a chat the engine still holds a thread open for is at
 -- work even before its row says so). `nil` when the chat is not below this
@@ -282,7 +298,7 @@ function M.child_row(session: string?, chat: string): any
 				title = c.title,
 				-- (A collaboration thread is a child chat too, but not the host's
 				-- own work on one agent: it says what it is, ADR 0036, #159.)
-				detail = if c.child_kind == "collaboration" then locale.s("ds.chat.collaboration_child") else sessions.ran_on(c),
+				detail = if c.child_kind == "collaboration" then locale.s("ds.chat.collaboration_child") else child_detail(c),
 			}
 			local st = c.status
 			if st == nil then

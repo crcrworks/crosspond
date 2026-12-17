@@ -271,15 +271,16 @@ do
 			local now = table.clone(sessions.now:peek() :: any)
 			local children = table.clone(now.children or {})
 			children.s2 = {
-				{ id = "k10", parent = "s2", title = "Check the release notes", device = "mac", status = "input", bot = "ada", child_kind = "subagent", updated = at - 60, created = at - 600 },
-				{ id = "k9", parent = "s2", title = "Audit the parser's fuzz targets", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 900 },
+				{ id = "k10", parent = "s2", title = "Check the release notes", device = "mac", status = "input", bot = "Ada", child_kind = "subagent", updated = at - 60, created = at - 600 },
+				{ id = "k9", parent = "s2", title = "Audit the parser's fuzz targets", device = "mac", status = "working", bot = "Ada", subbot = "s11", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 900 },
 			}
 			now.children = children
 			sessions.now:set(now)
 			bot_threads.seed("s2", {
 				{
 					id = "bt1",
-					bot = "ada",
+					bot = "Ada",
+					subbot = "s11",
 					chat = "k9",
 					parent = "s2",
 					turn = "t1",
@@ -293,7 +294,7 @@ do
 				},
 				{
 					id = "bt2",
-					bot = "ada",
+					bot = "Ada",
 					chat = "k10",
 					parent = "s2",
 					turn = "t1",
@@ -307,7 +308,7 @@ do
 				},
 				{
 					id = "bt3",
-					bot = "ada",
+					bot = "Ada",
 					chat = "k11",
 					parent = "s2",
 					turn = "t0",
@@ -324,7 +325,7 @@ do
 				-- conversation's own list still carries one level down.
 				{
 					id = "btr1",
-					bot = "ada",
+					bot = "Ada",
 					chat = "k9r",
 					parent = "k9",
 					turn = "t9",
@@ -352,7 +353,8 @@ do
 		return {
 			{
 				id = "bt1",
-				bot = "ada",
+				bot = "Ada",
+				subbot = "s11",
 				chat = "k9",
 				parent = "s2",
 				turn = "x1",
@@ -366,7 +368,7 @@ do
 			},
 			{
 				id = "bt2",
-				bot = "ada",
+				bot = "Ada",
 				chat = "k10",
 				parent = "s2",
 				turn = "x1",
@@ -380,7 +382,7 @@ do
 			},
 			{
 				id = "bt3",
-				bot = "ada",
+				bot = "Ada",
 				chat = "k11",
 				parent = "s2",
 				turn = "x1",
@@ -394,7 +396,7 @@ do
 			},
 			{
 				id = "bt4",
-				bot = "ada",
+				bot = "Ada",
 				chat = "k12",
 				parent = "s2",
 				turn = "t9",
@@ -434,7 +436,7 @@ do
 			require("@account/bot_threads").seed("s2", {
 				{
 					id = "bu1",
-					bot = "ada",
+					bot = "Ada",
 					chat = "k21",
 					parent = "s2",
 					turn = "x1",
@@ -448,7 +450,7 @@ do
 				},
 				{
 					id = "bu2",
-					bot = "ada",
+					bot = "Ada",
 					chat = "k22",
 					parent = "s2",
 					turn = "x1",
@@ -462,7 +464,7 @@ do
 				},
 				{
 					id = "bu3",
-					bot = "ada",
+					bot = "Ada",
 					chat = "k23",
 					parent = "s2",
 					turn = "x1",
@@ -509,7 +511,7 @@ do
 					parent = "s2",
 					title = "Audit the parser's fuzz targets",
 					device = "mac",
-					bot = "ada",
+					bot = "Ada",
 					child_kind = "subagent",
 					status = "working",
 					updated = at,
@@ -523,7 +525,7 @@ do
 				parent = "k9",
 				title = "Review · review · Fix the invoice import",
 				device = "mac",
-				bot = "ada",
+				bot = "Ada",
 				child_kind = "subagent",
 				status = "working",
 				updated = at,
@@ -567,7 +569,7 @@ do
 			require("@account/bot_threads").seed("s2", {
 				{
 					id = "bt5",
-					bot = "ada",
+					bot = "Ada",
 					chat = "k12",
 					parent = "s2",
 					turn = "wake1",
@@ -595,7 +597,8 @@ do
 			require("@account/bot_threads").seed("s2", {
 				{
 					id = "btr1",
-					bot = "ada",
+					bot = "Ada",
+					subbot = "s11",
 					chat = "k9r",
 					parent = "k9",
 					turn = "t9",
@@ -621,7 +624,8 @@ do
 			require("@account/bot_threads").seed("s2", {
 				{
 					id = "btr1",
-					bot = "ada",
+					bot = "Ada",
+					subbot = "s11",
 					chat = "k9r",
 					parent = "k9",
 					turn = "t9",
@@ -651,7 +655,7 @@ do
 			tasks.seed("s2", {
 				{
 					id = "tk1",
-					bot = "ada",
+					bot = "Ada",
 					chat = "s2",
 					title = "Fix the invoice import",
 					status = "inProgress",
@@ -666,7 +670,7 @@ do
 				},
 				{
 					id = "tk2",
-					bot = "ada",
+					bot = "Ada",
 					chat = "s2",
 					title = "Sweep the flaky tests",
 					status = "waitingUser",
@@ -679,7 +683,7 @@ do
 				},
 				{
 					id = "tk4",
-					bot = "ada",
+					bot = "Ada",
 					chat = "s2",
 					title = "Draft the migration notes",
 					status = "open",
@@ -692,7 +696,7 @@ do
 				},
 				{
 					id = "tk3",
-					bot = "ada",
+					bot = "Ada",
 					chat = "s2",
 					title = "Measure the transcript's layout",
 					status = "done",
@@ -709,7 +713,7 @@ do
 			tasks.seed("s1", {
 				{
 					id = "tk5",
-					bot = "ada",
+					bot = "Ada",
 					chat = "s1",
 					title = "Fix the invoice import",
 					status = "inProgress",
@@ -998,15 +1002,15 @@ do
 			local now = table.clone(sessions.now:peek() :: any)
 			local children = table.clone(now.children or {})
 			children.s2 = {
-				{ id = "k20", parent = "s2", title = "the task's own thread", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 900 },
-				{ id = "k21", parent = "s2", title = "a thread of no task", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 600 },
+				{ id = "k20", parent = "s2", title = "the task's own thread", device = "mac", status = "working", bot = "Ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 900 },
+				{ id = "k21", parent = "s2", title = "a thread of no task", device = "mac", status = "working", bot = "Ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 600 },
 			}
 			now.children = children
 			sessions.now:set(now)
 			tasks.seed("s2", {
 				{
 					id = "tk20",
-					bot = "ada",
+					bot = "Ada",
 					chat = "s2",
 					title = "Ship the invoice import",
 					status = "inProgress",
@@ -1053,13 +1057,13 @@ do
 			local now = table.clone(sessions.now:peek() :: any)
 			local children = table.clone(now.children or {})
 			children.s2 = {
-				{ id = "k20", parent = "s2", title = "the task's own thread", device = "mac", status = "done", bot = "ada", child_kind = "subagent", updated = at, created = at - 900 },
-				{ id = "k21", parent = "s2", title = "a thread of no task", device = "mac", status = "working", bot = "ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 600 },
+				{ id = "k20", parent = "s2", title = "the task's own thread", device = "mac", status = "done", bot = "Ada", child_kind = "subagent", updated = at, created = at - 900 },
+				{ id = "k21", parent = "s2", title = "a thread of no task", device = "mac", status = "working", bot = "Ada", child_kind = "subagent", since = at - 30, updated = at - 30, created = at - 600 },
 			}
 			now.children = children
 			sessions.now:set(now)
 			require("@account/bot_threads").seed("s2", {
-				{ id = "bt20", bot = "ada", chat = "k20", parent = "s2", turn = "t1", title = "the task's own thread", brief = "Do the import.", device = "mac", status = "completed", created = at - 900, updated = at, settled = at },
+				{ id = "bt20", bot = "Ada", chat = "k20", parent = "s2", turn = "t1", title = "the task's own thread", brief = "Do the import.", device = "mac", status = "completed", created = at - 900, updated = at, settled = at },
 			})
 		end,
 	}
@@ -2325,6 +2329,41 @@ require("@account/subbots").seed(({
 		worker = false,
 	},
 }) :: any)
+
+-- The subbot catalog before and after it lands (issue #717): a transcript
+-- row built while the catalog is empty starts on the parent bot and renames
+-- itself when the names arrive.
+local SUBBOT_ROWS: any = {
+	{
+		id = "s11",
+		name = "Ada's reviewer",
+		description = "Reviews a diff, never the author.",
+		scope = "own",
+		owner = "Ada",
+		device = "mac",
+		model = { inherit = true },
+		memory = "own",
+		readOnly = true,
+		done = false,
+		worker = false,
+	},
+}
+ui.command {
+	id = "forget_subbots",
+	title = "The subbot catalog has not loaded",
+	run = function()
+		local subbots = require("@account/subbots")
+		subbots.now:set({ state = "ready", rows = {} })
+		sessions.subbots({})
+	end,
+}
+ui.command {
+	id = "learn_subbots",
+	title = "The subbot catalog loads",
+	run = function()
+		require("@account/subbots").seed(SUBBOT_ROWS)
+	end,
+}
 
 -- The shell's sessions: one project, two chats, this computer.
 local function seed()

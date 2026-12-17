@@ -18,6 +18,7 @@ local control = require("@ds/control")
 local locale = require("@ds/locale")
 local status = require("@ds/status")
 local BotThreadsStore = require("@account/bot_threads")
+local subbots = require("@account/subbots")
 local sessions = require("@account/sessions")
 
 local M = {}
@@ -76,13 +77,12 @@ local function members_word(t: BotThreadsStore.Thread): string
 	return locale.s("ds.chat.collaboration_members", { n = t.members or 0 })
 end
 
-local function bot_name(id: string): string
-	for _, b in sessions.bots:get() do
-		if b.id == id then
-			return b.name
-		end
-	end
-	return locale.s("ds.bot_row.a_bot")
+-- The identity a thread's row names (issue #717): the subbot it runs as, or
+-- its parent bot when it names no subbot (issue #639). Read inside the row's
+-- text function, so a subbot catalog that lands later names it in place.
+local function bot_name(t: BotThreadsStore.Thread): string
+	local said = sessions.chat_speaker(t.bot, t.subbot)
+	return sessions.speaker_name(said, locale.s("ds.bot_row.a_bot"))
 end
 
 export type Props = {
@@ -91,6 +91,8 @@ export type Props = {
 }
 
 function M.BotThreads(props: Props): Node
+	-- (The subbot identities these rows name, read once as the panel mounts.)
+	pcall(subbots.ensure)
 	local threads = ui.computed(function(): { BotThreadsStore.Thread }
 		return BotThreadsStore.all(props.session())
 	end)
@@ -155,7 +157,7 @@ function M.BotThreads(props: Props): Node
 						}
 						else ui.text {
 							function(): string
-								return bot_name(t.bot)
+								return bot_name(t)
 							end,
 							text_size = "$font.size.xs",
 							color = "$text.tertiary",

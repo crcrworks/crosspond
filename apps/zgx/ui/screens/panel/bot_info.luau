@@ -1493,7 +1493,15 @@ local function model_fields(id: string): Node
 	}
 end
 
+-- The identity a thread's row names (issue #717): the subbot it runs as, or
+-- its parent bot when it names no subbot (issue #639).
+local function thread_identity(t: BotThreadsStore.Thread): string
+	local said = sessions.chat_speaker(t.bot, t.subbot)
+	return sessions.speaker_name(said, locale.s("ds.bot_row.a_bot"))
+end
+
 local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, title: string) -> ()): Node
+	pcall(subbots.ensure)
 	return ui.button {
 		id = `bot-info-thread-{t.id}`,
 		class = "bot-info-thread-row",
@@ -1546,8 +1554,20 @@ local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, ti
 						text_size = SUB,
 						color = "$text.tertiary",
 					},
-					ui.text { "·", text_size = SUB, color = "$text.tertiary" },
 				}),
+				-- (A thread's own identity: its subbot's name, or the bot that
+				-- started it when it names no subbot. Issue #717.)
+				ui.show(function(): boolean
+					return t.kind ~= "collaboration"
+				end, ui.text {
+					function(): string
+						return thread_identity(t)
+					end,
+					shrink = 0,
+					text_size = SUB,
+					color = "$text.tertiary",
+				}),
+				ui.text { "·", text_size = SUB, color = "$text.tertiary" },
 				ui.text {
 					function(): string
 						return when(t)

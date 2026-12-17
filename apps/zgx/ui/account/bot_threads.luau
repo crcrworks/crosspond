@@ -21,9 +21,9 @@
 --                                    the pane's Running list (ADR 0016), in
 --                                    the archive's order
 --
--- A thread is `{ id, bot, chat, parent, turn, title, brief, device, status,
--- harness?, model?, chip_chat?, chip_turn?, created, updated, settled, result?,
--- kind?, members? }`
+-- A thread is `{ id, bot, subbot?, chat, parent, turn, title, brief, device,
+-- status, harness?, model?, chip_chat?, chip_turn?, created, updated, settled,
+-- result?, kind?, members? }`
 -- (`chat`: the child chat a click opens; `status`: "queued", "running",
 -- "awaitingInput", then "completed", "failed" or "cancelled"; a
 -- collaboration is the same row with `kind` "collaboration", `members` its
@@ -37,6 +37,9 @@ local M = {}
 export type Thread = {
 	id: string,
 	bot: string,
+	-- The named subbot this thread runs as (ADR 0046, issue #385/#717): nil for
+	-- a thread that runs as the bot itself (issue #639).
+	subbot: string?,
 	chat: string,
 	parent: string,
 	turn: string,
