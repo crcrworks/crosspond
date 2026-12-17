@@ -49,8 +49,11 @@
 -- ends at the line's trailing pad: a chat's state (a 16-point slot, the box
 -- a session row's corner is), and the `+` that ends a bot's row. The bot's
 -- row has no corner of its own (issue #575): a chat's slot is held, so a
--- spinner comes and goes without moving the unread count beside it, and
--- neither a state nor a count moves the `+` (issue #222).
+-- spinner comes and goes without moving anything beside it, and neither a
+-- state nor a count moves the `+` (issue #222). A chat's unread count
+-- stands in its leading slot in place of its chat icon (issue #728), so
+-- the trailing edge keeps only its thread count and its corner, and its
+-- title keeps the width the count used to take there.
 --
 -- `bot`: `{ id, name, handle, conversation?, device?, here? }`. Its state,
 -- unread count and running threads are its chats' (issue #575): the bot's row
@@ -326,7 +329,16 @@ function M.BotBranch(props: BranchProps): Node
 			leads = function(): boolean
 				return true
 			end,
-			lead = Icon { name = "chat-round-line", size = 14, color = "$text.secondary" },
+			-- (Its leading slot: the unread badge in place of the chat icon
+			-- while it has unread messages (issue #728) — the badge is the
+			-- mark a person scans for, and its old trailing place, beside
+			-- the thread count, took width the title needs. Read, the slot
+			-- keeps its chat icon, centred where the badge stood.)
+			lead = ui.show(function(): boolean
+				return (current(c).unread or 0) > 0
+			end, SessionRow.unread(function(): number
+				return current(c).unread or 0
+			end), Icon { name = "chat-round-line", size = 14, color = "$text.secondary" }),
 			-- (Its words on the tree's one baseline, as the bot's row above: a
 			-- line centred in the row, not left at its top (issue #212).)
 			words = ui.column {
@@ -334,8 +346,9 @@ function M.BotBranch(props: BranchProps): Node
 				h_full = true,
 				justify = "center",
 				-- (The row's trailing inset, as the bot's row above: its state
-				-- and its unread count end 8 points in from its edge, where a
-				-- session row's corner does (issue #222).)
+				-- ends 8 points in from its edge, where a session row's
+				-- corner does (issue #222); its unread count is in its
+				-- leading slot instead (issue #728).)
 				pr = "$space.2",
 				gap = 0,
 				ui.row {
@@ -348,21 +361,18 @@ function M.BotBranch(props: BranchProps): Node
 						return current(c).status ~= nil
 					end),
 					ui.div { grow = 1, min_w = 0 },
-					SessionRow.unread(function(): number
-						return current(c).unread or 0
-					end),
 					-- (How many of its threads run now: the background mark and its
-					-- count, between the unread count and the corner (issue #233).
+					-- count, between its title and the corner (issue #233).
 					-- The count is the chat's own — the bot's row above carries none
 					-- (issue #545): it is this conversation that runs them.)
 					SessionRow.subagents(function(): number
 						return current(c).subagents or 0
 					end),
 					-- (Its state in the row's corner slot, the box held when it has
-					-- none: the spinner is centred on the row's middle and the
-					-- unread count beside it does not move as it comes and goes
-					-- (issue #222). Under the pointer the corner is the chat's
-					-- archive, as a session row's is (issue #223).)
+					-- none: the spinner is centred on the row's middle, and
+					-- nothing beside it moves as it comes and goes (issue #222).
+					-- Under the pointer the corner is the chat's archive, as a
+					-- session row's is (issue #223).)
 					SessionRow.Corner {
 						cur = function(): SessionRow.Session
 							local now = current(c)
