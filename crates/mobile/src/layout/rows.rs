@@ -18,7 +18,7 @@ use zeron_doc::schema::{MessageRole, SessionMessageEntry};
 use zeron_markdown::parser::{IncrementalParser, TopBlock};
 use zeron_text::WhiteSpace;
 
-use super::display::{ColorRole, Decoration, DisplayBuilder, FadeEdge, TextRun, WidgetKind};
+use super::display::{BoxCorners, ColorRole, Decoration, DisplayBuilder, FadeEdge, TextRun, WidgetKind};
 use super::file_icons::file_icon_asset;
 use super::markdown::{Ctx, PBlock, PText, Px, place, place_text, prepare_block, prepare_plain};
 use super::style::{Family, TYPE, Weight};
@@ -39,6 +39,9 @@ pub enum RowKind {
     Reply,
     /// A bot's answer to a mention, as an attributed card.
     BotReply,
+    /// A speaker card's header (avatar and bot name/handle), at the top of a
+    /// bot turn's card.
+    Speaker,
     /// An automation's card, said in the conversation it was made from.
     Automation,
     /// A bot conversation's machinery, folded to one openable line.
@@ -183,6 +186,12 @@ pub(crate) struct BotReplyCard {
     pub footer: PText,
 }
 
+/// A speaker card's header: the bot's avatar initials and name/handle.
+pub(crate) struct SpeakerHead {
+    pub initials: PText,
+    pub who: PText,
+}
+
 /// An automation, as a compact card: what fires when, how it stands, whose it
 /// is, and, while it can still be acted on, one action (`Pause` / `Resume`)
 /// that the host performs over the typed ledger RPC.
@@ -244,6 +253,8 @@ pub(crate) enum Content {
     Visual(Arc<crate::visual::VisualSlot>),
     Reply(ReplyRef),
     BotReply(BotReplyCard),
+    /// The header row of a bot turn's speaker card.
+    Speaker(SpeakerHead),
     Automation(AutomationCard),
     Backstage(Backstage),
     ThreadChip(ThreadChipRow),
@@ -259,11 +270,41 @@ pub(crate) struct RowCore {
     pub copy_text: String,
 }
 
+/// Where a row sits in a speaker card: its rounded ends and continuous edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CardSlice {
+    Only,
+    First,
+    Middle,
+    Last,
+}
+
+impl CardSlice {
+    pub(crate) fn bits(self) -> u64 {
+        match self {
+            CardSlice::Only => 1,
+            CardSlice::First => 2,
+            CardSlice::Middle => 3,
+            CardSlice::Last => 4,
+        }
+    }
+
+    pub(crate) fn corners(self) -> BoxCorners {
+        match self {
+            CardSlice::Only => BoxCorners::All,
+            CardSlice::First => BoxCorners::Top,
+            CardSlice::Middle => BoxCorners::None,
+            CardSlice::Last => BoxCorners::Bottom,
+        }
+    }
+}
+
 /// A row in transcript order: shared core + its context-dependent top gap.
 #[derive(Clone)]
 pub(crate) struct Placed {
     pub core: Arc<RowCore>,
     pub gap: Gap,
+    pub card: Option<CardSlice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -323,6 +364,12 @@ pub(crate) mod geom {
     pub const BACKSTAGE_CHEVRON: f32 = 10.0;
     pub const BACKSTAGE_RAIL: f32 = 5.0;
     pub const BACKSTAGE_ICON: f32 = 12.0;
+    /// Speaker card (desktop `ds/speaker_card`): its padding, corner, header
+    /// avatar and the air between its header and body.
+    pub const SPEAKER_PAD_X: f32 = 16.0;
+    pub const SPEAKER_PAD_Y: f32 = 12.0;
+    pub const SPEAKER_RADIUS: f32 = 16.0;
+    pub const SPEAKER_AVATAR: f32 = 20.0;
 }
 
 impl Gap {
@@ -397,6 +444,9 @@ impl RowBuilder {
         let mut live_parts: HashSet<String> = HashSet::new();
         let mut prev_role: Option<MessageRole> = None;
         let mut seen_turns: HashSet<String> = HashSet::new();
+        // The last card span in `out`, if the latest entry drew a speaker card:
+        // a running turn's working line joins that card (desktop issue #55).
+        let mut last_card: Option<(usize, usize)> = None;
         for entry in &input.entries {
             // A collaboration thread runs several bots in one chat, so an entry
             // the engine stamped with its speaker groups under that member, not
@@ -462,7 +512,13 @@ impl RowBuilder {
             if !rows.is_empty() {
                 prev_role = Some(entry.role);
             }
+            let before = out.len();
+            let card_span = rows
+                .iter()
+                .position(|r| r.card.is_some())
+                .map(|start| (before + start, before + rows.iter().rposition(|r| r.card.is_some()).unwrap_or(start) + 1));
             out.extend(rows);
+            last_card = card_span;
         }
         self.entries.retain(|id, _| live_entries.contains(id.as_str()));
         self.parts.retain(|id, _| live_parts.contains(id));
@@ -486,10 +542,12 @@ impl RowBuilder {
                 self.pending.insert(p.id.clone(), (p.text.clone(), row.clone()));
                 row
             });
-            out.push(Placed { core, gap });
+            out.push(Placed { core, gap, card: None });
         }
         self.pending.retain(|id, _| live_pending.contains(id));
 
+        let working_in_card = last_card.filter(|&(_, end)| end == out.len());
+        let mut working_in_card = working_in_card;
         if input.working {
             let stale = self
                 .working
@@ -509,7 +567,21 @@ impl RowBuilder {
                 }));
             }
             let core = self.working.clone().expect("set above");
-            out.push(Placed { core, gap: Gap::Reply });
+            if let Some((start, end)) = working_in_card.take() {
+                // The turn's card continues through its one active state: its
+                // old last slice becomes a middle one and the indicator closes
+                // the card.
+                if let Some(last) = out[start..end].iter_mut().rev().find(|r| r.card.is_some()) {
+                    last.card = match last.card {
+                        Some(CardSlice::Only) => Some(CardSlice::First),
+                        Some(CardSlice::Last) => Some(CardSlice::Middle),
+                        other => other,
+                    };
+                }
+                out.push(Placed { core, gap: Gap::Block, card: Some(CardSlice::Last) });
+            } else {
+                out.push(Placed { core, gap: Gap::Reply, card: None });
+            }
         }
         out
     }
@@ -647,7 +719,7 @@ impl RowBuilder {
             if let Some(reply) = &entry.reply_to {
                 let gap = gap_for(&rows, false);
                 let missing = !loaded.contains(reply.id.as_str());
-                rows.push(Placed { core: Arc::new(reply_row(ctx, &entry.id, reply, missing)), gap });
+                rows.push(Placed { core: Arc::new(reply_row(ctx, &entry.id, reply, missing)), gap, card: None });
             }
             let gap = if rows.is_empty() {
                 if first { Gap::First } else { Gap::Turn }
@@ -662,7 +734,7 @@ impl RowBuilder {
                 if bot.is_some() {
                     let items = wake_items(ctx, &wake, body);
                     let core = self.backstage_row(ctx, &entry.id, "wake", &wake_summary(&wake), wake_attention(&wake), items);
-                    rows.push(Placed { core: Arc::new(core), gap });
+                    rows.push(Placed { core: Arc::new(core), gap, card: None });
                 }
                 return rows;
             }
@@ -680,27 +752,30 @@ impl RowBuilder {
                         turn_attention(&label, body),
                         turn_items(&label, body),
                     );
-                    rows.push(Placed { core: Arc::new(core), gap });
+                    rows.push(Placed { core: Arc::new(core), gap, card: None });
                     return rows;
                 }
             }
-            rows.push(Placed { core: Arc::new(self.user_row(ctx, &entry.id, &text, false, workspace)), gap });
+            rows.push(Placed { core: Arc::new(self.user_row(ctx, &entry.id, &text, false, workspace)), gap, card: None });
             return rows;
         }
         // What it answers, over the turn it belongs to.
         if let Some(reply) = &entry.reply_to {
             let gap = gap_for(&rows, false);
             let missing = !loaded.contains(reply.id.as_str());
-            rows.push(Placed { core: Arc::new(reply_row(ctx, &entry.id, reply, missing)), gap });
+            rows.push(Placed { core: Arc::new(reply_row(ctx, &entry.id, reply, missing)), gap, card: None });
         }
-        // A bot's conversation groups consecutive turns by speaker: the bot's
-        // name rides over the first turn of its run (the workspace names it).
-        if let Some(bot) = bot {
-            if prev != Some(MessageRole::Assistant) {
-                let gap = gap_for(&rows, false);
-                rows.push(Placed { core: Arc::new(speaker_row(ctx, &entry.id, bot)), gap });
-            }
-        }
+        // A bot's own turn is a speaker card (desktop issue #55): its header
+        // names who speaks and everything the turn says or does sits inside
+        // the same card.
+        let card_start = if let Some(bot) = bot {
+            let gap = gap_for(&rows, false);
+            let start = rows.len();
+            rows.push(Placed { core: Arc::new(speaker_head_row(ctx, &entry.id, bot)), gap, card: None });
+            Some(start)
+        } else {
+            None
+        };
         let streaming = entry.status == Some(MessageStatus::Streaming);
         let mut tools: Vec<&MessagePart> = Vec::new();
         let mut group_ix = 0usize;
@@ -713,7 +788,7 @@ impl RowBuilder {
             let gap = gap_for(rows, false);
             let agents = tools.iter().any(|p| matches!(p, MessagePart::Tool { call, .. } if call.is_subagent_spawn()));
             let row = this.tool_row(ctx, &entry.id, &id, tools, streaming && tail, agents);
-            rows.push(Placed { core: Arc::new(row), gap });
+            rows.push(Placed { core: Arc::new(row), gap, card: None });
             tools.clear();
         };
         let nparts = entry.parts.len();
@@ -731,7 +806,7 @@ impl RowBuilder {
                     for (mi, message) in sent.iter().enumerate() {
                         let gap = gap_for(&rows, false);
                         let row = self.outgoing_row(ctx, &entry.id, &format!("{id}.m{mi}"), message, !*resolved, *is_error, workspace);
-                        rows.push(Placed { core: Arc::new(row), gap });
+                        rows.push(Placed { core: Arc::new(row), gap, card: None });
                     }
                 }
                 MessagePart::Tool { id, call, is_error, resolved, chats, .. }
@@ -754,7 +829,7 @@ impl RowBuilder {
                             !*resolved,
                             workspace,
                         );
-                        rows.push(Placed { core: Arc::new(core), gap });
+                        rows.push(Placed { core: Arc::new(core), gap, card: None });
                     }
                 }
                 MessagePart::Tool { call, .. } => {
@@ -787,7 +862,7 @@ impl RowBuilder {
                             for (bi, (_, core)) in blocks.iter().enumerate() {
                                 let heading = matches!(core.content, Content::Block(PBlock::Heading(_)));
                                 let gap = gap_for(&rows, heading && bi > 0);
-                                rows.push(Placed { core: core.clone(), gap });
+                                rows.push(Placed { core: core.clone(), gap, card: None });
                             }
                         }
                         MessagePart::Image { id, path, .. } => {
@@ -800,7 +875,7 @@ impl RowBuilder {
                                 content: Content::Image { reference: path.clone() },
                                 copy_text: String::new(),
                             });
-                            rows.push(Placed { core, gap });
+                            rows.push(Placed { core, gap, card: None });
                         }
                         MessagePart::Visual { id, path, title } => {
                             let gap = gap_for(&rows, false);
@@ -817,7 +892,7 @@ impl RowBuilder {
                                 content: Content::Visual(slot),
                                 copy_text: title.clone(),
                             });
-                            rows.push(Placed { core, gap });
+                            rows.push(Placed { core, gap, card: None });
                         }
                         MessagePart::Input { id, questions, resolved, answers, .. } => {
                             use zeron_proto::view::InputOutcome;
@@ -831,33 +906,34 @@ impl RowBuilder {
                                 InputOutcome::Answered(lines) => (lines.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"), WhiteSpace::PreLine),
                             };
                             let gap = gap_for(&rows, false);
-                            rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "questionmark.bubble", ColorRole::Accent, &text, white_space)), gap });
+                            rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "questionmark.bubble", ColorRole::Accent, &text, white_space)), gap, card: None });
                         }
                         MessagePart::Error { id, message } => {
                             let gap = gap_for(&rows, false);
                             let expanded = self.expanded.contains(&row_key(&format!("{}#{}", entry.id, id)));
-                            rows.push(Placed { core: Arc::new(notice_row(ctx, &entry.id, id, message, expanded)), gap });
+                            rows.push(Placed { core: Arc::new(notice_row(ctx, &entry.id, id, message, expanded)), gap, card: None });
                         }
                         MessagePart::BotReply { id, bot_id, bot_name, handle, text, .. } => {
                             let gap = gap_for(&rows, false);
                             let core = bot_reply_row(ctx, &entry.id, id, bot_id, bot_name, handle, text, workspace);
-                            rows.push(Placed { core: Arc::new(core), gap });
+                            rows.push(Placed { core: Arc::new(core), gap, card: None });
                         }
                         MessagePart::Automation { id, automation_id, bot_id, name, trigger, card } => {
                             let gap = gap_for(&rows, false);
                             let core = automation_row(ctx, &entry.id, id, automation_id, bot_id, name, trigger, card, workspace);
-                            rows.push(Placed { core: Arc::new(core), gap });
+                            rows.push(Placed { core: Arc::new(core), gap, card: None });
                         }
                         MessagePart::Fork { id, source_title, .. } => {
                             let gap = gap_for(&rows, false);
                             let text = format!("Forked from {source_title}");
-                            rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "arrow.triangle.branch", ColorRole::TextTertiary, &text, WhiteSpace::Normal)), gap });
+                            rows.push(Placed { core: Arc::new(chip_row(ctx, &entry.id, id, "arrow.triangle.branch", ColorRole::TextTertiary, &text, WhiteSpace::Normal)), gap, card: None });
                         }
                         MessagePart::Switch { id, from, to, from_harness, to_harness } => {
                             let gap = gap_for(&rows, false);
                             rows.push(Placed {
                                 core: Arc::new(switch_row(ctx, &entry.id, id, (from, from_harness.as_deref()), (to, to_harness.as_deref()))),
                                 gap,
+                                card: None,
                             });
                         }
                         _ => {}
@@ -868,7 +944,28 @@ impl RowBuilder {
         flush_tools(self, ctx, &mut rows, &mut tools, &mut group_ix, true);
         for chip in chips {
             let gap = if rows.is_empty() { gap_for(&rows, false) } else { Gap::Block };
-            rows.push(Placed { core: Arc::new(thread_chip_row(ctx, &entry.id, chip)), gap });
+            rows.push(Placed { core: Arc::new(thread_chip_row(ctx, &entry.id, chip)), gap, card: None });
+        }
+        if let Some(start) = card_start {
+            if rows.len() == start + 1 && entry.status != Some(MessageStatus::Streaming) {
+                // An entry with nothing to say draws no empty card (a streaming
+                // one keeps its header open for the first token and the working
+                // state inside it).
+                rows.remove(start);
+            } else {
+                let n = rows.len() - start;
+                for (i, row) in rows[start..].iter_mut().enumerate() {
+                    row.card = Some(if n == 1 {
+                        CardSlice::Only
+                    } else if i == 0 {
+                        CardSlice::First
+                    } else if i + 1 == n {
+                        CardSlice::Last
+                    } else {
+                        CardSlice::Middle
+                    });
+                }
+            }
         }
         rows
     }
@@ -1326,11 +1423,17 @@ fn link_id(id: &str) -> String {
     out
 }
 
-/// A bot's name over the first turn of its run, in its own conversation
-/// (`Hermes  @hermes`): consecutive turns of one speaker group under it.
-fn speaker_row(ctx: &mut Ctx, entry_id: &str, bot: &BotConv) -> RowCore {
+/// The header of a bot turn's speaker card: its avatar initials and its name
+/// and handle (`Hermes  @hermes`), as the desktop's `ds/speaker_card` header.
+fn speaker_head_row(ctx: &mut Ctx, entry_id: &str, bot: &BotConv) -> RowCore {
     let (size, lh) = TYPE.small;
-    let name = if bot.name.trim().is_empty() { bot.handle.trim_start_matches('@').to_owned() } else { bot.name.clone() };
+    let name = match bot.name.trim() {
+        "" => {
+            let handle = bot.handle.trim_start_matches('@').trim();
+            if handle.is_empty() { "A bot".to_owned() } else { handle.to_owned() }
+        }
+        name => name.to_owned(),
+    };
     let handle = match bot.handle.trim() {
         "" => String::new(),
         h if h.starts_with('@') => format!("  {h}"),
@@ -1338,18 +1441,21 @@ fn speaker_row(ctx: &mut Ctx, entry_id: &str, bot: &BotConv) -> RowCore {
     };
     let mut pieces: Vec<(&str, Weight, f32, ColorRole)> = vec![(&name, Weight::Semibold, size, ColorRole::Text)];
     if !handle.is_empty() {
-        pieces.push((&handle, Weight::Regular, size, ColorRole::TextTertiary));
+        pieces.push((&handle, Weight::Regular, size - 1.0, ColorRole::TextTertiary));
     }
-    let lh_px = ctx.typo.px(lh);
-    let _ = lh_px;
+    let initials: String = name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase();
+    let initials = if initials.is_empty() { "\u{2022}".to_owned() } else { initials };
     let mut copy = name.clone();
     copy.push_str(&handle);
     RowCore {
         key: row_key(&format!("{entry_id}#speaker")),
         version: next_version(),
-        kind: RowKind::Chip,
+        kind: RowKind::Speaker,
         entry_id: Arc::from(entry_id),
-        content: Content::Caption { text: line_text(ctx, &pieces, lh, None), pending: false },
+        content: Content::Speaker(SpeakerHead {
+            initials: line_text(ctx, &[(&initials, Weight::Semibold, 10.5, ColorRole::Accent)], 13.0, None),
+            who: line_text(ctx, &pieces, lh.max(18.0), None),
+        }),
         copy_text: copy,
     }
 }
@@ -1956,10 +2062,12 @@ fn thread_chip_row(ctx: &mut Ctx, entry_id: &str, chip: &ThreadChip) -> RowCore 
 
 /// Lays out (and optionally paints) one row at `width` (full viewport width).
 /// `visual` is a visual row's measured height (its slot's, read with the
-/// frame's version).
+/// frame's version). `card` makes the row one slice of a bot turn's speaker
+/// card: its background and edge continue across the turn's rows.
 pub(crate) fn place_row(
     core: &RowCore,
     gap: Gap,
+    card: Option<CardSlice>,
     px: Px,
     width: f32,
     visual: Option<f32>,
@@ -1967,13 +2075,27 @@ pub(crate) fn place_row(
 ) -> f32 {
     use geom::*;
     let margin = px.v(MARGIN_X);
-    let cw = column_width(px, width);
-    let x = ((width - cw) / 2.0).max(margin).floor();
-    let top = gap.px(px);
+    let full_cw = column_width(px, width);
+    let card_x = ((width - full_cw) / 2.0).max(margin).floor();
+    let gap_top = gap.px(px);
+    let card_first = matches!(card, Some(CardSlice::Only | CardSlice::First));
+    let card_last = matches!(card, Some(CardSlice::Only | CardSlice::Last));
+    let pad_y = px.v(SPEAKER_PAD_Y);
+    let (x, cw, top) = if let Some(_) = card {
+        let pad_x = px.v(SPEAKER_PAD_X);
+        (
+            card_x + pad_x,
+            (full_cw - pad_x * 2.0).max(px.v(40.0)),
+            gap_top + if card_first { pad_y } else { 0.0 },
+        )
+    } else {
+        (card_x, full_cw, gap_top)
+    };
+    let boxes_before = out.as_ref().map(|o| o.boxes.len());
     let body = match &core.content {
-        Content::Block(b) => place(b, px, x, top, cw, out),
-        Content::User(u) => place_user(u, px, x, top, cw, out),
-        Content::Tools(t) => place_tools(t, px, x, top, cw, out),
+        Content::Block(b) => place(b, px, x, top, cw, out.as_deref_mut()),
+        Content::User(u) => place_user(u, px, x, top, cw, out.as_deref_mut()),
+        Content::Tools(t) => place_tools(t, px, x, top, cw, out.as_deref_mut()),
         Content::Chip(c) => {
             let h = px.v(CHIP_LINE);
             if let Some(out) = out.as_deref_mut() {
@@ -1984,9 +2106,10 @@ pub(crate) fn place_row(
                     None,
                 );
             }
-            let th = place_text(&c.text, x + px.v(24.0), top + px.v(4.0), cw - px.v(24.0), out);
+            let th = place_text(&c.text, x + px.v(24.0), top + px.v(4.0), (cw - px.v(24.0)).max(1.0), out.as_deref_mut());
             h.max(th + px.v(8.0))
         }
+        Content::Speaker(h0) => place_speaker_head(h0, px, x, top, cw, out.as_deref_mut()),
         Content::Caption { text, pending } => {
             // Left-aligned like the agent's text; a long title fades.
             if let Some(out) = out.as_deref_mut() {
@@ -2038,7 +2161,7 @@ pub(crate) fn place_row(
                     out.widget(WidgetKind::Disclosure { expanded: n.expanded }, (text_x, my - px.v(8.0), text_w, n.more.lh + px.v(16.0)), None);
                 }
             }
-            if let (Some((action, label)), Some((bw, bh)), Some(out)) = (n.action, button, out) {
+            if let (Some((action, label)), Some((bw, bh)), Some(out)) = (n.action, button, out.as_deref_mut()) {
                 out.widget(
                     WidgetKind::Action { action: action.into(), label: label.into() },
                     (x + cw - pad - bw, top + pad + (body - bh) / 2.0, bw, bh),
@@ -2047,14 +2170,14 @@ pub(crate) fn place_row(
             }
             h
         }
-        Content::Reply(r) => place_reply(r, px, x, top, cw, out),
-        Content::BotReply(c) => place_bot_reply(c, px, x, top, cw, out),
-        Content::Automation(a) => place_automation(a, px, x, top, cw, out),
-        Content::Backstage(b) => place_backstage(b, px, x, top, cw, out),
-        Content::ThreadChip(c) => place_thread_chip(c, px, x, top, cw, out),
+        Content::Reply(r) => place_reply(r, px, x, top, cw, out.as_deref_mut()),
+        Content::BotReply(c) => place_bot_reply(c, px, x, top, cw, out.as_deref_mut()),
+        Content::Automation(a) => place_automation(a, px, x, top, cw, out.as_deref_mut()),
+        Content::Backstage(b) => place_backstage(b, px, x, top, cw, out.as_deref_mut()),
+        Content::ThreadChip(c) => place_thread_chip(c, px, x, top, cw, out.as_deref_mut()),
         Content::Image { reference } => {
             let side = px.v(IMAGE).min(cw);
-            if let Some(out) = out {
+            if let Some(out) = out.as_deref_mut() {
                 out.fill(x, top, side, side, px.v(14.0), ColorRole::ChipBackground);
                 out.widget(WidgetKind::Image { reference: reference.clone() }, (x, top, side, side), None);
             }
@@ -2063,14 +2186,14 @@ pub(crate) fn place_row(
         Content::Visual(slot) => {
             // Until its worker has measured it: the loading line.
             let h = visual.unwrap_or(px.v(VISUAL_LOADING));
-            if let Some(out) = out {
+            if let Some(out) = out.as_deref_mut() {
                 out.widget(WidgetKind::Visual { id: slot.id.clone() }, (x, top, cw, h), None);
             }
             h
         }
         Content::Working { since_ms, streaming } => {
             let h = px.v(WORKING);
-            if let Some(out) = out {
+            if let Some(out) = out.as_deref_mut() {
                 out.widget(
                     WidgetKind::Working {
                         since_ms: *since_ms,
@@ -2083,7 +2206,42 @@ pub(crate) fn place_row(
             h
         }
     };
-    top + body
+    let content_bottom = top + body;
+    let total = content_bottom + if card_last { pad_y } else { 0.0 };
+    if let (Some(slice), Some(out)) = (card, out) {
+        let card_y = if card_first { gap_top } else { 0.0 };
+        let card_h = total - card_y;
+        out.insert_card_chrome(
+            boxes_before.unwrap_or(0),
+            card_x,
+            card_y,
+            full_cw,
+            card_h,
+            px.v(SPEAKER_RADIUS),
+            slice.corners(),
+            ColorRole::SpeakerCard,
+            ColorRole::SpeakerCardBorder,
+        );
+    }
+    total
+}
+
+/// A speaker card's header: the bot's avatar tile (its initials) and its
+/// name/handle line, centered together.
+fn place_speaker_head(h: &SpeakerHead, px: Px, x: f32, top: f32, cw: f32, mut out: Option<&mut DisplayBuilder>) -> f32 {
+    use geom::*;
+    let avatar = px.v(SPEAKER_AVATAR);
+    let height = avatar.max(h.who.lh);
+    if let Some(out) = out.as_deref_mut() {
+        let tile_r = px.v(7.0);
+        out.fill(x, top, avatar, avatar, tile_r, ColorRole::AgentTile);
+        let iw = h.initials.p.max_content_width().min(avatar);
+        place_text_lines(&h.initials, x + (avatar - iw) / 2.0, top + (avatar - h.initials.lh) / 2.0, avatar, 1, px, out);
+        let text_x = x + avatar + px.v(8.0);
+        let text_w = (cw - avatar - px.v(8.0)).max(px.v(20.0));
+        place_text_lines(&h.who, text_x, top + (height - h.who.lh) / 2.0, text_w, 1, px, out);
+    }
+    height
 }
 
 /// Draw at most `max_lines` of `t`; returns the drawn height. Overflow
@@ -2426,6 +2584,7 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
                 + c.open.as_ref().map_or(0, |o| o.p.heap_bytes())
                 + c.footer.p.heap_bytes()
         }
+        Content::Speaker(h) => h.initials.p.heap_bytes() + h.who.p.heap_bytes(),
         Content::Automation(a) => {
             a.name.p.heap_bytes() + a.trigger.p.heap_bytes() + a.state.p.heap_bytes() + a.bot.p.heap_bytes() + a.action.as_ref().map_or(0, |(_, l)| l.p.heap_bytes())
         }

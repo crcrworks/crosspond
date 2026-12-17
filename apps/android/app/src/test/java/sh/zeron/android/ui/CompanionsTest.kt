@@ -22,6 +22,7 @@ class CompanionsTest {
         unseen = false, archived = archived, pinned = false, sectionId = null, pullRequest = null,
         sendState = null, parentChatId = "parent", delegated = delegated, waitingOn = waitingOn,
         waitingSinceMs = null, childAsks = false, roomGen = 2u, sleepUntilMs = null, wokeAtMs = null, waitsOnProcess = false,
+        botId = null, isBotConversation = false, isBotUserChat = false, isBotChildThread = false,
     )
 
     private fun agent(id: String, chat: String? = null, state: SubagentState = SubagentState.RUNNING, asks: Boolean = false) = SubagentRow(

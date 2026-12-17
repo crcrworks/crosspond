@@ -29,7 +29,7 @@ use zeron_text::WidthCache;
 use display::{DisplayBuilder, MathFace, RowDisplay};
 use markdown::{Ctx, MathFailures, MathSettings, Px};
 pub use rows::{PendingUser, RowKind, ThreadChip, TranscriptInput};
-use rows::{Gap, Placed, RowBuilder, RowCore, place_row};
+use rows::{CardSlice, Gap, Placed, RowBuilder, RowCore, place_row};
 pub use style::{FaceRole, StyleDesc};
 use style::Typography;
 
@@ -136,6 +136,7 @@ pub struct RowPlacement {
 struct FrameRow {
     core: Arc<RowCore>,
     gap: Gap,
+    card: Option<CardSlice>,
     y: f32,
     height: f32,
     /// A visual's measured-height epoch when the frame was built.
@@ -146,7 +147,11 @@ struct FrameRow {
 
 impl FrameRow {
     fn version(&self) -> u64 {
-        self.core.version ^ ((self.gap as u64 + 1) << 58) ^ self.epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        let card = self.card.map_or(0, CardSlice::bits);
+        self.core.version
+            ^ ((self.gap as u64 + 1) << 58)
+            ^ (card << 54)
+            ^ self.epoch.wrapping_mul(0x9e37_79b9_7f4a_7c15)
     }
 }
 
@@ -234,7 +239,7 @@ impl LayoutFrame {
     pub fn display(&self, index: u32) -> Option<RowDisplay> {
         let r = self.rows.get(index as usize)?;
         let mut out = DisplayBuilder::default();
-        let height = place_row(&r.core, r.gap, Px(self.scale), self.width, r.visual, Some(&mut out));
+        let height = place_row(&r.core, r.gap, r.card, Px(self.scale), self.width, r.visual, Some(&mut out));
         debug_assert!((height - r.height).abs() < 0.01, "paint/measure divergence");
         Some(RowDisplay {
             key: r.core.key,
@@ -672,6 +677,7 @@ fn thread_chip_from_summary(t: &crate::client_ffi::BotThreadSummary) -> ThreadCh
 struct HeightMemo {
     core: Arc<RowCore>,
     gap: Gap,
+    card: Option<CardSlice>,
     width: f32,
     height: f32,
 }
@@ -842,17 +848,18 @@ impl Worker {
             };
             let height = match self.heights.remove(&p.core.key) {
                 Some(m)
-                    if Arc::ptr_eq(&m.core, &p.core) && m.gap == p.gap && m.width == self.width && visual.is_none() =>
+                    if Arc::ptr_eq(&m.core, &p.core) && m.gap == p.gap && m.card == p.card && m.width == self.width && visual.is_none() =>
                 {
                     m.height
                 }
-                _ => place_row(&p.core, p.gap, px, self.width, visual, None),
+                _ => place_row(&p.core, p.gap, p.card, px, self.width, visual, None),
             };
             live.insert(
                 p.core.key,
                 HeightMemo {
                     core: p.core.clone(),
                     gap: p.gap,
+                    card: p.card,
                     width: self.width,
                     height,
                 },
@@ -860,6 +867,7 @@ impl Worker {
             rows.push(FrameRow {
                 core: p.core,
                 gap: p.gap,
+                card: p.card,
                 y,
                 height,
                 epoch,

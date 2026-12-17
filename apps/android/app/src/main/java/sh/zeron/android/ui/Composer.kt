@@ -417,6 +417,9 @@ private fun DeliveryChip(current: Delivery, canSteer: Boolean, onChange: (Delive
     }
 }
 
+/** Bot chats configure their model and effort in bot settings, never in the composer chips. */
+internal fun showsModelAndEffortChips(isBotUserChat: Boolean): Boolean = !isBotUserChat
+
 @Composable
 private fun SessionChips(client: CoreClient, c: ComposerState, row: SessionRow?, onOpenPicker: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -437,13 +440,16 @@ private fun SessionChips(client: CoreClient, c: ComposerState, row: SessionRow?,
         runCatching { client.setSessionConfig(c.chatId, change(current)) }
     }
 
+    // A bot chat's model and reasoning effort belong to the bot, not the
+    // per-chat composer: hide both chips (issue #725).
+    val showsModelChips = showsModelAndEffortChips(isBotUserChat = row?.isBotUserChat == true)
     // No model of its own: it runs the provider's default, so that's the one named.
     val fallback = remember(harness) { fallbackModels(harness).firstOrNull() }
     val modelLabel = row?.modelLabel ?: fallback?.label ?: row?.harnessLabel
-    if (modelLabel != null) {
+    if (showsModelChips && modelLabel != null) {
         ContextChip(modelLabel, leading = { HarnessMark(harness, 14.dp) }, onClick = onOpenPicker)
     }
-    row?.reasoning?.takeIf { it.isNotEmpty() }?.let { level ->
+    if (showsModelChips) row?.reasoning?.takeIf { it.isNotEmpty() }?.let { level ->
         ContextChip(reasoningLabel(level), leading = { ZIcon(ZIcons.Effort, null, Modifier.size(16.dp)) }, onClick = { open("effort") }) {
             val levels = models?.let { list -> (list.firstOrNull { it.id == row.model } ?: list.firstOrNull())?.reasoningLevels }.orEmpty()
             ChoiceMenu(menu == "effort", { menu = null }, listOf(MenuSection("Reasoning effort", levels.map { l ->

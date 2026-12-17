@@ -3,12 +3,14 @@ package sh.zeron.android.transcript
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Shader
 import sh.zeron.android.core.Fonts
 import sh.zeron.android.design.TranscriptPalette
+import uniffi.zeron_core.BoxCorners
 import uniffi.zeron_core.BoxStyle
 import uniffi.zeron_core.Decoration
 import uniffi.zeron_core.FadeEdge
@@ -89,6 +91,7 @@ class RowModel(val display: RowDisplay) {
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val eraser = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT) }
     private val rect = RectF()
+    private val path = Path()
 
     /** Paint one layer in its own coordinates (dp × `d` = px). */
     fun draw(canvas: Canvas, layer: Int, d: Float, fonts: StyleFonts, palette: TranscriptPalette, pass: Pass = Pass.All) {
@@ -101,14 +104,51 @@ class RowModel(val display: RowDisplay) {
                 when (b.style) {
                     BoxStyle.FILL -> {
                         fill.color = palette[b.color]
-                        canvas.drawRoundRect(rect, r, r, fill)
+                        when (b.corners) {
+                            BoxCorners.ALL -> canvas.drawRoundRect(rect, r, r, fill)
+                            BoxCorners.NONE -> canvas.drawRect(rect, fill)
+                            else -> {
+                                val rr = minOf(r, minOf(rect.width(), rect.height()) / 2f)
+                                val top = if (b.corners == BoxCorners.TOP) rr else 0f
+                                val bottom = if (b.corners == BoxCorners.BOTTOM) rr else 0f
+                                path.reset()
+                                path.addRoundRect(rect, floatArrayOf(top, top, top, top, bottom, bottom, bottom, bottom), Path.Direction.CW)
+                                canvas.drawPath(path, fill)
+                            }
+                        }
                     }
                     BoxStyle.HAIRLINE -> {
                         stroke.color = palette[b.color]
                         stroke.strokeWidth = hairline
                         rect.inset(hairline / 2, hairline / 2)
                         val rr = maxOf(0f, r - hairline / 2)
-                        canvas.drawRoundRect(rect, rr, rr, stroke)
+                        when (b.corners) {
+                            BoxCorners.ALL -> canvas.drawRoundRect(rect, rr, rr, stroke)
+                            BoxCorners.NONE -> {
+                                canvas.drawLine(rect.left, rect.top, rect.left, rect.bottom, stroke)
+                                canvas.drawLine(rect.right, rect.top, rect.right, rect.bottom, stroke)
+                            }
+                            else -> {
+                                val cr = minOf(rr, minOf(rect.width(), rect.height()) / 2f)
+                                path.reset()
+                                if (b.corners == BoxCorners.TOP) {
+                                    path.moveTo(rect.left, rect.bottom)
+                                    path.lineTo(rect.left, rect.top + cr)
+                                    path.quadTo(rect.left, rect.top, rect.left + cr, rect.top)
+                                    path.lineTo(rect.right - cr, rect.top)
+                                    path.quadTo(rect.right, rect.top, rect.right, rect.top + cr)
+                                    path.lineTo(rect.right, rect.bottom)
+                                } else {
+                                    path.moveTo(rect.left, rect.top)
+                                    path.lineTo(rect.left, rect.bottom - cr)
+                                    path.quadTo(rect.left, rect.bottom, rect.left + cr, rect.bottom)
+                                    path.lineTo(rect.right - cr, rect.bottom)
+                                    path.quadTo(rect.right, rect.bottom, rect.right, rect.bottom - cr)
+                                    path.lineTo(rect.right, rect.top)
+                                }
+                                canvas.drawPath(path, stroke)
+                            }
+                        }
                     }
                 }
             }

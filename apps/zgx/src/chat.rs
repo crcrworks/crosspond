@@ -320,17 +320,21 @@ struct RowContext {
     /// what lets a `[message from …]` turn there read as mail. It is the row's
     /// field, not the entry's — a transcript entry carries no bot.
     bot: Option<String>,
+    /// The bot each turn-label name speaks of, by its id: a labelled speaker
+    /// card seeds its avatar with the same id as the sidebar and stamped rows
+    /// (issue #718).
+    speakers: HashMap<String, String>,
 }
 
 impl zgx_script::Unfold for FoldedEntry {
     fn unfold(&self) -> Value {
         let json = lz4_flex::block::decompress_size_prepended(&self.bytes).ok();
         let entry = json.and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok()).unwrap_or(Json::Null);
-        let RowContext { doc, device, model, bot } = &*self.context;
+        let RowContext { doc, device, model, bot, speakers } = &*self.context;
         // (Opened as it comes into view, after Settings' compact transcript
         // may have been turned on: laid out compact as well, whichever shows.)
         COMPACT_ANYWAY.set(true);
-        let row = built_entry(&entry, doc, device.as_deref(), model.as_deref(), bot.as_deref()).unwrap_or(Value::Nil);
+        let row = built_entry_with(&entry, doc, device.as_deref(), model.as_deref(), bot.as_deref(), speakers).unwrap_or(Value::Nil);
         COMPACT_ANYWAY.set(false);
         row
     }
@@ -576,7 +580,7 @@ pub(crate) fn reply_functions(host: &ScriptHost) {
 /// set aside), and what holds what was set aside, for as long as it's kept.
 #[cfg(test)]
 pub(crate) fn built_as_shown(entry: &Json, model: Option<&str>) -> (Option<Value>, Option<Rc<dyn std::any::Any>>) {
-    let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: model.map(Into::into), bot: None });
+    let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: model.map(Into::into), bot: None, speakers: HashMap::new() });
     let built = built_for(entry, &context, false);
     (built.row, built.aside.map(|aside| aside as Rc<dyn std::any::Any>))
 }
@@ -586,8 +590,8 @@ pub(crate) fn built_as_shown(entry: &Json, model: Option<&str>) -> (Option<Value
 /// `Built`. Built whole, a long settled reply's blocks are set aside there
 /// (`set_aside`).
 fn built_for(entry: &Json, context: &Rc<RowContext>, fold: bool) -> Built {
-    let RowContext { doc, device, model, bot } = &**context;
-    let row = built_entry(entry, doc, device.as_deref(), model.as_deref(), bot.as_deref());
+    let RowContext { doc, device, model, bot, speakers } = &**context;
+    let row = built_entry_with(entry, doc, device.as_deref(), model.as_deref(), bot.as_deref(), speakers);
     let subagents = row.as_ref().and_then(subagents_in);
     let (row, aside) = match row {
         Some(row) if !fold => {
@@ -708,10 +712,10 @@ fn names_subagent(entry: &Json) -> bool {
 }
 
 /// `entry`, as the worker folds it.
-fn fold_off(at: usize, id: String, entry: &Json, doc: &str, device: Option<&str>, model: Option<&str>, bot: Option<&str>) -> FoldedOff {
+fn fold_off(at: usize, id: String, entry: &Json, doc: &str, device: Option<&str>, model: Option<&str>, bot: Option<&str>, speakers: &HashMap<String, String>) -> FoldedOff {
     // (Its row is built here only if what's wanted of it isn't plain from its parts.)
     let plain = plainly_has_row(entry) && !names_subagent(entry);
-    let row = (!plain).then(|| built_entry(entry, doc, device, model, bot)).flatten();
+    let row = (!plain).then(|| built_entry_with(entry, doc, device, model, bot, speakers)).flatten();
     let subagents = row.as_ref().and_then(subagents_in).map_or(Vec::new(), |found| found.iter().filter_map(SubagentOff::of).collect());
     let bytes = (plain || row.is_some()).then(|| serde_json::to_vec(entry).ok()).flatten().map(|bytes| compressed(&bytes));
     FoldedOff { at, id, bytes, subagents, sum: sum_of(entry), todo: latest_todo(std::iter::once(entry)).cloned() }
@@ -723,12 +727,17 @@ const FOLDED_AT_ONCE: usize = 64;
 /// A worker folding `entries`, newest first.
 fn folding(entries: Vec<(usize, String, Json)>, context: &RowContext) -> Folding {
     let (sender, results) = std::sync::mpsc::channel();
-    let (doc, device, model, bot) =
-        (context.doc.clone(), context.device.clone(), context.model.clone(), context.bot.clone());
+    let (doc, device, model, bot, speakers) = (
+        context.doc.clone(),
+        context.device.clone(),
+        context.model.clone(),
+        context.bot.clone(),
+        context.speakers.clone(),
+    );
     let spawned = std::thread::Builder::new().name("zeron-fold".into()).spawn(move || {
         let mut batch = Vec::with_capacity(FOLDED_AT_ONCE);
         for (at, id, entry) in entries {
-            batch.push(fold_off(at, id, &entry, &doc, device.as_deref(), model.as_deref(), bot.as_deref()));
+            batch.push(fold_off(at, id, &entry, &doc, device.as_deref(), model.as_deref(), bot.as_deref(), &speakers));
             if batch.len() == FOLDED_AT_ONCE {
                 // (The chat has gone, or a reset replaced them: nothing wants the rest.)
                 if sender.send(std::mem::take(&mut batch)).is_err() {
@@ -2022,9 +2031,17 @@ impl Chats {
     /// settings written, never while a chat works — and its open views are
     /// republished so a home-relative cwd resolves.
     fn hear_bots(&self, frame: &engine::lists::Frame) {
+        let before = speaker_ids(&self.bots.borrow());
         frame.apply_to_map(&mut self.bots.borrow_mut());
-        // A bot's home resolves its chats' home-relative cwd in the session
-        // row (`session_value`): republish so an open bot chat sees the path.
+        let after = speaker_ids(&self.bots.borrow());
+        // A turn label's speaker id follows the bot rows (issue #718), and a
+        // bot's home resolves its chats' home-relative cwd in the session row
+        // (`session_value`): republish what the change affects.
+        if before != after {
+            for view in self.views() {
+                view.publish_messages();
+            }
+        }
         self.publish_views();
     }
 
@@ -5207,21 +5224,58 @@ fn build_context(open: &mut Open, chats: &Chats) -> Rc<RowContext> {
     // never on the entries: what lets mail read as mail there and not in the
     // person's own chat.
     let bot = bot_of_chat(&chat);
+    let mut speakers = speaker_ids(&chats.bots.borrow());
+    // (Keep the names this chat has already resolved: a rename leaves earlier
+    // turns' labels naming the old name.)
+    if let Some(context) = open.row_context.as_ref().filter(|context| context.doc == open.id) {
+        for (name, id) in &context.speakers {
+            speakers.entry(name.clone()).or_insert_with(|| id.clone());
+        }
+    }
+    if open
+        .row_context
+        .as_ref()
+        .is_some_and(|context| context.doc == open.id && context.speakers != speakers)
+    {
+        if open.entries.iter().all(|e| e.json.is_some()) {
+            open.built.clear();
+        } else {
+            open.model_moved = true;
+        }
+    }
     match &open.row_context {
         Some(context)
             if context.doc == open.id
                 && context.device == device
                 && context.model == model
-                && context.bot == bot =>
+                && context.bot == bot
+                && context.speakers == speakers =>
         {
             context.clone()
         }
         _ => {
-            let context = Rc::new(RowContext { doc: open.id.clone(), device, model, bot });
+            let context = Rc::new(RowContext { doc: open.id.clone(), device, model, bot, speakers });
             open.row_context = Some(context.clone());
             context
         }
     }
+}
+
+/// Each bot's id by the name a turn label speaks of it by: the bot's trimmed
+/// name, or its id when it has none (the engine's `display_name`). A bot this
+/// window hasn't heard of leaves the label without an id (`SpeakerCard` then
+/// seeds from the name, as before).
+fn speaker_ids(bots: &HashMap<String, Json>) -> HashMap<String, String> {
+    let mut rows: Vec<&Json> = bots.values().collect();
+    rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    let mut speakers = HashMap::new();
+    for bot in rows {
+        let Some(id) = bot["id"].as_str().filter(|id| !id.is_empty()) else { continue };
+        let name = bot["name"].as_str().unwrap_or_default().trim();
+        let spoken = if name.is_empty() { id } else { name };
+        speakers.entry(spoken.to_owned()).or_insert_with(|| id.to_owned());
+    }
+    speakers
 }
 
 /// The bot whose own conversation a chat row is (`botId`), when it is one: the
@@ -5239,6 +5293,18 @@ pub(crate) fn built_entry(
     model: Option<&str>,
     bot: Option<&str>,
 ) -> Option<Value> {
+    built_entry_with(entry, doc, device, model, bot, &HashMap::new())
+}
+
+/// [`built_entry`], with the bot rows that resolve a turn-label speaker's id.
+fn built_entry_with(
+    entry: &Json,
+    doc: &str,
+    device: Option<&str>,
+    model: Option<&str>,
+    bot: Option<&str>,
+    speakers: &HashMap<String, String>,
+) -> Option<Value> {
     // (One still being written is built again with its next change.)
     let settled = entry["status"].as_str() != Some("streaming");
     if settled {
@@ -5253,8 +5319,8 @@ pub(crate) fn built_entry(
         }
     }
     let mut row = match with_host(entry, doc, device) {
-        Some(entry) => message_in(&entry, doc, bot, model),
-        None => message_in(entry, doc, bot, model),
+        Some(entry) => message_in_with(&entry, doc, bot, model, speakers),
+        None => message_in_with(entry, doc, bot, model, speakers),
     };
     if !settled && let Some(row) = &row {
         live_row_keep(entry, row, model);
@@ -6206,6 +6272,17 @@ pub(crate) fn message_in(
     bot: Option<&str>,
     model: Option<&str>,
 ) -> Option<Value> {
+    message_in_with(entry, doc, bot, model, &HashMap::new())
+}
+
+/// [`message_in`], with the bot rows that resolve a turn-label speaker's id.
+fn message_in_with(
+    entry: &Json,
+    _doc: &str,
+    bot: Option<&str>,
+    model: Option<&str>,
+    speakers: &HashMap<String, String>,
+) -> Option<Value> {
     let id = entry["id"].as_str()?;
     match entry["role"].as_str()? {
         "user" => {
@@ -6265,10 +6342,14 @@ pub(crate) fn message_in(
                         // A collaboration's turn is a member speaking in the
                         // shared thread (issue #159), and its first turn is the
                         // invitation that joins it.
-                        speaker = Value::record([
+                        let mut fields = vec![
                             ("kind", Value::from("bot")),
                             ("name", Value::from(from.as_str())),
-                        ]);
+                        ];
+                        if let Some(id) = speakers.get(from.as_str()) {
+                            fields.push(("id", Value::from(id.as_str())));
+                        }
+                        speaker = Value::record(fields);
                         mail = Some(match &label {
                             zeron_proto::TurnLabel::Reply { .. } => "reply",
                             zeron_proto::TurnLabel::Collaboration { .. } => "collaboration",
@@ -8644,6 +8725,7 @@ mod tests {
             device: None,
             model: Some("Opus".into()),
             bot: None,
+            speakers: HashMap::new(),
         });
         let here = super::built_for(&entry, &context, true);
         let folding = super::folding(vec![(0, "e1".into(), entry.clone())], &context);
@@ -8701,6 +8783,7 @@ mod tests {
             device: None,
             model: Some("Opus".into()),
             bot: None,
+            speakers: HashMap::new(),
         });
         // (Built whole while compact shows: a folded row opens laid out
         // compact either way, `COMPACT_ANYWAY`.)
@@ -10249,6 +10332,52 @@ mod tests {
         assert!(is(prompt.field("speaker").and_then(|s| s.field("kind")), "person"));
     }
 
+    /// Turn-label speakers carry the same bot id as stamped speaker cards
+    /// (issue #718): collaboration, invitation and mail prompts seed their
+    /// avatar from the bot's id, as the sidebar and stamped rows do.
+    #[test]
+    fn turn_label_speakers_share_the_stamped_speakers_id() {
+        let said = |text: &str| json!({ "id": "u", "role": "user",
+            "parts": [{ "kind": "text", "id": "t", "text": text }] });
+        let stamped = |bot: &str| json!({ "id": "a", "role": "assistant", "status": "complete",
+            "createdAt": 0, "speakerBotId": bot,
+            "parts": [{ "kind": "text", "id": "t", "text": "done" }] });
+        let bots = std::collections::HashMap::from([
+            ("ada".to_owned(), json!({ "id": "ada", "name": "Ada" })),
+            ("bo".to_owned(), json!({ "id": "bo", "name": "Bo" })),
+            ("pond".to_owned(), json!({ "id": "pond", "name": "Pond" })),
+        ]);
+        let context = Rc::new(RowContext {
+            doc: "doc".into(),
+            device: None,
+            model: None,
+            bot: Some("ada".into()),
+            speakers: speaker_ids(&bots),
+        });
+        let row = |entry: &Json| built_for(entry, &context, false).row.expect("a row");
+        for (label, kind, name, id) in [
+            (zeron_proto::TurnLabel::Message { from: "Pond".into() }, "message", "Pond", "pond"),
+            (zeron_proto::TurnLabel::Reply { from: "Pond".into() }, "reply", "Pond", "pond"),
+            (zeron_proto::TurnLabel::Collaboration { from: "Bo".into() }, "collaboration", "Bo", "bo"),
+            (zeron_proto::TurnLabel::Invitation { from: "Ada".into() }, "invitation", "Ada", "ada"),
+        ] {
+            let prompt = row(&said(&label.message("hello")));
+            let speaker = prompt.field("speaker").expect("a speaker");
+            assert!(matches!(speaker.field("kind"), Some(Value::Str(s)) if s.as_ref() == "bot"), "{prompt:?}");
+            assert!(matches!(speaker.field("name"), Some(Value::Str(s)) if s.as_ref() == name), "{prompt:?}");
+            assert!(matches!(speaker.field("id"), Some(Value::Str(s)) if s.as_ref() == id), "{prompt:?}");
+            assert!(matches!(prompt.field("mail"), Some(Value::Str(s)) if s.as_ref() == kind), "{prompt:?}");
+            let card = row(&stamped(id));
+            let stamp = card.field("speaker").expect("a speaker");
+            assert!(matches!(stamp.field("id"), Some(Value::Str(s)) if s.as_ref() == id), "{card:?}");
+            assert_eq!(
+                speaker.field("id").map(text),
+                stamp.field("id").map(text),
+                "the prompt and stamped cards seed the avatar from the same id"
+            );
+        }
+    }
+
     /// Backstage coordination (issue #57): the machinery's rows keep what the
     /// bot was given to read, say which run they belong to, and mark what the
     /// person has to act on — and mail from another bot is not one of them
@@ -10616,7 +10745,7 @@ mod tests {
         COMPACT_SHOWN.set(false);
         assert!(compact(&shown), "laid out compact while that shows");
         // Folded, it has it as it opens, either way.
-        let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: None, bot: None });
+        let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: None, bot: None, speakers: HashMap::new() });
         let Built { row: Some(folded), .. } = built_for(&reply, &context, true) else { panic!("a folded row") };
         assert!(matches!(folded, Value::Folded(_)));
         assert!(folded.field("compact").is_some_and(|v| !matches!(v, Value::Nil)), "a folded row opens laid out compact too");
@@ -11454,7 +11583,7 @@ mod tests {
                 .collect()
         };
         let chats = Rc::new(Chats::default());
-        let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: Some("Opus".into()), bot: None });
+        let context = Rc::new(RowContext { doc: "doc".into(), device: None, model: Some("Opus".into()), bot: None, speakers: HashMap::new() });
         let base = footprint_mb();
         println!("KEPT base {base:.1} MB");
         // One built as a view builds it and let go of with nothing kept: what a

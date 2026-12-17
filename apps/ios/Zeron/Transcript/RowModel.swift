@@ -173,6 +173,55 @@ final class RowModel: @unchecked Sendable {
         }
     }
 
+    /// A filled box whose rounded corners are all, only top, only bottom, or none.
+    private static func fillPath(_ rect: CGRect, radius: CGFloat, corners: BoxCorners) -> CGPath {
+        switch corners {
+        case .all:
+            return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        case .none:
+            return CGPath(rect: rect, transform: nil)
+        case .top, .bottom:
+            let mask: UIRectCorner = corners == .top ? [.topLeft, .topRight] : [.bottomLeft, .bottomRight]
+            let r = min(radius, min(rect.width, rect.height) / 2)
+            return UIBezierPath(roundedRect: rect, byRoundingCorners: mask, cornerRadii: CGSize(width: r, height: r)).cgPath
+        }
+    }
+
+    /// A hairline along the edges a card slice owns: rounded corners where
+    /// it starts/ends a card, straight sides continuing through the middle,
+    /// never a line across the seam between two slices.
+    private static func hairlinePath(_ rect: CGRect, radius: CGFloat, corners: BoxCorners) -> CGPath {
+        if corners == .all {
+            return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
+        let r = min(radius, min(rect.width, rect.height) / 2)
+        let p = UIBezierPath()
+        switch corners {
+        case .none:
+            p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            p.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        case .top:
+            p.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+            p.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.minY), controlPoint: CGPoint(x: rect.minX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+            p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY + r), controlPoint: CGPoint(x: rect.maxX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        case .bottom:
+            p.move(to: CGPoint(x: rect.minX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - r))
+            p.addQuadCurve(to: CGPoint(x: rect.minX + r, y: rect.maxY), controlPoint: CGPoint(x: rect.minX, y: rect.maxY))
+            p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.maxY))
+            p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.maxY - r), controlPoint: CGPoint(x: rect.maxX, y: rect.maxY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        case .all:
+            break
+        }
+        return p.cgPath
+    }
+
     /// Paint one layer (0 = row canvas, n = scroller n-1) in its coordinates.
     /// Which runs to paint: `veilFrom` splits a streaming row into settled
     /// text (start < veilFrom) and freshly appended text (the fading overlay).
@@ -197,16 +246,15 @@ final class RowModel: @unchecked Sendable {
                 let color = Palette.color(b.color).cgColor
                 switch b.style {
                 case .fill:
-                    let path = CGPath(roundedRect: rect, cornerWidth: CGFloat(b.radius), cornerHeight: CGFloat(b.radius), transform: nil)
                     ctx.setFillColor(color)
-                    ctx.addPath(path)
+                    ctx.addPath(RowModel.fillPath(rect, radius: CGFloat(b.radius), corners: b.corners))
                     ctx.fillPath()
                 case .hairline:
                     let inset = rect.insetBy(dx: hairline / 2, dy: hairline / 2)
                     let r = max(0, CGFloat(b.radius) - hairline / 2)
                     ctx.setStrokeColor(color)
                     ctx.setLineWidth(hairline)
-                    ctx.addPath(CGPath(roundedRect: inset, cornerWidth: r, cornerHeight: r, transform: nil))
+                    ctx.addPath(RowModel.hairlinePath(inset, radius: r, corners: b.corners))
                     ctx.strokePath()
                 }
             }
