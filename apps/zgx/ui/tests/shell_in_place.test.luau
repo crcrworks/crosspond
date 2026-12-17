@@ -1009,14 +1009,14 @@ test("the palette finds the session's files once typing pauses, under Files, and
 	app:frames(5)
 	expect(app:wait('#palette-list >> role:option "README.md"', { timeout_ms = 300 })).to_be(false)
 	app:type('role:textbox "Search"', "e")
+	-- Its Files scope (⌘4, as Crosspond's): the files alone. (Unscoped,
+	-- commands and settings matching "re" come first and push the files
+	-- below the list's fold, so the scope is where they show.)
+	app:key("cmd+4")
+	app:frames(20)
 	expect(app:wait('#palette-list >> role:option "README.md"', { timeout_ms = 3000 })).to_be(true)
 	-- (A folder isn't something it opens.)
 	expect(node(app, "#palette-list", "option", "docs")).to_be_nil()
-	-- Its Files scope (⌘4, as Crosspond's): the files alone. (All of them
-	-- here: unscoped, commands matching "re", Reload Crosspond among them,
-	-- come first and can push a file below the list's fold.)
-	app:key("cmd+4")
-	app:frames(20)
 	expect(node(app, "#palette-list", "option", "Ship the release")).to_be_nil()
 	expect(node(app, "#palette-list", "option", "README.md")).never.to_be_nil()
 	expect(node(app, "#palette-list", "option", "GUIDE.md")).never.to_be_nil()

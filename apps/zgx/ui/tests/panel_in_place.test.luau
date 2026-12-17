@@ -794,7 +794,9 @@ test("with more tabs than fit, + stays in view at the strip's end; with few, it 
 	end
 	-- The strip scrolled back to its start (as to the first tab), where a
 	-- "+" after the last tab would be out of view.
-	app:set_state("panel_strip_offset", 0)
+	-- (The fixture mounts the zeron-v2 panel module too, which names the same
+	-- state; scope it to the base panel this test drives.)
+	app:set_state("screens/panel/init.luau::panel_strip_offset", 0)
 	app:frames(30)
 	local sx, _, sw = bounds(app, "#panel-strip")
 	local px, _, pw = bounds(app, 'role:button "New Tab"')

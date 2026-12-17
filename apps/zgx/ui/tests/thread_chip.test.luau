@@ -186,6 +186,6 @@ test("the thread store's stamp moves when a review thread under a child moves", 
 	app:frames(5)
 	app:command("thread_stamp_compare")
 	app:frames(5)
-	expect(app:state("stamp_probe")).to_be("moved")
+	expect(app:state("thread_stamp")).to_be("moved")
 	expect(app:error()).to_be(nil)
 end)

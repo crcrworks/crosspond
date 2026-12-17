@@ -960,7 +960,9 @@ tasks.seed("z1", {
 			proposal = { url = "https://github.com/crcrworks/crosspond/pull/341", step = "publish-pr", detail = "opened the pull request" },
 		},
 		criteria = { "Imports the sample file", "Keeps the totals the same" },
-		threads = { { id = "k9", chat = "k9", added = at - 3600 }, { id = "btr7", chat = "k9r", added = at - 900 } },
+		-- (Its threads are its own; tk1's already hang under tk1 — sharing
+		-- their chat ids would draw the same thread under two tasks.)
+		threads = {},
 		created = at - 4000,
 		updated = at - 180,
 		closed = 0,
