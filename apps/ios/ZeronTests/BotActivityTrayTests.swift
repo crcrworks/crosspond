@@ -36,19 +36,13 @@ final class BotActivityTrayTests: XCTestCase {
     }
 
     @MainActor
-    func testStripEmptyOnlyWithoutTasksThreadsOrCompanions() {
+    func testStripEmptyOnlyWithoutTasksOrThreads() {
         var state = CompanionStrip.State()
         XCTAssertTrue(state.isEmpty)
         state.tasks = 1
         XCTAssertFalse(state.isEmpty)
         state = CompanionStrip.State()
         state.threads = 1
-        XCTAssertFalse(state.isEmpty)
-        state = CompanionStrip.State()
-        state.sideChats = 1
-        XCTAssertFalse(state.isEmpty)
-        state = CompanionStrip.State()
-        state.hostOffline = true
         XCTAssertFalse(state.isEmpty)
     }
 }

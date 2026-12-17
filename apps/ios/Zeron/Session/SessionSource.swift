@@ -169,6 +169,8 @@ struct SendModeReadState {
 /// A session's data + commands, independent of where it comes from.
 protocol SessionSource: AnyObject {
     var chrome: SessionChrome { get }
+    /// Nothing was ever sent or queued here.
+    var isUnused: Bool { get }
     var onChange: (() -> Void)? { get set }
     /// Bind the Rust layout engine to this session's transcript.
     func attach(_ engine: TranscriptView)

@@ -236,10 +236,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         bottom.spacing = 8
         bottom.alignment = .fill
         bottom.translatesAutoresizingMaskIntoConstraints = false
-        strip.onTap = { [weak self] section in self?.showCompanions(section: section) }
         strip.onTasks = { [weak self] in self?.showBotActivity(.tasks) }
         strip.onThreads = { [weak self] in self?.showBotActivity(.threads) }
-        strip.onOffline = { [weak self] in self?.showBotActivity(.threads) }
         let pillRow = UIStackView(arrangedSubviews: [pill, UIView(), strip])
         pillRow.axis = .horizontal
         pillRow.spacing = 6
@@ -457,23 +455,11 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
     }
 
-    /// Everything the composer strip counts: this chat's companions plus, for
-    /// a bot user chat, its open tasks and child threads (issue #674).
-    private func companionState(agents: [SubagentRow]) -> CompanionStrip.State {
-        let tabs = app.terminals.tabs(for: chatId)
-        // A side chat's own siblings live with its parent.
-        let sides = parentId == nil ? app.sideChats(of: chatId).count : 0
+    /// What the composer strip counts: this chat's open tasks and child
+    /// threads, scoped to it (issues #674, #711).
+    private func companionState() -> CompanionStrip.State {
         var state = CompanionStrip.State()
-        state.agents = agents.count
-        state.runningAgents = agents.filter { $0.state == .running }.count
-        // A delegated child's ask shows on its row, not here: the chip and
-        // badge say one needs you.
-        state.askingAgents = agents.filter { $0.asks && $0.state == .running }.count
-        state.sideChats = sides
-        state.terminals = tabs.count
-        state.liveTerminals = tabs.filter(\.isLive).count
         if let store = botStore, store.snapshot.loaded {
-            state.hostOffline = !store.deviceOnline
             let tasks = store.openTasks
             state.tasks = tasks.count
             state.waitingTasks = tasks.filter { $0.status == "waitingUser" }.count
@@ -487,7 +473,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     private func syncCompanions(animated: Bool = true) {
         let agents = app.sessionSubagents(chatId)
-        let state = companionState(agents: agents)
+        let state = companionState()
         let wasEmpty = strip.state.isEmpty
         if state != strip.state {
             strip.apply(state)
@@ -495,14 +481,16 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         }
         // Violet like the working glyphs: a running agent isn't an alert.
         // One that needs you is: amber, with how many ask.
-        companionsItem.badge = state.askingAgents > 0 ? {
-            var badge = UIBarButtonItem.Badge.count(state.askingAgents)
+        let askingAgents = agents.filter { $0.asks && $0.state == .running }.count
+        let runningAgents = agents.filter { $0.state == .running }.count
+        companionsItem.badge = askingAgents > 0 ? {
+            var badge = UIBarButtonItem.Badge.count(askingAgents)
             badge.backgroundColor = Palette.warning
             // (Dark's amber is a bright yellow: black reads on it.)
             badge.foregroundColor = Palette.dual(.white, .black)
             return badge
-        }() : state.runningAgents > 0 ? {
-            var badge = UIBarButtonItem.Badge.count(state.runningAgents)
+        }() : runningAgents > 0 ? {
+            var badge = UIBarButtonItem.Badge.count(runningAgents)
             badge.backgroundColor = Palette.accent
             badge.foregroundColor = .white
             return badge
@@ -793,10 +781,12 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
             _ = source.send(text: args[i + 1], images: [], mode: .queue, replyTo: nil)
         }
         #endif
+        // A genuinely empty chat that is ready has no rows to wait for.
+        if source.chrome.emptyNotice == nil, source.isUnused { reportedOpen = true }
         showTranscriptIfReady()
         if holdingTranscript {
-            // Nothing to lay out (an empty or unreachable session): stop
-            // holding eventually rather than spin forever.
+            // Nothing to lay out (an unreachable session): stop holding
+            // eventually rather than spin forever.
             DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in
                 guard let self, self.holdingTranscript else { return }
                 self.reportedOpen = true
