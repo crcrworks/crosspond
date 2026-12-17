@@ -1280,10 +1280,9 @@ M.chats = ui.state("shell_sidebar_chats", {} :: { string })
 -- (Whether the bots' section is open. The sidebar's own title toggles it, so
 -- it is kept here, as its folds are, and read back by the step above.)
 M.bots_open = ui.state("shell_sidebar_bots_open", true)
--- (Which sidebar tab — Bots or Chats — is chosen, kept on this device as the
--- sidebar's view options are; nil until the person picks one, so it opens on
--- Bots while there are bots and the tab bar is there, else on Chats. Issue
--- #748.)
+-- (Which sidebar tab — Bots or Chats — is chosen, for this window (a reload
+-- keeps it); nil until the person picks one, so it opens on Bots while there
+-- are bots and the tab bar is there, else on Chats. Issue #748.)
 M.tab = ui.state("shell_sidebar_tab", nil :: string?)
 -- `order` with the bots' chats in front of it, as the sidebar draws them (its
 -- section stands above the list's): the chats ⌃Tab and ⌃⇧Tab step through.

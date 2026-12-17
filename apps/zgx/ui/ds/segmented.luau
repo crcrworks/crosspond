@@ -6,8 +6,12 @@
 -- `Segmented { value = state, options = { { value = false, label = "Light" }, { value = true, label = "Dark" } } }`.
 
 -- (A label may be a message, `ui.t`, drawn as it is.)
-export type Option = { value: any, label: string | Message | () -> string, -- (A mark after the label: a count, a state dot; a tab's badge.)
-	trail: Node? }
+export type Option = {
+	value: any,
+	label: string | Message | () -> string,
+	-- (A mark after the label: a count, a state dot; a tab's badge.)
+	trail: Node?,
+}
 export type Props = {
 	value: State<any>,
 	options: { Option },
