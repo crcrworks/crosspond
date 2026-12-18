@@ -1762,7 +1762,7 @@ local function decision(chat: string?, found: State<TasksStore.Task?>): Node
 		end
 		busy:set(verdict)
 		failed:set("")
-		TasksStore.decide(now.id, verdict, reason :: string):after(function()
+		TasksStore.decide(now.id, verdict, reason :: string, chat):after(function()
 			busy:set("")
 			typed:set("")
 			-- (The run moved on the person's word: the list is read again rather

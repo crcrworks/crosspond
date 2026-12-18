@@ -3306,6 +3306,17 @@ fn forwardable(method: &str) -> bool {
             | methods::GET_BOT_DASHBOARD
             | methods::LIST_BOT_DASHBOARDS
             | methods::WATCH_BOT_DASHBOARD
+            // A bot conversation's threads, tasks, collaborations and workflow
+            // ledgers are local files on the device that hosts the conversation:
+            // the app reads them and records the person's verdict there.
+            | methods::LIST_BOT_THREADS
+            | methods::LIST_TASKS
+            | methods::LIST_COLLABORATIONS
+            | methods::GET_WORKFLOW_STATE
+            | methods::LIST_WORKFLOW_RUNS
+            | methods::GET_WORKFLOW_SKILL
+            | methods::LIST_WORKFLOW_TEMPLATES
+            | methods::RECORD_WORKFLOW_VERDICT
     )
 }
 
@@ -8275,6 +8286,20 @@ mod tests {
         assert!(!is_stream_method(methods::WRITE_WORKSPACE_FILE));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_FILES));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_GIT_STATUS));
+        // A bot conversation's ledgers live on its host device.
+        for method in [
+            methods::LIST_TASKS,
+            methods::LIST_BOT_THREADS,
+            methods::LIST_COLLABORATIONS,
+            methods::GET_WORKFLOW_STATE,
+            methods::LIST_WORKFLOW_RUNS,
+            methods::GET_WORKFLOW_SKILL,
+            methods::LIST_WORKFLOW_TEMPLATES,
+            methods::RECORD_WORKFLOW_VERDICT,
+        ] {
+            assert!(forwardable(method), "{method}");
+            assert!(!is_stream_method(method), "{method}");
+        }
         assert!(forwardable(methods::WATCH_HARNESS_UPDATES));
         assert!(is_stream_method(methods::WATCH_HARNESS_UPDATES));
         assert!(forwardable(methods::CHECK_HARNESS_UPDATES));
