@@ -182,7 +182,7 @@ fn nothing_hard_codes_a_style() {
     main.frames(60);
     assert_eq!(main.error(), None, "the main window failed to build, so the lint saw only part of it");
     all.extend(findings(&main));
-    for step in ["signin", "appearance", "username", "card", "org", "invite", "github", "providers", "done"] {
+    for step in ["appearance", "github", "providers", "done"] {
         let setup = mount("app.luau", &[("window", "onboarding"), ("onboarding.start", step)]);
         resize(&setup, 680., 500.);
         setup.frames(60);

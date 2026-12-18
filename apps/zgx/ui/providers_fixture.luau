@@ -80,7 +80,10 @@ local function note(what: string)
 	calls:set(table.concat(said, ","))
 end
 local stub = agents :: any
-stub.load = function() end
+local loads = ui.state("loads", 0)
+stub.load = function()
+	loads:set(loads:peek() + 1)
+end
 stub.sign_in = function(id: string)
 	note(`sign_in:{id}`)
 	find(id).login = "waiting"
@@ -128,6 +131,36 @@ ui.command {
 	title = "Remove Grok's account",
 	run = function()
 		find("grok").accounts = {}
+		publish()
+	end,
+}
+ui.command {
+	id = "clear_accounts",
+	title = "Sign out of every agent",
+	run = function()
+		for _, a in model do
+			a.accounts = {}
+		end
+		publish()
+	end,
+}
+ui.command {
+	id = "turn_off_all",
+	title = "Switch every agent off",
+	run = function()
+		for _, a in model do
+			a.enabled = false
+		end
+		publish()
+	end,
+}
+ui.command {
+	id = "uninstall_all",
+	title = "Uninstall every agent",
+	run = function()
+		for _, a in model do
+			a.installed = false
+		end
 		publish()
 	end,
 }

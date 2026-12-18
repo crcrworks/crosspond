@@ -1,72 +1,54 @@
--- The coding agents on this Mac, the last numbered step either way, in
+-- The coding agents on this computer, the last numbered step either way, in
 -- Settings → Providers' own cards (ds.ProviderCard): each agent with its
 -- version and switch, its accounts with their plan and usage, and at its
 -- foot the way to connect one, so several can be connected here as in
 -- Settings. The gallery's Your agents is the design, and its states are
 -- this step's: looking, found, a sign-in waiting or failed (in the card's
--- foot), none installed (the agents to install, each a click; Skip for
--- now, since the rest of the app works without one), an install under way,
--- and this Mac couldn't be checked (Skip for now again). The words and the
--- cards scroll together, the title giving way to a small one in the top.
+-- foot), none installed (the agents to install, each a click, and Check
+-- again; Skip for now is the explicit way past it), installs under way, no
+-- agent switched on, agents installed but none signed in (a callout under
+-- the cards says so, and Check again sits beside Skip), and this computer couldn't be
+-- checked (Skip for now again). No usable agent means Continue waits: Skip
+-- for now is how the person moves on, and the ending says what is missing.
 --
--- What's found is the engine's (account/agents). The cards are a keyed
--- `ui.each` whose rows get their agent as state: an agent's card is built
--- once and changes in place as its switch flips, its sign-in starts and
--- ends, its accounts come and go and their usage moves, so the button just
--- pressed stays, and the page keeps its scroll (tests/providers_stability).
--- Only the step's own states swap (`presence`), as only they replace what
--- shows.
+-- What's found is the engine's (account/agents), read through readiness.
+-- The cards are a keyed `ui.each` whose rows get their agent as state: an
+-- agent's card is built once and changes in place as its switch flips, its
+-- sign-in starts and ends, its accounts come and go and their usage moves,
+-- so the button just pressed stays, and the page keeps its scroll
+-- (tests/providers_stability). Only the step's own states swap (`presence`),
+-- as only they replace what shows.
 
 local ds = require("@ds")
 local agents = require("@account/agents")
 local toast = require("@ds/toast")
 local state = require("./state")
+local readiness = require("./readiness")
 local Onboarding = ds.Onboarding
 
 export type Props = { step: number?, count: number?, on_back: () -> (), on_continue: () -> () }
-
-local function now(): agents.Now
-	return agents.now:get() :: agents.Now
-end
-
--- The agents shown: those with a mark (every one Crosspond runs but a test rig).
-local function shown(): { agents.Agent }
-	local out = {}
-	for _, a in now().list do
-		if a.mark then
-			table.insert(out, a)
-		end
-	end
-	return out
-end
-
-local function installed(): { agents.Agent }
-	local out = {}
-	for _, a in shown() do
-		if a.installed then
-			table.insert(out, a)
-		end
-	end
-	return out
-end
 
 local function by_id(a: agents.Agent): string
 	return a.id
 end
 
--- Which of the step's states it's in.
-local function kind(): string
-	local s = now().state
-	if s == "looking" or s == "unavailable" then
-		return s
-	end
-	return if #installed() == 0 then "install" else "found"
+-- The state of the step: looking, unavailable, install, disabled, signin or
+-- found (readiness).
+local function kind(): readiness.Kind
+	return readiness.kind()
 end
 
--- Nothing to sign into: the way on is Skip for now.
-local function checked(): boolean
+-- No agent can answer yet: Continue waits and Skip for now is the way on.
+local function needs_skip(): boolean
 	local k = kind()
-	return k == "install" or k == "unavailable"
+	return k == "install" or k == "disabled" or k == "signin" or k == "unavailable"
+end
+
+-- Looking again is worth offering wherever an install or sign-in can land
+-- from outside Crosspond (an unavailable computer has its own Try again).
+local function can_check(): boolean
+	local k = kind()
+	return k == "install" or k == "disabled" or k == "signin"
 end
 
 -- An agent's card, from its row of the list (`row`, the agent as it
@@ -195,7 +177,7 @@ local function cards(): Node
 	return ui.column {
 		w_full = true,
 		gap = "$space.4",
-		ui.each(ui.computed(installed), function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
+		ui.each(ui.computed(readiness.installed), function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
 			return card(row)
 		end, { key = by_id }),
 	}
@@ -206,13 +188,13 @@ end
 -- way read from its row; each brings the rule above it but the first.
 local function install(): Node
 	local function top(): string?
-		local list = shown()
+		local list = readiness.shown()
 		return if list[1] then list[1].id else nil
 	end
 	return ds.Settings.Group {
 		ui.column {
 			w_full = true,
-			ui.each(ui.computed(shown), function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
+			ui.each(ui.computed(readiness.shown), function(_a: agents.Agent, _i: number, row: State<agents.Agent>): Node
 				local a = row:peek()
 				return ui.column {
 					w_full = true,
@@ -230,6 +212,43 @@ local function install(): Node
 	}
 end
 
+-- Why setup can't go on yet, and the one thing to do about it: install an
+-- agent, turn one on, or sign in. Check again asks the engine again (an
+-- install or sign-in finished outside Crosspond, or a sign-in landed).
+local function guidance(k: string): Node?
+	if k == "install" then
+		return ds.Callout {
+			tone = "info",
+			title = ui.t("onboarding.providers.install_title"),
+			body = ui.t("onboarding.providers.install_body"),
+		}
+	elseif k == "signin" then
+		return ds.Callout {
+			tone = "warning",
+			title = ui.t("onboarding.providers.signin_title"),
+			body = ui.t("onboarding.providers.signin_body"),
+		}
+	elseif k == "disabled" then
+		return ds.Callout {
+			tone = "warning",
+			title = ui.t("onboarding.providers.disabled_title"),
+			body = ui.t("onboarding.providers.disabled_body"),
+		}
+	end
+	return nil
+end
+
+-- The states that swap what shows: looking, unavailable, and nothing
+-- installed. Found, signin and disabled are one screen — the cards stay
+-- the same nodes as a switch flips or a sign-in lands (tests/providers_
+-- stability), and only the guidance under them comes and goes.
+local function state_key(k: string): string
+	if k == "looking" or k == "unavailable" or k == "install" then
+		return k
+	end
+	return "cards"
+end
+
 local function body(k: string): Node
 	if k == "looking" then
 		return ds.ProviderCard.Loading()
@@ -238,9 +257,24 @@ local function body(k: string): Node
 			return ui.t("onboarding.providers.this_mac"):get()
 		end, agents.load)
 	elseif k == "install" then
-		return install()
+		return ui.column { w_full = true, gap = "$space.4", guidance(k) :: any, install() }
 	end
-	return cards()
+	return ui.column {
+		w_full = true,
+		gap = "$space.4",
+		cards(),
+		-- (Under the cards: the list above never moves when the state changes.
+		-- Keyed by state so the callout's words change with it.)
+		ui.presence(function()
+			local k = kind()
+			return if k == "found" then "none" else k
+		end, function(k: string): Node
+			if k == "none" then
+				return ui.column {}
+			end
+			return guidance(k) :: any
+		end, { w_full = true }),
+	}
 end
 
 return function(props: Props): Node
@@ -253,11 +287,18 @@ return function(props: Props): Node
 		step = props.step,
 		count = props.count,
 		back = Onboarding.Back { on_click = props.on_back },
-		aside = ui.show(checked, Onboarding.Quiet { label = ui.t("onboarding.skip_for_now") :: any, on_click = props.on_continue }),
+		aside = ui.show(needs_skip, function()
+			return ui.row {
+				gap = "$space.2",
+				items = "center",
+				ui.show(can_check, Onboarding.Quiet { label = ui.t("onboarding.providers.check_again") :: any, on_click = agents.load }),
+				Onboarding.Quiet { label = ui.t("onboarding.skip_for_now") :: any, on_click = props.on_continue },
+			}
+		end),
 		continue = {
 			label = ui.t("common.continue") :: any,
 			disabled = function()
-				return kind() == "looking" or checked()
+				return not readiness.ok()
 			end,
 			on_click = props.on_continue,
 		},
@@ -265,8 +306,7 @@ return function(props: Props): Node
 			measure = Onboarding.LIST_MEASURE,
 			-- Nothing to run yet: the title asks for one.
 			title = function()
-				local k = kind()
-				return if k == "install" then ui.t("onboarding.providers.title_install"):get() else ui.t("onboarding.providers.title"):get()
+				return if kind() == "install" then ui.t("onboarding.providers.title_install"):get() else ui.t("onboarding.providers.title"):get()
 			end :: any,
 			-- (One line in every state, so the title never moves.)
 			body = function()
@@ -277,11 +317,17 @@ return function(props: Props): Node
 					return ui.t("onboarding.providers.unavailable"):get()
 				elseif k == "install" then
 					return ui.t("onboarding.providers.none"):get()
+				elseif k == "disabled" then
+					return ui.t("onboarding.providers.off", { n = #readiness.installed() }):get()
+				elseif k == "signin" then
+					return ui.t("onboarding.providers.signed_out", { n = #readiness.installed() }):get()
 				end
-				return ui.t("onboarding.providers.found", { n = #installed() }):get()
+				return ui.t("onboarding.providers.found", { n = #readiness.ready() }):get()
 			end,
 		},
 		-- The step's own states: these alone swap what shows.
-		ui.presence(kind, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 140 }, exit = { opacity = 0, duration = 80 }, mode = "wait" }),
+		ui.presence(function()
+			return state_key(kind())
+		end, body, { w_full = true, enter = { opacity = { 0, 1 }, duration = 140 }, exit = { opacity = 0, duration = 80 }, mode = "wait" }),
 	}
 end

@@ -300,11 +300,11 @@ impl GitHub {
             return;
         }
         if status["available"].as_bool() != Some(true) {
-            self.unavailable("Cloud isn't available for this account yet. Skip for now.");
+            self.unavailable("Cloud isn't available yet. Skip for now.");
             return;
         }
         if status["state"].as_str() == Some("off") {
-            eprintln!("zeron-zgx: github: setting up Cloud for the account");
+            eprintln!("zeron-zgx: github: setting up Cloud for this computer");
             match engine.call("CloudEnable", json!({})).await {
                 Ok(enabled) => status = enabled,
                 Err(error) => {
@@ -398,7 +398,7 @@ impl GitHub {
     async fn connect(self: Rc<Self>) {
         let generation = self.next_generation();
         let Some(cloud) = self.cloud.borrow().clone() else {
-            self.fail("Cloud isn't set up for this account yet.");
+            self.fail("Cloud isn't set up yet.");
             return;
         };
         *self.failure.borrow_mut() = None;

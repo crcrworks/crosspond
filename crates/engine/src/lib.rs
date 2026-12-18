@@ -600,19 +600,49 @@ impl EngineCore {
         // bundled skills — so the first launch has somewhere to ask for the
         // second bot. A profile that already has bots keeps them; its
         // Settings, if it has one, only has its skills refreshed.
+        // What this device offers, probed only when the seed (or a repair)
+        // needs it; kept if it was, so the no-agent guidance below can read it
+        // without a second probe.
+        let offered = std::cell::RefCell::new(None);
         match settings_bot::ensure(
             &workspace,
             &bots::BotStore::new(data_dir),
             &device_id,
             default_harness,
-            // What this device offers, asked for only when the seed (or a
-            // repair) needs it: installed harnesses minus the switched-off
-            // ones, which is also what `ListHarnesses` answers.
-            || registry.enabled_set(),
+            // Installed harnesses minus the switched-off ones, which is also
+            // what `ListHarnesses` answers.
+            || {
+                let list = registry.enabled_set();
+                *offered.borrow_mut() = Some(list.clone());
+                list
+            },
         ) {
             Ok(true) => tracing::info!("seeded the settings bot"),
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "the settings bot could not be seeded"),
+        }
+        // Issue #752: when no coding agent is installed, Settings' conversation
+        // opens with what to do about it (install or sign in from Settings →
+        // Providers), so the person does not meet an empty chat whose first
+        // turn would fail before it starts. Idempotent by its key.
+        if let Some(available) = offered.into_inner()
+            && let Some(settings) = workspace.bot(settings_bot::ID).ok().flatten()
+            && settings_bot::harness_missing(settings.backend.harness, &available)
+            && let Some(chat_id) = settings.conversation_chat_id.as_deref()
+        {
+            match doc_host
+                .open(chat_id)
+                .and_then(|handle| {
+                    handle
+                        .push_engine_message(
+                            settings_bot::NO_AGENT_GUIDANCE_KEY,
+                            settings_bot::NO_AGENT_GUIDANCE,
+                        )
+                        .map_err(|error| EngineError::Other(error.to_string()))
+                }) {
+                Ok(wrote) => tracing::info!(wrote, "settings conversation carries the no-agent guidance"),
+                Err(error) => tracing::warn!(%error, "could not write the no-agent guidance into Settings"),
+            }
         }
         // The `development` pair is seeded where a home is *made*, which an
         // existing bot's home never is again: a home from before #421 would
