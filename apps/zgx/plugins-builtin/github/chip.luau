@@ -56,7 +56,9 @@ return ui.component(function(props: { pr: () -> any, on_open: () -> (), words: a
 		end
 		return said
 	end
-	return ui.row {
+	return ui.show(function(): boolean
+		return now() ~= nil
+	end, ui.row {
 		class = "github-pr-chip",
 		relative = true,
 		shrink = 0,
@@ -132,5 +134,5 @@ return ui.component(function(props: { pr: () -> any, on_open: () -> (), words: a
 				Icon { name = CHECK_ICON[ck], size = 10 },
 			}
 		end, { shrink = 0 }),
-	}
+	})
 end)

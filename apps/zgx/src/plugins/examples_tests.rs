@@ -3465,6 +3465,15 @@ fn github_thread_pr_chip_shows_pr_and_ci_on_thread_surfaces() {
         (Some("github-pr"), Some(1264), Some("t-pr")),
         "{tab}"
     );
+
+    // No linked pull request: no chip at all (not an empty focusable box) on
+    // any thread surface.
+    github.borrow_mut()["branches"]["zeron/thread-pr"] = serde_json::Value::Null;
+    assert!(
+        refresh_until(&mut app, |app| app.find(".github-pr-chip").is_none()),
+        "an empty chip stayed on a thread with no PR: {}",
+        app.tree()
+    );
     assert_eq!(app.error(), None);
 }
 
