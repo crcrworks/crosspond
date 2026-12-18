@@ -529,6 +529,22 @@ mod gate_tests {
     }
 
     #[test]
+    fn unread_replies_mark_a_chat_unseen_even_when_seen_stamps_agree() {
+        let now = Utc::now();
+        let mut chat = chat_at(now, Some(now));
+        chat.last_message_at = Some(now - chrono::Duration::seconds(5));
+        chat.unread_count = 2;
+        assert!(chat.unseen());
+        assert!(has_unseen_activity(&chat, None));
+        chat.unread_count = 0;
+        chat.unread_from = Some("m2".into());
+        assert!(chat.unseen());
+        assert!(has_unseen_activity(&chat, None));
+        chat.unread_from = Some("  ".into());
+        assert!(!chat.unseen());
+    }
+
+    #[test]
     fn running_subagents_count_only_while_the_session_row_is_fresh() {
         let now = Utc::now();
         let fresh = running_session(3, now - chrono::Duration::seconds(10));
