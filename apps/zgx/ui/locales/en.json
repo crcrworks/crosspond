@@ -3426,113 +3426,51 @@
   },
   "onboarding": {
     "skip_for_now": "Skip for now",
-    "not_now": "Not now",
-    "signin": {
-      "title": "Welcome\nto Crosspond",
-      "lines": {
-        "phone": "Pick up any chat on your phone.",
-        "machines": "Run agents on any of your machines.",
-        "cloud": "Hand a chat to Crosspond Cloud and walk away."
-      },
-      "waiting": "Finish signing in in your browser.",
-      "failed": "Couldn't sign in. Nothing was changed.",
-      "have_account": "I already have an account",
-      "waiting_browser": "Waiting for the browser",
-      "create": "Create an account"
-    },
     "appearance": {
-      "sign_out": "Sign out",
       "title": "Make it yours",
       "body": "Pick a look. You can change it any time in Settings."
     },
     "done": {
-      "owner": "Owner",
-      "member": "Member",
-      "who": {
-        "two": "{a} and {b}",
-        "more": "{a}, {b} and {n} more"
-      },
-      "invites_sent": "{n, plural, one {# invite sent} other {# invites sent}}",
-      "invites_join": "{n, plural, one {{who} joins as a member once they accept.} other {{who} join as members once they accept.}}",
-      "synced": {
-        "label": "Chats stay in step",
-        "description": "Your chats and agents sync across all your devices."
-      },
       "local": {
         "label": "Chats stay on this computer",
-        "description": "Sign in any time to sync them to your other devices."
+        "description": "Stored on this computer. Pair a device when you want them there too."
       },
-      "open_org": "Open {org}",
       "open_zeron": "Open Crosspond",
-      "title_org": "{org} is ready",
       "title": "You're all set",
       "body": "Here's what was set up.",
-      "body_owner": "You're its owner. Here's what was set up.",
-      "body_member": "You're a member. Here's what was set up."
+      "agent_ready": "Coding agent ready",
+      "agent_ready_names": "Signed in: {names}",
+      "agent_missing": "No coding agent is signed in yet",
+      "agent_missing_body": "Open Settings → Providers and install one, then sign in. Bots, including Settings, need an agent to answer.",
+      "agent_none": "No coding agent is installed yet",
+      "agent_none_body": "Open Settings → Providers and install one. Bots, including Settings, need an agent to answer.",
+      "agent_off": "Every coding agent is switched off",
+      "agent_off_body": "Open Settings → Providers and turn one on. Bots, including Settings, need an agent to answer.",
+      "agent_looking": "Checking for a coding agent…",
+      "agent_looking_body": "You can change this any time in Settings → Providers."
     },
     "github": {
       "title": "Connect GitHub",
       "body": "Cloud agents work in your repositories on machines of their own. Connect GitHub so they can clone and push."
-    },
-    "org": {
-      "creating": "Creating",
-      "title": "Name your organization",
-      "failed": "Couldn't create {name}. Nothing was saved.",
-      "body": "It's what your teammates see when they join.",
-      "field": "Organization name",
-      "placeholder": "Your company or team"
-    },
-    "invite": {
-      "one_address": "One address",
-      "failed_one": "{why, select, invalid {{who} isn't an address Crosspond can send to.} exists {{who} is already in or invited.} other {{who} couldn't be sent.}}",
-      "failed_many": "{why, select, invalid {{who} isn't an address Crosspond can send to, and {n} more weren't sent.} exists {{who} is already in or invited, and {n} more weren't sent.} other {{who} couldn't be sent, and {n} more weren't sent.}}",
-      "nothing_sent": "Nothing was sent. {says}",
-      "bad_addresses": "{n, plural, one {One address doesn't look right.} other {# addresses don't look right.}}",
-      "too_many": "Up to {max} at a time.",
-      "invited_teammate": "Invited teammate",
-      "invited": "Invited",
-      "sending": "Sending",
-      "send_invites": "Send invites",
-      "send_n": "{n, plural, one {Send # invite} other {Send # invites}}",
-      "title": "Invite your teammates",
-      "sent": "{n, plural, one {# invite sent. They'll get an email from Crosspond.} other {# invites sent. They'll get an email from Crosspond.}}",
-      "body": "Chats and agents you share stay in step for everyone.",
-      "field": "Email addresses",
-      "hint": "Enter or a comma adds another. They join as members."
-    },
-    "username": {
-      "checking_label": "Checking the username",
-      "checking": "Checking",
-      "available": "Available",
-      "taken": "Taken",
-      "reserved": "Reserved",
-      "invalid": "Letters, digits, _ and - only",
-      "start": "Start with a letter or digit",
-      "short": "At least {n} characters",
-      "long": "At most {n} characters",
-      "unknown": "Couldn't check",
-      "saving": "Saving",
-      "title": "Claim your username",
-      "failed": "Couldn't save @{name}. {says} Nothing was changed.",
-      "body": "It's your card's address, and it's yours for good.",
-      "field": "Username",
-      "placeholder": "username"
-    },
-    "card": {
-      "draft": "Just claimed my Crosspond card",
-      "failed_title": "Your card didn't load",
-      "failed_body": "{says} Try again in a moment."
     },
     "providers": {
       "title_install": "Install an agent",
       "title": "Your agents",
       "looking": "Looking for coding agents on this computer…",
       "unavailable": "Crosspond runs the coding agents you already use.",
-      "none": "None are on this computer yet. Install one to continue.",
-      "found": "{n, plural, one {Found # agent on this computer. Sign in to any you'd like to use.} other {Found # agents on this computer. Sign in to any you'd like to use.}}",
-      "this_mac": "this computer"
-    },
-    "try_again": "Try again"
+      "none": "None are on this computer yet. Install one below, or skip for now and add one later in Settings → Providers.",
+      "found": "{n, plural, one {# agent is} other {# agents are}} ready to use. Add or switch accounts below.",
+      "this_mac": "this computer",
+      "disabled_title": "Turn an agent on",
+      "disabled_body": "The agents on this computer are switched off. Turn one on below, or skip for now.",
+      "signin_title": "Sign in to an agent",
+      "signin_body": "None of these agents is signed in yet. Sign in to one you already use below — Crosspond runs your own subscription. You can also skip for now and sign in later in Settings → Providers.",
+      "install_title": "Install a coding agent",
+      "install_body": "Install one below, or run its own installer in a terminal. Crosspond will find it here once it’s installed.",
+      "check_again": "Check again",
+      "signed_out": "Found {n, plural, one {# agent} other {# agents}} on this computer, but none is signed in yet.",
+      "off": "All {n, plural, one {agent is} other {agents are}} switched off."
+    }
   },
   "intro": {
     "headline": {
@@ -3540,7 +3478,8 @@
       "agents": "agents,",
       "anywhere": "anywhere."
     },
-    "get_started": "Get started"
+    "get_started": "Get started",
+    "brand": "Crosspond"
   },
   "automations": {
     "empty_title": "No automations yet",
@@ -4334,63 +4273,63 @@
     "page_broken": "This bot's own Dashboard script couldn't be drawn, so the default one is shown.",
     "page_failed": "This bot's own Dashboard script threw, so the view it last drew is shown with the message below.",
     "page_error": "The script's own message",
-      "widgets": {
-        "edit": "Edit layout",
-        "editing": "Editing layout",
-        "edit_hint": "Drag to reorder · resize with the corner handle or S/M/L · height with −/+ · × hides a widget — Done saves",
-        "height_shorter": "Make {name} shorter",
-        "height_taller": "Make {name} taller",
-        "add_widget": "Add widget",
-        "palette_title": "ADD A WIDGET",
-        "reset": "Reset to default",
-        "done": "Done",
-        "placed": "Placed",
-        "hidden_desc": "Hidden — can be added back",
-        "add": "Add",
-        "add_named": "Add {name}",
-        "hide": "Hide {name}",
-        "move_up": "Move {name} earlier",
-        "move_down": "Move {name} later",
-        "size_label": "Size {size} for {name}",
-        "from_plugin": "From {plugin}",
-        "empty": "All widgets are hidden. Add one back in edit mode.",
-        "kpi_caption": "At a glance",
-        "kpi_foot": "Details open from each cell and the screens around it",
-        "no_next": "no next run",
-        "automation_next": "Next {when}",
-        "automation_last_ok": "Last run succeeded {when}",
-        "title": {
-          "kpi": "Overview",
-          "tasks": "Tasks (Kanban)",
-          "automations": "Automations",
-          "usage": "Usage"
-        },
-        "kpi": {
-          "threads": "Active threads",
-          "threads_sub": "Working {working} · Waiting on you {input}",
-          "chats": "Chats",
-          "chats_unit": "chats",
-          "chats_sub": "Unread {unread} · Updated today {today}",
-                "tasks": "Tasks",
-          "tasks_unit": "· {open} open",
-          "tasks_sub": "In progress {progress} · Waiting on you {waiting} · Done {done}",
-          "automations": "Automations",
-          "automations_unit": "total",
-          "automations_sub": "Active {active} · Stopped {stopped} · Next {next}"
-        },
-        "usage": {
-          "caption": "Last {days} days · USD API-equivalent estimate",
-          "range_7": "7d",
-          "range_30": "30d",
-          "range_90": "90d",
-          "loading": "Updating…",
-          "active": "Tokens (excl. cache read)",
-          "total": "Total processed {tokens} · Cached input {cached}",
-          "cost": "${usd} · USD API-equivalent estimate",
-          "no_cost": "No cost estimate (USD API-equivalent estimate)",
-          "model_line": "Top model {model} · {tokens} tokens (excl. cache read)"
-        }
+    "widgets": {
+      "edit": "Edit layout",
+      "editing": "Editing layout",
+      "edit_hint": "Drag to reorder · resize with the corner handle or S/M/L · height with −/+ · × hides a widget — Done saves",
+      "height_shorter": "Make {name} shorter",
+      "height_taller": "Make {name} taller",
+      "add_widget": "Add widget",
+      "palette_title": "ADD A WIDGET",
+      "reset": "Reset to default",
+      "done": "Done",
+      "placed": "Placed",
+      "hidden_desc": "Hidden — can be added back",
+      "add": "Add",
+      "add_named": "Add {name}",
+      "hide": "Hide {name}",
+      "move_up": "Move {name} earlier",
+      "move_down": "Move {name} later",
+      "size_label": "Size {size} for {name}",
+      "from_plugin": "From {plugin}",
+      "empty": "All widgets are hidden. Add one back in edit mode.",
+      "kpi_caption": "At a glance",
+      "kpi_foot": "Details open from each cell and the screens around it",
+      "no_next": "no next run",
+      "automation_next": "Next {when}",
+      "automation_last_ok": "Last run succeeded {when}",
+      "title": {
+        "kpi": "Overview",
+        "tasks": "Tasks (Kanban)",
+        "automations": "Automations",
+        "usage": "Usage"
+      },
+      "kpi": {
+        "threads": "Active threads",
+        "threads_sub": "Working {working} · Waiting on you {input}",
+        "chats": "Chats",
+        "chats_unit": "chats",
+        "chats_sub": "Unread {unread} · Updated today {today}",
+        "tasks": "Tasks",
+        "tasks_unit": "· {open} open",
+        "tasks_sub": "In progress {progress} · Waiting on you {waiting} · Done {done}",
+        "automations": "Automations",
+        "automations_unit": "total",
+        "automations_sub": "Active {active} · Stopped {stopped} · Next {next}"
+      },
+      "usage": {
+        "caption": "Last {days} days · USD API-equivalent estimate",
+        "range_7": "7d",
+        "range_30": "30d",
+        "range_90": "90d",
+        "loading": "Updating…",
+        "active": "Tokens (excl. cache read)",
+        "total": "Total processed {tokens} · Cached input {cached}",
+        "cost": "${usd} · USD API-equivalent estimate",
+        "no_cost": "No cost estimate (USD API-equivalent estimate)",
+        "model_line": "Top model {model} · {tokens} tokens (excl. cache read)"
       }
+    }
   },
   "files": {
     "name_fallback": "Files",

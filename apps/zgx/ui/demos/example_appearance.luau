@@ -16,7 +16,6 @@
 
 local ds = require("@ds")
 local kit = require("@demos/example_kit")
-local setup = require("@demos/setup_parts")
 
 local shown = ui.state("ex_ap_state", "default")
 local scheme = ui.state("ex_ap_scheme", "system")
@@ -94,10 +93,10 @@ return {
 				accent:set("blue")
 			end
 		end)
-		local function step(count: number): Node
+		local function step(): Node
 			return kit.step {
 				step = 1,
-				count = count,
+				count = 3,
 				back = kit.back {},
 				continue = { label = "Continue" },
 				kit.form {
@@ -115,12 +114,9 @@ return {
 				{ value = "light", label = "Light, frosted" },
 			},
 			state = shown,
-			also = setup.account_switch(),
 			w = 680,
 			h = 500,
-			window(function()
-				return setup.counted(step)
-			end),
+			window(step),
 		}
 	end,
 }

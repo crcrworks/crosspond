@@ -1,6 +1,6 @@
--- What onboarding does: move through the flow, apply the look, finish. With
--- no account there is nothing to sign in to and nothing to register: setup
--- is this computer's look, its agents, and on.
+-- What onboarding does: move through the flow, apply the look, finish.
+-- Setup is this computer's look, its agents, and on (ADR 0083): nothing is
+-- signed in to or registered.
 
 local state = require("./state")
 local material = require("@ds/material")

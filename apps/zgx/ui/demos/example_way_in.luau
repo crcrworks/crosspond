@@ -45,7 +45,7 @@ end
 return {
 	id = "ex_way_in",
 	title = "Intro: the way in",
-	about = "The intro's Get started: setup's forward pill (the one sign-in's Create an account is) in frosted glass, a white tint over a blur of the sky, a hairline and light words, so it stands on the night and on the sunrise, and is the same object the intro hands over to sign-in.",
+	about = "The intro's Get started: setup's forward pill, solid white with dark words over a dusk veil, so it stands on the night and on the sunrise, and is the same pill setup's Continue uses as the intro hands over.",
 	demo = function()
 		local rows: { Node } = {}
 		for _, plate in PLATES do

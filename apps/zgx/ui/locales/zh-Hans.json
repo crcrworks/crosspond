@@ -3456,113 +3456,51 @@
   },
   "onboarding": {
     "skip_for_now": "暂时跳过",
-    "not_now": "以后再说",
-    "signin": {
-      "title": "欢迎使用\nCrosspond",
-      "lines": {
-        "phone": "在手机上接着聊。",
-        "machines": "在你的任意设备上运行智能体。",
-        "cloud": "将对话交给 Crosspond Cloud，放心去忙别的。"
-      },
-      "waiting": "请在浏览器中完成登录。",
-      "failed": "无法登录。未进行任何更改。",
-      "have_account": "我已有账户",
-      "waiting_browser": "等待浏览器",
-      "create": "创建账户"
-    },
     "appearance": {
-      "sign_out": "退出登录",
       "title": "打造你的专属外观",
       "body": "选择一种外观。你可以随时在设置中更改。"
     },
     "done": {
-      "owner": "所有者",
-      "member": "成员",
-      "who": {
-        "two": "{a}和{b}",
-        "more": "{a}、{b}和另外 {n} 人"
-      },
-      "invites_sent": "{n, plural, other {已发送 # 份邀请}}",
-      "invites_join": "{n, plural, other {{who}接受邀请后将成为成员。}}",
-      "synced": {
-        "label": "对话保持同步",
-        "description": "你的对话和智能体会在所有设备间同步。"
-      },
       "local": {
         "label": "对话保留在此电脑上",
-        "description": "随时登录，将对话同步到其他设备。"
+        "description": "对话保存在此电脑上。需要时可配对设备，让它们也在其他设备上使用。"
       },
-      "open_org": "打开{org}",
       "open_zeron": "打开 Crosspond",
-      "title_org": "{org}已准备就绪",
       "title": "一切就绪",
       "body": "以下是已完成的设置。",
-      "body_owner": "你是所有者。以下是已完成的设置。",
-      "body_member": "你是成员。以下是已完成的设置。"
+      "agent_ready": "编码智能体已就绪",
+      "agent_ready_names": "已登录：{names}",
+      "agent_missing": "尚未登录编码智能体",
+      "agent_missing_body": "打开设置 → Providers 并安装一个，然后登录。包括设置在内的机器人需要一个智能体才能回复。",
+      "agent_none": "尚未安装编码智能体",
+      "agent_none_body": "打开设置 → Providers 并安装一个。包括设置在内的机器人需要一个智能体才能回复。",
+      "agent_off": "所有编码智能体均已关闭",
+      "agent_off_body": "打开设置 → Providers 并开启一个。包括设置在内的机器人需要一个智能体才能回复。",
+      "agent_looking": "正在查找编码智能体…",
+      "agent_looking_body": "你可以随时在设置 → Providers 中更改。"
     },
     "github": {
       "title": "连接 GitHub",
       "body": "Cloud 智能体在各自的设备上处理你的仓库。连接 GitHub 后，它们便可克隆和推送。"
-    },
-    "org": {
-      "creating": "正在创建",
-      "title": "为组织命名",
-      "failed": "无法创建 {name}。未保存任何内容。",
-      "body": "团队成员加入时会看到此名称。",
-      "field": "组织名称",
-      "placeholder": "你的公司或团队"
-    },
-    "invite": {
-      "one_address": "一个地址",
-      "failed_one": "{why, select, invalid {Crosspond 无法向 {who} 发送邀请。} exists {{who} 已加入或已受邀。} other {无法向 {who} 发送邀请。}}",
-      "failed_many": "{why, select, invalid {Crosspond 无法向 {who} 发送邀请，另外 {n} 份邀请也未发送。} exists {{who} 已加入或已受邀，另外 {n} 份邀请未发送。} other {无法向 {who} 发送邀请，另外 {n} 份邀请也未发送。}}",
-      "nothing_sent": "未发送任何邀请。{says}",
-      "bad_addresses": "{n, plural, other {# 个地址似乎有误。}}",
-      "too_many": "每次最多 {max} 个。",
-      "invited_teammate": "受邀的团队成员",
-      "invited": "已邀请",
-      "sending": "正在发送",
-      "send_invites": "发送邀请",
-      "send_n": "{n, plural, other {发送 # 份邀请}}",
-      "title": "邀请团队成员",
-      "sent": "{n, plural, other {已发送 # 份邀请。他们会收到 Crosspond 发来的电子邮件。}}",
-      "body": "你共享的对话和智能体会为所有人保持同步。",
-      "field": "电子邮件地址",
-      "hint": "按 Enter 或输入逗号添加下一个地址。他们加入后将成为成员。"
-    },
-    "username": {
-      "checking_label": "正在检查用户名",
-      "checking": "正在检查",
-      "available": "可用",
-      "taken": "已被使用",
-      "reserved": "已保留",
-      "invalid": "只能使用字母、数字、_ 和 -",
-      "start": "以字母或数字开头",
-      "short": "至少 {n} 个字符",
-      "long": "最多 {n} 个字符",
-      "unknown": "无法检查",
-      "saving": "正在保存",
-      "title": "领取你的用户名",
-      "failed": "无法保存 @{name}。{says}未进行任何更改。",
-      "body": "这是你的名片地址，一经领取便永久属于你。",
-      "field": "用户名",
-      "placeholder": "用户名"
-    },
-    "card": {
-      "draft": "刚刚领取了我的 Crosspond 名片",
-      "failed_title": "你的名片未能载入",
-      "failed_body": "{says}请稍后重试。"
     },
     "providers": {
       "title_install": "安装智能体",
       "title": "你的智能体",
       "looking": "正在此电脑上查找编码智能体…",
       "unavailable": "Crosspond 运行你已经使用的编码智能体。",
-      "none": "此电脑上还没有智能体。请安装一个以继续。",
-      "found": "{n, plural, other {在此电脑上找到 # 个智能体。请登录你想使用的智能体。}}",
-      "this_mac": "此电脑"
-    },
-    "try_again": "重试"
+      "none": "此电脑上还没有智能体。请在下方安装一个，或暂时跳过，稍后在设置 → Providers 中添加。",
+      "found": "{n} 个智能体已可使用。可在下方添加或切换账户。",
+      "this_mac": "此电脑",
+      "disabled_title": "开启一个智能体",
+      "disabled_body": "此电脑上的智能体均已关闭。请在下方开启一个，或暂时跳过。",
+      "signin_title": "登录一个智能体",
+      "signin_body": "这些智能体尚未登录。请在下方登录一个你已在使用的智能体——Crosspond 会使用你自己的订阅。也可以暂时跳过，稍后在设置 → Providers 中登录。",
+      "install_title": "安装编码智能体",
+      "install_body": "请在下方安装一个，或在终端运行它自己的安装命令。安装后 Crosspond 会在这里找到它。",
+      "check_again": "重新检查",
+      "signed_out": "在此电脑上找到 {n} 个智能体，但尚未登录其中任何一个。",
+      "off": "全部 {n} 个智能体均已关闭。"
+    }
   },
   "intro": {
     "headline": {
@@ -3570,7 +3508,8 @@
       "agents": "智能体，",
       "anywhere": "随处可用。"
     },
-    "get_started": "开始使用"
+    "get_started": "开始使用",
+    "brand": "Crosspond"
   },
   "automations": {
     "empty_title": "还没有自动化",
@@ -4364,63 +4303,63 @@
     "page_broken": "这个机器人自己的仪表盘脚本无法绘制，因此显示默认的仪表盘。",
     "page_failed": "这个机器人自己的仪表盘脚本出错了，因此显示它上次绘制的视图，并在下方给出消息。",
     "page_error": "脚本本身的消息",
-      "widgets": {
-        "edit": "编辑布局",
-        "editing": "正在编辑布局",
-        "edit_hint": "拖动排序 · 用角标或 S/M/L 调整宽度 · 用 −/+ 调整高度上限 · × 隐藏组件——完成后保存",
-        "height_shorter": "减小 {name} 的高度上限",
-        "height_taller": "增大 {name} 的高度上限",
-        "add_widget": "添加组件",
-        "palette_title": "添加组件",
-        "reset": "恢复默认",
-        "done": "完成",
-        "placed": "已放置",
-        "hidden_desc": "已隐藏——可以重新添加",
-        "add": "添加",
-        "add_named": "添加 {name}",
-        "hide": "隐藏 {name}",
-        "move_up": "将 {name} 前移",
-        "move_down": "将 {name} 后移",
-        "size_label": "将 {name} 设为 {size} 尺寸",
-        "from_plugin": "来自 {plugin}",
-        "empty": "所有组件都已隐藏。在编辑模式中重新添加一个。",
-        "kpi_caption": "一览",
-        "kpi_foot": "点击各单元格或前往相应界面查看详情",
-        "no_next": "没有下次运行",
-        "automation_next": "下次 {when}",
-        "automation_last_ok": "上次运行成功（{when}）",
-        "title": {
-          "kpi": "概览",
-          "tasks": "任务（看板）",
-          "automations": "自动化",
-          "usage": "用量"
-        },
-        "kpi": {
-          "threads": "运行中的会话",
-          "threads_sub": "工作中 {working} · 等待你 {input}",
-          "chats": "对话",
-          "chats_unit": "个",
-          "chats_sub": "未读 {unread} · 今日更新 {today}",
-          "tasks": "任务",
-          "tasks_unit": "· {open} 待办",
-          "tasks_sub": "进行中 {progress} · 等待你 {waiting} · 已完成 {done}",
-          "automations": "自动化",
-          "automations_unit": "个",
-          "automations_sub": "正常 {active} · 已停止 {stopped} · 下次 {next}"
-        },
-        "usage": {
-          "caption": "最近 {days} 天 · USD API 换算推定额",
-          "range_7": "7天",
-          "range_30": "30天",
-          "range_90": "90天",
-          "loading": "正在更新…",
-          "active": "Tokens（不含 cache read）",
-          "total": "处理总量 {tokens} · Cached input {cached}",
-          "cost": "${usd} · USD API 换算推定额",
-          "no_cost": "No cost estimate（USD API 换算推定额）",
-          "model_line": "主要模型 {model} · {tokens} tokens（不含 cache read）"
-        }
+    "widgets": {
+      "edit": "编辑布局",
+      "editing": "正在编辑布局",
+      "edit_hint": "拖动排序 · 用角标或 S/M/L 调整宽度 · 用 −/+ 调整高度上限 · × 隐藏组件——完成后保存",
+      "height_shorter": "减小 {name} 的高度上限",
+      "height_taller": "增大 {name} 的高度上限",
+      "add_widget": "添加组件",
+      "palette_title": "添加组件",
+      "reset": "恢复默认",
+      "done": "完成",
+      "placed": "已放置",
+      "hidden_desc": "已隐藏——可以重新添加",
+      "add": "添加",
+      "add_named": "添加 {name}",
+      "hide": "隐藏 {name}",
+      "move_up": "将 {name} 前移",
+      "move_down": "将 {name} 后移",
+      "size_label": "将 {name} 设为 {size} 尺寸",
+      "from_plugin": "来自 {plugin}",
+      "empty": "所有组件都已隐藏。在编辑模式中重新添加一个。",
+      "kpi_caption": "一览",
+      "kpi_foot": "点击各单元格或前往相应界面查看详情",
+      "no_next": "没有下次运行",
+      "automation_next": "下次 {when}",
+      "automation_last_ok": "上次运行成功（{when}）",
+      "title": {
+        "kpi": "概览",
+        "tasks": "任务（看板）",
+        "automations": "自动化",
+        "usage": "用量"
+      },
+      "kpi": {
+        "threads": "运行中的会话",
+        "threads_sub": "工作中 {working} · 等待你 {input}",
+        "chats": "对话",
+        "chats_unit": "个",
+        "chats_sub": "未读 {unread} · 今日更新 {today}",
+        "tasks": "任务",
+        "tasks_unit": "· {open} 待办",
+        "tasks_sub": "进行中 {progress} · 等待你 {waiting} · 已完成 {done}",
+        "automations": "自动化",
+        "automations_unit": "个",
+        "automations_sub": "正常 {active} · 已停止 {stopped} · 下次 {next}"
+      },
+      "usage": {
+        "caption": "最近 {days} 天 · USD API 换算推定额",
+        "range_7": "7天",
+        "range_30": "30天",
+        "range_90": "90天",
+        "loading": "正在更新…",
+        "active": "Tokens（不含 cache read）",
+        "total": "处理总量 {tokens} · Cached input {cached}",
+        "cost": "${usd} · USD API 换算推定额",
+        "no_cost": "No cost estimate（USD API 换算推定额）",
+        "model_line": "主要模型 {model} · {tokens} tokens（不含 cache read）"
       }
+    }
   },
   "files": {
     "name_fallback": "文件",

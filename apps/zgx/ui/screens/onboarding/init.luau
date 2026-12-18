@@ -1,9 +1,8 @@
 -- Onboarding: a step at a time in setup's window (ds.Onboarding.Frame),
 -- each step its own module with its footer, the numbered ones with their
--- dots. One way through now (state.ORDER): the look, GitHub for Cloud, the
--- agents, and You're all set. There is no account to sign in to (ADR 0083,
--- issue #436 phase 4): setup is this computer's, and nothing of it is
--- registered anywhere.
+-- dots. One way through (state.ORDER): the look, GitHub for Cloud, the
+-- agents, and You're all set. Setup is this computer's (ADR 0083): nothing
+-- is registered to an account, and every change is also in Settings.
 
 local ds = require("@ds")
 local Onboarding = ds.Onboarding

@@ -33,14 +33,11 @@ export type ComposerUsage = composer.Usage
 export type ComposerFixed = composer.Fixed
 export type CardLayer = member_card.Layer
 export type CardBadge = member_card.Badge
-local card_wall = require("@self/card_wall")
 local onboarding_frame = require("@self/onboarding_frame")
 export type OnboardingStep = onboarding_frame.StepProps
 export type OnboardingForward = onboarding_frame.Forward
 export type OnboardingQuiet = onboarding_frame.Quiet
 export type OnboardingForm = onboarding_frame.FormProps
-export type CardMember = card_wall.Member
-export type CardColumn = card_wall.Column
 -- The primitives' modules that export several pieces.
 local badge = require("@self/badge")
 local people = require("@self/people")
@@ -72,7 +69,6 @@ return {
 	-- backend and the web compute them; and the scenes a seed picks among.
 	CardSeed = require("@self/card_seed"),
 	-- Columns of member cards drifting beside a screen's words.
-	CardWall = card_wall,
 	CardScenes = require("@self/card_scenes"),
 	Steps = require("@self/steps"),
 	Switch = require("@self/switch"),
