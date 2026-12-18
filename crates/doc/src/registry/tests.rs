@@ -490,6 +490,124 @@ fn each_devices_settings_row_stays_its_own_across_a_sync() {
     assert_eq!(viewer_row.home.as_deref(), Some("/viewer/moved"));
 }
 
+/// Issue #832: a viewer switching back to local mode keeps only this
+/// device's execution rows (and authority-less presentation rows), forgets
+/// the host's sync cursor, and is idempotent.
+#[test]
+fn drop_foreign_rows_keeps_only_this_devices_rows() {
+    let mut host = RegistryDoc::new("host");
+    let mut viewer = RegistryDoc::new("viewer");
+    host.upsert_device(&device("host", "Studio")).unwrap();
+    host.upsert_bot(&ordinary_bot("ada", "host")).unwrap();
+    host.upsert_chat(&chat("host-chat", "host")).unwrap();
+    viewer.upsert_device(&device("viewer", "Air")).unwrap();
+    viewer.upsert_bot(&ordinary_bot("air", "viewer")).unwrap();
+    viewer.write(
+        KIND_PREFERENCES,
+        "sidebar",
+        OpKind::Upsert,
+        fields([("botOrder", json!(["ada", "air"]))]),
+    );
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert_eq!(viewer.read_bots().unwrap().len(), 2, "both bots synced");
+    // The cursor the viewer syncs against the host's room.
+    viewer.server_seq = 42;
+    viewer.server_instance = Some("host-instance".into());
+
+    let generation = viewer.generation();
+    // The host's device row, bot and chat go; this device's rows and the
+    // presentation row stay.
+    assert_eq!(viewer.drop_foreign_rows(), 3);
+    assert_eq!(viewer.generation(), generation + 1);
+    assert_eq!(viewer.cursor(), 0, "the host's cursor is forgotten");
+    assert_eq!(viewer.server_instance(), None);
+    let bots = viewer.read_bots().unwrap();
+    assert_eq!(bots.len(), 1);
+    assert_eq!(bots[0].id, "air");
+    assert_eq!(viewer.read_devices().unwrap().len(), 1);
+    assert_eq!(viewer.read_devices().unwrap()[0].id, "viewer");
+    assert!(viewer.chat("host-chat").unwrap().is_none());
+    assert!(viewer.row_exists(KIND_PREFERENCES, "sidebar"));
+
+    assert_eq!(viewer.drop_foreign_rows(), 0, "idempotent");
+    assert_eq!(viewer.generation(), generation + 1);
+}
+
+/// Issue #832 review: a queued upsert for a foreign row (e.g. a re-seed batch
+/// built while the host's rows were still in the snapshot) must not resurrect
+/// the row through the pending overlay once the row itself is dropped, while
+/// this device's own queued writes survive.
+#[test]
+fn drop_foreign_rows_strips_pending_ops_for_dropped_rows() {
+    let mut host = RegistryDoc::new("host");
+    let mut viewer = RegistryDoc::new("viewer");
+    let ada = ordinary_bot("ada", "host");
+    host.upsert_bot(&ada).unwrap();
+    viewer.upsert_bot(&ordinary_bot("air", "viewer")).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert_eq!(viewer.bot("ada").unwrap(), Some(ada));
+
+    // The viewer's own unsent write, plus two foreign upserts queued as a
+    // re-seed would: one for the synced row, one naming a foreign device
+    // for a row this snapshot never held.
+    let mut renamed = ordinary_bot("air", "viewer");
+    renamed.name = "Air Renamed".into();
+    viewer.upsert_bot(&renamed).unwrap();
+    let ada_op = viewer
+        .authoritative
+        .get(KIND_BOTS)
+        .and_then(|rows| rows.get("ada"))
+        .map(|row| RowOp {
+            kind: KIND_BOTS.into(),
+            id: "ada".into(),
+            op: OpKind::Upsert,
+            set: Some(row.fields.clone()),
+            hlc: hlc(9_000),
+            clocks: None,
+        })
+        .expect("ada row");
+    let ghost_op = RowOp {
+        kind: KIND_BOTS.into(),
+        id: "ghost".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("ghost")),
+            ("deviceId", json!("host")),
+        ])),
+        hlc: hlc(9_001),
+        clocks: None,
+    };
+    viewer.pending.push(PendingBatch {
+        batch: "reseed".into(),
+        ops: vec![ada_op, ghost_op],
+        in_flight: false,
+    });
+    let queued = viewer.pending_ops_len();
+
+    assert_eq!(viewer.drop_foreign_rows(), 1);
+    assert_eq!(
+        viewer.pending_ops_len(),
+        queued - 2,
+        "only this device's queued write remains"
+    );
+    assert!(viewer.bot("ada").unwrap().is_none(), "no resurrection");
+    assert_eq!(viewer.bot("air").unwrap().unwrap().name, "Air Renamed");
+}
+
+/// A doc that does not know its own device cannot tell its rows from a
+/// foreigner's: it drops nothing rather than every attributed row.
+#[test]
+fn drop_foreign_rows_without_a_device_id_drops_nothing() {
+    let mut doc = RegistryDoc::new("");
+    doc.upsert_bot(&ordinary_bot("ada", "host")).unwrap();
+    assert_eq!(doc.drop_foreign_rows(), 0);
+    assert!(doc.bot("ada").unwrap().is_some());
+}
+
 fn write_plain_settings_row(doc: &mut RegistryDoc, bot: &zeron_proto::Bot) {
     let row_fields = fields([
         ("id", serde_json::json!(bot.id)),
