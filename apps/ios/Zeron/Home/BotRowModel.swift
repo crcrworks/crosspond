@@ -113,6 +113,19 @@ struct BotChildRowVM: Hashable {
 
     /// How many children are drawn before the rest fold under "N more".
     static let shownWhenCollapsed = 5
+
+    /// The foot row of a bot's branch (issue #835): "N more" folded, "Show
+    /// less" opened whole (Desktop's pager), or none when all fit.
+    enum Pager: Equatable {
+        case more(count: Int)
+        case less
+        case none
+    }
+
+    static func pager(childCount: Int, expanded: Bool) -> Pager {
+        guard childCount > shownWhenCollapsed else { return .none }
+        return expanded ? .less : .more(count: childCount - shownWhenCollapsed)
+    }
 }
 
 /// One synced chat as the bot tree classifies it, from the fields
