@@ -188,6 +188,10 @@ impl EngineRpc {
                 .record_publications(&run.id, publications, Utc::now())
                 .map_err(RpcError::Failed)?
         };
+        // An entry stage that is judged (development's `triage` gate, issue
+        // #810) opens its review as soon as the run exists: the gate is the
+        // first thing a run needs, not something the work chat has to ask for.
+        let run = self.open_entry_review(&store, &run);
         tracing::info!(run = %run.id, task = %run.task_id, workflow = %run.workflow,
             stage = %run.stage, "a workflow run was started");
         RpcReply::value(&json!({ "run": self.workflow_view(&run) }))
@@ -647,8 +651,18 @@ impl EngineRpc {
             .map_err(RpcError::Failed)?;
         let recorded = judged.verdicts.last().cloned();
         // The word the move is made on (issue #419): the named outcome when the
-        // stage declares one, and the judgment's own word otherwise.
-        let outcome = recorded.as_ref().and_then(|row| row.outcome.clone());
+        // stage declares one, and the judgment's own word otherwise. A person's
+        // bare `advance` on a `confirm` stage finishes the move the reviewer
+        // already routed (issue #810: `review`'s `trivial` outcome still goes to
+        // `done` + `merge-pr` after the person approves).
+        let outcome = recorded
+            .as_ref()
+            .and_then(|row| row.outcome.clone())
+            .or_else(|| {
+                (thread.is_none() && verdict == Verdict::Advance)
+                    .then(|| pending_person_outcome(&judged))
+                    .flatten()
+            });
         tracing::info!(run = %judged.id, stage = %judged.stage, judge = %judge,
             verdict = %recorded.as_ref().map(|row| row.word().to_string()).unwrap_or_default(),
             "a workflow verdict was recorded");
@@ -666,10 +680,7 @@ impl EngineRpc {
                 &judged.id,
                 &judged.stage,
                 word,
-                zeron_proto::InputActor::human(
-                    Some(self.doc_host.device_id().to_string()),
-                    "app",
-                ),
+                zeron_proto::InputActor::human(Some(self.doc_host.device_id().to_string()), "app"),
             );
         }
         let moves = recorded.as_ref().is_some_and(|row| row.allows_a_move());
@@ -697,7 +708,10 @@ impl EngineRpc {
                 }
                 driven
             }
-            Some(word) if outcome.is_some() => self.drive_outcome(&store, &judged, word).await,
+            Some(word) if outcome.is_some() => {
+                let chosen = outcome.as_deref().unwrap_or(word);
+                self.drive_outcome(&store, &judged, chosen).await
+            }
             Some("loopBack") => self.drive(&store, &judged, TransitionOn::LoopBack).await,
             _ => self.drive(&store, &judged, TransitionOn::Advance).await,
         };
@@ -744,6 +758,15 @@ impl EngineRpc {
             .bot(&bot_id)
             .map_err(|error| RpcError::Failed(error.to_string()))?
             .ok_or_else(|| RpcError::Failed(format!("no such bot: {bot_id}")))
+    }
+
+    /// Tend a run's entry stage as soon as it exists (issue #810): a judged
+    /// entry (`triage`) has no deliverable to wait for, so its reviewer is
+    /// opened and briefed before the work chat does anything else.
+    pub(super) fn open_entry_review(&self, store: &WorkflowStore, run: &WorkflowRun) -> WorkflowRun {
+        let mut driven = Driven::default();
+        self.enter_stage(store, run, "", false, &mut driven);
+        store.get(&run.id).unwrap_or_else(|| run.clone())
     }
 
     fn open_review(
@@ -805,6 +828,29 @@ impl EngineRpc {
                         existing.chat_id,
                         existing.subbot_id.as_deref().unwrap_or("the bot itself")
                     )));
+                }
+            }
+            // The run's checkout can move after the thread was first made
+            // (a task's worktree is cut on the drain, issue #297): re-point the
+            // reviewer's chat at the checkout the work actually happened in
+            // before briefing it again.
+            if let Some(cwd) = run
+                .cwd
+                .as_deref()
+                .map(str::trim)
+                .filter(|cwd| !cwd.is_empty())
+                && self
+                    .workspace
+                    .chat(&existing.chat_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|row| row.cwd)
+                    .as_deref()
+                    != Some(cwd)
+            {
+                if let Err(error) = self.workspace.set_chat_cwd(&existing.chat_id, cwd) {
+                    tracing::warn!(run = %run.id, chat = %existing.chat_id, %error,
+                        "the reviewer chat's checkout was not updated");
                 }
             }
             let stage = run.stage.as_str();
@@ -870,9 +916,8 @@ impl EngineRpc {
         let (subbot, binding) = match subbot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(named) => {
                 let subbot = self.resolve_subbot(&bot, Some(named))?;
-                let binding =
-                    crate::subbots::actor_binding(subbot.as_ref(), &bot, None)
-                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let binding = crate::subbots::actor_binding(subbot.as_ref(), &bot, None)
+                    .map_err(|error| RpcError::Failed(error.to_string()))?;
                 (subbot, binding)
             }
             None => {
@@ -884,14 +929,9 @@ impl EngineRpc {
                     .workspace
                     .read_role_bindings()
                     .map_err(|error| RpcError::Failed(error.to_string()))?;
-                let resolved = crate::subbots::resolve_role(
-                    &rows,
-                    &bindings,
-                    &bot,
-                    REVIEWER_ROLE,
-                    None,
-                )
-                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                let resolved =
+                    crate::subbots::resolve_role(&rows, &bindings, &bot, REVIEWER_ROLE, None)
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
                 tracing::info!(run = %run.id, note = %resolved.explanation(REVIEWER_ROLE),
                     "the review role resolved");
                 (resolved.subbot, resolved.binding)
@@ -1065,9 +1105,7 @@ impl EngineRpc {
         verdict: &str,
         reason: &str,
     ) -> Result<(), String> {
-        let store = self
-            .workflow_store()
-            .map_err(|err| err.to_string())?;
+        let store = self.workflow_store().map_err(|err| err.to_string())?;
         let run = store
             .get(run_id)
             .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
@@ -1094,7 +1132,17 @@ impl EngineRpc {
         let mut driven = Driven::default();
         match word {
             zeron_proto::Verdict::Advance => {
-                driven = self.drive(&store, &judged, TransitionOn::Advance).await;
+                let recorded_outcome = judged
+                    .verdicts
+                    .last()
+                    .filter(|verdict| verdict.is_person())
+                    .and_then(|verdict| verdict.outcome.clone());
+                if let Some(outcome) = recorded_outcome.or_else(|| pending_person_outcome(&judged))
+                {
+                    driven = self.drive_outcome(&store, &judged, &outcome).await;
+                } else {
+                    driven = self.drive(&store, &judged, TransitionOn::Advance).await;
+                }
             }
             zeron_proto::Verdict::LoopBack => {
                 driven = self.drive(&store, &judged, TransitionOn::LoopBack).await;
@@ -1121,10 +1169,12 @@ impl EngineRpc {
         note_override: Option<&str>,
         driven: &mut Driven,
     ) {
-        let note = note_override.map(str::to_string).unwrap_or_else(|| match on {
-            TransitionOn::LoopBack => format!("the engine sent it back to `{}`", step.to),
-            _ => format!("the engine moved it to `{}`", step.to),
-        });
+        let note = note_override
+            .map(str::to_string)
+            .unwrap_or_else(|| match on {
+                TransitionOn::LoopBack => format!("the engine sent it back to `{}`", step.to),
+                _ => format!("the engine moved it to `{}`", step.to),
+            });
         // The gate `advance` enforces is this gate too (issue #292): a move the
         // ledger would refuse publishes nothing, and a forge step that refuses
         // keeps the run where it is — the refusal is the exception below, not a
@@ -1209,15 +1259,31 @@ impl EngineRpc {
         if run.live_fanout().is_some() || template.transitions.is_empty() {
             return driven;
         }
-        match workflows::select_transition(&template, run, TransitionOn::Outcome, Some(outcome)) {
+        // An entry outcome may name a route (`visual-parity`): select that
+        // path now, so its path-qualified gates and merge mode are in force for
+        // a run that named no path at start (issue #810).
+        let run = if run.path.is_none()
+            && template.entry.eq_ignore_ascii_case(&run.stage)
+            && template
+                .path(outcome)
+                .is_some_and(|path| path.entry.eq_ignore_ascii_case(&run.stage))
+        {
+            store
+                .set_path(&run.id, outcome, Utc::now())
+                .unwrap_or_else(|_| run.clone())
+        } else {
+            run.clone()
+        };
+        let template = workflows::template_of(&run);
+        match workflows::select_transition(&template, &run, TransitionOn::Outcome, Some(outcome)) {
             workflows::TransitionSelection::None => {}
             workflows::TransitionSelection::Refused { reason, for_person } => {
-                self.attention(store, run, &reason, for_person, &mut driven);
+                self.attention(store, &run, &reason, for_person, &mut driven);
             }
             workflows::TransitionSelection::Take(chosen) => {
                 self.take_step(
                     store,
-                    run,
+                    &run,
                     &chosen.step,
                     TransitionOn::Outcome,
                     chosen.note.as_deref(),
@@ -1349,7 +1415,10 @@ impl EngineRpc {
                 source_chat_id: Some(target_chat.clone()),
                 source_run_id: Some(run.id.clone()),
                 parent_chat_id: parent_chat.clone(),
-                target: Some(zeron_proto::InputTarget::new("workflow-run", run.id.clone())),
+                target: Some(zeron_proto::InputTarget::new(
+                    "workflow-run",
+                    run.id.clone(),
+                )),
                 reason: Some(reason.trim().chars().take(2_000).collect()),
                 requires_human: true,
                 expires_at: Some(now + crate::input_ledger::DEFAULT_INPUT_TTL_MS),
@@ -1380,7 +1449,12 @@ impl EngineRpc {
         match ledger.register(record, now) {
             Ok((saved, _)) => {
                 if let Some(store) = self.doc_host.workflows() {
-                    let _ = store.link_attention_request(&run.id, &run.stage, &saved.id, chrono::Utc::now());
+                    let _ = store.link_attention_request(
+                        &run.id,
+                        &run.stage,
+                        &saved.id,
+                        chrono::Utc::now(),
+                    );
                 }
                 if let Err(err) = self.doc_host.emit_input_request(&target_chat, &saved) {
                     tracing::warn!(run = %run.id, chat = %target_chat, %err,
@@ -1703,8 +1777,7 @@ impl EngineRpc {
                 let subbot = self
                     .resolve_subbot(&bot, thread.subbot_id.as_deref())
                     .ok()?;
-                let binding =
-                    crate::subbots::actor_binding(subbot.as_ref(), &bot, None).ok()?;
+                let binding = crate::subbots::actor_binding(subbot.as_ref(), &bot, None).ok()?;
                 Some((parent, bot, subbot, binding))
             });
             let Some((parent, bot, subbot, binding)) = healed else {
@@ -1834,6 +1907,17 @@ impl EngineRpc {
         );
         let outcomes = template.outcomes(&run.stage);
         if !outcomes.is_empty() {
+            let routes: Vec<String> = outcomes
+                .iter()
+                .map(|outcome| match template.outcome_transition_on_path(
+                    &run.stage,
+                    outcome,
+                    run.path.as_deref(),
+                ) {
+                    Some(step) => format!("{outcome} → {}", step.to),
+                    None => outcome.clone(),
+                })
+                .collect();
             let concludes: Vec<String> = outcomes
                 .iter()
                 .filter(|outcome| {
@@ -1847,7 +1931,7 @@ impl EngineRpc {
                 "\nThis stage is judged with one of its declared outcomes (issue #419): {}. \
                  Name one in `outcome` and the template routes it to that step{}.\
                  A word the stage does not declare is refused, and nothing moves.\n",
-                outcomes.join(", "),
+                routes.join(", "),
                 if concludes.is_empty() {
                     String::new()
                 } else {
@@ -3248,15 +3332,21 @@ impl EngineRpc {
         // verdict would take it — and once: a drive that cannot move the run
         // (a deliverable still owed, a forge step that refused) records the
         // exception it always records rather than retrying here.
-        self.drive(store, &recorded, TransitionOn::Advance).await;
+        let person_outcome = recorded
+            .verdicts
+            .last()
+            .filter(|verdict| verdict.is_person())
+            .and_then(|verdict| verdict.outcome.clone());
+        if let Some(outcome) = person_outcome.or_else(|| pending_person_outcome(&recorded)) {
+            self.drive_outcome(store, &recorded, &outcome).await;
+        } else {
+            self.drive(store, &recorded, TransitionOn::Advance).await;
+        }
         self.doc_host.close_workflow_input_requests(
             &recorded.id,
             &pending.stage,
             "advance",
-            zeron_proto::InputActor::human(
-                Some(self.doc_host.device_id().to_string()),
-                "app",
-            ),
+            zeron_proto::InputActor::human(Some(self.doc_host.device_id().to_string()), "app"),
         );
         let settled = store.get(&recorded.id).unwrap_or(recorded);
         // The task follows its run (issue #339): the settlement's `drive` has
@@ -3989,10 +4079,7 @@ fn exception_brief(run: &WorkflowRun, reason: &str) -> String {
 /// The hook is called from the bot-thread supervisor after a `completed`
 /// settle. It only re-wakes the run's own working chat, and only for the
 /// worker's own debt (a person-wait stays with the person).
-pub(crate) fn workflow_thread_settled(
-    doc_host: &crate::doc_host::DocHost,
-    chat_id: &str,
-) {
+pub(crate) fn workflow_thread_settled(doc_host: &crate::doc_host::DocHost, chat_id: &str) {
     let Some(store) = doc_host.workflows() else {
         return;
     };
@@ -4020,7 +4107,10 @@ pub(crate) fn workflow_thread_settled(
     }
     // A wait only the person can answer is theirs; re-waking the worker would
     // ask the wrong context to take it.
-    if existing.as_ref().is_some_and(|attention| attention.for_person) {
+    if existing
+        .as_ref()
+        .is_some_and(|attention| attention.for_person)
+    {
         return;
     }
     let reason = if missing.is_empty() {
@@ -4157,6 +4247,17 @@ fn person_brief(run: &WorkflowRun, reason: &str) -> String {
          so never ask them again whether the task may be closed.",
     );
     prompt
+}
+
+/// The named outcome a `confirm` stage's pending reviewer verdict routed to
+/// (issue #810): the person's bare `advance` is the last word on that move, not
+/// a fresh choice of the bare `advance` transition. `published_verdict`
+/// prefers the reviewer's verdict over the person's answer while the reviewer's
+/// verdict is unspent.
+fn pending_person_outcome(run: &WorkflowRun) -> Option<String> {
+    run.published_verdict(&run.stage)
+        .filter(|verdict| !verdict.is_person())
+        .and_then(|verdict| verdict.outcome.clone())
 }
 
 /// The edge the run crossed into the stage it is in now, when an `advance` asks
