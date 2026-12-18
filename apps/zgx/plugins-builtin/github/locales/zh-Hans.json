@@ -288,5 +288,8 @@
     "failed": "无法载入 GitHub",
     "no_repository_short": "尚无仓库",
     "no_repository": "将此 bot 关联到项目，或在 GitHub 插件设置中指定仓库（owner/name）。"
+  },
+  "chip": {
+    "open": "打开拉取请求 #{number}：{title}"
   }
 }

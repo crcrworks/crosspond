@@ -585,6 +585,11 @@ fn hash_row(row: &SessionRow) -> u64 {
         pr.url.hash(&mut h);
         pr.title.hash(&mut h);
         (pr.state as u8).hash(&mut h);
+        if let Some(signals) = &pr.signals {
+            (signals.review_decision as u8).hash(&mut h);
+            signals.review_requested_of_viewer.hash(&mut h);
+            (signals.ci as u8).hash(&mut h);
+        }
     }
     row.send_state.hash(&mut h);
     row.parent_chat_id.hash(&mut h);
@@ -1417,4 +1422,93 @@ mod tests {
         );
         assert_eq!(snapshot.send_mode("unknown", None), SendMode::Steer);
     }
+    #[test]
+    fn a_thread_rows_pull_request_and_ci_signals_reach_the_snapshot() {
+        use zeron_proto::change_request_assessment::CiState;
+        use zeron_proto::{
+            ChangeRequestReviewDecision, ChangeRequestSignals, ChangeRequestState,
+            ChangeRequestSummary,
+        };
+        let state: WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [{ "id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null }],
+            "spaces": [],
+            "chats": [
+                { "id": "parent", "deviceId": "mac", "title": "Parent", "archived": false,
+                  "createdAt": "2026-11-01T00:00:00Z" },
+                {
+                    "id": "thread", "deviceId": "mac", "title": "Thread", "archived": false,
+                    "parentChatId": "parent", "botId": "ada", "childKind": "subagent",
+                    "createdAt": "2026-11-01T00:00:00Z",
+                    "sourceContext": {
+                        "checkoutId": "co-thread", "repoRoot": "/repo",
+                        "cwd": "/repo/.worktrees/thread", "branch": "zeron/thread-pr",
+                        "observedAt": "2026-11-01T00:00:00Z"
+                    }
+                }
+            ],
+            "sessions": []
+        }))
+        .unwrap();
+        let status = |ci: CiState| zeron_proto::CheckoutChangeRequestStatus {
+            checkout_id: "co-thread".into(),
+            device_id: "mac".into(),
+            cwd: "/repo".into(),
+            branch: "zeron/thread-pr".into(),
+            change_request: Some(ChangeRequestSummary {
+                provider: "github".into(),
+                number: 787,
+                title: "Thread pull request".into(),
+                url: "https://github.com/acme/crosspond/pull/787".into(),
+                state: ChangeRequestState::Open,
+                base_ref: "main".into(),
+                head_ref: "zeron/thread-pr".into(),
+                signals: Some(ChangeRequestSignals {
+                    review_decision: ChangeRequestReviewDecision::ReviewRequired,
+                    review_requested_of_viewer: Some(false),
+                    ci,
+                }),
+            }),
+            updated_at: Utc::now(),
+        };
+        let derive = |status: &zeron_proto::CheckoutChangeRequestStatus| {
+            super::derive(
+                &state,
+                None,
+                &DeriveContext {
+                    self_device_id: "phone",
+                    now: Utc::now(),
+                    presence: &HashMap::new(),
+                    change_requests: std::slice::from_ref(status),
+                    send_states: &HashMap::new(),
+                    synced: true,
+                    previous: None,
+                },
+            )
+        };
+        let running = derive(&status(CiState::Pending));
+        let row = running.session("thread").expect("the thread's row");
+        let pr = row.pull_request.as_ref().expect("the thread's pull request");
+        assert_eq!(pr.number, 787);
+        assert_eq!(pr.signals.as_ref().map(|s| s.ci), Some(CiState::Pending));
+        assert!(
+            running.children("parent").iter().any(|child| child.id == "thread"),
+            "the thread stays in its parent's children"
+        );
+
+        let passed = derive(&status(CiState::Passed));
+        let after = passed.session("thread").expect("the thread's row");
+        assert_eq!(
+            after.pull_request.as_ref().and_then(|pr| pr.signals.as_ref()).map(|s| s.ci),
+            Some(CiState::Passed)
+        );
+        assert_ne!(
+            row.revision, after.revision,
+            "a CI change moves the row's revision"
+        );
+        assert_ne!(
+            running.content_hash, passed.content_hash,
+            "a CI change moves the snapshot hash"
+        );
+    }
+
 }

@@ -100,6 +100,7 @@ function M.BotThreads(props: Props): Node
 		return ui.button {
 			id = `bot-thread-{t.id}`,
 			class = "bot-thread-row",
+			provide = { thread = t.chat },
 			w_full = true,
 			h = ROW,
 			px = "$space.2",
@@ -172,6 +173,7 @@ function M.BotThreads(props: Props): Node
 					},
 				},
 			},
+			ui.slot("zeron.thread.pr", { shrink = 0 }),
 			badge.Badge {
 				function(): string
 					return state_word(t)

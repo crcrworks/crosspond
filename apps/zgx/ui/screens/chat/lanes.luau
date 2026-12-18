@@ -231,6 +231,7 @@ function M.tasks(session: string?): { any }
 					id = CHILD .. c.id,
 					kind = "agent",
 					name = c.title,
+					session = c.id,
 					detail = read.detail,
 					since = read.since,
 					stops = read.stops,

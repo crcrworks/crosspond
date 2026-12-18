@@ -3385,6 +3385,89 @@ fn git_s_diff_comments_go_to_the_chat_s_draft_and_mark_their_lines() {
     assert_eq!(app.error(), None);
 }
 
+/// Issue #787: a thread's own branch gets the compact PR chip on the composer
+/// tray row and the subagent lane footer, with CI pending as a running ring on
+/// the chip's right and settled pass/fail states after it.
+#[test]
+fn github_thread_pr_chip_shows_pr_and_ci_on_thread_surfaces() {
+    let items = vec![builtin("github")];
+    let rollup = |state: &str| json!({ "nodes": [{ "commit": { "statusCheckRollup": { "state": state } } }] });
+    let pr = |state: &str| {
+        branch_pr(1264, "OPEN", json!({
+            "headRefName": "zeron/thread-pr",
+            "title": "Thread pull request",
+            "commits": rollup(state),
+        }))
+    };
+    let github = world(json!({
+        "viewer": "ada", "repository": "zeronsh/zgx",
+        "branches": { "zeron/thread-pr": pr("PENDING") },
+    }));
+    let (mut app, heard) = shell_with(items.clone(), github.clone());
+    assert_eq!(app.error(), None, "the shell with GitHub failed");
+    publish_records(&app, &items);
+    app.host.run_command("fixture.thread_pr");
+    app.frames(20);
+    publish_records(&app, &items);
+    // Open the thread's conversation, then its Subagents tray.
+    app.click("#shell-sidebar >> role:button \"Write the docs\"");
+    app.frames(30);
+    app.click("role:button \"Open Subagents\"");
+    app.frames(30);
+    assert!(
+        app.wait_until(|app| app.find("#chat-composer >> .github-pr-chip >> \"#1264\"").is_some()),
+        "no thread PR chip in the composer tray: {}",
+        app.tree()
+    );
+    // Pending checks: the running ring sits inside the chip, to the right of
+    // the number.
+    let chip = app.bounds("#chat-composer >> .github-pr-chip");
+    let number = app.bounds("#chat-composer >> .github-pr-chip >> \"#1264\"");
+    let ring = app.bounds("#chat-composer >> .github-pr-chip >> .github-pr-chip-running");
+    assert!(ring.width > 0. && ring.height > 0., "no running indicator: {:?}", ring);
+    assert!(
+        ring.x >= number.x + number.width - 0.5 && ring.x + ring.width <= chip.x + chip.width + 0.5,
+        "the running ring is not on the chip's right: chip {chip:?} number {number:?} ring {ring:?}"
+    );
+    // The subagent lane's footer carries the same chip.
+    assert!(app.find(".thread-readonly-footer >> .github-pr-chip").is_some(), "{}", app.tree());
+
+    // Checks settle: failure then passing, both on the composer and lane rows.
+    github.borrow_mut()["branches"]["zeron/thread-pr"] = pr("FAILURE");
+    assert!(
+        refresh_until(&mut app, |app| {
+            app.find("#chat-composer >> .github-pr-chip >> .github-pr-chip-failing").is_some()
+                && app.find(".thread-readonly-footer >> .github-pr-chip >> .github-pr-chip-failing").is_some()
+        }),
+        "{}",
+        app.tree()
+    );
+    github.borrow_mut()["branches"]["zeron/thread-pr"] = pr("SUCCESS");
+    assert!(
+        refresh_until(&mut app, |app| app.find("#chat-composer >> .github-pr-chip >> .github-pr-chip-passing").is_some()),
+        "{}",
+        app.tree()
+    );
+
+    // A click opens the thread's pull request in the panel, addressed to the
+    // thread's own chat.
+    app.click("#chat-composer >> .github-pr-chip");
+    app.frames(5);
+    let (_, tab) = heard
+        .borrow()
+        .iter()
+        .find(|(k, _)| k == "plugin.github.open_tab")
+        .cloned()
+        .expect("a pull request tab asked for");
+    let tab: serde_json::Value = serde_json::from_str(&tab).unwrap();
+    assert_eq!(
+        (tab["kind"].as_str(), tab["data"]["number"].as_i64(), tab["data"]["session"].as_str()),
+        (Some("github-pr"), Some(1264), Some("t-pr")),
+        "{tab}"
+    );
+    assert_eq!(app.error(), None);
+}
+
 #[test]
 fn github_puts_the_branch_s_pull_request_under_it_in_the_panel_home() {
     // The real panel home, chat-1 on zeron/panel-home in /proj; GitHub

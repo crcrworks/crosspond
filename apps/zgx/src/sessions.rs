@@ -657,7 +657,7 @@ impl Layout {
             }
             let place = place_of(c);
             if let Place::Child(parent) = &place {
-                child_row(rows, c, id, parent, live(id), at);
+                child_row(rows, c, id, parent, live(id), at, known, bot_homes);
                 let i = *layout.parent_at.entry(parent.clone()).or_insert_with(|| {
                     layout.parents.push(parent.clone());
                     layout.kids.push(Kids {
@@ -765,6 +765,8 @@ fn child_row(
     parent: &str,
     session: Option<&Session>,
     at: chrono::DateTime<chrono::Utc>,
+    known: &HashSet<&str>,
+    bot_homes: &[String],
 ) {
     let status = status_of(
         rows.get(id).map_or_else(|| seen_marks(c), |row| row.marks),
@@ -817,6 +819,22 @@ fn child_row(
         (
             "device",
             Value::from(c["deviceId"].as_str().unwrap_or_default()),
+        ),
+        // A thread's worktree is a real checkout: its branch and folder let
+        // its pull request and checks be watched where it lives (issue #787).
+        (
+            "project",
+            c["spaceId"]
+                .as_str()
+                .filter(|space| known.contains(space))
+                .map_or(Value::Nil, Value::from),
+        ),
+        ("branch", opt(c["branch"].as_str())),
+        ("source_branch", opt(c["sourceContext"]["branch"].as_str())),
+        (
+            "cwd",
+            resolved_cwd(c["cwd"].as_str(), bot_homes.iter().map(String::as_str))
+                .map_or(Value::Nil, |cwd| Value::from(cwd.as_str())),
         ),
         ("status", status.map_or(Value::Nil, Value::from)),
         ("updated", Value::from(updated as f64)),
@@ -2811,7 +2829,7 @@ impl Sessions {
             let Some(c) = entry(id, &mut index) else {
                 continue;
             };
-            child_row(&mut rows, c, id, parent, live(id), at);
+            child_row(&mut rows, c, id, parent, live(id), at, known, &bot_homes);
             if !parents.contains(parent) {
                 parents.push(parent.clone());
             }
@@ -4710,6 +4728,35 @@ mod tests {
             cwd(&after, "scratch").as_deref(),
             Some("~/.zeron/scratch/2026-11-01-a1b2c3d4"),
             "other home-relative folders pass through"
+        );
+    }
+
+    #[test]
+    fn a_child_thread_row_carries_its_checkout_branch_and_folder() {
+        let s = super::Sessions::default();
+        s.set_chats(json!([
+            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z" },
+            {
+                "id": "t", "parentChatId": "p", "title": "Thread", "deviceId": "d",
+                "createdAt": "2026-11-01T10:05:00Z", "spaceId": "s1",
+                "branch": "zeron/thread-pr", "cwd": "/repo/.worktrees/thread-pr",
+                "sourceContext": { "branch": "zeron/thread-pr", "repoRoot": "/repo" },
+                "childKind": "subagent"
+            }
+        ]));
+        let v = s.value();
+        let kid = v.field("children").unwrap().field("p").unwrap().list()[0].clone();
+        assert_eq!(
+            kid.field("branch").map(crate::auth::text).as_deref(),
+            Some("zeron/thread-pr")
+        );
+        assert_eq!(
+            kid.field("source_branch").map(crate::auth::text).as_deref(),
+            Some("zeron/thread-pr")
+        );
+        assert_eq!(
+            kid.field("cwd").map(crate::auth::text).as_deref(),
+            Some("/repo/.worktrees/thread-pr")
         );
     }
 

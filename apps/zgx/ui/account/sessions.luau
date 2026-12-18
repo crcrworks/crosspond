@@ -133,6 +133,11 @@ export type Child = {
 	bot: string?,
 	title: string,
 	device: string,
+	-- A thread's worktree checkout: its project, branch and folder (issue #787).
+	project: string?,
+	branch: string?,
+	source_branch: string?,
+	cwd: string?,
 	status: string?,
 	updated: number,
 	created: number,

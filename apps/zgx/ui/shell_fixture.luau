@@ -817,6 +817,50 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot thread with its own checkout branch (issue #787): one child chat of
+-- Write the docs, with the records and lane surfaces its pull request chip
+-- attaches to.
+ui.command {
+	id = "fixture.thread_pr",
+	title = "Fixture: a thread with its own branch for pull request surfaces",
+	run = function()
+		local at = NOW
+		local kids = (model :: any).children or {}
+		kids.a2 = {
+			{
+				id = "t-pr", parent = "a2", title = "Ship the thread PR", device = "mac",
+				project = "atlas", branch = "zeron/thread-pr", source_branch = "zeron/thread-pr",
+				cwd = "/work/atlas/.worktrees/thread-pr", status = "working",
+				updated = at - 10, created = at - HOUR, agent = "claude",
+				child_kind = "subagent", bot = "sora", subbot = "s1", since = at - 10,
+			},
+		}
+		;(model :: any).children = kids
+		ui.shared("fixture.chats", {} :: { [string]: any }):set_key("a2", {
+			session = {
+				id = "a2", state = "ready", title = "Write the docs", project = "atlas",
+				device = "mac", branch = "docs", cwd = "/work/atlas", harness = "claude-code",
+				model = "claude-code/opus-4.5", effort = "high", access = "full",
+			},
+			messages = {
+				{ id = "m1", role = "user", text = "Open a thread PR" },
+				{ id = "m2", role = "assistant", text = "Opening it now." },
+			},
+		})
+		publish()
+		local threads = require("@account/bot_threads")
+		threads.seed("a2", {
+			{
+				id = "bt-pr", bot = "sora", subbot = "s1", chat = "t-pr", parent = "a2",
+				turn = "x1", title = "Ship the thread PR", brief = "Open the pull request and watch its checks",
+				device = "mac", status = "running", created = at - HOUR, updated = at - 10, settled = 0,
+			},
+		})
+		require("@app/screens/panel").open_lane_tab("a2", {
+			kind = "subagent", id = "t-pr", title = "Ship the thread PR", data = { parent = "a2" },
+		})
+	end,
+}
 -- A bot's own Dashboard script (issue #425, Phase 2): the three shapes the
 -- page can be in, and the page's own tree for the ready one. A fixture has no
 -- host behind it, so the calls a page makes are answered here, as
