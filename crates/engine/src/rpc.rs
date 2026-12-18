@@ -5092,17 +5092,27 @@ impl RpcService for EngineRpc {
                 let p: BackgroundTaskParams = parse_params(params)?;
                 if let Some((id, device)) = crate::commands::CommandTask::parse(&p.task_id) {
                     let output = match device.filter(|d| d != self.doc_host.device_id()) {
-                        Some(device) => match self
-                            .forward(
-                                &device,
-                                methods::READ_COMMAND_OUTPUT,
-                                serde_json::json!({ "id": id, "tail": true }),
-                            )
-                            .await
-                        {
-                            Ok(RpcReply::Value(value)) => serde_json::from_value(value).ok(),
-                            _ => None,
-                        },
+                        Some(device) => {
+                            let reply = self
+                                .forward(
+                                    &device,
+                                    methods::READ_COMMAND_OUTPUT,
+                                    serde_json::json!({ "id": id, "tail": true }),
+                                )
+                                .await?;
+                            let RpcReply::Value(value) = reply else {
+                                return Err(RpcError::Failed(
+                                    "remote ReadCommandOutput returned a stream".into(),
+                                ));
+                            };
+                            let output: zeron_proto::BackgroundTaskOutput =
+                                serde_json::from_value(value).map_err(|error| {
+                                    RpcError::Failed(format!(
+                                        "remote ReadCommandOutput reply was malformed: {error}"
+                                    ))
+                                })?;
+                            Some(output)
+                        }
                         None => self.commands.tail(&id).ok(),
                     };
                     let output: Option<zeron_proto::BackgroundTaskOutput> = output;
@@ -7651,6 +7661,36 @@ mod tests {
             let row = core.workspace.chat(chat).unwrap().unwrap();
             assert_eq!(row.child_kind, expected, "{chat}");
         }
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn reading_a_remote_background_task_surfaces_routing_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let sent = zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+            rpc.handle(
+                methods::READ_BACKGROUND_TASK_OUTPUT,
+                serde_json::json!({"chatId":"other", "taskId":"cmd-1@remote"}),
+            )
+            .await
+        })
+        .await;
+        let error = match sent {
+            Err(error) => error,
+            Ok(_) => panic!("an unreachable remote task must not read as null"),
+        };
+        assert!(
+            error.to_string().contains("remote routing unavailable"),
+            "{error}"
+        );
         core.sessions.shutdown().await;
     }
 

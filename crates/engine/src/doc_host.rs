@@ -1888,7 +1888,7 @@ impl DocHost {
             let Some(handle) = weak.upgrade() else {
                 return;
             };
-            let caught_up = self.inner.config.edge.is_none()
+            let caught_up = self.edge_for_chat_id(&handle.chat_id).is_none()
                 || lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up());
             if caught_up {
                 break handle;
@@ -1960,7 +1960,7 @@ impl DocHost {
     /// words themselves (chat2's rows) are different channels with no ordering
     /// between them, so "its turn ended" can arrive while the reply has not.
     pub(crate) fn chat_caught_up(&self, chat_id: &str) -> bool {
-        if self.inner.config.edge.is_none() {
+        if self.edge_for_chat_id(chat_id).is_none() {
             return true;
         }
         match self.open(chat_id) {
@@ -3301,14 +3301,18 @@ impl DocHost {
     fn spawn_migration_sweep(&self) {
         const TICK: std::time::Duration = std::time::Duration::from_secs(30);
         const RETRY_GAP_MS: i64 = 10 * 60 * 1000;
-        let host = self.clone();
+        // Weak: an edge-less engine may be dropped without shutdown, and
+        // peer links are wired after the workspace, so the sweep cannot
+        // decide at spawn time that there will never be an edge to seed onto.
+        let weak = self.downgrade();
         self.spawn_worker(async move {
             let mut attempted: HashMap<String, i64> = HashMap::new();
             loop {
                 tokio::time::sleep(TICK).await;
-                let Some(edge) = host.inner.config.edge.clone() else {
-                    return; // edge-less engine: nothing to migrate onto
-                };
+                let Some(host) = weak.upgrade() else { return };
+                if host.inner.config.edge.is_none() && host.inner.peer_links.get().is_none() {
+                    continue;
+                }
                 let Some(ws) = host.workspace() else { continue };
                 let chats: Vec<zeron_proto::Chat> = ws.watch_chats().borrow().clone();
                 let device = host.inner.config.device_id.clone();
@@ -3316,11 +3320,13 @@ impl DocHost {
                 let candidate = chats.into_iter().find(|c| {
                     c.device_id == device
                         && c.room_gen.unwrap_or(1) < 2
+                        && host.edge_for_chat(c).is_some()
                         && !attempted
                             .get(&c.id)
                             .is_some_and(|t| now - *t <= RETRY_GAP_MS)
                 });
                 let Some(chat) = candidate else { continue };
+                let Some(edge) = host.edge_for_chat(&chat) else { continue };
                 attempted.insert(chat.id.clone(), now);
                 // A cached (warm) handle never re-enters open()'s build path,
                 // so arm the quiet-waiter directly; a cold chat opens, which
@@ -5321,6 +5327,7 @@ impl DocHost {
     async fn salvage_chat_transcript(&self, chat_id: &str) -> Result<(), String> {
         // Inspection must not register a handle or start sync. A healthy
         // history used to open one room per journal during every boot.
+        let synced = self.edge_for_chat_id(chat_id).is_some();
         let stored = self
             .inner
             .store
@@ -5329,7 +5336,7 @@ impl DocHost {
         if let Some((bytes, _, epoch)) = &stored {
             // A pre-chat2 snapshot may be discarded by open() during adoption;
             // its entries are a recovery SOURCE, not proof the new doc is healthy.
-            if *epoch >= crate::chat2_host::CHAT2_DOC_EPOCH || self.inner.config.edge.is_none() {
+            if *epoch >= crate::chat2_host::CHAT2_DOC_EPOCH || !synced {
                 let raw = loro::LoroDoc::new();
                 raw.import(bytes).map_err(|e| e.to_string())?;
                 for (_, update) in self
@@ -5370,7 +5377,7 @@ impl DocHost {
             return Ok(());
         }
         let handle = self.open(chat_id).map_err(|e| e.to_string())?;
-        if self.inner.config.edge.is_some() {
+        if synced {
             tokio::time::timeout(std::time::Duration::from_secs(90), async {
                 loop {
                     if lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up()) {
@@ -6037,7 +6044,7 @@ impl DocHost {
         if handle.publication_failed.load(Ordering::Acquire) {
             return S::StorageError;
         }
-        if self.inner.config.edge.is_none() {
+        if self.edge_for_chat_id(&handle.chat_id).is_none() {
             return S::Local;
         }
         if !snapshot.sync_started {
@@ -7946,7 +7953,7 @@ impl DocHost {
     /// degrades to "full output unavailable" — it must never block or fail
     /// the run. Offline/edge-less engines skip silently.
     pub fn upload_tool_sidecar(&self, chat_id: &str, payload: zeron_doc::SidecarPayload) {
-        let Some(edge) = self.inner.config.edge.clone() else {
+        let Some(edge) = self.edge_for_chat_id(chat_id) else {
             return;
         };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -8020,23 +8027,25 @@ impl DocHost {
         if !valid {
             return Err(EngineError::Other(format!("bad blob ref: {blob_ref}")));
         }
-        let Some(edge) = self.inner.config.edge.clone() else {
-            return Err(EngineError::Other("offline: no edge configured".into()));
-        };
-        let bearer = edge.bearer().await?;
         // `valid` above guarantees the split; re-split to encode the part
         // segment for transport (PART_RE allows `#`, which a raw URL would
         // truncate as a fragment — the 2026-08-10 silent-collision bug).
         let (chat, part) = blob_ref.split_once('/').expect("validated above");
+        let Some(edge) = self.edge_for_chat_id(chat) else {
+            return Err(EngineError::Other("offline: no edge configured".into()));
+        };
+        let bearer = edge.bearer().await?;
         let url = format!(
             "{}/blob/{}/{}",
             edge.url.trim_end_matches('/'),
             chat,
             encode_part_segment(part)
         );
-        let res = self
-            .inner
-            .http
+        let http = edge
+            .http()
+            .cloned()
+            .unwrap_or_else(|| self.inner.http.clone());
+        let res = http
             .get(&url)
             .bearer_auth(&bearer)
             .send()
@@ -10694,6 +10703,65 @@ mod publication_eviction_tests {
         );
         assert_eq!(store.pending_chat_updates("evicted").unwrap(), before);
         drop(reopened);
+        host.shutdown_workers().await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_peer_synced_chat_uses_its_paired_host_edge_without_a_config_edge() {
+        use crate::workspace_host::WorkspaceHostConfig;
+        let _budget_guard = SYNC_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let book_path = dir.path().join("direct-hosts.json");
+        let pairing = format!(
+            "crosspond-sync://127.0.0.1:1?token=t&pin={}",
+            "a".repeat(64)
+        );
+        let mut book = crate::direct_hosts_book::HostBook::open(book_path.clone());
+        book.upsert(crate::direct_hosts_book::PairedHostRecord {
+            id: "127.0.0.1:1".into(),
+            name: "peer".into(),
+            address: "127.0.0.1:1".into(),
+            pairing,
+            platform: None,
+            device_id: Some("peer-b".into()),
+            added_at: 0,
+            seen_at: None,
+        })
+        .unwrap();
+        let workspace = WorkspaceHost::open(
+            store.clone(),
+            WorkspaceHostConfig {
+                device_id: "here".into(),
+                device_name: "Here".into(),
+                platform: "macos".into(),
+                org_id: "local".into(),
+                user_id: "u".into(),
+                edge: None,
+                local_only: false,
+            },
+        )
+        .unwrap();
+        workspace
+            .create_chat("remote-chat", None, Some("peer-b"), None, None)
+            .unwrap();
+        let links = crate::peer_links::PeerLinks::new(book_path, "here");
+        let host = DocHost::new(
+            store,
+            DocHostConfig {
+                device_id: "here".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        host.set_peer_links(links);
+        host.set_workspace(workspace);
+        let edge = host
+            .edge_for_chat_id("remote-chat")
+            .expect("a peer-hosted chat resolves the peer's edge");
+        assert_eq!(edge.url, "https://127.0.0.1:1");
+        assert_eq!(edge.bearer().await.unwrap(), "t");
+        // A local chat stays edge-less: caught-up is immediate.
+        assert!(host.chat_caught_up("local-chat"));
         host.shutdown_workers().await;
     }
 }

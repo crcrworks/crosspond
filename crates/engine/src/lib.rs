@@ -18,6 +18,21 @@ use zeron_sync::DocsStore;
 pub mod acp_registry;
 pub mod agent_accounts;
 
+/// A `zeron_rpc` bearer source viewed through preview signaling's own
+/// [`zeron_preview::signaling::TokenSource`] seam (direct/pairing edges carry
+/// a fixed bearer; a cloud edge carries the account auth source).
+struct PreviewTokens(Arc<dyn zeron_rpc::TokenSource>);
+
+#[async_trait]
+impl zeron_preview::signaling::TokenSource for PreviewTokens {
+    async fn token(&self) -> anyhow::Result<String> {
+        self.0
+            .token()
+            .await
+            .map_err(|error| anyhow::anyhow!(error.to_string()))
+    }
+}
+
 /// Which build this engine is: its git commit and when its executable was
 /// built (the file's modification time, in seconds), as
 /// `"<commit>.<seconds>"`. Read once, as the engine starts: a binary replaced
@@ -2099,17 +2114,17 @@ impl Engine {
         }
         let edge = match &direct {
             Some((server, _)) => {
-                Some(EdgeConfig::direct(server, device_id).map_err(anyhow::Error::msg)?)
+                Some(EdgeConfig::direct(server, device_id.clone()).map_err(anyhow::Error::msg)?)
             }
             // A host this device paired with: one string, one pinned
             // certificate, one bearer — the path the edge takes, dialed at a
             // machine instead.
             None if let Some(pairing) = pairing_host.as_deref() => Some(
-                EdgeConfig::paired_host(pairing, device_id).map_err(anyhow::Error::msg)?,
+                EdgeConfig::paired_host(pairing, device_id.clone()).map_err(anyhow::Error::msg)?,
             ),
             None if edge_enabled => Some(
                 EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone()))
-                    .with_device(device_id),
+                    .with_device(device_id.clone()),
             ),
             None => None,
         };
@@ -2314,10 +2329,31 @@ impl Engine {
                 }
             });
         }
-        let preview_signaling = edge_remote.then(|| zeron_preview::signaling::Config {
-            edge_url: config.edge_url.clone(),
+        // Preview signaling follows the same edge the engine syncs with:
+        // the cloud edge when signed in, this engine's direct listener, a
+        // paired host's pinned direct server, or — for an edge-less peer
+        // engine — the first peer's direct server from the host book. Each
+        // carries its own URL and bearer source (not `config.edge_url`/auth,
+        // which a direct or local profile does not have).
+        let preview_edge = edge.clone().or_else(|| {
+            let book = direct_hosts_book::HostBook::open(
+                direct_hosts_book::HostBook::path_for(
+                    &config.data_dir,
+                    config.direct_hosts_file.as_deref(),
+                ),
+            );
+            let pairing = book.active_pairing().or_else(|| {
+                book.hosts()
+                    .into_iter()
+                    .find(|host| !host.pairing.trim().is_empty())
+                    .map(|host| host.pairing)
+            })?;
+            EdgeConfig::paired_host(&pairing, device_id.clone()).ok()
+        });
+        let preview_signaling = preview_edge.map(|edge| zeron_preview::signaling::Config {
+            edge_url: edge.url.clone(),
             org_id: preview_org,
-            tokens: Arc::new(auth.clone()),
+            tokens: Arc::new(PreviewTokens(edge.token.clone())),
         });
         core.previews.start(projects, preview_signaling).await;
         // Release checker: polls {edge}/releases hourly (wall clock); headless

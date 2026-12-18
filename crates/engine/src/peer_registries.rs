@@ -46,6 +46,10 @@ pub struct PeerRegistries {
     org_id: String,
     links: Arc<PeerLinks>,
     entries: Mutex<HashMap<String, PeerEntry>>,
+    /// Freshest presence beats observed from each peer's registry room. The
+    /// workspace overlays these onto device rows, so an engine with no room
+    /// of its own still sees a live paired peer as online.
+    presence: Mutex<HashMap<String, i64>>,
     started: AtomicBool,
     /// The workspace publish loop's change watch: a row landing in a replica
     /// must republish the lists, or `WatchChats` never shows a peer's chat
@@ -69,6 +73,7 @@ impl PeerRegistries {
             org_id: org_id.into(),
             links,
             entries: Mutex::new(HashMap::new()),
+            presence: Mutex::new(HashMap::new()),
             started: AtomicBool::new(false),
             wake: Mutex::new(None),
         })
@@ -150,6 +155,30 @@ impl PeerRegistries {
         for (device, pairing, doc, stop) in starts {
             self.spawn_peer(device, pairing, doc, stop);
         }
+    }
+
+    /// A peer's own direct edge, from the host book. Used by the relay-presence
+    /// probe when this engine has no edge of its own.
+    pub fn edge_for(&self, device: &str) -> Option<EdgeConfig> {
+        let pairing = HostBook::open(self.book_path.clone()).peer_pairing(device)?;
+        EdgeConfig::paired_host(&pairing, self.self_device.clone()).ok()
+    }
+
+    /// Fold beats observed on any peer's registry room into the shared cache.
+    pub fn observe_presence(&self, observed: HashMap<String, i64>) {
+        let mut seen = lock(&self.presence);
+        for (device, at) in observed {
+            if device == self.self_device {
+                continue;
+            }
+            let entry = seen.entry(device).or_insert(at);
+            *entry = (*entry).max(at);
+        }
+    }
+
+    /// Freshest observed beat per device (epoch ms), across all peer rooms.
+    pub fn presence_seen(&self) -> HashMap<String, i64> {
+        lock(&self.presence).clone()
     }
 
     /// Every joined replica, for the workspace's read fan-out.
@@ -313,6 +342,8 @@ impl PeerRegistries {
                 {
                     Ok(client) => {
                         peers.save_doc(&device, &doc);
+                        let mut beat = zeron_sync::wake::beat_interval(Duration::from_secs(15));
+                        client.set_presence(peer_now_ms());
                         let mut events = client.events();
                         loop {
                             tokio::select! {
@@ -322,13 +353,26 @@ impl PeerRegistries {
                                         return;
                                     }
                                 }
+                                _ = beat.tick() => {
+                                    // Beat through the peer's registry room so its
+                                    // overlay keeps this device online (an edge-less
+                                    // engine has no local room to beat on).
+                                    client.set_presence(peer_now_ms());
+                                }
                                 event = events.recv() => match event {
+                                    Ok(RegistryEvent::Connected) => {
+                                        client.set_presence(peer_now_ms());
+                                        peers.observe_presence(client.presence());
+                                    }
                                     Ok(RegistryEvent::Applied) => {
                                         peers.save_doc(&device, &doc);
                                         peers.wake_rows();
                                     }
+                                    Ok(RegistryEvent::Presence) => {
+                                        peers.observe_presence(client.presence());
+                                        peers.wake_rows();
+                                    }
                                     Ok(RegistryEvent::Disconnected) => break,
-                                    Ok(_) => {}
                                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                                     Err(_) => {}
                                 }
@@ -347,6 +391,13 @@ impl PeerRegistries {
             }
         });
     }
+}
+
+fn peer_now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Wait for `duration`, or return true as soon as the entry is stopped.

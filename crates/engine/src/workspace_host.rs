@@ -707,9 +707,9 @@ impl WorkspaceHost {
         tokio::task::spawn_blocking(move || store.reclaim_free_space());
         host.join_room();
         tokio::spawn(workspace_task(Arc::downgrade(&host.inner), changed_rx));
-        if host.inner.config.edge.is_some() {
-            tokio::spawn(relay_probe_task(Arc::downgrade(&host.inner)));
-        }
+        // Peer registries are attached after open(); the probe resolves each
+        // device's edge lazily, so an edge-less peer engine is covered too.
+        tokio::spawn(relay_probe_task(Arc::downgrade(&host.inner)));
         Ok(host)
     }
 
@@ -1159,6 +1159,15 @@ impl WorkspaceHost {
     pub fn read_devices(&self) -> Result<Vec<Device>, EngineError> {
         let local = self.read(|doc| doc.read_devices())?;
         self.merge_peer_rows(local, |device| device.id.clone(), |doc| doc.read_devices())
+    }
+
+    /// Device rows with live presence folded in (edge room, peer rooms, relay
+    /// probe): the same reading [`Self::watch_devices`] publishes, for callers
+    /// like placement that must not mistake a beating peer for a stale row.
+    pub fn devices_with_presence(&self) -> Result<Vec<Device>, EngineError> {
+        let mut devices = self.read_devices()?;
+        self.inner.overlay_presence(&mut devices);
+        Ok(devices)
     }
 
     pub fn read_sessions(&self) -> Result<Vec<Session>, EngineError> {
@@ -2829,6 +2838,13 @@ impl WorkspaceHostInner {
                 let entry = live_map.entry(self.config.device_id.clone()).or_insert(at);
                 *entry = (*entry).max(at);
             }
+            // Paired peers' rooms are separate transports from this engine's
+            // own edge room; a peer beating there keeps its device row live
+            // here even when this engine has no room of its own.
+            let peer_live = lock(&self.peers)
+                .clone()
+                .map(|peers| peers.presence_seen())
+                .unwrap_or_default();
             let mut seen = lock(&self.presence_seen);
             let now = now_ms();
             let mut live_fresh_peers = 0usize;
@@ -2844,8 +2860,14 @@ impl WorkspaceHostInner {
                 {
                     live_fresh_peers += 1;
                 }
+                let peer_live = peer_live.get(&device.id).copied();
                 let cached = seen.get(&device.id).copied();
-                let Some(ms) = live.into_iter().chain(cached).max() else {
+                let Some(ms) = live
+                    .into_iter()
+                    .chain(peer_live)
+                    .chain(cached)
+                    .max()
+                else {
                     continue;
                 };
                 seen.insert(device.id.clone(), ms);
@@ -3066,16 +3088,23 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
     loop {
         tick.tick().await;
         let Some(inner) = weak.upgrade() else { return };
-        let Some(edge) = inner.config.edge.clone() else {
-            return;
-        };
+        // No edge of its own is not a reason to stop: a paired-host / peer
+        // engine resolves the target's direct edge from its peer registries
+        // on each probe (they are attached after open()).
+        let config_edge = inner.config.edge.clone();
+        let peers = lock(&inner.peers).clone();
         let self_id = inner.config.device_id.clone();
         let now = now_ms();
         let stale: Vec<String> = {
-            let Ok(devices) = lock(&inner.reg).read_devices() else {
+            let host = WorkspaceHost { inner: inner.clone() };
+            let Ok(devices) = host.read_devices() else {
                 continue;
             };
             let seen = lock(&inner.presence_seen);
+            let peer_seen = peers
+                .as_ref()
+                .map(|peers| peers.presence_seen())
+                .unwrap_or_default();
             // (Deleted devices aren't listed: a retired Cloud machine is never asked.)
             probed.retain(|id, _| devices.iter().any(|d| &d.id == id));
             devices
@@ -3086,6 +3115,7 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
                         .get(&d.id)
                         .copied()
                         .into_iter()
+                        .chain(peer_seen.get(&d.id).copied())
                         .chain(d.last_seen_at.map(|at| at.timestamp_millis()))
                         .max();
                     if heard.is_some_and(|ms| now.saturating_sub(ms) < PRESENCE_FRESH_MS) {
@@ -3106,11 +3136,17 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
         if stale.is_empty() {
             continue;
         }
-        let Ok(bearer) = edge.bearer().await else {
-            continue; // no usable token yet
-        };
         let mut refreshed = false;
         for device_id in stale {
+            let edge = config_edge.clone().or_else(|| {
+                peers
+                    .as_ref()
+                    .and_then(|peers| peers.edge_for(&device_id))
+            });
+            let Some(edge) = edge else { continue };
+            let Ok(bearer) = edge.bearer().await else {
+                continue; // no usable token yet
+            };
             let url = format!(
                 "{}/device/{}/status",
                 edge.url.trim_end_matches('/'),
@@ -3153,11 +3189,6 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
 /// and refreshes presence every [`PRESENCE_INTERVAL_MS`]. Holds only a weak
 /// handle so a dropped host tears the task down.
 async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::Receiver<u64>) {
-    // Presence is other devices' and ours to them, through the edge: a
-    // local profile (no edge, this device alone) has none to refresh.
-    let synced = weak
-        .upgrade()
-        .is_some_and(|inner| inner.config.edge.is_some());
     // On the beat grid, with the sockets' pings (`zeron_sync::wake`).
     let mut presence =
         zeron_sync::wake::beat_interval(std::time::Duration::from_millis(PRESENCE_INTERVAL_MS));
@@ -3209,13 +3240,19 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
                     oldest_delta = None;
                 }
             }
-            _ = presence.tick(), if synced => {
+            _ = presence.tick() => {
                 let Some(inner) = weak.upgrade() else { break };
-                inner.presence_tick();
-                // Re-publish on the same cadence: remote heartbeats decay when a
-                // device goes silent, and watchers (the UI online dot, "host
-                // offline" hints) need a tick to observe that staleness.
-                inner.publish_lists(true);
+                // Presence is refreshed through the edge or through paired
+                // peers' rooms; a local-only profile (neither attached) has
+                // none to refresh. Check each tick because peer registries are
+                // wired after the host opens.
+                if inner.config.edge.is_some() || lock(&inner.peers).is_some() {
+                    inner.presence_tick();
+                    // Re-publish on the same cadence: remote heartbeats decay
+                    // when a device goes silent, and watchers (the UI online
+                    // dot, "host offline" hints) need a tick to see staleness.
+                    inner.publish_lists(true);
+                }
             }
         }
     }
@@ -3819,6 +3856,53 @@ mod tests {
         assert_eq!(
             reloaded.read_all().unwrap().spaces[0].name.as_deref(),
             Some("Renamed")
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_presence_overlay_keeps_a_beat_device_fresh() {
+        use std::collections::HashMap;
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let host = WorkspaceHost::open(
+            store.clone(),
+            WorkspaceHostConfig {
+                device_id: "test-device".into(),
+                device_name: "Test device".into(),
+                platform: "macos".into(),
+                org_id: "test-org".into(),
+                user_id: "test-user".into(),
+                edge: None,
+                local_only: false,
+            },
+        )
+        .unwrap();
+        let old = chrono::Utc::now() - chrono::Duration::hours(2);
+        let _ = host.mutate(|doc| doc.set_device_last_seen("test-device", old));
+        let book_path = dir.path().join("direct-hosts.json");
+        let links = crate::peer_links::PeerLinks::new(book_path.clone(), "observer");
+        let peers = crate::peer_registries::PeerRegistries::new(
+            store,
+            book_path,
+            "observer",
+            "test-org",
+            links,
+        );
+        peers.observe_presence(HashMap::from([(
+            "test-device".to_string(),
+            super::now_ms(),
+        )]));
+        host.set_peer_registries(peers);
+        let devices = host.devices_with_presence().unwrap();
+        let me = devices
+            .iter()
+            .find(|device| device.id == "test-device")
+            .expect("own device row");
+        assert!(
+            me.last_seen_at.unwrap() > old + chrono::Duration::minutes(30),
+            "a beat on a peer room overlays the stale row: {:?}",
+            me.last_seen_at
         );
     }
 
