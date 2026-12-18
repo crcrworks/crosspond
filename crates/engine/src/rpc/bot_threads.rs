@@ -151,7 +151,7 @@ impl EngineRpc {
         let thread = self
             .start_thread(
                 &bot, &parent, p.brief, p.title, p.project, p.device, p.subbot, p.worktree,
-                None,
+                None, false,
             )
             .await?;
         RpcReply::value(&thread)
@@ -407,6 +407,10 @@ impl EngineRpc {
         // the conversation that named it through the mention supervisor, not
         // as a `[result for …]` turn; every other spawn passes `None`.
         mention_id: Option<String>,
+        // Hold the row from the supervisor until the caller releases it:
+        // `start_task` appends the run's entry stage brief after creating the
+        // run, and the first message must carry it (issue #823).
+        defer_send: bool,
     ) -> Result<BotThread, RpcError> {
         if brief.trim().is_empty() {
             return Err(RpcError::BadParams("a thread needs a brief".into()));
@@ -729,7 +733,7 @@ impl EngineRpc {
             .rename_chat(&child_chat_id, &title)
             .map_err(failed)?;
         let now = Utc::now();
-        let thread = threads.insert(BotThread {
+        let row = BotThread {
             thread_id: crate::new_id(),
             bot_id: bot.id.clone(),
             parent_chat_id: parent_chat_id.clone(),
@@ -757,7 +761,12 @@ impl EngineRpc {
             settled_at: None,
             result_turn_id: None,
             mention_id,
-        });
+        };
+        let thread = if defer_send {
+            threads.insert_held(row)
+        } else {
+            threads.insert(row)
+        };
         Ok(thread)
     }
 

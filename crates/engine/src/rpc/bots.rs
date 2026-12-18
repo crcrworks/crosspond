@@ -2718,6 +2718,7 @@ impl EngineRpc {
                         Some(subbot.id.clone()),
                         None,
                         Some(mention_id.clone()),
+                        false,
                     )
                     .await
                 {

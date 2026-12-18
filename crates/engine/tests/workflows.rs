@@ -1719,6 +1719,90 @@ async fn a_looped_back_run_reopens_the_implementers_thread() {
     );
 }
 
+/// Issue #823: a workflow task's thread starts with the entry stage's brief,
+/// so the deliverable it owes is in the first message and not only in the
+/// parent's prose. When that thread's turn settles `completed` while the stage
+/// still owes the deliverable, the settle hook re-wakes it with the exception
+/// brief instead of letting the run sit stranded in `implement`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_settled_workflow_thread_that_still_owes_is_woken_again() {
+    let rig = Rig::new();
+    let _chat = rig.chat("ada").await;
+    let started = rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await
+        .expect("startTask");
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    let brief = started["thread"]["brief"].as_str().expect("the thread brief");
+    assert!(
+        brief.contains("implementation-report")
+            && brief.contains("workflow_artifact")
+            && brief.contains("This stage hands over"),
+        "start_task appends the entry stage brief: {brief}"
+    );
+
+    // The first turn carries the entry stage brief too.
+    rig.wait_for("the worker's entry stage brief", |rig| {
+        rig.runs().iter().any(|(prompt, env)| {
+            env.get(zeron_proto::McpServer::CHAT_ID_ENV)
+                .map(String::as_str)
+                == Some(worker_chat.as_str())
+                && prompt.contains("This stage hands over implementation-report")
+                && prompt.contains("workflow_artifact")
+        })
+    })
+    .await;
+
+    // The mock thread ends its turn without recording anything: the settle
+    // hook sees an owed deliverable and wakes the same thread again.
+    rig.wait_for("the exception brief after the thread settled", |rig| {
+        rig.runs().iter().any(|(prompt, env)| {
+            env.get(zeron_proto::McpServer::CHAT_ID_ENV)
+                .map(String::as_str)
+                == Some(worker_chat.as_str())
+                && prompt.contains("This is the exception path")
+                && prompt.contains("implementation-report")
+        })
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "implement", "the run has not moved: {run:?}");
+    let attention = run.attention_at("implement").expect("the owed stage is recorded");
+    assert!(
+        attention.reason.contains("implementation-report"),
+        "the exception names the missing deliverable: {}",
+        attention.reason
+    );
+
+    // Recording the deliverable is still all it takes: the engine moves it on
+    // and the settle hook has nothing left to repeat.
+    let worker = rig.tools_as(&worker_chat, None);
+    let handed = call(
+        &worker,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the parser change",
+            "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.",
+        }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+}
+
 /// The reviewer's thread outlives its verdict (issue #240's review): the
 /// reviewer that checks the fix is the one that found the problem, and the
 /// proposal is read by that same context. A spent verdict does not retire the

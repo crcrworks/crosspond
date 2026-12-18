@@ -39,6 +39,16 @@ export const CORE_TOOL_NAMES = Object.freeze([
   "command_output",
   "stop_command",
   "list_commands",
+  "workflow_state",
+  "advance",
+  "workflow_criteria",
+  "workflow_skill",
+  "workflow_templates",
+  "workflow_artifact",
+  "workflow_review",
+  "workflow_verdict",
+  "workflow_fanout",
+  "workflow_child_report",
 ]);
 
 export const TOOL_SEARCH_DEFAULT_LIMIT = 5;
@@ -457,7 +467,7 @@ export default function (pi) {
       label: `${display}: search deferred tools`,
       description:
         `Search ${display}'s deferred tools by name, description or schema field. ` +
-        `Core tools are already registered directly; the rest (workflows, plugins, themes, automations, ` +
+        `Core tools are already registered directly; the rest (plugins, themes, automations, ` +
         `browser, visuals, settings, collaboration tools and others) are reached by searching here and ` +
         `calling the result with ${registeredToolName(prefix, TOOL_CALL_NAME)}. ` +
         `Returns up to \`limit\` deterministic matches; exact names and strong matches include the input schema.`,
