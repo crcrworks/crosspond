@@ -804,6 +804,68 @@ impl RegistryDoc {
             .collect();
     }
 
+    /// Drop rows owned by another device from this workspace (issue #832).
+    ///
+    /// A viewer syncing with a paired host caches that host's rows in the same
+    /// registry snapshot. Switching back to local mode must show this machine's
+    /// own rows, not the remote host's: remove every row whose authority names
+    /// another device, keeping this device's rows and presentation rows (which
+    /// have no authority). Returns how many rows were removed.
+    ///
+    /// The saved sync cursor belonged to the remote host's sequence, so it is
+    /// forgotten too: the next time this engine dials a host it must receive
+    /// that room's rows again rather than a delta from a cursor that skipped
+    /// the rows dropped here.
+    ///
+    /// Pending ops for a dropped row are removed with it: reads replay the
+    /// pending queue over the authoritative rows, so a queued upsert (a
+    /// re-seed batch built while the foreign rows were still here) would
+    /// resurrect a dropped row on the next read or push. A doc with no device
+    /// id cannot tell its own rows from a foreigner's and drops nothing.
+    pub fn drop_foreign_rows(&mut self) -> usize {
+        if self.device_id.is_empty() {
+            return 0;
+        }
+        let device = self.device_id.clone();
+        let mut removed_keys: HashSet<(String, String)> = HashSet::new();
+        let mut removed = 0;
+        for (kind, rows) in &mut self.authoritative {
+            let foreign: Vec<String> = rows
+                .iter()
+                .filter(|(_, row)| {
+                    fields_authority(kind, &row.fields)
+                        .is_some_and(|authority| authority != device)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            removed += foreign.len();
+            for id in foreign {
+                removed_keys.insert((kind.clone(), id.clone()));
+                rows.remove(&id);
+            }
+        }
+        let mut pending_removed = false;
+        for batch in &mut self.pending {
+            let before = batch.ops.len();
+            batch.ops.retain(|op| {
+                !removed_keys.contains(&(op.kind.clone(), op.id.clone()))
+                    && !op.set.as_ref().is_some_and(|set| {
+                        fields_authority(&op.kind, set)
+                            .is_some_and(|authority| authority != device)
+                    })
+            });
+            pending_removed |= batch.ops.len() != before;
+        }
+        self.pending.retain(|batch| !batch.ops.is_empty());
+        if removed > 0 || pending_removed {
+            self.generation += 1;
+            self.server_seq = 0;
+            self.server_instance = None;
+            self.touch_everything();
+        }
+        removed
+    }
+
     /// The authority of a row that lives in a paired peer's replica, when
     /// this doc's local table does not hold it.
     pub fn foreign_authority(&self, kind: &str, id: &str) -> Option<&str> {

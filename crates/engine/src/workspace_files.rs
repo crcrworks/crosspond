@@ -3679,6 +3679,7 @@ mod image_tests {
                 user_id: "user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();

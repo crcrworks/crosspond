@@ -1420,6 +1420,168 @@ async fn local_mode_starts_as_local_even_with_paired_hosts_in_the_book() {
     runtime.shutdown().await;
 }
 
+/// Issue #832: switching a viewer back to local mode must not keep showing
+/// the remote host's bots from the registry snapshot the viewer cached, while
+/// keeping this machine's own bots; switching back to the host shows its bots
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn switching_to_local_drops_the_remote_hosts_bots() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let server = host.direct_server().expect("direct listener runs");
+    let pairing = server.pairing("127.0.0.1").to_string();
+    let host_device = host.core().device_id.clone();
+
+    zeron_rpc::memory_client(host.core().rpc_service())
+        .call(
+            zeron_rpc::methods::CREATE_BOT,
+            json!({ "botId": "studio-bot", "name": "Studio Bot", "backend": { "harness": "mock" } }),
+        )
+        .await
+        .expect("the host owns a bot");
+
+    let viewer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(
+        viewer_dir.path(),
+        &pairing,
+        Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID),
+        Some(&host_device),
+    );
+    let viewer = assemble_viewer(viewer_dir.path()).await;
+    wait_for(
+        || {
+            viewer
+                .core()
+                .workspace
+                .bot("studio-bot")
+                .ok()
+                .flatten()
+                .is_some_and(|bot| bot.device_id == host_device)
+        },
+        "the host's bot to reach the viewer's registry",
+    )
+    .await;
+    zeron_rpc::memory_client(viewer.core().rpc_service())
+        .call(
+            zeron_rpc::methods::CREATE_BOT,
+            json!({ "botId": "air-bot", "name": "Air Bot", "backend": { "harness": "mock" } }),
+        )
+        .await
+        .expect("the viewer owns a local bot");
+
+    // Switch the viewer back to this machine and restart it on the same data.
+    HostBook::open(HostBook::path_for(viewer_dir.path(), None))
+        .deactivate()
+        .unwrap();
+    viewer.shutdown().await;
+    drop(viewer);
+    let local = assemble_viewer(viewer_dir.path()).await;
+    let listed = zeron_rpc::memory_client(local.core().rpc_service())
+        .call(zeron_rpc::methods::LIST_BOTS, json!({}))
+        .await
+        .expect("ListBots after switching to local");
+    let mut ids: Vec<String> = listed["bots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|bot| bot["id"].as_str().map(str::to_owned))
+        .collect();
+    ids.sort();
+    assert_eq!(
+        ids,
+        ["air-bot".to_string(), "settings".to_string()],
+        "local mode keeps this machine's own bots and drops the remote host's: {listed}"
+    );
+
+    // Switching back to the paired host restores that host's rows again.
+    let host_id = HostBook::open(HostBook::path_for(viewer_dir.path(), None))
+        .hosts()[0]
+        .id
+        .clone();
+    HostBook::open(HostBook::path_for(viewer_dir.path(), None))
+        .activate(&host_id)
+        .unwrap();
+    local.shutdown().await;
+    drop(local);
+    let viewer = assemble_viewer(viewer_dir.path()).await;
+    wait_for(
+        || {
+            viewer
+                .core()
+                .workspace
+                .bot("studio-bot")
+                .ok()
+                .flatten()
+                .is_some_and(|bot| bot.device_id == host_device)
+        },
+        "the host's bot to return after switching back to the host",
+    )
+    .await;
+    viewer.shutdown().await;
+    host.shutdown().await;
+}
+
+/// Issue #832 with direct sync enabled: local mode starts its own listener
+/// (a self-edge) and must still show only this machine's bots, not the remote
+/// host's rows cached while it was a viewer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+async fn switching_to_local_with_a_listener_drops_the_remote_hosts_bots() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let server = host.direct_server().expect("direct listener runs");
+    let pairing = server.pairing("127.0.0.1").to_string();
+    let host_device = host.core().device_id.clone();
+    zeron_rpc::memory_client(host.core().rpc_service())
+        .call(
+            zeron_rpc::methods::CREATE_BOT,
+            json!({ "botId": "studio-bot", "name": "Studio Bot", "backend": { "harness": "mock" } }),
+        )
+        .await
+        .expect("the host owns a bot");
+
+    let viewer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(
+        viewer_dir.path(),
+        &pairing,
+        Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID),
+        Some(&host_device),
+    );
+    let viewer = assemble_viewer(viewer_dir.path()).await;
+    wait_for(
+        || viewer.core().workspace.bot("studio-bot").ok().flatten().is_some(),
+        "the host's bot to reach the viewer's registry",
+    )
+    .await;
+    HostBook::open(HostBook::path_for(viewer_dir.path(), None))
+        .deactivate()
+        .unwrap();
+    viewer.shutdown().await;
+    drop(viewer);
+
+    let mut pref = zeron_engine::direct_sync::DirectSyncSettings::load(viewer_dir.path());
+    pref.set_enabled(true).unwrap();
+    pref.set_kind(zeron_engine::direct_sync::DirectSyncKind::Local).unwrap();
+    let local = assemble_viewer(viewer_dir.path()).await;
+    // Give the self-edge room a chance to sync anything it was handed.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let listed = zeron_rpc::memory_client(local.core().rpc_service())
+        .call(zeron_rpc::methods::LIST_BOTS, json!({}))
+        .await
+        .expect("ListBots after switching to local with a listener");
+    let ids: Vec<&str> = listed["bots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|bot| bot["id"].as_str())
+        .collect();
+    assert!(
+        !ids.contains(&"studio-bot"),
+        "the remote host's bot must not return through the self-edge: {listed}"
+    );
+    local.shutdown().await;
+    host.shutdown().await;
+}
+
 /// Issue #436 §3's review question: a host's own engine does not dial its book
 /// (it serves), and it says so in the list, so a screen can say a switch waits
 /// instead of looking done. A viewer does dial it.
