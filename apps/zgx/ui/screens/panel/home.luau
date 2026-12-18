@@ -71,7 +71,9 @@ function M.key(e: any): boolean
 		return true
 	end
 	now.pass(letter)
-	return false
+	-- Passed to plugins' rows, and still the home's key: it is not typed into
+	-- the chat composer as a printable character beside its shortcut.
+	return true
 end
 
 -- The sidebar's view options, as the shell's sidebar publishes them

@@ -174,6 +174,40 @@ test("a split's pane taking the focus gives the composer the keys", function()
 	expect(has_keys(app)).to_be(true)
 end)
 
+-- Discord-style auto-focus: a printable character with nothing focused
+-- takes the composer's keys (Shift allowed for capitals and punctuation);
+-- shortcut modifiers and non-printable keys do not.
+test("a printable key with nothing focused focuses the composer", function()
+	local app = shell()
+	away(app)
+	app:key("a")
+	settle(app)
+	expect(has_keys(app)).to_be(true)
+	away(app)
+	app:key("shift+z")
+	settle(app)
+	expect(has_keys(app)).to_be(true)
+	for _, key in { "cmd+a", "ctrl+a", "alt+a", "Escape", "Backspace" } do
+		away(app)
+		app:key(key)
+		settle(app)
+		expect(`{key}: {has_keys(app)}`).to_be(`{key}: false`)
+	end
+end)
+
+-- Another field or modal keeps its own typing: auto-focus never takes the
+-- keys from it.
+test("a printable key never leaves the palette's search for the composer", function()
+	local app = shell()
+	away(app)
+	app:command("shell.palette")
+	settle(app)
+	app:key("a")
+	settle(app)
+	expect(focused(app)).to_contain('textbox "Search"')
+	expect(has_keys(app)).to_be(false)
+end)
+
 test("a rename's field opened on another chat keeps the keys", function()
 	local app = shell()
 	app:right_click(`{SIDE} >> role:button "Write the docs"`)
