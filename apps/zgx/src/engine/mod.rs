@@ -420,7 +420,7 @@ pub fn outcome(error: &str) -> &'static str {
         || lower.contains("cannot reach")
         || lower.contains("peer links not wired")
         || lower.contains("no edge configured");
-    if unreachable {
+    let outcome = if unreachable {
         "offline"
     } else if lower.contains("signed out")
         || lower.contains("signed in")
@@ -430,7 +430,13 @@ pub fn outcome(error: &str) -> &'static str {
         "signed_out"
     } else {
         "failed"
+    };
+    // The UI only shows the word, so keep the engine's own failure detail
+    // somewhere a person debugging a stuck send can actually read it.
+    if outcome == "failed" {
+        eprintln!("zeron-zgx: engine call failed: {error}");
     }
+    outcome
 }
 
 #[cfg(test)]

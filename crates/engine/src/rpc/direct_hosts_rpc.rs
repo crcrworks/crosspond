@@ -125,6 +125,10 @@ impl EngineRpc {
         let mut record = record_for(&pairing, name, platform, now_secs());
         if let Some(identity) = &identity {
             record.device_id = Some(identity.device_id.clone());
+            record.host_device_id = identity.host_device_id.clone().or_else(|| {
+                (identity.device_id != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID)
+                    .then(|| identity.device_id.clone())
+            });
             if record.platform.is_none() {
                 record.platform = identity.platform.clone();
             }

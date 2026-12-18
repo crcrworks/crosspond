@@ -1854,6 +1854,10 @@ pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
             // A peer-hosted chat's host wakes its own chat2 room to drain
             // rows the sender pushed there.
             | methods::NUDGE_CHAT
+            // Queued attachment bytes (image/file sends, and the doc-host
+            // transfer escort) land on the chat's host device.
+            | methods::UPLOAD_CHUNK
+            | methods::UPLOAD_COMMIT
     )
 }
 
