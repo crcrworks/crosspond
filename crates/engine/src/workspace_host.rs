@@ -654,7 +654,11 @@ impl WorkspaceHost {
                 .map(|p| p.sections.clone())
                 .unwrap_or_default(),
             pinned_session_ids: preferences
-                .map(|preferences| preferences.pinned_session_ids)
+                .as_ref()
+                .map(|preferences| preferences.pinned_session_ids.clone())
+                .unwrap_or_default(),
+            bot_order: preferences
+                .map(|preferences| preferences.bot_order)
                 .unwrap_or_default(),
         });
         let (changed_tx, changed_rx) = watch::channel(0u64);
@@ -2771,8 +2775,10 @@ impl WorkspaceHostInner {
             .map(|p| p.sections.clone())
             .unwrap_or_default();
         let pins = preferences
-            .map(|p| p.pinned_session_ids)
+            .as_ref()
+            .map(|p| p.pinned_session_ids.clone())
             .unwrap_or_default();
+        let bot_order = preferences.map(|p| p.bot_order).unwrap_or_default();
         self.sidebar_preferences_tx.send_if_modified(|current| {
             // Readiness is sticky for this host. A caller that sampled stats
             // before another publisher acquired the lock must not regress it.
@@ -2781,6 +2787,7 @@ impl WorkspaceHostInner {
                 && current.initialized == initialized
                 && current.pinned_session_ids == pins
                 && current.sections == sections
+                && current.bot_order == bot_order
             {
                 return false;
             }
@@ -2790,6 +2797,7 @@ impl WorkspaceHostInner {
                 initialized,
                 pinned_session_ids: pins,
                 sections,
+                bot_order,
             };
             true
         });
@@ -4017,6 +4025,14 @@ mod tests {
         assert!(collapsed.revision > sections.revision);
         assert!(collapsed.sections[0].collapsed);
         assert_eq!(*preferences.borrow(), collapsed);
+        host.change_sidebar_pin(&zeron_proto::SidebarPinChange::BotOrder {
+            bot_ids: vec!["bot-umi".into(), "bot-sora".into()],
+        })
+        .unwrap();
+        let ordered = host.sidebar_preferences_snapshot();
+        assert!(ordered.revision > collapsed.revision);
+        assert_eq!(ordered.bot_order, ["bot-umi", "bot-sora"]);
+        assert_eq!(*preferences.borrow(), ordered);
     }
 
     /// A pre-fix `registry1` snapshot: one never-acked batch per session-row

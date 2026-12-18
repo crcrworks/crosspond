@@ -333,7 +333,8 @@ pub struct WorkspaceSnapshot {
     pub pull_requests: PullRequestGroups,
     pub archived: Vec<Arc<SessionRow>>,
     pub devices: Vec<DeviceView>,
-    /// The account's persistent bots, registry order (creation order): who the
+    /// The account's persistent bots, in the desktop sidebar's order:
+    /// the shared manual order first, then registry (creation) order. Who the
     /// app lists, and the `@handle` each answers to.
     pub bots: Vec<BotView>,
     /// Cloud's per-session machines: never listed, but a chat hosted on one
@@ -1116,10 +1117,21 @@ pub(crate) fn derive(
             .then_with(|| a.id.cmp(&b.id))
     });
 
+    let bot_rank: HashMap<&str, usize> = prefs
+        .map(|p| {
+            p.bot_order
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (id.as_str(), i))
+                .collect()
+        })
+        .unwrap_or_default();
+    let rank = |id: &str| bot_rank.get(id).copied().unwrap_or(usize::MAX);
     let mut bots: Vec<&zeron_proto::Bot> = state.bots.iter().collect();
     bots.sort_by(|a, b| {
-        a.created_at
-            .cmp(&b.created_at)
+        rank(&a.id)
+            .cmp(&rank(&b.id))
+            .then_with(|| a.created_at.cmp(&b.created_at))
             .then_with(|| a.id.cmp(&b.id))
     });
     let bots: Vec<BotView> = bots.iter().map(|bot| BotView::from_bot(bot)).collect();
@@ -1330,6 +1342,49 @@ mod tests {
             .collect();
         assert_eq!(conversations, ["chat-ada", "chat-ada-2"]);
         assert!(snapshot.bot_conversations("nobody").is_empty());
+    }
+
+    #[test]
+    fn bots_follow_the_shared_manual_order_then_registry_order() {
+        let state: WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [],
+            "spaces": [],
+            "bots": [
+                {"id": "ada", "name": "Ada", "deviceId": "mac",
+                 "backend": {"harness": "claude-code"},
+                 "createdAt": "2026-11-01T00:00:00Z"},
+                {"id": "bo", "name": "Bo", "deviceId": "mac",
+                 "backend": {"harness": "claude-code"},
+                 "createdAt": "2026-11-02T00:00:00Z"},
+                {"id": "cy", "name": "Cy", "deviceId": "mac",
+                 "backend": {"harness": "claude-code"},
+                 "createdAt": "2026-11-03T00:00:00Z"}
+            ],
+            "chats": [],
+            "sessions": []
+        }))
+        .unwrap();
+        let prefs = SidebarPreferences {
+            pinned_session_ids: vec![],
+            sections: vec![],
+            bot_order: vec!["cy".into(), "ada".into(), "missing".into()],
+        };
+        let presence = HashMap::new();
+        let snapshot = derive(
+            &state,
+            Some(&prefs),
+            &DeriveContext {
+                self_device_id: "phone",
+                now: Utc::now(),
+                presence: &presence,
+                change_requests: &[],
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+        let ids: Vec<&str> = snapshot.bots.iter().map(|bot| bot.id.as_str()).collect();
+        assert_eq!(ids, ["cy", "ada", "bo"]);
     }
 
     #[test]

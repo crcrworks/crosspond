@@ -66,8 +66,10 @@ local shared = {
 	-- Organize is those on, in this order.
 	organize_order = ui.persist("shell_sidebar_organize_order", { "project", "device" }),
 	-- The bots' order by hand (dragged among the bots, issue #697): ids, kept
-	-- across launches. Ids the engine has no bot for are ignored, and a bot
-	-- not named yet stands after those named, in the engine's order.
+	-- across launches as a local mirror/fallback of the shared order in
+	-- `places.bots` (issue #798), and uploaded once if only this device has
+	-- an older local copy. Ids the engine has no bot for are ignored, and a
+	-- bot not named yet stands after those named, in the engine's order.
 	bot_order = ui.persist("shell_sidebar_bot_order", {} :: { string }),
 	sort = ui.persist("shell_sidebar_sort", "updated"),
 	width = ui.persist("shell_sidebar_width", fit.SIDEBAR_DEFAULT),
@@ -95,7 +97,7 @@ local shared = {
 	-- The project the list is narrowed to (nil: all of them), while the
 	-- filter shows.
 	project = ui.persist("shell_sidebar_project", nil :: string?),
-	places = ui.state("shell_places", { pinned = {}, sections = {} } :: sessions.Places),
+	places = ui.state("shell_places", { pinned = {}, sections = {}, bots = {} } :: sessions.Places),
 	selected = ui.state("shell_selected", nil :: string?),
 	-- The sessions picked out together (⇧-clicked), by id.
 	marked = ui.state("shell_sidebar_marked", {} :: { [string]: boolean }),
@@ -128,7 +130,7 @@ local function plain(p: sessions.Places): sessions.Places
 	for _, s in p.sections do
 		table.insert(sections, { id = s.id, name = s.name, sessions = table.clone(s.sessions) })
 	end
-	return { pinned = table.clone(p.pinned), sections = sections }
+	return { pinned = table.clone(p.pinned), sections = sections, bots = table.clone(p.bots or {}) }
 end
 
 -- The engine's places reach the sidebar; the sidebar's edits reach the
@@ -163,7 +165,25 @@ ui.effect(function()
 	end
 	if not same(theirs, plain(shared.places:peek())) then
 		shared.places:set(theirs)
+		if #(theirs.bots or {}) > 0 then
+			shared.bot_order:set(table.clone(theirs.bots :: { string }))
+		end
 	end
+end)
+-- (An order saved on this device before the shared preference existed
+-- (issue #798) is uploaded once, when the engine has no order of its own.)
+local bot_order_migrated = false
+ui.effect(function()
+	if bot_order_migrated then return end
+	local now = sessions.now:get()
+	if now.state ~= "ready" or not now.places_ready then return end
+	bot_order_migrated = true
+	local local_order = shared.bot_order:get()
+	if #local_order == 0 then return end
+	if #(sessions.places:get().bots or {}) > 0 then return end
+	local p = plain(shared.places:peek())
+	p.bots = table.clone(local_order)
+	shared.places:set(p)
 end)
 -- (Sent once the sessions are there, whether or not the engine has
 -- heard its places yet: what goes is only what differs from what it
@@ -500,10 +520,15 @@ local bots = ui.computed(function(): { any }
 	local now = sessions.now:get()
 	local asked = asks:get()
 	local out: { any } = {}
-	-- (The person's manual order (issue #697): named bots first in their saved
-	-- order, then any others in the engine's order.)
+	-- (The person's manual order (issues #697, #798): named bots first in the
+	-- shared order, then any others in the engine's order. Before the first
+	-- sync answer, the local mirror keeps the last order shown.)
+	local order = shared.places:get().bots or {}
+	if #order == 0 then
+		order = shared.bot_order:get()
+	end
 	local rank: { [string]: number } = {}
-	for i, id in shared.bot_order:get() do
+	for i, id in order do
 		if rank[id] == nil then
 			rank[id] = i
 		end
@@ -2204,8 +2229,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 		-- rows are the person's to reach.)
 		bots_open = if props.island then nil else M.bots_open,
 		tab = if props.island then nil else M.tab,
-		-- (A bot row dragged among the bots, issue #697: the new order kept on
-		-- this device. The sidebar hides the chat trees while it drags.)
+		-- (A bot row dragged among the bots, issue #697: the new order goes to
+		-- the shared places preference (issue #798) and keeps a local mirror.
+		-- The sidebar hides the chat trees while it drags.)
 		on_bots_reorder = if props.island
 			then nil
 			else function(ids: { string })
@@ -2218,6 +2244,9 @@ M.Sidebar = ui.component(function(props: Props): Node
 					end
 				end
 				shared.bot_order:set(order)
+				local p = plain(shared.places:peek())
+				p.bots = table.clone(order)
+				shared.places:set(p)
 			end,
 		-- (A bot's own row's menu, and its chats' (the Chat section's own), as
 		-- issue #224 hands them over.)

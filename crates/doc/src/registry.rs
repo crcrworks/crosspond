@@ -65,6 +65,8 @@ pub const KIND_MIGRATIONS: &str = "migrations";
 
 /// Readiness only; membership and order live on individual pins.
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
+/// The bots' shared manual sidebar order (issue #798), one preference row.
+pub const SIDEBAR_BOT_ORDER_ID: &str = "sidebarBotOrder";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 /// A repository's name and icon, shared by its copies; see `repository_looks`.
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
@@ -1943,7 +1945,11 @@ impl RegistryDoc {
         if let Some(settings) = self.bot(zeron_proto::SETTINGS_BOT_ID)? {
             bots.push(settings);
         }
-        bots.sort_by(|a, b| a.id.cmp(&b.id));
+        bots.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(bots)
     }
 
@@ -3443,6 +3449,7 @@ impl RegistryDoc {
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect(),
+            bot_order: self.sidebar_bot_order(),
         })
     }
 

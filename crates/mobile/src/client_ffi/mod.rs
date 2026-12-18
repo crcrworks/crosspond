@@ -220,9 +220,9 @@ impl CoreClient {
 
     // ── bots (registry rows) ───────────────────────────────────────────────
 
-    /// The account's persistent bots, registry order (archived included: their
-    /// conversation keeps working). Handle `bot_id` and `is_bot_conversation`
-    /// on rows to group the sidebar.
+    /// The account's persistent bots, in the desktop sidebar's shared order
+    /// (archived included: their conversation keeps working). Handle `bot_id`
+    /// and `is_bot_conversation` on rows to group the sidebar.
     pub fn bots(&self) -> Vec<BotSummary> {
         self.client
             .workspace()

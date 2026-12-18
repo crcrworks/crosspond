@@ -905,6 +905,10 @@ test("bots reorder by drag and keep their order on relaunch", function()
 	app:frames(40)
 	expect(bot_order(app)).to_be("Umi,Sora")
 	expect(persisted_bots(app)).to_be("umi,sora")
+	-- (The same order goes to the shared sidebar places preference, so the
+	-- engine and the phone see the desktop's drag (issue #798).)
+	local shared_places = (app:state("shell_places") :: any) or {}
+	expect(table.concat(shared_places.bots or {}, ",")).to_be("umi,sora")
 	expect(app:has("#bot-chat-bot-sora")).to_be(true)
 	expect(app:has("#bot-chat-bot-umi")).to_be(true)
 	expect(app:has("#bot-chat-bot-umi-2")).to_be(true)
@@ -912,6 +916,29 @@ test("bots reorder by drag and keep their order on relaunch", function()
 	local again = open()
 	expect(bot_order(again)).to_be("Umi,Sora")
 	expect(again:has("#bot-chat-bot-sora")).to_be(true)
+	local again_places = (again:state("shell_places") :: any) or {}
+	expect(table.concat(again_places.bots or {}, ",")).to_be("umi,sora")
+	expect(again:error()).to_be(nil)
+end)
+
+test("an old local order is not uploaded before the places watch arrives", function()
+	local app = open()
+	app:drag(
+		'#shell-sidebar >> #sidebar-bots >> role:button "Umi"',
+		'#shell-sidebar >> #sidebar-bots >> role:button "Sora"'
+	)
+	app:frames(40)
+	expect(persisted_bots(app)).to_be("umi,sora")
+
+	-- (Another launch whose local mirror is stale: start with the places watch
+	-- delayed, so chats become ready while places_ready is still false, then
+	-- deliver the engine's shared order "sora,umi".)
+	app:set_state("fixture_places_delayed", true)
+	local again = open()
+	again:command("fixture.places_arrive")
+	again:frames(40)
+	local shared = (again:state("shell_places") :: any) or {}
+	expect(table.concat(shared.bots or {}, ",")).to_be("sora,umi")
 	expect(again:error()).to_be(nil)
 end)
 

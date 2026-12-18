@@ -62,8 +62,8 @@
 --   sessions.stop(id)      its turn stopped, wherever it runs: a promise
 --   sessions.stop_waiting(id)  what its agent said it waits on no longer
 --                          holds it
---   sessions.place(places) where sessions are put by hand, as the sidebar
---                          has them now ({ pinned, sections })
+--   sessions.place(places) where sessions and bots are put by hand, as the
+--                          sidebar has them now ({ pinned, sections, bots })
 --
 -- A chat: { id, title, project?, device, branch?, cwd?, status?, updated,
 -- created, harness?, agent?, model?, empty? }: `status` the sidebar's state
@@ -168,7 +168,7 @@ export type Project = { id: string, name: string, device: string, path: string, 
 -- device to pick.
 export type Device = { id: string, name: string, platform: string, here: boolean, online: boolean?, seen: number?, version: string?, cloud: boolean? }
 export type Section = { id: string, name: string, sessions: { string }, collapsed: boolean? }
-export type Places = { pinned: { string }, sections: { Section } }
+export type Places = { pinned: { string }, sections: { Section }, bots: { string }? }
 -- A bot a message can name (`@handle`): its handle is derived from its name
 -- by the engine, so listing it here is what the send resolves against.
 -- What a bot's turns run: its agent, and the model and effort it pins

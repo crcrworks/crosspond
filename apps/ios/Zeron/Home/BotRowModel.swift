@@ -196,9 +196,9 @@ struct BotRowInput: Hashable {
 /// diffing can treat a row as unchanged (and a test can read the priority
 /// rules without a host).
 enum BotRows {
-    /// One row per live bot, in registry order (creation order, as the desktop
-    /// sidebar lists them), each carrying the additional chats `chats`
-    /// classifies as its own (issue #227).
+    /// One row per live bot, in the desktop sidebar's shared order (the manual
+    /// order, then registry order; issue #798), each carrying the additional
+    /// chats `chats` classifies as its own (issue #227).
     ///
     /// An archived bot gets no row (issue #698): like the desktop sidebar —
     /// which splits archived bots into Settings → Archived

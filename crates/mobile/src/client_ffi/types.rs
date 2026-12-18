@@ -729,8 +729,9 @@ pub struct WorkspaceSnapshot {
     pub pull_requests: PullRequestGroups,
     pub archived: Vec<SessionRow>,
     pub devices: Vec<DeviceView>,
-    /// The account's persistent bots (registry order): who the app lists, and
-    /// the `@handle` each answers to.
+    /// The account's persistent bots, in the desktop sidebar's shared order
+    /// (manual order, then registry order): who the app lists, and the
+    /// `@handle` each answers to.
     pub bots: Vec<BotSummary>,
 }
 
@@ -1720,6 +1721,33 @@ mod tests {
         assert_eq!(row.reasoning.as_deref(), Some("high"));
         assert!(!row.archived);
         assert_eq!(row.updated_at_ms, None);
+    }
+
+    #[test]
+    fn bot_rows_keep_the_shared_sidebar_order() {
+        let view = |id: &str| zc::BotView {
+            id: id.into(),
+            name: id.into(),
+            handle: id.into(),
+            device_id: "mac".into(),
+            home: None,
+            conversation_chat_id: None,
+            harness: "claude-code".into(),
+            model: None,
+            reasoning: None,
+            send_mode: None,
+            archived: false,
+            created_at_ms: 0,
+            updated_at_ms: None,
+        };
+        let snapshot = zc::WorkspaceSnapshot::for_tests_with_bots(vec![view("cy"), view("ada")]);
+        let snapshot = WorkspaceSnapshot::from(&snapshot);
+        let ids: Vec<&str> = snapshot
+            .bots
+            .iter()
+            .map(|bot| bot.bot_id.as_str())
+            .collect();
+        assert_eq!(ids, ["cy", "ada"]);
     }
 
     #[test]

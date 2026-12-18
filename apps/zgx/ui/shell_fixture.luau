@@ -266,6 +266,10 @@ ui.shared("agent_icons", {} :: { [string]: string }):set({
 	["acp.factory-droid"] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M8 1l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg>',
 })
 
+-- (`fixture.places_delayed`: chats are ready, but the sidebar-preferences
+-- watch has not answered yet; `fixture.places_arrive` lets it. Kept across a
+-- mount so a test can start a fresh launch in the delayed state.)
+local places_delayed = ui.persist("fixture_places_delayed", false)
 local model = {
 	here = "mac",
 	devices = {
@@ -286,7 +290,9 @@ local model = {
 	archived = {
 		{ id = "z1", title = "Old experiment", project = "atlas", device = "mac", updated = NOW - 48 * HOUR, created = NOW - 50 * HOUR, agent = "claude" },
 	} :: { any },
-	places = { pinned = {}, sections = {} } :: any,
+	places = if places_delayed:peek()
+		then { pinned = {}, sections = {}, bots = { "sora", "umi" } }
+		else { pinned = {}, sections = {}, bots = {} } :: any,
 	-- (The registry's bots, as `WatchBots` lists them: none until a command
 	-- says the engine has some. A bot made while the app runs is added
 	-- later.)
@@ -319,8 +325,10 @@ local function publish()
 		projects = model.projects,
 		chats = chats,
 		archived = archived,
-		places = { pinned = table.clone(model.places.pinned), sections = sections },
-		places_ready = true,
+		places = if places_delayed:peek()
+			then { pinned = {}, sections = {}, bots = {} }
+			else { pinned = table.clone(model.places.pinned), sections = sections, bots = table.clone(model.places.bots or {}) },
+		places_ready = not places_delayed:peek(),
 		connection = (model :: any).connection,
 		-- Side chats, by their session (`side_chats`).
 		children = (model :: any).children,
@@ -356,6 +364,7 @@ stub.place = function(p: any)
 	-- (The same places again is nothing: the host sends only changes.)
 	local before = model.places
 	local same = #before.pinned == #p.pinned and #before.sections == #p.sections
+		and #(before.bots or {}) == #(p.bots or {})
 	if same then
 		for i, id in p.pinned do
 			same = same and before.pinned[i] == id
@@ -363,6 +372,9 @@ stub.place = function(p: any)
 		for i, s in p.sections do
 			local o = before.sections[i]
 			same = same and o ~= nil and o.id == s.id and o.name == s.name and #o.sessions == #s.sessions
+		end
+		for i, id in p.bots or {} do
+			same = same and (before.bots or {})[i] == id
 		end
 	end
 	if same then
@@ -2675,6 +2687,25 @@ ui.command {
 	run = function()
 		sessions.now:set({ state = "loading", devices = {}, projects = {}, chats = {}, archived = {}, places = { pinned = {}, sections = {} }, places_ready = false } :: any)
 		ui.after(0, publish)
+	end,
+}
+-- Chats ready before the engine's sidebar preferences: the places watch has
+-- not arrived yet.
+ui.command {
+	id = "fixture.places_delayed",
+	title = "Fixture: chats ready, places watch delayed",
+	run = function()
+		places_delayed:set(true)
+		model.places = { pinned = {}, sections = {}, bots = { "sora", "umi" } }
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.places_arrive",
+	title = "Fixture: the engine's places watch arrives",
+	run = function()
+		places_delayed:set(false)
+		publish()
 	end,
 }
 -- Write the docs pinned (on another device).

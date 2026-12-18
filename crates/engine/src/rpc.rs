@@ -8209,6 +8209,16 @@ mod tests {
             MutateParams::ChangeSidebarPin { change: zeron_proto::SidebarPinChange::Move { session_id, before, .. } }
                 if session_id == "chat-b" && before.as_deref() == Some("chat-a")
         ));
+        let p: MutateParams = parse_params(serde_json::json!({
+            "op": "changeSidebarPin",
+            "change": {"action":"botOrder","botIds":["bot-umi","bot-sora"]},
+        }))
+        .expect("bot order params");
+        assert!(matches!(
+            p,
+            MutateParams::ChangeSidebarPin { change: zeron_proto::SidebarPinChange::BotOrder { bot_ids } }
+                if bot_ids == ["bot-umi", "bot-sora"]
+        ));
     }
 
     #[test]

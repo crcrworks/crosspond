@@ -34,6 +34,11 @@ pub struct SidebarPreferences {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub sections: Vec<SidebarSection>,
+    /// The bots' shared manual order (issue #798): bot ids in the order the
+    /// sidebar lists them. Ids the engine has no bot for are ignored, and a bot
+    /// not named yet follows the named ones in registry order.
+    #[serde(default)]
+    pub bot_order: Vec<String>,
 }
 
 /// A user-named sidebar section. Archived sessions retain membership so restoring
@@ -63,6 +68,8 @@ pub struct SidebarPreferencesState {
     pub pinned_session_ids: Vec<String>,
     #[serde(default)]
     pub sections: Vec<SidebarSection>,
+    #[serde(default)]
+    pub bot_order: Vec<String>,
 }
 
 impl SidebarPreferencesState {
