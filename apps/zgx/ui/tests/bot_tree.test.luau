@@ -863,6 +863,30 @@ test("bots reorder by drag and keep their order on relaunch", function()
 	expect(again:error()).to_be(nil)
 end)
 
+test("an old local order is not uploaded before the places watch arrives", function()
+	local app = open()
+	app:drag(
+		'#shell-sidebar >> #sidebar-bots >> role:button "Umi"',
+		'#shell-sidebar >> #sidebar-bots >> role:button "Sora"'
+	)
+	app:frames(40)
+	expect(persisted_bots(app)).to_be("umi,sora")
+
+	-- (Another launch whose local mirror is stale: chats arrive first, then
+	-- the engine's shared order "sora,umi" arrives with places_ready.)
+	local again = mount("shell_fixture.luau")
+	again:resize(1200, 1000)
+	again:frames(30)
+	again:command("fixture.places_delayed")
+	again:command("fixture.bot_chats")
+	again:frames(30)
+	again:command("fixture.places_arrive")
+	again:frames(40)
+	local shared = (again:state("shell_places") :: any) or {}
+	expect(table.concat(shared.bots or {}, ",")).to_be("sora,umi")
+	expect(again:error()).to_be(nil)
+end)
+
 test("a bot drag dropped away from the bots restores the tree and keeps the order", function()
 	local app = open()
 	expect(bot_order(app)).to_be("Sora,Umi")

@@ -175,7 +175,8 @@ end)
 local bot_order_migrated = false
 ui.effect(function()
 	if bot_order_migrated then return end
-	if sessions.now:get().state ~= "ready" then return end
+	local now = sessions.now:get()
+	if now.state ~= "ready" or not now.places_ready then return end
 	bot_order_migrated = true
 	local local_order = shared.bot_order:get()
 	if #local_order == 0 then return end

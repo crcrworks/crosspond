@@ -299,6 +299,9 @@ local model = {
 local unheard = false
 -- (`fixture.engine_offline`: no engine to ask, nothing heard.)
 local no_engine = false
+-- (`fixture.places_delayed`: chats are ready, but the sidebar-preferences
+-- watch has not answered yet; `fixture.places_arrive` lets it.)
+local places_arrived = true
 local function publish()
 	local chats = {}
 	for _, c in model.chats do
@@ -319,8 +322,10 @@ local function publish()
 		projects = model.projects,
 		chats = chats,
 		archived = archived,
-		places = { pinned = table.clone(model.places.pinned), sections = sections, bots = table.clone(model.places.bots or {}) },
-		places_ready = true,
+		places = if places_arrived
+			then { pinned = table.clone(model.places.pinned), sections = sections, bots = table.clone(model.places.bots or {}) }
+			else { pinned = {}, sections = {}, bots = {} },
+		places_ready = places_arrived,
 		connection = (model :: any).connection,
 		-- Side chats, by their session (`side_chats`).
 		children = (model :: any).children,
@@ -2635,6 +2640,25 @@ ui.command {
 	run = function()
 		sessions.now:set({ state = "loading", devices = {}, projects = {}, chats = {}, archived = {}, places = { pinned = {}, sections = {} }, places_ready = false } :: any)
 		ui.after(0, publish)
+	end,
+}
+-- Chats ready before the engine's sidebar preferences: the places watch has
+-- not arrived yet.
+ui.command {
+	id = "fixture.places_delayed",
+	title = "Fixture: chats ready, places watch delayed",
+	run = function()
+		places_arrived = false
+		model.places = { pinned = {}, sections = {}, bots = { "sora", "umi" } }
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.places_arrive",
+	title = "Fixture: the engine's places watch arrives",
+	run = function()
+		places_arrived = true
+		publish()
 	end,
 }
 -- Write the docs pinned (on another device).
