@@ -351,7 +351,7 @@ test("About says which Crosspond this is, and that this app isn't what updates",
 	app:frames(4)
 	app:click(`{PAGE} >> role:button "Release notes"`)
 	app:frames(4)
-	expect(asked(app, "open_url:https://github.com/zeronsh/comet/releases/tag/v0.2.131")).to_be(true)
+	expect(asked(app, "open_url:https://github.com/crcrworks/crosspond/releases/tag/v0.2.131")).to_be(true)
 end)
 
 test("an engine up to date says so and when it was checked; a check finds a newer one", function()

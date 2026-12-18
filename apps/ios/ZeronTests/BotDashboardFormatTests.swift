@@ -111,7 +111,8 @@ final class BotDashboardFormatTests: XCTestCase {
             deviceOnline: true,
             harness: nil,
             model: nil,
-            createdAtMs: 0
+            createdAtMs: 0,
+            empty: false
         )
     }
 }

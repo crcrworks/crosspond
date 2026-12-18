@@ -156,6 +156,10 @@ pub struct SessionRow {
     /// Device-local thread ledgers are *not* folded in here — the app reads
     /// them through `ListBotThreads`.
     pub is_bot_child_thread: bool,
+    /// Nothing has been said in it yet (its chat row has no `lastMessageAt`):
+    /// the chat a bot's `+` reuses instead of making another empty one (issue
+    /// #212, ADR 0044).
+    pub empty: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -616,6 +620,7 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.is_bot_conversation.hash(&mut h);
     row.is_bot_user_chat.hash(&mut h);
     row.is_bot_child_thread.hash(&mut h);
+    row.empty.hash(&mut h);
     h.finish()
 }
 
@@ -798,6 +803,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         is_bot_user_chat,
         is_bot_child_thread: chat.bot_id.is_some() && !is_bot_user_chat,
         bot_id: chat.bot_id.clone(),
+        empty: chat.last_message_at.is_none(),
     };
     row.revision = hash_row(&row);
     // Unchanged rows keep their Arc across snapshots (pointer-equal diffing).
@@ -1228,7 +1234,8 @@ mod tests {
                 // own transcript, the bot's identity, no parent.
                 {"id": "chat-ada-2", "deviceId": "mac", "title": "Ada 2",
                  "archived": false, "botId": "ada", "botChatKind": "chat",
-                 "createdAt": "2026-11-03T12:00:00Z"},
+                 "createdAt": "2026-11-03T12:00:00Z",
+                 "lastMessageAt": "2026-11-03T13:00:00Z"},
                 // A person's own chat.
                 {"id": "chat-mine", "deviceId": "mac", "title": "Mine", "archived": false,
                  "createdAt": "2026-11-04T00:00:00Z"}
@@ -1271,6 +1278,7 @@ mod tests {
         assert!(conversation.is_bot_conversation);
         assert!(conversation.is_bot_user_chat);
         assert!(!conversation.is_bot_child_thread);
+        assert!(conversation.empty, "no lastMessageAt reads as nothing said yet");
 
         // A second chat of the same bot is a user-facing chat, not a thread —
         // and it is not the main conversation.
@@ -1279,6 +1287,7 @@ mod tests {
         assert!(second.is_bot_user_chat);
         assert!(!second.is_bot_conversation);
         assert!(!second.is_bot_child_thread);
+        assert!(!second.empty, "a chat with a message is not empty");
 
         let thread = snapshot.session("chat-work").unwrap();
         assert_eq!(thread.bot_id.as_deref(), Some("ada"));

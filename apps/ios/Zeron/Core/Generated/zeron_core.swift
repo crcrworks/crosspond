@@ -8213,6 +8213,11 @@ public struct BotConversationSummary: Equatable, Hashable {
     public var harness: String?
     public var model: String?
     public var createdAtMs: Int64
+    /**
+     * Nothing has been said in it yet (no `lastMessageAt`), as on the
+     * Dashboard: hidden from the list and reused by the `+` (ADR 0044).
+     */
+    public var empty: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8240,7 +8245,11 @@ public struct BotConversationSummary: Equatable, Hashable {
          */deviceId: String, deviceName: String?, deviceOnline: Bool, 
         /**
          * Wire harness id (`claude-code`).
-         */harness: String?, model: String?, createdAtMs: Int64) {
+         */harness: String?, model: String?, createdAtMs: Int64, 
+        /**
+         * Nothing has been said in it yet (no `lastMessageAt`), as on the
+         * Dashboard: hidden from the list and reused by the `+` (ADR 0044).
+         */empty: Bool) {
         self.chatId = chatId
         self.botId = botId
         self.title = title
@@ -8257,6 +8266,7 @@ public struct BotConversationSummary: Equatable, Hashable {
         self.harness = harness
         self.model = model
         self.createdAtMs = createdAtMs
+        self.empty = empty
     }
 
     
@@ -8290,7 +8300,8 @@ public struct FfiConverterTypeBotConversationSummary: FfiConverterRustBuffer {
                 deviceOnline: FfiConverterBool.read(from: &buf), 
                 harness: FfiConverterOptionString.read(from: &buf), 
                 model: FfiConverterOptionString.read(from: &buf), 
-                createdAtMs: FfiConverterInt64.read(from: &buf)
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                empty: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -8311,6 +8322,7 @@ public struct FfiConverterTypeBotConversationSummary: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.harness, into: &buf)
         FfiConverterOptionString.write(value.model, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterBool.write(value.empty, into: &buf)
     }
 }
 
@@ -14369,6 +14381,11 @@ public struct SessionRow: Equatable, Hashable {
      * host state: read it with `CoreClient::list_bot_threads`, not from here.
      */
     public var isBotChildThread: Bool
+    /**
+     * Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
+     * `+` reopens instead of making another empty one (ADR 0044, issue #212).
+     */
+    public var empty: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -14466,7 +14483,11 @@ public struct SessionRow: Equatable, Hashable {
          * This row is a thread the bot started (a child chat of its
          * conversation). Its ledger row — status, brief, result — is device-local
          * host state: read it with `CoreClient::list_bot_threads`, not from here.
-         */isBotChildThread: Bool) {
+         */isBotChildThread: Bool, 
+        /**
+         * Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
+         * `+` reopens instead of making another empty one (ADR 0044, issue #212).
+         */empty: Bool) {
         self.id = id
         self.revision = revision
         self.title = title
@@ -14512,6 +14533,7 @@ public struct SessionRow: Equatable, Hashable {
         self.isBotConversation = isBotConversation
         self.isBotUserChat = isBotUserChat
         self.isBotChildThread = isBotChildThread
+        self.empty = empty
     }
 
     
@@ -14574,7 +14596,8 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 botId: FfiConverterOptionString.read(from: &buf), 
                 isBotConversation: FfiConverterBool.read(from: &buf), 
                 isBotUserChat: FfiConverterBool.read(from: &buf), 
-                isBotChildThread: FfiConverterBool.read(from: &buf)
+                isBotChildThread: FfiConverterBool.read(from: &buf), 
+                empty: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -14624,6 +14647,7 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterBool.write(value.isBotConversation, into: &buf)
         FfiConverterBool.write(value.isBotUserChat, into: &buf)
         FfiConverterBool.write(value.isBotChildThread, into: &buf)
+        FfiConverterBool.write(value.empty, into: &buf)
     }
 }
 

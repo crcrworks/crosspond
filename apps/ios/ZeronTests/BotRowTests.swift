@@ -101,6 +101,9 @@ final class BotRowTests: XCTestCase {
         thread: Bool = false,
         parent: String? = nil,
         archived: Bool = false,
+        device: String = "dev_1",
+        created: TimeInterval = 0,
+        empty: Bool = false,
         activity: BotActivity = BotActivity(),
         time: String = "1h"
     ) -> BotChatRow {
@@ -110,11 +113,14 @@ final class BotRowTests: XCTestCase {
             title: title ?? id,
             harness: "zeron",
             deviceName: "MacBook Pro",
+            deviceId: device,
+            createdAt: created,
             isBotConversation: main,
             isBotUserChat: userChat,
             isBotChildThread: thread,
             parentChatId: parent,
             archived: archived,
+            empty: empty,
             activity: activity,
             timeLabel: time
         )
@@ -290,6 +296,46 @@ final class BotRowTests: XCTestCase {
         let row = BotRows.row(input(), chats: chats)
         XCTAssertEqual(row.children.map(\.id), ["chat_live"])
         XCTAssertEqual(row.state, .needsInput)
+    }
+
+    // MARK: Empty chats and the `+` rule (ADR 0044, issue #212)
+
+    /// An empty chat takes no row in the bot tree until its first message
+    /// (issue #672), but it is still the chat `+` reopens.
+    func testEmptyChatsStayHiddenAndTheNewestIsReused() {
+        let chats = [
+            chat("chat_old_empty", userChat: true, created: 10, empty: true),
+            chat("chat_new_empty", userChat: true, created: 30, empty: true),
+            chat("chat_used", userChat: true, created: 20),
+            chat("chat_other_device", userChat: true, device: "dev_2", created: 40, empty: true),
+            chat("chat_other_bot", bot: "bot_2", userChat: true, created: 50, empty: true),
+            chat("chat_thread", thread: true, created: 60, empty: true),
+        ]
+        let row = BotRows.row(input(), chats: chats)
+        XCTAssertEqual(row.children.map(\.id), ["chat_used"])
+        let empty = BotRows.newestEmptyChat(botId: "bot_1", deviceId: "dev_1", chats: chats)
+        XCTAssertEqual(empty?.id, "chat_new_empty", "newest empty on the bot's own device")
+        XCTAssertNil(
+            BotRows.newestEmptyChat(botId: "bot_1", deviceId: "dev_3", chats: chats),
+            "another device's empty chat is never reused"
+        )
+    }
+
+    /// Archiving an empty chat does not retire it from reuse, as on desktop
+    /// (`chats_of` includes archived chats even though the ladder hides them).
+    func testArchivedEmptyChatIsStillReused() {
+        let chats = [chat("chat_archived_empty", userChat: true, archived: true, created: 5, empty: true)]
+        let empty = BotRows.newestEmptyChat(botId: "bot_1", deviceId: "dev_1", chats: chats)
+        XCTAssertEqual(empty?.id, "chat_archived_empty")
+        XCTAssertTrue(BotRows.row(input(), chats: chats).children.isEmpty)
+    }
+
+    /// Once the empty chat has a message it counts as used: no reuse, and it
+    /// takes its row in the tree.
+    func testAMessageMakesTheChatUsed() {
+        let chats = [chat("chat_now_used", userChat: true, created: 10, empty: false)]
+        XCTAssertNil(BotRows.newestEmptyChat(botId: "bot_1", deviceId: "dev_1", chats: chats))
+        XCTAssertEqual(BotRows.row(input(), chats: chats).children.map(\.id), ["chat_now_used"])
     }
 
     // MARK: Archived bot (issue #698)
