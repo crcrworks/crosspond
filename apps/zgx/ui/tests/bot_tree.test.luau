@@ -45,11 +45,22 @@ local function ordered(): any
 	return app
 end
 
-local function many_bot_chats(): any
+local function collapsed_many_bot_chats(): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 560)
 	app:frames(30)
 	app:command("fixture.bot_many_chats")
+	app:frames(30)
+	return app
+end
+
+local function many_bot_chats(): any
+	local app = collapsed_many_bot_chats()
+	-- (Its first five show, the rest fold under "Show 36 more" (issue #797):
+	-- opened here for the scroll tests, which need the whole tall tree.)
+	app:scroll("#sidebar-bots-scroll", 10000)
+	app:frames(10)
+	app:click("#bot-more-umi")
 	app:frames(30)
 	return app
 end
@@ -168,7 +179,39 @@ test("a bot's row carries its chats, and no thread is a row of the tree", functi
 	expect(app:error()).to_be(nil)
 end)
 
-test("a tall bot tree scrolls to its last chat in the sidebar's full height", function()
+test("a bot's chats fold after five, with Show N more, Show less and the keyboard step in step", function()
+	local app = collapsed_many_bot_chats()
+	app:resize(1200, 1000)
+	app:frames(30)
+	-- (The newest five (issue #797): the rest folded under the pager.)
+	expect(app:has("#bot-chat-bot-umi")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-4")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-5")).to_be(false)
+	expect(app:has("#bot-chat-bot-umi-40")).to_be(false)
+	expect(app:has('#bot-more-umi >> "Show 36 more"')).to_be(true)
+	-- (The folded chats are not in the ⌃Tab step or the Shift-click picks.)
+	local folded = table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")
+	expect(folded:find("bot-umi-4", 1, true) ~= nil).to_be(true)
+	expect(folded:find("bot-umi-5", 1, true)).to_be(nil)
+	-- (Shown: all of them, with Show less and the fold remembered.)
+	app:click("#bot-more-umi")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-40")).to_be(true)
+	expect(app:has('#bot-more-umi >> "Show less"')).to_be(true)
+	expect(((app:state("shell_sidebar_expanded") :: any) or {})["bot:umi"]).to_be(true)
+	local opened = table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")
+	expect(opened:find("bot-umi-40", 1, true) ~= nil).to_be(true)
+	-- (Folded again: the first five and the pager return.)
+	app:scroll("#sidebar-bots-scroll", 10000)
+	app:frames(10)
+	app:click("#bot-more-umi")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-40")).to_be(false)
+	expect(app:has('#bot-more-umi >> "Show 36 more"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("a tall bot tree scrolls to its last chat without displacing Chats", function()
 	local app = many_bot_chats()
 	local scroll = box(app, "#sidebar-bots-scroll")
 	local foot = box(app, "#sidebar-foot")

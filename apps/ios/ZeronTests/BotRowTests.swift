@@ -101,6 +101,9 @@ final class BotRowTests: XCTestCase {
         thread: Bool = false,
         parent: String? = nil,
         archived: Bool = false,
+        device: String = "dev_1",
+        created: TimeInterval = 0,
+        empty: Bool = false,
         activity: BotActivity = BotActivity(),
         time: String = "1h"
     ) -> BotChatRow {
@@ -110,11 +113,14 @@ final class BotRowTests: XCTestCase {
             title: title ?? id,
             harness: "zeron",
             deviceName: "MacBook Pro",
+            deviceId: device,
+            createdAt: created,
             isBotConversation: main,
             isBotUserChat: userChat,
             isBotChildThread: thread,
             parentChatId: parent,
             archived: archived,
+            empty: empty,
             activity: activity,
             timeLabel: time
         )
@@ -155,10 +161,11 @@ final class BotRowTests: XCTestCase {
     }
 
     /// The main conversation's row reads what is happening: its own state,
-    /// and how many threads it is running underneath it.
+    /// and how many threads it is running underneath it (from the host row,
+    /// issue #692). Its subtitle is gone (issue #781).
     func testMainConversationRowCarriesItsStateAndThreads() {
         let chats = [
-            chat("chat_main", userChat: true, main: true, activity: BotActivity(working: true, lastActivity: 10)),
+            chat("chat_main", userChat: true, main: true, activity: BotActivity(working: true, lastActivity: 10, runningSubagents: 1)),
             chat("chat_thread", thread: true, parent: "chat_main", activity: BotActivity(working: true, lastActivity: 20)),
         ]
         let row = BotRows.row(input(), chats: chats)
@@ -166,7 +173,8 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(main?.id, "chat_main")
         XCTAssertEqual(main?.state, .working)
         XCTAssertEqual(main?.stateLabel, "Working")
-        XCTAssertEqual(main?.subline, "zeron @ MacBook Pro · 1 thread")
+        XCTAssertEqual(main?.subline, "")
+        XCTAssertEqual(main?.runningSubagents, 1)
     }
 
     /// Newest first, then by id: the same rule the Chats list uses, so no
@@ -180,7 +188,15 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(BotRows.row(input(), chats: chats).children.map(\.id), ["chat_a", "chat_b", "chat_c"])
     }
 
-    /// A child row carries its own state and count, not the bot's.
+    /// A bot's branch shows its first five chats before the rest fold under
+    /// "N more" (issue #797; was three).
+    func testBotChatsCollapseAfterFive() {
+        XCTAssertEqual(BotChildRowVM.shownWhenCollapsed, 5)
+    }
+
+    /// A child row carries its own state and counts, not the bot's. Unread
+    /// messages and running subagents are separate pills, not the attention
+    /// badge (issue #692 / #781).
     func testChildRowStateAndBadge() {
         let asking = BotRows.row(input(), chats: [chat("chat_ask", userChat: true, activity: BotActivity(needsInput: true))])
         XCTAssertEqual(asking.children.first?.state, .needsInput)
@@ -191,13 +207,16 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(failed.children.first?.state, .failed)
         XCTAssertEqual(failed.children.first?.badge, .failed(1))
 
-        let unseen = BotRows.row(input(), chats: [chat("chat_seen", userChat: true, activity: BotActivity(unseen: true))])
+        let unseen = BotRows.row(input(), chats: [chat("chat_seen", userChat: true, activity: BotActivity(unseen: true, unreadCount: 2))])
         XCTAssertEqual(unseen.children.first?.state, .idle)
-        XCTAssertEqual(unseen.children.first?.badge, .unread(1))
+        XCTAssertNil(unseen.children.first?.badge)
+        XCTAssertEqual(unseen.children.first?.unreadCount, 2)
 
-        let running = BotRows.row(input(), chats: [chat("chat_run", userChat: true, activity: BotActivity(working: true))])
+        let running = BotRows.row(input(), chats: [chat("chat_run", userChat: true, activity: BotActivity(working: true, runningSubagents: 3))])
         XCTAssertEqual(running.children.first?.state, .working)
         XCTAssertNil(running.children.first?.badge)
+        XCTAssertEqual(running.children.first?.unreadCount, 0)
+        XCTAssertEqual(running.children.first?.runningSubagents, 3)
 
         // A chat can carry both a question and a failure: the count shows the
         // failure, so a failed chat cannot hide behind a question (the
@@ -206,15 +225,16 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(both.children.first?.badge, .failed(1))
     }
 
-    /// Its second line names where it runs and the chats reporting to it that
-    /// are at work — the count the row model already has.
-    func testChildSublineNamesHostAndThreads() {
+    /// A bot chat row has no harness/device subtitle; its running-thread count
+    /// is its own synced field, drawn as a pill (issues #692, #781).
+    func testChildSublineIsGoneAndRunningCountIsSeparate() {
         let chats = [
-            chat("chat_second", userChat: true, activity: BotActivity(lastActivity: 10)),
+            chat("chat_second", userChat: true, activity: BotActivity(lastActivity: 10, runningSubagents: 1)),
             chat("chat_sub", thread: true, parent: "chat_second", activity: BotActivity(working: true)),
         ]
-        XCTAssertEqual(BotRows.row(input(), chats: chats).children.first?.subline, "zeron @ MacBook Pro · 1 thread")
-        XCTAssertEqual(BotRows.row(input(), chats: [chat("chat_second", userChat: true)]).children.first?.subline, "zeron @ MacBook Pro")
+        let child = BotRows.row(input(), chats: chats).children.first
+        XCTAssertEqual(child?.subline, "")
+        XCTAssertEqual(child?.runningSubagents, 1)
     }
 
     /// An offline host's chats step back with their bot: no count, the state
@@ -226,7 +246,9 @@ final class BotRowTests: XCTestCase {
         let child = row.children.first
         XCTAssertEqual(child?.state, .offline)
         XCTAssertNil(child?.badge)
-        XCTAssertEqual(child?.subline, "2h")
+        XCTAssertEqual(child?.subline, "")
+        XCTAssertEqual(child?.unreadCount, 0)
+        XCTAssertEqual(child?.runningSubagents, 0)
         XCTAssertEqual(child?.stateLabel, "Offline")
     }
 
@@ -252,7 +274,7 @@ final class BotRowTests: XCTestCase {
         ]
         let row = BotRows.row(input(), chats: chats)
         XCTAssertEqual(row.state, .working)
-        XCTAssertEqual(row.subline, "claude-code @ MacBook Pro")
+        XCTAssertEqual(row.subline, "")
     }
 
     /// A bot's execution thread is never a row of the home tree (ADR 0043).
@@ -280,6 +302,46 @@ final class BotRowTests: XCTestCase {
         let row = BotRows.row(input(), chats: chats)
         XCTAssertEqual(row.children.map(\.id), ["chat_live"])
         XCTAssertEqual(row.state, .needsInput)
+    }
+
+    // MARK: Empty chats and the `+` rule (ADR 0044, issue #212)
+
+    /// An empty chat takes no row in the bot tree until its first message
+    /// (issue #672), but it is still the chat `+` reopens.
+    func testEmptyChatsStayHiddenAndTheNewestIsReused() {
+        let chats = [
+            chat("chat_old_empty", userChat: true, created: 10, empty: true),
+            chat("chat_new_empty", userChat: true, created: 30, empty: true),
+            chat("chat_used", userChat: true, created: 20),
+            chat("chat_other_device", userChat: true, device: "dev_2", created: 40, empty: true),
+            chat("chat_other_bot", bot: "bot_2", userChat: true, created: 50, empty: true),
+            chat("chat_thread", thread: true, created: 60, empty: true),
+        ]
+        let row = BotRows.row(input(), chats: chats)
+        XCTAssertEqual(row.children.map(\.id), ["chat_used"])
+        let empty = BotRows.newestEmptyChat(botId: "bot_1", deviceId: "dev_1", chats: chats)
+        XCTAssertEqual(empty?.id, "chat_new_empty", "newest empty on the bot's own device")
+        XCTAssertNil(
+            BotRows.newestEmptyChat(botId: "bot_1", deviceId: "dev_3", chats: chats),
+            "another device's empty chat is never reused"
+        )
+    }
+
+    /// Archiving an empty chat does not retire it from reuse, as on desktop
+    /// (`chats_of` includes archived chats even though the ladder hides them).
+    func testArchivedEmptyChatIsStillReused() {
+        let chats = [chat("chat_archived_empty", userChat: true, archived: true, created: 5, empty: true)]
+        let empty = BotRows.newestEmptyChat(botId: "bot_1", deviceId: "dev_1", chats: chats)
+        XCTAssertEqual(empty?.id, "chat_archived_empty")
+        XCTAssertTrue(BotRows.row(input(), chats: chats).children.isEmpty)
+    }
+
+    /// Once the empty chat has a message it counts as used: no reuse, and it
+    /// takes its row in the tree.
+    func testAMessageMakesTheChatUsed() {
+        let chats = [chat("chat_now_used", userChat: true, created: 10, empty: false)]
+        XCTAssertNil(BotRows.newestEmptyChat(botId: "bot_1", deviceId: "dev_1", chats: chats))
+        XCTAssertEqual(BotRows.row(input(), chats: chats).children.map(\.id), ["chat_now_used"])
     }
 
     // MARK: Archived bot (issue #698)
@@ -358,13 +420,81 @@ final class BotRowTests: XCTestCase {
         XCTAssertLessThan(cell.chatIcon.frame.maxX, cell.bounds.width)
     }
 
-    // MARK: Words
+    // MARK: Rows (issue #781)
 
-    func testSublineNamesOnlyWhereItRuns() {
-        XCTAssertEqual(BotRows.row(input()).subline, "claude-code @ MacBook Pro")
-        XCTAssertEqual(BotRows.row(input(device: nil)).subline, "claude-code")
-        // Running threads are the chats' news, never the bot row's (issue #591).
-        XCTAssertEqual(BotRows.row(input(threads: [thread("running")])).subline, "claude-code @ MacBook Pro")
-        XCTAssertEqual(BotRows.row(input(threads: [thread("running"), thread("running")])).subline, "claude-code @ MacBook Pro")
+    /// Desktop bot rows are one line of identity: no harness/device subtitle
+    /// on the bot row or its chats (issue #781).
+    func testBotRowsCarryNoHarnessDeviceSubtitle() {
+        XCTAssertEqual(BotRows.row(input()).subline, "")
+        XCTAssertEqual(BotRows.row(input(device: nil)).subline, "")
+        XCTAssertEqual(BotRows.row(input(threads: [thread("running")])).subline, "")
+        let child = BotRows.row(input(), chats: [chat("chat_main", userChat: true, main: true)]).children.first
+        XCTAssertEqual(child?.subline, "")
+    }
+
+    /// A read bot chat shows its chat icon; an unread one replaces it with the
+    /// solid unread pill, and running threads sit beside the corner (Desktop
+    /// #728 / #692).
+    func testBotChildCellMovesUnreadToTheLeadingSlotAndShowsSubagentsPill() {
+        let cell = BotChildCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotChildCell.height))
+        let vm = BotRows.row(input(), chats: [
+            chat("chat_unread", userChat: true, activity: BotActivity(unreadCount: 2, runningSubagents: 3)),
+        ]).children[0]
+        cell.configure(vm, last: true)
+        cell.layoutIfNeeded()
+        XCTAssertFalse(cell.unreadPill.isHidden)
+        XCTAssertTrue(cell.chatIcon.isHidden)
+        XCTAssertFalse(cell.subagentsPill.isHidden)
+        XCTAssertEqual(cell.unreadPill.shownText, "2")
+        XCTAssertEqual(cell.subagentsPill.shownText, "3")
+        XCTAssertTrue(cell.contentView.bounds.contains(cell.unreadPill.frame))
+        XCTAssertTrue(cell.contentView.bounds.contains(cell.subagentsPill.frame))
+        XCTAssertLessThanOrEqual(cell.unreadPill.frame.maxX, cell.subagentsPill.frame.minX)
+        XCTAssertNotNil(cell.accessibilityLabel?.contains("2 unread messages"))
+        XCTAssertNotNil(cell.accessibilityLabel?.contains("3 subagents running"))
+
+        let read = BotChildCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotChildCell.height))
+        read.configure(BotRows.row(input(), chats: [chat("chat_read", userChat: true)]).children[0], last: true)
+        read.layoutIfNeeded()
+        XCTAssertTrue(read.unreadPill.isHidden)
+        XCTAssertFalse(read.chatIcon.isHidden)
+        XCTAssertTrue(read.subagentsPill.isHidden)
+    }
+
+    /// The bot row itself shows only its name (no handle/subtitle), and the
+    /// normal session row draws both count pills.
+    func testBotCellAndSessionCellShowCountsWithoutSubtitles() {
+        let botCell = BotCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotCell.height))
+        botCell.configure(BotRows.row(input()))
+        botCell.layoutIfNeeded()
+        XCTAssertEqual(botCell.accessibilityLabel, "Hermes")
+
+        let session = SessionRowVM(
+            id: "s1",
+            title: "Work",
+            projectName: "Crosspond",
+            hasProject: true,
+            colorIndex: 0,
+            harness: "claude-code",
+            branch: nil,
+            pr: nil,
+            prNumber: nil,
+            status: .working,
+            timeLabel: "now",
+            unseen: false,
+            unreadCount: 4,
+            runningSubagents: 2,
+            pinned: false,
+            sendFailed: false
+        )
+        let cell = SessionCell(frame: CGRect(x: 0, y: 0, width: 390, height: SessionCell.height))
+        cell.configure(session)
+        cell.layoutIfNeeded()
+        XCTAssertFalse(cell.unreadPill.isHidden)
+        XCTAssertFalse(cell.subagentsPill.isHidden)
+        XCTAssertEqual(cell.unreadPill.shownText, "4")
+        XCTAssertEqual(cell.subagentsPill.shownText, "2")
+        XCTAssertTrue(cell.contentView.bounds.contains(cell.unreadPill.frame))
+        XCTAssertTrue(cell.contentView.bounds.contains(cell.subagentsPill.frame))
     }
 }

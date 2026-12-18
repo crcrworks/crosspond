@@ -135,6 +135,28 @@ test("a card says what fires, for which bot, and offers pause and delete", funct
 	expect(app:error()).to_be(nil)
 end)
 
+local function box(app: any, target: string): { x: number, y: number, w: number, h: number }
+	local x, y, w, h = app:tree(target):match("^%s*@%d+[^\n]- ([%-%d.]+),([%-%d.]+) ([%d.]+)x([%d.]+)")
+	return { x = tonumber(x), y = tonumber(y), w = tonumber(w), h = tonumber(h) }
+end
+
+test("an automation card is a padded card whose actions sit inside it and align", function()
+	local app = mount("automation_card_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	local card = box(app, ".message-automation[1]")
+	local pause = box(app, "#automation-card-au1-pause")
+	local delete = box(app, "#automation-card-au1-delete")
+	-- The actions keep the card's padding and stay inside its box.
+	expect(pause.x - card.x >= 8).to_be(true)
+	expect(delete.x > pause.x).to_be(true)
+	expect(delete.x + delete.w <= card.x + card.w).to_be(true)
+	expect(delete.y + delete.h <= card.y + card.h).to_be(true)
+	-- The two sit on one line, vertically centered together.
+	expect(math.abs((pause.y + pause.h / 2) - (delete.y + delete.h / 2)) < 1.5).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a card says why its pause or delete was refused", function()
 	local app = mount("automation_card_fixture.luau")
 	app:resize(1200, 800)
@@ -143,6 +165,26 @@ test("a card says why its pause or delete was refused", function()
 	expect(app:has("#automation-card-au2-problem >> ~\"the automation's bot is archived\"")).to_be(true)
 	-- The card that was not refused says nothing extra.
 	expect(app:has("#automation-card-au1-problem")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
+test("an automation due within a minute or overdue reads due now, never in now", function()
+	local app = mount("panel_automations_fixture.luau")
+	app:resize(1200, 800)
+	app:frames(30)
+	-- (Both the imminent row and the overdue one say "due now" instead of the
+	-- old "in now".)
+	expect(app:has('#automation-au5 >> ~"due now"')).to_be(true)
+	expect(app:has('#automation-au6 >> ~"due now"')).to_be(true)
+	expect(app:tree()).never.to_contain("in now")
+	-- (And their opened details use the same wording.)
+	app:click("#automation-au5-toggle")
+	app:frames(30)
+	expect(app:has('#automation-au5-detail >> ~"due now"')).to_be(true)
+	app:click("#automation-au6-toggle")
+	app:frames(30)
+	expect(app:has('#automation-au6-detail >> ~"due now"')).to_be(true)
+	expect(app:tree()).never.to_contain("in now")
 	expect(app:error()).to_be(nil)
 end)
 

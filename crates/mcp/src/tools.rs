@@ -4154,6 +4154,9 @@ impl Tools {
                 &SessionCommandPayload::RespondInput {
                     request_id: request_id.clone(),
                     answers,
+                
+                    actor: None,
+                    grant: None,
                 },
             )
             .await?;

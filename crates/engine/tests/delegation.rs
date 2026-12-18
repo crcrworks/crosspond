@@ -101,6 +101,7 @@ async fn play(
             prefill: None,
             multiline: false,
             note: None,
+            ..Default::default()
         };
         let answers = (controls.request_input)(vec![question]).await.unwrap_or_default();
         reply = format!(
@@ -742,6 +743,9 @@ async fn answer(rig: &Rig, child: &str, label: &str) {
                     question_id: "q1".into(),
                     labels: vec![label.into()],
                 }],
+            
+                actor: None,
+                grant: None,
             },
         )
         .unwrap();

@@ -7941,3 +7941,516 @@ transitions:
     );
     assert_eq!(run.loop_count("review-fix"), 1, "the exhausted edge was not counted");
 }
+
+/// Issue #745: an escalated judgment is issued as a generic, person-only
+/// approval card in the ledger (listed from the conversation), and answering
+/// it records the person's verdict through the same path as the sidebar —
+/// `judge: "person"`, the ledger's `check_move`, and the declared next step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_escalated_review_is_a_person_only_approval_card() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the criteria are checked"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "escalate", "reason": "the criteria contradict each other" }),
+    )
+    .await;
+
+    // The card exists in the durable ledger for the conversation, person-only,
+    // with its structured kind and workflow consumer address.
+    let card = rig
+        .rpc(
+            methods::LIST_INPUT_REQUESTS,
+            json!({ "chatId": chat }),
+        )
+        .await
+        .expect("list cards")["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "workflow_escalate" && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str())
+        .cloned()
+        .expect("a workflow_escalate card");
+    assert_eq!(card["requiresHuman"], true, "{card}");
+    assert_eq!(card["metadata"]["consumer"]["stage"], "review", "{card}");
+    let card_chat = card["chatId"].as_str().expect("chat id").to_string();
+    let request_id = card["id"].as_str().expect("request id").to_string();
+    let question_id = card["questions"][0]["id"].as_str().expect("question id").to_string();
+
+    // A bot/MCP caller cannot resolve the person-only card.
+    let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(
+        rig.core.rpc_service(),
+        chat.clone(),
+    ));
+    let refused = agent
+        .call(
+            methods::QUEUE_COMMAND,
+            json!({
+                "chatId": card_chat,
+                "command": {
+                    "kind": "respondInput",
+                    "requestId": request_id,
+                    "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+                }
+            }),
+        )
+        .await
+        .expect("queue agent answer");
+    let command_id = refused["commandId"].as_str().expect("command id");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let commands = rig
+            .core
+            .doc_host
+            .open(&card_chat)
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap();
+        if let Some(entry) = commands.into_iter().find(|c| c.id == command_id)
+            && entry.status != zeron_doc::SessionCommandStatus::Pending
+        {
+            assert_ne!(entry.status, zeron_doc::SessionCommandStatus::Applied);
+            let resolution = entry.resolution.unwrap_or_default();
+            assert!(resolution.contains("requires a person"), "{resolution}");
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "agent answer settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "review");
+
+    // The person answers through the card: recorded as the person's verdict
+    // (`judge: "person"`) and the run takes the declared advance out of review.
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": card_chat,
+            "requestId": request_id,
+            "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+        }),
+    )
+    .await
+    .expect("person answers the card");
+    rig.wait_for("the run to take the person's verdict", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| run.stage != "review")
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    let person = run
+        .verdicts
+        .iter()
+        .rev()
+        .find(|v| v.is_person())
+        .expect("the person's verdict on the ledger");
+    assert_eq!(person.stage, "review");
+    assert_eq!(person.verdict, zeron_proto::Verdict::Advance);
+    let row = rig
+        .core
+        .doc_host
+        .input_ledger()
+        .unwrap()
+        .get(&request_id, chrono::Utc::now().timestamp_millis())
+        .unwrap()
+        .expect("the card row");
+    assert_eq!(row.status, zeron_proto::InputRequestStatus::Approved);
+    assert_eq!(row.answered_by.as_ref().map(|a| a.kind.as_str()), Some("human"));
+    assert!(
+        rig.core
+            .doc_host
+            .open(&card_chat)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .flat_map(|e| e.parts.clone())
+            .any(|p| matches!(
+                p,
+                zeron_doc::MessagePart::Input { request_id: rid, resolved: true, .. }
+                    if rid == request_id
+            )),
+        "the transcript card is resolved with the ledger"
+    );
+}
+
+/// Issue #745: a `confirm` workflow's last gate is also a generic approval
+/// card; approving it records the person's verdict and drives the same merge
+/// step the sidebar's `RecordWorkflowVerdict` does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirm_gate_is_an_approval_card_that_merges_and_finishes() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the approved proposal is merged"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    let proposing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(certified["run"]["stage"], "merge-proposal", "{certified}");
+
+    let card = rig
+        .rpc(
+            methods::LIST_INPUT_REQUESTS,
+            json!({ "chatId": chat }),
+        )
+        .await
+        .expect("list cards")["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["kind"] == "workflow_confirm" && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str())
+        .cloned()
+        .expect("a workflow_confirm card");
+    assert_eq!(card["requiresHuman"], true, "{card}");
+    assert_eq!(card["metadata"]["consumer"]["stage"], "merge-proposal", "{card}");
+    let card_chat = card["chatId"].as_str().expect("chat id").to_string();
+    let request_id = card["id"].as_str().expect("request id").to_string();
+    let question_id = card["questions"][0]["id"].as_str().expect("question id").to_string();
+
+    let before = rig.forge.requests().len();
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": card_chat,
+            "requestId": request_id,
+            "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+        }),
+    )
+    .await
+    .expect("person approves the confirm card");
+    rig.wait_for("the confirm to merge and finish", |rig| {
+        rig.store().get(&run_id).is_some_and(|run| run.stage == "done")
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "done");
+    let person = run
+        .verdicts
+        .iter()
+        .rev()
+        .find(|v| v.is_person())
+        .expect("a person verdict");
+    assert_eq!(person.stage, "merge-proposal");
+    assert_eq!(person.verdict, zeron_proto::Verdict::Advance);
+    assert!(
+        rig.forge.merges().iter().any(|url| url.ends_with("/pull/1")),
+        "the person's approval drove the merge step: {:?}",
+        rig.forge.merges()
+    );
+    assert!(rig.forge.requests().len() > before);
+    let row = rig
+        .core
+        .doc_host
+        .input_ledger()
+        .unwrap()
+        .get(&request_id, chrono::Utc::now().timestamp_millis())
+        .unwrap()
+        .expect("the card row");
+    assert_eq!(row.status, zeron_proto::InputRequestStatus::Approved);
+    assert_eq!(row.answered_by.as_ref().map(|a| a.kind.as_str()), Some("human"));
+}
+
+/// Issue #784: a path's `mergeMode` overrides the template's in end-to-end
+/// workflow RPC — an `auto` path finishes on the reviewer's verdict while a
+/// `confirm` path waits for the person even on an `auto` template.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paths_merge_mode_overrides_the_templates_end_to_end() {
+    const PATH_MODE_YAML: &str = "\
+title: Path Mode
+entry: draft
+terminal: shipped
+mergeMode: auto
+stages: [draft, review, shipped]
+paths:
+  - name: quick
+    entry: draft
+    stages: [draft, review, shipped]
+  - name: careful
+    entry: draft
+    stages: [draft, review, shipped]
+    mergeMode: confirm
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+loops:
+  - edge: draft-review
+  - edge: review-shipped
+transitions:
+  - { from: draft, on: deliverables, to: review, edge: draft-review }
+  - { from: review, on: advance, to: shipped, edge: review-shipped }
+";
+
+    // The `quick` path inherits `auto`: the reviewer's advance finishes it.
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "path-mode", PATH_MODE_YAML, "# Path Mode\n");
+    let tools = rig.tools(&chat);
+    let quick = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "path-mode",
+            "path": "quick",
+            "criteria": ["the quick path finishes on the review"],
+        }),
+    )
+    .await;
+    assert_eq!(quick["run"]["contract"]["decides"], json!(null), "{quick}");
+    let quick_id = quick["run"]["id"].as_str().expect("an id").to_string();
+    let reviewing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    assert_eq!(reviewing["run"]["stage"], "review", "{reviewing}");
+    assert_eq!(
+        reviewing["run"]["contract"]["decides"], "reviewer",
+        "the quick path finishes on the reviewer: {reviewing}"
+    );
+    assert!(
+        reviewing["run"]["pathView"].get("mergeMode").is_none(),
+        "an unset path inherits the template's mode: {reviewing}"
+    );
+    let opened = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": quick_id }))
+        .await
+        .expect("open the quick review");
+    let quick_review_chat = opened["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let quick_review = review_tools(&rig, &quick_review_chat, &quick_id);
+    let shipped = call(
+        &quick_review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the draft meets the criteria" }),
+    )
+    .await;
+    assert_eq!(shipped["run"]["stage"], "shipped", "{shipped}");
+    assert_eq!(shipped["run"]["finished"], true, "{shipped}");
+
+    // The `careful` path overrides the template to `confirm`: the reviewer's
+    // advance certifies the stage and the person's own word finishes it.
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "path-mode", PATH_MODE_YAML, "# Path Mode\n");
+    let tools = rig.tools(&chat);
+    let careful = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "path-mode",
+            "path": "careful",
+            "criteria": ["the careful path waits for the person"],
+        }),
+    )
+    .await;
+    assert_eq!(
+        careful["run"]["template"]["paths"][1]["mergeMode"],
+        "confirm",
+        "{careful}"
+    );
+    let careful_id = careful["run"]["id"].as_str().expect("an id").to_string();
+    let reviewing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    assert_eq!(reviewing["run"]["stage"], "review", "{reviewing}");
+    assert_eq!(
+        reviewing["run"]["contract"]["decides"], "person",
+        "the careful path waits for the person: {reviewing}"
+    );
+    assert_eq!(
+        reviewing["run"]["pathView"]["mergeMode"], "confirm",
+        "{reviewing}"
+    );
+    let opened = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": careful_id }))
+        .await
+        .expect("open the careful review");
+    let review_chat = opened["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &careful_id);
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the draft meets the criteria" }),
+    )
+    .await;
+    assert_eq!(
+        certified["run"]["stage"], "review",
+        "the path's confirm gate keeps it here: {certified}"
+    );
+    let refused_move = refused(&tools, "advance", json!({ "stage": "shipped" })).await;
+    assert!(refused_move.contains("confirm"), "{refused_move}");
+    assert!(refused_move.contains("person"), "{refused_move}");
+
+    rig_verdict(&rig, &careful_id, "advance", "ship it").await;
+    rig.wait_for("the careful path to finish on the person's word", |rig| {
+        rig.store()
+            .get(&careful_id)
+            .is_some_and(|run| run.stage == "shipped")
+    })
+    .await;
+    let run = rig.store().get(&careful_id).expect("the run");
+    assert_eq!(run.stage, "shipped");
+    assert!(run.verdicts.iter().any(|verdict| verdict.is_person()));
+}
+
+/// Issue #784: a manual `advance` through the workflow RPC cannot jump to a
+/// stage the declared transitions do not allow on the run's path, while a
+/// declared path-modified transition is still taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_advance_cannot_jump_to_an_undeclared_path_transition() {
+    const STRICT_YAML: &str = "\
+title: Strict
+entry: draft
+terminal: shipped
+mergeMode: auto
+stages: [draft, review, fix, shipped]
+paths:
+  - name: full
+    entry: draft
+    stages: [draft, review, fix, shipped]
+  - name: tiny
+    entry: draft
+    stages: [draft, review, fix, shipped]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+  - stage: fix
+    produces: [fix-report]
+loops:
+  - edge: draft-review
+  - edge: review-shipped
+  - edge: review-fix
+  - edge: fix-shipped
+transitions:
+  - { from: draft, on: deliverables, to: review, edge: draft-review }
+  - { from: review, on: advance, to: shipped, edge: review-shipped }
+  - { from: review, on: advance, to: fix, edge: review-fix, path: tiny }
+  - { from: fix, on: deliverables, to: shipped, edge: fix-shipped }
+";
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "strict", STRICT_YAML, "# Strict\n");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "strict",
+            "path": "tiny",
+            "criteria": ["only declared path-aware transitions move the run"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    // `fix` is in the tiny path's stage set, but `draft` declares no transition
+    // to it; the hand advance is refused before anything moves.
+    let refusal = refused(&tools, "advance", json!({ "stage": "fix" })).await;
+    assert!(refusal.contains("declared transition"), "{refusal}");
+    assert!(refusal.contains("fix") && refusal.contains("draft"), "{refusal}");
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "draft");
+
+    let reviewing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    assert_eq!(reviewing["run"]["stage"], "review", "{reviewing}");
+    // The tiny path's `review -> fix` modifier replaces the unqualified
+    // `review -> shipped`, so `shipped` is not a declared move on this path
+    // even though both stages are in the path's stage set.
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "shipped", "edge": "review-shipped" }),
+    )
+    .await;
+    assert!(refusal.contains("declared transition"), "{refusal}");
+    assert!(refusal.contains("fix"), "{refusal}");
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "review");
+
+    // The declared tiny transition still moves it: the reviewer's advance takes
+    // `review -> fix` on `review-fix`.
+    rig_verdict(&rig, &run_id, "advance", "fix the finding").await;
+    rig.wait_for("the declared tiny advance to fix", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage == "fix")
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "fix");
+    assert_eq!(run.loop_count("review-fix"), 1);
+}

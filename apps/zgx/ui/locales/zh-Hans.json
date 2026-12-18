@@ -875,7 +875,10 @@
       "approval": "批准",
       "close": "关闭而不回答",
       "close_esc": "关闭而不回答 · Esc",
-      "multi": "选择一个或多个选项。"
+      "multi": "选择一个或多个选项。",
+      "pending": "{approvals} 件批准 · {questions} 个问题",
+      "prev": "上一个请求",
+      "next": "下一个请求"
     },
     "composer_cargo": {
       "remove": "移除 {name}",
@@ -2166,7 +2169,7 @@
       },
       "website": {
         "label": "网站",
-        "terms": "网站 主页 zeron.sh home page"
+        "terms": "网站 主页 github.com/crcrworks/crosspond home page"
       },
       "copy_version": {
         "label": "拷贝版本信息",
@@ -3582,6 +3585,7 @@
     "ran": "已运行",
     "deleted": "已删除",
     "waiting": "等待中",
+    "due_now": "即将运行",
     "in": "{age}后",
     "blocked_why": "受阻：引擎重启后仍在准备，准备好之前不会触发。",
     "held_why": "你不在时暂挂。你下次说话后它会继续。",
@@ -3606,7 +3610,8 @@
       "last_run": "上次运行",
       "run_ran": "已运行",
       "run_failed": "失败",
-      "no_runs": "还没运行过"
+      "no_runs": "还没运行过",
+      "next_due_now": "{at}（即将运行）"
     },
     "card": {
       "made": "{name} 会唤醒 {bot}",

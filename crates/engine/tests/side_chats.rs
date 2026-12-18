@@ -470,6 +470,7 @@ async fn a_fork_settles_the_running_subagent_chips_it_copies() {
                         prefill: None,
                         multiline: false,
                         multi_select: false,
+                        ..Default::default()
                     }],
                     resolved: false,
                     answers: None,
