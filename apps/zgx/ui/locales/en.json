@@ -511,7 +511,19 @@
       "bot_thread": "{name}’s thread",
       "tabs": "Sidebar sections",
       "tab_bots": "Bots",
-      "tab_chats": "Chats"
+      "tab_chats": "Chats",
+      "switcher": {
+        "title": "Devices",
+        "heading": "Computers",
+        "loading": "Loading computers…",
+        "failed": "Couldn't load computers",
+        "failed_description": "Check that Crosspond is running, then try again.",
+        "empty": "No paired computers",
+        "empty_description": "This computer is the host. Pair another in Settings → Devices.",
+        "waiting": "Switches wait for a host of your own",
+        "waiting_description": "A switch is saved and takes effect once this computer works as a viewer.",
+        "manage": "Devices…"
+      }
     },
     "git": {
       "pull_request": "Pull request",
