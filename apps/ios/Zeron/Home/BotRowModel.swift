@@ -112,7 +112,7 @@ struct BotChildRowVM: Hashable {
     var stateLabel: String { state.label }
 
     /// How many children are drawn before the rest fold under "N more".
-    static let shownWhenCollapsed = 3
+    static let shownWhenCollapsed = 5
 }
 
 /// One synced chat as the bot tree classifies it, from the fields

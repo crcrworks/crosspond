@@ -81,9 +81,9 @@ user-facing chats hang under it:
   `is_bot_child_thread` row is never a row at all (ADR 0043): it stays visible
   through the bot's row count and the bot's own surfaces.
 - Children sort by `lastActivity` descending, id as the tiebreak — the same
-  rule the Chats list uses. Four or more fold to the first three plus a
+  rule the Chats list uses. Six or more fold to the first five plus a
   "＋ N more" row, which opens that bot's branch for the process; fewer than
-  four show whole.
+  six show whole.
 - An offline host's child rows dim to 50%, say `Offline`, and carry no count:
   the phone does not claim live state it cannot verify.
 - Every bot-owned chat (`is_bot_conversation`, `is_bot_user_chat`,
