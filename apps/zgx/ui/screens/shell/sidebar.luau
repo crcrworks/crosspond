@@ -1281,6 +1281,10 @@ M.chats = ui.state("shell_sidebar_chats", {} :: { string })
 -- (Whether the bots' section is open. The sidebar's own title toggles it, so
 -- it is kept here, as its folds are, and read back by the step above.)
 M.bots_open = ui.state("shell_sidebar_bots_open", true)
+-- (Which sidebar tab — Bots or Chats — is chosen, for this window (a reload
+-- keeps it); nil until the person picks one, so it opens on Bots while there
+-- are bots and the tab bar is there, else on Chats. Issue #748.)
+M.tab = ui.state("shell_sidebar_tab", nil :: string?)
 -- `order` with the bots' chats in front of it, as the sidebar draws them (its
 -- section stands above the list's): the chats ⌃Tab and ⌃⇧Tab step through.
 ui.effect(function()
@@ -2199,6 +2203,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		-- (Its section's fold, kept here so the step above knows whether its
 		-- rows are the person's to reach.)
 		bots_open = if props.island then nil else M.bots_open,
+		tab = if props.island then nil else M.tab,
 		-- (A bot row dragged among the bots, issue #697: the new order kept on
 		-- this device. The sidebar hides the chat trees while it drags.)
 		on_bots_reorder = if props.island

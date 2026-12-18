@@ -508,7 +508,10 @@
       "activity": "Chat",
       "working": "Working",
       "asleep": "Asleep",
-      "bot_thread": "{name}’s thread"
+      "bot_thread": "{name}’s thread",
+      "tabs": "Sidebar sections",
+      "tab_bots": "Bots",
+      "tab_chats": "Chats"
     },
     "git": {
       "pull_request": "Pull request",

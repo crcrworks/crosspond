@@ -55,6 +55,7 @@ local locale = require("@self/locale")
 -- A session's row, its corner, its group's header and pager: shared with
 -- every other list of sessions (the panel home's).
 local SessionRow = require("@self/session_row")
+local Segmented = require("@self/segmented")
 -- (A prop read as it stands, whichever of a value, a state or a function it
 -- is: `control.value`.)
 local control = require("@self/control")
@@ -276,6 +277,11 @@ export type Props = {
 	-- title is pressed, so it knows whether they are part of the chats a
 	-- step goes through (issue #479).
 	bots_open: State<boolean>?,
+	-- Which sidebar tab is chosen ("bots" or "chats"), kept by the caller
+	-- across reloads; nil, the default (Bots while there are bots, else
+	-- Chats). The tabs are only there while a bot exists, and never on the
+	-- rail: an installation without bots has the ordinary, single list.
+	tab: State<string>?,
 	-- Whether the first nine of those wear their jump's keys (⌘1–⌘9) in
 	-- place of their corner: while ⌘ is held alone (the caller's to say).
 	jump_hints: (() -> boolean)?,
@@ -353,10 +359,10 @@ local MIN_W, MAX_W = 242, 400
 -- A regular session row: two lines (the title's 17, a gap, the detail's 14)
 -- inside a compact row's top and bottom inset.
 local TALL = 46
--- What the bots' viewport leaves the Chat list below it: a section title's
--- height, and no more, while that list is folded or nearly empty; and the
--- least it keeps when the list is full, so the bots take the rest either way.
-local CHAT_LEAST, CHAT_MOST = 64, 160
+-- (Issue #748: Bots and Chats no longer share the column: each tab's list
+-- takes the whole height between the tabs and the foot, and scrolls inside
+-- it. #503's split — bots claiming the rest above a chat floor — gives way to
+-- that; neither list is squeezed by the other.)
 -- A section's title (Pinned, yours, the groups'): a short row over its
 -- sessions.
 local TITLE = 24
@@ -407,11 +413,29 @@ end
 local function pressing(sessions: { Session }): status.Kind?
 	local best: status.Kind? = nil
 	for _, s in sessions do
-		if s.status and (best == nil or URGENCY[s.status] < URGENCY[best :: string]) then
-			best = s.status
+		local kind = s.status
+		if kind and (best == nil or (URGENCY[kind] or 99) < (URGENCY[best] or 99)) then
+			best = kind
 		end
 	end
 	return best
+end
+-- The more pressing of two states (nil: neither), by the sidebar's own
+-- URGENCY order: approval > input > failed > … (a tab's badge, issue #748).
+local function pressing_of(best: status.Kind?, kind: status.Kind?): status.Kind?
+	if kind == nil then
+		return best
+	end
+	if best == nil or (URGENCY[kind] or 99) < (URGENCY[best] or 99) then
+		return kind
+	end
+	return best
+end
+-- A Live list of bots, as a plain table (the prop may be a computed, a
+-- state or a list).
+local function listed_bots(bots: any): { any }
+	local v = control.value(bots)
+	return if type(v) == "table" then v :: { any } else {}
 end
 
 local function list_gap(): number
@@ -433,15 +457,14 @@ local corner = SessionRow.corner_button
 -- while it is held; the new order goes to the shell to keep.)
 local function BotsSection(
 	props: Props,
-	body_ref: any,
-	chats_ref: any,
+	bot_list: State<{ any }>,
 	selected: State<string?>,
 	compact: State<boolean>,
-	total: () -> number,
+	choose_bots: () -> (),
+	hidden: () -> boolean,
 	expanded: State<{ [string]: boolean }>,
 	wiring: { [string]: any }
 ): Node
-	local bots = props.bots :: any
 	local bots_open: State<boolean> = props.bots_open or ui.use_state(true)
 	-- (A bot row being dragged among the bots, issue #697: the chat trees
 	-- hide while it is held, and its viewport keeps its height so a drop
@@ -455,50 +478,22 @@ local function BotsSection(
 		slot = ui.use_state(nil :: number?),
 		refs = {} :: { [string]: any },
 	}
-	-- The list itself, as a plain table: read once, here, so that the rows
-	-- below never see the prop's own shape. The shell hands in a computed
-	-- (a state userdata, which a `for … in` over is an error, not a list),
-	-- and the same prop may be a state or a plain list (`control.Live`).
-	local function listed_bots(): { any }
-		local v = control.value(bots)
-		return if type(v) == "table" then v :: { any } else {}
-	end
-	-- (A computed: the rows follow the list as it changes in place.)
-	local bot_list = ui.computed(listed_bots)
 	local bots_scroll_ref = ui.ref()
-	local bots_list_ref = ui.ref()
-	-- (The most the bots' viewport may take: all the room down to the Chat
--- section's foot, less what that list needs. #sidebar grows to that foot
--- however the space is split, so its foot stays put while its top follows
--- the bots; only the foot is read.)
-	local function bots_most(): number
-		local h = body_ref.height
-		local below_h = chats_ref.height
-		local view = bots_scroll_ref:peek()
-		local below = chats_ref:peek()
-		if view and view.y and below and below.y and below_h and below_h > 0 then
-			local room = below.y + below_h - view.y
-			local reserve = math.clamp(total(), CHAT_LEAST, CHAT_MOST)
-			return math.max(0, math.floor(room - reserve))
-		end
-		-- (The first frame, before either is measured: the old share, so
-		-- nothing jumps as they settle.)
-		if h and h > 0 then
-			return math.max(96, math.floor(h * 0.45))
-		end
-		return 240
-	end
-	local function bots_height(): number
+	-- (The viewport fills the tab's room and scrolls inside it; while a bot
+	-- is held its height stays as it was, so the trees closing does not pull
+	-- the drop zone up under the pointer.)
+	local function bots_height(): number?
 		local held = if bots_drag.id:get() ~= nil then bots_drag.held:get() else 0
-		if held > 0 then
-			return held
+		return if held > 0 then held else nil
+	end
+	local function viewport_height(): number
+		local h = bots_scroll_ref.height
+		if h and h > 0 then
+			return math.floor(h)
 		end
-		local limit = bots_most()
-		local content = bots_list_ref.height
-		if content and content > 0 then
-			return math.min(math.ceil(content), limit)
-		end
-		return limit
+		local el = bots_scroll_ref:peek()
+		local box = el and el.height
+		return if box and box > 0 then math.floor(box) else 0
 	end
 	-- (The slot a held bot would land in now, unless that's where it
 	-- already stands: where the insert line stands while it is dragged
@@ -564,6 +559,7 @@ local function BotsSection(
 			end,
 			on_click = if props.on_bot
 				then function()
+					choose_bots();
 					(props.on_bot :: any)(cur())
 				end
 				else nil,
@@ -572,10 +568,16 @@ local function BotsSection(
 			end,
 			on_new_chat = if props.on_new_bot_chat
 				then function()
+					choose_bots();
 					(props.on_new_bot_chat :: any)(cur())
 				end
 				else nil,
-			on_chat = props.on_bot_chat,
+			on_chat = if props.on_bot_chat
+				then function(c: any)
+					choose_bots();
+					(props.on_bot_chat :: any)(c)
+				end
+				else nil,
 			-- (A chat of it takes the Chat section's own menu, by id: one
 			-- menu for every chat, wherever its row stands, issue #224.)
 			menu = props.menu,
@@ -615,7 +617,7 @@ local function BotsSection(
 				if props.on_bots_reorder == nil then
 					return nil
 				end
-				bots_drag.held:set(bots_height())
+				bots_drag.held:set(viewport_height())
 				bots_drag.id:set(b.id)
 				bots_drag.slot:set(nil)
 				return { bot = b.id }
@@ -674,8 +676,10 @@ local function BotsSection(
 	return ui.column {
 		id = "sidebar-bots",
 		w_full = true,
+		grow = 1,
 		shrink = 1,
 		min_h = 0,
+		hidden = hidden,
 		gap = "$zeron.list.gap",
 		ui.show(function(): boolean
 			return #bot_list:get() > 0
@@ -697,10 +701,10 @@ local function BotsSection(
 			id = "sidebar-bots-scroll",
 			ref = bots_scroll_ref,
 			w_full = true,
+			grow = 1,
 			h = bots_height,
 			shrink = 1,
 			min_h = 0,
-			max_h = bots_most,
 			-- (Deep enough that a row at either edge reads as continuing past
 			-- it, not cut: nearly two rows (30 pt each, plus the 2 pt list
 			-- gap), so the band covers the last row's words, not only the
@@ -754,7 +758,6 @@ local function BotsSection(
 				bots_drag.slot:set(nil)
 			end,
 			ui.column {
-				ref = bots_list_ref,
 				w_full = true,
 				shrink = 0,
 				gap = "$zeron.list.gap",
@@ -773,6 +776,204 @@ local function BotsSection(
 				end, insert_line("bot-insert-end")),
 			},
 		}),
+	}
+end
+
+-- The sidebar's Bots / Chats tabs (issue #748): which side shows, the
+-- automatic move to a chat's side when a chat is opened from elsewhere, and
+-- each side's unread / state badge while it is not the one showing. Kept out
+-- of the sidebar's own function so its locals stay within Luau's limit; the
+-- sidebar keeps only what it builds and the three predicates it asks.
+local function SidebarTabs(
+	props: Props,
+	index: any,
+	selected: State<string?>,
+	is_island: boolean
+): { [string]: any }
+	local bot_list = ui.computed(function(): { any }
+		return listed_bots(props.bots)
+	end)
+	-- Which tab the sidebar shows: "bots" or "chats", stored by the caller
+	-- when it keeps it; unset, Bots while there are bots, else Chats. Without
+	-- a bot there are no tabs at all: the ordinary sidebar shows the chat
+	-- list alone, with no empty Bots side to wander into. The rail (island)
+	-- has no room for tabs and keeps showing only the chat list.
+	local tab_state: State<string?> = props.tab or ui.use_state(nil :: string?)
+	local function tab_choice(): string
+		local chosen = tab_state:get()
+		if chosen == "bots" or chosen == "chats" then
+			return chosen
+		end
+		return if #bot_list:get() > 0 and not is_island then "bots" else "chats"
+	end
+	local function tab_choice_peek(): string
+		local chosen = tab_state:peek()
+		if chosen == "bots" or chosen == "chats" then
+			return chosen
+		end
+		return if #bot_list:peek() > 0 and not is_island then "bots" else "chats"
+	end
+	local tab_view: any = {
+		get = function(_: any): string
+			return tab_choice()
+		end,
+		peek = function(_: any): string
+			return tab_choice_peek()
+		end,
+		set = function(_: any, v: string)
+			tab_state:set(v)
+		end,
+	}
+	-- (A chat opened from search, a deep link or any other route that does not
+	-- click its row moves the sidebar to its side's tab; a bot chat to Bots,
+	-- an ordinary one to Chats. The first run only syncs the selection, so a
+	-- reload keeps the tab the person left chosen; selecting the chat already
+	-- open does nothing, and switching tabs by hand does not move it back.)
+	local seen_selected = selected:peek()
+	local function choose_bots()
+		tab_state:set("bots")
+	end
+	ui.effect(function()
+		local id = selected:get()
+		if id == seen_selected then
+			return
+		end
+		seen_selected = id
+		if id == nil then
+			return
+		end
+		for _, b in bot_list:peek() do
+			if b.conversation == id then
+				tab_state:set("bots")
+				return
+			end
+			for _, c in b.chats or {} do
+				if c.id == id then
+					tab_state:set("bots")
+					return
+				end
+			end
+		end
+		-- (An ordinary chat takes the Chats side; a chat not yet listed anywhere
+		-- — an empty bot chat made by a Dashboard's `+`, a new chat still on its
+		-- way — leaves the tab where it is: clicking a bot's row or its chat
+		-- already moves to Bots.)
+		local ix = index:peek()
+		if ix.by_id[id] ~= nil or ix.archived[id] ~= nil then
+			tab_state:set("chats")
+		end
+	end)
+	-- What each side says while it is not the one showing: its unread total
+	-- (every row's count added up) and its most pressing state, in the
+	-- sidebar's URGENCY order (approval > input > failed > …). A row running
+	-- threads is working, even when its own state is at rest.
+	type TabBadge = { unread: number, status: status.Kind? }
+	local function add_badge(seen: { [string]: boolean }, unread: number, best: status.Kind?, s: any): (number, status.Kind?)
+		if s.id ~= nil then
+			if seen[s.id] then
+				return unread, best
+			end
+			seen[s.id] = true
+		end
+		best = pressing_of(best, s.status)
+		if (tonumber(s.subagents) or 0) > 0 then
+			best = pressing_of(best, "working")
+		end
+		return unread + (tonumber(s.unread) or 0), best
+	end
+	local bot_badge = ui.computed(function(): TabBadge
+		local unread, best = 0, nil :: status.Kind?
+		local seen: { [string]: boolean } = {}
+		for _, b in bot_list:get() do
+			best = pressing_of(best, b.status)
+			-- (A bot's chats carry its states, unread counts and running threads;
+			-- the bot row itself has no counts of its own — issue #575.)
+			for _, c in b.chats or {} do
+				unread, best = add_badge(seen, unread, best, c)
+			end
+		end
+		return { unread = unread, status = best }
+	end)
+	local chat_badge = ui.computed(function(): TabBadge
+		local unread, best = 0, nil :: status.Kind?
+		local seen: { [string]: boolean } = {}
+		local ix = index:get()
+		for _, s in ix.everything do
+			unread, best = add_badge(seen, unread, best, s)
+		end
+		for _, id in ix.pinned_ids do
+			local s = ix.by_id[id]
+			if s then
+				unread, best = add_badge(seen, unread, best, s)
+			end
+		end
+		return { unread = unread, status = best }
+	end)
+	-- A tab's trailing marks: its state's dot (the sidebar row's hue and
+	-- pulse, its long name a tooltip) and its unread count in the accent
+	-- pill, only while each has something to say.
+	local function tab_trail(badge_state: any, which: string): Node
+		local function away(): boolean
+			return tab_choice() ~= which
+		end
+		local function has_any(): boolean
+			local b = badge_state:get()
+			return away() and (b.unread > 0 or b.status ~= nil)
+		end
+		return ui.show(has_any, ui.row {
+			shrink = 0,
+			items = "center",
+			gap = "$zeron.space.tight",
+			ui.presence(function(): string?
+				local kind = if away() then badge_state:get().status else nil
+				return kind or nil
+			end, function(kind: string): Node
+				local k = status.KINDS[kind :: status.Kind]
+				return ui.div {
+					class = `sidebar-tab-{which}-state`,
+					shrink = 0,
+					w = 16,
+					h = 16,
+					items = "center",
+					justify = "center",
+					label = k.long,
+					tooltip = k.long,
+					status.StatusDot { kind = kind :: status.Kind, size = 6 },
+				}
+			end),
+			ui.show(function(): boolean
+				return away() and badge_state:get().unread > 0
+			end, SessionRow.unread(function(): number
+				return badge_state:get().unread
+			end)),
+		})
+	end
+	local bar: Node = Segmented {
+		id = "sidebar-tabs",
+		value = tab_view,
+		fill = true,
+		label = locale.t("ds.sidebar.tabs"),
+		options = {
+			{ value = "bots", label = locale.t("ds.sidebar.tab_bots"), trail = tab_trail(bot_badge, "bots") },
+			{ value = "chats", label = locale.t("ds.sidebar.tab_chats"), trail = tab_trail(chat_badge, "chats") },
+		},
+	}
+	local function bar_shown(): boolean
+		return not is_island and #bot_list:get() > 0
+	end
+	local function bots_shown(): boolean
+		return bar_shown() and tab_choice() == "bots"
+	end
+	local function chats_shown(): boolean
+		return not bots_shown()
+	end
+	return {
+		bar = bar,
+		bar_shown = bar_shown,
+		bots_shown = bots_shown,
+		chats_shown = chats_shown,
+		choose_bots = choose_bots,
+		bot_list = bot_list,
 	}
 end
 
@@ -5634,10 +5835,9 @@ fn layer(input:LayerInput)->vec4<f32> {
 	-- (ds/motion `content`), as the panel's does.)
 	local body_el: any = nil
 	local body_ref = ui.ref()
-	-- (The Chat list's region: the bots' viewport leaves it its share, read
-	-- from where it ends rather than from its top, which the bots' own height
-	-- moves.)
-	local chats_ref = ui.ref()
+	-- The tabs (Bots / Chats, issue #748), their badges, and the rule that a
+	-- chat opened elsewhere brings its side forward.
+	local tabs = SidebarTabs(props, index, selected, is_island)
 	if not is_island then
 		local folded_was = collapsed:peek()
 		ui.effect(function()
@@ -5670,13 +5870,17 @@ fn layer(input:LayerInput)->vec4<f32> {
 		gap = "$space.2",
 		top,
 	}
-	-- The bots, above the person's sessions: one row each, its own section, a
-	-- click opening the bot's conversation (a bot is where its work is talked
-	-- about, not a second surface). The rail shows none of it: a bot's row is
-	-- its name, its state and its running threads, none of which an icon says.
+	-- The tabs, only while there are bots and never on the rail.
 	if props.bots and not is_island then
-		table.insert(body, BotsSection(props, body_ref, chats_ref, selected, compact, function(): number
-			return list_total
+		table.insert(body, ui.show(tabs.bar_shown, tabs.bar))
+	end
+	-- The bots' tab: one row a bot, its own section, a click opening the
+	-- bot's conversation (a bot is where its work is talked about, not a
+	-- second surface). The rail shows none of it: a bot's row is its name,
+	-- its state and its running threads, none of which an icon says.
+	if props.bots and not is_island then
+		table.insert(body, BotsSection(props, tabs.bot_list, selected, compact, tabs.choose_bots, function(): boolean
+			return not tabs.bots_shown()
 		end, expanded, {
 			marked = marked,
 			mark_through = mark_through,
@@ -5698,14 +5902,17 @@ fn layer(input:LayerInput)->vec4<f32> {
 		}))
 	end
 	if props.notice then
-		table.insert(body, props.notice)
+		table.insert(body, ui.show(tabs.chats_shown, props.notice))
 	end
-	-- (The list's region: what plugins place in the sidebar by, and its
-	-- sessions, in order, under them.)
+	-- (The Chats tab's list: what plugins place in the sidebar by, and its
+	-- sessions, in order, under them. It fills the sidebar's middle on its
+	-- own as the Bots tab's viewport does, each scrolling inside its height.)
 	table.insert(body, ui.column {
 		id = if is_island then nil else "sidebar",
-		ref = if is_island then nil else chats_ref,
 		provide = { sessions = order },
+		hidden = function(): boolean
+			return not tabs.chats_shown()
+		end,
 		w_full = true,
 		grow = 1,
 		min_h = 0,
