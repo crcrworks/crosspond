@@ -16,7 +16,7 @@ use zeron_proto::{
 };
 
 use crate::EngineError;
-use crate::doc_host::DocHost;
+use crate::doc_host::{DocHost, WeakDocHost};
 use crate::registry::HarnessRegistry;
 use crate::repos::Repos;
 use crate::workspace_host::WorkspaceHost;
@@ -33,7 +33,11 @@ struct Inner {
     workspace: WorkspaceHost,
     registry: Arc<HarnessRegistry>,
     repos: Repos,
-    doc_host: Option<DocHost>,
+    // Weak: the generator lives inside the sessions engine, which the doc
+    // host references back — a strong hold kept a shut-down engine's whole
+    // graph alive (the restart-hook retirement test). A gone host just
+    // means titling runs without transcript context.
+    doc_host: Option<WeakDocHost>,
     in_flight: Mutex<HashSet<String>>,
     /// Last user-message id whose title work already completed, so the
     /// first-output and Done-time calls in one turn do not title it twice.
@@ -54,7 +58,7 @@ impl TitleGenerator {
         workspace: WorkspaceHost,
         registry: Arc<HarnessRegistry>,
         repos: Repos,
-        doc_host: Option<DocHost>,
+        doc_host: Option<WeakDocHost>,
     ) -> Self {
         Self {
             inner: Arc::new(Inner {
@@ -76,7 +80,7 @@ impl TitleGenerator {
             inner.workspace.clone(),
             inner.registry.clone(),
             inner.repos.clone(),
-            Some(doc_host),
+            Some(doc_host.downgrade()),
         )
     }
 
@@ -279,6 +283,7 @@ impl TitleGenerator {
             .inner
             .doc_host
             .as_ref()
+            .and_then(|host| host.upgrade())
             .and_then(|host| host.open_local(chat_id).ok())
             .and_then(|handle| handle.doc().read_entries().ok())
             .map(join_continuation_entries)
