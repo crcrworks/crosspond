@@ -32,6 +32,25 @@ test("the bot's message shows a chip per thread its turn started, and the prompt
 	expect(app:error()).to_be(nil)
 end)
 
+-- Remote doc sync can deliver the streaming entry before the later commit
+-- that stamps its `answers`; a row built from the first frame must still draw
+-- the chips once the answers land (the capture leak of issue #400's class).
+test("a reply whose answers arrive after its row was built still shows its chips", function()
+	local app = mount("chat_fixture.luau")
+	app:resize(1200, 800)
+	app:command("thread_chips_answers_late")
+	app:command("go_s2")
+	app:frames(30)
+	app:command("thread_chips")
+	app:frames(30)
+	expect(app:count(".message-assistant >> .message-thread-chip")).to_be(0)
+	app:command("thread_chips_answers_land")
+	app:frames(30)
+	expect(app:count(".message-assistant >> .message-thread-chip")).to_be(3)
+	expect(app:has('.message-assistant >> role:button "Open thread Audit the parser\'s fuzz targets"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a turn the bot wrote twice keeps the chips under its first reply", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(1200, 800)

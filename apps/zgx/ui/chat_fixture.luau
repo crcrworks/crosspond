@@ -417,6 +417,34 @@ do
 			require("@account/bot_threads").seed("s2", threads_of_x1("running", 0))
 		end,
 	}
+	-- A reply whose `answers` lands after its row was already built: the
+	-- engine writes the streaming entry first and stamps the prompt it answers
+	-- in a later commit, which a remote viewer's doc sync can deliver apart
+	-- (issue #418's row-capture class).
+	ui.command {
+		id = "thread_chips_answers_late",
+		title = "The reply row is made before its answers arrive",
+		run = function()
+			local row = table.clone(TRANSCRIPTS.s2[2])
+			row.answers = nil
+			TRANSCRIPTS.s2[2] = row
+		end,
+	}
+	ui.command {
+		id = "thread_chips_answers_land",
+		title = "The reply's answers arrive after its row was built",
+		run = function()
+			local list = table.clone(store.messages:peek())
+			for i, m in list do
+				if m.id == "x2" then
+					local row = table.clone(m)
+					row.answers = "x1"
+					list[i] = row
+				end
+			end
+			store.messages:set(list)
+		end,
+	}
 	ui.command {
 		id = "thread_chips_settle",
 		title = "The prompt's working thread settles",
