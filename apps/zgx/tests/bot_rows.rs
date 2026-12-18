@@ -105,10 +105,13 @@ fn the_bots_there_at_start_are_rows_in_the_bots_section() {
         assert!(at.y >= section.y - 1., "{name}'s row {at:?} is not in {section:?}");
         assert!(at.y + at.height <= section.y + section.height + 1., "{name}'s row {at:?} left {section:?}");
     }
-    // (Above the person's own sessions: the sidebar's list is its own node.)
-    let list = app.bounds("#shell-sidebar >> #sidebar");
+    // (Under the Bots / Chats tabs, which own the sidebar's top; issue #748.)
+    let tabs = app.bounds("#shell-sidebar >> #sidebar-tabs");
     let umi = row(&mut app, "Umi").expect("Umi's row");
-    assert!(umi.y + umi.height <= list.y, "the bots sit above the sessions: {umi:?} vs {list:?}");
+    assert!(
+        umi.y >= tabs.y + tabs.height,
+        "the bots sit under the tabs: {umi:?} vs {tabs:?}"
+    );
 }
 
 #[test]
@@ -509,14 +512,16 @@ fn a_bot_conversation_is_not_a_chat_of_the_activity_list() {
             app.tree()
         );
     }
-    // (The bots' own rows are there, their chats hang under them, and so is
-    // every ordinary chat.)
+    // (The bots' own rows are there and their chats hang under them; the
+    // person's own chats are untouched on the Chats tab.)
     assert!(row(&mut app, "Sora").is_some(), "{}", app.tree());
     assert!(
         app.find(&chat_row_of("bot-sora")).is_some(),
         "the bot's chat is under its row:\n{}",
         app.tree()
     );
+    app.click("#shell-sidebar >> #sidebar-tabs >> role:radio \"Chats\"");
+    app.frames(20);
     assert!(
         app.find(&format!("{sidebar} >> role:button \"Write the docs\"")).is_some(),
         "the person's chats are untouched:\n{}",
@@ -615,7 +620,9 @@ fn a_bot_rows_chats_say_how_many_messages_wait_unread() {
         "past 99 the pill says 99+, as every count does:\n{}",
         app.tree()
     );
-    // (The person's own chat row carries its count too.)
+    // (The person's own chat row carries its count too, on the Chats tab.)
+    app.click("#shell-sidebar >> #sidebar-tabs >> role:radio \"Chats\"");
+    app.frames(20);
     assert!(
         app.find("#shell-sidebar >> role:button \"Fix the build\" >> \"3 unread messages\" >> \"3\"").is_some(),
         "a chat's unread count:\n{}",

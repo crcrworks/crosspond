@@ -309,9 +309,11 @@ pub struct Chat {
     /// taken to belong to the chat's configured harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_session_harness: Option<String>,
-    /// The space this chat belongs to. Invariant: `Some` for every UI-created
-    /// chat; rows with a missing/dangling space id are not rendered (the host
-    /// device's repair sweep deletes its own danglers).
+    /// The `Space` this chat works in (a project folder on a device), when it
+    /// works in one. `None` for a projectless session (its own scratch folder
+    /// or a legacy `~`), a bot-home chat, and a row whose space has gone: views
+    /// do not render a dangling space id, and the hosting device's repair sweep
+    /// deletes its own danglers (ADR 0089).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space_id: Option<String>,
     /// Synced LWW seen marker — compared against `last_message_at` to derive
@@ -371,9 +373,13 @@ pub struct Chat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sleep: Option<ChatSleep>,
     /// The bot whose conversation this chat is, when it is one: a bot's
-    /// persistent main conversation, or a thread the bot spawned. Absent on
-    /// every chat a person starts themselves, and on rows written before
-    /// bots existed (all read as the person's own).
+    /// persistent main conversation, or a thread the bot spawned. `None`
+    /// defines a **plain session** ([`Chat::is_plain_session`]): it uses only
+    /// its workspace (a `Space` or projectless folder) and its [`ChatConfig`],
+    /// and inherits no bot home, memory, instructions, subbot/role, or bot
+    /// ledger (ADR 0089). Absent on every chat a person starts themselves, and
+    /// on rows written before bots existed — those stay plain sessions with no
+    /// rewrite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
     /// What a bot's chat is to its bot: a user-facing conversation the
@@ -1001,6 +1007,21 @@ impl Chat {
         self.room_gen.unwrap_or(1) >= 2
     }
 
+    /// Whether this chat is a **plain workspace session**: no bot owns it
+    /// (`bot_id = None`), so it runs with only its workspace (a project
+    /// `Space`, its own scratch folder, or a legacy `~`) and its [`ChatConfig`]
+    /// — no bot home, memory, instructions, role/subbot, or bot ledger
+    /// (ADR 0089). Rows written before bots existed are plain sessions without
+    /// any migration.
+    pub fn is_plain_session(&self) -> bool {
+        self.bot_id.is_none()
+    }
+
+    /// Whether a bot owns this chat (its conversation or a thread it started).
+    pub fn is_bot_chat(&self) -> bool {
+        !self.is_plain_session()
+    }
+
     /// Whether this chat is a user-facing conversation of the bot it belongs
     /// to, rather than an execution thread it started.
     ///
@@ -1010,7 +1031,7 @@ impl Chat {
     /// conversation still reads as a chat. A chat with no `bot_id` is nobody's
     /// conversation — the person's own.
     pub fn is_bot_user_chat(&self, main_conversation: Option<&str>) -> bool {
-        if self.bot_id.is_none() {
+        if self.is_plain_session() {
             return false;
         }
         match self.bot_chat_kind {
@@ -2798,6 +2819,41 @@ mod tests {
             serde_json::to_value(&legacy).unwrap().get("botChatKind"),
             None
         );
+    }
+
+    /// Issue #747 / ADR 0089: a row with no `botId` — including one written
+    /// before bots existed, with neither `spaceId` nor `botChatKind` — is a
+    /// plain workspace session, never a broken or unfinished bot chat.
+    #[test]
+    fn a_chat_without_a_bot_reads_as_a_plain_workspace_session() {
+        let plain: Chat = serde_json::from_value(serde_json::json!({
+            "id": "chat-plain",
+            "deviceId": "mac",
+            "title": "Notes",
+            "archived": false,
+            "createdAt": "2026-10-19T12:00:00Z"
+        }))
+        .unwrap();
+        assert!(plain.is_plain_session());
+        assert!(!plain.is_bot_chat());
+        assert!(!plain.is_bot_user_chat(None));
+        assert!(!plain.is_bot_user_chat(Some("chat-plain")));
+        assert_eq!(plain.bot_id, None);
+        assert_eq!(plain.space_id, None, "projectless plain session");
+
+        let in_space: Chat = serde_json::from_value(serde_json::json!({
+            "id": "chat-space",
+            "deviceId": "mac",
+            "title": "Fix the build",
+            "archived": false,
+            "spaceId": "pond-space",
+            "createdAt": "2026-10-19T12:00:00Z"
+        }))
+        .unwrap();
+        assert!(in_space.is_plain_session());
+        assert_eq!(in_space.space_id.as_deref(), Some("pond-space"));
+        // Nothing bot-shaped is needed on disk or in the row.
+        assert_eq!(in_space.bot_chat_kind, None);
     }
 
     #[test]

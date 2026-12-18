@@ -45,11 +45,22 @@ local function ordered(): any
 	return app
 end
 
-local function many_bot_chats(): any
+local function collapsed_many_bot_chats(): any
 	local app = mount("shell_fixture.luau")
 	app:resize(1200, 560)
 	app:frames(30)
 	app:command("fixture.bot_many_chats")
+	app:frames(30)
+	return app
+end
+
+local function many_bot_chats(): any
+	local app = collapsed_many_bot_chats()
+	-- (Its first five show, the rest fold under "Show 36 more" (issue #797):
+	-- opened here for the scroll tests, which need the whole tall tree.)
+	app:scroll("#sidebar-bots-scroll", 10000)
+	app:frames(10)
+	app:click("#bot-more-umi")
 	app:frames(30)
 	return app
 end
@@ -97,6 +108,11 @@ local function labels(app: any): string
 		table.insert(out, r.label)
 	end
 	return table.concat(out, ",")
+end
+
+local function tab(app: any, name: string)
+	app:click(`#sidebar-tabs >> role:radio "{name}"`)
+	app:frames(30)
 end
 
 -- A node's box, from its tree line: x, y, w, h.
@@ -163,34 +179,70 @@ test("a bot's row carries its chats, and no thread is a row of the tree", functi
 	expect(app:error()).to_be(nil)
 end)
 
+test("a bot's chats fold after five, with Show N more, Show less and the keyboard step in step", function()
+	local app = collapsed_many_bot_chats()
+	app:resize(1200, 1000)
+	app:frames(30)
+	-- (The newest five (issue #797): the rest folded under the pager.)
+	expect(app:has("#bot-chat-bot-umi")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-4")).to_be(true)
+	expect(app:has("#bot-chat-bot-umi-5")).to_be(false)
+	expect(app:has("#bot-chat-bot-umi-40")).to_be(false)
+	expect(app:has('#bot-more-umi >> "Show 36 more"')).to_be(true)
+	-- (The folded chats are not in the ⌃Tab step or the Shift-click picks.)
+	local folded = table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")
+	expect(folded:find("bot-umi-4", 1, true) ~= nil).to_be(true)
+	expect(folded:find("bot-umi-5", 1, true)).to_be(nil)
+	-- (Shown: all of them, with Show less and the fold remembered.)
+	app:click("#bot-more-umi")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-40")).to_be(true)
+	expect(app:has('#bot-more-umi >> "Show less"')).to_be(true)
+	expect(((app:state("shell_sidebar_expanded") :: any) or {})["bot:umi"]).to_be(true)
+	local opened = table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")
+	expect(opened:find("bot-umi-40", 1, true) ~= nil).to_be(true)
+	-- (Folded again: the first five and the pager return.)
+	app:scroll("#sidebar-bots-scroll", 10000)
+	app:frames(10)
+	app:click("#bot-more-umi")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-40")).to_be(false)
+	expect(app:has('#bot-more-umi >> "Show 36 more"')).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a tall bot tree scrolls to its last chat without displacing Chats", function()
 	local app = many_bot_chats()
 	local scroll = box(app, "#sidebar-bots-scroll")
-	local chats = box(app, '#sidebar-content >> role:button "Fix the build"')
-	local chats_before = chats.y
+	local foot = box(app, "#sidebar-foot")
 	local last = box(app, "#bot-chat-bot-umi-40")
 	expect(scroll.h > 0).to_be(true)
-	expect(chats.y >= scroll.y + scroll.h).to_be(true)
+	-- (Bots owns the height between the tabs and the foot: Chats is hidden,
+	-- not stacked beneath it.)
+	expect((string.match(app:tree("#sidebar"), "^[^\n]+") or ""):find(" hidden", 1, true) ~= nil).to_be(true)
+	expect(scroll.y + scroll.h <= foot.y).to_be(true)
 	expect(last.y + last.h > scroll.y + scroll.h).to_be(true)
-	-- Scrolling the actual viewport reaches the bottom row; the Chats section
-	-- stays in the same place instead of being pushed below the window.
+	-- Scrolling the actual viewport reaches the bottom row; the foot stays put.
 	app:scroll("#sidebar-bots-scroll", 10000)
 	app:frames(30)
 	local scrolled = box(app, "#bot-chat-bot-umi-40")
 	expect(scrolled.y + scrolled.h <= scroll.y + scroll.h).to_be(true)
 	expect(scrolled.y >= scroll.y).to_be(true)
 	expect(scrolled.y < last.y).to_be(true)
-	expect(box(app, '#sidebar-content >> role:button "Fix the build"').y).to_be(chats_before)
+	expect(box(app, "#sidebar-foot").y).to_be(foot.y)
+	-- (Chats, one click away, has the same full height for its own list.)
+	tab(app, "Chats")
+	expect(app:has('#sidebar-content >> role:button "Fix the build"')).to_be(true)
+	expect(box(app, "#sidebar").h > 300).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
 
-test("a tall bot tree expands past half the sidebar when Chats needs little room", function()
+test("a tall bot tree expands past half the sidebar", function()
 	local app = many_bot_chats()
 	app:resize(1200, 900)
 	app:frames(30)
 	local scroll = box(app, "#sidebar-bots-scroll")
-	-- With Chats short, Bots claims the spare height down to Chats' reserve
-	-- (>450pt vs the old 45% cap of ~383pt).
+	-- (Issue #748: Bots owns the full height, past the old half or 45% cap.)
 	expect(scroll.h > 450).to_be(true)
 	expect(app:error()).to_be(nil)
 end)
@@ -320,9 +372,11 @@ test("a bot's chats stand on the tree's one indent grid, where a project's sessi
 	-- same offsets a session row's under a project do, at every depth the
 	-- tree is read at (issue #212) — bots with no chat this device has, one
 	-- chat and several (issue #425's Phase 3).)
+	tab(app, "Chats")
 	local session = row(app, "Fix the build")
 	expect(session ~= nil).to_be(true)
 	local want = (session :: Row).lead
+	tab(app, "Bots")
 	-- (A read chat's first mark is its glyph, on the session's lead; the
 	-- unread chat's first mark is now its badge's numeral (issue #728),
 	-- asserted below, so only the read chat is read here.)
@@ -425,10 +479,12 @@ test("a working chat's spinner takes the row's corner, and the unread count besi
 	expect(box(app, '#bot-chat-bot-umi-2 >> ~"2 unread messages"').x).to_be(badge.x)
 	expect(box(app, "#bot-chat-bot-umi-2").x).to_be(row.x)
 	-- (The person's own working row keeps its corner on the same inset: one
-	-- trailing edge for every row of the tree.)
+	-- trailing edge for every row of the tree, seen on the Chats tab.)
+	tab(app, "Chats")
 	local own = box(app, '.session-row >> ~"Fix the build"')
 	local own_corner = box(app, '.session-row >> ~"Working"')
 	expect(own_corner.x + own_corner.w).to_be(own.x + own.w - 8)
+	tab(app, "Bots")
 	-- (Back at rest, it is gone again and nothing has moved.)
 	app:command("fixture.umi_chat_resting")
 	app:frames(30)
@@ -769,11 +825,13 @@ test("a chat of a bot archives from its corner under the pointer, as a chat's ow
 	local inset = chat.x + chat.w - (archive.x + archive.w)
 	-- (The same trailing inset a row of the Chat section keeps under the
 	-- pointer: one archive corner for every row of the sidebar, issue #223.)
+	tab(app, "Chats")
 	app:hover(`{SIDE} >> role:button "Fix the build"`)
 	app:frames(10)
 	local own = box(app, '.session-row >> role:button "Archive"')
 	local own_row = box(app, '.session-row >> ~"Fix the build"')
 	expect(own_row.x + own_row.w - (own.x + own.w)).to_be(inset)
+	tab(app, "Bots")
 	-- (Its spinner's slot is the corner's own 16 points, and the unread count
 	-- in its leading slot stays put as the archive comes: the action stands where the
 	-- state stood, so nothing of the row shifts (issues #222 and #223).)
@@ -892,7 +950,7 @@ test("a bot drag dropped away from the bots restores the tree and keeps the orde
 	-- drag is cancelled and the chat trees come back where they were.)
 	app:drag(
 		'#shell-sidebar >> #sidebar-bots >> role:button "Sora"',
-		'#shell-sidebar >> #sidebar >> role:button "Fix the build"'
+		`{SIDE} >> #sidebar-foot`
 	)
 	app:frames(40)
 	expect(bot_order(app)).to_be("Sora,Umi")

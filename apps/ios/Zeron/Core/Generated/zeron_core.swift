@@ -14365,6 +14365,11 @@ public struct SessionRow: Equatable, Hashable {
      */
     public var botId: String?
     /**
+     * A plain workspace session (`bot_id = None`, ADR 0089): only its
+     * workspace and `ChatConfig`, with no bot home, memory or role.
+     */
+    public var isPlainSession: Bool
+    /**
      * This row is a bot's one main conversation (the default address for
      * automations, notifications and unattributed work).
      */
@@ -14471,6 +14476,10 @@ public struct SessionRow: Equatable, Hashable {
          * rows by this, never by parsing titles or handles out of prose.
          */botId: String?, 
         /**
+         * A plain workspace session (`bot_id = None`, ADR 0089): only its
+         * workspace and `ChatConfig`, with no bot home, memory or role.
+         */isPlainSession: Bool, 
+        /**
          * This row is a bot's one main conversation (the default address for
          * automations, notifications and unattributed work).
          */isBotConversation: Bool, 
@@ -14530,6 +14539,7 @@ public struct SessionRow: Equatable, Hashable {
         self.wokeAtMs = wokeAtMs
         self.waitsOnProcess = waitsOnProcess
         self.botId = botId
+        self.isPlainSession = isPlainSession
         self.isBotConversation = isBotConversation
         self.isBotUserChat = isBotUserChat
         self.isBotChildThread = isBotChildThread
@@ -14594,6 +14604,7 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 wokeAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 waitsOnProcess: FfiConverterBool.read(from: &buf), 
                 botId: FfiConverterOptionString.read(from: &buf), 
+                isPlainSession: FfiConverterBool.read(from: &buf), 
                 isBotConversation: FfiConverterBool.read(from: &buf), 
                 isBotUserChat: FfiConverterBool.read(from: &buf), 
                 isBotChildThread: FfiConverterBool.read(from: &buf), 
@@ -14644,6 +14655,7 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterOptionInt64.write(value.wokeAtMs, into: &buf)
         FfiConverterBool.write(value.waitsOnProcess, into: &buf)
         FfiConverterOptionString.write(value.botId, into: &buf)
+        FfiConverterBool.write(value.isPlainSession, into: &buf)
         FfiConverterBool.write(value.isBotConversation, into: &buf)
         FfiConverterBool.write(value.isBotUserChat, into: &buf)
         FfiConverterBool.write(value.isBotChildThread, into: &buf)
@@ -19973,8 +19985,8 @@ public enum RowKind: Equatable, Hashable {
      */
     case botReply
     /**
-     * A speaker card's header (avatar and bot name/handle), at the top of a
-     * bot turn's card.
+     * A speaker card's header (the bot's wash avatar and name), at the top of
+     * a bot turn's card.
      */
     case speaker
     /**
@@ -22196,6 +22208,12 @@ public enum WidgetKind: Equatable, Hashable {
     case toolStatus(running: Bool, failed: Bool
     )
     /**
+     * A bot's seeded wash avatar (desktop `ds/avatar`): the painter draws the
+     * same three-hue wave face for `seed` (a bot's id, else its name).
+     */
+    case avatar(seed: String
+    )
+    /**
      * A remote image to load into the rect (generated images, attachments).
      */
     case image(reference: String
@@ -22291,38 +22309,41 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
         case 3: return .toolStatus(running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
         )
         
-        case 4: return .image(reference: try FfiConverterString.read(from: &buf)
+        case 4: return .avatar(seed: try FfiConverterString.read(from: &buf)
         )
         
-        case 5: return .working(sinceMs: try FfiConverterOptionInt64.read(from: &buf), streaming: try FfiConverterBool.read(from: &buf)
+        case 5: return .image(reference: try FfiConverterString.read(from: &buf)
         )
         
-        case 6: return .spinner
-        
-        case 7: return .detail(title: try FfiConverterString.read(from: &buf)
+        case 6: return .working(sinceMs: try FfiConverterOptionInt64.read(from: &buf), streaming: try FfiConverterBool.read(from: &buf)
         )
         
-        case 8: return .icon(name: try FfiConverterString.read(from: &buf), color: try FfiConverterTypeColorRole.read(from: &buf)
+        case 7: return .spinner
+        
+        case 8: return .detail(title: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .chevron(expanded: try FfiConverterBool.read(from: &buf)
+        case 9: return .icon(name: try FfiConverterString.read(from: &buf), color: try FfiConverterTypeColorRole.read(from: &buf)
         )
         
-        case 10: return .toolRail(trunkX: try FfiConverterFloat.read(from: &buf), bend: try FfiConverterFloat.read(from: &buf), branchEnd: try FfiConverterFloat.read(from: &buf), rowMid: try FfiConverterFloat.read(from: &buf), tops: try FfiConverterSequenceFloat.read(from: &buf), heights: try FfiConverterSequenceFloat.read(from: &buf)
+        case 10: return .chevron(expanded: try FfiConverterBool.read(from: &buf)
         )
         
-        case 11: return .toolToggle(detail: try FfiConverterUInt64.read(from: &buf), open: try FfiConverterBool.read(from: &buf)
+        case 11: return .toolRail(trunkX: try FfiConverterFloat.read(from: &buf), bend: try FfiConverterFloat.read(from: &buf), branchEnd: try FfiConverterFloat.read(from: &buf), rowMid: try FfiConverterFloat.read(from: &buf), tops: try FfiConverterSequenceFloat.read(from: &buf), heights: try FfiConverterSequenceFloat.read(from: &buf)
         )
         
-        case 12: return .shimmer
-        
-        case 13: return .visual(id: try FfiConverterString.read(from: &buf)
+        case 12: return .toolToggle(detail: try FfiConverterUInt64.read(from: &buf), open: try FfiConverterBool.read(from: &buf)
         )
         
-        case 14: return .action(action: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        case 13: return .shimmer
+        
+        case 14: return .visual(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 15: return .subagent(docId: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
+        case 15: return .action(action: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 16: return .subagent(docId: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -22348,39 +22369,44 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
             FfiConverterBool.write(failed, into: &buf)
             
         
-        case let .image(reference):
+        case let .avatar(seed):
             writeInt(&buf, Int32(4))
+            FfiConverterString.write(seed, into: &buf)
+            
+        
+        case let .image(reference):
+            writeInt(&buf, Int32(5))
             FfiConverterString.write(reference, into: &buf)
             
         
         case let .working(sinceMs,streaming):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(6))
             FfiConverterOptionInt64.write(sinceMs, into: &buf)
             FfiConverterBool.write(streaming, into: &buf)
             
         
         case .spinner:
-            writeInt(&buf, Int32(6))
+            writeInt(&buf, Int32(7))
         
         
         case let .detail(title):
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(8))
             FfiConverterString.write(title, into: &buf)
             
         
         case let .icon(name,color):
-            writeInt(&buf, Int32(8))
+            writeInt(&buf, Int32(9))
             FfiConverterString.write(name, into: &buf)
             FfiConverterTypeColorRole.write(color, into: &buf)
             
         
         case let .chevron(expanded):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(10))
             FfiConverterBool.write(expanded, into: &buf)
             
         
         case let .toolRail(trunkX,bend,branchEnd,rowMid,tops,heights):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(11))
             FfiConverterFloat.write(trunkX, into: &buf)
             FfiConverterFloat.write(bend, into: &buf)
             FfiConverterFloat.write(branchEnd, into: &buf)
@@ -22390,28 +22416,28 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
             
         
         case let .toolToggle(detail,`open`):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(12))
             FfiConverterUInt64.write(detail, into: &buf)
             FfiConverterBool.write(`open`, into: &buf)
             
         
         case .shimmer:
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(13))
         
         
         case let .visual(id):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(id, into: &buf)
             
         
         case let .action(action,label):
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(15))
             FfiConverterString.write(action, into: &buf)
             FfiConverterString.write(label, into: &buf)
             
         
         case let .subagent(docId,title,running,failed):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
             FfiConverterOptionString.write(docId, into: &buf)
             FfiConverterString.write(title, into: &buf)
             FfiConverterBool.write(running, into: &buf)

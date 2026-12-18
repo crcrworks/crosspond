@@ -243,6 +243,10 @@ final class RowView: UIView {
                 view = b
             case let .toolStatus(running, failed):
                 view = ToolStatusView(running: running, failed: failed)
+            case let .avatar(seed):
+                let v = WavesAvatarView()
+                v.configure(id: seed)
+                view = v
             case let .image(reference):
                 let iv = UIImageView()
                 iv.contentMode = .scaleAspectFill

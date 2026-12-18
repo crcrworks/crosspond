@@ -82,6 +82,42 @@ pub fn is_projectless_cwd(cwd: Option<&str>) -> bool {
     cwd.is_none_or(|cwd| is_home_cwd(cwd) || is_scratch_cwd(cwd))
 }
 
+/// Which kind of working folder a chat's stored cwd names, before the host
+/// resolves it. This is the shared workspace classification for plain sessions
+/// and bot chats alike (ADR 0089): the bot overlay only owns [`ChatCwd::BotHome`];
+/// every other chat uses the same projectless/workspace rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatCwd {
+    /// A bot's home or a folder inside it (`~/.zeron/bots/<name>[/…]`), resolved
+    /// beside the scratch root under the host's data dir.
+    BotHome,
+    /// A projectless plain chat's own folder (`~/.zeron/scratch/<date>-<id>`),
+    /// resolved under the host's scratch root.
+    Scratch,
+    /// The host's home (`~`, `~/`, or empty) — a legacy projectless chat.
+    Home,
+    /// An explicit workspace folder: a project's `Space` path, a worktree, or
+    /// any other expanded folder.
+    Folder,
+}
+
+impl ChatCwd {
+    /// Classify a stored chat cwd without touching the filesystem. Order
+    /// matters: a bot home is not a projectless scratch even though both are
+    /// home-relative under the data dir.
+    pub fn of(cwd: &str) -> Self {
+        if is_in_bot_home(cwd) {
+            Self::BotHome
+        } else if is_scratch_cwd(cwd) {
+            Self::Scratch
+        } else if is_home_cwd(cwd) {
+            Self::Home
+        } else {
+            Self::Folder
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +161,24 @@ mod tests {
             "~/.zeron/bots",
         ] {
             assert!(!is_projectless_cwd(Some(cwd)), "{cwd}");
+        }
+    }
+
+    #[test]
+    fn chat_cwd_classification_separates_bot_homes_from_plain_workspaces() {
+        assert_eq!(ChatCwd::of("~/.zeron/bots/ada"), ChatCwd::BotHome);
+        assert_eq!(ChatCwd::of("~/.zeron/bots/ada/notes"), ChatCwd::BotHome);
+        assert_eq!(ChatCwd::of("~/.zeron/scratch/2026-12-17-abcd1234"), ChatCwd::Scratch);
+        for home in ["", "~", "~/"] {
+            assert_eq!(ChatCwd::of(home), ChatCwd::Home, "{home:?}");
+        }
+        for folder in [
+            "/home/w/dev/pond",
+            "~/dev/pond",
+            "~/.zeron/bots",
+            "~/.zeron/scratch/a/b",
+        ] {
+            assert_eq!(ChatCwd::of(folder), ChatCwd::Folder, "{folder}");
         }
     }
 

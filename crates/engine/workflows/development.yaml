@@ -43,6 +43,18 @@ stages:
   # `swarm-race`: independent attempts, synthesized before review.
   - attempt
   - synthesize
+  # `prototype`: a time-boxed experiment whose report ends the run unshipped.
+  - prototype
+  - prototype-review
+  # `spec`: a design/specification and its judged review before implementation.
+  - spec
+  - spec-review
+  # `eval`: measurements and decision criteria before deciding to implement.
+  - eval
+  - eval-review
+  # `visual-parity`: parity evidence and visual review before the merge gates.
+  - parity
+  - visual-review
 
 # Who says done (ADR 0068): `auto` takes the reviewer's verdict on the last
 # judged stage (`merge-proposal`); a method that wants the person's own word
@@ -88,6 +100,28 @@ paths:
   - name: swarm-race
     entry: attempt
     stages: [attempt, synthesize, review, fix, merge-proposal, done]
+  - name: prototype
+    entry: prototype
+    # Time-boxed spike: the report records hypotheses, experiment and findings;
+    # the review concludes the run without shipping or publishing a pull request.
+    stages: [prototype, prototype-review, done]
+  - name: spec
+    entry: spec
+    # Design/specification first: the judged review and its revision loop certify
+    # the plan before implementation begins.
+    stages: [spec, spec-review, implement, review, fix, merge-proposal, done]
+  - name: eval
+    entry: eval
+    # Evaluation/benchmark: measurements and decision criteria are captured
+    # before the review decides whether to implement, refine, or conclude.
+    stages: [eval, eval-review, implement, review, fix, merge-proposal, done]
+  - name: visual-parity
+    entry: implement
+    # Visual work: parity evidence and a visual/design review sit between
+    # implementation and the ordinary review/proposal gates. The person decides
+    # the merge because visual parity is their judgment.
+    mergeMode: confirm
+    stages: [implement, parity, visual-review, review, fix, merge-proposal, done]
 
 loops:
   # The default route's rounds: `review-fix` is the one capped edge (ADR 0023).
@@ -129,6 +163,29 @@ loops:
   # `swarm-race`
   - edge: attempt-synthesize
   - edge: synthesize-review
+  # `prototype`
+  - edge: prototype-prototype-review
+  - edge: prototype-review-done
+  - edge: prototype-review-prototype
+    limit: 2
+  # `spec`
+  - edge: spec-spec-review
+  - edge: spec-review-implement
+  - edge: spec-review-spec
+    limit: 2
+  # `eval`
+  - edge: eval-eval-review
+  - edge: eval-review-implement
+  - edge: eval-review-done
+  - edge: eval-review-eval
+    limit: 2
+  # `visual-parity`
+  - edge: implement-parity
+  - edge: parity-visual-review
+  - edge: visual-review-review
+  - edge: visual-review-fix
+    limit: 2
+  - edge: fix-parity
 
 # The deliverables are the handover between stages; the judgement is where the
 # work is certified rather than done. A contract names the *role* that runs its
@@ -284,6 +341,67 @@ contracts:
     produces: [synthesis-report]
     publishes: [publish-pr]
 
+  # `prototype`: the spike records its hypotheses and findings; the reviewer
+  # certifies the conclusion, and no pull request is published or merged.
+  - stage: prototype
+    role: implementer
+    produces: [prototype-report]
+    fanout: false
+    publishes: [publish-issue]
+
+  - stage: prototype-review
+    role: reviewer
+    produces: []
+    judged: true
+    fanout: false
+
+  # `spec`: the design/specification is written before implementation and
+  # certified through a capped judged review/revision loop.
+  - stage: spec
+    role: implementer
+    produces: [spec-report]
+    fanout: false
+    publishes: [publish-issue]
+
+  - stage: spec-review
+    role: reviewer
+    produces: []
+    judged: true
+    fanout: false
+
+  # `eval`: the evaluation records its measurements and decision criteria before
+  # the review decides whether to implement, refine, or conclude.
+  - stage: eval
+    role: implementer
+    produces: [eval-report]
+    fanout: false
+    publishes: [publish-issue]
+
+  - stage: eval-review
+    role: reviewer
+    produces: []
+    judged: true
+    fanout: false
+    # `implement`: the criteria justify building it. `conclude`: the evaluation
+    # is the result and the run ends without a change. `needs-more-evidence`:
+    # another evaluation round. `escalate` is the person's word.
+    outcomes: [implement, conclude, needs-more-evidence, escalate]
+
+  # `visual-parity`: parity evidence is captured before the visual/design
+  # review; a rejected review returns through `fix` and `parity`.
+  - stage: parity
+    role: implementer
+    produces: [parity-report]
+    fanout: false
+    publishes: [publish-pr]
+
+  - stage: visual-review
+    role: reviewer
+    produces: []
+    judged: true
+    fanout: false
+    publishes: [post-review]
+
 # Where the engine walks the run itself (issue #301): each transition declares
 # the trigger that fires it, so the happy path costs the run's chat no turn.
 # `deliverables` is the handover, `advance` and `loopBack` are the judgment's
@@ -432,3 +550,78 @@ transitions:
     on: deliverables
     to: review
     edge: synthesize-review
+
+  # `prototype`: the review's advance concludes the run without shipping.
+  - from: prototype
+    on: deliverables
+    to: prototype-review
+    edge: prototype-prototype-review
+  - from: prototype-review
+    on: advance
+    to: done
+    edge: prototype-review-done
+  - from: prototype-review
+    on: loopBack
+    to: prototype
+    edge: prototype-review-prototype
+
+  # `spec`: the judged spec review loops back on itself before implementation.
+  - from: spec
+    on: deliverables
+    to: spec-review
+    edge: spec-spec-review
+  - from: spec-review
+    on: advance
+    to: implement
+    edge: spec-review-implement
+  - from: spec-review
+    on: loopBack
+    to: spec
+    edge: spec-review-spec
+
+  # `eval`: the judged evaluation decides whether to implement or conclude; a
+  # call for more evidence loops back to the evaluation stage.
+  - from: eval
+    on: deliverables
+    to: eval-review
+    edge: eval-eval-review
+  - from: eval-review
+    on: outcome
+    outcome: implement
+    to: implement
+    edge: eval-review-implement
+  - from: eval-review
+    on: outcome
+    outcome: conclude
+    to: done
+    edge: eval-review-done
+  - from: eval-review
+    on: outcome
+    outcome: needs-more-evidence
+    to: eval
+    edge: eval-review-eval
+
+  # `visual-parity`: path-qualified exits put parity evidence and visual review
+  # between implementation/fix and the ordinary review/proposal gates.
+  - from: implement
+    on: deliverables
+    to: parity
+    edge: implement-parity
+    path: visual-parity
+  - from: parity
+    on: deliverables
+    to: visual-review
+    edge: parity-visual-review
+  - from: visual-review
+    on: advance
+    to: review
+    edge: visual-review-review
+  - from: visual-review
+    on: loopBack
+    to: fix
+    edge: visual-review-fix
+  - from: fix
+    on: deliverables
+    to: parity
+    edge: fix-parity
+    path: visual-parity

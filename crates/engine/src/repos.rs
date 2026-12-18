@@ -108,32 +108,40 @@ pub(crate) fn expand_home(cwd: &str) -> Result<String, &'static str> {
 /// folder under `scratch_root`, created on first use — createChat only names
 /// it, possibly on another device.
 ///
-/// A bot home ([`zeron_proto::projectless::BOTS_DIR`]) is stored the same way
+/// Plain sessions and bot chats share the classification
+/// ([`zeron_proto::projectless::ChatCwd`]): a bot home
+/// ([`zeron_proto::projectless::BOTS_DIR`]) is stored the same way
 /// (`~/.zeron/bots/<name>`) but resolves beside the scratch root, under this
-/// host's data dir: the stored form is home-relative, the data dir need not be
-/// `~/.zeron` (a staging profile's is not).
+/// host's data dir; the stored form is home-relative, the data dir need not be
+/// `~/.zeron` (a staging profile's is not). Every other folder — a project's
+/// `Space` path, a worktree, a legacy `~` — resolves through [`expand_home`].
 pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String, String> {
-    if let Some(folder) = bot_home_folder(cwd, scratch_root) {
-        std::fs::create_dir_all(&folder).map_err(|error| {
-            format!(
-                "could not create the bot's home {}: {error}",
-                folder.display()
-            )
-        })?;
-        return Ok(folder.to_string_lossy().into_owned());
+    match zeron_proto::projectless::ChatCwd::of(cwd) {
+        zeron_proto::projectless::ChatCwd::BotHome => {
+            let folder = bot_home_folder(cwd, scratch_root)
+                .ok_or_else(|| format!("could not resolve the bot's home {cwd}"))?;
+            std::fs::create_dir_all(&folder).map_err(|error| {
+                format!(
+                    "could not create the bot's home {}: {error}",
+                    folder.display()
+                )
+            })?;
+            Ok(folder.to_string_lossy().into_owned())
+        }
+        zeron_proto::projectless::ChatCwd::Scratch => {
+            let name = cwd.trim().rsplit('/').next().unwrap_or_default();
+            let folder = scratch_root.join(name);
+            std::fs::create_dir_all(&folder).map_err(|error| {
+                format!(
+                    "could not create the chat's folder {}: {error}",
+                    folder.display()
+                )
+            })?;
+            Ok(folder.to_string_lossy().into_owned())
+        }
+        zeron_proto::projectless::ChatCwd::Home
+        | zeron_proto::projectless::ChatCwd::Folder => expand_home(cwd).map_err(str::to_string),
     }
-    if !zeron_proto::projectless::is_scratch_cwd(cwd) {
-        return expand_home(cwd).map_err(str::to_string);
-    }
-    let name = cwd.trim().rsplit('/').next().unwrap_or_default();
-    let folder = scratch_root.join(name);
-    std::fs::create_dir_all(&folder).map_err(|error| {
-        format!(
-            "could not create the chat's folder {}: {error}",
-            folder.display()
-        )
-    })?;
-    Ok(folder.to_string_lossy().into_owned())
 }
 
 /// `{data}/bots`, next to `{data}/scratch` (every caller passes the scratch
@@ -2764,6 +2772,41 @@ mod tests {
         );
         assert_eq!(super::bot_home_folder("~/dev/pond", &scratch), None);
         assert_eq!(super::bot_home_folder("~/.zeron/scratch/x", &scratch), None);
+    }
+
+    #[test]
+    fn scratch_home_and_folder_chat_cwds_resolve_without_touching_bot_homes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("data").join("scratch");
+
+        // Scratch: created under this host's scratch root, never the literal
+        // `~/.zeron/scratch`.
+        let resolved =
+            super::resolve_chat_cwd("~/.zeron/scratch/2026-12-17-abcd1234", &scratch).unwrap();
+        let expected = scratch.join("2026-12-17-abcd1234");
+        assert_eq!(std::path::Path::new(&resolved), expected);
+        assert!(expected.is_dir(), "the scratch folder is created on first use");
+
+        // Home: a legacy projectless chat expands `~` to the host home.
+        let home = super::session_home_dir().expect("home available in test env");
+        assert_eq!(
+            std::path::Path::new(&super::resolve_chat_cwd("~", &scratch).unwrap()),
+            home
+        );
+        assert_eq!(
+            std::path::Path::new(&super::resolve_chat_cwd("~/dev/pond", &scratch).unwrap()),
+            home.join("dev").join("pond")
+        );
+
+        // Folder: an explicit workspace folder is used as-is and never
+        // created or moved into `{data}/bots`.
+        let project = tmp.path().join("project");
+        let resolved = super::resolve_chat_cwd(project.to_str().unwrap(), &scratch).unwrap();
+        assert_eq!(std::path::Path::new(&resolved), project);
+        assert!(
+            !project.exists(),
+            "resolving a workspace folder does not create it"
+        );
     }
 
     #[test]

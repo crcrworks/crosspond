@@ -188,6 +188,12 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(BotRows.row(input(), chats: chats).children.map(\.id), ["chat_a", "chat_b", "chat_c"])
     }
 
+    /// A bot's branch shows its first five chats before the rest fold under
+    /// "N more" (issue #797; was three).
+    func testBotChatsCollapseAfterFive() {
+        XCTAssertEqual(BotChildRowVM.shownWhenCollapsed, 5)
+    }
+
     /// A child row carries its own state and counts, not the bot's. Unread
     /// messages and running subagents are separate pills, not the attention
     /// badge (issue #692 / #781).

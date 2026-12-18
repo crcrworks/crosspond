@@ -81,7 +81,8 @@ impl EngineRpc {
             #[serde(default)]
             workflow: Option<String>,
             /// The named route the run walks (issue #419): `feature`, `tiny`,
-            /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. Omitted is
+            /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
+            /// `prototype`, `spec`, `eval`, `visual-parity`. Omitted is
             /// the template's own default route; a name it does not declare is
             /// refused by name.
             #[serde(default)]

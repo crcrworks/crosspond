@@ -135,7 +135,11 @@ test("⌃Tab leaves a bot's chats be while the Bots section is folded", function
 	app:command("shell.next_session")
 	app:frames(20)
 	expect(route(app)).to_be("/session/a1")
-	-- Opened again, it is back at the head of the step.
+	-- Opened again, it is back at the head of the step. (Stepping to an
+	-- ordinary chat moved the sidebar to Chats, as opening one does; Bots is
+	-- a click back.)
+	app:click('#sidebar-tabs >> role:radio "Bots"')
+	app:frames(20)
 	app:click('#sidebar-bots >> role:button "Bots 2"')
 	app:frames(40)
 	expect(table.concat((app:state("shell_sidebar_chats") :: any) or {}, ",")).to_be("bot-sora,bot-umi,bot-umi-2,a1,a2,a3,b1,b2")

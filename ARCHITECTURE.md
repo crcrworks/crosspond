@@ -696,6 +696,36 @@ reader's place and reading anchor stay put and `Jump to latest` is the way
 down. An ordinary chat — the person's own, or a thread a bot started (issue
 #33) — is a command and its reply, and keeps the glide.
 
+### A chat without a bot is a plain workspace session (ADR 0089)
+
+`Chat.bot_id = None` is a **plain workspace session**, positively: it uses only
+its workspace (a project `Space`, its own projectless scratch folder, or a
+legacy `~`) and its `ChatConfig` (harness / model / effort / access) and
+inherits no bot home, `BOTS.md`, `MEMORY.md` / `memory/`, identity, subbot/role,
+thread/task/automation/workflow ledger, or bot mail/mention authority. It is
+never implicitly attached to a bot and reads no bot's memory. Rows written
+before bots existed read as plain sessions without a rewrite.
+
+The workspace layer is shared by plain sessions and bot chats: `Space` (device +
+folder), `spaceId` / `checkoutId`, repository-identity project grouping, folder
+selection and cwd classification/resolution (`projectless::ChatCwd` and
+`repos::resolve_chat_cwd`), checkout resolution, and the basic chat-row
+projection (title, preview, unread/seen, status, sleep, archive, places,
+device/workspace metadata). The bot overlay adds only bot ownership and kind
+(`bot_id` / `bot_chat_kind` / `subbot_id`), the bot home and its cwd, prompt
+and memory/instructions loading and recovery, subbot/role resolution, the bot
+ledgers, and `BotProject` links.
+
+"Project" in the sidebar and workspace view is a `Space` or a group of `Space`
+rows sharing a repository identity. `BotProject {spaceId, role?, linkedAt}` is
+only a `Bot` row's link to one of those `Space` rows — never a second checkout
+model, and a bot's home is not a project. Features a plain session does not have
+are stated rather than silently missing: `workflow_state` is offered in every
+chat and tells a plain chat where a workflow lives (issue #299), and
+`describe_tool` names the context where omitted tools appear. Views expose the
+classification through `SessionRow::is_plain_session`; UI splits such as #748
+build on it.
+
 ### A bot's working folder is its home (ADR 0012)
 
 A bot's home (`{data}/bots/<botId>`, ADR 0004) is the bot's only permanent place, so it is also where the bot works (ADR 0012, design 3.6). A bot conversation's chat row stores the cwd home-relative (`~/.zeron/bots/<botId>`), exactly as a projectless chat stores a scratch folder, and the host resolves it under its own data dir and creates it when the run spawns (`repos::resolve_chat_cwd`) — so a staging or isolated profile gets its own `bots/` tree rather than `~/.zeron`. Both creation paths carry it: `create_chat_hosted` (a client's `createChat`, and `OpenBotConversation`'s chat) and `claim_chat` (a run that outran its `createChat`), keyed on the bot row naming that chat as its `conversationChatId` — a child thread carries the same `botId` but is not the conversation, so it inherits its parent's cwd like any other child (a workflow fan-out child may name its own checkout instead: ADR 0031), and with no project that cwd is the home (threads share the home; there is no `home/threads`). A pair created the other way round — the chat first, the bot row after — is repaired when the row lands (`attach_conversation`): a conversation that still runs in a scratch folder or `~` is moved to the home, one that already has a folder of its own keeps it. Ordinary chats keep the scratch folder unchanged. Because the home is stored home-relative but lives under the host's data dir, `repos::resolve_chat_cwd` resolves `~/.zeron/bots/<name>[/…]` under `{data}/bots` (every run, warm start, terminal cwd, file search and workspace-files root goes through it), and `chat_image_folder` admits the home by its existing rule (it refuses a folder that holds the data dir or the home, not one below them), applied to the canonical folder and strictly below `{data}/bots` — a cwd-text test would let `~/.zeron/bots/ada/../..` canonicalize to the data dir itself. `BotStore::MEMORY_TEMPLATE` carries the other half of the convention: a fixed `## This home` topic where the bot records the layout and its intent, so a fresh context does not drift the structure.
