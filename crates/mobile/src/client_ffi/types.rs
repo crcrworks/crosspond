@@ -495,6 +495,9 @@ pub struct SessionRow {
     /// conversation). Its ledger row — status, brief, result — is device-local
     /// host state: read it with `CoreClient::list_bot_threads`, not from here.
     pub is_bot_child_thread: bool,
+    /// Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
+    /// `+` reopens instead of making another empty one (ADR 0044, issue #212).
+    pub empty: bool,
 }
 
 impl From<&zc::SessionRow> for SessionRow {
@@ -546,6 +549,7 @@ impl From<&zc::SessionRow> for SessionRow {
             is_bot_conversation: r.is_bot_conversation,
             is_bot_user_chat: r.is_bot_user_chat,
             is_bot_child_thread: r.is_bot_child_thread,
+            empty: r.empty,
         }
     }
 }
@@ -873,6 +877,9 @@ pub struct BotConversationSummary {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub created_at_ms: i64,
+    /// Nothing has been said in it yet (no `lastMessageAt`), as on the
+    /// Dashboard: hidden from the list and reused by the `+` (ADR 0044).
+    pub empty: bool,
 }
 
 impl BotConversationSummary {
@@ -897,6 +904,7 @@ impl BotConversationSummary {
             harness: row.harness.clone(),
             model: row.model.clone(),
             created_at_ms: row.created_at_ms,
+            empty: row.empty,
         }
     }
 }
@@ -1732,9 +1740,11 @@ mod tests {
         row.last_activity_ms = 5_000;
         row.time_label = "34m".into();
 
+        row.empty = true;
         let main = BotConversationSummary::of(&row, Some("chat-ada"));
         assert_eq!(main.chat_id, "chat-ada", "never parsed out of the title");
         assert_eq!(main.bot_id, "ada");
+        assert!(main.empty, "nothing said in it yet stays with the summary");
         assert!(
             main.is_main_conversation,
             "the bot's own conversation leads"
@@ -1755,6 +1765,15 @@ mod tests {
             !unnamed.is_main_conversation,
             "a bot with no conversation yet"
         );
+    }
+
+    #[test]
+    fn session_rows_carry_whether_nothing_was_said_yet() {
+        let mut row = test_session_row("chat-1", None);
+        row.empty = true;
+        assert!(SessionRow::from(&row).empty);
+        row.empty = false;
+        assert!(!SessionRow::from(&row).empty);
     }
 
     /// The smallest `SessionRow` a row-reading test needs, from the same
@@ -1803,6 +1822,7 @@ mod tests {
             is_bot_conversation: bot.is_some(),
             is_bot_user_chat: bot.is_some(),
             is_bot_child_thread: false,
+            empty: false,
         }
     }
 

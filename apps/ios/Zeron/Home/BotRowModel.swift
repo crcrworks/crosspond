@@ -118,6 +118,13 @@ struct BotChatRow: Hashable {
     let title: String
     let harness: String?
     let deviceName: String?
+    /// The device that runs it: a bot id may repeat across devices (the
+    /// built-in Settings bot), so `+` only reuses an empty chat on the bot's
+    /// own device (issue #618).
+    let deviceId: String
+    /// When it was made, seconds since the epoch: the newest empty chat is
+    /// the one `+` opens (ADR 0044, issue #212).
+    let createdAt: TimeInterval
     /// Its bot's main conversation (the bot's row itself, ADR 0045).
     let isBotConversation: Bool
     /// A chat the person talks to the bot in (the main one, or another).
@@ -129,6 +136,10 @@ struct BotChatRow: Hashable {
     /// Put away by the person: no longer drawn in the tree (the desktop reads
     /// only non-archived chats), but still theirs to find in Archived.
     let archived: Bool
+    /// Nothing has been said in it yet (no `lastMessageAt`): hidden from the
+    /// tree until its first message, and opened by `+` instead of making
+    /// another (ADR 0044, issues #212, #672).
+    let empty: Bool
     let activity: BotActivity
     let timeLabel: String
 }
@@ -248,12 +259,14 @@ enum BotRows {
     /// first, then id — the same rule the Chats list uses, so no second
     /// grouping rule exists. An archived chat is not one of these: like the
     /// desktop tree, the branch reads only chats still in play (it stays
-    /// reachable from Archived).
+    /// reachable from Archived). An empty chat is not a row until its first
+    /// message (issue #672), though `+` still finds it to reopen.
     static func children(of input: BotRowInput, chats: [BotChatRow]) -> [BotChildRowVM] {
         let candidates = chats.filter { chat in
             chat.botId == input.botId
                 && chat.isBotUserChat
                 && !chat.archived
+                && !chat.empty
         }
         let isMain: (BotChatRow) -> Bool = { chat in
             chat.isBotConversation || chat.id == input.conversationChatId
@@ -268,6 +281,24 @@ enum BotRows {
                     : a.activity.lastActivity > b.activity.lastActivity
             }
             .map { child($0, online: input.deviceOnline, chats: chats) }
+    }
+
+    /// The newest empty user-facing chat of a bot on its own device, if one
+    /// exists: the chat `+` opens rather than making another (ADR 0044, issue
+    /// #212). Archived chats are included, as desktop `chats_of` includes
+    /// them: archiving an empty chat does not retire it from reuse.
+    static func newestEmptyChat(botId: String, deviceId: String, chats: [BotChatRow]) -> BotChatRow? {
+        chats
+            .filter {
+                $0.botId == botId
+                    && $0.isBotUserChat
+                    && $0.deviceId == deviceId
+                    && $0.empty
+            }
+            .sorted { a, b in
+                a.createdAt == b.createdAt ? a.id < b.id : a.createdAt > b.createdAt
+            }
+            .first
     }
 
     static func child(_ chat: BotChatRow, online: Bool, chats: [BotChatRow]) -> BotChildRowVM {
