@@ -200,7 +200,7 @@ impl EngineRpc {
         let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) else {
             return Ok(parent.device_id.clone());
         };
-        let devices = self.workspace.read_devices().map_err(failed)?;
+        let devices = self.workspace.devices_with_presence().map_err(failed)?;
         // Same three spellings a project takes: exact id, a unique id prefix,
         // then the device's name (what the person calls it, and what
         // `list_devices` shows a bot).

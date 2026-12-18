@@ -24,6 +24,7 @@ pub(crate) fn start(inner: &Arc<ClientInner>) -> Option<ViewerPeers> {
         edge_url: inner.config.edge_base().to_owned(),
         org_id: inner.credentials.org_id().to_owned(),
         tokens: Arc::new(Bearer(Arc::downgrade(inner))),
+        tls: None,
     };
     match ViewerPeers::start(
         &crate::runtime::handle(),

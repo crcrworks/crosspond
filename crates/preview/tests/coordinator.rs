@@ -56,7 +56,7 @@ async fn authenticated_coordinator_pairs_devices_for_large_http_preview() {
         let (host_peers, host_output) = Peers::new("host".into(),host_backend,stop.child_token());
         let (viewer_peers, viewer_output) = Peers::new("viewer".into(),viewer_backend.clone(),stop.child_token());
         let tokens: Arc<dyn TokenSource> = Arc::new(Token(format!("{}@preview-test",uuid::Uuid::new_v4())));
-        let config = || Config { edge_url:edge.clone(),org_id:"preview-test".into(),tokens:tokens.clone() };
+        let config = || Config { edge_url:edge.clone(),org_id:"preview-test".into(),tokens:tokens.clone(),tls:None };
         let host_signal = tokio::spawn(signaling::run(config(),host.clone(),host_peers,host_output,stop.child_token()));
         let viewer_signal = tokio::spawn(signaling::run(config(),viewer.clone(),viewer_peers.clone(),viewer_output,stop.child_token()));
         let (port, listeners) = proxy::serve(Router { catalog:viewer.clone(),local:mux::local(viewer_backend,stop.child_token()),peers:viewer_peers },0,stop.child_token()).await.unwrap(); viewer.set_proxy_status(port,None);
