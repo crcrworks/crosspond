@@ -1499,7 +1499,8 @@ impl<'de> Deserialize<'de> for WorkflowWhen {
 }
 
 /// One named route through a template (issue #419): `feature`, `tiny`,
-/// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. It names where the run
+/// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`,
+/// `eval`, `visual-parity`. It names where the run
 /// starts and which stages it may occupy; the routes themselves are still the
 /// template's transitions,
 /// so a path is a name over stages that already exist rather than a graph of its
@@ -1859,7 +1860,10 @@ impl WorkflowTemplate {
     }
 
     /// The stages a run **on `path`** may move to from `from` (issue #419): the
-    /// template's transitions filtered to that path's stage set. Without a path
+    /// template's transitions resolved through
+    /// [`WorkflowTemplate::transition_candidates`], so a path modifier wins
+    /// over an unqualified fallback and another path's modifier is never
+    /// offered, and targets are filtered to the path's stage set. Without a path
     /// every declared target is offered, which is what a run did before paths
     /// existed, and a stage the path excludes is never one of them.
     pub fn next_stages_on(&self, path: Option<&str>, from: &str) -> Vec<&str> {
@@ -1873,13 +1877,7 @@ impl WorkflowTemplate {
             .iter()
             .any(|step| step.from.eq_ignore_ascii_case(from.trim()));
         if declared_here {
-            return self
-                .transitions
-                .iter()
-                .filter(|step| step.from.eq_ignore_ascii_case(from.trim()))
-                .map(|step| step.to.as_str())
-                .filter(|to| self.path_includes(path, to))
-                .collect();
+            return self.transition_targets_on(from, path);
         }
         self.stages
             .iter()
@@ -2651,7 +2649,8 @@ pub struct WorkflowRun {
     /// The workflow's id (`development`, or a template the bot wrote).
     pub workflow: String,
     /// The named route the run walks (issue #419): `feature`, `tiny`,
-    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. Frozen with the
+    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`,
+    /// `spec`, `eval`, `visual-parity`. Frozen with the
     /// criteria at start, so the stages it excludes are never entered, offered
     /// or recorded. `None` for a
     /// run that named none (the template's own default route) and for a row
@@ -3781,6 +3780,106 @@ mod tests {
             overridden.finishing_mode("review", Some("tiny")),
             None,
             "the path's own edge overrides the unqualified finish"
+        );
+    }
+
+    #[test]
+    fn next_stages_on_follows_path_modifiers_and_keeps_finishing_mode_path_aware() {
+        let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "routes",
+            "entry": "implement",
+            "terminal": "done",
+            "mergeMode": "auto",
+            "stages": [
+                "implement", "parity", "visual-review", "review", "fix", "done",
+                "prototype", "prototype-review"
+            ],
+            "paths": [
+                {
+                    "name": "feature",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "fix", "done"]
+                },
+                {
+                    "name": "tiny",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "done"]
+                },
+                {
+                    "name": "visual-parity",
+                    "entry": "implement",
+                    "stages": [
+                        "implement", "parity", "visual-review", "review", "fix", "done"
+                    ],
+                    "mergeMode": "confirm"
+                },
+                {
+                    "name": "prototype",
+                    "entry": "prototype",
+                    "stages": ["prototype", "prototype-review", "done"]
+                }
+            ],
+            "transitions": [
+                { "from": "implement", "on": "deliverables", "to": "review" },
+                { "from": "implement", "on": "deliverables", "to": "parity", "path": "visual-parity" },
+                { "from": "parity", "on": "deliverables", "to": "visual-review" },
+                { "from": "visual-review", "on": "advance", "to": "review" },
+                { "from": "visual-review", "on": "loopBack", "to": "fix" },
+                { "from": "fix", "on": "deliverables", "to": "review" },
+                { "from": "fix", "on": "deliverables", "to": "parity", "path": "visual-parity" },
+                { "from": "review", "on": "advance", "to": "fix" },
+                { "from": "review", "on": "advance", "to": "done", "path": "tiny" },
+                { "from": "review", "on": "advance", "to": "done", "path": "visual-parity" },
+                { "from": "prototype", "on": "deliverables", "to": "prototype-review" },
+                { "from": "prototype-review", "on": "advance", "to": "done" },
+                { "from": "prototype-review", "on": "loopBack", "to": "prototype" }
+            ],
+        }))
+        .unwrap();
+        // On `visual-parity`, both `review` and `parity` are in the path's stage
+        // set, but the path-qualified exit replaces the unqualified one in
+        // `next_stages` just as it does for `advance`.
+        assert_eq!(
+            template.next_stages_on(Some("visual-parity"), "implement"),
+            ["parity"]
+        );
+        assert_eq!(
+            template.next_stages_on(Some("visual-parity"), "fix"),
+            ["parity"]
+        );
+        assert_eq!(
+            template.next_stages_on(Some("feature"), "implement"),
+            ["review"]
+        );
+        // `tiny`'s `review -> done` edge is not offered on `feature` even though
+        // `done` is in `feature`'s stage set.
+        assert_eq!(
+            template.next_stages_on(Some("feature"), "review"),
+            ["fix"],
+            "another path's modifier is not a next stage on this path"
+        );
+        assert_eq!(
+            template.next_stages_on(Some("tiny"), "review"),
+            ["done"]
+        );
+        assert_eq!(
+            template.next_stages_on(Some("prototype"), "prototype-review"),
+            ["done", "prototype"]
+        );
+        // Finishing follows the same path-aware resolution: the visual path
+        // inherits its `confirm` override, while `feature`'s review does not
+        // finish there.
+        assert_eq!(
+            template.finishing_mode("review", Some("visual-parity")),
+            Some(MergeMode::Confirm)
+        );
+        assert_eq!(
+            template.finishing_mode("review", Some("feature")),
+            None
+        );
+        assert_eq!(
+            template.finishing_mode("prototype-review", Some("prototype")),
+            Some(MergeMode::Auto)
         );
     }
 

@@ -25,7 +25,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     # Xcode 27.1 (the iOS 27.1 SDK): built with an older SDK the app runs in
     # compatibility mode on iPhone Duo, without its vertical bars or layouts.
-    # macos-latest tops out at Xcode 26; the xcode-27 image (preview) has it.
+    # macos-latest tops out at Xcode 26; the xcode-27 image has 27.1.
     runs-on: xcode-27
     # App Store Connect credentials live in this environment (main only).
     environment: apple-release
@@ -82,10 +82,10 @@ jobs:
           }
 
           apps="$RUNNER_TEMP/apps.json"
-          api 'https://api.appstoreconnect.apple.com/v1/apps?filter[bundleId]=sh.zeron.ios&fields[apps]=name,bundleId&limit=10' > "$apps"
+          api 'https://api.appstoreconnect.apple.com/v1/apps?filter[bundleId]=com.crcrworks.crosspond&fields[apps]=name,bundleId&limit=10' > "$apps"
           app_count="$(jq '.data | length' "$apps")"
           if [ "$app_count" -ne 1 ]; then
-            echo "Expected exactly one App Store Connect app for sh.zeron.ios; found $app_count." >&2
+            echo "Expected exactly one App Store Connect app for com.crcrworks.crosspond; found $app_count." >&2
             exit 3
           fi
           app_id="$(jq -r '.data[0].id' "$apps")"
@@ -108,23 +108,23 @@ jobs:
           # fails with a clear provisioning error.
           asc() { curl --globoff --silent --show-error -o "$1" -w '%{http_code}' -H "Authorization: Bearer $token" -H 'Content-Type: application/json' "${@:2}"; }
           bundle_ids="$RUNNER_TEMP/bundle-ids.json"
-          status="$(asc "$bundle_ids" 'https://api.appstoreconnect.apple.com/v1/bundleIds?filter[identifier]=sh.zeron.ios')"
-          bundle_id="$(jq -r '[.data[]? | select(.attributes.identifier == "sh.zeron.ios")][0].id // empty' "$bundle_ids" 2>/dev/null || true)"
+          status="$(asc "$bundle_ids" 'https://api.appstoreconnect.apple.com/v1/bundleIds?filter[identifier]=com.crcrworks.crosspond')"
+          bundle_id="$(jq -r '[.data[]? | select(.attributes.identifier == "com.crcrworks.crosspond")][0].id // empty' "$bundle_ids" 2>/dev/null || true)"
           if [ "$status" != 200 ] || [ -z "$bundle_id" ]; then
-            echo "::warning::Couldn't look up the sh.zeron.ios App ID ($status): $(cat "$bundle_ids")"
+            echo "::warning::Couldn't look up the com.crcrworks.crosspond App ID ($status): $(cat "$bundle_ids")"
           else
             caps="$RUNNER_TEMP/capabilities.json"
             status="$(asc "$caps" "https://api.appstoreconnect.apple.com/v1/bundleIds/$bundle_id/bundleIdCapabilities")"
             if [ "$status" != 200 ]; then
               echo "::warning::Couldn't read the App ID's capabilities ($status): $(cat "$caps")"
             elif jq -e '.data[] | select(.attributes.capabilityType == "PUSH_NOTIFICATIONS")' "$caps" > /dev/null; then
-              echo "Push Notifications already enabled on sh.zeron.ios."
+              echo "Push Notifications already enabled on com.crcrworks.crosspond."
             else
               created="$RUNNER_TEMP/capability.json"
               status="$(asc "$created" -X POST 'https://api.appstoreconnect.apple.com/v1/bundleIdCapabilities' \
                 --data "$(jq -n --arg id "$bundle_id" '{data: {type: "bundleIdCapabilities", attributes: {capabilityType: "PUSH_NOTIFICATIONS"}, relationships: {bundleId: {data: {type: "bundleIds", id: $id}}}}}')")"
               if [ "$status" = 201 ]; then
-                echo "Enabled Push Notifications on sh.zeron.ios."
+                echo "Enabled Push Notifications on com.crcrworks.crosspond."
               else
                 echo "::warning::Couldn't enable Push Notifications ($status): $(cat "$created")"
               fi
@@ -146,12 +146,32 @@ jobs:
           key: ios-core
           cache-on-failure: true
 
-      # The image defaults to Xcode 27.0. Select 27.1 globally rather than via
-      # DEVELOPER_DIR: build-core.sh runs cargo under `env -i`.
-      - name: Xcode version
+      # Pick the newest Xcode installed on the xcode-27 image globally rather
+      # than via DEVELOPER_DIR: build-core.sh runs cargo under `env -i`.
+      # iPhone Duo's native vertical bars need the iOS 27.1+ SDK, so fail
+      # rather than silently shipping a compatibility-mode TestFlight build.
+      - name: Select Xcode and require iOS 27.1+ SDK
         run: |
-          sudo xcode-select -s /Applications/Xcode_27.1.app
+          xcode="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$xcode" ]; then
+            echo "No Xcode installation found under /Applications." >&2
+            exit 1
+          fi
+          echo "Selecting $xcode"
+          sudo xcode-select -s "$xcode"
           xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iOS SDK $sdk_version"
+          python3 - "$sdk_version" <<'PY'
+          import sys
+          version = tuple(int(part) for part in sys.argv[1].split(".")[:2])
+          if version < (27, 1):
+              raise SystemExit(
+                  f"error: selected iOS SDK {sys.argv[1]} is below 27.1; "
+                  "TestFlight requires the iOS 27.1 SDK (Xcode 27.1+) for iPhone Duo vertical bars."
+              )
+          PY
 
       # No separate simulator build: a generic simulator destination also
       # builds x86_64, which the Rust core doesn't ship, and PR CI already
@@ -187,7 +207,7 @@ jobs:
           plutil -insert method -string app-store-connect "$options"
           plutil -insert destination -string upload "$options"
           plutil -insert signingStyle -string automatic "$options"
-          plutil -insert teamID -string 5XY3M483YQ "$options"
+          plutil -insert teamID -string C234D94LS4 "$options"
           plutil -insert manageAppVersionAndBuildNumber -bool false "$options"
           if [ "$AUDIENCE" = "internal" ]; then
             plutil -insert testFlightInternalTestingOnly -bool true "$options"

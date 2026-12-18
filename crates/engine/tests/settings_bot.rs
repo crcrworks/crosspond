@@ -311,6 +311,59 @@ async fn a_fresh_profile_seeds_settings_onto_a_harness_the_device_has() {
     rig.core.shutdown().await;
 }
 
+/// Issue #752: with no coding agent installed, the Settings bot's
+/// conversation opens with the next step (install or sign in from Settings →
+/// Providers), so the person does not face an empty chat whose first turn
+/// would fail before it starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_with_no_agent_opens_settings_with_what_to_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::with_harnesses(dir.path(), HarnessId::ClaudeCode, &[]);
+    let chat_id = rig.settings_chat();
+    let entries = rig
+        .core
+        .doc_host
+        .open(&chat_id)
+        .expect("open settings chat")
+        .doc()
+        .read_entries()
+        .unwrap_or_default();
+    let said = entries
+        .iter()
+        .flat_map(|entry| entry.parts.iter())
+        .find_map(|part| match part {
+            zeron_doc::MessagePart::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .expect("Settings' conversation carries its opening guidance");
+    assert!(said.contains("No coding agent is installed"), "{said}");
+    assert!(said.contains("Settings → Providers"), "{said}");
+    assert!(said.contains("install"), "{said}");
+    assert!(said.contains("sign in"), "{said}");
+    // One row, however many boots see the same state.
+    rig.core.shutdown().await;
+    drop(rig);
+    let again = Rig::with_harnesses(dir.path(), HarnessId::ClaudeCode, &[]);
+    let entries = again
+        .core
+        .doc_host
+        .open(&chat_id)
+        .expect("open settings chat again")
+        .doc()
+        .read_entries()
+        .unwrap_or_default();
+    let guidance = entries
+        .iter()
+        .filter(|entry| {
+            entry.parts.iter().any(|part| {
+                matches!(part, zeron_doc::MessagePart::Text { text, .. } if text.contains("No coding agent is installed"))
+            })
+        })
+        .count();
+    assert_eq!(guidance, 1, "the guidance is written once: {entries:?}");
+    again.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_seeded_settings_bot_on_an_absent_harness_is_repaired_when_one_appears() {
     let dir = tempfile::tempdir().unwrap();

@@ -104,6 +104,7 @@ local function chip(t: Chip, live: () -> Chip, open: ((chat: string, title: stri
 	return ui.button {
 		id = `thread-chip-{t.id}`,
 		class = "message-thread-chip",
+		provide = { thread = t.chat },
 		h = 24,
 		px = ui.raw(8, "a chip's inside air"),
 		gap = ui.raw(6, "its glyph's air from its name"),
@@ -150,6 +151,7 @@ local function chip(t: Chip, live: () -> Chip, open: ((chat: string, title: stri
 			weight = "$font.weight.medium",
 			color = "$text.primary",
 		},
+		ui.slot("zeron.thread.pr", { shrink = 0 }),
 		-- (Whose thread it is: its subbot's name, or the parent bot's when it
 		-- names no subbot. Issue #717.)
 		ui.show(function(): boolean

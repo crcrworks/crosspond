@@ -266,6 +266,10 @@ ui.shared("agent_icons", {} :: { [string]: string }):set({
 	["acp.factory-droid"] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M8 1l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg>',
 })
 
+-- (`fixture.places_delayed`: chats are ready, but the sidebar-preferences
+-- watch has not answered yet; `fixture.places_arrive` lets it. Kept across a
+-- mount so a test can start a fresh launch in the delayed state.)
+local places_delayed = ui.persist("fixture_places_delayed", false)
 local model = {
 	here = "mac",
 	devices = {
@@ -286,7 +290,9 @@ local model = {
 	archived = {
 		{ id = "z1", title = "Old experiment", project = "atlas", device = "mac", updated = NOW - 48 * HOUR, created = NOW - 50 * HOUR, agent = "claude" },
 	} :: { any },
-	places = { pinned = {}, sections = {} } :: any,
+	places = if places_delayed:peek()
+		then { pinned = {}, sections = {}, bots = { "sora", "umi" } }
+		else { pinned = {}, sections = {}, bots = {} } :: any,
 	-- (The registry's bots, as `WatchBots` lists them: none until a command
 	-- says the engine has some. A bot made while the app runs is added
 	-- later.)
@@ -319,8 +325,10 @@ local function publish()
 		projects = model.projects,
 		chats = chats,
 		archived = archived,
-		places = { pinned = table.clone(model.places.pinned), sections = sections },
-		places_ready = true,
+		places = if places_delayed:peek()
+			then { pinned = {}, sections = {}, bots = {} }
+			else { pinned = table.clone(model.places.pinned), sections = sections, bots = table.clone(model.places.bots or {}) },
+		places_ready = not places_delayed:peek(),
 		connection = (model :: any).connection,
 		-- Side chats, by their session (`side_chats`).
 		children = (model :: any).children,
@@ -356,6 +364,7 @@ stub.place = function(p: any)
 	-- (The same places again is nothing: the host sends only changes.)
 	local before = model.places
 	local same = #before.pinned == #p.pinned and #before.sections == #p.sections
+		and #(before.bots or {}) == #(p.bots or {})
 	if same then
 		for i, id in p.pinned do
 			same = same and before.pinned[i] == id
@@ -363,6 +372,9 @@ stub.place = function(p: any)
 		for i, s in p.sections do
 			local o = before.sections[i]
 			same = same and o ~= nil and o.id == s.id and o.name == s.name and #o.sessions == #s.sessions
+		end
+		for i, id in p.bots or {} do
+			same = same and (before.bots or {})[i] == id
 		end
 	end
 	if same then
@@ -815,6 +827,50 @@ ui.command {
 		end
 		table.insert(model.bots, { id = "settings", name = "Settings", handle = "settings", device = "mac", here = true })
 		publish()
+	end,
+}
+-- A bot thread with its own checkout branch (issue #787): one child chat of
+-- Write the docs, with the records and lane surfaces its pull request chip
+-- attaches to.
+ui.command {
+	id = "fixture.thread_pr",
+	title = "Fixture: a thread with its own branch for pull request surfaces",
+	run = function()
+		local at = NOW
+		local kids = (model :: any).children or {}
+		kids.a2 = {
+			{
+				id = "t-pr", parent = "a2", title = "Ship the thread PR", device = "mac",
+				project = "atlas", branch = "zeron/thread-pr", source_branch = "zeron/thread-pr",
+				cwd = "/work/atlas/.worktrees/thread-pr", status = "working",
+				updated = at - 10, created = at - HOUR, agent = "claude",
+				child_kind = "subagent", bot = "sora", subbot = "s1", since = at - 10,
+			},
+		}
+		;(model :: any).children = kids
+		ui.shared("fixture.chats", {} :: { [string]: any }):set_key("a2", {
+			session = {
+				id = "a2", state = "ready", title = "Write the docs", project = "atlas",
+				device = "mac", branch = "docs", cwd = "/work/atlas", harness = "claude-code",
+				model = "claude-code/opus-4.5", effort = "high", access = "full",
+			},
+			messages = {
+				{ id = "m1", role = "user", text = "Open a thread PR" },
+				{ id = "m2", role = "assistant", text = "Opening it now." },
+			},
+		})
+		publish()
+		local threads = require("@account/bot_threads")
+		threads.seed("a2", {
+			{
+				id = "bt-pr", bot = "sora", subbot = "s1", chat = "t-pr", parent = "a2",
+				turn = "x1", title = "Ship the thread PR", brief = "Open the pull request and watch its checks",
+				device = "mac", status = "running", created = at - HOUR, updated = at - 10, settled = 0,
+			},
+		})
+		require("@app/screens/panel").open_lane_tab("a2", {
+			kind = "subagent", id = "t-pr", title = "Ship the thread PR", data = { parent = "a2" },
+		})
 	end,
 }
 -- A bot's own Dashboard script (issue #425, Phase 2): the three shapes the
@@ -2672,6 +2728,25 @@ ui.command {
 	run = function()
 		sessions.now:set({ state = "loading", devices = {}, projects = {}, chats = {}, archived = {}, places = { pinned = {}, sections = {} }, places_ready = false } :: any)
 		ui.after(0, publish)
+	end,
+}
+-- Chats ready before the engine's sidebar preferences: the places watch has
+-- not arrived yet.
+ui.command {
+	id = "fixture.places_delayed",
+	title = "Fixture: chats ready, places watch delayed",
+	run = function()
+		places_delayed:set(true)
+		model.places = { pinned = {}, sections = {}, bots = { "sora", "umi" } }
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.places_arrive",
+	title = "Fixture: the engine's places watch arrives",
+	run = function()
+		places_delayed:set(false)
+		publish()
 	end,
 }
 -- Write the docs pinned (on another device).

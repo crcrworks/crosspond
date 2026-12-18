@@ -8,10 +8,11 @@
 -- runs in the foot's row: waiting on the browser, or didn't finish. What
 -- Settings alone has stays there: the device select, each agent's settings.
 --
--- The words over the list are the real step's ("Found 4 agents on this
--- Mac. Sign in to any you'd like to use."; "Install an agent" when there
--- is none). The title holds still and the list scrolls in a fixed room
--- under it. Its states are the real step's: looking, found, a sign-in
+-- The words over the list are the real step's ("Install an agent" when
+-- there is none; "Your agents" once there are some, with the guidance in
+-- the body line and under the cards when no agent is signed in or every one
+-- is switched off). The title holds still and the list scrolls in a fixed
+-- room under it. Its states are the real step's: looking, found, a sign-in
 -- waiting or failed, none installed (the agents to install, each a click;
 -- Skip for now, as the real step allows, since the rest of the app works
 -- without one), an install under way, and this Mac couldn't be checked
@@ -20,7 +21,6 @@
 local ds = require("@ds")
 local kit = require("@demos/example_kit")
 local parts = require("@demos/providers_parts")
-local setup = require("@demos/setup_parts")
 
 local shown = ui.state("ex_sa_state", "found")
 
@@ -108,7 +108,7 @@ end
 return {
 	id = "ex_setup_agents",
 	title = "Your agents",
-	about = "This device's last numbered setup step, on Settings → Providers' own cards: each agent with its version and switch, its accounts with plan and usage, and Add account at its foot, so several can be connected here as in Settings. A sign-in waiting or failed in the foot's row; looking, none installed (install one, or skip), an install under way, and this Mac couldn't be checked. The list scrolls under a title that holds still.",
+	about = "Setup's last numbered step, on Settings → Providers' own cards: each agent with its version and switch, its accounts with plan and usage, and Add account at its foot, so several can be connected here as in Settings. A sign-in waiting or failed in the foot's row; looking, none installed (install one, or skip), an install under way, and this Mac couldn't be checked. The list scrolls under a title that holds still.",
 	demo = function()
 		ui.effect(function()
 			local s = shown:get()
@@ -118,12 +118,12 @@ return {
 				end
 			end
 		end)
-		local function step(count: number): Node
+		local function step(): Node
 			-- The words and the cards scroll together, the title giving way to a
 			-- small one in the top (the app's step's, ds.Onboarding.ScrollStep).
 			return kit.scroll_step {
-				step = count,
-				count = count,
+				step = 3,
+				count = 3,
 				back = kit.back {},
 				aside = ui.show(checked, kit.quiet { label = "Skip for now" }),
 				continue = {
@@ -168,13 +168,12 @@ return {
 				{ value = "unavailable", label = "Couldn't check" },
 			},
 			state = shown,
-			also = setup.account_switch(),
 			w = 680,
 			h = 500,
 			-- An account's ⋯ menu offers a banked reset and removing it: their
 			-- dialogs, Settings' own.
 			overlays = parts.dialogs(),
-			setup.counted(step),
+			step(),
 		}
 	end,
 }

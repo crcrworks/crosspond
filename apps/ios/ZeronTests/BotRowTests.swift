@@ -188,6 +188,12 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(BotRows.row(input(), chats: chats).children.map(\.id), ["chat_a", "chat_b", "chat_c"])
     }
 
+    /// A bot's branch shows its first five chats before the rest fold under
+    /// "N more" (issue #797; was three).
+    func testBotChatsCollapseAfterFive() {
+        XCTAssertEqual(BotChildRowVM.shownWhenCollapsed, 5)
+    }
+
     /// A child row carries its own state and counts, not the bot's. Unread
     /// messages and running subagents are separate pills, not the attention
     /// badge (issue #692 / #781).
@@ -349,6 +355,17 @@ final class BotRowTests: XCTestCase {
             input("bot_also_live"),
         ]
         XCTAssertEqual(BotRows.rows(inputs).map(\.id), ["bot_live", "bot_also_live"])
+    }
+
+    /// The Bots section keeps the shared desktop sidebar order in `ws.bots`,
+    /// filtering archived bots without re-sorting (issue #798).
+    func testBotRowsKeepTheSharedSidebarOrder() {
+        let inputs = [
+            input("bot_zeta"),
+            input("bot_mid", archived: true),
+            input("bot_alpha"),
+        ]
+        XCTAssertEqual(BotRows.rows(inputs).map(\.id), ["bot_zeta", "bot_alpha"])
     }
 
     /// Archiving every bot leaves an empty Bots list, not dimmed rows.

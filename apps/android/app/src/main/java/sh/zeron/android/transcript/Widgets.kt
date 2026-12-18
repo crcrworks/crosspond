@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.CircularWavyProgressIndicator
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import sh.zeron.android.design.BotWash
 import sh.zeron.android.design.Geist
 import sh.zeron.android.design.HarnessMark
 import sh.zeron.android.design.ZIcon
@@ -113,6 +115,7 @@ private fun Widget(state: TranscriptState, model: RowModel, w: Widget, palette: 
                 tint = Color(palette[if (kind.failed) ColorRole.DANGER else ColorRole.TEXT_TERTIARY]),
             )
         }
+        is WidgetKind.Avatar -> BotAvatar(kind.seed)
         is WidgetKind.Image -> RemoteImage(kind.reference, w, actions) { state.uploadProgress }
         WidgetKind.Spinner -> CircularProgressIndicator(Modifier.fillMaxSize().padding(1.dp), strokeWidth = 1.5.dp, color = Color(palette[ColorRole.TEXT_TERTIARY]))
         is WidgetKind.Working -> WorkingIndicator(kind.sinceMs, kind.streaming, palette)
@@ -213,6 +216,18 @@ private fun CopyButton(payload: String, palette: TranscriptPalette) {
             tint = if (copied) MaterialTheme.colorScheme.primary else Color(palette[ColorRole.TEXT_TERTIARY]),
         )
     }
+}
+
+/** A bot's seeded wash avatar, as desktop `ds/avatar` draws it. */
+@Composable
+private fun BotAvatar(seed: String) {
+    val image = remember(seed) { BotWash.image(seed, 64) }
+    Image(
+        image,
+        contentDescription = null,
+        modifier = Modifier.fillMaxSize().clip(CircleShape),
+        contentScale = ContentScale.Crop,
+    )
 }
 
 /** Tail-of-turn indicator: the expressive loading shape + "Working…" and elapsed time. */

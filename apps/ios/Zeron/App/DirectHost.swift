@@ -147,7 +147,7 @@ struct DirectHostBook: Codable, Equatable {
 }
 
 enum DirectHostStore {
-    private static let service = "sh.zeron.ios"
+    private static let service = "com.crcrworks.crosspond"
     /// The book (this slice).
     private static let account = "direct-hosts"
     /// The one host before it (ADR 0039): migrated on read, deleted after.

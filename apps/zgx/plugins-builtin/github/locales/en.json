@@ -288,5 +288,8 @@
     "failed": "Couldn't load GitHub",
     "no_repository_short": "No repository yet",
     "no_repository": "Link a project to this bot, or set a repository (owner/name) in the GitHub plugin's settings."
+  },
+  "chip": {
+    "open": "Open pull request #{number}: {title}"
   }
 }

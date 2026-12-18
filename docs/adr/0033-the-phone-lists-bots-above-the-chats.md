@@ -81,9 +81,9 @@ user-facing chats hang under it:
   `is_bot_child_thread` row is never a row at all (ADR 0043): it stays visible
   through the bot's row count and the bot's own surfaces.
 - Children sort by `lastActivity` descending, id as the tiebreak — the same
-  rule the Chats list uses. Four or more fold to the first three plus a
+  rule the Chats list uses. Six or more fold to the first five plus a
   "＋ N more" row, which opens that bot's branch for the process; fewer than
-  four show whole.
+  six show whole.
 - An offline host's child rows dim to 50%, say `Offline`, and carry no count:
   the phone does not claim live state it cannot verify.
 - Every bot-owned chat (`is_bot_conversation`, `is_bot_user_chat`,
@@ -142,3 +142,15 @@ running-thread counts:
   subagents sit in a pill beside the corner state. The normal session rows
   draw both counts as trailing pills; Android's session rows carry the same
   counts (its Bots section remains future work per this ADR).
+
+
+## Revision (2026-12-18, issue #798)
+
+The phone's Bots section now follows the desktop sidebar's **shared manual bot
+order** instead of always using registry/creation order. The desktop drags
+persist `botIds` in the synced sidebar preferences (`sidebarBotOrder`), and the
+shared client orders `WorkspaceSnapshot.bots` by that list first (ignoring ids
+with no bot), then the remaining bots in registry order. `crates/mobile` and
+iOS `BotRows.rows` preserve that order while dropping archived bots. Android
+still has no Bots section, so it needs no UI change; it receives the same
+ordered FFI list when that section is built.

@@ -105,6 +105,25 @@ pub(crate) fn value_json(value: &Value) -> Json {
     serde_json::from_str(&value.to_json()).unwrap_or(Json::Null)
 }
 
+/// One session row by id from the sessions bridge: a top-level `chats` row,
+/// or a bot thread under its parent in `children` (issue #787).
+fn session_row<'a>(sessions: &'a Json, id: &str) -> Option<&'a Json> {
+    if let Some(row) = sessions["chats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["id"].as_str() == Some(id))
+    {
+        return Some(row);
+    }
+    sessions["children"]
+        .as_object()?
+        .values()
+        .filter_map(|kids| kids.as_array())
+        .flatten()
+        .find(|c| c["id"].as_str() == Some(id))
+}
+
 /// A plugin as the engine lists it (the parts this side reads).
 #[derive(Clone, Debug, Default)]
 pub struct Item {
@@ -2633,7 +2652,11 @@ impl Bridge {
                         .map(|b| value_json(&b.host.shared("sessions", Value::Nil).signal().with_untracked(Value::clone)))
                         .unwrap_or_default();
                     let device_of = |list: &str, id: &str| {
-                        sessions[list].as_array().into_iter().flatten().find(|c| c["id"] == id).and_then(|c| c["device"].as_str()).filter(|d| !d.is_empty()).map(str::to_string)
+                        let row = match list {
+                            "chats" => session_row(&sessions, id),
+                            _ => sessions[list].as_array().into_iter().flatten().find(|c| c["id"] == id),
+                        };
+                        row.and_then(|c| c["device"].as_str()).filter(|d| !d.is_empty()).map(str::to_string)
                     };
                     if let (Some(session), Some(object)) = (asked["session"].as_str(), params.as_object_mut())
                         && let Some(device) = device_of("chats", session)
@@ -2950,7 +2973,7 @@ impl Bridge {
             .filter_map(Json::as_str)
             .take(MAX_WATCHED)
             .filter_map(|id| {
-                let chat = sessions["chats"].as_array()?.iter().find(|c| c["id"] == id)?;
+                let chat = session_row(&sessions, id)?;
                 Some((id.to_string(), github::watch_params(chat)?))
             })
             .collect();
@@ -3071,6 +3094,7 @@ impl Bridge {
     /// started again. Nothing is read when none is set aside.
     fn github_wake(self: &Rc<Self>, sessions: &Value) {
         let mut start = Vec::new();
+        let sessions_json = value_json(sessions);
         {
             let mut all = self.gh.borrow_mut();
             for (plugin, gh) in all.iter_mut() {
@@ -3078,9 +3102,8 @@ impl Bridge {
                     continue;
                 }
                 let params = |id: &str| -> Option<Json> {
-                    let chats = sessions.field("chats")?.list();
-                    let chat = chats.iter().find(|c| c.field("id").map(text).as_deref() == Some(id))?;
-                    github::watch_params(&value_json(chat))
+                    let chat = session_row(&sessions_json, id)?;
+                    github::watch_params(chat)
                 };
                 let online = |device: &str| -> Option<bool> {
                     let devices = sessions.field("devices")?.list();
@@ -3866,6 +3889,22 @@ mod tests {
 
     fn item(json: Json) -> Item {
         Item { json }
+    }
+
+    #[test]
+    fn a_thread_under_children_is_a_session_too() {
+        let sessions = json!({
+            "chats": [{ "id": "parent", "device": "mac" }],
+            "children": {
+                "parent": [
+                    { "id": "thread-1", "parent": "parent", "device": "mac", "cwd": "/w/thread", "branch": "zeron/thread" }
+                ]
+            }
+        });
+        assert_eq!(session_row(&sessions, "parent").unwrap()["id"], "parent");
+        let thread = session_row(&sessions, "thread-1").expect("child thread found");
+        assert_eq!(thread["branch"], "zeron/thread");
+        assert!(session_row(&sessions, "missing").is_none());
     }
 
     /// R26: a plugin removed, or back under its id from somewhere else,

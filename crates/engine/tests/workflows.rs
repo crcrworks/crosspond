@@ -5610,6 +5610,96 @@ async fn a_template_that_requires_the_forge_refuses_a_run_with_no_checkout() {
     assert_eq!(row["skipped"], false, "fail is not a skip: {row}");
 }
 
+/// Issue #787: a workflow's `publish-pr` stamps the run chat's checkout source
+/// at the branch it just pushed, so the chat's own PR watch (and its thread
+/// surfaces) follow the published pull request without waiting for another turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn publishing_a_pull_request_stamps_the_chats_checkout_source() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "zeron/issue-787"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(repo.join("README.md"), "published\n").unwrap();
+    git(&["add", "README.md"]);
+    git(&["commit", "-q", "-m", "init"]);
+    let repo_path = repo.to_string_lossy().into_owned();
+    rig.core
+        .sessions
+        .dispatch(
+            &chat,
+            HarnessId::Mock,
+            turn_in("implement the published change", &repo_path),
+            None,
+        )
+        .await
+        .expect("the turn starts");
+    rig.wait_for("the dispatch recorded its turn", |rig| {
+        rig.runs().iter().any(|(prompt, _)| prompt.contains("implement the published change"))
+    })
+    .await;
+    // A stale stamp from an earlier branch: the publish gate replaces it.
+    rig.core
+        .workspace
+        .set_chat_source_context(
+            &chat,
+            &zeron_proto::ConversationSourceContext {
+                checkout_id: "stale".into(),
+                repo_root: "/stale".into(),
+                cwd: "/stale".into(),
+                branch: "old-branch".into(),
+                head_sha: None,
+                observed_at: chrono::Utc::now(),
+            },
+        )
+        .unwrap();
+
+    let tools = rig.tools(&chat);
+    call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the published pull request follows the chat's branch"] }),
+    )
+    .await;
+    let moved = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "stamps the checkout source at publish",
+            "content": "The pull request was published on the chat's branch.",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review");
+    let row = rig.core.workspace.chat(&chat).unwrap().expect("the chat row");
+    let source = row.source_context.expect("publish-pr stamped the source");
+    assert_eq!(source.branch, "zeron/issue-787");
+    assert_eq!(source.cwd, repo_path);
+    assert_eq!(
+        source.repo_root,
+        std::fs::canonicalize(&repo).unwrap().to_string_lossy()
+    );
+    assert_ne!(source.checkout_id, "stale");
+    assert!(source.head_sha.is_some());
+}
+
 /// Issue #317: a repository URL is intake, not a conversation. The bot clones it
 /// into its home, registers the project and starts the task naming it — and the
 /// thread the task starts gets the worktree, while the clone stays a clean

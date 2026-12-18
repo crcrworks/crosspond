@@ -874,6 +874,8 @@ final class AppModel {
     /// chats are registry state, its thread rows are the host's own.
     static func botRows(_ bots: [BotSummary], devices: [DeviceView], rows: [String: SessionRow], ledgers: [String: [BotThreadSummary]]) -> [BotRowVM] {
         let byDevice = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // `ws.bots` already carries the desktop sidebar's shared order (issue
+        // #798); the row builder below preserves it while mapping inputs.
         // Every synced chat as the tree classifies it: the bot's own row and
         // its ledger read its conversation and threads, and the chats under
         // it are those `SessionRow` already calls its user chats (issue #227).
@@ -1550,7 +1552,7 @@ extension Credentials {
         return false
     }
 
-    private static let service = "sh.zeron.ios"
+    private static let service = "com.crcrworks.crosspond"
     private static let account = "credentials"
 
     static func stored() -> Credentials? {

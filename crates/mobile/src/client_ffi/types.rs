@@ -494,6 +494,9 @@ pub struct SessionRow {
     /// (synced `Chat::botId`). `None` on every chat a person started — group
     /// rows by this, never by parsing titles or handles out of prose.
     pub bot_id: Option<String>,
+    /// A plain workspace session (`bot_id = None`, ADR 0089): only its
+    /// workspace and `ChatConfig`, with no bot home, memory or role.
+    pub is_plain_session: bool,
     /// This row is a bot's one main conversation (the default address for
     /// automations, notifications and unattributed work).
     pub is_bot_conversation: bool,
@@ -559,6 +562,7 @@ impl From<&zc::SessionRow> for SessionRow {
             woke_at_ms: r.woke_at_ms,
             waits_on_process: r.waits_on_process,
             bot_id: r.bot_id.clone(),
+            is_plain_session: r.is_plain_session,
             is_bot_conversation: r.is_bot_conversation,
             is_bot_user_chat: r.is_bot_user_chat,
             is_bot_child_thread: r.is_bot_child_thread,
@@ -725,8 +729,9 @@ pub struct WorkspaceSnapshot {
     pub pull_requests: PullRequestGroups,
     pub archived: Vec<SessionRow>,
     pub devices: Vec<DeviceView>,
-    /// The account's persistent bots (registry order): who the app lists, and
-    /// the `@handle` each answers to.
+    /// The account's persistent bots, in the desktop sidebar's shared order
+    /// (manual order, then registry order): who the app lists, and the
+    /// `@handle` each answers to.
     pub bots: Vec<BotSummary>,
 }
 
@@ -1719,6 +1724,33 @@ mod tests {
     }
 
     #[test]
+    fn bot_rows_keep_the_shared_sidebar_order() {
+        let view = |id: &str| zc::BotView {
+            id: id.into(),
+            name: id.into(),
+            handle: id.into(),
+            device_id: "mac".into(),
+            home: None,
+            conversation_chat_id: None,
+            harness: "claude-code".into(),
+            model: None,
+            reasoning: None,
+            send_mode: None,
+            archived: false,
+            created_at_ms: 0,
+            updated_at_ms: None,
+        };
+        let snapshot = zc::WorkspaceSnapshot::for_tests_with_bots(vec![view("cy"), view("ada")]);
+        let snapshot = WorkspaceSnapshot::from(&snapshot);
+        let ids: Vec<&str> = snapshot
+            .bots
+            .iter()
+            .map(|bot| bot.bot_id.as_str())
+            .collect();
+        assert_eq!(ids, ["cy", "ada"]);
+    }
+
+    #[test]
     fn a_bot_ledger_is_read_from_the_bots_own_device() {
         let mut view = zc::BotView {
             id: "ada".into(),
@@ -1778,6 +1810,21 @@ mod tests {
             !unnamed.is_main_conversation,
             "a bot with no conversation yet"
         );
+    }
+
+    #[test]
+    fn session_rows_carry_the_plain_session_classification() {
+        let plain = test_session_row("chat-plain", None);
+        assert!(plain.is_plain_session);
+        let ffi = SessionRow::from(&plain);
+        assert!(ffi.is_plain_session, "a plain row stays plain across FFI");
+        assert_eq!(ffi.bot_id, None);
+
+        let bot = test_session_row("chat-ada", Some("ada"));
+        assert!(!bot.is_plain_session);
+        let ffi = SessionRow::from(&bot);
+        assert!(!ffi.is_plain_session, "a bot-owned row stays bot-owned");
+        assert_eq!(ffi.bot_id.as_deref(), Some("ada"));
     }
 
     #[test]
@@ -1847,6 +1894,7 @@ mod tests {
             woke_at_ms: None,
             waits_on_process: false,
             bot_id: bot.map(str::to_owned),
+            is_plain_session: bot.is_none(),
             is_bot_conversation: bot.is_some(),
             is_bot_user_chat: bot.is_some(),
             is_bot_child_thread: false,

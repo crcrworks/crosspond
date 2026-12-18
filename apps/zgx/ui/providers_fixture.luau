@@ -80,7 +80,10 @@ local function note(what: string)
 	calls:set(table.concat(said, ","))
 end
 local stub = agents :: any
-stub.load = function() end
+local loads = ui.state("loads", 0)
+stub.load = function()
+	loads:set(loads:peek() + 1)
+end
 stub.sign_in = function(id: string)
 	note(`sign_in:{id}`)
 	find(id).login = "waiting"
@@ -128,6 +131,76 @@ ui.command {
 	title = "Remove Grok's account",
 	run = function()
 		find("grok").accounts = {}
+		publish()
+	end,
+}
+ui.command {
+	id = "clear_accounts",
+	title = "Sign out of every agent",
+	run = function()
+		for _, a in model do
+			a.accounts = {}
+		end
+		publish()
+	end,
+}
+ui.command {
+	id = "turn_off_all",
+	title = "Switch every agent off",
+	run = function()
+		for _, a in model do
+			a.enabled = false
+		end
+		publish()
+	end,
+}
+ui.command {
+	id = "uninstall_all",
+	title = "Uninstall every agent",
+	run = function()
+		for _, a in model do
+			a.installed = false
+		end
+		publish()
+	end,
+}
+-- An ACP registry agent (no mark: an icon instead) added from Settings →
+-- Providers: setup counts it for readiness but its mark-only rows skip it.
+local function registry_agent(installed: boolean, signed_in: boolean): any
+	return {
+		id = "acp.example",
+		name = "Example ACP",
+		registry = true,
+		icon = "assets/icons/registry/example.svg",
+		installed = installed,
+		can_install = true,
+		enabled = true,
+		installing = false,
+		login = "idle",
+		accounts = {},
+		signed_in = signed_in,
+	}
+end
+ui.command {
+	id = "registry_uninstalled",
+	title = "An ACP registry agent is offered, not installed",
+	run = function()
+		for _, a in model do
+			a.installed = false
+		end
+		table.insert(model, registry_agent(false, false))
+		publish()
+	end,
+}
+ui.command {
+	id = "registry_ready",
+	title = "An ACP registry agent is installed and signed in",
+	run = function()
+		for _, a in model do
+			a.installed = false
+			a.accounts = {}
+		end
+		table.insert(model, registry_agent(true, true))
 		publish()
 	end,
 }

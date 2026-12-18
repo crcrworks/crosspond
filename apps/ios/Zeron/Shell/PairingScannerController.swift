@@ -17,7 +17,7 @@ final class PairingScannerController: UIViewController, AVCaptureMetadataOutputO
     private weak var origin: UIViewController?
 
     private let session = AVCaptureSession()
-    private let sessionQueue = DispatchQueue(label: "sh.zeron.ios.pairing-scanner")
+    private let sessionQueue = DispatchQueue(label: "com.crcrworks.crosspond.pairing-scanner")
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var configured = false
     private var running = false

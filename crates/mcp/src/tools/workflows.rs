@@ -122,7 +122,8 @@ pub(super) struct WorkflowStateArgs {
     /// For `start`: the bundled workflow (`development` when omitted).
     workflow: Option<String>,
     /// For `start`: the named route the run walks (`feature`, `tiny`,
-    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`), when the workflow
+    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`,
+    /// `spec`, `eval`, `visual-parity`), when the workflow
     /// declares paths (issue #419).
     path: Option<String>,
     /// For `start`: the acceptance criteria, which the engine freezes.

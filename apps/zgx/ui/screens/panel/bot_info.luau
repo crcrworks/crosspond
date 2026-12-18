@@ -1507,6 +1507,7 @@ local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, ti
 	return ui.button {
 		id = `bot-info-thread-{t.id}`,
 		class = "bot-info-thread-row",
+		provide = { thread = t.chat },
 		w_full = true,
 		h = ROW,
 		px = PAD,
@@ -1579,6 +1580,7 @@ local function thread_row(t: BotThreadsStore.Thread, opening: (child: string, ti
 				},
 			},
 		},
+		ui.slot("zeron.thread.pr", { shrink = 0 }),
 		badge.Badge {
 			function(): string
 				return state_word(t)

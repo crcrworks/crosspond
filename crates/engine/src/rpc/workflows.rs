@@ -81,7 +81,8 @@ impl EngineRpc {
             #[serde(default)]
             workflow: Option<String>,
             /// The named route the run walks (issue #419): `feature`, `tiny`,
-            /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. Omitted is
+            /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
+            /// `prototype`, `spec`, `eval`, `visual-parity`. Omitted is
             /// the template's own default route; a name it does not declare is
             /// refused by name.
             #[serde(default)]
@@ -2935,22 +2936,39 @@ impl EngineRpc {
             };
             let now = Utc::now();
             let (row, failure) = match outcome {
-                Ok(receipt) => (
-                    WorkflowPublication {
-                        step,
-                        stage: current.stage.clone(),
-                        visit,
-                        published: true,
-                        skipped: false,
-                        url: Some(receipt.url),
-                        number: receipt.number,
-                        detail: receipt.detail,
-                        by: by.clone(),
-                        verdict,
-                        at: now,
-                    },
-                    None,
-                ),
+                Ok(receipt) => {
+                    // The published pull request is the chat's own checkout
+                    // source now: stamping it here puts the branch watch on the
+                    // run's chat without waiting for another turn (issue #787).
+                    if step == PublishStep::PullRequest
+                        && let (Some(chat_id), Some(cwd)) = (
+                            current.chat_id.as_deref(),
+                            current
+                                .cwd
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|cwd| !cwd.is_empty()),
+                        )
+                    {
+                        self.doc_host.stamp_source_context(chat_id, cwd).await;
+                    }
+                    (
+                        WorkflowPublication {
+                            step,
+                            stage: current.stage.clone(),
+                            visit,
+                            published: true,
+                            skipped: false,
+                            url: Some(receipt.url),
+                            number: receipt.number,
+                            detail: receipt.detail,
+                            by: by.clone(),
+                            verdict,
+                            at: now,
+                        },
+                        None,
+                    )
+                }
                 Err(crate::workflow_publish::PublishFailure::Unavailable(reason))
                     if declared.on_unavailable == PublishAvailability::Skip =>
                 {

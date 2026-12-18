@@ -9190,7 +9190,19 @@ impl DocHost {
         }
     }
 
-    async fn capture_source_context(&self, cwd: &str) -> Option<ConversationSourceContext> {
+    /// Stamp `chat_id`'s checkout source (branch, repo root, checkout id) from
+    /// `cwd`, so PR watches and checkout surfaces follow this chat's own
+    /// branch. Best-effort: a folder that is not a checkout keeps what it had.
+    pub(crate) async fn stamp_source_context(&self, chat_id: &str, cwd: &str) {
+        if let Some(workspace) = self.workspace()
+            && let Some(context) = self.capture_source_context(cwd).await
+            && let Err(err) = workspace.set_chat_source_context(chat_id, &context)
+        {
+            tracing::warn!(chat = %chat_id, error = %err, "conversation source stamp failed");
+        }
+    }
+
+    pub(crate) async fn capture_source_context(&self, cwd: &str) -> Option<ConversationSourceContext> {
         let repos = self.inner.repos.get()?;
         let path = Path::new(cwd);
         // Three `git` processes: side by side, not one after another.
@@ -9235,12 +9247,7 @@ impl DocHost {
             let chat_id = chat_id.to_owned();
             let cwd = request.cwd.clone();
             self.spawn_worker(async move {
-                if let Some(workspace) = host.workspace()
-                    && let Some(context) = host.capture_source_context(&cwd).await
-                    && let Err(err) = workspace.set_chat_source_context(&chat_id, &context)
-                {
-                    tracing::warn!(chat = %chat_id, error = %err, "conversation source stamp failed");
-                }
+                host.stamp_source_context(&chat_id, &cwd).await;
                 tracing::debug!(target: "first_word", chat = %chat_id, "source context: stamped");
             });
         }

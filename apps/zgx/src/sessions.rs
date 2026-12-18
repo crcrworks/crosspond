@@ -19,7 +19,7 @@
 //!                 side chats, newest first; `child_kind` "subagent" or
 //!                 "side" for one a Crosspond chat started, none for the person's),
 //!     places = { pinned = { id }, sections = { { id, name, sessions = { id },
-//!                collapsed } } },
+//!                collapsed } }, bots = { id } },
 //!     archived = { chat, … } (as `chats`, the most recently moved first),
 //!     places_ready,
 //!     connection = "unsaved" | "offline" | "reconnecting" | nil }
@@ -78,11 +78,11 @@
 //!   sessions.seen(id) (an action)  its finished state seen, on every device
 //!   sessions.mark_unread(id, message) (an action)  mark a chat unread from a
 //!                         transcript message, on every device
-//!   sessions.places({ pinned, sections }) (an action)
-//!                                  where sessions should be put by hand, as
-//!                                  the sidebar now has them: the changes
-//!                                  from what the engine has go to it one at
-//!                                  a time, in order (a later drop never
+//!   sessions.places({ pinned, sections, bots }) (an action)
+//!                                  where sessions and bots should be put by
+//!                                  hand, as the sidebar now has them: the
+//!                                  changes from what the engine has go to it
+//!                                  one at a time, in order (a later drop never
 //!                                  overtakes an earlier one)
 //!   sessions.rename_project({ id, name })
 //!   sessions.set_project_icon({ id, emoji?, image?, hue? })
@@ -137,6 +137,7 @@ struct Section {
 struct Places {
     pinned: Vec<String>,
     sections: Vec<Section>,
+    bots: Vec<String>,
 }
 
 #[derive(Default)]
@@ -657,7 +658,7 @@ impl Layout {
             }
             let place = place_of(c);
             if let Place::Child(parent) = &place {
-                child_row(rows, c, id, parent, live(id), at);
+                child_row(rows, c, id, parent, live(id), at, known, bot_homes);
                 let i = *layout.parent_at.entry(parent.clone()).or_insert_with(|| {
                     layout.parents.push(parent.clone());
                     layout.kids.push(Kids {
@@ -765,6 +766,8 @@ fn child_row(
     parent: &str,
     session: Option<&Session>,
     at: chrono::DateTime<chrono::Utc>,
+    known: &HashSet<&str>,
+    bot_homes: &[String],
 ) {
     let status = status_of(
         rows.get(id).map_or_else(|| seen_marks(c), |row| row.marks),
@@ -817,6 +820,22 @@ fn child_row(
         (
             "device",
             Value::from(c["deviceId"].as_str().unwrap_or_default()),
+        ),
+        // A thread's worktree is a real checkout: its branch and folder let
+        // its pull request and checks be watched where it lives (issue #787).
+        (
+            "project",
+            c["spaceId"]
+                .as_str()
+                .filter(|space| known.contains(space))
+                .map_or(Value::Nil, Value::from),
+        ),
+        ("branch", opt(c["branch"].as_str())),
+        ("source_branch", opt(c["sourceContext"]["branch"].as_str())),
+        (
+            "cwd",
+            resolved_cwd(c["cwd"].as_str(), bot_homes.iter().map(String::as_str))
+                .map_or(Value::Nil, |cwd| Value::from(cwd.as_str())),
         ),
         ("status", status.map_or(Value::Nil, Value::from)),
         ("updated", Value::from(updated as f64)),
@@ -2646,6 +2665,7 @@ impl Sessions {
                 Value::record([
                     ("pinned", ids(&places.pinned)),
                     ("sections", Value::List(sections.into())),
+                    ("bots", ids(&places.bots)),
                 ]),
             ),
             ("places_ready", Value::Bool(self.places_ready.get())),
@@ -2811,7 +2831,7 @@ impl Sessions {
             let Some(c) = entry(id, &mut index) else {
                 continue;
             };
-            child_row(&mut rows, c, id, parent, live(id), at);
+            child_row(&mut rows, c, id, parent, live(id), at, known, &bot_homes);
             if !parents.contains(parent) {
                 parents.push(parent.clone());
             }
@@ -3551,6 +3571,7 @@ fn places_of_json(value: &Json) -> Places {
                 })
             })
             .collect(),
+        bots: ids(&value["botOrder"]),
     }
 }
 
@@ -3574,6 +3595,7 @@ fn places_of_value(value: &Value) -> Places {
             })
             .filter(|s| !s.id.is_empty())
             .collect(),
+        bots: ids(value.field("bots")),
     }
 }
 
@@ -3715,6 +3737,10 @@ fn changes(from: &Places, to: &Places) -> Vec<Json> {
         };
         out.push(json!({ "action": action, "sessionId": id, "after": after, "before": before }));
         put(&mut sim.pinned, id, after.as_deref(), before.as_deref());
+    }
+    if sim.bots != to.bots {
+        out.push(json!({ "action": "botOrder", "botIds": &to.bots }));
+        sim.bots = to.bots.clone();
     }
     out
 }
@@ -4436,7 +4462,40 @@ mod tests {
                     collapsed: false,
                 })
                 .collect(),
+            bots: Vec::new(),
         }
+    }
+
+    #[test]
+    fn places_carry_the_shared_bot_order_to_and_from_the_engine() {
+        let wire = json!({
+            "pinnedSessionIds": [],
+            "sections": [],
+            "botOrder": ["bot-umi", "bot-sora"],
+        });
+        assert_eq!(places_of_json(&wire).bots, ["bot-umi", "bot-sora"]);
+        let from_scripts = Value::from_json(
+            r#"{"pinned":[],"sections":[],"bots":["bot-umi","bot-sora"]}"#,
+        )
+        .expect("places json");
+        let places = places_of_value(&from_scripts);
+        assert_eq!(places.bots, ["bot-umi", "bot-sora"]);
+    }
+
+    #[test]
+    fn bot_order_change_is_one_sidebar_change() {
+        let from = places(&["a"], &[]);
+        let mut to = places(&["a"], &[]);
+        to.bots = vec!["bot-umi".into(), "bot-sora".into()];
+        let out = changes(&from, &to);
+        assert_eq!(
+            out,
+            vec![json!({
+                "action": "botOrder",
+                "botIds": ["bot-umi", "bot-sora"],
+            })]
+        );
+        assert!(changes(&to, &to).is_empty());
     }
 
     #[test]
@@ -4710,6 +4769,35 @@ mod tests {
             cwd(&after, "scratch").as_deref(),
             Some("~/.zeron/scratch/2026-11-01-a1b2c3d4"),
             "other home-relative folders pass through"
+        );
+    }
+
+    #[test]
+    fn a_child_thread_row_carries_its_checkout_branch_and_folder() {
+        let s = super::Sessions::default();
+        s.set_chats(json!([
+            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z" },
+            {
+                "id": "t", "parentChatId": "p", "title": "Thread", "deviceId": "d",
+                "createdAt": "2026-11-01T10:05:00Z", "spaceId": "s1",
+                "branch": "zeron/thread-pr", "cwd": "/repo/.worktrees/thread-pr",
+                "sourceContext": { "branch": "zeron/thread-pr", "repoRoot": "/repo" },
+                "childKind": "subagent"
+            }
+        ]));
+        let v = s.value();
+        let kid = v.field("children").unwrap().field("p").unwrap().list()[0].clone();
+        assert_eq!(
+            kid.field("branch").map(crate::auth::text).as_deref(),
+            Some("zeron/thread-pr")
+        );
+        assert_eq!(
+            kid.field("source_branch").map(crate::auth::text).as_deref(),
+            Some("zeron/thread-pr")
+        );
+        assert_eq!(
+            kid.field("cwd").map(crate::auth::text).as_deref(),
+            Some("/repo/.worktrees/thread-pr")
         );
     }
 

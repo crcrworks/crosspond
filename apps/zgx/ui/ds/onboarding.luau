@@ -28,7 +28,7 @@ export type HeroProps = {
 	art: Node?,
 	-- A small line over the title ("Step 1", "Welcome back").
 	eyebrow: (string | Message)?,
-	-- Under the actions: a quiet line (terms, a sign-in link).
+	-- Under the actions: a quiet line (a caption or a note).
 	foot: Node?,
 	[number]: Child,
 }
