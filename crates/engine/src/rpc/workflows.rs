@@ -1132,7 +1132,13 @@ impl EngineRpc {
         let mut driven = Driven::default();
         match word {
             zeron_proto::Verdict::Advance => {
-                if let Some(outcome) = pending_person_outcome(&judged) {
+                let recorded_outcome = judged
+                    .verdicts
+                    .last()
+                    .filter(|verdict| verdict.is_person())
+                    .and_then(|verdict| verdict.outcome.clone());
+                if let Some(outcome) = recorded_outcome.or_else(|| pending_person_outcome(&judged))
+                {
                     driven = self.drive_outcome(&store, &judged, &outcome).await;
                 } else {
                     driven = self.drive(&store, &judged, TransitionOn::Advance).await;
@@ -3326,7 +3332,12 @@ impl EngineRpc {
         // verdict would take it — and once: a drive that cannot move the run
         // (a deliverable still owed, a forge step that refused) records the
         // exception it always records rather than retrying here.
-        if let Some(outcome) = pending_person_outcome(&recorded) {
+        let person_outcome = recorded
+            .verdicts
+            .last()
+            .filter(|verdict| verdict.is_person())
+            .and_then(|verdict| verdict.outcome.clone());
+        if let Some(outcome) = person_outcome.or_else(|| pending_person_outcome(&recorded)) {
             self.drive_outcome(store, &recorded, &outcome).await;
         } else {
             self.drive(store, &recorded, TransitionOn::Advance).await;

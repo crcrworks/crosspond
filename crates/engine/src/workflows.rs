@@ -2705,21 +2705,52 @@ impl WorkflowStore {
                         Verdict::LoopBack => Some(TransitionOn::LoopBack),
                         Verdict::Escalate => None,
                     };
-                    let routed = trigger.is_some_and(|on| {
+                    let has_bare = trigger.is_some_and(|on| {
                         template.transitions.iter().any(|step| {
                             step.from.eq_ignore_ascii_case(&run.stage) && step.on == on
                         })
-                    }) || (verdict == Verdict::Escalate
-                        && declared_outcomes
-                            .iter()
-                            .any(|known| known.eq_ignore_ascii_case("escalate")));
-                    if !routed {
-                        return Err(format!(
-                            "stage `{}` declares the outcomes {}: a verdict on it names one of them \
-                             (`outcome`), because the stage routes each name to its own next step",
-                            run.stage,
-                            declared_outcomes.join(", ")
-                        ));
+                    });
+                    if !has_bare
+                        && verdict == Verdict::Advance
+                        && thread.is_none()
+                        && let Some(default) = run
+                            .path
+                            .as_deref()
+                            .and_then(|path| {
+                                declared_outcomes
+                                    .iter()
+                                    .find(|known| known.eq_ignore_ascii_case(path))
+                            })
+                            .or_else(|| {
+                                declared_outcomes.iter().find(|known| {
+                                    !known.eq_ignore_ascii_case("escalate")
+                                        && template
+                                            .outcome_transition(&run.stage, known)
+                                            .is_some()
+                                })
+                            })
+                            .cloned()
+                    {
+                        // A person answering an escalated entry judgment has no
+                        // outcome field on the approval card: they take the
+                        // route their frozen path names, or the first default
+                        // route the stage declares (issue #810: triage's
+                        // `escalate` answered by the person's `advance`).
+                        outcome = Some(default);
+                    } else {
+                        let routed = has_bare
+                            || (verdict == Verdict::Escalate
+                                && declared_outcomes
+                                    .iter()
+                                    .any(|known| known.eq_ignore_ascii_case("escalate")));
+                        if !routed {
+                            return Err(format!(
+                                "stage `{}` declares the outcomes {}: a verdict on it names one of them \
+                                 (`outcome`), because the stage routes each name to its own next step",
+                                run.stage,
+                                declared_outcomes.join(", ")
+                            ));
+                        }
                     }
                 }
             }

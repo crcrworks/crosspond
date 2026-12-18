@@ -8702,6 +8702,84 @@ async fn an_escalated_review_is_a_person_only_approval_card() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triage_escalation_card_answer_moves_the_run() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the task is routed into a subgraph"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    let review_chat = started["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "escalate",
+            "outcome": "escalate",
+            "reason": "the triage needs the person to decide",
+        }),
+    )
+    .await;
+    let card = rig
+        .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": chat }))
+        .await
+        .expect("list cards")["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["kind"] == "workflow_escalate"
+                && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str()
+        })
+        .cloned()
+        .expect("a workflow_escalate card on triage");
+    let card_chat = card["chatId"].as_str().expect("chat id").to_string();
+    let request_id = card["id"].as_str().expect("request id").to_string();
+    let question_id = card["questions"][0]["id"]
+        .as_str()
+        .expect("question id")
+        .to_string();
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": card_chat,
+            "requestId": request_id,
+            "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+        }),
+    )
+    .await
+    .expect("person answers the triage escalation card");
+    rig.wait_for("the run to leave triage", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage != "triage")
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "implement", "{run:?}");
+    assert_eq!(run.path.as_deref(), Some("feature"), "{run:?}");
+    let person = run
+        .verdicts
+        .iter()
+        .rev()
+        .find(|verdict| verdict.is_person())
+        .expect("the person's verdict");
+    assert_eq!(person.outcome.as_deref(), Some("feature"), "{person:?}");
+}
+
 /// Issue #745: a `confirm` workflow's last gate is also a generic approval
 /// card; approving it records the person's verdict and drives the same merge
 /// step the sidebar's `RecordWorkflowVerdict` does.
