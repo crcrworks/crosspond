@@ -425,9 +425,14 @@ enum BotRows {
             a.runningSubagents = synced.runningSubagents
             // The chat's indicator is the engine's own reading of the same
             // run: it wins where the ledger has nothing to say (an old host
-            // whose ledger predates a status).
-            if a.needsInput || a.failed || a.working { return a }
-            return synced
+            // whose ledger predates a status). Keep the normalized `a` — its
+            // `unseen` already folds in the synced unread count — instead of
+            // returning `synced` and dropping that normalization.
+            if !(a.needsInput || a.failed || a.working) {
+                a.needsInput = synced.needsInput
+                a.failed = synced.failed
+                a.working = synced.working
+            }
         }
         return a
     }
