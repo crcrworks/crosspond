@@ -1524,7 +1524,7 @@ extension Credentials {
         return false
     }
 
-    private static let service = "sh.zeron.ios"
+    private static let service = "com.crcrworks.crosspond"
     private static let account = "credentials"
 
     static func stored() -> Credentials? {

@@ -262,7 +262,7 @@ secure storage (ADR 0082):
 
 | | iOS | Android |
 | --- | --- | --- |
-| The book | Keychain item `sh.zeron.ios` / `direct-hosts` (the one host before this lived in `/ direct-host`, migrated on first read) | `DirectHostStore`, sealed with a Keystore key (preferences file `direct`) |
+| The book | Keychain item `com.crcrworks.crosspond` / `direct-hosts` (the one host before this lived in `/ direct-host`, migrated on first read) | `DirectHostStore`, sealed with a Keystore key (preferences file `direct`) |
 | Several hosts | `DirectHostBook {hosts, active}` | `DirectHostBook(hosts, active)` |
 | Where | Settings → Devices → **Hosts** | Settings → **Hosts** (also on the welcome page, signed out) |
 

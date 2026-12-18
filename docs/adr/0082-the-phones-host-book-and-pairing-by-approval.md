@@ -14,7 +14,7 @@ device, an approval flow at the host, and the desktop its host book. Both
 phones were left where ADR 0039 put them:
 
 1. **iOS kept one host, and only one.** `DirectHostStore` wrote a single
-   Keychain item (`sh.zeron.ios` / `direct-host`) holding five fields. A person
+   Keychain item (`com.crcrworks.crosspond` / `direct-host`) holding five fields. A person
    with a laptop and a studio re-paired to move between them, and the pairing
    they replaced was gone.
 2. **Android had no direct connection at all.** `CredentialStore` refused to
