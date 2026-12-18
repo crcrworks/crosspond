@@ -1414,7 +1414,14 @@ impl EngineRpc {
         driven: &mut Driven,
     ) {
         driven.waiting = Some(reason.to_string());
-        if run.attention_at(&run.stage).is_some() {
+        // One exception per stage visit, except that a person-only wait always
+        // supersedes an earlier worker exception on the same stage: the owed
+        // deliverable settle hook records a worker attention on a judged stage
+        // (e.g. `merge-proposal`), and once the deliverable is recorded the
+        // person's later gate is a different wait the task must stand for.
+        if let Some(existing) = run.attention_at(&run.stage)
+            && (!for_person || existing.for_person)
+        {
             return;
         }
         if let Err(error) =
@@ -3828,25 +3835,55 @@ fn stage_brief(
     template: &zeron_proto::workflow::WorkflowTemplate,
     from: &str,
 ) -> String {
+    stage_brief_from(run, template, Some(from))
+}
+
+/// The entry stage's brief, for a workflow task started by `start_task`: there
+/// was no move into the entry stage, so the header says where the run starts
+/// rather than naming a previous stage.
+pub(crate) fn entry_stage_brief(run: &WorkflowRun) -> String {
+    let template = workflows::template_of(run);
+    stage_brief_from(run, &template, None)
+}
+
+fn stage_brief_from(
+    run: &WorkflowRun,
+    template: &zeron_proto::workflow::WorkflowTemplate,
+    from: Option<&str>,
+) -> String {
     let mut prompt = String::new();
-    prompt.push_str(&format!(
-        "The engine moved workflow run {} (`{}` workflow) from `{}` into stage `{}` (visit {}).\n\n",
-        run.id,
-        run.workflow,
-        from,
-        run.stage,
-        run.visit_of(&run.stage)
-    ));
-    if let Some(step) = run.history.last() {
-        prompt.push_str(&format!("The step it crossed: `{from}` → `{}`", step.to));
-        if let Some(edge) = step.edge.as_deref() {
-            prompt.push_str(&format!(" on edge `{edge}`"));
+    match from {
+        Some(from) => {
+            prompt.push_str(&format!(
+                "The engine moved workflow run {} (`{}` workflow) from `{}` into stage `{}` (visit {}).\n\n",
+                run.id,
+                run.workflow,
+                from,
+                run.stage,
+                run.visit_of(&run.stage)
+            ));
+            if let Some(step) = run.history.last() {
+                prompt.push_str(&format!("The step it crossed: `{from}` → `{}`", step.to));
+                if let Some(edge) = step.edge.as_deref() {
+                    prompt.push_str(&format!(" on edge `{edge}`"));
+                }
+                prompt.push('\n');
+            }
         }
-        prompt.push('\n');
+        None => {
+            prompt.push_str(&format!(
+                "Workflow run {} (`{}` workflow) starts in stage `{}` (visit {}).\n\n",
+                run.id,
+                run.workflow,
+                run.stage,
+                run.visit_of(&run.stage)
+            ));
+        }
     }
     // The judgment that sent the run here is the actionable part of the move: a
     // `loopBack` says what to fix, an `advance` says why the round passed.
-    if template.is_judged(from)
+    if let Some(from) = from
+        && template.is_judged(from)
         && let Some(verdict) = run
             .verdicts
             .iter()
@@ -3941,6 +3978,115 @@ fn exception_brief(run: &WorkflowRun, reason: &str) -> String {
         run.stage,
         run.visit_of(&run.stage)
     )
+}
+
+/// A workflow thread's turn settled `completed`: if the run is still in a
+/// stage that owes a deliverable or carries an unspent exception, wake the
+/// run's own thread with the exception brief so the run cannot be stranded by
+/// a turn that ended in prose. This is the settle-time half of the workflow's
+/// "the engine takes the step" path (issue #823).
+///
+/// The hook is called from the bot-thread supervisor after a `completed`
+/// settle. It only re-wakes the run's own working chat, and only for the
+/// worker's own debt (a person-wait stays with the person).
+pub(crate) fn workflow_thread_settled(
+    doc_host: &crate::doc_host::DocHost,
+    chat_id: &str,
+) {
+    let Some(store) = doc_host.workflows() else {
+        return;
+    };
+    let Some(run) = store.for_thread(chat_id) else {
+        return;
+    };
+    // Review threads and fan-out children are not the chat that owes a stage's
+    // deliverables; the worker thread is the run's own chat.
+    if run.chat_id.as_deref() != Some(chat_id) {
+        return;
+    }
+    let template = workflows::template_of(&run);
+    if template.is_finished(&run.stage) {
+        return;
+    }
+    let missing: Vec<&str> = template
+        .produces(&run.stage)
+        .iter()
+        .map(String::as_str)
+        .filter(|name| run.owed_artifact(&run.stage, name).is_none())
+        .collect();
+    let existing = run.attention_at(&run.stage).cloned();
+    if missing.is_empty() && existing.is_none() {
+        return;
+    }
+    // A wait only the person can answer is theirs; re-waking the worker would
+    // ask the wrong context to take it.
+    if existing.as_ref().is_some_and(|attention| attention.for_person) {
+        return;
+    }
+    let reason = if missing.is_empty() {
+        existing
+            .as_ref()
+            .map(|attention| attention.reason.clone())
+            .unwrap_or_default()
+    } else {
+        format!(
+            "stage `{}` still owes {}: the thread finished its turn without handing {} over with \
+             `workflow_artifact` (see `workflow_state` → `owed`).",
+            run.stage,
+            missing.join(", "),
+            if missing.len() == 1 { "it" } else { "them" }
+        )
+    };
+    let run = if existing.is_none() {
+        let noted = match store.note_attention(&run.id, &run.stage, &reason, false, Utc::now()) {
+            Ok(noted) => noted,
+            Err(error) => {
+                tracing::warn!(run = %run.id, error = %error,
+                    "the unspent workflow stage could not be recorded");
+                return;
+            }
+        };
+        if let Some(tasks) = doc_host.tasks() {
+            match tasks.reconcile_run(&noted, crate::tasks::standing_of(&noted), Utc::now()) {
+                Ok(Some(task)) => tracing::info!(run = %noted.id, task = %task.task_id,
+                    stage = %noted.stage, status = task.status.as_str(),
+                    "a task's status followed its run"),
+                Ok(None) => {}
+                Err(error) => tracing::warn!(run = %noted.id, error = %error,
+                    "the task's status did not follow its run"),
+            }
+        }
+        noted
+    } else {
+        run
+    };
+    let Some(chat_id) = run.chat_id.clone() else {
+        return;
+    };
+    let prompt = exception_brief(&run, &reason);
+    let Some(request) = doc_host.request_from_chat_row(&chat_id, &prompt) else {
+        return;
+    };
+    let message_id = crate::new_id();
+    match doc_host.queue_command(
+        &chat_id,
+        super::SessionCommandPayload::Run {
+            request,
+            message_id: message_id.clone(),
+        },
+    ) {
+        Ok(_) => {
+            if let Some(threads) = doc_host.bot_threads() {
+                threads.reopen(&chat_id, &message_id);
+            }
+            tracing::info!(run = %run.id, stage = %run.stage, chat = %chat_id,
+                "a settled workflow thread was re-woken for its unspent stage");
+        }
+        Err(error) => {
+            tracing::warn!(run = %run.id, chat = %chat_id, %error,
+                "the unspent workflow stage could not wake its thread");
+        }
+    }
 }
 
 /// The brief the conversation that started the work gets when the run has

@@ -84,7 +84,7 @@ pub(crate) mod browser;
 pub(crate) mod desktop;
 mod voice_chat;
 mod voice_remote;
-mod workflows;
+pub(crate) mod workflows;
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;
