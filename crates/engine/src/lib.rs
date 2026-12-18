@@ -2354,6 +2354,7 @@ impl Engine {
             edge_url: edge.url.clone(),
             org_id: preview_org,
             tokens: Arc::new(PreviewTokens(edge.token.clone())),
+            tls: edge.tls_client_config(),
         });
         core.previews.start(projects, preview_signaling).await;
         // Release checker: polls {edge}/releases hourly (wall clock); headless

@@ -251,6 +251,12 @@ impl EdgeConfig {
         self.http.as_ref()
     }
 
+    /// The pinned TLS config for direct/paired edges (`None` for the public
+    /// edge, which uses system roots); preview signaling dials the same edge.
+    pub fn tls_client_config(&self) -> Option<Arc<rustls::ClientConfig>> {
+        self.tls.clone()
+    }
+
     /// Attribute this engine's room sockets in edge logs.
     pub fn with_device(mut self, device_id: impl Into<String>) -> Self {
         self.device_id = device_id.into();

@@ -3082,7 +3082,6 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
     // On the beat grid (`zeron_sync::wake`): it wakes with the sockets' pings.
     let mut tick =
         zeron_sync::wake::beat_interval(std::time::Duration::from_millis(RELAY_PROBE_INTERVAL_MS));
-    let client = reqwest::Client::new();
     // When each device was last probed (epoch ms).
     let mut probed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     loop {
@@ -3144,32 +3143,7 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
                     .and_then(|peers| peers.edge_for(&device_id))
             });
             let Some(edge) = edge else { continue };
-            let Ok(bearer) = edge.bearer().await else {
-                continue; // no usable token yet
-            };
-            let url = format!(
-                "{}/device/{}/status",
-                edge.url.trim_end_matches('/'),
-                device_id
-            );
-            let response = client
-                .get(&url)
-                .bearer_auth(&bearer)
-                .timeout(RELAY_PROBE_TIMEOUT)
-                .send()
-                .await;
-            let Ok(response) = response else { continue };
-            if !response.status().is_success() {
-                continue;
-            }
-            let Ok(body) = response.json::<serde_json::Value>().await else {
-                continue;
-            };
-            if body
-                .get("hostConnected")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-            {
+            if relay_probe_device(&edge, &device_id).await {
                 let Some(inner) = weak.upgrade() else { return };
                 lock(&inner.presence_seen).insert(device_id.clone(), now_ms());
                 tracing::debug!(device = %device_id, "presence: relay-verified alive");
@@ -3182,6 +3156,42 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
             inner.publish_presence();
         }
     }
+}
+
+/// Ask one device's relay room whether its host socket is live. Direct and
+/// paired hosts are self-signed HTTPS, so the edge's pinned client is used
+/// exactly as the `/blob` calls do.
+async fn relay_probe_device(edge: &EdgeConfig, device_id: &str) -> bool {
+    let Ok(bearer) = edge.bearer().await else {
+        return false; // no usable token yet
+    };
+    let url = format!(
+        "{}/device/{}/status",
+        edge.url.trim_end_matches('/'),
+        device_id
+    );
+    let client = edge
+        .http()
+        .cloned()
+        .unwrap_or_else(reqwest::Client::new);
+    let Ok(response) = client
+        .get(&url)
+        .bearer_auth(&bearer)
+        .timeout(RELAY_PROBE_TIMEOUT)
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !response.status().is_success() {
+        return false;
+    }
+    let Ok(body) = response.json::<serde_json::Value>().await else {
+        return false;
+    };
+    body.get("hostConnected")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
 }
 
 /// Background task: reacts to registry changes (local mutations and applied
@@ -3857,6 +3867,27 @@ mod tests {
             reloaded.read_all().unwrap().spaces[0].name.as_deref(),
             Some("Renamed")
         );
+    }
+
+    #[tokio::test]
+    async fn relay_probe_uses_the_direct_edges_pinned_http_client() {
+        use super::relay_probe_device;
+        let dir = tempfile::tempdir().unwrap();
+        let identity =
+            zeron_sync::direct::DirectIdentity::load_or_create(dir.path()).unwrap();
+        let server = zeron_sync::direct::DirectServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            identity,
+        )
+        .await
+        .unwrap();
+        let edge = crate::doc_host::EdgeConfig::direct(&server, "probe-self").unwrap();
+        assert!(
+            relay_probe_device(&edge, server.device_id()).await,
+            "pinned HTTPS reaches the direct host's status route"
+        );
+        assert!(!relay_probe_device(&edge, "another-device").await);
+        server.shutdown().await;
     }
 
     #[tokio::test]

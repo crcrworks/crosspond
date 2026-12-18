@@ -19,6 +19,9 @@ pub struct Config {
     pub edge_url: String,
     pub org_id: String,
     pub tokens: Arc<dyn TokenSource>,
+    /// Pinned TLS for direct/paired hosts (self-signed certificates); `None`
+    /// uses the system roots for the public edge.
+    pub tls: Option<Arc<rustls::ClientConfig>>,
 }
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -231,9 +234,15 @@ async fn connect(
     let mut websocket_config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
     websocket_config.max_message_size = Some(1024 * 1024);
     websocket_config.max_frame_size = Some(1024 * 1024);
+    let connector = config.tls.clone().map(tokio_tungstenite::Connector::Rustls);
     let (socket, _) = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio_tungstenite::connect_async_with_config(request, Some(websocket_config), false),
+        tokio_tungstenite::connect_async_tls_with_config(
+            request,
+            Some(websocket_config),
+            false,
+            connector,
+        ),
     )
     .await??;
     let (mut write, mut read) = socket.split();
@@ -332,6 +341,7 @@ mod tests {
             edge_url: "https://edge.example".into(),
             org_id: "org".into(),
             tokens: Arc::new(NoToken),
+            tls: None,
         };
         assert_eq!(
             coordinator_url(&config, "laptop", false).unwrap().as_str(),

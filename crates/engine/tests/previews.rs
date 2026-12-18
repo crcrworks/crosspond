@@ -88,3 +88,113 @@ async fn preview_watch_follows_the_session_checkout_and_owning_device() {
     drop(stream);
     core.shutdown().await;
 }
+
+
+struct PreviewToken(String);
+
+#[async_trait::async_trait]
+impl zeron_preview::signaling::TokenSource for PreviewToken {
+    async fn token(&self) -> anyhow::Result<String> {
+        Ok(self.0.clone())
+    }
+}
+
+struct RefuseStreams;
+
+#[async_trait::async_trait]
+impl zeron_preview::mux::Connector for RefuseStreams {
+    async fn connect(&self, _service: &str) -> anyhow::Result<zeron_preview::mux::BoxIo> {
+        anyhow::bail!("preview test device serves nothing")
+    }
+}
+
+/// The preview coordinator in direct mode is a self-signed direct listener:
+/// signaling must dial it with the edge's pinned TLS, learn its catalog and
+/// stay connected, rather than failing with UnknownIssuer.
+#[tokio::test]
+async fn direct_preview_signaling_dials_the_pinned_listener() {
+    use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+    let temp = tempfile::tempdir().unwrap();
+    let identity = zeron_sync::direct::DirectIdentity::load_or_create(temp.path()).unwrap();
+    let server = zeron_sync::direct::DirectServer::start(
+        "127.0.0.1:0".parse().unwrap(),
+        identity,
+    )
+    .await
+    .unwrap();
+    let token = server.token();
+
+    // An observer in the same preview room sees the engine device's catalog
+    // only once the signaling client has authenticated and joined.
+    let url = format!(
+        "wss://127.0.0.1:{}/preview/local/ws?token={}&device=observer",
+        server.port(),
+        token
+    );
+    let request =
+        tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(
+            url.as_str(),
+        )
+        .unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", server.port()))
+        .await
+        .unwrap();
+    let tls = zeron_sync::direct::pinned_client_config(server.fingerprint()).unwrap();
+    let (mut observer, _) = tokio_tungstenite::client_async_tls_with_config(
+        request,
+        tcp,
+        None,
+        Some(tokio_tungstenite::Connector::Rustls(tls)),
+    )
+    .await
+    .unwrap();
+
+    let stop = tokio_util::sync::CancellationToken::new();
+    let catalog = zeron_preview::catalog::Catalog::open(
+        temp.path().join("previews.json"),
+        "viewer-device".into(),
+        "Viewer".into(),
+    )
+    .unwrap();
+    let (peers, outgoing) = zeron_preview::peer::Peers::new(
+        "viewer-device".into(),
+        Arc::new(RefuseStreams),
+        stop.child_token(),
+    );
+    let config = zeron_preview::signaling::Config {
+        edge_url: server.local_url(),
+        org_id: "local".into(),
+        tokens: Arc::new(PreviewToken(token)),
+        tls: Some(zeron_sync::direct::pinned_client_config(server.fingerprint()).unwrap()),
+    };
+    let signaling = tokio::spawn(zeron_preview::signaling::run(
+        config,
+        catalog,
+        peers,
+        outgoing,
+        stop.clone(),
+    ));
+
+    let seen = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let Some(Ok(WsMessage::Text(text))) = observer.next().await else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            if value["type"] == serde_json::json!("catalog")
+                && value["device"] == serde_json::json!("viewer-device")
+            {
+                return true;
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    stop.cancel();
+    let _ = tokio::time::timeout(Duration::from_secs(5), signaling).await;
+    server.shutdown().await;
+    assert!(seen, "pinned preview signaling joined the direct preview room");
+}
