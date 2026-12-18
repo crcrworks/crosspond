@@ -435,7 +435,7 @@ impl Spawns {
             let note =
                 crate::spawn_bundle::thread_note(&self.inner.device_id, &taken_at, &problems);
             let message = crate::spawn_bundle::with_thread_note(&intent.first_message, &note);
-            let Some(request) = doc_host.request_from_chat_row(&chat_id, &message) else {
+            let Some(mut request) = doc_host.request_from_chat_row(&chat_id, &message) else {
                 return self.write_receipt(
                     workspace,
                     intent,
@@ -445,6 +445,25 @@ impl Spawns {
                     false,
                 );
             };
+            // A placed project thread gets its own worktree on the target too,
+            // cut at drain time like a local one. An explicit `worktree` arrives
+            // as a linked checkout in `intent.cwd` and is reused as-is; the
+            // project's own folder (no explicit worktree) is only the source.
+            if let Some(space) = &intent.space {
+                let repo = Path::new(&space.path);
+                let existing_worktree =
+                    crate::workspace_host::linked_worktree_root(Path::new(&request.cwd))
+                        .is_some_and(|root| {
+                            same_file::is_same_file(&root, repo).unwrap_or(false)
+                        });
+                if !existing_worktree && repo.join(".git").exists() {
+                    request.worktree = Some(zeron_proto::WorktreeSpec {
+                        repo_path: space.path.clone(),
+                        base: "HEAD".into(),
+                        space_id: Some(space.id.clone()),
+                    });
+                }
+            }
             doc_host
                 .queue_command(
                     &chat_id,

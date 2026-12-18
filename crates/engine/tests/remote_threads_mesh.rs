@@ -1271,6 +1271,134 @@ async fn a_spawn_on_a_paired_engine_makes_one_chat_and_runs_the_brief_once() {
     b.shutdown().await;
 }
 
+/// Issue #828: a project thread placed on another engine gets its own worktree
+/// on the target too, rather than running the first turn in the project's
+/// shared checkout there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remote_project_spawn_cuts_a_worktree_on_the_target() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    s4_bot(&a).await;
+    wait_for_device(&a, &b.core().device_id).await;
+
+    let project = b_dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let project_path = project.to_string_lossy().into_owned();
+    // The project row is on device-b (the placement), visible on both engines.
+    for engine in [&a, &b] {
+        engine
+            .core()
+            .workspace
+            .create_space(
+                "space-remote-pond",
+                "device-b",
+                &project_path,
+                Some("pond".into()),
+                true,
+            )
+            .expect("create the remote project row");
+    }
+    rpc(
+        &a,
+        zeron_rpc::methods::LINK_BOT_PROJECT,
+        json!({ "botId": S4_BOT, "projectId": "space-remote-pond" }),
+    )
+    .await
+    .expect("link the remote project");
+    let worktrees = b_dir.path().join("worktrees");
+    rpc(
+        &b,
+        zeron_rpc::methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": worktrees }),
+    )
+    .await
+    .expect("choose the target worktree directory");
+    let requests = record_runs(&b);
+
+    let brief = "work in the remote project's own checkout";
+    let spawned = rpc(
+        &a,
+        zeron_rpc::methods::SPAWN_BOT_THREAD,
+        json!({
+            "botId": S4_BOT,
+            "brief": brief,
+            "project": "pond",
+            "device": "device-b",
+        }),
+    )
+    .await
+    .expect("the project spawn is accepted");
+    let child = spawned["childChatId"].as_str().unwrap().to_string();
+    wait_for_peer_sync(
+        || {
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|request| request.prompt.contains(brief))
+        },
+        "the target to run the project brief",
+    )
+    .await;
+    let request = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|request| request.prompt.contains(brief))
+        .cloned()
+        .expect("the target run");
+    assert_ne!(
+        request.cwd, project_path,
+        "the remote thread does not run in the shared checkout"
+    );
+    assert!(
+        std::fs::canonicalize(&request.cwd)
+            .unwrap()
+            .starts_with(std::fs::canonicalize(&worktrees).unwrap()),
+        "{}",
+        request.cwd
+    );
+    let row = b
+        .core()
+        .workspace
+        .chat(&child)
+        .unwrap()
+        .expect("the target chat row");
+    assert_eq!(row.cwd.as_deref(), Some(request.cwd.as_str()));
+    assert!(
+        row.branch
+            .as_deref()
+            .is_some_and(|branch| branch.starts_with("zeron/")),
+        "the target thread has its own branch: {:?}",
+        row.branch
+    );
+
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_remote_spawn_cannot_inherit_a_project_that_lives_here() {
     let a_dir = tempfile::tempdir().unwrap();

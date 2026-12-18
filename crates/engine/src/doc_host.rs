@@ -8662,18 +8662,17 @@ impl DocHost {
                             request.cwd = cwd;
                             fresh
                         }
-                        // A worktree is isolation, not a precondition for the
-                        // work. A repository whose `HEAD` is unborn (no commit
-                        // yet), or a folder another process holds, must not
-                        // throw the send away: the run works in the project's
-                        // own folder, and the log says the isolation was lost
-                        // (a bot thread loses its whole first message
-                        // otherwise, issue #536).
+                        // Only a repository with no commit to branch from
+                        // runs in its own folder (handled inside
+                        // `materialize_worktree`). Any other failure must not
+                        // quietly share the project's checkout between threads:
+                        // reject the Run so the sender sees why instead of
+                        // working on `main` in someone else's tree.
                         Err(err) => {
                             tracing::warn!(chat = %chat_id, repo = %spec.repo_path,
                                 error = %err,
-                                "a worktree could not be made; the run works in the project's folder");
-                            None
+                                "a worktree could not be made; refusing to run in the project's folder");
+                            return Err(err);
                         }
                     },
                     None => None,
@@ -9276,8 +9275,22 @@ impl DocHost {
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
+        // A repository with no commit yet (a fresh `git init`) has nothing a
+        // worktree could branch from. The chat runs in the project's folder, as
+        // zgx's Current checkout does and the #536 regression pins; the drain
+        // still dispatches the send instead of throwing it away. Any other
+        // failure below stays an error rather than sharing the checkout.
+        let repo = std::path::Path::new(&spec.repo_path);
+        if let (Ok(false), Ok(false)) = (
+            repos.resolves_to_commit(repo, &spec.base).await,
+            repos.resolves_to_commit(repo, "HEAD").await,
+        ) {
+            tracing::info!(chat = %chat_id, repo = %spec.repo_path,
+                "worktree spec: the repository has no commit yet; running in its folder");
+            return Ok((spec.repo_path.clone(), None));
+        }
         let worktree = repos
-            .create_worktree(std::path::Path::new(&spec.repo_path), &spec.base)
+            .create_worktree(repo, &spec.base)
             .await?;
         tracing::info!(
             chat = %chat_id,
