@@ -29,7 +29,7 @@
 //! A child that a restart cut off is not over: its turn's outcome says
 //! `resumes`, and nothing here settles it (the same rule delegation follows).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -106,6 +106,10 @@ struct Store {
     /// Rung on every change: the supervisor waits on it instead of polling.
     changed: tokio::sync::watch::Sender<u64>,
     timing: Mutex<Timing>,
+    /// Rows written by a caller that still has to finish them (start_task
+    /// appends the entry stage brief after creating the run). The row is
+    /// durable, but the supervisor will not send it until it is released.
+    held: Mutex<HashSet<String>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -134,6 +138,7 @@ impl BotThreads {
                 state: Mutex::new(state),
                 changed: tokio::sync::watch::channel(0).0,
                 timing: Mutex::new(Timing::default()),
+                held: Mutex::new(HashSet::new()),
             }),
         }
     }
@@ -245,6 +250,27 @@ impl BotThreads {
             state.threads.push(thread.clone());
             thread
         })
+    }
+
+    /// Write a thread down without letting the supervisor send it yet: the
+    /// caller is still finishing the row (start_task appends the run's entry
+    /// stage brief after creating the run). [`Self::release`] lets it go; a
+    /// crash before that leaves the row to be sent once on the next boot, as
+    /// any unsent row is.
+    pub fn insert_held(&self, thread: BotThread) -> BotThread {
+        lock(&self.inner.held).insert(thread.thread_id.clone());
+        self.insert(thread)
+    }
+
+    /// Let a held row be sent, rousing the supervisor.
+    pub fn release(&self, thread_id: &str) {
+        if lock(&self.inner.held).remove(thread_id) {
+            self.inner.changed.send_modify(|n| *n += 1);
+        }
+    }
+
+    fn is_held(&self, thread_id: &str) -> bool {
+        lock(&self.inner.held).contains(thread_id)
     }
 
     /// Apply `change` to one thread and keep what it left on disk before anyone
@@ -368,6 +394,9 @@ impl Supervisor {
         let mut next: Option<Duration> = None;
         let rows = self.threads.all();
         for thread in &rows {
+            if self.threads.is_held(&thread.thread_id) {
+                continue;
+            }
             let chat = match self.workspace.chat(&thread.child_chat_id) {
                 Ok(Some(chat)) => chat,
                 Ok(None) | Err(_) => {
@@ -721,6 +750,16 @@ impl Supervisor {
         });
         if let Some(settled) = self.threads.get(&thread.thread_id) {
             self.report(&settled, reply.as_deref());
+            // A workflow thread that finishes its turn while its stage still
+            // owes a deliverable (or carries an unspent exception) is woken
+            // again with the exception brief, so a run cannot be stranded by
+            // an implementer that ended in prose (issue #823).
+            if settled.status == BotThreadStatus::Completed {
+                crate::rpc::workflows::workflow_thread_settled(
+                    &self.doc_host,
+                    &settled.child_chat_id,
+                );
+            }
         }
     }
 

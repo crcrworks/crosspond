@@ -120,6 +120,16 @@ pub(super) const PI_DIRECT_TOOLS: &[&str] = &[
     "command_output",
     "stop_command",
     "list_commands",
+    "workflow_state",
+    "advance",
+    "workflow_criteria",
+    "workflow_skill",
+    "workflow_templates",
+    "workflow_artifact",
+    "workflow_review",
+    "workflow_verdict",
+    "workflow_fanout",
+    "workflow_child_report",
 ];
 
 /// The most bytes the *whole* surface may take on a harness that sheds
@@ -1169,6 +1179,30 @@ mod tests {
                 assert_eq!(after.description, before.description, "{} lost its full text on Pi", after.name);
                 assert_eq!(after.input_schema, before.input_schema, "{} lost schema bytes on Pi", after.name);
             }
+        }
+    }
+
+    /// Issue #823: the workflow's moving parts are core on Pi, not behind
+    /// `tool_search`: an implementer that finishes a turn must be able to call
+    /// `workflow_artifact` directly, and the reviewer `workflow_verdict`.
+    #[test]
+    fn workflow_tools_are_direct_on_pi() {
+        for name in [
+            "workflow_state",
+            "advance",
+            "workflow_criteria",
+            "workflow_skill",
+            "workflow_templates",
+            "workflow_artifact",
+            "workflow_review",
+            "workflow_verdict",
+            "workflow_fanout",
+            "workflow_child_report",
+        ] {
+            assert!(
+                PI_DIRECT_TOOLS.contains(&name),
+                "{name} is a direct core tool on Pi"
+            );
         }
     }
 

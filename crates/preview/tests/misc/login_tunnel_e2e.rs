@@ -107,6 +107,7 @@ async fn service(dir: &std::path::Path, device: &str, edge: &str) -> PreviewServ
                 edge_url: edge.into(),
                 org_id: "org".into(),
                 tokens: Arc::new(Token),
+                tls: None,
             }),
         )
         .await;

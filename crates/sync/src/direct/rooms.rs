@@ -18,9 +18,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::http::HttpReply;
 use crate::chat_frames::{self, frame_type};
@@ -35,6 +37,17 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// (state lost on a host restart). The engine installs this to enqueue a host
 /// wake, so the host opens the chat and publishes its checkpoint.
 pub type ChatJoinHandler = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+/// Tool-output sidecars are one tool result, never a dump; the edge caps them
+/// at 1 MiB and the direct host keeps the same limit.
+pub const MAX_TOOL_BLOB_BYTES: usize = 1024 * 1024;
+
+/// One tool-output/diff sidecar stored by a direct host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolBlob {
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
 
 /// Rows kept per chat before the oldest **checkpoint-covered** rows are
 /// pruned (the checkpoint that covers them is the host's to post; this only
@@ -910,12 +923,373 @@ where
     }
 }
 
+// ── preview signaling ───────────────────────────────────────────────────────
+
+enum PreviewOut {
+    Text(String),
+    Close,
+}
+
+#[derive(Default)]
+struct PreviewState {
+    next_conn: u64,
+    catalogs: HashMap<String, Value>,
+    sockets: HashMap<String, (u64, mpsc::UnboundedSender<PreviewOut>)>,
+}
+
+/// One user's preview coordinator, in memory on the direct host. Speaks the
+/// same JSON catalog/signal protocol as the edge's `PreviewRoom`; the direct
+/// host is its own edge, so paired devices meet here instead of at the cloud.
+pub struct PreviewRoom {
+    state: Mutex<PreviewState>,
+}
+
+impl Default for PreviewRoom {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PreviewRoom {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(PreviewState::default()),
+        }
+    }
+
+    fn join(&self, device: &str) -> (u64, mpsc::UnboundedReceiver<PreviewOut>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut state = lock(&self.state);
+        state.next_conn += 1;
+        let conn = state.next_conn;
+        state.catalogs.remove(device);
+        if let Some((_, old)) = state
+            .sockets
+            .insert(device.to_owned(), (conn, tx.clone()))
+        {
+            let _ = old.send(PreviewOut::Close);
+        }
+        // Everyone else sees this device advertise an empty catalog on join;
+        // the newcomer learns every existing device's catalog.
+        let empty = json!({"type":"catalog", "device":device, "services":[]}).to_string();
+        for (peer, (_, peer_tx)) in state.sockets.iter() {
+            if peer != device {
+                let _ = peer_tx.send(PreviewOut::Text(empty.clone()));
+            }
+        }
+        for (peer, services) in state.catalogs.iter() {
+            if peer != device {
+                let _ = tx.send(PreviewOut::Text(
+                    json!({"type":"catalog", "device":peer, "services":services}).to_string(),
+                ));
+            }
+        }
+        (conn, rx)
+    }
+
+    fn leave(&self, device: &str, conn: u64) {
+        let mut state = lock(&self.state);
+        let current = state
+            .sockets
+            .get(device)
+            .is_some_and(|(id, _)| *id == conn);
+        if !current {
+            return;
+        }
+        state.sockets.remove(device);
+        state.catalogs.remove(device);
+        let gone = json!({"type":"gone", "device":device}).to_string();
+        for (_, (_, peer_tx)) in state.sockets.iter() {
+            let _ = peer_tx.send(PreviewOut::Text(gone.clone()));
+        }
+    }
+
+    fn publish_catalog(&self, device: &str, services: Value) {
+        let mut state = lock(&self.state);
+        if !state.sockets.contains_key(device) {
+            return;
+        }
+        state.catalogs.insert(device.to_owned(), services.clone());
+        let message = json!({"type":"catalog", "device":device, "services":services}).to_string();
+        for (peer, (_, peer_tx)) in state.sockets.iter() {
+            if peer != device {
+                let _ = peer_tx.send(PreviewOut::Text(message.clone()));
+            }
+        }
+    }
+
+    fn signal(&self, from: &str, to: &str, signal: Value) {
+        let state = lock(&self.state);
+        if let Some((_, target_tx)) = state.sockets.get(to) {
+            let _ = target_tx.send(PreviewOut::Text(
+                json!({"type":"signal", "from":from, "signal":signal}).to_string(),
+            ));
+        } else if let Some((_, sender_tx)) = state.sockets.get(from) {
+            let _ = sender_tx.send(PreviewOut::Text(
+                json!({"type":"gone", "device":to}).to_string(),
+            ));
+        }
+    }
+}
+
+fn preview_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// The edge's `HOST` pattern: two DNS labels ending in `.localhost`.
+fn preview_hostname(value: &str) -> bool {
+    let labels: Vec<&str> = value.split('.').collect();
+    if labels.len() != 3 || labels[2] != "localhost" {
+        return false;
+    }
+    labels[..2].iter().all(|label| {
+        let bytes = label.as_bytes();
+        !bytes.is_empty()
+            && bytes.len() <= 63
+            && (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+            && (bytes[bytes.len() - 1].is_ascii_lowercase()
+                || bytes[bytes.len() - 1].is_ascii_digit())
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    })
+}
+
+/// Validate and clean one advertised service list (`previewCatalog` on the edge).
+fn preview_catalog(value: &Value, device: &str) -> Option<Value> {
+    let items = value.as_array()?;
+    if items.len() > 256 {
+        return None;
+    }
+    let strings = [
+        "id",
+        "projectId",
+        "projectName",
+        "projectCwd",
+        "deviceId",
+        "deviceName",
+        "hostname",
+        "name",
+        "cwd",
+    ];
+    let mut ids = std::collections::HashSet::new();
+    let mut cleaned = Vec::with_capacity(items.len());
+    for item in items {
+        let object = item.as_object()?;
+        let mut clean = serde_json::Map::new();
+        for key in strings {
+            let text = object.get(key)?.as_str()?;
+            let max = if key == "cwd" || key == "projectCwd" {
+                4096
+            } else {
+                128
+            };
+            if text.len() > max {
+                return None;
+            }
+            if key == "deviceId" && text != device {
+                return None;
+            }
+            if key == "id" && (!preview_id(text) || !ids.insert(text.to_owned())) {
+                return None;
+            }
+            if key == "hostname" && !preview_hostname(text) {
+                return None;
+            }
+            clean.insert(key.to_owned(), Value::String(text.to_owned()));
+        }
+        let port = object.get("port")?.as_i64()?;
+        if !(1..=65535).contains(&port) {
+            return None;
+        }
+        let pid = object.get("pid")?.as_i64()?;
+        if pid < 1 {
+            return None;
+        }
+        let started_at = object.get("startedAt")?.as_i64()?;
+        if started_at < 0 {
+            return None;
+        }
+        let zeron_owned = object.get("zeronOwned")?.as_bool()?;
+        clean.insert("port".into(), json!(port));
+        clean.insert("pid".into(), json!(pid));
+        clean.insert("startedAt".into(), json!(started_at));
+        clean.insert("zeronOwned".into(), json!(zeron_owned));
+        if let Some(chat_id) = object.get("chatId") {
+            let chat_id = chat_id.as_str()?;
+            if chat_id.len() > 128 {
+                return None;
+            }
+            clean.insert("chatId".into(), Value::String(chat_id.to_owned()));
+        }
+        cleaned.push(Value::Object(clean));
+    }
+    Some(Value::Array(cleaned))
+}
+
+/// Validate and clean one SDP/connect signal (`previewSignal` on the edge).
+fn preview_signal(value: &Value) -> Option<Value> {
+    let object = value.as_object()?;
+    let session = object.get("session")?.as_str()?;
+    if !preview_id(session) {
+        return None;
+    }
+    let kind = object.get("kind")?.as_str()?;
+    match kind {
+        "connect" => {
+            if object.get("sdp").is_some() {
+                return None;
+            }
+            Some(json!({"kind":"connect", "session":session}))
+        }
+        "offer" | "answer" => {
+            let sdp = object.get("sdp")?.as_object()?;
+            let desc_type = sdp.get("type")?.as_str()?;
+            if desc_type != kind {
+                return None;
+            }
+            let desc = sdp.get("sdp")?.as_str()?;
+            if desc.len() > 65536
+                || !desc.starts_with("v=0\r\n")
+                || !desc.contains("a=fingerprint:sha-256 ")
+            {
+                return None;
+            }
+            Some(json!({
+                "kind": kind,
+                "session": session,
+                "sdp": {"type": desc_type, "sdp": desc},
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn preview_close(reason: &'static str) -> WsMessage {
+    WsMessage::Close(Some(CloseFrame {
+        code: CloseCode::Policy,
+        reason: reason.into(),
+    }))
+}
+
+/// Entry point for `wss /preview/{org}/ws?device={device}`.
+pub async fn serve_preview_ws<S>(
+    room: Arc<PreviewRoom>,
+    ws: WebSocketStream<S>,
+    device: String,
+) where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let (conn, mut outgoing) = room.join(&device);
+    let (mut sink, mut stream) = ws.split();
+    let mut budget_at = std::time::Instant::now();
+    let mut messages = 0u32;
+    loop {
+        tokio::select! {
+            event = outgoing.recv() => {
+                match event {
+                    Some(PreviewOut::Text(text)) => {
+                        if sink.send(WsMessage::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(PreviewOut::Close) => {
+                        let _ = sink.send(WsMessage::Close(Some(CloseFrame {
+                            code: CloseCode::Normal,
+                            reason: "Device reconnected".into(),
+                        }))).await;
+                        break;
+                    }
+                    None => break,
+                }
+            }
+            frame = stream.next() => {
+                let text = match frame {
+                    Some(Ok(WsMessage::Text(text))) => text.to_string(),
+                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => break,
+                    Some(Ok(WsMessage::Ping(bytes))) => {
+                        if sink.send(WsMessage::Pong(bytes)).await.is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Some(Ok(_)) => {
+                        let _ = sink.send(preview_close("Signaling messages only")).await;
+                        break;
+                    }
+                };
+                if text == "ping" {
+                    if sink.send(WsMessage::Text("pong".into())).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+                if text.len() > 1024 * 1024 {
+                    let _ = sink.send(preview_close("Signaling messages only")).await;
+                    break;
+                }
+                let now = std::time::Instant::now();
+                if now.duration_since(budget_at) > std::time::Duration::from_secs(10) {
+                    budget_at = now;
+                    messages = 0;
+                }
+                messages += 1;
+                if messages > 120 {
+                    let _ = sink.send(preview_close("Signaling rate exceeded")).await;
+                    break;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                    let _ = sink.send(preview_close("Invalid signaling JSON")).await;
+                    break;
+                };
+                let Some(object) = value.as_object() else {
+                    let _ = sink.send(preview_close("Invalid signaling message")).await;
+                    break;
+                };
+                match object.get("type").and_then(Value::as_str) {
+                    Some("catalog") => {
+                        let Some(services) = object
+                            .get("services")
+                            .and_then(|services| preview_catalog(services, &device))
+                        else {
+                            let _ = sink.send(preview_close("Invalid preview catalog")).await;
+                            break;
+                        };
+                        room.publish_catalog(&device, services);
+                    }
+                    Some("signal") => {
+                        let to = object.get("to").and_then(Value::as_str);
+                        let valid_to = to.is_some_and(|to| preview_id(to) && to != device);
+                        let signal = object.get("signal").and_then(preview_signal);
+                        let (Some(to), Some(signal)) = (to.filter(|_| valid_to), signal) else {
+                            let _ = sink.send(preview_close("Invalid preview signaling")).await;
+                            break;
+                        };
+                        room.signal(&device, to, signal);
+                    }
+                    _ => {
+                        let _ = sink.send(preview_close("Unsupported preview message")).await;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    room.leave(&device, conn);
+}
+
 // ── the set of rooms one host serves ────────────────────────────────────────
 
 /// Every room a direct host serves: one workspace registry, one room per chat.
 pub struct DirectRooms {
     registry: Arc<RegistryRoom>,
     chats: Mutex<HashMap<String, Arc<ChatRoom>>>,
+    blobs: Mutex<HashMap<(String, String), ToolBlob>>,
+    preview: Arc<PreviewRoom>,
     /// Installed by the engine at assembly; shared with every chat room.
     on_join: Arc<Mutex<Option<ChatJoinHandler>>>,
 }
@@ -931,12 +1305,38 @@ impl DirectRooms {
         Self {
             registry: Arc::new(RegistryRoom::new()),
             chats: Mutex::new(HashMap::new()),
+            blobs: Mutex::new(HashMap::new()),
+            preview: Arc::new(PreviewRoom::new()),
             on_join: Arc::new(Mutex::new(None)),
         }
     }
 
     pub fn registry(&self) -> Arc<RegistryRoom> {
         self.registry.clone()
+    }
+
+    pub fn preview(&self) -> Arc<PreviewRoom> {
+        self.preview.clone()
+    }
+
+    /// Store a tool-output/diff sidecar. Callers validate chat/part ids and
+    /// the size cap before calling.
+    pub fn put_blob(&self, chat: &str, part: &str, content_type: &str, body: Vec<u8>) -> usize {
+        let bytes = body.len();
+        lock(&self.blobs).insert(
+            (chat.to_owned(), part.to_owned()),
+            ToolBlob {
+                content_type: content_type.to_owned(),
+                body,
+            },
+        );
+        bytes
+    }
+
+    pub fn get_blob(&self, chat: &str, part: &str) -> Option<ToolBlob> {
+        lock(&self.blobs)
+            .get(&(chat.to_owned(), part.to_owned()))
+            .cloned()
     }
 
     /// Install the viewer-join handler once (engine assembly). Rooms created

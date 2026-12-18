@@ -3310,6 +3310,17 @@ fn forwardable(method: &str) -> bool {
             | methods::GET_BOT_DASHBOARD
             | methods::LIST_BOT_DASHBOARDS
             | methods::WATCH_BOT_DASHBOARD
+            // A bot conversation's threads, tasks, collaborations and workflow
+            // ledgers are local files on the device that hosts the conversation:
+            // the app reads them and records the person's verdict there.
+            | methods::LIST_BOT_THREADS
+            | methods::LIST_TASKS
+            | methods::LIST_COLLABORATIONS
+            | methods::GET_WORKFLOW_STATE
+            | methods::LIST_WORKFLOW_RUNS
+            | methods::GET_WORKFLOW_SKILL
+            | methods::LIST_WORKFLOW_TEMPLATES
+            | methods::RECORD_WORKFLOW_VERDICT
     )
 }
 
@@ -5096,17 +5107,27 @@ impl RpcService for EngineRpc {
                 let p: BackgroundTaskParams = parse_params(params)?;
                 if let Some((id, device)) = crate::commands::CommandTask::parse(&p.task_id) {
                     let output = match device.filter(|d| d != self.doc_host.device_id()) {
-                        Some(device) => match self
-                            .forward(
-                                &device,
-                                methods::READ_COMMAND_OUTPUT,
-                                serde_json::json!({ "id": id, "tail": true }),
-                            )
-                            .await
-                        {
-                            Ok(RpcReply::Value(value)) => serde_json::from_value(value).ok(),
-                            _ => None,
-                        },
+                        Some(device) => {
+                            let reply = self
+                                .forward(
+                                    &device,
+                                    methods::READ_COMMAND_OUTPUT,
+                                    serde_json::json!({ "id": id, "tail": true }),
+                                )
+                                .await?;
+                            let RpcReply::Value(value) = reply else {
+                                return Err(RpcError::Failed(
+                                    "remote ReadCommandOutput returned a stream".into(),
+                                ));
+                            };
+                            let output: zeron_proto::BackgroundTaskOutput =
+                                serde_json::from_value(value).map_err(|error| {
+                                    RpcError::Failed(format!(
+                                        "remote ReadCommandOutput reply was malformed: {error}"
+                                    ))
+                                })?;
+                            Some(output)
+                        }
                         None => self.commands.tail(&id).ok(),
                     };
                     let output: Option<zeron_proto::BackgroundTaskOutput> = output;
@@ -7659,6 +7680,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reading_a_remote_background_task_surfaces_routing_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let sent = zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+            rpc.handle(
+                methods::READ_BACKGROUND_TASK_OUTPUT,
+                serde_json::json!({"chatId":"other", "taskId":"cmd-1@remote"}),
+            )
+            .await
+        })
+        .await;
+        let error = match sent {
+            Err(error) => error,
+            Ok(_) => panic!("an unreachable remote task must not read as null"),
+        };
+        assert!(
+            error.to_string().contains("remote routing unavailable"),
+            "{error}"
+        );
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn voice_origin_uses_normal_remote_routing() {
         let temp = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble_with_profile(
@@ -8279,6 +8330,20 @@ mod tests {
         assert!(!is_stream_method(methods::WRITE_WORKSPACE_FILE));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_FILES));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_GIT_STATUS));
+        // A bot conversation's ledgers live on its host device.
+        for method in [
+            methods::LIST_TASKS,
+            methods::LIST_BOT_THREADS,
+            methods::LIST_COLLABORATIONS,
+            methods::GET_WORKFLOW_STATE,
+            methods::LIST_WORKFLOW_RUNS,
+            methods::GET_WORKFLOW_SKILL,
+            methods::LIST_WORKFLOW_TEMPLATES,
+            methods::RECORD_WORKFLOW_VERDICT,
+        ] {
+            assert!(forwardable(method), "{method}");
+            assert!(!is_stream_method(method), "{method}");
+        }
         assert!(forwardable(methods::WATCH_HARNESS_UPDATES));
         assert!(is_stream_method(methods::WATCH_HARNESS_UPDATES));
         assert!(forwardable(methods::CHECK_HARNESS_UPDATES));

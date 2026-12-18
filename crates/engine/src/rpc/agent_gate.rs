@@ -341,6 +341,23 @@ impl EngineRpc {
                 "{method} belongs to a bot's own conversation, and {no_chat}"
             )));
         }
+        // A bot-scoped method's gate is the calling chat this engine holds:
+        // another device would receive it as a peer and could not check that
+        // identity (it would take an agent's write for the person's). An agent
+        // never carries one across devices; only the person's app routes them.
+        if Self::BOT_SCOPED_METHODS.contains(&method)
+            && let Some(target) = params
+                .get("targetDeviceId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|target| !target.is_empty())
+            && target != self.workspace.device_id()
+        {
+            return Err(refused(format!(
+                "{method} belongs to the bot conversation on this device, and an agent's call \
+                 reaches no other device for it: only the person's app may route it there"
+            )));
+        }
         // The same holds for everything whose subject is a chat named by
         // argument: with no chat of its own a run cannot say which chat it is
         // reaching, so it reaches none. (This is what the caller's header used

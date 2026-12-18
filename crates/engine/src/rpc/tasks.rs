@@ -25,7 +25,7 @@ use zeron_proto::task::{Task, TaskStatus, TaskThread};
 use zeron_rpc::{RpcError, RpcReply};
 
 use crate::tasks::{self, NewTask, TaskStore};
-use crate::workflows::NewRun;
+use crate::workflows::{NewRun, WorkflowRun};
 
 use super::EngineRpc;
 
@@ -167,7 +167,7 @@ impl EngineRpc {
             .start_thread(
                 &bot,
                 &parent,
-                p.brief,
+                p.brief.clone(),
                 Some(prepared.title.clone()),
                 p.project,
                 // A task's thread is placed where its spawn says (issue #90);
@@ -183,6 +183,9 @@ impl EngineRpc {
                 // A task's thread reports to the bot that started it; it is not
                 // a mention's thread.
                 None,
+                // A workflow task appends its run's entry stage brief after the
+                // run exists, so hold the first send until then (issue #823).
+                prepared.workflow.is_some(),
             )
             .await?;
         // The thread runs on the model the role resolved to — this bot's
@@ -205,39 +208,51 @@ impl EngineRpc {
             tracing::info!(task = %task_id, %note, "the task's entry role resolved");
         }
         // The machine layer, when the task walks a workflow: one run, whose task
-        // id is this task's.
-        let run = match prepared.workflow {
-            Some(ref workflow) => {
-                let workflows = self.doc_host.workflows().ok_or_else(|| {
-                    RpcError::Failed("the workflow ledger is not wired here".into())
-                })?;
-                let run = workflows
-                    .start(
-                        NewRun {
-                            task_id: task_id.clone(),
-                            chat_id: Some(thread.child_chat_id.clone()),
-                            // The thread's own folder (issue #297): a task's
-                            // thread is placed where its spawn says, and its
-                            // run works there — the thread row is the only
-                            // place that says where.
-                            cwd: self
-                                .workspace
-                                .chat(&thread.child_chat_id)
-                                .ok()
-                                .flatten()
-                                .and_then(|row| row.cwd),
-                            workflow: workflow.clone(),
-                            path: prepared.path.clone(),
-                            template: prepared.template.clone(),
-                            criteria: prepared.criteria.clone(),
-                            note: Some(format!("started as task `{}`", prepared.title)),
-                        },
-                        Utc::now(),
-                    )
-                    .map_err(RpcError::Failed)?;
-                Some(run)
+        // id is this task's. A failure here releases the held thread row rather
+        // than leaving it unsent.
+        let started = (|| -> Result<Option<WorkflowRun>, RpcError> {
+            match prepared.workflow {
+                Some(ref workflow) => {
+                    let workflows = self.doc_host.workflows().ok_or_else(|| {
+                        RpcError::Failed("the workflow ledger is not wired here".into())
+                    })?;
+                    let run = workflows
+                        .start(
+                            NewRun {
+                                task_id: task_id.clone(),
+                                chat_id: Some(thread.child_chat_id.clone()),
+                                // The thread's own folder (issue #297): a task's
+                                // thread is placed where its spawn says, and its
+                                // run works there — the thread row is the only
+                                // place that says where.
+                                cwd: self
+                                    .workspace
+                                    .chat(&thread.child_chat_id)
+                                    .ok()
+                                    .flatten()
+                                    .and_then(|row| row.cwd),
+                                workflow: workflow.clone(),
+                                path: prepared.path.clone(),
+                                template: prepared.template.clone(),
+                                criteria: prepared.criteria.clone(),
+                                note: Some(format!("started as task `{}`", prepared.title)),
+                            },
+                            Utc::now(),
+                        )
+                        .map_err(RpcError::Failed)?;
+                    Ok(Some(run))
+                }
+                None => Ok(None),
             }
-            None => None,
+        })();
+        let run = match started {
+            Ok(run) => run,
+            Err(error) => {
+                if let Some(threads) = self.doc_host.bot_threads() {
+                    threads.release(&thread.thread_id);
+                }
+                return Err(error);
+            }
         };
         // The host may have cut the thread's worktree before the row above was
         // read (a spawn the supervisor drained at once). Take that folder, so
@@ -273,6 +288,26 @@ impl EngineRpc {
                 None => run,
             }
         });
+        // The entry stage's brief travels with the task's thread: the parent's
+        // brief says what the work is, while the stage brief says what this
+        // stage owes and how to hand it over (issue #823). It is computed from
+        // the run, so it is appended here after the run exists — before the
+        // thread row is returned, and the supervisor's send reads this row.
+        if let Some(run) = run.as_ref() {
+            let stage = crate::rpc::workflows::entry_stage_brief(run);
+            let brief = format!("{}\n\n{}", p.brief.trim(), stage);
+            if let Some(threads) = self.doc_host.bot_threads() {
+                threads.update_thread(&thread.thread_id, |row| {
+                    row.brief = brief.clone();
+                });
+            }
+            thread.brief = brief;
+        }
+        // The row now carries everything its first turn needs: let the
+        // supervisor send it.
+        if let Some(threads) = self.doc_host.bot_threads() {
+            threads.release(&thread.thread_id);
+        }
         // The container: both the thread and (when it walks one) the run.
         new.title = prepared.title;
         new.workflow = prepared.workflow;

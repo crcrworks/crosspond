@@ -9,6 +9,9 @@
 //! http /chat2/{chat}/checkpoint-part one slice of a large checkpoint
 //! http /chat2/{chat}/rows            rows pull / push
 //! http /chat2/{chat}/heal            relay-layer heal (not offered: 404)
+//! http /blob/{chat}/{part}[.diff]    tool-output sidecar PUT / GET / HEAD
+//! http /device/{id}/status           relay-presence probe (host socket live)
+//! wss  /preview/{org}/ws             preview signaling coordinator
 //! http /healthz                      unauthenticated identity (see below)
 //! http /direct/pair-requests  POST   unauthenticated: ask to be paired
 //! http /direct/pair-requests  GET    this host's own bearer: who is asking
@@ -1140,7 +1143,7 @@ async fn serve_connection(
         return upgrade(stream, head, rooms, device_id, ws_role, device_ws).await;
     }
     let body = read_request_body(&mut stream, &mut buf, &head).await?;
-    let reply = route_http(&head, &body, &rooms);
+    let reply = route_http(&head, &body, &rooms, &identity.device_id);
     http::respond(&mut stream, reply).await
 }
 
@@ -1264,6 +1267,21 @@ async fn upgrade(
     let target = match segments.as_slice() {
         ["registry", _org, "ws"] => Target::Registry(rooms.registry()),
         ["chat2", chat, "ws"] => Target::Chat(rooms.chat(chat)),
+        ["preview", _org, "ws"] => {
+            let device = match head.query("device") {
+                Some(device) if valid_chat_or_device_id(&device) => device,
+                Some(_) => {
+                    let mut stream = stream;
+                    return http::respond(
+                        &mut stream,
+                        HttpReply::text(400, "Invalid device"),
+                    )
+                    .await;
+                }
+                None => device_id.clone(),
+            };
+            Target::Preview(rooms.preview(), device)
+        }
         ["device", "ws"] => {
             let handler = device_ws
                 .lock()
@@ -1300,6 +1318,7 @@ async fn upgrade(
     match target {
         Target::Registry(room) => rooms::serve_registry_ws(room, ws).await,
         Target::Chat(room) => rooms::serve_chat_ws(room, ws).await,
+        Target::Preview(room, device) => rooms::serve_preview_ws(room, ws, device).await,
         Target::Device(handler) => handler(ws, device_id, role).await,
     }
     Ok(())
@@ -1308,6 +1327,7 @@ async fn upgrade(
 enum Target {
     Registry(Arc<RegistryRoom>),
     Chat(Arc<ChatRoom>),
+    Preview(Arc<rooms::PreviewRoom>, String),
     Device(DeviceWsHandler),
 }
 
@@ -1338,7 +1358,57 @@ fn authorized_device(head: &Head, pairing: &PairingDesk) -> Option<PairedDevice>
     pairing.accept_device(found.trim())
 }
 
-fn route_http(head: &Head, body: &[u8], rooms: &DirectRooms) -> HttpReply {
+/// IDs in direct paths use the edge's ID_RE shape: opaque ASCII tokens, no
+/// slashes or spaces, so a path segment cannot traverse a key.
+fn valid_chat_or_device_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Percent-decode one path segment; `None` for a malformed escape or non-UTF-8.
+fn decode_path_segment(segment: &str) -> Option<String> {
+    fn nibble(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = nibble(bytes[i + 1])?;
+            let lo = nibble(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Tool part ids (`tool-1`, `call_x`, `m1#c1`, `.diff` suffix) — wider than
+/// ID_RE, but still no slashes, so a part cannot traverse keys.
+fn valid_part_id(part: &str) -> bool {
+    !part.is_empty()
+        && part.len() <= 200
+        && part.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'#' | b'~' | b'-')
+        })
+}
+
+fn route_http(head: &Head, body: &[u8], rooms: &DirectRooms, host_device_id: &str) -> HttpReply {
     let path = head.path();
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     match (head.method.as_str(), segments.as_slice()) {
@@ -1404,6 +1474,50 @@ fn route_http(head: &Head, body: &[u8], rooms: &DirectRooms) -> HttpReply {
             HttpReply::text(200, room.rows_push(&device, &batch, body.to_vec()))
         }
         ("POST", ["chat2", chat, "heal"]) => rooms.chat(chat).heal(),
+        ("GET", ["device", device, "status"]) if valid_chat_or_device_id(device) => {
+            // The direct host is one machine: its own host socket is live
+            // while it answers, proving the device its peer row names is up.
+            HttpReply::json(
+                200,
+                &serde_json::json!({ "hostConnected": *device == host_device_id }),
+            )
+        }
+        (method @ ("PUT" | "GET" | "HEAD"), ["blob", chat, raw_part])
+            if valid_chat_or_device_id(chat) =>
+        {
+            let Some(part) = decode_path_segment(raw_part) else {
+                return HttpReply::json(400, &serde_json::json!({ "error": "bad part id" }));
+            };
+            if !valid_part_id(&part) {
+                return HttpReply::json(400, &serde_json::json!({ "error": "bad part id" }));
+            }
+            if method == "PUT" {
+                if body.len() > rooms::MAX_TOOL_BLOB_BYTES {
+                    return HttpReply::json(413, &serde_json::json!({ "error": "too_large" }));
+                }
+                let content_type = head
+                    .header("content-type")
+                    .unwrap_or("text/plain; charset=utf-8")
+                    .to_owned();
+                let bytes = rooms.put_blob(chat, &part, &content_type, body.to_vec());
+                return HttpReply::json(
+                    200,
+                    &serde_json::json!({ "ok": true, "bytes": bytes }),
+                );
+            }
+            let Some(blob) = rooms.get_blob(chat, &part) else {
+                return HttpReply::json(404, &serde_json::json!({ "error": "not_found" }));
+            };
+            return HttpReply {
+                status: 200,
+                headers: vec![
+                    ("content-type", blob.content_type),
+                    ("cache-control", "private, max-age=300".into()),
+                ],
+                body: if method == "GET" { blob.body } else { Vec::new() },
+            };
+        }
+        (_, ["blob", ..]) => HttpReply::json(405, &serde_json::json!({ "error": "method not allowed" })),
         ("GET", ["healthz"] | ["health"]) => HttpReply::json(
             200,
             &serde_json::json!({ "product": crate::tailscale::HostIdentity::PRODUCT }),
@@ -1508,6 +1622,44 @@ mod tests {
                 Some(Ok(WsMessage::Text(text))) => return serde_json::from_str(&text).unwrap(),
                 Some(Ok(_)) => continue,
                 other => panic!("socket ended: {other:?}"),
+            }
+        }
+    }
+
+    async fn dial_query(
+        server: &DirectServer,
+        path: &str,
+        token: &str,
+        query: &str,
+    ) -> Socket {
+        let url = format!(
+            "wss://127.0.0.1:{}{}?token={}&{}",
+            server.port(),
+            path,
+            token,
+            query
+        );
+        let request = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(url.as_str()).unwrap();
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", server.port()))
+            .await
+            .unwrap();
+        let tls = crate::direct::pinned_client_config(server.fingerprint()).unwrap();
+        let (ws, _) = tokio_tungstenite::client_async_tls_with_config(
+            request,
+            tcp,
+            None,
+            Some(tokio_tungstenite::Connector::Rustls(tls)),
+        )
+        .await
+        .expect("dial");
+        ws
+    }
+
+    async fn next_matching(ws: &mut Socket, mut pick: impl FnMut(&Value) -> bool) -> Value {
+        loop {
+            let value = next_text(ws).await;
+            if pick(&value) {
+                return value;
             }
         }
     }
@@ -1924,6 +2076,224 @@ mod tests {
         assert_eq!(room.row_count(), 8);
         let (state, _, _) = room.state_frame(pushed as u64 + 8);
         assert_eq!(decode(&state).unwrap().header["seqFloor"], pushed as u64);
+    }
+
+    #[tokio::test]
+    async fn tool_sidecar_blobs_round_trip_and_enforce_auth_and_limits() {
+        let (server, _dir) = start().await;
+        let base = server.local_url();
+        let http = pinned_http(server.fingerprint());
+        let token = server.token();
+
+        // No bearer, no blob.
+        let unauth = http
+            .put(format!("{base}/blob/chat-1/part-01"))
+            .body("x")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status().as_u16(), 401);
+
+        let text = "full tool output — line one\nline two, much longer than the summary";
+        let put = http
+            .put(format!("{base}/blob/chat-1/part-01"))
+            .bearer_auth(&token)
+            .header("content-type", "text/plain; charset=utf-8")
+            .body(text)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(put.status().as_u16(), 200, "{:?}", put.text().await);
+        let get = http
+            .get(format!("{base}/blob/chat-1/part-01"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(get.status().as_u16(), 200);
+        assert!(
+            get.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("text/plain")),
+            "content type round-trips"
+        );
+        assert_eq!(get.text().await.unwrap(), text);
+        let head = http
+            .head(format!("{base}/blob/chat-1/part-01"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(head.status().as_u16(), 200);
+        assert!(head.bytes().await.unwrap().is_empty());
+
+        // `.diff` is its own key next to the output key.
+        let diff = http
+            .put(format!("{base}/blob/chat-1/part-01.diff"))
+            .bearer_auth(&token)
+            .body("diff body")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(diff.status().as_u16(), 200);
+        let diff_get = http
+            .get(format!("{base}/blob/chat-1/part-01.diff"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(diff_get.text().await.unwrap(), "diff body");
+
+        // '#'-bearing part ids travel percent-encoded and stay distinct.
+        for (part, body) in [("m1%23c1", "payload of m1#c1"), ("m1%23c2", "payload of m1#c2")] {
+            let res = http
+                .put(format!("{base}/blob/chat-1/{part}"))
+                .bearer_auth(&token)
+                .body(body)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status().as_u16(), 200);
+        }
+        for (part, body) in [("m1%23c1", "payload of m1#c1"), ("m1%23c2", "payload of m1#c2")] {
+            let res = http
+                .get(format!("{base}/blob/chat-1/{part}"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.text().await.unwrap(), body);
+        }
+        let truncated = http
+            .get(format!("{base}/blob/chat-1/m1"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(truncated.status().as_u16(), 404);
+
+        // Traversal and malformed escapes are refused before storage.
+        for bad in ["%2E%2E%2Fescape", "a%2Fb", "bad%zzescape"] {
+            let res = http
+                .put(format!("{base}/blob/chat-1/{bad}"))
+                .bearer_auth(&token)
+                .body("x")
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                matches!(res.status().as_u16(), 400 | 404),
+                "{bad} -> {}",
+                res.status()
+            );
+        }
+        let huge = vec![b'x'; rooms::MAX_TOOL_BLOB_BYTES + 1];
+        let too_big = http
+            .put(format!("{base}/blob/chat-1/part-big"))
+            .bearer_auth(&token)
+            .body(huge)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(too_big.status().as_u16(), 413);
+
+        // The relay-presence probe route names the host device as live.
+        let host_id = server.device_id().to_owned();
+        let live: Value = http
+            .get(format!("{base}/device/{host_id}/status"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(live["hostConnected"], json!(true));
+        let other: Value = http
+            .get(format!("{base}/device/other/status"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(other["hostConnected"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn preview_signaling_exchanges_catalogs_and_signals_without_traffic() {
+        let (server, _dir) = start().await;
+        let token = server.token();
+        let mut a = dial_query(&server, "/preview/local/ws", &token, "device=dev-a").await;
+        let mut b = dial_query(&server, "/preview/local/ws", &token, "device=dev-b").await;
+
+        let service = json!({
+            "id": "svc-1",
+            "projectId": "proj-1",
+            "projectName": "Project",
+            "projectCwd": "/work/project",
+            "deviceId": "dev-a",
+            "deviceName": "Dev A",
+            "hostname": "mac.project.localhost",
+            "name": "vite",
+            "cwd": "/work/project",
+            "port": 5173,
+            "pid": 42,
+            "startedAt": 1,
+            "zeronOwned": true,
+        });
+        a.send(WsMessage::Text(
+            json!({"type":"catalog", "services":[service]}).to_string().into(),
+        ))
+        .await
+        .unwrap();
+        let seen = next_matching(&mut b, |v| {
+            v["type"] == json!("catalog")
+                && v["device"] == json!("dev-a")
+                && v["services"].as_array().is_some_and(|s| !s.is_empty())
+        })
+        .await;
+        assert_eq!(seen["services"][0]["id"], json!("svc-1"));
+        assert_eq!(seen["services"][0]["hostname"], json!("mac.project.localhost"));
+
+        b.send(WsMessage::Text(
+            json!({"type":"signal", "to":"dev-a", "signal":{"kind":"connect", "session":"s1"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let signal = next_matching(&mut a, |v| v["type"] == json!("signal")).await;
+        assert_eq!(signal["from"], json!("dev-b"));
+        assert_eq!(signal["signal"]["kind"], json!("connect"));
+        assert_eq!(signal["signal"]["session"], json!("s1"));
+
+        // Signaling a device that is not here answers the sender with gone.
+        b.send(WsMessage::Text(
+            json!({"type":"signal", "to":"dev-missing", "signal":{"kind":"connect", "session":"s2"}})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let gone = next_matching(&mut b, |v| v["type"] == json!("gone")).await;
+        assert_eq!(gone["device"], json!("dev-missing"));
+
+        // Keepalive pair expected by the preview signaling client.
+        a.send(WsMessage::Text("ping".into())).await.unwrap();
+        let pong = loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(5), a.next())
+                .await
+                .unwrap()
+            {
+                Some(Ok(WsMessage::Text(text))) if text == "pong" => break true,
+                Some(Ok(_)) => continue,
+                other => panic!("no pong: {other:?}"),
+            }
+        };
+        assert!(pong);
     }
 
     #[tokio::test]

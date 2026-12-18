@@ -39,23 +39,25 @@
 //!                                  none: the account's default),
 //!                                  `{ id, cwd }`, or why not in words)
 //!   sessions.bot_threads({ chat })  the threads a bot started from `chat`
-//!                                  (`ListBotThreads`): its strip of running
-//!                                  children, and its archive; read again as
-//!                                  the chat moves (`ui/account/bot_threads`)
+//!                                  (`ListBotThreads`, on the chat's device):
+//!                                  its strip of running children, and its
+//!                                  archive; read again as the chat moves
+//!                                  (`ui/account/bot_threads`)
 //!   sessions.tasks({ chat })        the units of work the conversation holds
-//!                                  (`ListTasks`): each with its threads, its
-//!                                  status, a workflow task's stage and the run
-//!                                  it walks — where the pane reads a `confirm`
-//!                                  workflow's merge proposal and asks the
-//!                                  person for their word (issue #341); read
-//!                                  again as the conversation moves
-//!                                  (`ui/account/tasks`)
-//!   sessions.workflow_verdict({ run, verdict, reason })
+//!                                  (`ListTasks`, on the chat's device): each
+//!                                  with its threads, its status, a workflow
+//!                                  task's stage and the run it walks — where
+//!                                  the pane reads a `confirm` workflow's merge
+//!                                  proposal and asks the person for their word
+//!                                  (issue #341); read again as the conversation
+//!                                  moves (`ui/account/tasks`)
+//!   sessions.workflow_verdict({ run, verdict, reason, chat? })
 //!                                  the person's own judgment of the stage a run
-//!                                  is in (`RecordWorkflowVerdict`, recorded as
-//!                                  `judge: "person"`): `advance` finishes the
-//!                                  task, `loopBack` asks for another round,
-//!                                  `escalate` leaves it undecided (ADR 0058)
+//!                                  is in (`RecordWorkflowVerdict`, on the
+//!                                  chat's device, recorded as `judge: "person"`):
+//!                                  `advance` finishes the task, `loopBack` asks
+//!                                  for another round, `escalate` leaves it
+//!                                  undecided (ADR 0058)
 //!   sessions.fork({ source, parent?, id? })  a side chat starting as a copy of
 //!                                  `source` (`ForkSideChat`): its id, or the
 //!                                  engine's words for why not
@@ -1586,12 +1588,19 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // ADR 0015), and what its archive lists afterwards. Read on demand (a
     // chat opened, its turn moving), never polled: the engine's rows settle
     // as the children do.
+    let a = s.clone();
     host.async_action("sessions.bot_threads", move |args| {
+        let a = a.clone();
         async move {
             let chat = args.field("chat").map(text).unwrap_or_default();
-            let answer = engine::get()
-                .call("ListBotThreads", json!({ "chatId": chat }))
-                .await?;
+            let bot = args.field("bot").map(text).unwrap_or_default();
+            let mut params = json!({ "chatId": chat });
+            if let Some(device) =
+                target_device(&a.chats.borrow(), &a.bots.borrow(), &chat, &bot)
+            {
+                params["targetDeviceId"] = Json::from(device);
+            }
+            let answer = engine::get().call("ListBotThreads", params).await?;
             let threads: Vec<Value> = answer["threads"]
                 .as_array()
                 .into_iter()
@@ -1607,7 +1616,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // engine filters by the collaboration's own chat, so the host conversation
     // is filtered here. Read on demand (a chat opened, its rows moving), never
     // polled: a closed thread's row keeps its place in the ledger.
+    let a = s.clone();
     host.async_action("sessions.collaborations", move |args| {
+        let a = a.clone();
         async move {
             let chat = args.field("chat").map(text).unwrap_or_default();
             if chat.is_empty() {
@@ -1616,7 +1627,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                     Value::List(Vec::new().into()),
                 )]));
             }
-            let answer = engine::get().call("ListCollaborations", json!({})).await?;
+            let bot = args.field("bot").map(text).unwrap_or_default();
+            let mut params = json!({});
+            if let Some(device) =
+                target_device(&a.chats.borrow(), &a.bots.borrow(), &chat, &bot)
+            {
+                params["targetDeviceId"] = Json::from(device);
+            }
+            let answer = engine::get().call("ListCollaborations", params).await?;
             let secs = |at: &serde_json::Value| {
                 Value::from(
                     at.as_str()
@@ -1726,15 +1744,22 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // whether it is still owed (issue #117). Read on demand (the conversation
     // shown, its threads moving), never polled: the engine's rows move as the
     // work does.
+    let a = s.clone();
     host.async_action("sessions.tasks", move |args| {
+        let a = a.clone();
         async move {
             let chat = args.field("chat").map(text).unwrap_or_default();
             if chat.is_empty() {
                 return Ok(Value::record([("tasks", Value::List(Vec::new().into()))]));
             }
-            let answer = engine::get()
-                .call("ListTasks", json!({ "chatId": chat }))
-                .await?;
+            let bot = args.field("bot").map(text).unwrap_or_default();
+            let mut params = json!({ "chatId": chat });
+            if let Some(device) =
+                target_device(&a.chats.borrow(), &a.bots.borrow(), &chat, &bot)
+            {
+                params["targetDeviceId"] = Json::from(device);
+            }
+            let answer = engine::get().call("ListTasks", params).await?;
             let secs = |at: &serde_json::Value| {
                 Value::from(
                     at.as_str()
@@ -1824,14 +1849,24 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // The task's own status is not written here: the engine follows the run
     // it walks (issue #339), so the step the verdict lets it take closes the
     // task, and a second write from the app would argue with that reading.
-    host.async_action("sessions.workflow_verdict", move |args| async move {
+    let a = s.clone();
+    host.async_action("sessions.workflow_verdict", move |args| {
+        let a = a.clone();
+        async move {
             let run = args.field("run").map(text).unwrap_or_default();
             let verdict = args.field("verdict").map(text).unwrap_or_default();
             let reason = args.field("reason").map(text).unwrap_or_default();
             if run.is_empty() {
                 return Err("a verdict names the run it is about".to_string());
             }
-            let params = json!({ "run": run, "verdict": verdict, "reason": reason });
+            let chat = args.field("chat").map(text).unwrap_or_default();
+            let bot = args.field("bot").map(text).unwrap_or_default();
+            let mut params = json!({ "run": run, "verdict": verdict, "reason": reason });
+            if let Some(device) =
+                target_device(&a.chats.borrow(), &a.bots.borrow(), &chat, &bot)
+            {
+                params["targetDeviceId"] = Json::from(device);
+            }
             let answer = engine::get().call("RecordWorkflowVerdict", params).await?;
             Ok(Value::record([
             (
@@ -1843,6 +1878,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 Value::from(answer["run"]["finished"].as_bool().unwrap_or(false)),
             ),
             ]))
+        }
     });
     // The reply expectations this conversation is holding (`ListReply
     // Expectations`, issue #79): the questions its bot asked other bots and
@@ -3267,6 +3303,30 @@ fn where_parent_is(chats: &Json, parent: &str) -> Option<Json> {
         }
     }
     Some(out)
+}
+
+/// The device a conversation's ledgers live on: its chat row's `deviceId`, or
+/// the bot's when the call named a bot (or the chat row has not arrived yet).
+/// `None` when neither is known, leaving the call on this device.
+fn target_device(chats: &Json, bots: &Json, chat: &str, bot: &str) -> Option<String> {
+    let lookup = |rows: &Json, key: &str, id: &str| -> Option<String> {
+        rows.as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row[key].as_str() == Some(id))
+            .and_then(|row| row["deviceId"].as_str())
+            .filter(|device| !device.is_empty())
+            .map(str::to_owned)
+    };
+    if !chat.is_empty()
+        && let Some(device) = lookup(chats, "id", chat)
+    {
+        return Some(device);
+    }
+    if !bot.is_empty() {
+        return lookup(bots, "id", bot);
+    }
+    None
 }
 
 /// `ForkSideChat`'s params: the copy `id` of `source`, under `parent` (the
@@ -5249,6 +5309,35 @@ mod tests {
         assert_eq!(
             super::fork_params(&chats, "new", "p", Some("top"))["parentChatId"],
             "top"
+        );
+    }
+
+    #[test]
+    fn a_conversation_ledger_is_looked_up_on_its_device() {
+        let chats = serde_json::json!([
+            { "id": "chat-mac", "deviceId": "mac", "botId": "ada" },
+            { "id": "chat-here", "deviceId": "here" },
+        ]);
+        let bots = serde_json::json!([
+            { "id": "ada", "deviceId": "mac" },
+            { "id": "sora", "deviceId": "box" },
+        ]);
+        assert_eq!(
+            super::target_device(&chats, &bots, "chat-mac", ""),
+            Some("mac".into())
+        );
+        assert_eq!(
+            super::target_device(&chats, &bots, "", "sora"),
+            Some("box".into())
+        );
+        // A chat row that has not arrived yet falls back to the named bot.
+        assert_eq!(
+            super::target_device(&chats, &bots, "missing", "sora"),
+            Some("box".into())
+        );
+        assert_eq!(
+            super::target_device(&chats, &bots, "missing", ""),
+            None
         );
     }
 
