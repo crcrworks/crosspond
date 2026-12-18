@@ -67,7 +67,8 @@ pub struct SessionRow {
     pub title: String,
     pub has_title: bool,
     pub preview: Option<String>,
-    /// `None` = projectless session (runs in the host's home folder).
+    /// `None` = projectless session (its own scratch folder, or the legacy
+    /// host home for rows created before scratch folders).
     pub project: Option<ProjectRef>,
     pub device_id: String,
     pub device_name: Option<String>,
@@ -141,6 +142,12 @@ pub struct SessionRow {
     /// ([`Chat::bot_id`]). `None` on every chat a person started, and on rows
     /// written before bots existed (they read as the person's own).
     pub bot_id: Option<String>,
+    /// A plain workspace session ([`zeron_proto::Chat::is_plain_session`], ADR
+    /// 0089): it uses only its workspace and its `ChatConfig` and inherits no
+    /// bot home, memory, instructions, subbot/role, or ledger. True on every
+    /// row without a `bot_id`, including rows from before bots existed; UI
+    /// classification (Bots vs Chats) reads this rather than re-deriving it.
+    pub is_plain_session: bool,
     /// This row is that bot's one main conversation
     /// (`Bot::conversation_chat_id` — the default address for automations,
     /// notifications and work that names no chat).
@@ -617,6 +624,7 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.waiting_since_ms.hash(&mut h);
     row.child_asks.hash(&mut h);
     row.bot_id.hash(&mut h);
+    row.is_plain_session.hash(&mut h);
     row.is_bot_conversation.hash(&mut h);
     row.is_bot_user_chat.hash(&mut h);
     row.is_bot_child_thread.hash(&mut h);
@@ -801,8 +809,9 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         waits_on_process,
         is_bot_conversation,
         is_bot_user_chat,
-        is_bot_child_thread: chat.bot_id.is_some() && !is_bot_user_chat,
+        is_bot_child_thread: chat.is_bot_chat() && !is_bot_user_chat,
         bot_id: chat.bot_id.clone(),
+        is_plain_session: chat.is_plain_session(),
         empty: chat.last_message_at.is_none(),
     };
     row.revision = hash_row(&row);
@@ -1298,6 +1307,13 @@ mod tests {
         let mine = snapshot.session("chat-mine").unwrap();
         assert_eq!(mine.bot_id, None);
         assert!(!mine.is_bot_conversation && !mine.is_bot_child_thread);
+        assert!(
+            mine.is_plain_session,
+            "a chat with no bot is a plain workspace session"
+        );
+        assert!(!conversation.is_plain_session);
+        assert!(!second.is_plain_session);
+        assert!(!thread.is_plain_session);
 
         // The Dashboard's conversations: the main conversation first, then the
         // chats made after it in the order they were made, and never a thread
@@ -1309,6 +1325,62 @@ mod tests {
             .collect();
         assert_eq!(conversations, ["chat-ada", "chat-ada-2"]);
         assert!(snapshot.bot_conversations("nobody").is_empty());
+    }
+
+    #[test]
+    fn a_chat_with_a_dangling_space_id_is_hidden_from_active_lists() {
+        let state: WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
+            "spaces": [
+                {"id": "pond", "deviceId": "mac", "path": "/Users/wing/pond",
+                 "createdAt": "2026-11-01T00:00:00Z"}
+            ],
+            "chats": [
+                {"id": "in-pond", "deviceId": "mac", "spaceId": "pond",
+                 "title": "In pond", "archived": false,
+                 "createdAt": "2026-11-02T00:00:00Z"},
+                // A row synced after its project was deleted: still a chat row,
+                // but no active list may render it under a missing project.
+                {"id": "dangling", "deviceId": "mac", "spaceId": "gone-space",
+                 "title": "Dangling", "archived": false,
+                 "createdAt": "2026-11-03T00:00:00Z"},
+                {"id": "free", "deviceId": "mac", "title": "Free", "archived": false,
+                 "createdAt": "2026-11-04T00:00:00Z"}
+            ],
+            "sessions": []
+        }))
+        .unwrap();
+        let presence = HashMap::new();
+        let snapshot = derive(
+            &state,
+            None,
+            &DeriveContext {
+                self_device_id: "mac",
+                now: Utc::now(),
+                presence: &presence,
+                change_requests: &[],
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+        let listed = |rows: &[Arc<SessionRow>]| -> Vec<String> {
+            rows.iter().map(|row| row.id.clone()).collect()
+        };
+        assert_eq!(listed(&snapshot.front.recent), vec!["free", "in-pond"]);
+        assert!(snapshot.front.pinned.is_empty());
+        assert!(snapshot.front.sections.is_empty());
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(listed(&snapshot.projects[0].sessions), vec!["in-pond"]);
+        assert_eq!(listed(&snapshot.projectless), vec!["free"]);
+        assert!(listed(&snapshot.archived).is_empty());
+        assert!(
+            !snapshot.sessions["dangling"]
+                .project
+                .as_ref()
+                .is_some_and(|project| project.id == "gone-space"),
+            "a missing project is never resolved as a project"
+        );
     }
 
     #[test]

@@ -14365,6 +14365,11 @@ public struct SessionRow: Equatable, Hashable {
      */
     public var botId: String?
     /**
+     * A plain workspace session (`bot_id = None`, ADR 0089): only its
+     * workspace and `ChatConfig`, with no bot home, memory or role.
+     */
+    public var isPlainSession: Bool
+    /**
      * This row is a bot's one main conversation (the default address for
      * automations, notifications and unattributed work).
      */
@@ -14471,6 +14476,10 @@ public struct SessionRow: Equatable, Hashable {
          * rows by this, never by parsing titles or handles out of prose.
          */botId: String?, 
         /**
+         * A plain workspace session (`bot_id = None`, ADR 0089): only its
+         * workspace and `ChatConfig`, with no bot home, memory or role.
+         */isPlainSession: Bool, 
+        /**
          * This row is a bot's one main conversation (the default address for
          * automations, notifications and unattributed work).
          */isBotConversation: Bool, 
@@ -14530,6 +14539,7 @@ public struct SessionRow: Equatable, Hashable {
         self.wokeAtMs = wokeAtMs
         self.waitsOnProcess = waitsOnProcess
         self.botId = botId
+        self.isPlainSession = isPlainSession
         self.isBotConversation = isBotConversation
         self.isBotUserChat = isBotUserChat
         self.isBotChildThread = isBotChildThread
@@ -14594,6 +14604,7 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 wokeAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 waitsOnProcess: FfiConverterBool.read(from: &buf), 
                 botId: FfiConverterOptionString.read(from: &buf), 
+                isPlainSession: FfiConverterBool.read(from: &buf), 
                 isBotConversation: FfiConverterBool.read(from: &buf), 
                 isBotUserChat: FfiConverterBool.read(from: &buf), 
                 isBotChildThread: FfiConverterBool.read(from: &buf), 
@@ -14644,6 +14655,7 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterOptionInt64.write(value.wokeAtMs, into: &buf)
         FfiConverterBool.write(value.waitsOnProcess, into: &buf)
         FfiConverterOptionString.write(value.botId, into: &buf)
+        FfiConverterBool.write(value.isPlainSession, into: &buf)
         FfiConverterBool.write(value.isBotConversation, into: &buf)
         FfiConverterBool.write(value.isBotUserChat, into: &buf)
         FfiConverterBool.write(value.isBotChildThread, into: &buf)
