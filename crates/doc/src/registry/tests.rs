@@ -1689,6 +1689,53 @@ fn sidebar_preferences_preserve_unknown_empty_and_ordered_states() {
 }
 
 #[test]
+fn sidebar_bot_order_syncs_between_devices_and_rejects_bad_lists() {
+    use zeron_proto::SidebarPinChange;
+    let mut desktop = RegistryDoc::new("desktop");
+    let mut phone = RegistryDoc::new("phone");
+    assert_eq!(desktop.sidebar_preferences(), None);
+    for bad in [
+        vec!["".to_string()],
+        vec!["bad id".to_string()],
+        vec!["bot-a".to_string(), "bot-a".to_string()],
+    ] {
+        assert!(
+            desktop
+                .change_sidebar_pin(&SidebarPinChange::BotOrder { bot_ids: bad })
+                .is_err()
+        );
+    }
+    assert_eq!(desktop.sidebar_preferences(), None, "rejected writes leave no state");
+
+    desktop
+        .change_sidebar_pin(&SidebarPinChange::BotOrder {
+            bot_ids: vec!["bot-umi".into(), "bot-sora".into()],
+        })
+        .unwrap();
+    assert_eq!(
+        desktop.sidebar_preferences().unwrap().bot_order,
+        ["bot-umi", "bot-sora"]
+    );
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut desktop, &mut phone]);
+    assert_eq!(
+        phone.sidebar_preferences().unwrap().bot_order,
+        ["bot-umi", "bot-sora"]
+    );
+    phone
+        .change_sidebar_pin(&SidebarPinChange::BotOrder {
+            bot_ids: vec!["bot-sora".into(), "bot-umi".into()],
+        })
+        .unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut desktop, &mut phone]);
+    assert_eq!(
+        desktop.sidebar_preferences().unwrap().bot_order,
+        ["bot-sora", "bot-umi"]
+    );
+}
+
+#[test]
 fn sidebar_cleanup_waits_for_authority_and_keeps_archived_pins() {
     let mut doc = RegistryDoc::new("desktop");
     pin_sessions(&mut doc, &["live", "archived", "deleted"]);

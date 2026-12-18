@@ -19,7 +19,7 @@
 //!                 side chats, newest first; `child_kind` "subagent" or
 //!                 "side" for one a Crosspond chat started, none for the person's),
 //!     places = { pinned = { id }, sections = { { id, name, sessions = { id },
-//!                collapsed } } },
+//!                collapsed } }, bots = { id } },
 //!     archived = { chat, … } (as `chats`, the most recently moved first),
 //!     places_ready,
 //!     connection = "unsaved" | "offline" | "reconnecting" | nil }
@@ -78,11 +78,11 @@
 //!   sessions.seen(id) (an action)  its finished state seen, on every device
 //!   sessions.mark_unread(id, message) (an action)  mark a chat unread from a
 //!                         transcript message, on every device
-//!   sessions.places({ pinned, sections }) (an action)
-//!                                  where sessions should be put by hand, as
-//!                                  the sidebar now has them: the changes
-//!                                  from what the engine has go to it one at
-//!                                  a time, in order (a later drop never
+//!   sessions.places({ pinned, sections, bots }) (an action)
+//!                                  where sessions and bots should be put by
+//!                                  hand, as the sidebar now has them: the
+//!                                  changes from what the engine has go to it
+//!                                  one at a time, in order (a later drop never
 //!                                  overtakes an earlier one)
 //!   sessions.rename_project({ id, name })
 //!   sessions.set_project_icon({ id, emoji?, image?, hue? })
@@ -137,6 +137,7 @@ struct Section {
 struct Places {
     pinned: Vec<String>,
     sections: Vec<Section>,
+    bots: Vec<String>,
 }
 
 #[derive(Default)]
@@ -2646,6 +2647,7 @@ impl Sessions {
                 Value::record([
                     ("pinned", ids(&places.pinned)),
                     ("sections", Value::List(sections.into())),
+                    ("bots", ids(&places.bots)),
                 ]),
             ),
             ("places_ready", Value::Bool(self.places_ready.get())),
@@ -3551,6 +3553,7 @@ fn places_of_json(value: &Json) -> Places {
                 })
             })
             .collect(),
+        bots: ids(&value["botOrder"]),
     }
 }
 
@@ -3574,6 +3577,7 @@ fn places_of_value(value: &Value) -> Places {
             })
             .filter(|s| !s.id.is_empty())
             .collect(),
+        bots: ids(value.field("bots")),
     }
 }
 
@@ -3715,6 +3719,10 @@ fn changes(from: &Places, to: &Places) -> Vec<Json> {
         };
         out.push(json!({ "action": action, "sessionId": id, "after": after, "before": before }));
         put(&mut sim.pinned, id, after.as_deref(), before.as_deref());
+    }
+    if sim.bots != to.bots {
+        out.push(json!({ "action": "botOrder", "botIds": &to.bots }));
+        sim.bots = to.bots.clone();
     }
     out
 }
@@ -4436,7 +4444,40 @@ mod tests {
                     collapsed: false,
                 })
                 .collect(),
+            bots: Vec::new(),
         }
+    }
+
+    #[test]
+    fn places_carry_the_shared_bot_order_to_and_from_the_engine() {
+        let wire = json!({
+            "pinnedSessionIds": [],
+            "sections": [],
+            "botOrder": ["bot-umi", "bot-sora"],
+        });
+        assert_eq!(places_of_json(&wire).bots, ["bot-umi", "bot-sora"]);
+        let from_scripts = Value::from_json(
+            r#"{"pinned":[],"sections":[],"bots":["bot-umi","bot-sora"]}"#,
+        )
+        .expect("places json");
+        let places = places_of_value(&from_scripts);
+        assert_eq!(places.bots, ["bot-umi", "bot-sora"]);
+    }
+
+    #[test]
+    fn bot_order_change_is_one_sidebar_change() {
+        let from = places(&["a"], &[]);
+        let mut to = places(&["a"], &[]);
+        to.bots = vec!["bot-umi".into(), "bot-sora".into()];
+        let out = changes(&from, &to);
+        assert_eq!(
+            out,
+            vec![json!({
+                "action": "botOrder",
+                "botIds": ["bot-umi", "bot-sora"],
+            })]
+        );
+        assert!(changes(&to, &to).is_empty());
     }
 
     #[test]

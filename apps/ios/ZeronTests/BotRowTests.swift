@@ -351,6 +351,17 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(BotRows.rows(inputs).map(\.id), ["bot_live", "bot_also_live"])
     }
 
+    /// The Bots section keeps the shared desktop sidebar order in `ws.bots`,
+    /// filtering archived bots without re-sorting (issue #798).
+    func testBotRowsKeepTheSharedSidebarOrder() {
+        let inputs = [
+            input("bot_zeta"),
+            input("bot_mid", archived: true),
+            input("bot_alpha"),
+        ]
+        XCTAssertEqual(BotRows.rows(inputs).map(\.id), ["bot_zeta", "bot_alpha"])
+    }
+
     /// Archiving every bot leaves an empty Bots list, not dimmed rows.
     func testAllArchivedBotsLeaveNoRows() {
         let inputs = [input("bot_a", archived: true), input("bot_b", archived: true)]

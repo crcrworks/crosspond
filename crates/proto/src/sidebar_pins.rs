@@ -87,12 +87,19 @@ pub enum SidebarPinChange {
     Section {
         change: SidebarSectionChange,
     },
+    /// Replace the bots' shared manual order (issue #798): the full list of
+    /// bot ids, in the order the sidebar lists them. A bot not named follows
+    /// the named ones in registry order.
+    #[serde(rename_all = "camelCase")]
+    BotOrder {
+        bot_ids: Vec<String>,
+    },
 }
 
 impl SidebarPinChange {
     pub fn session_id(&self) -> &str {
         match self {
-            Self::Section { .. } => "",
+            Self::Section { .. } | Self::BotOrder { .. } => "",
             Self::Pin { session_id, .. }
             | Self::Move { session_id, .. }
             | Self::Unpin { session_id } => session_id,
@@ -108,13 +115,16 @@ impl SidebarPinChange {
             }
             return;
         }
+        if matches!(self, Self::BotOrder { .. }) {
+            return;
+        }
         let id = self.session_id();
         if matches!(self, Self::Move { .. }) && !ids.iter().any(|v| v == id) {
             return;
         }
         ids.retain(|v| v != id);
         let (after, before) = match self {
-            Self::Unpin { .. } | Self::Section { .. } => return,
+            Self::Unpin { .. } | Self::Section { .. } | Self::BotOrder { .. } => return,
             Self::Pin { after, before, .. } | Self::Move { after, before, .. } => (after, before),
         };
         let index = before

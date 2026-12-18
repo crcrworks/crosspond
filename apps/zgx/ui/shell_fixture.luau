@@ -286,7 +286,7 @@ local model = {
 	archived = {
 		{ id = "z1", title = "Old experiment", project = "atlas", device = "mac", updated = NOW - 48 * HOUR, created = NOW - 50 * HOUR, agent = "claude" },
 	} :: { any },
-	places = { pinned = {}, sections = {} } :: any,
+	places = { pinned = {}, sections = {}, bots = {} } :: any,
 	-- (The registry's bots, as `WatchBots` lists them: none until a command
 	-- says the engine has some. A bot made while the app runs is added
 	-- later.)
@@ -319,7 +319,7 @@ local function publish()
 		projects = model.projects,
 		chats = chats,
 		archived = archived,
-		places = { pinned = table.clone(model.places.pinned), sections = sections },
+		places = { pinned = table.clone(model.places.pinned), sections = sections, bots = table.clone(model.places.bots or {}) },
 		places_ready = true,
 		connection = (model :: any).connection,
 		-- Side chats, by their session (`side_chats`).
@@ -356,6 +356,7 @@ stub.place = function(p: any)
 	-- (The same places again is nothing: the host sends only changes.)
 	local before = model.places
 	local same = #before.pinned == #p.pinned and #before.sections == #p.sections
+		and #(before.bots or {}) == #(p.bots or {})
 	if same then
 		for i, id in p.pinned do
 			same = same and before.pinned[i] == id
@@ -363,6 +364,9 @@ stub.place = function(p: any)
 		for i, s in p.sections do
 			local o = before.sections[i]
 			same = same and o ~= nil and o.id == s.id and o.name == s.name and #o.sessions == #s.sessions
+		end
+		for i, id in p.bots or {} do
+			same = same and (before.bots or {})[i] == id
 		end
 	end
 	if same then

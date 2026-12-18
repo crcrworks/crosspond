@@ -182,6 +182,16 @@ share the UI's ordered optimistic queue; a rejected write reveals the latest
 confirmed state. Later pin toggles from older apps still take effect through their
 existing `pinned` field clocks. Section syncing itself requires an updated app.
 
+## Bot order
+
+The desktop sidebar's manual bot order (issue #697) is shared through the same
+sidebar preferences watch so the phone lists bots in the same order (issue
+#798). It lives in one `sidebarBotOrder` preference row with a `botIds` list,
+written whole by `SidebarPinChange::BotOrder` from the desktop's drag gesture.
+Ids the workspace has no bot for are ignored, and a bot not named in the list
+follows the named ones in registry order. Older engines ignore the extra watch
+field and reject the mutation; older apps keep their creation-order fallback.
+
 Legacy per-profile UI sections import after an authoritative registry snapshot.
 Import skips existing section IDs (including deleted ones) and existing explicit
 placements, so replay does not overwrite newer edits. The engine persists the
