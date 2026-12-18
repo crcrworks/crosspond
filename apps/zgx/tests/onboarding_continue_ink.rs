@@ -45,8 +45,7 @@ fn words(app: &mut TestApp, name: &str) -> Option<Color> {
 
 #[test]
 fn the_footer_wears_each_schemes_ink() {
-    // Setup's window, opened on Make it yours, signed out (Back, not Sign
-    // out, at the bottom left).
+    // Setup's window, opened on Make it yours (Back at the bottom left).
     let mut app = TestApp::new(|runtime| {
         let host = ScriptHost::new(runtime, ui_dir().join("app.luau"));
         host.shared("onboarding.start", "appearance");

@@ -199,7 +199,7 @@ async fn call(method: &str, params: Json) -> Result<Json, String> {
 async fn status(set_up: bool) -> Result<Value, String> {
     let mut status = call("CloudStatus", json!({})).await?;
     if set_up && status["available"].as_bool() == Some(true) && status["state"].as_str() == Some("off") {
-        eprintln!("zeron-zgx: cloud: setting up Cloud for the account");
+        eprintln!("zeron-zgx: cloud: setting up Cloud for this computer");
         if let Ok(on) = call("CloudEnable", json!({})).await {
             status = on;
         }

@@ -6,7 +6,7 @@
 //! opens hidden (out of Mission Control too) and builds its interface; the
 //! click shows it under the scene, opaque there, so its first frame and
 //! macOS's opening play before anything uncovers it. Over it the intro
-//! decodes setup's first screen (sign-in) out of characters, the scene
+//! decodes setup's first screen (Make it yours) out of characters, the scene
 //! closes around it, and that screen fades onto the window, which draws the
 //! same: setup holds it to the intro's frame until the host tells it the
 //! window is its own (`onboarding.arrived`).
@@ -15,13 +15,13 @@
 //! reloaded as it is saved, keeping its state. This host only makes the
 //! windows, registers the fonts and answers the scripts' actions.
 //!
-//! Once setup is finished and the account is signed in, a launch opens the
-//! main window instead (sessions, chats, files: `ui/screens/shell`), and so
-//! does finishing setup; signed out, or new, it is setup again.
+//! Once setup is finished on this computer, a launch opens the main window
+//! instead (sessions, chats, files: `ui/screens/shell`), and so does
+//! finishing setup; a fresh profile runs setup.
 //!
 //! Run: cargo run --release -- [intro | onboarding | main | gallery] [--inspect]
-//! `ZERON_ZGX_STEP=<step>` starts onboarding at a step (signin, appearance,
-//! username, card, org, invite, github, providers, done).
+//! `ZERON_ZGX_STEP=<step>` starts onboarding at a step (appearance, github,
+//! providers, done).
 //! `ZERON_ZGX_REPLAY=1` shows every page, as if none were finished.
 //! `--inspect` (or `ZGX_INSPECT_SOCKET=1`) serves devtools to `zgx inspect`.
 
@@ -502,9 +502,6 @@ fn intro(cx: &mut WindowContext, inspect: bool) {
     let setup: Rc<RefCell<Option<WindowHandle>>> = Rc::default();
     // Setup's `onboarding.arrived`, set once the window is its own.
     let arrival: Rc<RefCell<Option<Shared>>> = Rc::default();
-    // Setup's `onboarding.epoch`: when the way in was taken, which its card
-    // wall reckons its drift from, as the intro's copy of it does.
-    let epoch: Rc<RefCell<Option<Shared>>> = Rc::default();
     // What the hand-off does with the two windows (src/intro_handoff.rs).
     let setup_active: Rc<RefCell<Option<Signal<bool>>>> = Rc::default();
     let handoff = Rc::new(Handoff::new(intro_handoff::HostWindows {
@@ -532,7 +529,7 @@ fn intro(cx: &mut WindowContext, inspect: bool) {
     // shows it whole.
     let (prepared, windows, opened) = (handoff.clone(), cx.windows.clone(), setup.clone());
     let (bounds, viewport) = (cx.window_info.bounds.clone(), cx.viewport.clone());
-    let (arriving, epoch_slot) = (arrival.clone(), epoch.clone());
+    let arriving = arrival.clone();
     host.action("prepare", move |rect| {
         if opened.borrow().is_some() {
             return;
@@ -552,8 +549,8 @@ fn intro(cx: &mut WindowContext, inspect: bool) {
             visible: false,
             ..onboarding_window()
         };
-        let (prepared, radius, arriving, epoch_slot, setup_active) =
-            (prepared.clone(), radius.clone(), arriving.clone(), epoch_slot.clone(), setup_active.clone());
+        let (prepared, radius, arriving, setup_active) =
+            (prepared.clone(), radius.clone(), arriving.clone(), setup_active.clone());
         let handle = windows.open(options, move |cx| {
             *setup_active.borrow_mut() = Some(cx.ui.observe_window_active());
             radius.set(cx.window_info.corner_radius.with_untracked(|r| *r).into());
@@ -561,20 +558,15 @@ fn intro(cx: &mut WindowContext, inspect: bool) {
             // `onboarding` to inspect setup).
             let host = script_host(cx, "app.luau");
             *arriving.borrow_mut() = Some(host.shared("onboarding.arrived", false));
-            *epoch_slot.borrow_mut() = Some(host.shared("onboarding.epoch", 0.));
             serve(cx, host, "app.luau", false);
             // Keys stay with the intro until it hands over.
             prepared.prepared();
         });
         *opened.borrow_mut() = Some(handle);
     });
-    // The way in taken (at `ui.now()`'s time, the argument): setup's window
-    // shows, under the scene's picture, its card wall reckoned from then.
+    // The way in taken: setup's window shows, under the scene's picture.
     let shown = handoff.clone();
-    host.action("reveal", move |at| {
-        if let (Some(epoch), Some(at)) = (&*epoch.borrow(), at.as_f64()) {
-            epoch.set(Value::Num(at));
-        }
+    host.action("reveal", move |_| {
         shown.reveal();
     });
     // The card has faded over setup's window: it takes over.
@@ -668,8 +660,8 @@ fn open_main(cx: &mut WindowContext, inspect: bool) {
     heap::install(cx);
 }
 
-/// Where finishing setup on this Mac is remembered: a launch signed in
-/// opens the main window once it's there.
+/// Where finishing setup on this Mac is remembered: a launch that finished
+/// setup opens the main window once it's there.
 fn onboarded_marker() -> Option<PathBuf> {
     zgx_script::app_data_dir(APP_ID).map(|dir| dir.join("onboarded"))
 }
@@ -690,7 +682,7 @@ fn welcomed() -> bool {
     welcomed_marker().is_some_and(|path| path.is_file())
 }
 
-/// Whether someone signed in had finished setup, here or in the Crosspond app.
+/// Whether setup was finished here, or in the Crosspond app before this one.
 fn finished_setup_before() -> bool {
     onboarded_marker().is_some_and(|path| path.is_file()) || finished_in_zeron_app()
 }
