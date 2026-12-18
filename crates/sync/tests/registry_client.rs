@@ -36,6 +36,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         id: id.into(),
         device_id: device_id.into(),
         title: Some("chat".into()),
+        summary: None,
         archived: false,
         cwd: Some("/tmp".into()),
         branch: None,

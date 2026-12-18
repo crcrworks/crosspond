@@ -1178,6 +1178,7 @@ mod tests {
             id: id.into(),
             device_id: "dev".into(),
             title: title.map(str::to_owned),
+            summary: None,
             archived: false,
             cwd: None,
             branch: None,

@@ -3332,6 +3332,7 @@ impl Tools {
                 id: chat_id.clone(),
                 device_id: device_id.clone(),
                 title: args.title.clone(),
+                summary: None,
                 archived: false,
                 cwd: cwd.clone(),
                 branch: args.branch.clone(),
