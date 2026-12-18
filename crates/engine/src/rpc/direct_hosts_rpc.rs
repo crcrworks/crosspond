@@ -16,7 +16,8 @@ use crate::direct_hosts_book::{HostBook, PairedHostRecord, record_for};
 
 impl EngineRpc {
     /// `ListDirectHosts {}` → `{hosts: [{id, name, address, platform?,
-    /// active, seenAt?, deviceId?, runsEngine, pairedBack}], active?}`. This
+    /// active, seenAt?, deviceId?, runsEngine, pairedBack}], active?, local}`.
+    /// `local` is true when no paired host is active (this machine is). This
     /// device's own book; a host's engine answers with its own (usually empty
     /// — a host is an edge, not a viewer).
     ///
@@ -68,7 +69,7 @@ impl EngineRpc {
                 row
             })
             .collect();
-        let mut answer = json!({ "hosts": hosts });
+        let mut answer = json!({ "hosts": hosts, "local": active.is_none() });
         if let Some(active) = active {
             answer["active"] = Value::from(active);
         }
@@ -186,7 +187,18 @@ impl EngineRpc {
                 "{id} isn't a host this device paired with"
             )));
         }
-        RpcReply::value(&json!({ "ok": true, "active": id }))
+        RpcReply::value(&json!({ "ok": true, "active": id, "local": false }))
+    }
+
+    /// `DeactivateDirectHost {}` → `{ok, active: null, local: true}`: work on
+    /// this machine from now on, keeping every paired host in the book
+    /// (issue #826). The next engine start runs as local/self-edge rather
+    /// than dialing a remote host.
+    pub(super) fn deactivate_direct_host(&self) -> Result<RpcReply, RpcError> {
+        let mut book = HostBook::open(self.host_book_path());
+        book.deactivate()
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        RpcReply::value(&json!({ "ok": true, "active": Value::Null, "local": true }))
     }
 
     /// `RemoveDirectHost {id}` → `{ok}`. Its pairing string goes with it; the

@@ -29,6 +29,9 @@ export type Props = {
 	hosts: control.Live<{ Host }>,
 	-- The id of the host in use (else the row's own `active`).
 	active: control.Live<string?>?,
+	-- Whether this machine itself is in use (issue #826: no remote host is
+	-- dialed, and the paired hosts stay listed for switching back).
+	local_mode: control.Live<boolean>?,
 	-- Whether a switch applies now: false says it waits (this engine is a
 	-- host or an account's, not a viewer).
 	applies: control.Live<boolean>?,
@@ -39,6 +42,8 @@ export type Props = {
 	on_open: (() -> ())?,
 	-- Switch to a host (`direct.activate`).
 	on_activate: ((id: string) -> ())?,
+	-- Switch to this machine (`direct.use_local`), keeping paired hosts.
+	on_local: (() -> ())?,
 	-- Open Settings → Devices.
 	on_settings: (() -> ())?,
 }
@@ -69,6 +74,16 @@ function M.menu(devices: Props, open: State<boolean>, anchor: Node): Node
 	end
 	local function active(): string?
 		return read(devices.active, nil)
+	end
+	local function local_active(): boolean
+		if devices.local_mode == nil then
+			return active() == nil
+		end
+		local now = control.value(devices.local_mode)
+		if now == nil then
+			return active() == nil
+		end
+		return now == true
 	end
 	local function applies(): boolean
 		return read(devices.applies, true) ~= false
@@ -135,6 +150,22 @@ function M.menu(devices: Props, open: State<boolean>, anchor: Node): Node
 				host_rows,
 				Menu.Group {
 					heading = locale.s("ds.sidebar.switcher.heading"),
+					-- This machine itself is always a choice (issue #826):
+					-- switching to it keeps every paired host below.
+					Menu.Row {
+						class = "sidebar-device-local-row",
+						role = "menuitem",
+						icon = "laptop",
+						label = locale.s("ds.sidebar.switcher.local"),
+						description = locale.s("ds.sidebar.switcher.local_description"),
+						checked = local_active,
+						on_click = function()
+							open:set(false)
+							if not local_active() and devices.on_local then
+								devices.on_local()
+							end
+						end,
+					},
 					ui.show(loading, Menu.Row {
 						icon = "refresh",
 						label = locale.s("ds.sidebar.switcher.loading"),

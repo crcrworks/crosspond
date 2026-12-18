@@ -142,6 +142,7 @@ const ENGINE_METHODS: &[&str] = &[
     "ListDirectHosts",
     "AddDirectHost",
     "ActivateDirectHost",
+    "DeactivateDirectHost",
     "RemoveDirectHost",
 ];
 
@@ -470,6 +471,17 @@ fn install_direct_sync(host: &ScriptHost) {
             }
             engine::get()
                 .call("ActivateDirectHost", json!({ "id": id }))
+                .await
+                .map(|answer| json_value(&answer))
+                .map_err(|error| engine_word(&error))
+        }
+    });
+    host.async_action("settings.deactivate_direct_host", |_| {
+        let allowed = crate::plugins::preview::refuse("settings.deactivate_direct_host");
+        async move {
+            allowed?;
+            engine::get()
+                .call("DeactivateDirectHost", json!({}))
                 .await
                 .map(|answer| json_value(&answer))
                 .map_err(|error| engine_word(&error))

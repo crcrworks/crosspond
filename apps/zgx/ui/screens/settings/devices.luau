@@ -20,10 +20,12 @@
 -- engine mints nothing for it.
 --
 -- The device's: the computers this device works with (`ListDirectHosts`), the
--- one in use, switching (`ActivateDirectHost`, then a restart, since the
--- engine dials its active host as it starts), forgetting one, a tailnet Scan
--- (`ScanDirectHosts`), and a pasted pairing string checked through its own pin
--- before it is kept (`ValidateDirectPairing`, `AddDirectHost`).
+-- one in use, switching (`ActivateDirectHost`, or `DeactivateDirectHost` to
+-- work on this machine without forgetting the paired hosts — issue #826 —
+-- then a restart, since the engine dials its active host as it starts),
+-- forgetting one, a tailnet Scan (`ScanDirectHosts`), and a pasted pairing
+-- string checked through its own pin before it is kept (`ValidateDirectPairing`,
+-- `AddDirectHost`).
 --
 -- And the string itself: whether the engine is serving its rooms, the ON/OFF
 -- switch that persists the explicit choice (issue #626; env still wins, and a
@@ -1385,6 +1387,36 @@ local function forget()
 	end)
 end
 
+-- This machine itself, above the paired hosts: in use when local mode is
+-- active (no remote host dialed), and the way back from a paired host without
+-- forgetting any of them (issue #826).
+local function local_row(): Node
+	return ds.Settings.Row {
+		label = ui.t("settings.devices.connect.local"),
+		description = function(): string
+			local parts = { ui.t("settings.devices.connect.local_description"):get() }
+			if direct.local_mode:get() then
+				table.insert(parts, ui.t("settings.devices.connect.in_use"):get())
+			end
+			return table.concat(parts, " · ")
+		end,
+		lead = ds.Icon { name = "laptop", size = 18 },
+		badge = ui.show(function(): boolean
+			return direct.local_mode:get()
+		end, ds.Badge { ui.t("settings.devices.connect.current"), size = "sm" }),
+		control = ui.show(function(): boolean
+			return not direct.local_mode:get()
+		end, ds.Button {
+			ui.t("settings.devices.connect.local_switch"),
+			tone = "secondary",
+			size = "sm",
+			on_click = function()
+				direct.use_local()
+			end,
+		}),
+	}
+end
+
 local function host_row(_h: direct.PairedHost, _i: number, h: State<direct.PairedHost>): Node
 	local id = h:peek().id
 	return ds.Settings.Row {
@@ -1420,22 +1452,25 @@ local function host_row(_h: direct.PairedHost, _i: number, h: State<direct.Paire
 			return table.concat(parts, " · ")
 		end,
 		lead = ds.Icon { name = if h:peek().platform == "linux" then "remote-server" else "laptop", size = 18 },
-		badge = if h:peek().active then ds.Badge { ui.t("settings.devices.connect.current"), size = "sm" } else nil,
+		badge = ui.show(function(): boolean
+			return h:get().active == true
+		end, ds.Badge { ui.t("settings.devices.connect.current"), size = "sm" }),
 		control = ui.row {
 			gap = "$space.2",
 			items = "center",
 			-- (The host in use has no switch: it is the one already worked
-			-- through.)
-			if h:peek().active
-				then nil
-				else ds.Button {
-					ui.t("settings.devices.connect.switch"),
-					tone = "secondary",
-					size = "sm",
-					on_click = function()
-						direct.activate(id)
-					end,
-				},
+			-- through. Reactive, so switching to this machine or another host
+			-- updates every row in place.)
+			ui.show(function(): boolean
+				return h:get().active ~= true
+			end, ds.Button {
+				ui.t("settings.devices.connect.switch"),
+				tone = "secondary",
+				size = "sm",
+				on_click = function()
+					direct.activate(id)
+				end,
+			}),
 			ds.IconButton {
 				icon = "trash-bin-minimalistic",
 				label = ui.t("settings.devices.connect.forget_one", { name = h:peek().name }),
@@ -1587,8 +1622,9 @@ local function connect_section(): Node
 			ds.SkeletonRow { title = 120, line = 170 },
 		}),
 		ui.show(function(): boolean
-			return #hosts() > 0
+			return #hosts() > 0 or direct.status:get() == "ready"
 		end, ds.Settings.Group {
+			local_row(),
 			ds.Settings.Each(direct.hosts, host_row, {
 				key = function(h: direct.PairedHost): string
 					return h.id
