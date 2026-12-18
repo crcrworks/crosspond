@@ -45,11 +45,9 @@ struct BotRowVM: Hashable {
 
     var stateLabel: String { state.label }
 
-    /// Its second line: where it runs. What it has under way is its chats'
-    /// to say, not its identity row's (issue #591).
-    var subline: String {
-        deviceName.map { "\(harness) @ \($0)" } ?? harness
-    }
+    /// Desktop bot rows are one line: its identity, never a harness/device
+    /// subtitle (issue #781). Kept empty for callers that still read it.
+    var subline: String { "" }
 }
 
 extension BotRowVM.State {
@@ -69,37 +67,44 @@ extension BotRowVM.State {
 /// one — drawn as an indented row under the bot's own (issue #227, ADR 0045).
 ///
 /// It carries the same row state an ordinary chat does — its title, what it is
-/// doing, whether it is unseen, how many threads it runs — but it is the bot's
-/// chat, not one of the person's own: it never appears in the Chats lists.
+/// doing, its unread count and how many subagents it runs — but it is the
+/// bot's chat, not one of the person's own: it never appears in the Chats
+/// lists. Its subtitle is gone (issue #781): Desktop draws the chat as one
+/// line, with unread in the leading slot and running threads beside the
+/// corner.
 struct BotChildRowVM: Hashable {
-    /// The one count at a chat row's far edge (the mock's badge): failure
-    /// beats a question, a question beats unseen, unseen beats work under way.
-    /// Where several apply, only the first is shown; where none do, no badge.
-    /// Only a chat row draws one (issue #585); a bot's own row ends at its
-    /// state word.
+    /// A status badge for a chat that failed or asks the person something:
+    /// failure beats a question. Unread messages and running subagents have
+    /// their own pills (issue #692 / #781), as on Desktop. Only a chat row
+    /// draws one (issue #585); a bot's own row ends at its state word.
     enum Badge: Hashable {
         case failed(Int)
         case needsInput(Int)
-        case unread(Int)
-        case running(Int)
 
         var count: Int {
             switch self {
-            case let .failed(n), let .needsInput(n), let .unread(n), let .running(n): n
+            case let .failed(n), let .needsInput(n): n
             }
         }
     }
 
     let id: String
     let title: String
-    /// `harness @ device` and the threads it runs, or — on a host that cannot
-    /// be reached — when it was last known.
+    /// Empty: Desktop bot chat rows carry no harness/device subtitle
+    /// (issue #781). Kept for callers that still read it.
     let subline: String
     let state: BotRowVM.State
-    /// What its trailing edge counts: a failure, a question, or unseen work.
+    /// What its trailing edge counts for attention: a failure or a question.
     /// Nothing on an offline host's row (that would claim live state).
     let badge: Badge?
     let unseen: Bool
+    /// How many of its messages are unread (`SessionRow.unreadCount`), drawn
+    /// in the leading slot in place of the chat icon (Desktop #728).
+    let unreadCount: Int
+    /// Threads running under it now: its subagents plus its working side
+    /// chats (`SessionRow.runningSubagents + workingSideChats`), the sum
+    /// the desktop sidebar shows.
+    let runningSubagents: Int
     /// Its own last-move label (`12m`), the idle row's corner.
     let timeLabel: String
     let lastActivity: TimeInterval
@@ -107,7 +112,7 @@ struct BotChildRowVM: Hashable {
     var stateLabel: String { state.label }
 
     /// How many children are drawn before the rest fold under "N more".
-    static let shownWhenCollapsed = 3
+    static let shownWhenCollapsed = 5
 }
 
 /// One synced chat as the bot tree classifies it, from the fields
@@ -118,6 +123,13 @@ struct BotChatRow: Hashable {
     let title: String
     let harness: String?
     let deviceName: String?
+    /// The device that runs it: a bot id may repeat across devices (the
+    /// built-in Settings bot), so `+` only reuses an empty chat on the bot's
+    /// own device (issue #618).
+    let deviceId: String
+    /// When it was made, seconds since the epoch: the newest empty chat is
+    /// the one `+` opens (ADR 0044, issue #212).
+    let createdAt: TimeInterval
     /// Its bot's main conversation (the bot's row itself, ADR 0045).
     let isBotConversation: Bool
     /// A chat the person talks to the bot in (the main one, or another).
@@ -129,6 +141,10 @@ struct BotChatRow: Hashable {
     /// Put away by the person: no longer drawn in the tree (the desktop reads
     /// only non-archived chats), but still theirs to find in Archived.
     let archived: Bool
+    /// Nothing has been said in it yet (no `lastMessageAt`): hidden from the
+    /// tree until its first message, and opened by `+` instead of making
+    /// another (ADR 0044, issues #212, #672).
+    let empty: Bool
     let activity: BotActivity
     let timeLabel: String
 }
@@ -141,6 +157,11 @@ struct BotActivity: Hashable {
     /// Settled and not looked at since (its chat's own `unseen`).
     var unseen = false
     var lastActivity: TimeInterval = 0
+    /// Its own unread-message count (`SessionRow.unreadCount`).
+    var unreadCount = 0
+    /// Threads running under it now: subagents plus working side chats
+    /// (the desktop sidebar's sum; see `BotChildRowVM.runningSubagents`).
+    var runningSubagents = 0
 }
 
 /// A thread the bot started, as its row's ledger or its child chat says it
@@ -175,9 +196,9 @@ struct BotRowInput: Hashable {
 /// diffing can treat a row as unchanged (and a test can read the priority
 /// rules without a host).
 enum BotRows {
-    /// One row per live bot, in registry order (creation order, as the desktop
-    /// sidebar lists them), each carrying the additional chats `chats`
-    /// classifies as its own (issue #227).
+    /// One row per live bot, in the desktop sidebar's shared order (the manual
+    /// order, then registry order; issue #798), each carrying the additional
+    /// chats `chats` classifies as its own (issue #227).
     ///
     /// An archived bot gets no row (issue #698): like the desktop sidebar —
     /// which splits archived bots into Settings → Archived
@@ -248,12 +269,14 @@ enum BotRows {
     /// first, then id — the same rule the Chats list uses, so no second
     /// grouping rule exists. An archived chat is not one of these: like the
     /// desktop tree, the branch reads only chats still in play (it stays
-    /// reachable from Archived).
+    /// reachable from Archived). An empty chat is not a row until its first
+    /// message (issue #672), though `+` still finds it to reopen.
     static func children(of input: BotRowInput, chats: [BotChatRow]) -> [BotChildRowVM] {
         let candidates = chats.filter { chat in
             chat.botId == input.botId
                 && chat.isBotUserChat
                 && !chat.archived
+                && !chat.empty
         }
         let isMain: (BotChatRow) -> Bool = { chat in
             chat.isBotConversation || chat.id == input.conversationChatId
@@ -267,29 +290,42 @@ enum BotRows {
                     ? a.id < b.id
                     : a.activity.lastActivity > b.activity.lastActivity
             }
-            .map { child($0, online: input.deviceOnline, chats: chats) }
+            .map { child($0, online: input.deviceOnline) }
     }
 
-    static func child(_ chat: BotChatRow, online: Bool, chats: [BotChatRow]) -> BotChildRowVM {
-        // What it runs now, as the synced rows know it: the chats reporting
-        // to it that are at work (a delegated subagent, a thread it started).
-        // The bot's own threads report to its main conversation, so they stay
-        // on the bot's row.
-        let running = chats.filter { $0.parentChatId == chat.id && $0.activity.working }.count
-        var subline = chat.harness.map { harness in
-            chat.deviceName.map { "\(harness) @ \($0)" } ?? harness
-        } ?? chat.deviceName ?? ""
-        if online, running > 0 {
-            subline += " · \(running) thread\(running == 1 ? "" : "s")"
-        }
+    /// The newest empty user-facing chat of a bot on its own device, if one
+    /// exists: the chat `+` opens rather than making another (ADR 0044, issue
+    /// #212). Archived chats are included, as desktop `chats_of` includes
+    /// them: archiving an empty chat does not retire it from reuse.
+    static func newestEmptyChat(botId: String, deviceId: String, chats: [BotChatRow]) -> BotChatRow? {
+        chats
+            .filter {
+                $0.botId == botId
+                    && $0.isBotUserChat
+                    && $0.deviceId == deviceId
+                    && $0.empty
+            }
+            .sorted { a, b in
+                a.createdAt == b.createdAt ? a.id < b.id : a.createdAt > b.createdAt
+            }
+            .first
+    }
+
+    static func child(_ chat: BotChatRow, online: Bool, chats: [BotChatRow] = []) -> BotChildRowVM {
+        _ = chats // running threads now come from the synced row (issue #692)
         let state: BotRowVM.State
         let badge: BotChildRowVM.Badge?
+        let unread: Int
+        let running: Int
         if !online {
             // Nothing on an offline host's row can be acted on from here: no
-            // count, and its second line says when it was last known.
+            // attention badge or live thread count; its corner says Offline.
+            // The unread count is synced history, so it still shows beside
+            // the unseen title rather than disappearing (issue #811).
             state = .offline
             badge = nil
-            subline = chat.timeLabel
+            unread = chat.activity.unreadCount
+            running = 0
         } else {
             if chat.activity.needsInput {
                 state = .needsInput
@@ -304,19 +340,21 @@ enum BotRows {
                 badge = .failed(1)
             } else if chat.activity.needsInput {
                 badge = .needsInput(1)
-            } else if chat.activity.unseen {
-                badge = .unread(1)
             } else {
                 badge = nil
             }
+            unread = chat.activity.unreadCount
+            running = chat.activity.runningSubagents
         }
         return BotChildRowVM(
             id: chat.id,
             title: chat.title,
-            subline: subline,
+            subline: "",
             state: state,
             badge: badge,
-            unseen: chat.activity.unseen,
+            unseen: chat.activity.unseen || unread > 0,
+            unreadCount: unread,
+            runningSubagents: running,
             timeLabel: chat.timeLabel,
             lastActivity: chat.activity.lastActivity
         )
@@ -342,16 +380,23 @@ enum BotRows {
     /// Its conversation's state, from the synced chat row's host-reported
     /// indicator (`waiting` still reads as work under way: the row's person
     /// signal there is its `waiting_on`).
-    static func activity(indicator: ChatIndicator, unseen: Bool, lastActivity: TimeInterval) -> BotActivity {
+    static func activity(
+        indicator: ChatIndicator,
+        unseen: Bool,
+        lastActivity: TimeInterval,
+        unreadCount: Int = 0,
+        runningSubagents: Int = 0
+    ) -> BotActivity {
+        let unseen = unseen || unreadCount > 0
         switch indicator {
         case .awaitingInput:
-            return BotActivity(needsInput: true, unseen: unseen, lastActivity: lastActivity)
+            return BotActivity(needsInput: true, unseen: unseen, lastActivity: lastActivity, unreadCount: unreadCount, runningSubagents: runningSubagents)
         case .errored:
-            return BotActivity(failed: true, unseen: unseen, lastActivity: lastActivity)
+            return BotActivity(failed: true, unseen: unseen, lastActivity: lastActivity, unreadCount: unreadCount, runningSubagents: runningSubagents)
         case .working, .waiting:
-            return BotActivity(working: true, unseen: unseen, lastActivity: lastActivity)
+            return BotActivity(working: true, unseen: unseen, lastActivity: lastActivity, unreadCount: unreadCount, runningSubagents: runningSubagents)
         case .completed, .idle:
-            return BotActivity(unseen: unseen, lastActivity: lastActivity)
+            return BotActivity(unseen: unseen, lastActivity: lastActivity, unreadCount: unreadCount, runningSubagents: runningSubagents)
         }
     }
 
@@ -371,13 +416,23 @@ enum BotRows {
     static func activity(status: String, synced: BotActivity?) -> BotActivity {
         var a = activity(status: status)
         if let synced {
-            a.unseen = synced.unseen
+            a.unseen = synced.unseen || synced.unreadCount > 0
             a.lastActivity = synced.lastActivity
+            // The engine's own counts ride on the chat row regardless of what
+            // the ledger says the run is doing (issue #811): a running/failed
+            // ledger row must not erase the synced unread count or threads.
+            a.unreadCount = synced.unreadCount
+            a.runningSubagents = synced.runningSubagents
             // The chat's indicator is the engine's own reading of the same
             // run: it wins where the ledger has nothing to say (an old host
-            // whose ledger predates a status).
-            if a.needsInput || a.failed || a.working { return a }
-            return synced
+            // whose ledger predates a status). Keep the normalized `a` — its
+            // `unseen` already folds in the synced unread count — instead of
+            // returning `synced` and dropping that normalization.
+            if !(a.needsInput || a.failed || a.working) {
+                a.needsInput = synced.needsInput
+                a.failed = synced.failed
+                a.working = synced.working
+            }
         }
         return a
     }

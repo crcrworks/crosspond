@@ -35,7 +35,8 @@ pub use device_room::{
     serve_peer_frames,
 };
 pub use server::{
-    agent_service, serve_connection, serve_connection_as, serve_ws_listener, serve_ws_listener_scoped,
+    agent_service, serve_connection, serve_connection_as, serve_ws_listener,
+    serve_ws_listener_scoped,
 };
 
 /// RPC method names — single source of truth for both ends.
@@ -118,6 +119,25 @@ pub mod methods {
     pub const LIST_SKILLS: &str = "ListSkills";
     pub const LIST_COMMANDS: &str = "ListCommands";
     pub const QUEUE_COMMAND: &str = "QueueCommand";
+    /// `ListInputRequests {chatId?, descendants?, includeResolved?}` →
+    /// `{requests, approvals, questions}`: the durable input/approval ledger's
+    /// rows, optionally scoped to a chat and all its descendant threads.
+    pub const LIST_INPUT_REQUESTS: &str = "ListInputRequests";
+    /// Alias of `ListInputRequests` for callers that name the pending view.
+    pub const LIST_PENDING_INPUTS: &str = "ListPendingInputs";
+    /// `RespondInput {chatId, requestId, answers, grant?}` → the command id:
+    /// answer a ledger request through the same durable command path as the
+    /// composer (`QueueCommand respondInput`), with the caller stamped as the
+    /// actor by the engine (a bot/MCP caller cannot answer a person-only card).
+    pub const RESPOND_INPUT: &str = "RespondInput";
+    /// `CancelInputRequest {requestId}` → the cancelled row: cancel a pending
+    /// request (the run/consumer no longer waits on it).
+    pub const CANCEL_INPUT_REQUEST: &str = "CancelInputRequest";
+    /// `ListInputGrants {active?}` → `{grants}`: every "Always allow" grant,
+    /// including revoked and expired rows for management.
+    pub const LIST_INPUT_GRANTS: &str = "ListInputGrants";
+    /// `RevokeInputGrant {id}` → `{grant}`: revoke an "Always allow" grant.
+    pub const REVOKE_INPUT_GRANT: &str = "RevokeInputGrant";
     /// `WarmStart {chatId, request, typed}` → `{outcome}`: start (or renew) a
     /// new chat's agent before its first message, for the id the chat will
     /// be created with (engine `warm_start`).
@@ -1042,10 +1062,11 @@ pub mod methods {
     /// machine too (issue #436 §4).
     pub const VALIDATE_DIRECT_PAIRING: &str = "ValidateDirectPairing";
     /// The hosts *this device* paired with (issue #436 §3): `{}` →
-    /// `{hosts: [{id, name, address, platform?, active, seenAt?}], active?}`.
-    /// A row never carries its pairing string, which is a credential; this
-    /// device's own book alone ([`crate::local_only`]), so a peer cannot read
-    /// one.
+    /// `{hosts: [{id, name, address, platform?, active, seenAt?}], active?, local}`.
+    /// `local` says no remote host is active (this machine is); `active` is
+    /// absent then (issue #826). A row never carries its pairing string, which
+    /// is a credential; this device's own book alone ([`crate::local_only`]),
+    /// so a peer cannot read one.
     pub const LIST_DIRECT_HOSTS: &str = "ListDirectHosts";
     /// Add a host from a pasted `crosspond-sync://…` string
     /// (`{pairing, name?, platform?}` → the row), or replace the row at the
@@ -1054,6 +1075,10 @@ pub mod methods {
     /// Work with one of them from now on: `{id}` → `{ok, active}`. The
     /// engine dials the active host when it starts.
     pub const ACTIVATE_DIRECT_HOST: &str = "ActivateDirectHost";
+    /// Work locally (this machine) instead of a paired host: `{}` →
+    /// `{ok, active: null, local: true}`. Every paired host stays in the
+    /// book for switching back (issue #826).
+    pub const DEACTIVATE_DIRECT_HOST: &str = "DeactivateDirectHost";
     /// Forget one: `{id}` → `{ok}`. Its string goes with it; the host's own
     /// list is unchanged (that is the host's `ResolveDirectDevice`).
     pub const REMOVE_DIRECT_HOST: &str = "RemoveDirectHost";
@@ -1716,8 +1741,7 @@ pub fn local_only(method: &str) -> bool {
     matches!(
         method,
         // This device's background engine: whether it outlives its app.
-            | methods::GET_BACKGROUND_SETTINGS
-            | methods::SET_BACKGROUND_SETTINGS
+        |methods::GET_BACKGROUND_SETTINGS| methods::SET_BACKGROUND_SETTINGS
             // This host's direct-sync pairing string carries its bearer: a
             // paired peer asking through the relay would be handed the
             // credential the relay itself authenticates with.
@@ -1729,6 +1753,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::LIST_DIRECT_HOSTS
             | methods::ADD_DIRECT_HOST
             | methods::ACTIVATE_DIRECT_HOST
+            | methods::DEACTIVATE_DIRECT_HOST
             | methods::REMOVE_DIRECT_HOST
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
@@ -1829,6 +1854,10 @@ pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
             // A peer-hosted chat's host wakes its own chat2 room to drain
             // rows the sender pushed there.
             | methods::NUDGE_CHAT
+            // Queued attachment bytes (image/file sends, and the doc-host
+            // transfer escort) land on the chat's host device.
+            | methods::UPLOAD_CHUNK
+            | methods::UPLOAD_COMMIT
     )
 }
 
@@ -1903,6 +1932,10 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::MUTATE
             | methods::QUEUE_MESSAGE
             | methods::QUEUE_COMMAND
+            // A bot may list pending approval cards under its own conversation
+            // (issue #745); the ledger refuses it resolving a person-only one.
+            | methods::LIST_INPUT_REQUESTS
+            | methods::LIST_PENDING_INPUTS
             // Showing the person something in the calling chat.
             | methods::PUBLISH_VISUAL
             | methods::PUBLISH_IMAGE
@@ -2523,6 +2556,13 @@ mod tests {
             &serde_json::Value::Null
         ));
         assert!(!agent_allowed(methods::SET_DIRECT_SYNC_KIND));
+        // The host book's deactivate (issue #826) is this device's alone too.
+        assert!(local_only(methods::DEACTIVATE_DIRECT_HOST));
+        assert!(peer_refused(
+            methods::DEACTIVATE_DIRECT_HOST,
+            &serde_json::Value::Null
+        ));
+        assert!(!agent_allowed(methods::DEACTIVATE_DIRECT_HOST));
     }
 
     #[test]
@@ -3068,13 +3108,10 @@ mod tests {
 
         // The shared token + `x-zeron-chat: victim` still arrives as an agent
         // with no chat: the header is never the caller's identity.
-        let spoofed = dial_with(
-            &url,
-            &tokens.agent,
-            Some((ipc_auth::CHAT_HEADER, "victim")),
-        )
-        .await;
-        let seen = spoofed.call(methods::PUBLISH_VISUAL, serde_json::json!({})).await;
+        let spoofed = dial_with(&url, &tokens.agent, Some((ipc_auth::CHAT_HEADER, "victim"))).await;
+        let seen = spoofed
+            .call(methods::PUBLISH_VISUAL, serde_json::json!({}))
+            .await;
         match seen {
             Err(RpcError::Failed(message)) => assert!(
                 message.contains("names none") || message.contains("acts on the calling chat only"),
@@ -3115,7 +3152,9 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            refused.to_string().contains("acts on the calling chat only"),
+            refused
+                .to_string()
+                .contains("acts on the calling chat only"),
             "{refused}"
         );
         // The app's full token is the person: no chat claim applies.
@@ -3151,10 +3190,9 @@ mod tests {
     async fn dial_with(url: &str, token: &str, headers: Option<(&str, &str)>) -> RpcClient {
         use tokio_tungstenite::tungstenite::client::IntoClientRequest;
         let mut request = url.into_client_request().unwrap();
-        request.headers_mut().insert(
-            "authorization",
-            format!("Bearer {token}").parse().unwrap(),
-        );
+        request
+            .headers_mut()
+            .insert("authorization", format!("Bearer {token}").parse().unwrap());
         if let Some((name, value)) = headers {
             request.headers_mut().insert(
                 tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(name.as_bytes())

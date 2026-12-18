@@ -220,6 +220,10 @@ pub struct WorkspaceHostConfig {
     /// later must keep its writes as ops — re-seeding folded rows as full
     /// upserts would revive rows another device deleted meanwhile.
     pub local_only: bool,
+    /// This runtime works as this machine itself rather than as a viewer of a
+    /// paired host: rows owned by another device left in the registry snapshot
+    /// are shown by neither its lists nor its reads (issue #832).
+    pub local_workspace: bool,
 }
 
 struct WorkspaceHostInner {
@@ -638,6 +642,18 @@ impl WorkspaceHost {
             Ok(_) => {}
             Err(error) => tracing::warn!(%error, "bundled presets could not be seeded"),
         }
+        // A local workspace that was last a viewer of a paired host still holds
+        // that host's rows in its snapshot: keep only this machine's own rows
+        // (issue #832) before the boot snapshot and any room join see them.
+        if config.local_workspace {
+            let removed = doc.drop_foreign_rows();
+            if removed > 0 {
+                tracing::info!(
+                    removed,
+                    "dropped another device's rows from the local workspace"
+                );
+            }
+        }
         let state = doc.read_all()?;
         let (chats_tx, _) = watch::channel(state.chats);
         let (devices_tx, _) = watch::channel(state.devices);
@@ -654,7 +670,11 @@ impl WorkspaceHost {
                 .map(|p| p.sections.clone())
                 .unwrap_or_default(),
             pinned_session_ids: preferences
-                .map(|preferences| preferences.pinned_session_ids)
+                .as_ref()
+                .map(|preferences| preferences.pinned_session_ids.clone())
+                .unwrap_or_default(),
+            bot_order: preferences
+                .map(|preferences| preferences.bot_order)
                 .unwrap_or_default(),
         });
         let (changed_tx, changed_rx) = watch::channel(0u64);
@@ -703,9 +723,9 @@ impl WorkspaceHost {
         tokio::task::spawn_blocking(move || store.reclaim_free_space());
         host.join_room();
         tokio::spawn(workspace_task(Arc::downgrade(&host.inner), changed_rx));
-        if host.inner.config.edge.is_some() {
-            tokio::spawn(relay_probe_task(Arc::downgrade(&host.inner)));
-        }
+        // Peer registries are attached after open(); the probe resolves each
+        // device's edge lazily, so an edge-less peer engine is covered too.
+        tokio::spawn(relay_probe_task(Arc::downgrade(&host.inner)));
         Ok(host)
     }
 
@@ -1155,6 +1175,15 @@ impl WorkspaceHost {
     pub fn read_devices(&self) -> Result<Vec<Device>, EngineError> {
         let local = self.read(|doc| doc.read_devices())?;
         self.merge_peer_rows(local, |device| device.id.clone(), |doc| doc.read_devices())
+    }
+
+    /// Device rows with live presence folded in (edge room, peer rooms, relay
+    /// probe): the same reading [`Self::watch_devices`] publishes, for callers
+    /// like placement that must not mistake a beating peer for a stale row.
+    pub fn devices_with_presence(&self) -> Result<Vec<Device>, EngineError> {
+        let mut devices = self.read_devices()?;
+        self.inner.overlay_presence(&mut devices);
+        Ok(devices)
     }
 
     pub fn read_sessions(&self) -> Result<Vec<Session>, EngineError> {
@@ -1975,6 +2004,7 @@ impl WorkspaceHost {
                 id: chat_id.to_string(),
                 device_id: host_device.clone(),
                 title: None,
+                summary: None,
                 archived: false,
                 cwd: Some(cwd),
                 branch: None,
@@ -2335,6 +2365,17 @@ impl WorkspaceHost {
     /// replace once the chat has content (issue #225). `false` when no such row.
     pub fn rename_chat_auto(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_chat_auto(chat_id, title))??)
+    }
+
+    /// Record the auto-titler's short chat summary (issue #796), separately
+    /// from the title so it still updates when a person has renamed the chat.
+    /// `None` clears it.
+    pub fn set_chat_summary(
+        &self,
+        chat_id: &str,
+        summary: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_summary(chat_id, summary))??)
     }
 
     /// Record which chat's bot opened a chat for itself (issue #455):
@@ -2771,8 +2812,10 @@ impl WorkspaceHostInner {
             .map(|p| p.sections.clone())
             .unwrap_or_default();
         let pins = preferences
-            .map(|p| p.pinned_session_ids)
+            .as_ref()
+            .map(|p| p.pinned_session_ids.clone())
             .unwrap_or_default();
+        let bot_order = preferences.map(|p| p.bot_order).unwrap_or_default();
         self.sidebar_preferences_tx.send_if_modified(|current| {
             // Readiness is sticky for this host. A caller that sampled stats
             // before another publisher acquired the lock must not regress it.
@@ -2781,6 +2824,7 @@ impl WorkspaceHostInner {
                 && current.initialized == initialized
                 && current.pinned_session_ids == pins
                 && current.sections == sections
+                && current.bot_order == bot_order
             {
                 return false;
             }
@@ -2790,6 +2834,7 @@ impl WorkspaceHostInner {
                 initialized,
                 pinned_session_ids: pins,
                 sections,
+                bot_order,
             };
             true
         });
@@ -2821,6 +2866,13 @@ impl WorkspaceHostInner {
                 let entry = live_map.entry(self.config.device_id.clone()).or_insert(at);
                 *entry = (*entry).max(at);
             }
+            // Paired peers' rooms are separate transports from this engine's
+            // own edge room; a peer beating there keeps its device row live
+            // here even when this engine has no room of its own.
+            let peer_live = lock(&self.peers)
+                .clone()
+                .map(|peers| peers.presence_seen())
+                .unwrap_or_default();
             let mut seen = lock(&self.presence_seen);
             let now = now_ms();
             let mut live_fresh_peers = 0usize;
@@ -2836,8 +2888,14 @@ impl WorkspaceHostInner {
                 {
                     live_fresh_peers += 1;
                 }
+                let peer_live = peer_live.get(&device.id).copied();
                 let cached = seen.get(&device.id).copied();
-                let Some(ms) = live.into_iter().chain(cached).max() else {
+                let Some(ms) = live
+                    .into_iter()
+                    .chain(peer_live)
+                    .chain(cached)
+                    .max()
+                else {
                     continue;
                 };
                 seen.insert(device.id.clone(), ms);
@@ -3052,22 +3110,28 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
     // On the beat grid (`zeron_sync::wake`): it wakes with the sockets' pings.
     let mut tick =
         zeron_sync::wake::beat_interval(std::time::Duration::from_millis(RELAY_PROBE_INTERVAL_MS));
-    let client = reqwest::Client::new();
     // When each device was last probed (epoch ms).
     let mut probed: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
     loop {
         tick.tick().await;
         let Some(inner) = weak.upgrade() else { return };
-        let Some(edge) = inner.config.edge.clone() else {
-            return;
-        };
+        // No edge of its own is not a reason to stop: a paired-host / peer
+        // engine resolves the target's direct edge from its peer registries
+        // on each probe (they are attached after open()).
+        let config_edge = inner.config.edge.clone();
+        let peers = lock(&inner.peers).clone();
         let self_id = inner.config.device_id.clone();
         let now = now_ms();
         let stale: Vec<String> = {
-            let Ok(devices) = lock(&inner.reg).read_devices() else {
+            let host = WorkspaceHost { inner: inner.clone() };
+            let Ok(devices) = host.read_devices() else {
                 continue;
             };
             let seen = lock(&inner.presence_seen);
+            let peer_seen = peers
+                .as_ref()
+                .map(|peers| peers.presence_seen())
+                .unwrap_or_default();
             // (Deleted devices aren't listed: a retired Cloud machine is never asked.)
             probed.retain(|id, _| devices.iter().any(|d| &d.id == id));
             devices
@@ -3078,6 +3142,7 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
                         .get(&d.id)
                         .copied()
                         .into_iter()
+                        .chain(peer_seen.get(&d.id).copied())
                         .chain(d.last_seen_at.map(|at| at.timestamp_millis()))
                         .max();
                     if heard.is_some_and(|ms| now.saturating_sub(ms) < PRESENCE_FRESH_MS) {
@@ -3098,34 +3163,15 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
         if stale.is_empty() {
             continue;
         }
-        let Ok(bearer) = edge.bearer().await else {
-            continue; // no usable token yet
-        };
         let mut refreshed = false;
         for device_id in stale {
-            let url = format!(
-                "{}/device/{}/status",
-                edge.url.trim_end_matches('/'),
-                device_id
-            );
-            let response = client
-                .get(&url)
-                .bearer_auth(&bearer)
-                .timeout(RELAY_PROBE_TIMEOUT)
-                .send()
-                .await;
-            let Ok(response) = response else { continue };
-            if !response.status().is_success() {
-                continue;
-            }
-            let Ok(body) = response.json::<serde_json::Value>().await else {
-                continue;
-            };
-            if body
-                .get("hostConnected")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-            {
+            let edge = config_edge.clone().or_else(|| {
+                peers
+                    .as_ref()
+                    .and_then(|peers| peers.edge_for(&device_id))
+            });
+            let Some(edge) = edge else { continue };
+            if relay_probe_device(&edge, &device_id).await {
                 let Some(inner) = weak.upgrade() else { return };
                 lock(&inner.presence_seen).insert(device_id.clone(), now_ms());
                 tracing::debug!(device = %device_id, "presence: relay-verified alive");
@@ -3140,16 +3186,47 @@ async fn relay_probe_task(weak: Weak<WorkspaceHostInner>) {
     }
 }
 
+/// Ask one device's relay room whether its host socket is live. Direct and
+/// paired hosts are self-signed HTTPS, so the edge's pinned client is used
+/// exactly as the `/blob` calls do.
+async fn relay_probe_device(edge: &EdgeConfig, device_id: &str) -> bool {
+    let Ok(bearer) = edge.bearer().await else {
+        return false; // no usable token yet
+    };
+    let url = format!(
+        "{}/device/{}/status",
+        edge.url.trim_end_matches('/'),
+        device_id
+    );
+    let client = edge
+        .http()
+        .cloned()
+        .unwrap_or_else(reqwest::Client::new);
+    let Ok(response) = client
+        .get(&url)
+        .bearer_auth(&bearer)
+        .timeout(RELAY_PROBE_TIMEOUT)
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !response.status().is_success() {
+        return false;
+    }
+    let Ok(body) = response.json::<serde_json::Value>().await else {
+        return false;
+    };
+    body.get("hostConnected")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+}
+
 /// Background task: reacts to registry changes (local mutations and applied
 /// server frames) by re-publishing the watch channels and debouncing snapshots,
 /// and refreshes presence every [`PRESENCE_INTERVAL_MS`]. Holds only a weak
 /// handle so a dropped host tears the task down.
 async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::Receiver<u64>) {
-    // Presence is other devices' and ours to them, through the edge: a
-    // local profile (no edge, this device alone) has none to refresh.
-    let synced = weak
-        .upgrade()
-        .is_some_and(|inner| inner.config.edge.is_some());
     // On the beat grid, with the sockets' pings (`zeron_sync::wake`).
     let mut presence =
         zeron_sync::wake::beat_interval(std::time::Duration::from_millis(PRESENCE_INTERVAL_MS));
@@ -3201,13 +3278,19 @@ async fn workspace_task(weak: Weak<WorkspaceHostInner>, mut changed_rx: watch::R
                     oldest_delta = None;
                 }
             }
-            _ = presence.tick(), if synced => {
+            _ = presence.tick() => {
                 let Some(inner) = weak.upgrade() else { break };
-                inner.presence_tick();
-                // Re-publish on the same cadence: remote heartbeats decay when a
-                // device goes silent, and watchers (the UI online dot, "host
-                // offline" hints) need a tick to observe that staleness.
-                inner.publish_lists(true);
+                // Presence is refreshed through the edge or through paired
+                // peers' rooms; a local-only profile (neither attached) has
+                // none to refresh. Check each tick because peer registries are
+                // wired after the host opens.
+                if inner.config.edge.is_some() || lock(&inner.peers).is_some() {
+                    inner.presence_tick();
+                    // Re-publish on the same cadence: remote heartbeats decay
+                    // when a device goes silent, and watchers (the UI online
+                    // dot, "host offline" hints) need a tick to see staleness.
+                    inner.publish_lists(true);
+                }
             }
         }
     }
@@ -3480,6 +3563,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3530,6 +3614,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3591,6 +3676,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3652,6 +3738,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3758,6 +3845,7 @@ mod tests {
                 // Local-only: writes fold in, nothing waits in `pending` (with
                 // no transport, unsent writes would keep every save prompt).
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3815,6 +3903,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relay_probe_uses_the_direct_edges_pinned_http_client() {
+        use super::relay_probe_device;
+        let dir = tempfile::tempdir().unwrap();
+        let identity =
+            zeron_sync::direct::DirectIdentity::load_or_create(dir.path()).unwrap();
+        let server = zeron_sync::direct::DirectServer::start(
+            "127.0.0.1:0".parse().unwrap(),
+            identity,
+        )
+        .await
+        .unwrap();
+        let edge = crate::doc_host::EdgeConfig::direct(&server, "probe-self").unwrap();
+        assert!(
+            relay_probe_device(&edge, server.device_id()).await,
+            "pinned HTTPS reaches the direct host's status route"
+        );
+        assert!(!relay_probe_device(&edge, "another-device").await);
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn peer_presence_overlay_keeps_a_beat_device_fresh() {
+        use std::collections::HashMap;
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let host = WorkspaceHost::open(
+            store.clone(),
+            WorkspaceHostConfig {
+                device_id: "test-device".into(),
+                device_name: "Test device".into(),
+                platform: "macos".into(),
+                org_id: "test-org".into(),
+                user_id: "test-user".into(),
+                edge: None,
+                local_only: false,
+                local_workspace: false,
+            },
+        )
+        .unwrap();
+        let old = chrono::Utc::now() - chrono::Duration::hours(2);
+        let _ = host.mutate(|doc| doc.set_device_last_seen("test-device", old));
+        let book_path = dir.path().join("direct-hosts.json");
+        let links = crate::peer_links::PeerLinks::new(book_path.clone(), "observer");
+        let peers = crate::peer_registries::PeerRegistries::new(
+            store,
+            book_path,
+            "observer",
+            "test-org",
+            links,
+        );
+        peers.observe_presence(HashMap::from([(
+            "test-device".to_string(),
+            super::now_ms(),
+        )]));
+        host.set_peer_registries(peers);
+        let devices = host.devices_with_presence().unwrap();
+        let me = devices
+            .iter()
+            .find(|device| device.id == "test-device")
+            .expect("own device row");
+        assert!(
+            me.last_seen_at.unwrap() > old + chrono::Duration::minutes(30),
+            "a beat on a peer room overlays the stale row: {:?}",
+            me.last_seen_at
+        );
+    }
+
+    #[tokio::test]
     async fn presence_publish_keeps_unchanged_lists_quiet_and_late_subscribers_current() {
         use super::*;
 
@@ -3829,6 +3986,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3886,6 +4044,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3930,6 +4089,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3960,6 +4120,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -4017,6 +4178,14 @@ mod tests {
         assert!(collapsed.revision > sections.revision);
         assert!(collapsed.sections[0].collapsed);
         assert_eq!(*preferences.borrow(), collapsed);
+        host.change_sidebar_pin(&zeron_proto::SidebarPinChange::BotOrder {
+            bot_ids: vec!["bot-umi".into(), "bot-sora".into()],
+        })
+        .unwrap();
+        let ordered = host.sidebar_preferences_snapshot();
+        assert!(ordered.revision > collapsed.revision);
+        assert_eq!(ordered.bot_order, ["bot-umi", "bot-sora"]);
+        assert_eq!(*preferences.borrow(), ordered);
     }
 
     /// A pre-fix `registry1` snapshot: one never-acked batch per session-row
@@ -4073,6 +4242,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -4113,6 +4283,7 @@ mod tests {
                 // Unreachable edge: writes queue (and retry) without acks.
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -4182,6 +4353,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();

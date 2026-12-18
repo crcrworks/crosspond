@@ -3061,3 +3061,277 @@ async fn per_provider_accounts_are_managed_on_the_device_that_runs_the_agent() {
     }
     assert!(!holds(dirs.path(), KEY), "the key is in a file");
 }
+
+/// A bot conversation's local ledgers — its child threads, tasks, collaborations
+/// and workflow runs — are read and judged on the device that hosts the
+/// conversation, not on the device showing it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
+    let (relay_url, _relay) = fake_device_room().await;
+    let dirs = tempfile::tempdir().expect("tempdir");
+    let core_b = assemble(&dirs.path().join("b"), "device-b");
+    let _host = core_b.start_host_relay(&relay_url);
+    let core_a = assemble(&dirs.path().join("a"), "device-a");
+    let mut link_config =
+        LinkCacheConfig::new(relay_url.clone(), Arc::new(StaticToken("test-user".into())));
+    link_config.probe_timeout = Duration::from_secs(5);
+    core_a.set_links(LinkCache::new(link_config));
+    let client = zeron_rpc::memory_client(core_a.rpc_service());
+    let now = chrono::Utc::now();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+
+    // Seed all four ledgers on B, under the conversation `chat-remote`.
+    let task = core_b
+        .doc_host
+        .tasks()
+        .expect("id tasks")
+        .create(
+            zeron_engine::tasks::NewTask {
+                task_id: "task-b-1".into(),
+                bot_id: "bot-b".into(),
+                parent_chat_id: "chat-remote".into(),
+                parent_turn_id: None,
+                title: "Task on B".into(),
+                workflow: None,
+                path: None,
+                criteria: vec![],
+                threads: vec![zeron_proto::task::TaskThread {
+                    thread_id: "thread-b-1".into(),
+                    chat_id: "thread-chat-b".into(),
+                    added_at: now,
+                }],
+                workflow_run_id: None,
+            },
+            &zeron_engine::workflows::TemplateLibrary::bundled(),
+            zeron_proto::task::MAX_THREADS,
+            now,
+        )
+        .expect("seed task on B");
+    core_b
+        .doc_host
+        .bot_threads()
+        .expect("threads")
+        .insert(zeron_proto::bot_thread::BotThread {
+            thread_id: "thread-b-1".into(),
+            bot_id: "bot-b".into(),
+            parent_chat_id: "chat-remote".into(),
+            parent_turn_id: "turn-b".into(),
+            chip_chat_id: None,
+            chip_turn_id: None,
+            child_chat_id: "thread-chat-b".into(),
+            device_id: "device-b".into(),
+            title: "Child on B".into(),
+            brief: "work on B".into(),
+            harness: HarnessId::Mock,
+            model: None,
+            reasoning: None,
+            workspace: None,
+            subbot_id: None,
+            status: zeron_proto::bot_thread::BotThreadStatus::Queued,
+            message_id: "m-b-thread".into(),
+            continued: false,
+            spawn_id: None,
+            sent_at: None,
+            created_at: now,
+            updated_at: now,
+            settled_at: None,
+            result_turn_id: None,
+            mention_id: None,
+        });
+    core_b
+        .doc_host
+        .collaborations()
+        .expect("collaborations")
+        .open_thread(
+            "collab-b-1",
+            zeron_engine::collaborations::NewCollaboration {
+                chat_id: "collab-chat-b".into(),
+                host_bot_id: "bot-b".into(),
+                host_chat_id: "chat-remote".into(),
+                title: "Collab on B".into(),
+                brief: String::new(),
+                invited: vec![],
+                outcome_mode: zeron_proto::OutcomeMode::Input,
+            },
+        );
+    let workflows = core_b.doc_host.workflows().expect("workflows");
+    let template = zeron_engine::workflows::TemplateLibrary::bundled()
+        .get("development")
+        .expect("development template")
+        .template
+        .clone();
+    let run = workflows
+        .start(
+            zeron_engine::workflows::NewRun {
+                task_id: "task-run-b".into(),
+                chat_id: Some("chat-remote".into()),
+                cwd: None,
+                workflow: "development".into(),
+                path: None,
+                template: Some(template),
+                criteria: vec!["the task is judged where it runs".into()],
+                note: None,
+            },
+            now,
+        )
+        .expect("run on B");
+    workflows
+        .record_artifact(
+            &run.id,
+            "implementation-report",
+            None,
+            "done on B",
+            "test",
+            now,
+        )
+        .expect("artifact on B");
+    workflows
+        .advance(&run.id, "review", Some("implement-review"), None, now)
+        .expect("review on B");
+
+    // Each call with targetDeviceId reaches B; the same call locally on A sees
+    // nothing, because the ledgers exist only on B.
+    let remote_tasks = loop {
+        match client
+            .call(
+                methods::LIST_TASKS,
+                serde_json::json!({
+                    "chatId": "chat-remote",
+                    "targetDeviceId": "device-b",
+                }),
+            )
+            .await
+        {
+            Ok(value) => break value,
+            Err(error) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "relay unavailable: {error}"
+                );
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    };
+    assert_eq!(remote_tasks["tasks"][0]["taskId"], task.task_id);
+    assert_eq!(remote_tasks["tasks"].as_array().map(Vec::len), Some(1));
+    let local_tasks = client
+        .call(
+            methods::LIST_TASKS,
+            serde_json::json!({ "chatId": "chat-remote" }),
+        )
+        .await
+        .expect("local ListTasks");
+    assert_eq!(local_tasks["tasks"].as_array().map(Vec::len), Some(0));
+
+    let remote_threads = client
+        .call(
+            methods::LIST_BOT_THREADS,
+            serde_json::json!({
+                "chatId": "chat-remote",
+                "targetDeviceId": "device-b",
+            }),
+        )
+        .await
+        .expect("remote ListBotThreads");
+    assert_eq!(remote_threads["threads"][0]["threadId"], "thread-b-1");
+    assert_eq!(remote_threads["threads"].as_array().map(Vec::len), Some(1));
+
+    let remote_collabs = client
+        .call(
+            methods::LIST_COLLABORATIONS,
+            serde_json::json!({ "targetDeviceId": "device-b" }),
+        )
+        .await
+        .expect("remote ListCollaborations");
+    assert_eq!(remote_collabs["collaborations"][0]["id"], "collab-b-1");
+    assert_eq!(
+        remote_collabs["collaborations"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    // An agent's call may not ride these bot-scoped methods to another device:
+    // the target would see a peer and lose the calling-chat gate.
+    let service_a = core_a.rpc_service();
+    for method in [
+        methods::LIST_TASKS,
+        methods::LIST_BOT_THREADS,
+        methods::LIST_COLLABORATIONS,
+        methods::GET_WORKFLOW_STATE,
+        methods::LIST_WORKFLOW_RUNS,
+        methods::GET_WORKFLOW_SKILL,
+        methods::LIST_WORKFLOW_TEMPLATES,
+        methods::RECORD_WORKFLOW_VERDICT,
+    ] {
+        let refused = match zeron_rpc::with_caller(
+            zeron_rpc::Caller::Agent {
+                chat: Some("chat-remote".into()),
+            },
+            service_a.handle(
+                method,
+                serde_json::json!({
+                    "run": run.id,
+                    "verdict": "advance",
+                    "reason": "an agent crossing devices",
+                    "targetDeviceId": "device-b",
+                }),
+            ),
+        )
+        .await
+        {
+            Ok(_) => panic!("an agent routed {method} to another device"),
+            Err(error) => error,
+        };
+        assert!(
+            refused.to_string().contains("belongs to the bot conversation"),
+            "{method}: {refused}"
+        );
+    }
+    assert_eq!(
+        workflows.get(&run.id).expect("run B").verdicts.len(),
+        0,
+        "the refused agent call recorded nothing on B"
+    );
+
+    let judged = client
+        .call(
+            methods::RECORD_WORKFLOW_VERDICT,
+            serde_json::json!({
+                "run": run.id,
+                "verdict": "escalate",
+                "reason": "the person on B decides",
+                "targetDeviceId": "device-b",
+            }),
+        )
+        .await
+        .expect("remote RecordWorkflowVerdict");
+    assert_eq!(judged["run"]["id"], run.id);
+    assert_eq!(
+        workflows.get(&run.id).expect("run B").verdicts.len(),
+        1,
+        "the verdict landed on B"
+    );
+    assert!(
+        core_a
+            .doc_host
+            .workflows()
+            .expect("workflows A")
+            .get(&run.id)
+            .is_none(),
+        "A has no copy of B's run"
+    );
+    let refused = client
+        .call(
+            methods::RECORD_WORKFLOW_VERDICT,
+            serde_json::json!({
+                "run": run.id,
+                "verdict": "escalate",
+                "reason": "no target",
+            }),
+        )
+        .await
+        .expect_err("A cannot record B's run locally");
+    assert!(refused.to_string().contains("no such"), "{refused}");
+
+    core_a.shutdown().await;
+    core_b.shutdown().await;
+}

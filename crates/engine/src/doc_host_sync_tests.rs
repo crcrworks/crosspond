@@ -486,6 +486,7 @@ fn workspace(store: Arc<DocsStore>) -> WorkspaceHost {
             user_id: "test-user".into(),
             edge: None,
             local_only: false,
+            local_workspace: false,
         },
     )
     .unwrap()
@@ -1865,6 +1866,7 @@ async fn reopening_a_stale_relayed_chat_brings_what_its_host_finished_meanwhile(
             user_id: "user".into(),
             edge: None,
             local_only: false,
+            local_workspace: false,
         },
     )
     .unwrap();

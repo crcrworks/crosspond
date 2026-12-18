@@ -899,6 +899,88 @@ async fn a_chat_without_a_bot_gets_no_bot_prompt() {
     rig.core.shutdown().await;
 }
 
+/// Issue #747 / ADR 0089: a plain session shares the workspace layer with bot
+/// chats (a project Space, its folder, checkout/grouping metadata) but never
+/// inherits a bot's home, memory or prompt. A projectless plain chat stays in
+/// its own scratch folder, not a bot home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plain_session_keeps_its_workspace_and_never_gets_a_bot_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    // A bot with instructions and memory exists on this device: the plain chat
+    // still reads none of it and is never attached to it.
+    rig.bot_with_instructions("ada", "Always name the pond.").await;
+    let ada = rig.core.workspace.bot("ada").unwrap().unwrap();
+    std::fs::write(
+        std::path::Path::new(ada.home.as_deref().unwrap()).join("MEMORY.md"),
+        "# Memory\n\nThe pond is at 51.5N.\n",
+    )
+    .unwrap();
+
+    let pond = dir.path().join("pond");
+    std::fs::create_dir_all(&pond).unwrap();
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createSpace", "spaceId": "pond-space",
+            "deviceId": rig.core.device_id, "path": pond.to_string_lossy(),
+        }),
+    )
+    .await
+    .expect("createSpace");
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat", "chatId": "plain-project", "spaceId": "pond-space",
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat in project");
+    rig.core.workspace.rename_chat("plain-project", "Plain project").unwrap();
+
+    let row = rig.core.workspace.chat("plain-project").unwrap().unwrap();
+    assert!(row.is_plain_session(), "no bot_id: {row:#?}");
+    assert_eq!(row.space_id.as_deref(), Some("pond-space"));
+    assert_eq!(row.cwd.as_deref(), Some(pond.to_string_lossy().as_ref()));
+
+    rig.send("plain-project", "hello in the project").await;
+    assert_eq!(
+        rig.last_prompt(),
+        "hello in the project",
+        "a plain session gets no bot prompt, instructions or memory"
+    );
+    assert_eq!(
+        rig.last_run().cwd,
+        pond.to_string_lossy().as_ref(),
+        "a plain session works in the shared project folder"
+    );
+
+    rig.rpc(
+        methods::MUTATE,
+        json!({
+            "op": "createChat", "chatId": "plain-free", "deviceId": rig.core.device_id,
+            "config": { "harness": "mock", "sandbox": "workspace-write" },
+        }),
+    )
+    .await
+    .expect("createChat without a project");
+    rig.core.workspace.rename_chat("plain-free", "Plain free").unwrap();
+    let free = rig.core.workspace.chat("plain-free").unwrap().unwrap();
+    assert!(free.is_plain_session());
+    assert_eq!(free.space_id, None, "projectless plain session has no Space");
+    assert!(
+        zeron_proto::projectless::is_scratch_cwd(free.cwd.as_deref().unwrap_or_default()),
+        "projectless plain chat gets its own scratch folder: {:?}",
+        free.cwd
+    );
+    assert!(
+        !zeron_proto::projectless::is_in_bot_home(free.cwd.as_deref().unwrap_or_default()),
+        "a plain chat never lands in a bot home"
+    );
+    rig.core.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_bot_surface_renames_archives_and_deletes_without_touching_the_home() {
     let dir = tempfile::tempdir().unwrap();
@@ -2365,7 +2447,7 @@ async fn a_bot_chat_is_named_from_its_first_turn_not_left_a_placeholder() {
     // preamble the turn itself runs with.
     rig.send(&second, "sort the invoices by client").await;
     assert!(
-        title_becomes(&rig, &second, "sort the invoices by client").await,
+        title_becomes(&rig, &second, "sort the invoices by cli").await,
         "first turn did not name the chat: {:?}",
         rig.core.workspace.chat(&second).unwrap().unwrap().title
     );

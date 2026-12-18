@@ -27,8 +27,16 @@ local M = {}
 M.ID = "about"
 M.TITLE = "About & updates"
 
-M.RELEASES = "https://github.com/zeronsh/comet/releases"
-M.WEBSITE = "https://zeron.sh"
+M.RELEASES = "https://github.com/crcrworks/crosspond/releases"
+M.WEBSITE = "https://github.com/crcrworks/crosspond"
+
+local function release_notes_url(version: string?): string
+	if not version or version == "" then
+		return M.RELEASES
+	end
+	local tag = if string.find(version, "-beta%.") then `beta-v{version}` else `v{version}`
+	return `{M.RELEASES}/tag/{tag}`
+end
 
 search.index(M.ID, ui.t("settings.about.title"), ui.t("settings.about.terms"), {
 	{ key = "version", title = ui.t("settings.about.version.label"), terms = ui.t("settings.about.version.terms") },
@@ -397,17 +405,15 @@ function M.view(): Node
 					label = ui.t("settings.about.release_notes.label"),
 					description = ui.t("settings.about.release_notes.description"),
 					on_click = function()
-						local v = M.now:peek().latest or M.now:peek().engine_version
-						host.invoke("open_url", if v then `{M.RELEASES}/tag/v{v}` else M.RELEASES)
+						host.invoke("open_url", release_notes_url(M.now:peek().latest or M.now:peek().engine_version))
 					end,
 					href = function(): string
-						local v = M.now:peek().latest or M.now:peek().engine_version
-						return if v then `{M.RELEASES}/tag/v{v}` else M.RELEASES
+						return release_notes_url(M.now:peek().latest or M.now:peek().engine_version)
 					end,
 				}),
 				row("website", {
 					label = ui.t("settings.about.website.label"),
-					description = "zeron.sh",
+					description = "github.com/crcrworks/crosspond",
 					on_click = function()
 						host.invoke("open_url", M.WEBSITE)
 					end,

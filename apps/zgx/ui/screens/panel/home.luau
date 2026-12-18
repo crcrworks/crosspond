@@ -71,7 +71,9 @@ function M.key(e: any): boolean
 		return true
 	end
 	now.pass(letter)
-	return false
+	-- Passed to plugins' rows, and still the home's key: it is not typed into
+	-- the chat composer as a printable character beside its shortcut.
+	return true
 end
 
 -- The sidebar's view options, as the shell's sidebar publishes them
@@ -106,13 +108,21 @@ local function trim(s: string?): string
 end
 
 -- The session's row in the sidebar's list, its device and its project.
-local function chat_of(id: string?): sessions.Chat?
+local function chat_of(id: string?): any?
 	if not id then
 		return nil
 	end
-	for _, c in sessions.now:get().chats do
+	local now = sessions.now:get()
+	for _, c in now.chats do
 		if c.id == id then
 			return c
+		end
+	end
+	for _, kids in now.children or {} do
+		for _, c in kids do
+			if c.id == id then
+				return c
+			end
 		end
 	end
 	return nil

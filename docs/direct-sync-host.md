@@ -231,13 +231,16 @@ The app writes that book; nothing else should. Its RPC surface, all answered
 over this device's own IPC only (a row can dial a host, so a peer never reads
 one, and no row carries a pairing string back):
 
-- `ListDirectHosts` → `{hosts: [{id, name, address, platform?, active, seenAt?}], active?, applies}`
-  — `applies` is false when this engine dials an edge instead (an account, or
-  its own listener), so a screen can say a switch waits rather than looking done
+- `ListDirectHosts` → `{hosts: [{id, name, address, platform?, active, seenAt?}], active?, local, applies}`
+  — `local` is true when no remote host is active (this machine is); `applies`
+  is false when this engine dials an edge instead (an account, or its own
+  listener), so a screen can say a switch waits rather than looking done
 - `AddDirectHost {pairing, name?, platform?}` — parsed first, then read once
   through its own pin: a host that answers gets `seenAt` now; one that is
   asleep is still stored
 - `ActivateDirectHost {id}` — the one the next start dials
+- `DeactivateDirectHost {}` — work on this machine again, without forgetting
+  the paired hosts (issue #826); the next start runs locally
 - `RemoveDirectHost {id}`
 - `ValidateDirectPairing {pairing}` → `{host, port, name, url, reachable, problem?}`,
   read through the string's own pin, so a certificate that is not the one the
@@ -246,7 +249,8 @@ one, and no row carries a pairing string back):
   the tailnet's Crosspond hosts (`provider: "none"` when there is no tailnet)
 
 Switching hosts restarts the engine: it dials the active host as it starts, so
-a switch is one `engine.restart` after `ActivateDirectHost`.
+a switch is one `engine.restart` after `ActivateDirectHost` (or
+`DeactivateDirectHost` for local mode).
 
 The app side of both ends lives in Settings → Devices: **Pairing** (the host's
 asks, its devices, and a Revoke behind a confirm), **Direct sync** (the
@@ -262,7 +266,7 @@ secure storage (ADR 0082):
 
 | | iOS | Android |
 | --- | --- | --- |
-| The book | Keychain item `sh.zeron.ios` / `direct-hosts` (the one host before this lived in `/ direct-host`, migrated on first read) | `DirectHostStore`, sealed with a Keystore key (preferences file `direct`) |
+| The book | Keychain item `com.crcrworks.crosspond` / `direct-hosts` (the one host before this lived in `/ direct-host`, migrated on first read) | `DirectHostStore`, sealed with a Keystore key (preferences file `direct`) |
 | Several hosts | `DirectHostBook {hosts, active}` | `DirectHostBook(hosts, active)` |
 | Where | Settings → Devices → **Hosts** | Settings → **Hosts** (also on the welcome page, signed out) |
 

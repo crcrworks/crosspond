@@ -838,36 +838,59 @@ final class AppModel {
 
     // MARK: Bots
 
-    /// The home page's Bots rows: each bot with the synced chat that carries
-    /// its conversation, the chats it started, and the last ledger its host
-    /// answered with. Nothing here needs the desktop: a bot's identity and
-    /// chats are registry state, its thread rows are the host's own.
-    static func botRows(_ bots: [BotSummary], devices: [DeviceView], rows: [String: SessionRow], ledgers: [String: [BotThreadSummary]]) -> [BotRowVM] {
-        let byDevice = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        // Every synced chat as the tree classifies it: the bot's own row and
-        // its ledger read its conversation and threads, and the chats under
-        // it are those `SessionRow` already calls its user chats (issue #227).
-        let chats = rows.values.map { row in
+    /// Every synced chat as the Bots tree classifies it. Shared by the home
+    /// rows and by the `+` rule, so both read the same chat fields.
+    static func botChatRows(_ rows: [String: SessionRow]) -> [BotChatRow] {
+        rows.values.map { row in
             BotChatRow(
                 id: row.id,
                 botId: row.botId,
                 title: row.title,
                 harness: row.harness,
                 deviceName: row.deviceName,
+                deviceId: row.deviceId,
+                createdAt: TimeInterval(row.createdAtMs) / 1000,
                 isBotConversation: row.isBotConversation,
                 isBotUserChat: row.isBotUserChat,
                 isBotChildThread: row.isBotChildThread,
                 parentChatId: row.parentChatId,
                 archived: row.archived,
-                activity: BotRows.activity(indicator: row.indicator, unseen: row.unseen, lastActivity: TimeInterval(row.lastActivityMs) / 1000),
+                empty: row.empty,
+                activity: BotRows.activity(
+                    indicator: row.indicator,
+                    unseen: row.unseen,
+                    lastActivity: TimeInterval(row.lastActivityMs) / 1000,
+                    unreadCount: Int(row.unreadCount),
+                    runningSubagents: Int(row.runningSubagents) + Int(row.workingSideChats)
+                ),
                 timeLabel: row.timeLabel
             )
         }
+    }
+
+    /// The home page's Bots rows: each bot with the synced chat that carries
+    /// its conversation, the chats it started, and the last ledger its host
+    /// answered with. Nothing here needs the desktop: a bot's identity and
+    /// chats are registry state, its thread rows are the host's own.
+    static func botRows(_ bots: [BotSummary], devices: [DeviceView], rows: [String: SessionRow], ledgers: [String: [BotThreadSummary]]) -> [BotRowVM] {
+        let byDevice = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // `ws.bots` already carries the desktop sidebar's shared order (issue
+        // #798); the row builder below preserves it while mapping inputs.
+        // Every synced chat as the tree classifies it: the bot's own row and
+        // its ledger read its conversation and threads, and the chats under
+        // it are those `SessionRow` already calls its user chats (issue #227).
+        let chats = Self.botChatRows(rows)
         let inputs = bots.map { bot -> BotRowInput in
             let device = byDevice[bot.deviceId]
             let conversationRow = bot.conversationChatId.flatMap { rows[$0] }
             let conversation = conversationRow.map {
-                BotRows.activity(indicator: $0.indicator, unseen: $0.unseen, lastActivity: TimeInterval($0.lastActivityMs) / 1000)
+                BotRows.activity(
+                    indicator: $0.indicator,
+                    unseen: $0.unseen,
+                    lastActivity: TimeInterval($0.lastActivityMs) / 1000,
+                    unreadCount: Int($0.unreadCount),
+                    runningSubagents: Int($0.runningSubagents) + Int($0.workingSideChats)
+                )
             }
             // Its own child chats first (synced rows carry the engine's
             // reading), then whatever its ledger names that this device has
@@ -878,12 +901,24 @@ final class AppModel {
                 known.insert(row.id)
                 threads.append(BotThreadSignal(
                     chatId: row.id,
-                    activity: BotRows.activity(indicator: row.indicator, unseen: row.unseen, lastActivity: TimeInterval(row.lastActivityMs) / 1000)
+                    activity: BotRows.activity(
+                        indicator: row.indicator,
+                        unseen: row.unseen,
+                        lastActivity: TimeInterval(row.lastActivityMs) / 1000,
+                        unreadCount: Int(row.unreadCount),
+                        runningSubagents: Int(row.runningSubagents) + Int(row.workingSideChats)
+                    )
                 ))
             }
             for thread in ledgers[bot.botId] ?? [] where !known.contains(thread.childChatId) {
                 let synced = rows[thread.childChatId].map {
-                    BotRows.activity(indicator: $0.indicator, unseen: $0.unseen, lastActivity: TimeInterval($0.lastActivityMs) / 1000)
+                    BotRows.activity(
+                        indicator: $0.indicator,
+                        unseen: $0.unseen,
+                        lastActivity: TimeInterval($0.lastActivityMs) / 1000,
+                        unreadCount: Int($0.unreadCount),
+                        runningSubagents: Int($0.runningSubagents) + Int($0.workingSideChats)
+                    )
                 }
                 threads.append(BotThreadSignal(
                     chatId: thread.childChatId,
@@ -968,8 +1003,19 @@ final class AppModel {
     /// frame, so this waits for it before answering, the way an open does.
     /// `completion` gets nil when the host refused the call (an unknown or
     /// archived bot, a leader that went away).
+    ///
+    /// Desktop's `+` rule (ADR 0044, issue #212): a chat with nothing said in
+    /// it yet is reopened rather than making a second empty chat. Only when no
+    /// empty chat of the bot exists on its device does this call `NewBotChat`.
     func newBotConversation(botId: String, completion: @escaping (String?) -> Void) {
         guard let client, let bot = bots.first(where: { $0.id == botId }) else { return completion(nil) }
+        if let empty = BotRows.newestEmptyChat(
+            botId: bot.id,
+            deviceId: bot.deviceId,
+            chats: Self.botChatRows(rows)
+        ) {
+            return completion(empty.id)
+        }
         Task { @MainActor in
             do {
                 let conversation = try await client.newBotConversation(
@@ -1120,6 +1166,8 @@ final class AppModel {
             status: status(r.indicator),
             timeLabel: r.timeLabel,
             unseen: r.unseen,
+            unreadCount: Int(r.unreadCount),
+            runningSubagents: Int(r.runningSubagents) + Int(r.workingSideChats),
             pinned: r.pinned,
             sendFailed: r.sendState == .failed,
             waiting: r.indicator == .waiting,
@@ -1504,7 +1552,7 @@ extension Credentials {
         return false
     }
 
-    private static let service = "sh.zeron.ios"
+    private static let service = "com.crcrworks.crosspond"
     private static let account = "credentials"
 
     static func stored() -> Credentials? {

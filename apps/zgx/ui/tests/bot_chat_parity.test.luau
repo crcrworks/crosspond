@@ -38,6 +38,11 @@ local function said(app: any): string
 	return (app:state("calls") :: any) or ""
 end
 
+local function tab(app: any, name: string)
+	app:click(`#sidebar-tabs >> role:radio "{name}"`)
+	app:frames(30)
+end
+
 test("bot chat parity: idle corner shows no time, and Sleep counts down while Woke wears the alarm", function()
 	local app = open(false)
 	-- An idle chat's corner says nothing for when it moved (issue #761), as
@@ -118,9 +123,11 @@ test("bot chat parity: Shift-picked chats open their shared menu, and a plain cl
 	expect(app:wait(dialog, { timeout_ms = 5000 })).to_be(true)
 	app:key("Escape")
 	app:frames(20)
-	-- Right-clicking another chat not picked lets them go and opens its own.
+	-- Right-clicking another chat not picked lets them go and opens its own
+	-- (the person's own chats are on the Chats tab).
 	app:set_state("shell_sidebar_marked", { ["bot-umi"] = true, ["bot-umi-2"] = true })
 	app:frames(20)
+	tab(app, "Chats")
 	app:right_click(`{SIDE} >> role:button "Fix the build"`)
 	settle(app)
 	expect(app:has('role:menuitem "Rename"')).to_be(true)
@@ -151,19 +158,21 @@ end)
 
 test("bot chat parity: a bot chat drags to a session tab and a split pane, without taking a place in the list", function()
 	local app = open(false)
+	tab(app, "Chats")
 	app:click(`{SIDE} >> role:button "Fix the build"`)
 	app:frames(30)
 	expect(app:state("fixture_open_chat")).to_be("a1")
 	-- Onto the tab: it joins the tab as a second pane, focused.
+	tab(app, "Bots")
 	app:drag(CHAT, "#session-tab-a1")
 	app:frames(50)
 	expect(app:has("#split-pane-bot-umi-2")).to_be(true)
 	expect(app:has("#split-pane-a1")).to_be(true)
 	expect(app:state("fixture_open_chat")).to_be("bot-umi-2")
 	expect(app:state("split.dragging")).to_be(false)
-	-- Dropped over the regular list, it does not take a place there (Pin and
-	-- Move to are deferred, issue #742): its row stays under its bot.
-	app:drag(CHAT, `{SIDE} >> role:button "Fix the build"`)
+	-- Dropped away from the bots, it takes no place in the ordinary list
+	-- (Pin and Move to are deferred, issue #742): its row stays under its bot.
+	app:drag(CHAT, `{SIDE} >> #sidebar-foot`)
 	app:frames(40)
 	expect(app:has(CHAT)).to_be(true)
 	expect(next(((app:state("shell_places") :: any) or {}).pinned or {})).to_be(nil)
@@ -172,11 +181,13 @@ end)
 
 test("bot chat parity: a bot chat drags onto a split pane's edge and joins that split", function()
 	local app = open(false)
+	tab(app, "Chats")
 	app:click(`{SIDE} >> role:button "Fix the build"`)
 	app:frames(20)
 	app:set_state("inset_split_trees", { { kind = "row", children = { { kind = "leaf", id = "a1" }, { kind = "leaf", id = "a2" } } } })
 	app:frames(40)
 	expect(app:has("#split-pane-a2")).to_be(true)
+	tab(app, "Bots")
 	app:drag(CHAT, "#split-pane-a2 >> #transcript-rail")
 	app:frames(50)
 	expect(app:has("#split-pane-bot-umi-2")).to_be(true)
@@ -186,13 +197,16 @@ end)
 
 test("bot chat parity: in the split, the bot chat row reads as open", function()
 	local app = open(false)
+	tab(app, "Chats")
 	app:click(`{SIDE} >> role:button "Fix the build"`)
 	app:frames(20)
 	app:set_state("inset_split_trees", { { kind = "row", children = { { kind = "leaf", id = "a1" }, { kind = "leaf", id = "bot-umi-2" } } } })
 	app:frames(40)
+	tab(app, "Bots")
 	-- The split is showing the bot chat: its row is marked open without the
 	-- route's own selection being it.
 	expect(app:has("#split-pane-bot-umi-2")).to_be(true)
+	expect(app:has(CHAT)).to_be(true)
 	expect(table.find((app:state("split.grouped") :: any) or {}, "bot-umi-2") ~= nil).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

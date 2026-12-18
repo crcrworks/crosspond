@@ -1,6 +1,6 @@
 # Zeron in zgx
 
-Zeron's desktop app, built on [zgx](https://zgx.zeron.sh). The interface is
+Crosspond's desktop app, built on [zgx](https://github.com/zeronsh/zgx). The interface is
 Luau (`ui/`): it hot-reloads as it is saved, keeping its state, so most work
 never rebuilds Rust. The Rust host (`src/main.rs`) makes windows, registers
 fonts, answers the scripts' actions, and speaks to a Zeron engine
@@ -22,7 +22,7 @@ the installed `~/.zeron` data dir and port `27654` (see `dist/README.md`).
 
 You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
 (Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).
-It lives in `apps/zgx` in `zeronsh/zeron`.
+It lives in `apps/zgx` in `crcrworks/crosspond`.
 
 On macOS you also need Zig 0.16 (`brew install zig@0.16`): Ghostty draws the
 panel's terminals there (`zgx-desktop`'s `ghostty` feature), and zgx builds it
@@ -56,24 +56,25 @@ zgx collects the scripts' garbage itself as the window goes idle
 All the ways in:
 
 ```sh
-cargo run --release                 # the intro over the desktop, decoding into sign-in
+cargo run --release                 # the intro over the desktop, decoding into setup
 cargo run --release -- intro        # the same
-cargo run --release -- onboarding   # setup alone, in its window, from sign-in
+cargo run --release -- onboarding   # setup alone, in its window, from Make it yours
 cargo run --release -- main         # the main window: sessions, chats, files
 cargo run --release -- gallery      # the design system, dark and light side by side
-ZERON_ZGX_STEP=agents cargo run --release -- onboarding
+ZERON_ZGX_STEP=providers cargo run --release -- onboarding
 cargo run --release -- gallery --inspect   # devtools for `zgx inspect` / its MCP
 ```
 
-A launch signed in goes straight to setup, and once setup has been finished
-on this machine (its "Open Zeron"), to the main window; finishing setup opens it
-too. Signed out, or new, it's the intro and setup again.
+A fresh profile runs the intro and setup; once setup has been finished on this
+machine (its "Open Crosspond"), a launch goes to the main window, and finishing
+setup opens it too.
 
 ### The engine
 
-Sign-in, Your agents and Connect GitHub are the engine's, over its local
-IPC: the engine keeps the session (zgx keeps none of its own), finds the
-agents and runs their sign-ins, and runs GitHub's device flow. Dev builds use
+Setup's steps (Your agents, Connect GitHub and the agent sign-ins) are the
+engine's, over its local IPC: the engine keeps the session (zgx keeps none of
+its own), finds the agents and runs their sign-ins, and runs GitHub's device
+flow. Dev builds use
 the staging engine, port 27871 with its data in `~/.zeron-staging`
 (`scripts/staging-app.sh`'s): one already running is used as it is,
 otherwise zgx starts `target/debug/zeron-engine` from this checkout's root
@@ -132,10 +133,10 @@ ui/
     decode.luau      a screen decoding out of characters (layer shader): transitions
     onboarding_frame.luau  setup's window and its steps (ds.Onboarding: Frame,
                      Step and its footer pills, Form)
-    card_wall.luau   columns of member cards drifting beside a screen's words
   screens/
     onboarding/      init.luau (the steps in ds.Onboarding.Frame), state.luau,
-                     actions.luau, one module per step: signin first
+                     actions.luau, readiness.luau (which agent can answer),
+                     one module per step: appearance, github, providers, done
     shell/           the main window: init.luau (the frame), route.luau (where
                      it is: ui.router, the project, session and device open),
                      sidebar.luau (ds.Sidebar on @account/sessions), page.luau
@@ -285,28 +286,26 @@ audit; each line names the mistake it keeps out):
 Taking "Get started" opens setup's window (680 by 500, fixed) under the
 scene, at a rect the intro picks (`prepare`, staged while only the drift
 moves). The scene is opaque there, so the window's first frame and macOS's
-open animation stay hidden. The intro draws setup's first screen, sign-in,
-over that rect: the same `@screens/onboarding` module in the same theme.
-The moment is built round sign-in's member card:
+open animation stay hidden. The intro draws setup's first screen, Make it
+yours, over that rect: the same `@screens/onboarding` module in the same
+theme.
 
 - A still picture of the scene, taken at the click, closes onto the
   window's rounded rect through characters from the screen's edges inward
   (`decode.collapse`): the sunrise's light ends at the window's edge.
-- Sign-in decodes out of the same characters from its card outward
-  (`decode.shader`, opened off-centre, `decode.full`): the card's sky is
-  drawn in them, so the sea's glyphs settle into the card first.
-- "Your agents, anywhere.", "Get started" (ds.Onboarding.WayIn, the
-  forward pill in glass) and the agents are in that picture too (it is the
-  window as last shown, `snapshot`), so the live ones stop drawing as it
-  stands in, and they go with it: with the closing front, or under the
-  screen decoding over them. Kept live and moving, they left the picture's
-  copies doubled behind them.
+- Make it yours decodes out of the same characters from the middle of the
+  window out (`decode.shader`, opened slightly above centre, `decode.full`):
+  the sea's glyphs settle into the screen first, and it spreads from there.
+- The Crosspond wordmark, "Your agents, anywhere.", "Get started"
+  (ds.Onboarding.WayIn, the forward pill dressed in white) and the agents
+  are in that picture too (it is the window as last shown, `snapshot`), so
+  the live ones stop drawing as it stands in, and they go with it: with the
+  closing front, or under the screen decoding over them. Kept live and
+  moving, they left the picture's copies doubled behind them.
 - The decoded screen fades onto the real window, which shows the same
   pixels: while the host's `onboarding.arrived` is false, setup holds its
-  card wall at its start and its frame opaque, and the cards' art drifts by
-  the clock, so both copies are on one frame. The host sets it at `done`:
-  the card catches the light once, the wall starts drifting and a frosted
-  window clears to its glass.
+  frame opaque, so both copies are on one frame. The host sets it at
+  `done`: the screen takes over and the window clears to its glass.
 
 The collapse runs on a still picture, never on the live scene: a layer
 shader over the live scene would push it through an offscreen layer every

@@ -73,6 +73,7 @@ mod direct_hosts_rpc;
 mod remote_plugins;
 mod presets;
 mod usage;
+mod input_requests;
 mod reply_expectations;
 mod rows;
 mod settings_bot;
@@ -83,7 +84,7 @@ pub(crate) mod browser;
 pub(crate) mod desktop;
 mod voice_chat;
 mod voice_remote;
-mod workflows;
+pub(crate) mod workflows;
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -2227,12 +2228,16 @@ impl EngineRpc {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        let Some(links) = &self.links else {
-            return Err(RpcError::Failed(format!(
-                "cannot reach device {target}: remote routing unavailable (offline)"
-            )));
-        };
-        let client = links.client(target).await?;
+        let resolved = crate::remote_transport::resolve_remote_client(
+            target,
+            self.links.clone(),
+            self.peer_links.clone(),
+        )
+        .await
+        .map_err(|error| error.into_rpc_error())?;
+        let client = resolved.client;
+        let transport = resolved.transport;
+        let invalidate = |target: &str| transport.invalidate(target);
         if is_stream_method(method) {
             // Streams are unbounded by design (a quiet WATCH_* is healthy);
             // only unary calls below get the reply deadline.
@@ -2247,7 +2252,7 @@ impl EngineRpc {
                     Ok(rx) => rx,
                     Err(err) => {
                         if should_invalidate_link(&err) {
-                            links.invalidate(target);
+                            invalidate(target);
                         }
                         return Err(err);
                     }
@@ -2261,7 +2266,7 @@ impl EngineRpc {
                 Ok(rx) => rx,
                 Err(err) => {
                     if should_invalidate_link(&err) {
-                        links.invalidate(target);
+                        invalidate(target);
                     }
                     return Err(err);
                 }
@@ -2279,7 +2284,7 @@ impl EngineRpc {
             Ok(Ok(value)) => Ok(RpcReply::Value(value)),
             Ok(Err(err)) => {
                 if should_invalidate_link(&err) {
-                    links.invalidate(target);
+                    invalidate(target);
                 }
                 Err(err)
             }
@@ -2298,7 +2303,7 @@ impl EngineRpc {
                 // NOTE: the remote may still complete the forwarded work; the
                 // caller sees a retryable failure instead of hanging forever
                 // (the "Sending…" wedge, 2026-08-18).
-                links.invalidate(target);
+                invalidate(target);
                 Err(RpcError::Transport(format!(
                     "no reply from device {target} for {method} within {}s",
                     deadline.as_secs()
@@ -2850,23 +2855,12 @@ impl EngineRpc {
                     .doc()
                     .read_entries()
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let marked = entries
-                    .iter()
-                    .position(|e| e.id == message_id)
-                    .ok_or_else(|| RpcError::BadParams("message_not_found".into()))?;
-                let unread = entries[marked..]
-                    .iter()
-                    .filter(|entry| {
-                        entry.role == zeron_doc::MessageRole::Assistant
-                            && entry.continuation_of.is_none()
-                    })
-                    .count();
+                if !entries.iter().any(|entry| entry.id == message_id) {
+                    return Err(RpcError::BadParams("message_not_found".into()));
+                }
+                let unread = crate::unread::count_replies(&entries, None, Some(&message_id));
                 self.workspace
-                    .set_chat_unread_from(
-                        &chat_id,
-                        &message_id,
-                        u32::try_from(unread).unwrap_or(u32::MAX),
-                    )
+                    .set_chat_unread_from(&chat_id, &message_id, unread)
                     .map_err(failed)
                     .map(drop)
             }
@@ -3138,6 +3132,12 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_SKILLS
             | methods::LIST_COMMANDS
             | methods::QUEUE_COMMAND
+            | methods::LIST_INPUT_REQUESTS
+            | methods::LIST_PENDING_INPUTS
+            | methods::RESPOND_INPUT
+            | methods::CANCEL_INPUT_REQUEST
+            | methods::LIST_INPUT_GRANTS
+            | methods::REVOKE_INPUT_GRANT
             // A chat's live runtime is on its host device; restarting it must
             // reach the process the chat actually uses.
             | methods::RESTART_SESSION
@@ -3299,6 +3299,17 @@ fn forwardable(method: &str) -> bool {
             | methods::GET_BOT_DASHBOARD
             | methods::LIST_BOT_DASHBOARDS
             | methods::WATCH_BOT_DASHBOARD
+            // A bot conversation's threads, tasks, collaborations and workflow
+            // ledgers are local files on the device that hosts the conversation:
+            // the app reads them and records the person's verdict there.
+            | methods::LIST_BOT_THREADS
+            | methods::LIST_TASKS
+            | methods::LIST_COLLABORATIONS
+            | methods::GET_WORKFLOW_STATE
+            | methods::LIST_WORKFLOW_RUNS
+            | methods::GET_WORKFLOW_SKILL
+            | methods::LIST_WORKFLOW_TEMPLATES
+            | methods::RECORD_WORKFLOW_VERDICT
     )
 }
 
@@ -3814,6 +3825,28 @@ impl crate::remote_terminals::Relay for EngineRpc {
 }
 
 impl EngineRpc {
+    /// Wait until a queued command reaches a terminal status (or a short
+    /// bound elapses). Used for `RespondInput` so a workflow approval card's
+    /// consumer runs while this RPC service is still alive.
+    async fn await_command(&self, chat_id: &str, command_id: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let settled = self
+                .doc_host
+                .open(chat_id)
+                .ok()
+                .and_then(|handle| handle.doc().read_commands().ok())
+                .and_then(|commands| commands.into_iter().find(|c| c.id == command_id))
+                .is_some_and(|entry| {
+                    !matches!(entry.status, zeron_doc::SessionCommandStatus::Pending)
+                });
+            if settled || tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// Delegated work and whether it's on ([`crate::delegation`]). Not async,
     /// and out of `handle`'s match: every arm's locals are that future's, and
     /// a debug build's threads run near their end in it.
@@ -3823,6 +3856,7 @@ impl EngineRpc {
             methods::RESOLVE_DIRECT_DEVICE => return self.resolve_direct_device(params),
             methods::LIST_DIRECT_HOSTS => return self.list_direct_hosts(),
             methods::ACTIVATE_DIRECT_HOST => return self.activate_direct_host(params),
+            methods::DEACTIVATE_DIRECT_HOST => return self.deactivate_direct_host(),
             methods::REMOVE_DIRECT_HOST => return self.remove_direct_host(params),
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
@@ -4446,13 +4480,39 @@ impl RpcService for EngineRpc {
                 RpcReply::value(&commands)
             }
             methods::QUEUE_COMMAND => {
-                let p: QueueCommandParams = parse_params(params)?;
+                let mut p: QueueCommandParams = parse_params(params)?;
+                if let SessionCommandPayload::RespondInput {
+                    actor,
+                    grant: _,
+                    ..
+                } = &mut p.command
+                {
+                    // The transport's caller is the authority; a client's own
+                    // assertion is overwritten (issue #745).
+                    *actor = Some(input_requests::actor_from_caller(
+                        self.doc_host.device_id(),
+                    ));
+                }
+                let respond_input = matches!(p.command, SessionCommandPayload::RespondInput { .. });
                 let command_id = self
                     .doc_host
                     .queue_command_with_transfers(&p.chat_id, p.command, p.transfers)
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
+                if respond_input {
+                    // Keep this RPC service (and its workflow consumer hook)
+                    // alive while the queued answer executes, and report the
+                    // settled outcome before returning.
+                    self.await_command(&p.chat_id, &command_id).await;
+                }
                 RpcReply::value(&serde_json::json!({ "commandId": command_id }))
             }
+            methods::LIST_INPUT_REQUESTS | methods::LIST_PENDING_INPUTS => {
+                self.list_input_requests(params)
+            }
+            methods::RESPOND_INPUT => Box::pin(self.respond_input_rpc(params)).await,
+            methods::CANCEL_INPUT_REQUEST => self.cancel_input_request(params),
+            methods::LIST_INPUT_GRANTS => self.list_input_grants(params),
+            methods::REVOKE_INPUT_GRANT => self.revoke_input_grant(params),
             methods::WARM_START => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]
@@ -5025,6 +5085,7 @@ impl RpcService for EngineRpc {
             | methods::RESOLVE_DIRECT_DEVICE
             | methods::LIST_DIRECT_HOSTS
             | methods::ACTIVATE_DIRECT_HOST
+            | methods::DEACTIVATE_DIRECT_HOST
             | methods::REMOVE_DIRECT_HOST
             | methods::GET_ASYNC_DELEGATION
             | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),
@@ -5037,17 +5098,27 @@ impl RpcService for EngineRpc {
                 let p: BackgroundTaskParams = parse_params(params)?;
                 if let Some((id, device)) = crate::commands::CommandTask::parse(&p.task_id) {
                     let output = match device.filter(|d| d != self.doc_host.device_id()) {
-                        Some(device) => match self
-                            .forward(
-                                &device,
-                                methods::READ_COMMAND_OUTPUT,
-                                serde_json::json!({ "id": id, "tail": true }),
-                            )
-                            .await
-                        {
-                            Ok(RpcReply::Value(value)) => serde_json::from_value(value).ok(),
-                            _ => None,
-                        },
+                        Some(device) => {
+                            let reply = self
+                                .forward(
+                                    &device,
+                                    methods::READ_COMMAND_OUTPUT,
+                                    serde_json::json!({ "id": id, "tail": true }),
+                                )
+                                .await?;
+                            let RpcReply::Value(value) = reply else {
+                                return Err(RpcError::Failed(
+                                    "remote ReadCommandOutput returned a stream".into(),
+                                ));
+                            };
+                            let output: zeron_proto::BackgroundTaskOutput =
+                                serde_json::from_value(value).map_err(|error| {
+                                    RpcError::Failed(format!(
+                                        "remote ReadCommandOutput reply was malformed: {error}"
+                                    ))
+                                })?;
+                            Some(output)
+                        }
                         None => self.commands.tail(&id).ok(),
                     };
                     let output: Option<zeron_proto::BackgroundTaskOutput> = output;
@@ -7600,6 +7671,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reading_a_remote_background_task_surfaces_routing_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble_with_profile(
+            crate::EngineProfile::local(temp.path()).unwrap(),
+            std::sync::Arc::new(HarnessRegistry::new()),
+            HarnessId::Codex,
+            None,
+        )
+        .unwrap();
+        let rpc = core.rpc_service();
+        let sent = zeron_rpc::with_caller(zeron_rpc::Caller::Local, async {
+            rpc.handle(
+                methods::READ_BACKGROUND_TASK_OUTPUT,
+                serde_json::json!({"chatId":"other", "taskId":"cmd-1@remote"}),
+            )
+            .await
+        })
+        .await;
+        let error = match sent {
+            Err(error) => error,
+            Ok(_) => panic!("an unreachable remote task must not read as null"),
+        };
+        assert!(
+            error.to_string().contains("remote routing unavailable"),
+            "{error}"
+        );
+        core.sessions.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn voice_origin_uses_normal_remote_routing() {
         let temp = tempfile::tempdir().unwrap();
         let core = crate::EngineCore::assemble_with_profile(
@@ -8154,6 +8255,16 @@ mod tests {
             MutateParams::ChangeSidebarPin { change: zeron_proto::SidebarPinChange::Move { session_id, before, .. } }
                 if session_id == "chat-b" && before.as_deref() == Some("chat-a")
         ));
+        let p: MutateParams = parse_params(serde_json::json!({
+            "op": "changeSidebarPin",
+            "change": {"action":"botOrder","botIds":["bot-umi","bot-sora"]},
+        }))
+        .expect("bot order params");
+        assert!(matches!(
+            p,
+            MutateParams::ChangeSidebarPin { change: zeron_proto::SidebarPinChange::BotOrder { bot_ids } }
+                if bot_ids == ["bot-umi", "bot-sora"]
+        ));
     }
 
     #[test]
@@ -8210,6 +8321,20 @@ mod tests {
         assert!(!is_stream_method(methods::WRITE_WORKSPACE_FILE));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_FILES));
         assert!(is_stream_method(methods::WATCH_WORKSPACE_GIT_STATUS));
+        // A bot conversation's ledgers live on its host device.
+        for method in [
+            methods::LIST_TASKS,
+            methods::LIST_BOT_THREADS,
+            methods::LIST_COLLABORATIONS,
+            methods::GET_WORKFLOW_STATE,
+            methods::LIST_WORKFLOW_RUNS,
+            methods::GET_WORKFLOW_SKILL,
+            methods::LIST_WORKFLOW_TEMPLATES,
+            methods::RECORD_WORKFLOW_VERDICT,
+        ] {
+            assert!(forwardable(method), "{method}");
+            assert!(!is_stream_method(method), "{method}");
+        }
         assert!(forwardable(methods::WATCH_HARNESS_UPDATES));
         assert!(is_stream_method(methods::WATCH_HARNESS_UPDATES));
         assert!(forwardable(methods::CHECK_HARNESS_UPDATES));

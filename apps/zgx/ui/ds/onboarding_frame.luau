@@ -119,13 +119,13 @@ end
 -- screen; and the footer, as the user set it: the way on at the bottom right
 -- as the filled pill with the arrow (`continue`), a Skip (`aside`)
 -- immediately left of it, and at the bottom left a way back (`back`) or any
--- other quiet button that belongs there (`lead`: the first screen's "I
--- already have an account"). Both ends sit the same way: every button's box
+-- other quiet button that belongs there (`lead`). Both ends sit the same way:
+-- every button's box
 -- on the window's inset, so box matches box and ink matches ink (a left
 -- label and the right arrow both a pill's padding in from their edges). A
 -- page whose text must line up with a footer label moves its text to the
--- label; the button doesn't move. Without `step`, a quiet `note` stands at
--- the bottom left (who is signed in). The screen stands at the top of the
+-- label; the button doesn't move. Without `step`, a quiet `note` may stand
+-- at the bottom left. The screen stands at the top of the
 -- room between the slot and the footer, its title on the line every step's
 -- is on (`center` floats it in the middle instead, for a scene of its own);
 -- `top` also lets it scroll (a list longer than the room).
@@ -152,8 +152,8 @@ export type StepProps = {
 	aside: Node?,
 	continue: Forward?,
 	note: Node?,
-	-- The screen centred in its room, top to bottom (Sign in, a scene of
-	-- its own), rather than its title at every step's place.
+	-- The screen centred in its room, top to bottom, rather than its title
+	-- at every step's place.
 	center: boolean?,
 	-- In the footer's middle, centred on the window whatever stands at its
 	-- ends (Your card's ways to share it).
@@ -273,8 +273,8 @@ function M.Step(props: StepProps): Node
 	}
 end
 
--- A step whose content can outgrow the window (Your agents, Choose an
--- organization): its words and its content scroll together, between the
+-- A step whose content can outgrow the window (Your agents): its words and
+-- its content scroll together, between the
 -- top that holds still (the title bar's strip, the dots, and the room under
 -- them every step leaves) and the footer, so the content has the window's
 -- whole height. There's no bar: the top stands on the window's own surface,
@@ -566,8 +566,8 @@ end
 -- Setup's footer buttons, one family of pills (Button's own pill shape), as
 -- the user chose for onboarding: the way on (`Forward`) is the one filled
 -- pill, the secondary tone with an arrow after its words; every other action
--- (Back, with an arrow before its words; Skip, Sign out, I already have an
--- account) is a ghost pill, no fill until touched. Scoped to setup: Button
+-- (Back, with an arrow before its words; Skip) is a ghost pill, no fill
+-- until touched. Scoped to setup: Button
 -- itself keeps its corners. `label` may be a function.
 function M.Forward(props: Forward): Node
 	local given, choice = props.choices, props.choice
@@ -642,9 +642,8 @@ end
 -- The way in, on the intro's scene: the forward pill itself (its shape,
 -- its words and arrow), solid white with dark words so it stands on a
 -- night sky or a sunrise alike, a touch greyer as it is touched; no shadow
--- of its own. It
--- is the object that becomes sign-in's way on as the intro hands over, so
--- it is the same pill, only dressed for the scene. `size` "lg" stands it a
+-- of its own. It is the same pill setup's Continue uses as the intro hands
+-- over, only dressed for the scene. `size` "lg" stands it a
 -- step larger on a whole display. A press gives a little.
 export type WayIn = Forward & { id: string?, size: ("md" | "lg")? }
 
@@ -714,7 +713,7 @@ function M.Back(props: { on_click: (() -> ())? }): Node
 	}
 end
 
--- A step that lists cards (Your agents, Choose an organization): its
+-- A step that lists cards (Your agents): its
 -- measure, the real setup's column (onboarding.rs COLUMN_WIDTH).
 M.LIST_MEASURE = 560
 
@@ -739,7 +738,7 @@ end
 -- step that lists instead. `body` may be a function (a line that says what
 -- went wrong, in its own `tone`).
 export type FormProps = {
-	-- (A function for words that change: an organization's name.)
+	-- (A function for words that change: the state's own title.)
 	title: string | Message | () -> string,
 	body: (string | Message | () -> string)?,
 	tone: (string | () -> string)?,

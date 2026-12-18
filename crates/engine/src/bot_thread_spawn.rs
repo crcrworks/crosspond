@@ -74,13 +74,29 @@ pub(crate) fn spawn_thread(
         Some(space_id) => workspace.space(space_id)?,
         None => None,
     };
+    // A parent conversation standing in a linked worktree of the project does
+    // not hand that tree to its child thread: the child starts from the
+    // project's source path so the supervisor cuts it a worktree of its own.
+    // Sharing the parent's checkout would put two runs on one working tree.
+    let parent_in_project_worktree = parent.cwd.as_deref().is_some_and(|cwd| {
+        inherited.as_ref().is_some_and(|space| {
+            crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd)).is_some_and(
+                |root| same_file::is_same_file(&root, &space.path).unwrap_or(false),
+            )
+        })
+    });
+    let child_cwd = if parent_in_project_worktree {
+        inherited.as_ref().map(|space| space.path.clone())
+    } else {
+        parent.cwd.clone()
+    };
     let child_workspace =
         inherited
             .as_ref()
             .map(|space| zeron_proto::bot_thread::BotThreadWorkspace {
             space_id: space.id.clone(),
             name: space.display_name().to_string(),
-            path: parent.cwd.clone(),
+            path: child_cwd.clone(),
     });
     // The child is the bot's: its binding — the bot's own, or the registered
     // entry the caller named — is the child's config (native parity: a model
@@ -95,7 +111,7 @@ pub(crate) fn spawn_thread(
         Some(&parent.device_id),
         Some(&parent.device_id),
         Some(config),
-        parent.cwd.clone(),
+        child_cwd,
         Some(parent_chat_id.to_string()),
         Some(ChildKind::Subagent),
     )?;

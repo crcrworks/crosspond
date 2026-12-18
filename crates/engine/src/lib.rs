@@ -18,6 +18,21 @@ use zeron_sync::DocsStore;
 pub mod acp_registry;
 pub mod agent_accounts;
 
+/// A `zeron_rpc` bearer source viewed through preview signaling's own
+/// [`zeron_preview::signaling::TokenSource`] seam (direct/pairing edges carry
+/// a fixed bearer; a cloud edge carries the account auth source).
+struct PreviewTokens(Arc<dyn zeron_rpc::TokenSource>);
+
+#[async_trait]
+impl zeron_preview::signaling::TokenSource for PreviewTokens {
+    async fn token(&self) -> anyhow::Result<String> {
+        self.0
+            .token()
+            .await
+            .map_err(|error| anyhow::anyhow!(error.to_string()))
+    }
+}
+
 /// Which build this engine is: its git commit and when its executable was
 /// built (the file's modification time, in seconds), as
 /// `"<commit>.<seconds>"`. Read once, as the engine starts: a binary replaced
@@ -64,6 +79,7 @@ pub mod commitments;
 pub mod credentials;
 pub mod deferred;
 pub mod delegation;
+pub mod input_ledger;
 pub mod desktop_notify;
 pub mod device_stats;
 pub mod diff_sync;
@@ -94,6 +110,7 @@ pub mod presets;
 pub mod profile;
 pub mod project_actions;
 pub mod registry;
+mod remote_transport;
 pub mod remote_terminals;
 pub mod reply_expectations;
 pub mod repos;
@@ -103,6 +120,7 @@ pub mod runner;
 pub mod self_schedule;
 mod send_mode;
 pub mod sessions;
+mod unread;
 pub mod settings_bot;
 pub mod sign_in_catalog;
 pub mod source_control;
@@ -538,6 +556,11 @@ impl EngineCore {
                 // A direct listener makes even a local profile's workspace
                 // sync — with this engine, not an account's edge.
                 local_only: matches!(profile.scope(), WorkspaceScope::Local) && edge.is_none(),
+                // A local profile not dialing a paired host works as itself;
+                // a paired host's rows from a viewer snapshot stay its own
+                // (issue #832).
+                local_workspace: matches!(profile.scope(), WorkspaceScope::Local)
+                    && !edge.as_ref().is_some_and(EdgeConfig::is_paired_host),
             },
         )?;
         if !bot_model_default.existing_bots_snapshotted() {
@@ -599,19 +622,49 @@ impl EngineCore {
         // bundled skills — so the first launch has somewhere to ask for the
         // second bot. A profile that already has bots keeps them; its
         // Settings, if it has one, only has its skills refreshed.
+        // What this device offers, probed only when the seed (or a repair)
+        // needs it; kept if it was, so the no-agent guidance below can read it
+        // without a second probe.
+        let offered = std::cell::RefCell::new(None);
         match settings_bot::ensure(
             &workspace,
             &bots::BotStore::new(data_dir),
             &device_id,
             default_harness,
-            // What this device offers, asked for only when the seed (or a
-            // repair) needs it: installed harnesses minus the switched-off
-            // ones, which is also what `ListHarnesses` answers.
-            || registry.enabled_set(),
+            // Installed harnesses minus the switched-off ones, which is also
+            // what `ListHarnesses` answers.
+            || {
+                let list = registry.enabled_set();
+                *offered.borrow_mut() = Some(list.clone());
+                list
+            },
         ) {
             Ok(true) => tracing::info!("seeded the settings bot"),
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "the settings bot could not be seeded"),
+        }
+        // Issue #752: when no coding agent is installed, Settings' conversation
+        // opens with what to do about it (install or sign in from Settings →
+        // Providers), so the person does not meet an empty chat whose first
+        // turn would fail before it starts. Idempotent by its key.
+        if let Some(available) = offered.into_inner()
+            && let Some(settings) = workspace.bot(settings_bot::ID).ok().flatten()
+            && settings_bot::harness_missing(settings.backend.harness, &available)
+            && let Some(chat_id) = settings.conversation_chat_id.as_deref()
+        {
+            match doc_host
+                .open(chat_id)
+                .and_then(|handle| {
+                    handle
+                        .push_engine_message(
+                            settings_bot::NO_AGENT_GUIDANCE_KEY,
+                            settings_bot::NO_AGENT_GUIDANCE,
+                        )
+                        .map_err(|error| EngineError::Other(error.to_string()))
+                }) {
+                Ok(wrote) => tracing::info!(wrote, "settings conversation carries the no-agent guidance"),
+                Err(error) => tracing::warn!(%error, "could not write the no-agent guidance into Settings"),
+            }
         }
         // The `development` pair is seeded where a home is *made*, which an
         // existing bot's home never is again: a home from before #421 would
@@ -698,6 +751,8 @@ impl EngineCore {
         // ledger is the only record of that which outlives the restart.
         let workflows = workflows::WorkflowStore::open(profile.store_root());
         doc_host.set_workflows(workflows);
+        let input_ledger = input_ledger::InputLedger::open(profile.store_root());
+        doc_host.set_input_ledger(input_ledger);
         // Recovering clears the journals' marks of what to resume, which a
         // rollback doesn't restore: it waits with all other new work.
         if !holds_work {
@@ -1185,24 +1240,21 @@ impl EngineCore {
         &self,
         device_id: &str,
     ) -> Result<Arc<zeron_rpc::RpcClient>, EngineError> {
-        // A peer in the host book is a pinned direct link; the edge relay is
-        // the fallback only when one exists, so a hosting engine can still
-        // reach an account device it has no peer pairing with.
-        if let Some(peer_links) = self.peer_links()
-            && peer_links.has_peer(device_id)
-        {
-            return peer_links
-                .client(device_id)
-                .await
-                .map_err(|e| EngineError::Other(e.to_string()));
-        }
-        let links = self
-            .links()
-            .ok_or_else(|| EngineError::Other("peer links unavailable (offline)".into()))?;
-        links
-            .client(device_id)
-            .await
-            .map_err(|e| EngineError::Other(e.to_string()))
+        // Exact peer first, then the configured cache (including a fallback
+        // when the peer fails), then unlearnt book rows as a last resort.
+        let resolved = crate::remote_transport::resolve_remote_client(
+            device_id,
+            self.links(),
+            self.peer_links(),
+        )
+        .await
+        .map_err(|error| match error {
+            crate::remote_transport::RemoteClientError::Unavailable { .. } => {
+                EngineError::Other("peer links unavailable (offline)".into())
+            }
+            other => EngineError::Other(other.to_string()),
+        })?;
+        Ok(resolved.client)
     }
 
     /// Start hosting our device room: serve the full RPC surface to relay clients and
@@ -1313,7 +1365,9 @@ impl EngineCore {
         rpc = rpc
             .with_settings_dir(self.repos.data_dir().to_path_buf(), hosts_file)
             .with_viewer(self.viewer());
-        Arc::new(rpc)
+        let rpc = Arc::new(rpc);
+        self.doc_host.set_workflow_rpc(&rpc);
+        rpc
     }
 
     /// Revoke every account-scoped transport before any slower graceful
@@ -1973,6 +2027,9 @@ impl Engine {
             &config.data_dir,
             config.direct_hosts_file.as_deref(),
         );
+        // A book explicitly in local mode (issue #826) has no active pairing,
+        // so the paired hosts it keeps do not hold this engine back as a
+        // viewer; it runs as itself (a local listener when direct sync is on).
         let has_paired_host = config
             .direct_host
             .as_deref()
@@ -2036,6 +2093,9 @@ impl Engine {
         // string comes from `ZERON_DIRECT_HOST`, else from this device's host
         // book (written by `ActivateDirectHost`), and never when the engine
         // serves its own listener or has an account's edge: those are edges.
+        // A book in explicit local mode (issue #826) has no active pairing, so
+        // this is `None` and the engine runs locally rather than dialing a
+        // remote host.
         let pairing_host = if direct.is_none() && !edge_enabled {
             config
                 .direct_host
@@ -2064,17 +2124,17 @@ impl Engine {
         }
         let edge = match &direct {
             Some((server, _)) => {
-                Some(EdgeConfig::direct(server, device_id).map_err(anyhow::Error::msg)?)
+                Some(EdgeConfig::direct(server, device_id.clone()).map_err(anyhow::Error::msg)?)
             }
             // A host this device paired with: one string, one pinned
             // certificate, one bearer — the path the edge takes, dialed at a
             // machine instead.
             None if let Some(pairing) = pairing_host.as_deref() => Some(
-                EdgeConfig::paired_host(pairing, device_id).map_err(anyhow::Error::msg)?,
+                EdgeConfig::paired_host(pairing, device_id.clone()).map_err(anyhow::Error::msg)?,
             ),
             None if edge_enabled => Some(
                 EdgeConfig::new(config.edge_url.clone(), Arc::new(auth.clone()))
-                    .with_device(device_id),
+                    .with_device(device_id.clone()),
             ),
             None => None,
         };
@@ -2279,10 +2339,32 @@ impl Engine {
                 }
             });
         }
-        let preview_signaling = edge_remote.then(|| zeron_preview::signaling::Config {
-            edge_url: config.edge_url.clone(),
+        // Preview signaling follows the same edge the engine syncs with:
+        // the cloud edge when signed in, this engine's direct listener, a
+        // paired host's pinned direct server, or — for an edge-less peer
+        // engine — the first peer's direct server from the host book. Each
+        // carries its own URL and bearer source (not `config.edge_url`/auth,
+        // which a direct or local profile does not have).
+        let preview_edge = edge.clone().or_else(|| {
+            let book = direct_hosts_book::HostBook::open(
+                direct_hosts_book::HostBook::path_for(
+                    &config.data_dir,
+                    config.direct_hosts_file.as_deref(),
+                ),
+            );
+            let pairing = book.active_pairing().or_else(|| {
+                book.hosts()
+                    .into_iter()
+                    .find(|host| !host.pairing.trim().is_empty())
+                    .map(|host| host.pairing)
+            })?;
+            EdgeConfig::paired_host(&pairing, device_id.clone()).ok()
+        });
+        let preview_signaling = preview_edge.map(|edge| zeron_preview::signaling::Config {
+            edge_url: edge.url.clone(),
             org_id: preview_org,
-            tokens: Arc::new(auth.clone()),
+            tokens: Arc::new(PreviewTokens(edge.token.clone())),
+            tls: edge.tls_client_config(),
         });
         core.previews.start(projects, preview_signaling).await;
         // Release checker: polls {edge}/releases hourly (wall clock); headless
@@ -2421,7 +2503,7 @@ impl Engine {
         // so a peer that is offline reads as stale, never as an error.
         let peer_registries = peer_registries::PeerRegistries::new(
             core.workspace.docs_store(),
-            book_path,
+            book_path.clone(),
             core.device_id.clone(),
             core.workspace.org_id().to_string(),
             peer_links,
@@ -2429,39 +2511,95 @@ impl Engine {
         peer_registries.set_wake(core.workspace.changed_watch());
         core.workspace.set_peer_registries(peer_registries);
 
-        let host_relay = edge.as_ref().filter(|_| edge_remote).map(|edge| {
-            let mut link_config =
-                zeron_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
-            // Registry-dark dial gate: devices with no recent presence fail
-            // fast with zero dials; presence returning un-parks them (the
-            // peer-alive hook below clears any cooldown at the same moment).
-            let workspace_for_liveness = core.workspace.clone();
-            link_config.liveness = Some(Arc::new(move |device_id: &str| {
-                workspace_for_liveness.peer_liveness(device_id)
-            }));
-            // Prove which device dials (its registered plugin key), so the
-            // peer's edge stamps it and the peer knows who's asking
-            // (`Caller::Peer{device}`); without a key, dials go unstamped.
-            let (proof_dir, proof_device) = (config.data_dir.clone(), core.device_id.clone());
-            link_config.caller_proof =
-                Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
-                let (key, signature) =
-                    plugins::signing::device_link_proof(&proof_dir, target, conn_id, ts)?;
-                    Some(zeron_rpc::CallerProof {
-                        device: proof_device.clone(),
-                        key,
-                        signature,
+        // A `pairing_host` viewer rides the paired host's pinned direct
+        // `/device/ws`, so it needs a `LinkCache` too (`targetDeviceId`
+        // forwarding and queued attachment transfers both dial through it).
+        // Only an edge runtime hosts the edge relay seat beside that cache.
+        let paired_host_device = if let Some(pairing) = pairing_host.as_deref() {
+            let book = direct_hosts_book::HostBook::open(book_path.clone());
+            let record = book
+                .hosts()
+                .into_iter()
+                .find(|host| host.pairing == pairing);
+            let mut device = record.and_then(|host| {
+                host.host_device_id.or_else(|| {
+                    host.device_id.filter(|id| {
+                        id != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID
                     })
-            }));
-            let links = zeron_rpc::LinkCache::new(link_config);
-            let links_for_presence = links.clone();
-            core.workspace
-                .set_peer_alive_hook(Arc::new(move |device_id: &str| {
-                    links_for_presence.reset_cooldown(device_id);
+                })
+            });
+            if device.is_none()
+                && let Ok(parsed) = zeron_sync::direct::Pairing::parse(pairing)
+                && let Some(identity) = direct_hosts::direct_self(&parsed).await
+            {
+                let host_id = identity.host_device_id.clone().or_else(|| {
+                    (identity.device_id
+                        != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID)
+                        .then(|| identity.device_id.clone())
+                });
+                let _ = direct_hosts_book::HostBook::learn_identity_at(
+                    &book_path,
+                    pairing,
+                    &identity.device_id,
+                    host_id.as_deref(),
+                );
+                device = host_id;
+            }
+            device
+        } else {
+            None
+        };
+        if let Some(edge) = edge
+            .as_ref()
+            .filter(|_| edge_remote || pairing_host.is_some())
+        {
+            let mut link_config =
+                zeron_rpc::LinkCacheConfig::new(edge.url.clone(), edge.token_source());
+            link_config.direct_tls = edge.direct_tls();
+            link_config.direct_device_id = paired_host_device;
+            link_config.direct_pairing = pairing_host.clone();
+            if edge_remote {
+                // Registry-dark dial gate: devices with no recent presence
+                // fail fast with zero dials; presence returning un-parks them
+                // (the peer-alive hook below clears any cooldown at the same
+                // moment).
+                let workspace_for_liveness = core.workspace.clone();
+                link_config.liveness = Some(Arc::new(move |device_id: &str| {
+                    workspace_for_liveness.peer_liveness(device_id)
                 }));
+                // Prove which device dials (its registered plugin key), so the
+                // peer's edge stamps it and the peer knows who's asking
+                // (`Caller::Peer{device}`); without a key, dials go unstamped.
+                let (proof_dir, proof_device) = (config.data_dir.clone(), core.device_id.clone());
+                link_config.caller_proof =
+                    Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
+                        let (key, signature) = plugins::signing::device_link_proof(
+                            &proof_dir,
+                            target,
+                            conn_id,
+                            ts,
+                        )?;
+                        Some(zeron_rpc::CallerProof {
+                            device: proof_device.clone(),
+                            key,
+                            signature,
+                        })
+                    }));
+            }
+            let links = zeron_rpc::LinkCache::new(link_config);
+            if edge_remote {
+                let links_for_presence = links.clone();
+                core.workspace
+                    .set_peer_alive_hook(Arc::new(move |device_id: &str| {
+                        links_for_presence.reset_cooldown(device_id);
+                    }));
+            }
             core.set_links(links);
-            core.start_host_relay(&edge.url)
-        });
+        }
+        let host_relay = edge
+            .as_ref()
+            .filter(|_| edge_remote)
+            .map(|edge| core.start_host_relay(&edge.url));
 
         let notifier = desktop_notify::enabled()
             .then(|| desktop_notify::spawn(&core, config.data_dir.clone()));

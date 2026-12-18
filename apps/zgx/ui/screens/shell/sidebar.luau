@@ -11,6 +11,7 @@
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
+local direct = require("@account/direct_hosts")
 local project_calls = require("@account/projects")
 -- The project editor (screens/shell/project_editor, its emoji picker and
 -- the emoji's data): loaded as it's first opened, not with the window, and
@@ -66,8 +67,10 @@ local shared = {
 	-- Organize is those on, in this order.
 	organize_order = ui.persist("shell_sidebar_organize_order", { "project", "device" }),
 	-- The bots' order by hand (dragged among the bots, issue #697): ids, kept
-	-- across launches. Ids the engine has no bot for are ignored, and a bot
-	-- not named yet stands after those named, in the engine's order.
+	-- across launches as a local mirror/fallback of the shared order in
+	-- `places.bots` (issue #798), and uploaded once if only this device has
+	-- an older local copy. Ids the engine has no bot for are ignored, and a
+	-- bot not named yet stands after those named, in the engine's order.
 	bot_order = ui.persist("shell_sidebar_bot_order", {} :: { string }),
 	sort = ui.persist("shell_sidebar_sort", "updated"),
 	width = ui.persist("shell_sidebar_width", fit.SIDEBAR_DEFAULT),
@@ -89,13 +92,13 @@ local shared = {
 		-- unseen: on, so folding a group away never hides what needs you.
 		keep_active = ui.persist("shell_sidebar_keep_active", true),
 	},
-	-- The groups showing all their sessions ("Show N more"): until the app
-	-- quits (a reload keeps them).
+	-- The groups showing all their sessions ("Show N more"), and the bots
+	-- showing all their chats: until the app quits (a reload keeps them).
 	expanded = ui.state("shell_sidebar_expanded", {} :: { [string]: boolean }),
 	-- The project the list is narrowed to (nil: all of them), while the
 	-- filter shows.
 	project = ui.persist("shell_sidebar_project", nil :: string?),
-	places = ui.state("shell_places", { pinned = {}, sections = {} } :: sessions.Places),
+	places = ui.state("shell_places", { pinned = {}, sections = {}, bots = {} } :: sessions.Places),
 	selected = ui.state("shell_selected", nil :: string?),
 	-- The sessions picked out together (⇧-clicked), by id.
 	marked = ui.state("shell_sidebar_marked", {} :: { [string]: boolean }),
@@ -128,7 +131,7 @@ local function plain(p: sessions.Places): sessions.Places
 	for _, s in p.sections do
 		table.insert(sections, { id = s.id, name = s.name, sessions = table.clone(s.sessions) })
 	end
-	return { pinned = table.clone(p.pinned), sections = sections }
+	return { pinned = table.clone(p.pinned), sections = sections, bots = table.clone(p.bots or {}) }
 end
 
 -- The engine's places reach the sidebar; the sidebar's edits reach the
@@ -163,7 +166,25 @@ ui.effect(function()
 	end
 	if not same(theirs, plain(shared.places:peek())) then
 		shared.places:set(theirs)
+		if #(theirs.bots or {}) > 0 then
+			shared.bot_order:set(table.clone(theirs.bots :: { string }))
+		end
 	end
+end)
+-- (An order saved on this device before the shared preference existed
+-- (issue #798) is uploaded once, when the engine has no order of its own.)
+local bot_order_migrated = false
+ui.effect(function()
+	if bot_order_migrated then return end
+	local now = sessions.now:get()
+	if now.state ~= "ready" or not now.places_ready then return end
+	bot_order_migrated = true
+	local local_order = shared.bot_order:get()
+	if #local_order == 0 then return end
+	if #(sessions.places:get().bots or {}) > 0 then return end
+	local p = plain(shared.places:peek())
+	p.bots = table.clone(local_order)
+	shared.places:set(p)
 end)
 -- (Sent once the sessions are there, whether or not the engine has
 -- heard its places yet: what goes is only what differs from what it
@@ -500,10 +521,15 @@ local bots = ui.computed(function(): { any }
 	local now = sessions.now:get()
 	local asked = asks:get()
 	local out: { any } = {}
-	-- (The person's manual order (issue #697): named bots first in their saved
-	-- order, then any others in the engine's order.)
+	-- (The person's manual order (issues #697, #798): named bots first in the
+	-- shared order, then any others in the engine's order. Before the first
+	-- sync answer, the local mirror keeps the last order shown.)
+	local order = shared.places:get().bots or {}
+	if #order == 0 then
+		order = shared.bot_order:get()
+	end
 	local rank: { [string]: number } = {}
-	for i, id in shared.bot_order:get() do
+	for i, id in order do
 		if rank[id] == nil then
 			rank[id] = i
 		end
@@ -657,6 +683,25 @@ local function new_bot_chat(b: any)
 			route.open_session(chat)
 		end
 	end, done)
+end
+
+-- Whether the chat a bot's `+` would open already has a draft in it
+-- (issue #800): that chat is `empty_chat`'s, the newest with nothing said
+-- in it yet, and its draft is the composer's (`screens/chat/shared`'s,
+-- loaded as it's first asked for, as `project_editor` above), kept under
+-- its id — or out now, if the chat showing is that one. The row's `+`
+-- carries a dot for it while it lasts, so a draft put away in the chat
+-- `+` reuses is visible from the row that would open it.
+local chat_shared: any = nil
+local function composer_drafts(): any
+	if chat_shared == nil then
+		chat_shared = require("@app/screens/chat/shared")
+	end
+	return chat_shared
+end
+local function bot_new_chat_draft(b: any): boolean
+	local empty = sections.empty_chat(b)
+	return empty ~= nil and composer_drafts().has_draft(empty.id) == true
 end
 
 -- A bot's row clicked: its Dashboard (`/bot/:id`, issue #425), which is the
@@ -1064,7 +1109,7 @@ end
 -- "Star on GitHub", over you at the foot, until it's put away (its × or
 -- following it), and then never again on this Mac: Crosspond's, to where its
 -- landing page links.
-local REPO = "https://github.com/zeronsh/comet"
+local REPO = "https://github.com/crcrworks/crosspond"
 local starred = ui.persist("shell_star_banner_dismissed", false)
 function star(): Node
 	local function away()
@@ -1213,6 +1258,32 @@ local M = {}
 -- it's open; settings' own button is a toggle, on while a page of theirs
 -- other than your profile is open, a click again leaving them.
 M.user = user
+-- The device switcher at the main sidebar's foot (issue #812): the hosts this
+-- device works with, switched through the same direct-host book and
+-- activation as Settings → Devices (account/direct_hosts). The menu asks for
+-- the list afresh as it opens (the engine may have changed it elsewhere), and
+-- its last row opens Settings → Devices, so that page stays reachable from
+-- the foot.
+M.device_menu = {
+	hosts = direct.hosts,
+	active = direct.active,
+	local_mode = direct.local_mode,
+	applies = direct.applies,
+	status = direct.status,
+	error = direct.error,
+	on_open = function()
+		direct.load(true)
+	end,
+	on_activate = function(id: string)
+		direct.activate(id)
+	end,
+	on_local = function()
+		direct.use_local()
+	end,
+	on_settings = function()
+		route.settings("devices")
+	end,
+}
 M.account = {
 	on_user = function()
 		route.settings("profile")
@@ -1269,7 +1340,8 @@ ui.effect(function()
 	end
 end)
 -- The sessions the list shows, in its order (those folded away, and those
--- past a group's "Show N more", left out): ⌘1–9 go to its first nine.
+-- past a group's or a bot's "Show N more", left out): ⌘1–9 go to its first
+-- nine.
 M.order = ui.state("shell_sidebar_order", {} :: { string })
 -- Every chat the sidebar draws, in the order it draws them: the bots' chats
 -- above the sessions' (their own section stands above the list), those
@@ -1280,16 +1352,22 @@ M.chats = ui.state("shell_sidebar_chats", {} :: { string })
 -- (Whether the bots' section is open. The sidebar's own title toggles it, so
 -- it is kept here, as its folds are, and read back by the step above.)
 M.bots_open = ui.state("shell_sidebar_bots_open", true)
+-- (Which sidebar tab — Bots or Chats — is chosen, for this window (a reload
+-- keeps it); nil until the person picks one, so it opens on Bots while there
+-- are bots and the tab bar is there, else on Chats. Issue #748.)
+M.tab = ui.state("shell_sidebar_tab", nil :: string?)
 -- `order` with the bots' chats in front of it, as the sidebar draws them (its
 -- section stands above the list's): the chats ⌃Tab and ⌃⇧Tab step through.
 ui.effect(function()
 	local bots = bots:get()
 	local list = M.order:get()
+	local open = shared.expanded:get()
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
 	if M.bots_open:get() then
 		for _, b in bots do
-			for _, c in ds_bot_row.chats_in_order(b.chats or {}) do
+			local whole = open[ds_bot_row.more_key(b.id)] == true
+			for _, c in ds_bot_row.shown_chats(ds_bot_row.chats_in_order(b.chats or {}), whole) do
 				if not seen[c.id] then
 					seen[c.id] = true
 					table.insert(out, c.id)
@@ -2196,8 +2274,10 @@ M.Sidebar = ui.component(function(props: Props): Node
 		-- (Its section's fold, kept here so the step above knows whether its
 		-- rows are the person's to reach.)
 		bots_open = if props.island then nil else M.bots_open,
-		-- (A bot row dragged among the bots, issue #697: the new order kept on
-		-- this device. The sidebar hides the chat trees while it drags.)
+		tab = if props.island then nil else M.tab,
+		-- (A bot row dragged among the bots, issue #697: the new order goes to
+		-- the shared places preference (issue #798) and keeps a local mirror.
+		-- The sidebar hides the chat trees while it drags.)
 		on_bots_reorder = if props.island
 			then nil
 			else function(ids: { string })
@@ -2210,12 +2290,16 @@ M.Sidebar = ui.component(function(props: Props): Node
 					end
 				end
 				shared.bot_order:set(order)
+				local p = plain(shared.places:peek())
+				p.bots = table.clone(order)
+				shared.places:set(p)
 			end,
 		-- (A bot's own row's menu, and its chats' (the Chat section's own), as
 		-- issue #224 hands them over.)
 		bot_menu = if props.island then nil else bot_menu,
 		on_bot = if props.island then nil else open_bot,
 		on_new_bot_chat = if props.island then nil else new_bot_chat,
+		bot_new_chat_draft = if props.island then nil else bot_new_chat_draft,
 		on_bot_chat = if props.island
 			then nil
 			else function(c: any)
@@ -2231,6 +2315,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			end,
 		on_user = M.account.on_user,
 		user_open = M.account.user_open,
+		device_menu = M.device_menu,
 		on_settings = M.account.on_settings,
 		settings_open = M.account.settings_open,
 		menu = menu,

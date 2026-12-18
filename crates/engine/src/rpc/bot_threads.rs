@@ -151,7 +151,7 @@ impl EngineRpc {
         let thread = self
             .start_thread(
                 &bot, &parent, p.brief, p.title, p.project, p.device, p.subbot, p.worktree,
-                None,
+                None, false,
             )
             .await?;
         RpcReply::value(&thread)
@@ -200,7 +200,7 @@ impl EngineRpc {
         let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) else {
             return Ok(parent.device_id.clone());
         };
-        let devices = self.workspace.read_devices().map_err(failed)?;
+        let devices = self.workspace.devices_with_presence().map_err(failed)?;
         // Same three spellings a project takes: exact id, a unique id prefix,
         // then the device's name (what the person calls it, and what
         // `list_devices` shows a bot).
@@ -407,6 +407,10 @@ impl EngineRpc {
         // the conversation that named it through the mention supervisor, not
         // as a `[result for …]` turn; every other spawn passes `None`.
         mention_id: Option<String>,
+        // Hold the row from the supervisor until the caller releases it:
+        // `start_task` appends the run's entry stage brief after creating the
+        // run, and the first message must carry it (issue #823).
+        defer_send: bool,
     ) -> Result<BotThread, RpcError> {
         if brief.trim().is_empty() {
             return Err(RpcError::BadParams("a thread needs a brief".into()));
@@ -519,6 +523,20 @@ impl EngineRpc {
             ),
             None => None,
         };
+        // If the parent conversation itself stands in a linked worktree of the
+        // project it hands on, a new thread must not inherit that tree: it is
+        // the parent's desk, not this thread's. Start from the project's source
+        // path so the supervisor cuts this thread its own worktree. An explicit
+        // `worktree` above is the one case that intentionally attaches to an
+        // existing checkout to continue its branch.
+        let parent_in_project_worktree = parent.cwd.as_deref().is_some_and(|cwd| {
+            inherited.as_ref().is_some_and(|space| {
+                crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd))
+                    .is_some_and(|root| {
+                        same_file::is_same_file(&root, &space.path).unwrap_or(false)
+                    })
+            })
+        });
         let child_cwd = match &attached {
             // The existing checkout, exactly as the caller named it.
             Some(path) => Some(path.clone()),
@@ -526,6 +544,9 @@ impl EngineRpc {
                 // The project's own folder, exactly as a chat of that project is
                 // made (the host's checkout for it).
                 Some(space) => Some(space.path.clone()),
+                None if parent_in_project_worktree => inherited
+                    .as_ref()
+                    .map(|space| space.path.clone()),
                 // A thread that runs as a subbot more specific than the bot's
                 // `worker` works in the subbot's home (ADR 0046): its own folder,
                 // its own identity files, its own memory. It inherits a checkout
@@ -729,7 +750,7 @@ impl EngineRpc {
             .rename_chat(&child_chat_id, &title)
             .map_err(failed)?;
         let now = Utc::now();
-        let thread = threads.insert(BotThread {
+        let row = BotThread {
             thread_id: crate::new_id(),
             bot_id: bot.id.clone(),
             parent_chat_id: parent_chat_id.clone(),
@@ -757,7 +778,12 @@ impl EngineRpc {
             settled_at: None,
             result_turn_id: None,
             mention_id,
-        });
+        };
+        let thread = if defer_send {
+            threads.insert_held(row)
+        } else {
+            threads.insert(row)
+        };
         Ok(thread)
     }
 

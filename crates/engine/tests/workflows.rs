@@ -124,7 +124,8 @@ impl ForgePublisher for RecordingForge {
                     // A bare reference, or `acme/zeron#N`: what the real forge
                     // adopts. A hash glued to another word is a Git ref.
                     let named = if before.is_empty()
-                        || before.ends_with(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | ','))
+                        || before
+                            .ends_with(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | ','))
                     {
                         ""
                     } else {
@@ -194,7 +195,12 @@ impl ForgePublisher for RecordingForge {
     }
 
     async fn pull_request_merged(&self, url: &str) -> Result<bool, PublishFailure> {
-        Ok(self.merged.lock().unwrap().iter().any(|merged| merged == url))
+        Ok(self
+            .merged
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|merged| merged == url))
     }
 }
 
@@ -464,7 +470,10 @@ impl Rig {
 
     /// The task ledger: what a sidepane reads (issue #339).
     fn tasks(&self) -> zeron_engine::tasks::TaskStore {
-        self.core.doc_host.tasks().expect("the task ledger is wired")
+        self.core
+            .doc_host
+            .tasks()
+            .expect("the task ledger is wired")
     }
 
     fn store(&self) -> zeron_engine::workflows::WorkflowStore {
@@ -525,6 +534,41 @@ async fn rig_verdict(rig: &Rig, run: &str, verdict: &str, reason: &str) -> Value
     .expect("recordWorkflowVerdict")
 }
 
+/// Route the entry `triage` gate after a start (issue #810): tests about a
+/// subgraph's behavior start through the gate and let the person's verdict
+/// select the named route as the reviewer's does.
+async fn route_started(rig: &Rig, mut started: Value, outcome: &str) -> Value {
+    if started["run"]["stage"] != "triage" {
+        return started;
+    }
+    let run_id = started["run"]["id"]
+        .as_str()
+        .expect("a started run has an id")
+        .to_string();
+    let reviewer = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "reviewer")
+        .expect("the triage reviewer thread is open")["chatId"]
+        .as_str()
+        .expect("a reviewer chat")
+        .to_string();
+    let review = review_tools(rig, &reviewer, &run_id);
+    let routed = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": outcome,
+            "reason": "the entry triage routes this work in the test",
+        }),
+    )
+    .await;
+    started["run"] = routed["run"].clone();
+    started
+}
+
 /// The walk itself: start, freeze, implement, review, two fix rounds, the merge
 /// proposal, done — with a restart in the middle of the second fix round.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -542,7 +586,7 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
         let skill = call(&tools, "workflow_skill", json!({})).await;
         let workflow = &skill["workflow"];
         assert_eq!(workflow["id"], "development");
-        assert_eq!(workflow["entry"], "implement");
+        assert_eq!(workflow["entry"], "triage");
         assert_eq!(workflow["terminal"], "done");
         let procedure = workflow["skill"].as_str().expect("the markdown");
         for stage in ["implement", "review", "fix", "merge-proposal", "done"] {
@@ -564,7 +608,7 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
         assert!(empty["run"].is_null(), "{empty}");
 
         // Start with the task's acceptance criteria: frozen with the run.
-        let started = call(
+        let started = route_started(&rig, call(
             &tools,
             "workflow_state",
             json!({
@@ -572,8 +616,7 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
                 "criteria": ["the parser rejects an unknown stage", "cargo test passes"],
                 "note": "the issue is agreed",
             }),
-        )
-        .await;
+        ).await, "feature").await;
         let run = &started["run"];
         run_id = run["id"].as_str().expect("an id").to_string();
         assert_eq!(run["stage"], "implement");
@@ -726,9 +769,13 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
     assert_eq!(artifacts[0]["name"], "implementation-report");
     assert_eq!(artifacts[1]["name"], "fix-report");
     let verdicts = run["verdicts"].as_array().expect("the verdicts");
-    assert_eq!(verdicts.len(), 2, "one per review: {run}");
+    let reviews: Vec<&Value> = verdicts
+        .iter()
+        .filter(|verdict| verdict["stage"] == "review")
+        .collect();
+    assert_eq!(reviews.len(), 2, "one per review: {run}");
     assert!(
-        verdicts
+        reviews
             .iter()
             .all(|verdict| verdict["verdict"] == "loopBack"),
         "{run}"
@@ -816,8 +863,8 @@ async fn a_task_walks_the_development_workflow_across_a_restart() {
     assert_eq!(finished["run"]["nextStages"], json!([]));
     assert_eq!(
         finished["run"]["history"].as_array().map(Vec::len),
-        Some(8),
-        "the entry step plus seven moves: {finished}"
+        Some(9),
+        "triage, the entry step and seven moves: {finished}"
     );
     assert_eq!(finished["run"]["loopsView"]["review-fix"]["count"], 2);
 
@@ -847,12 +894,11 @@ async fn the_fix_loop_refuses_the_round_past_its_cap() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["cargo test passes"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     call(
         &tools,
@@ -925,10 +971,10 @@ async fn the_fix_loop_refuses_the_round_past_its_cap() {
         unchanged["run"]["loopsView"]["review-fix"]["count"], 3,
         "{unchanged}"
     );
-    // The entry step, implement → review, and three rounds of two moves each.
+    // Triage → implement, implement → review, and three rounds of two moves.
     assert_eq!(
         unchanged["run"]["history"].as_array().map(Vec::len),
-        Some(8),
+        Some(9),
         "{unchanged}"
     );
 
@@ -951,12 +997,11 @@ async fn another_chats_session_cannot_read_or_move_the_run() {
     let chat = rig.chat("ada").await;
     let other = rig.chat("grace").await;
     let tools = rig.tools(&chat);
-    let run = call(
+    let run = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["tests pass"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = run["run"]["id"].as_str().expect("an id").to_string();
 
     let theirs = rig.tools(&other);
@@ -1114,12 +1159,11 @@ async fn a_bot_thread_carries_the_task_marker_and_walks_its_own_run() {
         !thread_tools.has("create_thread"),
         "and none of the bot's authority"
     );
-    let started = call(
+    let started = route_started(&rig, call(
         &thread_tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the parser test passes"] }),
-    )
-    .await;
+    ).await, "feature").await;
     assert_eq!(started["run"]["taskId"], format!("chat:{thread}"));
     assert_eq!(started["run"]["chatId"], thread);
     call(
@@ -1165,12 +1209,11 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the parser rejects an unknown stage", "cargo test passes"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     // The entry stage is the implementer's, recorded by role: the run's own
     // chat is never a review thread.
@@ -1209,7 +1252,12 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
         refused_own.contains("cannot judge it"),
         "the work chat is refused a verdict on its own run: {refused_own}"
     );
-    assert!(rig.store().get(&run_id).unwrap().verdicts.is_empty());
+    let run = rig.store().get(&run_id).unwrap();
+    assert!(
+        run.verdicts.iter().all(|verdict| verdict.stage != "review"),
+        "no review verdict was recorded: {:?}",
+        run.verdicts
+    );
 
     // The review thread is the reviewer subbot's chat of this task: a child of
     // the one that did the work, in its checkout, read-only by construction.
@@ -1248,15 +1296,19 @@ async fn a_review_runs_in_the_reviewer_subbots_thread_and_its_verdict_moves_the_
     // Its session is stamped with the run it reviews — and carries no marker
     // that would offer it the tools of the chat that did the work.
     rig.wait_for("the reviewer ran", |rig| {
-        rig.runs()
-            .iter()
-            .any(|(prompt, _)| prompt.contains("You are the reviewer thread"))
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `review` (visit 1)")
+        })
     })
     .await;
     let (prompt, env) = rig
         .runs()
         .into_iter()
-        .find(|(prompt, _)| prompt.contains("You are the reviewer thread"))
+        .find(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `review` (visit 1)")
+        })
         .expect("the reviewer's run");
     assert_eq!(
         env.get(zeron_proto::McpServer::WORKFLOW_REVIEW_ENV)
@@ -1401,7 +1453,7 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     // A task walks the workflow in the thread it starts: the run's chat is
     // that thread, a child of the conversation — so the reviewer it opens is
     // a thread of a thread.
-    let started = rig
+    let started = route_started(&rig, rig
         .rpc(
             methods::START_TASK,
             json!({
@@ -1413,7 +1465,7 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
             }),
         )
         .await
-        .expect("startTask");
+        .expect("startTask"), "feature").await;
     let task_id = started["task"]["taskId"]
         .as_str()
         .expect("a task")
@@ -1482,10 +1534,14 @@ async fn a_review_thread_is_a_first_class_thread_of_the_task() {
     assert_eq!(row.chip_chat_id.as_deref(), Some(chat.as_str()));
     assert_eq!(row.chip_turn_id.as_deref(), Some(asking));
     assert_ne!(
-        row.chip_turn_id, Some(row.parent_turn_id.clone()),
+        row.chip_turn_id,
+        Some(row.parent_turn_id.clone()),
         "the chip's turn is the conversation's, not the implementer chat's"
     );
-    assert_ne!(row.status, zeron_proto::bot_thread::BotThreadStatus::Cancelled);
+    assert_ne!(
+        row.status,
+        zeron_proto::bot_thread::BotThreadStatus::Cancelled
+    );
     assert_ne!(row.status, zeron_proto::bot_thread::BotThreadStatus::Failed);
     let first_message = row.message_id.clone();
     let first_created = row.created_at;
@@ -1608,7 +1664,7 @@ async fn a_looped_back_run_reopens_the_implementers_thread() {
 
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
-    let started = rig
+    let started = route_started(&rig, rig
         .rpc(
             methods::START_TASK,
             json!({
@@ -1620,7 +1676,7 @@ async fn a_looped_back_run_reopens_the_implementers_thread() {
             }),
         )
         .await
-        .expect("startTask");
+        .expect("startTask"), "feature").await;
     let run_id = started["run"]["id"].as_str().expect("a run").to_string();
     let worker_chat = started["thread"]["childChatId"]
         .as_str()
@@ -1719,6 +1775,93 @@ async fn a_looped_back_run_reopens_the_implementers_thread() {
     );
 }
 
+/// Issue #823: a workflow task's thread starts with the entry stage's brief,
+/// so the deliverable it owes is in the first message and not only in the
+/// parent's prose. When that thread's turn settles `completed` while the stage
+/// still owes the deliverable, the settle hook re-wakes it with the exception
+/// brief instead of letting the run sit stranded in `implement`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_settled_workflow_thread_that_still_owes_is_woken_again() {
+    let rig = Rig::new();
+    let _chat = rig.chat("ada").await;
+    let started = route_started(&rig, rig
+        .rpc(
+            methods::START_TASK,
+            json!({
+                "botId": "ada",
+                "title": "Fix the parser",
+                "brief": "make the parser refuse an unknown stage",
+                "workflow": "development",
+                "criteria": ["the parser rejects an unknown stage"],
+            }),
+        )
+        .await
+        .expect("startTask"), "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("a run").to_string();
+    let worker_chat = started["thread"]["childChatId"]
+        .as_str()
+        .expect("the task's thread")
+        .to_string();
+    let brief = started["thread"]["brief"]
+        .as_str()
+        .expect("the thread brief");
+    assert!(
+        brief.contains("starts in stage `triage`")
+            && brief.contains("This stage hands over nothing"),
+        "start_task appends the entry triage brief: {brief}"
+    );
+
+    // The first turn carries the entry stage brief too.
+    rig.wait_for("the worker's entry stage brief", |rig| {
+        rig.runs().iter().any(|(prompt, env)| {
+            env.get(zeron_proto::McpServer::CHAT_ID_ENV)
+                .map(String::as_str)
+                == Some(worker_chat.as_str())
+                && prompt.contains("This stage hands over implementation-report")
+                && prompt.contains("workflow_artifact")
+        })
+    })
+    .await;
+
+    // The mock thread ends its turn without recording anything: the settle
+    // hook sees an owed deliverable and wakes the same thread again.
+    rig.wait_for("the exception brief after the thread settled", |rig| {
+        rig.runs().iter().any(|(prompt, env)| {
+            env.get(zeron_proto::McpServer::CHAT_ID_ENV)
+                .map(String::as_str)
+                == Some(worker_chat.as_str())
+                && prompt.contains("This is the exception path")
+                && prompt.contains("implementation-report")
+        })
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "implement", "the run has not moved: {run:?}");
+    let attention = run
+        .attention_at("implement")
+        .expect("the owed stage is recorded");
+    assert!(
+        attention.reason.contains("implementation-report"),
+        "the exception names the missing deliverable: {}",
+        attention.reason
+    );
+
+    // Recording the deliverable is still all it takes: the engine moves it on
+    // and the settle hook has nothing left to repeat.
+    let worker = rig.tools_as(&worker_chat, None);
+    let handed = call(
+        &worker,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "the parser change",
+            "content": "crates/engine/src/workflows.rs: an unknown stage is refused by name.",
+        }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+}
+
 /// The reviewer's thread outlives its verdict (issue #240's review): the
 /// reviewer that checks the fix is the one that found the problem, and the
 /// proposal is read by that same context. A spent verdict does not retire the
@@ -1730,12 +1873,11 @@ async fn a_review_thread_is_briefed_again_for_each_round_and_the_merge_proposal(
     let chat = rig.chat("ada").await;
     rig.write_confirm_development("ada");
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the finding is fixed", "the proposal is accurate"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     call(
         &tools,
@@ -2026,12 +2168,11 @@ async fn the_engine_takes_the_happy_path_and_wakes_the_working_chat_only_for_the
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the change is right"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
     // The handover opens the review. Nothing is said to the working chat: the
@@ -2061,8 +2202,8 @@ async fn the_engine_takes_the_happy_path_and_wakes_the_working_chat_only_for_the
     assert!(
         !rig.runs()
             .iter()
-            .any(|(prompt, _)| prompt.contains("The engine moved workflow run")),
-        "the working chat was woken about a step the engine took: {:?}",
+            .any(|(prompt, _)| prompt.contains("from `implement` into stage `review`")),
+        "the working chat was woken about the implement → review step: {:?}",
         rig.runs()
             .iter()
             .map(|(prompt, _)| prompt.clone())
@@ -2116,12 +2257,11 @@ async fn a_refused_step_is_the_runs_recorded_attention_and_wakes_the_chat_once()
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the change is right"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     let handed = call(
         &tools,
@@ -2243,12 +2383,11 @@ async fn a_stage_that_still_owes_a_deliverable_is_not_an_exception() {
         "# Carried\n\nDraft it, then ship it.\n",
     );
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "workflow": "carried", "criteria": ["the draft is complete"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
     // Half the handover: nothing has triggered, so nothing is waiting and
@@ -2334,12 +2473,11 @@ async fn a_bot_written_judged_stage_is_reviewed_without_naming_the_reviewer_role
     let chat = rig.chat("ada").await;
     rig.write_template("ada", "jury", JURY_YAML, JURY_SKILL);
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "workflow": "jury", "criteria": ["the draft is complete"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(started["run"]["stage"], "draft");
     call(
@@ -2448,14 +2586,16 @@ async fn a_template_that_declares_confirm_still_waits_for_the_person() {
     let chat = rig.chat("ada").await;
     rig.write_template("ada", "cautious", CAUTIOUS_YAML, "# Cautious\n");
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "workflow": "cautious", "criteria": ["the draft is complete"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
-    assert_eq!(started["run"]["template"]["mergeMode"], "confirm", "{started}");
+    assert_eq!(
+        started["run"]["template"]["mergeMode"], "confirm",
+        "{started}"
+    );
     call(
         &tools,
         "workflow_artifact",
@@ -2511,12 +2651,11 @@ async fn an_auto_workflow_finishes_without_a_person_verdict() {
     let chat = rig.chat("ada").await;
     rig.write_template("ada", "quick", QUICK_YAML, "# Quick\n");
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "workflow": "quick", "criteria": ["the draft is in"] }),
-    )
-    .await;
+    ).await, "feature").await;
     assert_eq!(
         started["run"]["template"]["mergeMode"], "auto",
         "the mode a caller reads back: {started}"
@@ -2551,12 +2690,11 @@ async fn the_bundled_development_finishes_on_the_reviewers_verdict() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the change is right"] }),
-    )
-    .await;
+    ).await, "feature").await;
     assert_eq!(
         started["run"]["template"]["mergeMode"], "auto",
         "the bundled template says `auto`: {started}"
@@ -2679,12 +2817,11 @@ async fn a_stage_fans_out_into_read_only_children_and_the_join_moves_it() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["both verifiers agree the diff is safe"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     call(
         &tools,
@@ -2989,12 +3126,11 @@ async fn a_fanout_survives_a_restart_without_duplicating_completed_children() {
         let rig = Rig::at(&path);
         chat_id = rig.chat("ada").await;
         let tools = rig.tools(&chat_id);
-        let started = call(
+        let started = route_started(&rig, call(
             &tools,
             "workflow_state",
             json!({ "action": "start", "criteria": ["two verifiers pass the diff"] }),
-        )
-        .await;
+        ).await, "feature").await;
         run_id = started["run"]["id"].as_str().unwrap().to_string();
         call(
             &tools,
@@ -3196,7 +3332,7 @@ async fn a_run_reaching_its_terminal_stage_closes_the_task_that_walks_it() {
         let rig = Rig::at(&path);
         let chat_id = rig.chat("ada").await;
         rig.write_template("ada", "short", SHORT_YAML, "# Short\n");
-        let started = rig
+        let started = route_started(&rig, rig
             .rpc(
                 methods::START_TASK,
                 json!({
@@ -3208,8 +3344,11 @@ async fn a_run_reaching_its_terminal_stage_closes_the_task_that_walks_it() {
                 }),
             )
             .await
-            .expect("startTask");
-        let task_id = started["task"]["taskId"].as_str().expect("an id").to_string();
+            .expect("startTask"), "feature").await;
+        let task_id = started["task"]["taskId"]
+            .as_str()
+            .expect("an id")
+            .to_string();
         let run_id = started["run"]["id"].as_str().expect("a run").to_string();
         assert_eq!(started["task"]["status"], "inProgress", "{started}");
         assert_eq!(started["task"]["stage"], "draft", "{started}");
@@ -3227,7 +3366,9 @@ async fn a_run_reaching_its_terminal_stage_closes_the_task_that_walks_it() {
         )
         .await;
         rig.wait_for("the run to finish", |rig| {
-            rig.store().get(&run_id).is_some_and(|run| run.stage == "shipped")
+            rig.store()
+                .get(&run_id)
+                .is_some_and(|run| run.stage == "shipped")
         })
         .await;
         // And the task follows it, with nobody calling `update_task`.
@@ -3258,7 +3399,11 @@ async fn a_run_reaching_its_terminal_stage_closes_the_task_that_walks_it() {
     assert_eq!(task["stage"], "shipped", "{task}");
     assert_eq!(task["open"], json!(false), "{task}");
     assert_eq!(
-        rig.tasks().get(&task_id).unwrap().workflow_run_id.as_deref(),
+        rig.tasks()
+            .get(&task_id)
+            .unwrap()
+            .workflow_run_id
+            .as_deref(),
         Some(run_id.as_str())
     );
     rig.core.shutdown().await;
@@ -3273,7 +3418,7 @@ async fn a_run_waiting_on_the_person_stands_the_task_waiting_user() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     rig.write_confirm_development("ada");
-    let started = rig
+    let started = route_started(&rig, rig
         .rpc(
             methods::START_TASK,
             json!({
@@ -3285,8 +3430,11 @@ async fn a_run_waiting_on_the_person_stands_the_task_waiting_user() {
             }),
         )
         .await
-        .expect("startTask");
-    let task_id = started["task"]["taskId"].as_str().expect("an id").to_string();
+        .expect("startTask"), "feature").await;
+    let task_id = started["task"]["taskId"]
+        .as_str()
+        .expect("an id")
+        .to_string();
     let run_id = started["run"]["id"].as_str().expect("a run").to_string();
     let worker_chat = started["thread"]["childChatId"]
         .as_str()
@@ -3332,11 +3480,22 @@ async fn a_run_waiting_on_the_person_stands_the_task_waiting_user() {
     )
     .await;
     let waiting = rig.tasks().get(&task_id).expect("the task");
-    assert_eq!(waiting.status, zeron_proto::TaskStatus::WaitingUser, "{waiting:?}");
+    assert_eq!(
+        waiting.status,
+        zeron_proto::TaskStatus::WaitingUser,
+        "{waiting:?}"
+    );
     assert!(waiting.is_open(), "waiting is still owed: {waiting:?}");
-    assert!(waiting.run_waiting, "the wait is the run's, so the run may take it back");
+    assert!(
+        waiting.run_waiting,
+        "the wait is the run's, so the run may take it back"
+    );
     let listed = call(&rig.tools(&chat), "tasks", json!({ "open": true })).await;
-    assert_eq!(listed["tasks"].as_array().map(Vec::len), Some(1), "{listed}");
+    assert_eq!(
+        listed["tasks"].as_array().map(Vec::len),
+        Some(1),
+        "{listed}"
+    );
 
     // The person decides; the engine takes the last move and the task closes.
     rig_verdict(&rig, &run_id, "advance", "I merged the proposal").await;
@@ -3366,6 +3525,7 @@ async fn a_bot_written_yaml_workflow_runs_end_to_end() {
         .find(|template| template["id"] == "arena")
         .unwrap_or_else(|| panic!("the bot's own workflow is offered: {listed}"));
     assert_eq!(arena["title"], "Arena");
+    assert_eq!(arena["description"], "Arena");
     assert_eq!(arena["entry"], "draft");
     assert_eq!(arena["terminal"], "shipped");
     assert_eq!(
@@ -3407,7 +3567,7 @@ async fn a_bot_written_yaml_workflow_runs_end_to_end() {
     assert_eq!(skill["workflow"]["skill"], ARENA_SKILL);
 
     // A run on it, at the YAML's entry stage, with the YAML frozen into it.
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
@@ -3415,8 +3575,7 @@ async fn a_bot_written_yaml_workflow_runs_end_to_end() {
             "workflow": "arena",
             "criteria": ["the strongest draft wins", "the judges agree on the winner"],
         }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(started["run"]["workflow"], "arena");
     assert_eq!(started["run"]["stage"], "draft");
@@ -3571,12 +3730,11 @@ async fn a_yaml_edit_after_birth_does_not_move_the_run() {
         let chat = rig.chat("ada").await;
         rig.write_template("ada", "arena", ARENA_YAML, ARENA_SKILL);
         let tools = rig.tools(&chat);
-        let started = call(
+        let started = route_started(&rig, call(
             &tools,
             "workflow_state",
             json!({ "action": "start", "workflow": "arena", "criteria": ["the draft stands"] }),
-        )
-        .await;
+        ).await, "feature").await;
         run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
         // The bot rewrites its own file: a new title, no `duel` stage (a new
@@ -3719,12 +3877,11 @@ async fn a_malformed_template_is_refused_by_name_and_never_offered() {
     assert!(refusal.contains("entry"), "{refusal}");
 
     // None of it touched the bundled default, or the run the chat can start.
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the default still works"] }),
-    )
-    .await;
+    ).await, "feature").await;
     assert_eq!(started["run"]["workflow"], "development");
     assert_eq!(started["run"]["stage"], "implement");
 }
@@ -3737,7 +3894,7 @@ async fn a_started_task_attaches_a_template_the_bot_wrote() {
     let rig = Rig::new();
     rig.chat("ada").await;
     rig.write_template("ada", "arena", ARENA_YAML, ARENA_SKILL);
-    let started = rig
+    let started = route_started(&rig, rig
         .rpc(
             methods::START_TASK,
             json!({
@@ -3749,7 +3906,7 @@ async fn a_started_task_attaches_a_template_the_bot_wrote() {
             }),
         )
         .await
-        .expect("a task on the bot's own workflow");
+        .expect("a task on the bot's own workflow"), "feature").await;
     assert_eq!(started["task"]["workflow"], "arena");
     assert_eq!(started["run"]["workflow"], "arena");
     assert_eq!(started["run"]["stage"], "draft");
@@ -3790,15 +3947,14 @@ async fn scored_criteria_and_findings_round_trip_through_the_ledger() {
         let rig = Rig::at(&path);
         chat_id = rig.chat("ada").await;
         let tools = rig.tools(&chat_id);
-        let started = call(
+        let started = route_started(&rig, call(
             &tools,
             "workflow_state",
             json!({
                 "action": "start",
                 "criteria": ["tests pass", "the issue's list is covered"],
             }),
-        )
-        .await;
+        ).await, "feature").await;
         run_id = started["run"]["id"].as_str().expect("an id").to_string();
         call(
             &tools,
@@ -3949,7 +4105,11 @@ async fn scored_criteria_and_findings_round_trip_through_the_ledger() {
     let state = call(&tools, "workflow_state", json!({})).await;
     let run = &state["run"];
     assert_eq!(run["id"], run_id.as_str());
-    assert_eq!(run["verdicts"][0]["scores"][1]["score"], 40, "{run}");
+    let scored = run["verdicts"]
+        .as_array()
+        .and_then(|verdicts| verdicts.iter().find(|verdict| verdict["stage"] == "review"))
+        .expect("the scored review verdict");
+    assert_eq!(scored["scores"][1]["score"], 40, "{run}");
     assert_eq!(
         run["fanouts"][0]["children"][0]["outcome"]["status"], "issues",
         "{run}"
@@ -3999,12 +4159,11 @@ async fn a_fanout_child_runs_in_the_checkout_the_caller_names() {
         .cwd
         .expect("a working folder");
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the better candidate is chosen on evidence"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     call(
         &tools,
@@ -4098,12 +4257,11 @@ async fn a_fanout_child_runs_the_work_chat_s_model() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the candidates differ in approach"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     call(
         &tools,
@@ -4184,14 +4342,6 @@ async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
-        &tools,
-        "workflow_state",
-        json!({ "action": "start", "criteria": ["the diff is safe"] }),
-    )
-    .await;
-    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
-
     // The reviewer-type subbot ADR 0046's amendment describes: no memory, a
     // narrower model, read-only.
     rig.rpc(
@@ -4224,6 +4374,13 @@ async fn a_review_runs_as_the_subbot_the_role_resolves_to() {
         .find(|row| row["role"] == "reviewer")
         .expect("reviewer listed");
     assert_eq!(reviewer["overrideSubbotId"], "ada-reviewer", "{bound}");
+
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the diff is safe"] }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
     // The handover is the whole move (issue #301): recording the deliverable is
     // what opens the review, and the role's binding decides who runs it — the
@@ -4355,12 +4512,11 @@ async fn a_run_records_the_cwd_its_turn_carried_and_its_children_run_there() {
     .await;
 
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the change is in the checkout the turn used"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(
         started["run"]["cwd"], work,
@@ -4442,12 +4598,6 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
     .await;
 
     let tools = rig.tools(&chat);
-    call(
-        &tools,
-        "workflow_state",
-        json!({ "action": "start", "criteria": ["the reviewer can read the change"] }),
-    )
-    .await;
 
     // A real reviewer: a subbot of its own, so its home is a folder of its own
     // and ADR 0046 would put its turn there — the run's checkout has to outrank
@@ -4478,6 +4628,11 @@ async fn a_review_thread_runs_in_the_runs_checkout_not_the_bot_home() {
     )
     .await
     .expect("setRoleBinding");
+    route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the reviewer can read the change"] }),
+    ).await, "feature").await;
     // The handover is what opens the review (issue #301), and the role's
     // binding decides which subbot runs it.
     let handed = call(
@@ -4538,12 +4693,11 @@ async fn a_stage_publishes_its_declared_forge_steps_at_its_gate() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the gate holds", "the verdict lands"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
     // A forge that refuses: the deliverable is still recorded, the engine tries
@@ -4761,12 +4915,11 @@ async fn a_confirm_merge_proposal_publishes_the_reviewers_verdict_before_the_per
     // `confirm` wait, so the template says so in the bot's own file.
     rig.write_confirm_development("ada");
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the proposal is certified before the decision"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
     // Walk to `merge-proposal`: the implementation is published and reviewed,
@@ -4914,7 +5067,7 @@ async fn a_merged_pull_request_settles_a_confirm_run_without_asking_the_person_a
     let rig = Rig::new();
     let _chat = rig.chat("ada").await;
     rig.write_confirm_development("ada");
-    let started = rig
+    let started = route_started(&rig, rig
         .rpc(
             methods::START_TASK,
             json!({
@@ -4926,8 +5079,11 @@ async fn a_merged_pull_request_settles_a_confirm_run_without_asking_the_person_a
             }),
         )
         .await
-        .expect("startTask");
-    let task_id = started["task"]["taskId"].as_str().expect("an id").to_string();
+        .expect("startTask"), "feature").await;
+    let task_id = started["task"]["taskId"]
+        .as_str()
+        .expect("an id")
+        .to_string();
     let run_id = started["run"]["id"].as_str().expect("a run").to_string();
     let worker_chat = started["thread"]["childChatId"]
         .as_str()
@@ -5082,12 +5238,11 @@ async fn a_persons_loop_back_is_not_overwritten_by_a_merge() {
     let chat = rig.chat("ada").await;
     rig.write_confirm_development("ada");
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["another round is the answer"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     let handed = call(
         &tools,
@@ -5158,29 +5313,25 @@ async fn a_run_with_no_forge_skips_its_publish_step_and_the_ledger_says_so() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    call(
+    route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the walk survives", "the omission is recorded"] }),
-    )
-    .await;
+    ).await, "feature").await;
 
     // The bundled template omits the policy on `implement`, and omitting it
     // means `skip`: the state view says so before the gate is met — after the
     // deliverable lands the engine has already moved the run, and `contract`
-    // shows the stage it is in. `implement` is the entry stage, so it declares
-    // the task's issue first and the pull request after it (issue #362).
+    // shows the stage it is in. The issue was filed at `triage`; `implement`
+    // declares the pull request, and its omitted policy means `skip` (issue
+    // #362).
     let before = call(&tools, "workflow_state", json!({})).await;
     assert_eq!(
         before["run"]["contract"]["publishes"][0]["step"],
-        "publish-issue"
-    );
-    assert_eq!(
-        before["run"]["contract"]["publishes"][1]["step"],
         "publish-pr"
     );
     assert_eq!(
-        before["run"]["contract"]["publishes"][1]["onUnavailable"], "skip",
+        before["run"]["contract"]["publishes"][0]["onUnavailable"], "skip",
         "the bundled template omits the policy, which means skip"
     );
 
@@ -5245,7 +5396,7 @@ async fn a_run_files_its_issue_at_start_and_the_pull_request_closes_it() {
     )
     .await;
     assert!(
-        refusal.contains("`publish-issue` on the entry stage `implement` was not published"),
+        refusal.contains("`publish-issue` on the entry stage `triage` was not published"),
         "{refusal}"
     );
     assert!(refusal.contains("cannot file issues"), "{refusal}");
@@ -5263,26 +5414,25 @@ async fn a_run_files_its_issue_at_start_and_the_pull_request_closes_it() {
     );
 
     // The forge answers: the run starts, and the issue is its first row.
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
             "action": "start",
             "criteria": ["the issue is filed", "the pull request closes it"],
         }),
-    )
-    .await;
+    ).await, "feature").await;
     assert_eq!(started["run"]["stage"], "implement");
     let issue = &started["run"]["issue"];
     assert_eq!(issue["step"], "publish-issue");
-    assert_eq!(issue["stage"], "implement");
+    assert_eq!(issue["stage"], "triage");
     assert_eq!(issue["published"], true);
     assert_eq!(issue["url"], "https://github.com/acme/zeron/issues/9");
     assert_eq!(issue["number"], 9);
     assert_eq!(started["run"]["publications"][0]["step"], "publish-issue");
     let request = rig.forge.requests().pop().expect("the issue");
     assert_eq!(request.step, PublishStep::Issue);
-    assert_eq!(request.stage, "implement", "the entry stage files it");
+    assert_eq!(request.stage, "triage", "the entry stage files it");
     // The text is the run's own record, so the person's forge shows the
     // criteria the work is judged against rather than a paraphrase.
     assert!(request.title.contains("the issue is filed"), "{request:?}");
@@ -5359,15 +5509,14 @@ async fn a_run_adopts_the_issue_its_criteria_already_name() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
             "action": "start",
             "criteria": ["implement #292", "the tests are green"],
         }),
-    )
-    .await;
+    ).await, "feature").await;
     let issue = &started["run"]["issue"];
     assert_eq!(issue["step"], "publish-issue");
     assert_eq!(
@@ -5406,15 +5555,14 @@ async fn the_engines_composed_issue_text_is_never_adopted_as_a_reference() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
             "action": "start",
             "criteria": ["the limiter survives a burst", "the drop is logged"],
         }),
-    )
-    .await;
+    ).await, "feature").await;
     let issue = &started["run"]["issue"];
     assert_eq!(
         issue["number"], 9,
@@ -5479,12 +5627,11 @@ async fn a_start_with_no_forge_skips_the_issue_and_still_opens_the_run() {
     let tools = rig.tools(&chat);
     rig.forge
         .unavailable_next("this run names no checkout, so there is nowhere to file an issue");
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the walk survives"] }),
-    )
-    .await;
+    ).await, "feature").await;
     assert_eq!(started["run"]["stage"], "implement");
     let row = &started["run"]["publications"][0];
     assert_eq!(row["step"], "publish-issue");
@@ -5576,12 +5723,11 @@ async fn a_template_that_requires_the_forge_refuses_a_run_with_no_checkout() {
         "# Gated\n\nNothing ships without a pull request.\n",
     );
     let tools = rig.tools(&chat);
-    call(
+    route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "workflow": "gated", "criteria": ["the forge has it"] }),
-    )
-    .await;
+    ).await, "feature").await;
 
     rig.forge
         .unavailable_next("this run names no checkout, so there is nowhere to publish from");
@@ -5608,6 +5754,102 @@ async fn a_template_that_requires_the_forge_refuses_a_run_with_no_checkout() {
         .expect("the refused attempt");
     assert_eq!(row["published"], false);
     assert_eq!(row["skipped"], false, "fail is not a skip: {row}");
+}
+
+/// Issue #787: a workflow's `publish-pr` stamps the run chat's checkout source
+/// at the branch it just pushed, so the chat's own PR watch (and its thread
+/// surfaces) follow the published pull request without waiting for another turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn publishing_a_pull_request_stamps_the_chats_checkout_source() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "-b", "zeron/issue-787"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(repo.join("README.md"), "published\n").unwrap();
+    git(&["add", "README.md"]);
+    git(&["commit", "-q", "-m", "init"]);
+    let repo_path = repo.to_string_lossy().into_owned();
+    rig.core
+        .sessions
+        .dispatch(
+            &chat,
+            HarnessId::Mock,
+            turn_in("implement the published change", &repo_path),
+            None,
+        )
+        .await
+        .expect("the turn starts");
+    rig.wait_for("the dispatch recorded its turn", |rig| {
+        rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("implement the published change"))
+    })
+    .await;
+    // A stale stamp from an earlier branch: the publish gate replaces it.
+    rig.core
+        .workspace
+        .set_chat_source_context(
+            &chat,
+            &zeron_proto::ConversationSourceContext {
+                checkout_id: "stale".into(),
+                repo_root: "/stale".into(),
+                cwd: "/stale".into(),
+                branch: "old-branch".into(),
+                head_sha: None,
+                observed_at: chrono::Utc::now(),
+            },
+        )
+        .unwrap();
+
+    let tools = rig.tools(&chat);
+    route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the published pull request follows the chat's branch"] }),
+    ).await, "feature").await;
+    let moved = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "summary": "stamps the checkout source at publish",
+            "content": "The pull request was published on the chat's branch.",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "review");
+    let row = rig
+        .core
+        .workspace
+        .chat(&chat)
+        .unwrap()
+        .expect("the chat row");
+    let source = row.source_context.expect("publish-pr stamped the source");
+    assert_eq!(source.branch, "zeron/issue-787");
+    assert_eq!(source.cwd, repo_path);
+    assert_eq!(
+        source.repo_root,
+        std::fs::canonicalize(&repo).unwrap().to_string_lossy()
+    );
+    assert_ne!(source.checkout_id, "stale");
+    assert!(source.head_sha.is_some());
 }
 
 /// Issue #317: a repository URL is intake, not a conversation. The bot clones it
@@ -5645,6 +5887,21 @@ async fn a_task_in_a_git_project_works_in_its_threads_worktree_not_the_clone() {
     std::fs::write(clone.join("README.md"), "hello\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-m", "init"]);
+    // Issue #828: occupy every adjective-noun worktree branch, as a long-lived
+    // repository does. The task must still get its own suffixed worktree.
+    let head = git(&["rev-parse", "HEAD"]);
+    for adjective in [
+        "swift", "calm", "bright", "bold", "keen", "brave", "clever", "lucky", "quiet", "warm",
+        "cool", "sharp", "gentle", "vivid", "amber", "cobalt",
+    ] {
+        for noun in [
+            "otter", "harbor", "falcon", "cedar", "meadow", "zeron", "delta", "ember", "lynx",
+            "maple", "onyx", "quartz", "raven", "summit", "willow", "aspen",
+        ] {
+            let branch = format!("refs/heads/zeron/{adjective}-{noun}");
+            git(&["update-ref", &branch, &head]);
+        }
+    }
     let clone_path = clone.to_string_lossy().into_owned();
     rig.rpc(
         methods::MUTATE,
@@ -5675,7 +5932,7 @@ async fn a_task_in_a_git_project_works_in_its_threads_worktree_not_the_clone() {
     .expect("choose the worktree directory");
 
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "start_task",
         json!({
@@ -5685,8 +5942,7 @@ async fn a_task_in_a_git_project_works_in_its_threads_worktree_not_the_clone() {
             "criteria": ["GREETING.md is in the thread's checkout"],
             "project": "pond",
         }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("a run").to_string();
     let thread_chat = started["thread"]["childChatId"]
         .as_str()
@@ -5779,7 +6035,7 @@ async fn a_task_in_a_git_project_works_in_its_threads_worktree_not_the_clone() {
 
     // A second task on the same project reuses the clone and cuts its own
     // worktree; no second clone appears.
-    let second = call(
+    let second = route_started(&rig, call(
         &tools,
         "start_task",
         json!({
@@ -5789,8 +6045,7 @@ async fn a_task_in_a_git_project_works_in_its_threads_worktree_not_the_clone() {
             "criteria": ["GOODBYE.md is in the thread's checkout"],
             "project": "pond",
         }),
-    )
-    .await;
+    ).await, "feature").await;
     let second_chat = second["thread"]["childChatId"]
         .as_str()
         .expect("a thread chat")
@@ -5905,7 +6160,7 @@ async fn a_person_facing_wait_wakes_the_conversation_that_started_the_work() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     rig.write_confirm_development("ada");
-    let started = rig
+    let started = route_started(&rig, rig
         .rpc(
             methods::START_TASK,
             json!({
@@ -5917,7 +6172,7 @@ async fn a_person_facing_wait_wakes_the_conversation_that_started_the_work() {
             }),
         )
         .await
-        .expect("startTask");
+        .expect("startTask"), "feature").await;
     let run_id = started["run"]["id"].as_str().expect("a run").to_string();
     let worker_chat = started["thread"]["childChatId"]
         .as_str()
@@ -5990,7 +6245,8 @@ async fn a_person_facing_wait_wakes_the_conversation_that_started_the_work() {
         .find(|(prompt, _)| prompt.contains("waiting for the person's decision"))
         .expect("the conversation's wake");
     assert_eq!(
-        env.get(zeron_proto::McpServer::CHAT_ID_ENV).map(String::as_str),
+        env.get(zeron_proto::McpServer::CHAT_ID_ENV)
+            .map(String::as_str),
         Some(chat.as_str()),
         "the wake landed in the conversation the person talks to: {env:?}"
     );
@@ -6021,7 +6277,10 @@ async fn a_person_facing_wait_wakes_the_conversation_that_started_the_work() {
             .iter()
             .any(|(prompt, _)| prompt.contains("This is the exception path")),
         "the worker was asked for the person's word: {:?}",
-        rig.runs().iter().map(|(prompt, _)| prompt.clone()).collect::<Vec<_>>()
+        rig.runs()
+            .iter()
+            .map(|(prompt, _)| prompt.clone())
+            .collect::<Vec<_>>()
     );
 
     // The person decides, from the app: the run finishes, and no thread is
@@ -6037,7 +6296,7 @@ async fn a_person_facing_wait_wakes_the_conversation_that_started_the_work() {
 async fn a_worker_step_still_wakes_the_worker_and_an_escalation_is_the_persons() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
-    let started = rig
+    let started = route_started(&rig, rig
         .rpc(
             methods::START_TASK,
             json!({
@@ -6049,7 +6308,7 @@ async fn a_worker_step_still_wakes_the_worker_and_an_escalation_is_the_persons()
             }),
         )
         .await
-        .expect("startTask");
+        .expect("startTask"), "feature").await;
     let run_id = started["run"]["id"].as_str().expect("a run").to_string();
     let worker_chat = started["thread"]["childChatId"]
         .as_str()
@@ -6092,7 +6351,9 @@ async fn a_worker_step_still_wakes_the_worker_and_an_escalation_is_the_persons()
     rig.wait_for("the fix brief in the worker", |rig| {
         rig.runs().iter().any(|(prompt, env)| {
             prompt.contains("into stage `fix` (visit 1)")
-                && env.get(zeron_proto::McpServer::CHAT_ID_ENV).map(String::as_str)
+                && env
+                    .get(zeron_proto::McpServer::CHAT_ID_ENV)
+                    .map(String::as_str)
                     == Some(worker_chat.as_str())
         })
     })
@@ -6118,17 +6379,23 @@ async fn a_worker_step_still_wakes_the_worker_and_an_escalation_is_the_persons()
     rig.wait_for("the person's question", |rig| {
         rig.runs().iter().any(|(prompt, env)| {
             prompt.contains("the reviewer of stage `review` escalated")
-                && env.get(zeron_proto::McpServer::CHAT_ID_ENV).map(String::as_str)
+                && env
+                    .get(zeron_proto::McpServer::CHAT_ID_ENV)
+                    .map(String::as_str)
                     == Some(chat.as_str())
         })
     })
     .await;
     assert!(
-        !rig.runs().iter().any(|(prompt, _)| prompt
-            .contains("This is the exception path")
-            && prompt.contains("escalated")),
+        !rig.runs()
+            .iter()
+            .any(|(prompt, _)| prompt.contains("This is the exception path")
+                && prompt.contains("the reviewer of stage `review` escalated")),
         "the escalation was not also handed to the worker: {:?}",
-        rig.runs().iter().map(|(prompt, _)| prompt.clone()).collect::<Vec<_>>()
+        rig.runs()
+            .iter()
+            .map(|(prompt, _)| prompt.clone())
+            .collect::<Vec<_>>()
     );
 }
 /// The merge the person approves is merged by the engine (issue #377): the
@@ -6150,12 +6417,11 @@ async fn the_persons_approval_merges_the_pull_request_and_only_then() {
     rig.write_confirm_development("ada");
 
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the approved pull request is merged"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
     // Walk to the person's gate: implement, review, the proposal, and the
@@ -6277,12 +6543,11 @@ async fn a_refused_merge_keeps_the_run_in_the_proposal_and_is_retryable() {
     rig.write_confirm_development("ada");
 
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["a refused merge is not a finished task"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     let handed = call(
         &tools,
@@ -6424,12 +6689,11 @@ transitions:
     let chat = rig.chat("ada").await;
     rig.write_template("ada", "auto-merge", AUTO_MERGE, "# Auto Merge\n");
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "workflow": "auto-merge", "criteria": ["it merges itself"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     call(
         &tools,
@@ -6481,12 +6745,11 @@ async fn a_run_with_nothing_to_merge_records_the_skip_and_finishes() {
     rig.write_confirm_development("ada");
 
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["a run without a repository still finishes"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     // The whole walk has nowhere to publish, as a task started outside a
     // repository does: each gate records its omission and lets the stage move.
@@ -6580,12 +6843,11 @@ async fn a_rejected_proposal_merges_nothing() {
         rig.write_confirm_development("ada");
 
         let tools = rig.tools(&chat);
-        let started = call(
+        let started = route_started(&rig, call(
             &tools,
             "workflow_state",
             json!({ "action": "start", "criteria": ["a rejected proposal merges nothing"] }),
-        )
-        .await;
+        ).await, "feature").await;
         let run_id = started["run"]["id"].as_str().expect("an id").to_string();
 
         // Walk to a certified proposal: implement, review, proposal, and the
@@ -6676,12 +6938,11 @@ async fn a_loop_back_and_then_an_approval_merges_once() {
     rig.write_confirm_development("ada");
 
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the approval merges, the rejection does not"] }),
-    )
-    .await;
+    ).await, "feature").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     let handed = call(
         &tools,
@@ -6798,6 +7059,15 @@ async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
         .find(|template| template["id"] == "development")
         .unwrap_or_else(|| panic!("the seeded development is offered: {listed}"));
     assert_eq!(development["bundled"], json!(false), "{development}");
+    assert_eq!(
+        development["description"],
+        json!(
+            "Code work in a repository: new features, bug fixes, performance work, research \
+             (\"why\"), refactoring, parallel attempts, prototypes, specs, evals and visual \
+             parity; triage routes the run to the path it needs."
+        ),
+        "{development}"
+    );
     assert_eq!(development["hasSkill"], json!(true), "{development}");
     assert_eq!(development["skillFile"], json!("development.md"));
     assert_eq!(development["staleSeeded"], json!(false));
@@ -6810,7 +7080,7 @@ async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
     );
     assert_eq!(
         development["paths"][0]["stages"],
-        json!(["implement", "review", "fix", "merge-proposal", "done"])
+        json!(["triage", "implement", "review", "fix", "merge-proposal", "done"])
     );
 
     // The procedure the tool hands back is the file's own text: editing the
@@ -6847,12 +7117,11 @@ async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
     assert_eq!(fix_loop["limit"], json!(5), "{development}");
     assert_eq!(development["bundled"], json!(false));
 
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the edit is what runs"] }),
-    )
-    .await;
+    ).await, "feature").await;
     assert_eq!(started["run"]["template"]["id"], "development");
     let started_loop = started["run"]["template"]["loops"]
         .as_array()
@@ -7055,12 +7324,11 @@ async fn a_deleted_or_broken_seeded_development_falls_back_to_the_engines_copy()
     assert_eq!(skill["workflow"]["skill"], seeded_skill);
     // A run with no workflow named still starts: the default is not something a
     // deleted file can take away.
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({ "action": "start", "criteria": ["the default still walks"] }),
-    )
-    .await;
+    ).await, "feature").await;
     assert_eq!(started["run"]["stage"], "implement", "{started}");
 
     // Broken: refused by name with its reason, and the engine's copy still
@@ -7106,7 +7374,7 @@ async fn a_run_on_a_path_never_enters_a_stage_the_path_excludes() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
@@ -7114,11 +7382,13 @@ async fn a_run_on_a_path_never_enters_a_stage_the_path_excludes() {
             "path": "feature",
             "criteria": ["the parser rejects an unknown stage"],
         }),
-    )
-    .await;
+    ).await, "feature").await;
     assert_eq!(started["run"]["stage"], "implement", "{started}");
     assert_eq!(started["run"]["path"], "feature", "{started}");
-    assert_eq!(started["run"]["pathView"]["entry"], "implement", "{started}");
+    assert_eq!(
+        started["run"]["pathView"]["entry"], "triage",
+        "{started}"
+    );
     // The path is a name over stages the template already declares.
     assert_eq!(started["run"]["paths"][0], "feature", "{started}");
     assert_eq!(started["run"]["nextStages"], json!(["review"]));
@@ -7171,7 +7441,7 @@ async fn a_bug_fix_run_reaches_done_on_no_change_without_entering_fix() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
@@ -7179,8 +7449,7 @@ async fn a_bug_fix_run_reaches_done_on_no_change_without_entering_fix() {
             "path": "bug-fix",
             "criteria": ["the parser accepts the documented spelling"],
         }),
-    )
-    .await;
+    ).await, "bug-fix").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(started["run"]["stage"], "reproduce", "{started}");
     assert_eq!(started["run"]["nextStages"], json!(["root-cause"]));
@@ -7281,7 +7550,7 @@ async fn a_perf_run_reaches_done_when_the_budget_is_already_met() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
@@ -7289,8 +7558,7 @@ async fn a_perf_run_reaches_done_when_the_budget_is_already_met() {
             "path": "perf",
             "criteria": ["the import runs in under 200 ms"],
         }),
-    )
-    .await;
+    ).await, "perf").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(started["run"]["stage"], "baseline", "{started}");
     let baselined = call(
@@ -7389,7 +7657,7 @@ async fn a_why_run_reaches_done_with_a_conclusion() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
@@ -7397,8 +7665,7 @@ async fn a_why_run_reaches_done_with_a_conclusion() {
             "path": "why",
             "criteria": ["the cause of the slow sync is named"],
         }),
-    )
-    .await;
+    ).await, "why").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     assert_eq!(started["run"]["stage"], "observe", "{started}");
 
@@ -7455,7 +7722,10 @@ async fn a_why_run_reaches_done_with_a_conclusion() {
         .as_str()
         .expect("the review chat")
         .to_string();
-    assert_eq!(second_chat, review_chat, "one reviewer thread across stages");
+    assert_eq!(
+        second_chat, review_chat,
+        "one reviewer thread across stages"
+    );
     let judged = call(
         &review,
         "workflow_verdict",
@@ -7468,6 +7738,27 @@ async fn a_why_run_reaches_done_with_a_conclusion() {
     .await;
     assert_eq!(judged["run"]["stage"], "done", "{judged}");
     assert_eq!(judged["run"]["finished"], true, "{judged}");
+    // Issue #810: the investigation subgraph is structurally separated from
+    // implementation and publication, so the why run never reaches a change
+    // stage or opens a pull request.
+    let run = rig.store().get(&run_id).expect("the run");
+    assert!(
+        run.history.iter().all(|step| {
+            !matches!(
+                step.to.as_str(),
+                "implement" | "fix" | "merge-proposal" | "parity" | "restructure"
+            )
+        }),
+        "a why run never enters a change stage: {:?}",
+        run.history
+    );
+    assert!(
+        run.publications
+            .iter()
+            .all(|row| row.step != PublishStep::PullRequest),
+        "a why run opens no pull request: {:?}",
+        run.publications
+    );
 }
 
 /// Issue #419: a verdict naming an outcome its stage does not declare is
@@ -7477,7 +7768,7 @@ async fn an_undeclared_outcome_is_refused_by_name_and_nothing_moves() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
@@ -7485,8 +7776,7 @@ async fn an_undeclared_outcome_is_refused_by_name_and_nothing_moves() {
             "path": "perf",
             "criteria": ["the import runs in under 200 ms"],
         }),
-    )
-    .await;
+    ).await, "perf").await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
     call(
         &tools,
@@ -7525,22 +7815,25 @@ async fn an_undeclared_outcome_is_refused_by_name_and_nothing_moves() {
     assert!(refusal.contains("budget-met"), "{refusal}");
     let run = rig.store().get(&run_id).unwrap();
     assert_eq!(run.stage, "measure", "nothing moved");
-    assert!(run.verdicts.is_empty(), "nothing was counted: {:?}", run.verdicts);
+    assert!(
+        run.verdicts.iter().all(|verdict| verdict.stage != "measure"),
+        "nothing was counted for `measure`: {:?}",
+        run.verdicts
+    );
     assert_eq!(run.loops.get("measure-done"), None);
 
-    // A stage that declares no outcomes refuses an `outcome` outright: `review`
-    // on every path is judged with the words it always had.
+    // A word `review` does not declare is refused by name: it lists its
+    // outcomes (`trivial`, `standard`, `escalate`).
     let other_chat = rig.chat("ada-secondary").await;
     let plain_tools = rig.tools(&other_chat);
-    let plain = call(
+    let plain = route_started(&rig, call(
         &plain_tools,
         "workflow_state",
         json!({
             "action": "start",
             "criteria": ["review is judged with the words it always had"],
         }),
-    )
-    .await;
+    ).await, "feature").await;
     let plain_id = plain["run"]["id"].as_str().expect("an id").to_string();
     let handed = call(
         &plain_tools,
@@ -7549,7 +7842,11 @@ async fn an_undeclared_outcome_is_refused_by_name_and_nothing_moves() {
     )
     .await;
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
-    assert_eq!(handed["run"]["contract"]["outcomes"], json!([]), "{handed}");
+    assert_eq!(
+        handed["run"]["contract"]["outcomes"],
+        json!(["trivial", "standard", "escalate"]),
+        "{handed}"
+    );
     let plain_review = handed["run"]["threads"][1]["chatId"]
         .as_str()
         .expect("a review chat")
@@ -7566,10 +7863,14 @@ async fn an_undeclared_outcome_is_refused_by_name_and_nothing_moves() {
     )
     .await;
     assert!(refusal.contains("no-change"), "{refusal}");
-    assert!(refusal.contains("declares none"), "{refusal}");
+    assert!(refusal.contains("standard"), "{refusal}");
     let run = rig.store().get(&plain_id).unwrap();
     assert_eq!(run.stage, "review");
-    assert!(run.verdicts.is_empty(), "nothing was recorded");
+    assert!(
+        run.verdicts.iter().all(|verdict| verdict.stage != "review"),
+        "nothing was recorded for `review`: {:?}",
+        run.verdicts
+    );
 }
 
 /// Issue #419: an unknown path is refused at start by name, and a template that
@@ -7621,7 +7922,10 @@ async fn an_unknown_path_and_a_broken_one_are_refused_by_name() {
         .find(|row| row["id"] == "broken-paths")
         .unwrap_or_else(|| panic!("the broken template is reported: {listed}"));
     assert!(
-        rejected["error"].as_str().unwrap_or_default().contains("shipping"),
+        rejected["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("shipping"),
         "the reason names the undeclared stage: {rejected}"
     );
     assert!(
@@ -7658,7 +7962,7 @@ async fn a_task_started_on_a_path_walks_that_path() {
     assert!(refused_start.contains("hotfix"), "{refused_start}");
     assert!(refused_start.contains("bug-fix"), "{refused_start}");
 
-    let started = call(
+    let started = route_started(&rig, call(
         &tools,
         "start_task",
         json!({
@@ -7668,8 +7972,7 @@ async fn a_task_started_on_a_path_walks_that_path() {
             "path": "bug-fix",
             "criteria": ["the parser accepts the documented spelling"],
         }),
-    )
-    .await;
+    ).await, "bug-fix").await;
     let run = &started["run"];
     assert_eq!(run["stage"], "reproduce", "{started}");
     assert_eq!(run["path"], "bug-fix", "{started}");
@@ -7686,7 +7989,7 @@ async fn a_task_started_on_a_path_walks_that_path() {
 /// finishes on the reviewer's advance out of `review` into `done`, keeping the
 /// issue, pull request and merge steps while skipping `merge-proposal`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_tiny_run_finishes_on_the_reviewers_advance_and_merges_the_pull_request() {
+async fn a_review_decides_trivial_on_the_diff_and_merges_without_a_proposal() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
     let tools = rig.tools(&chat);
@@ -7695,26 +7998,26 @@ async fn a_tiny_run_finishes_on_the_reviewers_advance_and_merges_the_pull_reques
         "workflow_state",
         json!({
             "action": "start",
-            "path": "tiny",
             "criteria": ["the typo is fixed", "cargo test passes"],
         }),
     )
     .await;
     let run_id = started["run"]["id"].as_str().expect("an id").to_string();
-    assert_eq!(started["run"]["path"], "tiny", "{started}");
-    assert_eq!(started["run"]["stage"], "implement", "{started}");
-    assert_eq!(
-        started["run"]["pathView"]["stages"],
-        json!(["implement", "review", "fix", "done"]),
-        "{started}"
-    );
-    assert_eq!(started["run"]["nextStages"], json!(["review"]));
-    // Start still files the task's issue.
+    // Issue #810: every run enters the triage gate; no `tiny` path is named at
+    // start, and the reviewer's thread is already open at the gate.
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    assert_eq!(started["run"]["path"], json!(null), "{started}");
+    assert_eq!(started["run"]["threads"][1]["role"], "reviewer");
     assert_eq!(started["run"]["publications"][0]["step"], "publish-issue");
-    assert_eq!(started["run"]["publications"][0]["published"], true);
+    assert_eq!(started["run"]["publications"][0]["stage"], "triage");
+
+    let started = route_started(&rig, started, "feature").await;
+    assert_eq!(started["run"]["stage"], "implement", "{started}");
+    assert_eq!(started["run"]["nextStages"], json!(["review"]));
 
     // implement → review: publish-pr opens the pull request and the judged
-    // stage opens its reviewer; no merge-proposal is offered.
+    // stage opens its reviewer; the trivial/standard split is decided on the
+    // real diff here, not by a start-time path.
     let handed = call(
         &tools,
         "workflow_artifact",
@@ -7724,10 +8027,14 @@ async fn a_tiny_run_finishes_on_the_reviewers_advance_and_merges_the_pull_reques
     assert_eq!(handed["run"]["stage"], "review", "{handed}");
     assert_eq!(
         handed["run"]["nextStages"],
-        json!(["fix", "done"]),
+        json!(["done", "merge-proposal", "fix"]),
         "{handed}"
     );
-    assert_eq!(handed["run"]["contract"]["decides"], "reviewer");
+    assert_eq!(
+        handed["run"]["contract"]["outcomes"],
+        json!(["trivial", "standard", "escalate"]),
+        "{handed}"
+    );
     let rows = handed["run"]["publications"]
         .as_array()
         .expect("publications");
@@ -7777,14 +8084,15 @@ async fn a_tiny_run_finishes_on_the_reviewers_advance_and_merges_the_pull_reques
         .collect();
     assert_eq!(pushes, ["implement", "fix"], "{fixed}");
 
-    // The second verdict advances directly to done: the engine posts the review
-    // and merges the pull request on that terminal move.
+    // The reviewer sees the actual diff is genuinely trivial: `trivial` goes
+    // straight to done, posting the review and merging the pull request.
     let finished = call(
         &review,
         "workflow_verdict",
         json!({
             "verdict": "advance",
-            "reason": "the typo and its test are complete",
+            "outcome": "trivial",
+            "reason": "the actual diff is a one-line typo fix and its test",
             "inputs": ["implementation-report", "fix-report"],
         }),
     )
@@ -7816,6 +8124,319 @@ async fn a_tiny_run_finishes_on_the_reviewers_advance_and_merges_the_pull_reques
         "{merge:?}"
     );
     assert_eq!(rig.forge.merges(), ["https://github.com/acme/zeron/pull/1"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirm_review_trivial_outcome_finishes_after_the_person_approves() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the typo is fixed", "cargo test passes"],
+        }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "fixed the typo in the parser." }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let trivial = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "trivial",
+            "reason": "the actual diff is a one-line typo fix",
+        }),
+    )
+    .await;
+    assert_eq!(
+        trivial["run"]["stage"], "review",
+        "a confirm template waits for the person before done: {trivial}"
+    );
+    assert!(
+        trivial["run"]["attention"]["forPerson"] == true,
+        "the wait is the person's: {trivial}"
+    );
+    let approved = rig_verdict(&rig, &run_id, "advance", "approved").await;
+    assert_eq!(approved["run"]["stage"], "done", "{approved}");
+    let run = rig.store().get(&run_id).expect("the run");
+    assert!(
+        run.history.iter().any(|step| step.to == "done" && step.edge.as_deref() == Some("review-done")),
+        "the person's approval finishes the reviewer's trivial route: {:?}",
+        run.history
+    );
+    assert!(
+        !run.history.iter().any(|step| step.to == "merge-proposal"),
+        "the trivial change does not detour through a proposal: {:?}",
+        run.history
+    );
+    assert!(
+        run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::Merge && row.stage == "review" && row.published),
+        "the terminal review move merges the pull request: {:?}",
+        run.publications
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merged_pull_request_settles_a_confirm_trivial_review() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the typo is fixed", "cargo test passes"],
+        }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "fixed the typo in the parser." }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let trivial = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "trivial",
+            "reason": "the actual diff is a one-line typo fix",
+        }),
+    )
+    .await;
+    assert_eq!(trivial["run"]["stage"], "review", "{trivial}");
+    let url = trivial["run"]["publications"]
+        .as_array()
+        .expect("publications")
+        .iter()
+        .find(|row| row["step"] == "publish-pr")
+        .and_then(|row| row["url"].as_str())
+        .expect("the published pull request")
+        .to_string();
+    rig.forge.merge(&url);
+    let settled = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(
+        settled["run"]["stage"], "done",
+        "merging the PR is the person's word on the confirm trivial gate: {settled}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    assert!(
+        run.history
+            .iter()
+            .any(|step| step.to == "done" && step.edge.as_deref() == Some("review-done")),
+        "{:?}",
+        run.history
+    );
+    assert!(
+        !run.history.iter().any(|step| step.to == "merge-proposal"),
+        "{:?}",
+        run.history
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triage_outcome_outside_the_frozen_path_is_refused() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "feature",
+            "criteria": ["the parser change is behaviour-preserving"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    let review_chat = started["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let refusal = refused(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "visual-parity",
+            "reason": "the work is visual",
+        }),
+    )
+    .await;
+    assert!(refusal.contains("visual-parity"), "{refusal}");
+    assert!(refusal.contains("feature"), "{refusal}");
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "triage", "the run did not enter feature: {run:?}");
+    assert_eq!(run.path.as_deref(), Some("feature"));
+    assert!(run.verdicts.is_empty(), "nothing was recorded: {:?}", run.verdicts);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn triage_visual_parity_without_a_start_path_enters_parity_and_confirm() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the button matches the visual reference"],
+        }),
+    ).await, "visual-parity").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(
+        started["run"]["path"], "visual-parity",
+        "the triage outcome selects the visual-parity route: {started}"
+    );
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the button matches the reference" }),
+    )
+    .await;
+    assert_eq!(
+        handed["run"]["stage"], "parity",
+        "implementation enters the parity subgraph without a start path: {handed}"
+    );
+    let parity = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "parity-report", "content": "viewport captures match the reference" }),
+    )
+    .await;
+    assert_eq!(parity["run"]["stage"], "visual-review", "{parity}");
+    let review_chat = parity["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let visual = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "parity evidence matches" }),
+    )
+    .await;
+    assert_eq!(visual["run"]["stage"], "review", "{visual}");
+    let trivial = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "trivial",
+            "reason": "the change is genuinely trivial",
+        }),
+    )
+    .await;
+    assert_eq!(trivial["run"]["stage"], "review", "{trivial}");
+    assert!(
+        trivial["run"]["attention"]["forPerson"] == true,
+        "visual-parity keeps mergeMode confirm: {trivial}"
+    );
+    let approved = rig_verdict(&rig, &run_id, "advance", "approved").await;
+    assert_eq!(approved["run"]["stage"], "done", "{approved}");
+    let run = rig.store().get(&run_id).expect("the run");
+    assert!(run.history.iter().any(|step| step.to == "parity"));
+    assert!(
+        run.history.iter().any(|step| step.to == "done" && step.edge.as_deref() == Some("review-done")),
+        "{:?}",
+        run.history
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_review_standard_outcome_goes_through_merge_proposal() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the parser drops the deprecated flag"],
+        }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the flag is gone; tests pass." }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let standard = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "standard",
+            "reason": "the real diff changes behaviour and needs a merge proposal",
+        }),
+    )
+    .await;
+    assert_eq!(standard["run"]["stage"], "merge-proposal", "{standard}");
+    assert!(standard["run"]["nextStages"].is_array());
+    let proposed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "the change, its checks and the diff." }),
+    )
+    .await;
+    assert_eq!(proposed["run"]["stage"], "merge-proposal", "{proposed}");
+    let review_chat = proposed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let done = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal is ready" }),
+    )
+    .await;
+    assert_eq!(done["run"]["stage"], "done", "{done}");
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.loop_count("review-merge"), 1);
+    assert_eq!(run.loop_count("review-done"), 0);
+    assert!(
+        run.publications
+            .iter()
+            .any(|row| row.step == PublishStep::Merge && row.stage == "merge-proposal"),
+        "the proposal's terminal move merges: {run:?}"
+    );
 }
 
 /// Issue #653: the YAML graph extensions work together end to end — a `path`
@@ -7870,7 +8491,7 @@ transitions:
     let tools = rig.tools(&chat);
 
     // The `tiny` route's path modifier wins on `review`'s advance.
-    let tiny = call(
+    let tiny = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
@@ -7879,8 +8500,7 @@ transitions:
             "path": "tiny",
             "criteria": ["the small route finishes without a fix round"],
         }),
-    )
-    .await;
+    ).await, "feature").await;
     let tiny_id = tiny["run"]["id"].as_str().expect("a run").to_string();
     call(
         &tools,
@@ -7893,7 +8513,7 @@ transitions:
     assert_eq!(tiny_done["run"]["finished"], true, "{tiny_done}");
 
     // The `full` route falls back to its own advance edge, then loops once.
-    let full = call(
+    let full = route_started(&rig, call(
         &tools,
         "workflow_state",
         json!({
@@ -7902,8 +8522,7 @@ transitions:
             "path": "full",
             "criteria": ["the full route loops once and then ships"],
         }),
-    )
-    .await;
+    ).await, "feature").await;
     let full_id = full["run"]["id"].as_str().expect("a run").to_string();
     call(
         &tools,
@@ -7939,5 +8558,622 @@ transitions:
             .is_some_and(|note| note.contains("exhausted") && note.contains("fallback")),
         "the history row records the exhaustion fallback: {last:?}"
     );
-    assert_eq!(run.loop_count("review-fix"), 1, "the exhausted edge was not counted");
+    assert_eq!(
+        run.loop_count("review-fix"),
+        1,
+        "the exhausted edge was not counted"
+    );
+}
+
+/// Issue #745: an escalated judgment is issued as a generic, person-only
+/// approval card in the ledger (listed from the conversation), and answering
+/// it records the person's verdict through the same path as the sidebar —
+/// `judge: "person"`, the ledger's `check_move`, and the declared next step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_escalated_review_is_a_person_only_approval_card() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the criteria are checked"] }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "escalate", "reason": "the criteria contradict each other" }),
+    )
+    .await;
+
+    // The card exists in the durable ledger for the conversation, person-only,
+    // with its structured kind and workflow consumer address.
+    let card = rig
+        .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": chat }))
+        .await
+        .expect("list cards")["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["kind"] == "workflow_escalate"
+                && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str()
+        })
+        .cloned()
+        .expect("a workflow_escalate card");
+    assert_eq!(card["requiresHuman"], true, "{card}");
+    assert_eq!(card["metadata"]["consumer"]["stage"], "review", "{card}");
+    let card_chat = card["chatId"].as_str().expect("chat id").to_string();
+    let request_id = card["id"].as_str().expect("request id").to_string();
+    let question_id = card["questions"][0]["id"]
+        .as_str()
+        .expect("question id")
+        .to_string();
+
+    // A bot/MCP caller cannot resolve the person-only card.
+    let agent = zeron_rpc::memory_client(zeron_rpc::agent_service(
+        rig.core.rpc_service(),
+        chat.clone(),
+    ));
+    let refused = agent
+        .call(
+            methods::QUEUE_COMMAND,
+            json!({
+                "chatId": card_chat,
+                "command": {
+                    "kind": "respondInput",
+                    "requestId": request_id,
+                    "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+                }
+            }),
+        )
+        .await
+        .expect("queue agent answer");
+    let command_id = refused["commandId"].as_str().expect("command id");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let commands = rig
+            .core
+            .doc_host
+            .open(&card_chat)
+            .unwrap()
+            .doc()
+            .read_commands()
+            .unwrap();
+        if let Some(entry) = commands.into_iter().find(|c| c.id == command_id)
+            && entry.status != zeron_doc::SessionCommandStatus::Pending
+        {
+            assert_ne!(entry.status, zeron_doc::SessionCommandStatus::Applied);
+            let resolution = entry.resolution.unwrap_or_default();
+            assert!(resolution.contains("requires a person"), "{resolution}");
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "agent answer settled"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "review");
+
+    // The person answers through the card: recorded as the person's verdict
+    // (`judge: "person"`) and the run takes the declared advance out of review.
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": card_chat,
+            "requestId": request_id,
+            "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+        }),
+    )
+    .await
+    .expect("person answers the card");
+    rig.wait_for("the run to take the person's verdict", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage != "review")
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    let person = run
+        .verdicts
+        .iter()
+        .rev()
+        .find(|v| v.is_person())
+        .expect("the person's verdict on the ledger");
+    assert_eq!(person.stage, "review");
+    assert_eq!(person.verdict, zeron_proto::Verdict::Advance);
+    let row = rig
+        .core
+        .doc_host
+        .input_ledger()
+        .unwrap()
+        .get(&request_id, chrono::Utc::now().timestamp_millis())
+        .unwrap()
+        .expect("the card row");
+    assert_eq!(row.status, zeron_proto::InputRequestStatus::Approved);
+    assert_eq!(
+        row.answered_by.as_ref().map(|a| a.kind.as_str()),
+        Some("human")
+    );
+    assert!(
+        rig.core
+            .doc_host
+            .open(&card_chat)
+            .unwrap()
+            .doc()
+            .read_entries()
+            .unwrap()
+            .iter()
+            .flat_map(|e| e.parts.clone())
+            .any(|p| matches!(
+                p,
+                zeron_doc::MessagePart::Input { request_id: rid, resolved: true, .. }
+                    if rid == request_id
+            )),
+        "the transcript card is resolved with the ledger"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triage_escalation_card_answer_moves_the_run() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the task is routed into a subgraph"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    let review_chat = started["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "escalate",
+            "outcome": "escalate",
+            "reason": "the triage needs the person to decide",
+        }),
+    )
+    .await;
+    let card = rig
+        .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": chat }))
+        .await
+        .expect("list cards")["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["kind"] == "workflow_escalate"
+                && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str()
+        })
+        .cloned()
+        .expect("a workflow_escalate card on triage");
+    let card_chat = card["chatId"].as_str().expect("chat id").to_string();
+    let request_id = card["id"].as_str().expect("request id").to_string();
+    let question_id = card["questions"][0]["id"]
+        .as_str()
+        .expect("question id")
+        .to_string();
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": card_chat,
+            "requestId": request_id,
+            "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+        }),
+    )
+    .await
+    .expect("person answers the triage escalation card");
+    rig.wait_for("the run to leave triage", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage != "triage")
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "implement", "{run:?}");
+    assert_eq!(run.path.as_deref(), Some("feature"), "{run:?}");
+    let person = run
+        .verdicts
+        .iter()
+        .rev()
+        .find(|verdict| verdict.is_person())
+        .expect("the person's verdict");
+    assert_eq!(person.outcome.as_deref(), Some("feature"), "{person:?}");
+}
+
+/// Issue #745: a `confirm` workflow's last gate is also a generic approval
+/// card; approving it records the person's verdict and drives the same merge
+/// step the sidebar's `RecordWorkflowVerdict` does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_confirm_gate_is_an_approval_card_that_merges_and_finishes() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the approved proposal is merged"] }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change, in full" }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the change meets the criteria" }),
+    )
+    .await;
+    let proposing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "merge-proposal", "content": "merge the change" }),
+    )
+    .await;
+    assert_eq!(proposing["run"]["stage"], "merge-proposal", "{proposing}");
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the proposal matches what was reviewed" }),
+    )
+    .await;
+    assert_eq!(certified["run"]["stage"], "merge-proposal", "{certified}");
+
+    let card = rig
+        .rpc(methods::LIST_INPUT_REQUESTS, json!({ "chatId": chat }))
+        .await
+        .expect("list cards")["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| {
+            r["kind"] == "workflow_confirm"
+                && r["metadata"]["consumer"]["workflowRunId"] == run_id.as_str()
+        })
+        .cloned()
+        .expect("a workflow_confirm card");
+    assert_eq!(card["requiresHuman"], true, "{card}");
+    assert_eq!(
+        card["metadata"]["consumer"]["stage"], "merge-proposal",
+        "{card}"
+    );
+    let card_chat = card["chatId"].as_str().expect("chat id").to_string();
+    let request_id = card["id"].as_str().expect("request id").to_string();
+    let question_id = card["questions"][0]["id"]
+        .as_str()
+        .expect("question id")
+        .to_string();
+
+    let before = rig.forge.requests().len();
+    rig.rpc(
+        methods::RESPOND_INPUT,
+        json!({
+            "chatId": card_chat,
+            "requestId": request_id,
+            "answers": [{ "questionId": question_id, "labels": ["Yes"] }]
+        }),
+    )
+    .await
+    .expect("person approves the confirm card");
+    rig.wait_for("the confirm to merge and finish", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage == "done")
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "done");
+    let person = run
+        .verdicts
+        .iter()
+        .rev()
+        .find(|v| v.is_person())
+        .expect("a person verdict");
+    assert_eq!(person.stage, "merge-proposal");
+    assert_eq!(person.verdict, zeron_proto::Verdict::Advance);
+    assert!(
+        rig.forge
+            .merges()
+            .iter()
+            .any(|url| url.ends_with("/pull/1")),
+        "the person's approval drove the merge step: {:?}",
+        rig.forge.merges()
+    );
+    assert!(rig.forge.requests().len() > before);
+    let row = rig
+        .core
+        .doc_host
+        .input_ledger()
+        .unwrap()
+        .get(&request_id, chrono::Utc::now().timestamp_millis())
+        .unwrap()
+        .expect("the card row");
+    assert_eq!(row.status, zeron_proto::InputRequestStatus::Approved);
+    assert_eq!(
+        row.answered_by.as_ref().map(|a| a.kind.as_str()),
+        Some("human")
+    );
+}
+
+/// Issue #784: a path's `mergeMode` overrides the template's in end-to-end
+/// workflow RPC — an `auto` path finishes on the reviewer's verdict while a
+/// `confirm` path waits for the person even on an `auto` template.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_paths_merge_mode_overrides_the_templates_end_to_end() {
+    const PATH_MODE_YAML: &str = "\
+title: Path Mode
+entry: draft
+terminal: shipped
+mergeMode: auto
+stages: [draft, review, shipped]
+paths:
+  - name: quick
+    entry: draft
+    stages: [draft, review, shipped]
+  - name: careful
+    entry: draft
+    stages: [draft, review, shipped]
+    mergeMode: confirm
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+loops:
+  - edge: draft-review
+  - edge: review-shipped
+transitions:
+  - { from: draft, on: deliverables, to: review, edge: draft-review }
+  - { from: review, on: advance, to: shipped, edge: review-shipped }
+";
+
+    // The `quick` path inherits `auto`: the reviewer's advance finishes it.
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "path-mode", PATH_MODE_YAML, "# Path Mode\n");
+    let tools = rig.tools(&chat);
+    let quick = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "path-mode",
+            "path": "quick",
+            "criteria": ["the quick path finishes on the review"],
+        }),
+    ).await, "feature").await;
+    assert_eq!(quick["run"]["contract"]["decides"], json!(null), "{quick}");
+    let quick_id = quick["run"]["id"].as_str().expect("an id").to_string();
+    let reviewing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    assert_eq!(reviewing["run"]["stage"], "review", "{reviewing}");
+    assert_eq!(
+        reviewing["run"]["contract"]["decides"], "reviewer",
+        "the quick path finishes on the reviewer: {reviewing}"
+    );
+    assert!(
+        reviewing["run"]["pathView"].get("mergeMode").is_none(),
+        "an unset path inherits the template's mode: {reviewing}"
+    );
+    let opened = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": quick_id }))
+        .await
+        .expect("open the quick review");
+    let quick_review_chat = opened["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let quick_review = review_tools(&rig, &quick_review_chat, &quick_id);
+    let shipped = call(
+        &quick_review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the draft meets the criteria" }),
+    )
+    .await;
+    assert_eq!(shipped["run"]["stage"], "shipped", "{shipped}");
+    assert_eq!(shipped["run"]["finished"], true, "{shipped}");
+
+    // The `careful` path overrides the template to `confirm`: the reviewer's
+    // advance certifies the stage and the person's own word finishes it.
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "path-mode", PATH_MODE_YAML, "# Path Mode\n");
+    let tools = rig.tools(&chat);
+    let careful = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "path-mode",
+            "path": "careful",
+            "criteria": ["the careful path waits for the person"],
+        }),
+    ).await, "feature").await;
+    assert_eq!(
+        careful["run"]["template"]["paths"][1]["mergeMode"], "confirm",
+        "{careful}"
+    );
+    let careful_id = careful["run"]["id"].as_str().expect("an id").to_string();
+    let reviewing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    assert_eq!(reviewing["run"]["stage"], "review", "{reviewing}");
+    assert_eq!(
+        reviewing["run"]["contract"]["decides"], "person",
+        "the careful path waits for the person: {reviewing}"
+    );
+    assert_eq!(
+        reviewing["run"]["pathView"]["mergeMode"], "confirm",
+        "{reviewing}"
+    );
+    let opened = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": careful_id }))
+        .await
+        .expect("open the careful review");
+    let review_chat = opened["thread"]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &careful_id);
+    let certified = call(
+        &review,
+        "workflow_verdict",
+        json!({ "verdict": "advance", "reason": "the draft meets the criteria" }),
+    )
+    .await;
+    assert_eq!(
+        certified["run"]["stage"], "review",
+        "the path's confirm gate keeps it here: {certified}"
+    );
+    let refused_move = refused(&tools, "advance", json!({ "stage": "shipped" })).await;
+    assert!(refused_move.contains("confirm"), "{refused_move}");
+    assert!(refused_move.contains("person"), "{refused_move}");
+
+    rig_verdict(&rig, &careful_id, "advance", "ship it").await;
+    rig.wait_for("the careful path to finish on the person's word", |rig| {
+        rig.store()
+            .get(&careful_id)
+            .is_some_and(|run| run.stage == "shipped")
+    })
+    .await;
+    let run = rig.store().get(&careful_id).expect("the run");
+    assert_eq!(run.stage, "shipped");
+    assert!(run.verdicts.iter().any(|verdict| verdict.is_person()));
+}
+
+/// Issue #784: a manual `advance` through the workflow RPC cannot jump to a
+/// stage the declared transitions do not allow on the run's path, while a
+/// declared path-modified transition is still taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manual_advance_cannot_jump_to_an_undeclared_path_transition() {
+    const STRICT_YAML: &str = "\
+title: Strict
+entry: draft
+terminal: shipped
+mergeMode: auto
+stages: [draft, review, fix, shipped]
+paths:
+  - name: full
+    entry: draft
+    stages: [draft, review, fix, shipped]
+  - name: tiny
+    entry: draft
+    stages: [draft, review, fix, shipped]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: review
+    judged: true
+  - stage: fix
+    produces: [fix-report]
+loops:
+  - edge: draft-review
+  - edge: review-shipped
+  - edge: review-fix
+  - edge: fix-shipped
+transitions:
+  - { from: draft, on: deliverables, to: review, edge: draft-review }
+  - { from: review, on: advance, to: shipped, edge: review-shipped }
+  - { from: review, on: advance, to: fix, edge: review-fix, path: tiny }
+  - { from: fix, on: deliverables, to: shipped, edge: fix-shipped }
+";
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "strict", STRICT_YAML, "# Strict\n");
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "strict",
+            "path": "tiny",
+            "criteria": ["only declared path-aware transitions move the run"],
+        }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+
+    // `fix` is in the tiny path's stage set, but `draft` declares no transition
+    // to it; the hand advance is refused before anything moves.
+    let refusal = refused(&tools, "advance", json!({ "stage": "fix" })).await;
+    assert!(refusal.contains("declared transition"), "{refusal}");
+    assert!(
+        refusal.contains("fix") && refusal.contains("draft"),
+        "{refusal}"
+    );
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "draft");
+
+    let reviewing = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    assert_eq!(reviewing["run"]["stage"], "review", "{reviewing}");
+    // The tiny path's `review -> fix` modifier replaces the unqualified
+    // `review -> shipped`, so `shipped` is not a declared move on this path
+    // even though both stages are in the path's stage set.
+    let refusal = refused(
+        &tools,
+        "advance",
+        json!({ "stage": "shipped", "edge": "review-shipped" }),
+    )
+    .await;
+    assert!(refusal.contains("declared transition"), "{refusal}");
+    assert!(refusal.contains("fix"), "{refusal}");
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "review");
+
+    // The declared tiny transition still moves it: the reviewer's advance takes
+    // `review -> fix` on `review-fix`.
+    rig_verdict(&rig, &run_id, "advance", "fix the finding").await;
+    rig.wait_for("the declared tiny advance to fix", |rig| {
+        rig.store()
+            .get(&run_id)
+            .is_some_and(|run| run.stage == "fix")
+    })
+    .await;
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "fix");
+    assert_eq!(run.loop_count("review-fix"), 1);
 }

@@ -105,7 +105,7 @@ Two persistent doc kinds. When sync is enabled, session docs ride the `chat2` ro
 
 1. **Session doc** (per chat) — the transcript + durable command queue (`crates/doc`): `meta` map, `messages` list (parts as list-of-maps with **LoroText bodies** — the measured 1.03× oplog shape; never LWW value rewrites), `commands` list with ledger rules 1–3 (append-only per-device entries; host-only outcomes; dedupe/TTL/supersede evaluation). Continuation splitting at 256 KB, render-only tool parts (full inputs stay in the host's local run journal), tail/diff sidecars. Constants: `STREAM_COMMIT_MS=120`, `DO_FLUSH_MS=5s`, compaction at 8 MB, retain 30 d, tail 64.
 
-2. **Workspace registry doc** (per profile) — the `registry1` snapshot stores spaces (`id`, `deviceId`, `path`, `name?`, `gitDetected`, `checkoutId`, `repositoryId`, `createdByChatId?` — the chat whose agent registered it, ADR 0057), the chats index (`id`, `deviceId`, `title`, `archived`, `cwd`, `branch`, `checkoutId`, `spaceId`, `lastSeenAt`, `unreadCount`, `lastMessagePreview/At`, `titleAuto`, `config`), devices, session-status rows, and checkout-diff summary pointers. A space is a device+folder pair in the active profile; the owning device's `SpacesSync` stamps git presence so branch pickers and the diff sidebar can gate without another RPC, plus a repository identity (the trunk's root commit, so renames, transfers, and remote spellings don't split a repository; a shallow or empty history falls back to the normalized origin remote, then a device-scoped common-git-dir hash) that groups clones and worktrees of one repository in the sidebar's project mode. Local scope keeps the registry entirely in its profile store. Synced and development scopes join `/registry/{orgId}/ws`, backed by the private per-user room `reg1/{orgId}/{userId}`; rows are never visible to every member of an organization.
+2. **Workspace registry doc** (per profile) — the `registry1` snapshot stores spaces (`id`, `deviceId`, `path`, `name?`, `gitDetected`, `checkoutId`, `repositoryId`, `createdByChatId?` — the chat whose agent registered it, ADR 0057), the chats index (`id`, `deviceId`, `title`, `summary`, `archived`, `cwd`, `branch`, `checkoutId`, `spaceId`, `lastSeenAt`, `unreadCount`, `lastMessagePreview/At`, `titleAuto`, `config`), devices, session-status rows, and checkout-diff summary pointers. A space is a device+folder pair in the active profile; the owning device's `SpacesSync` stamps git presence so branch pickers and the diff sidebar can gate without another RPC, plus a repository identity (the trunk's root commit, so renames, transfers, and remote spellings don't split a repository; a shallow or empty history falls back to the normalized origin remote, then a device-scoped common-git-dir hash) that groups clones and worktrees of one repository in the sidebar's project mode. Local scope keeps the registry entirely in its profile store. Synced and development scopes join `/registry/{orgId}/ws`, backed by the private per-user room `reg1/{orgId}/{userId}`; rows are never visible to every member of an organization.
 
    Writer discipline: each device writes its own device and session-status rows, rows for chats it hosts, and git stamps for spaces it owns. Creates, renames, archives, and seen marks are LWW sets accepted from any device. `deleteSpace` tombstones the space and every chat/session row in it in one commit. Presence uses ephemeral room frames rather than durable heartbeat writes.
 
@@ -695,6 +695,36 @@ end the list keeps following the new row. Scrolled up in the history, the
 reader's place and reading anchor stay put and `Jump to latest` is the way
 down. An ordinary chat — the person's own, or a thread a bot started (issue
 #33) — is a command and its reply, and keeps the glide.
+
+### A chat without a bot is a plain workspace session (ADR 0089)
+
+`Chat.bot_id = None` is a **plain workspace session**, positively: it uses only
+its workspace (a project `Space`, its own projectless scratch folder, or a
+legacy `~`) and its `ChatConfig` (harness / model / effort / access) and
+inherits no bot home, `BOTS.md`, `MEMORY.md` / `memory/`, identity, subbot/role,
+thread/task/automation/workflow ledger, or bot mail/mention authority. It is
+never implicitly attached to a bot and reads no bot's memory. Rows written
+before bots existed read as plain sessions without a rewrite.
+
+The workspace layer is shared by plain sessions and bot chats: `Space` (device +
+folder), `spaceId` / `checkoutId`, repository-identity project grouping, folder
+selection and cwd classification/resolution (`projectless::ChatCwd` and
+`repos::resolve_chat_cwd`), checkout resolution, and the basic chat-row
+projection (title, preview, unread/seen, status, sleep, archive, places,
+device/workspace metadata). The bot overlay adds only bot ownership and kind
+(`bot_id` / `bot_chat_kind` / `subbot_id`), the bot home and its cwd, prompt
+and memory/instructions loading and recovery, subbot/role resolution, the bot
+ledgers, and `BotProject` links.
+
+"Project" in the sidebar and workspace view is a `Space` or a group of `Space`
+rows sharing a repository identity. `BotProject {spaceId, role?, linkedAt}` is
+only a `Bot` row's link to one of those `Space` rows — never a second checkout
+model, and a bot's home is not a project. Features a plain session does not have
+are stated rather than silently missing: `workflow_state` is offered in every
+chat and tells a plain chat where a workflow lives (issue #299), and
+`describe_tool` names the context where omitted tools appear. Views expose the
+classification through `SessionRow::is_plain_session`; UI splits such as #748
+build on it.
 
 ### A bot's working folder is its home (ADR 0012)
 

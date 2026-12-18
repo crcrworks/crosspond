@@ -60,6 +60,9 @@ local People = require("@self/people")
 local EditorMenu = require("@self/editor_menu")
 -- A bot's row (the bots' section at its top: ds/bot_row).
 local BotRow = require("@self/bot_row")
+-- The device switcher menu at the foot (issue #812): the app hands it the
+-- paired hosts and their actions (the default ds's own module, inherited).
+local DevicesMenu = require("@self/devices_menu")
 
 export type Session = {
 	id: string,
@@ -206,6 +209,9 @@ export type Props = {
 	-- open (the row shows chosen).
 	on_user: (() -> ())?,
 	user_open: (() -> boolean)?,
+	-- The device switcher at the foot (issue #812): a click on the foot row
+	-- opens this menu of paired hosts instead of `on_user`.
+	device_menu: DevicesMenu.Props?,
 	-- Settings, its button beside you: a toggle (open, it closes them), on
 	-- while they're open.
 	on_settings: (() -> ())?,
@@ -4492,10 +4498,26 @@ fn layer(input:LayerInput)->vec4<f32> {
 		local function name(): string
 			return who().name
 		end
+		local devices = props.device_menu
+		local devices_open = if devices then ui.use_state(false) else nil
+		local function toggle_devices()
+			if not devices or not devices_open then
+				return
+			end
+			local opening = not devices_open:peek()
+			devices_open:toggle()
+			if opening and devices.on_open then
+				devices.on_open()
+			end
+		end
 		local you = row {
 			name = name,
-			on_click = props.on_user,
-			selected = props.user_open,
+			on_click = if devices then toggle_devices else props.on_user,
+			selected = if devices
+				then function(): boolean
+					return devices_open:get()
+				end
+				else props.user_open,
 			-- (Room for settings' button beside it, and the list's gap.)
 			less = if props.on_settings then SLOT + ((ui.theme.get("zeron.list.gap") :: number?) or 2) else nil,
 			-- Your avatar: a gradient of your own, from your id (another
@@ -4516,6 +4538,9 @@ fn layer(input:LayerInput)->vec4<f32> {
 			end),
 			words = line(label(name, nil, "$font.weight.medium")),
 		}
+		if devices and devices_open then
+			you = DevicesMenu.menu(devices, devices_open, you)
+		end
 		if props.on_settings then
 			local on = ui.use_state(props.settings_open ~= nil and props.settings_open())
 			if props.settings_open then

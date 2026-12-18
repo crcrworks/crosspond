@@ -11,7 +11,7 @@
 //!     devices = { { id, name, platform, here, online, seen? (while away), version? } },
 //!     projects = { { id, name, device, path, git, github?, repository?, created?,
 //!                    icon? = { emoji?, image?, hue? } } },
-//!     chats = { { id, title, project?, device, branch?, cwd?, status?,
+//!     chats = { { id, title, summary?, project?, device, branch?, cwd?, status?,
 //!                 updated, created, harness?, agent?, model?,
 //!                 running_subagents, side_chats, working_side_chats } },
 //!     children = { [parent id] = { { id, parent, title, device, status?,
@@ -19,7 +19,7 @@
 //!                 side chats, newest first; `child_kind` "subagent" or
 //!                 "side" for one a Crosspond chat started, none for the person's),
 //!     places = { pinned = { id }, sections = { { id, name, sessions = { id },
-//!                collapsed } } },
+//!                collapsed } }, bots = { id } },
 //!     archived = { chat, … } (as `chats`, the most recently moved first),
 //!     places_ready,
 //!     connection = "unsaved" | "offline" | "reconnecting" | nil }
@@ -39,23 +39,25 @@
 //!                                  none: the account's default),
 //!                                  `{ id, cwd }`, or why not in words)
 //!   sessions.bot_threads({ chat })  the threads a bot started from `chat`
-//!                                  (`ListBotThreads`): its strip of running
-//!                                  children, and its archive; read again as
-//!                                  the chat moves (`ui/account/bot_threads`)
+//!                                  (`ListBotThreads`, on the chat's device):
+//!                                  its strip of running children, and its
+//!                                  archive; read again as the chat moves
+//!                                  (`ui/account/bot_threads`)
 //!   sessions.tasks({ chat })        the units of work the conversation holds
-//!                                  (`ListTasks`): each with its threads, its
-//!                                  status, a workflow task's stage and the run
-//!                                  it walks — where the pane reads a `confirm`
-//!                                  workflow's merge proposal and asks the
-//!                                  person for their word (issue #341); read
-//!                                  again as the conversation moves
-//!                                  (`ui/account/tasks`)
-//!   sessions.workflow_verdict({ run, verdict, reason })
+//!                                  (`ListTasks`, on the chat's device): each
+//!                                  with its threads, its status, a workflow
+//!                                  task's stage and the run it walks — where
+//!                                  the pane reads a `confirm` workflow's merge
+//!                                  proposal and asks the person for their word
+//!                                  (issue #341); read again as the conversation
+//!                                  moves (`ui/account/tasks`)
+//!   sessions.workflow_verdict({ run, verdict, reason, chat? })
 //!                                  the person's own judgment of the stage a run
-//!                                  is in (`RecordWorkflowVerdict`, recorded as
-//!                                  `judge: "person"`): `advance` finishes the
-//!                                  task, `loopBack` asks for another round,
-//!                                  `escalate` leaves it undecided (ADR 0058)
+//!                                  is in (`RecordWorkflowVerdict`, on the
+//!                                  chat's device, recorded as `judge: "person"`):
+//!                                  `advance` finishes the task, `loopBack` asks
+//!                                  for another round, `escalate` leaves it
+//!                                  undecided (ADR 0058)
 //!   sessions.fork({ source, parent?, id? })  a side chat starting as a copy of
 //!                                  `source` (`ForkSideChat`): its id, or the
 //!                                  engine's words for why not
@@ -78,11 +80,11 @@
 //!   sessions.seen(id) (an action)  its finished state seen, on every device
 //!   sessions.mark_unread(id, message) (an action)  mark a chat unread from a
 //!                         transcript message, on every device
-//!   sessions.places({ pinned, sections }) (an action)
-//!                                  where sessions should be put by hand, as
-//!                                  the sidebar now has them: the changes
-//!                                  from what the engine has go to it one at
-//!                                  a time, in order (a later drop never
+//!   sessions.places({ pinned, sections, bots }) (an action)
+//!                                  where sessions and bots should be put by
+//!                                  hand, as the sidebar now has them: the
+//!                                  changes from what the engine has go to it
+//!                                  one at a time, in order (a later drop never
 //!                                  overtakes an earlier one)
 //!   sessions.rename_project({ id, name })
 //!   sessions.set_project_icon({ id, emoji?, image?, hue? })
@@ -137,6 +139,7 @@ struct Section {
 struct Places {
     pinned: Vec<String>,
     sections: Vec<Section>,
+    bots: Vec<String>,
 }
 
 #[derive(Default)]
@@ -246,6 +249,9 @@ struct RowWith {
     /// Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
     /// `+` opens instead of making another empty one (issue #212).
     empty: bool,
+    /// The chat's short 1-2 sentence summary, when the auto-titler has written
+    /// one (issue #796): shown on the sidebar's hover card.
+    summary: Option<String>,
 }
 
 /// A session row's finished turn, and whether the row is fresh: written in
@@ -657,7 +663,7 @@ impl Layout {
             }
             let place = place_of(c);
             if let Place::Child(parent) = &place {
-                child_row(rows, c, id, parent, live(id), at);
+                child_row(rows, c, id, parent, live(id), at, known, bot_homes);
                 let i = *layout.parent_at.entry(parent.clone()).or_insert_with(|| {
                     layout.parents.push(parent.clone());
                     layout.kids.push(Kids {
@@ -765,6 +771,8 @@ fn child_row(
     parent: &str,
     session: Option<&Session>,
     at: chrono::DateTime<chrono::Utc>,
+    known: &HashSet<&str>,
+    bot_homes: &[String],
 ) {
     let status = status_of(
         rows.get(id).map_or_else(|| seen_marks(c), |row| row.marks),
@@ -789,6 +797,7 @@ fn child_row(
         turn: None,
         // (A child is made to be briefed: nothing empty about it.)
         empty: false,
+        summary: None,
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -817,6 +826,22 @@ fn child_row(
         (
             "device",
             Value::from(c["deviceId"].as_str().unwrap_or_default()),
+        ),
+        // A thread's worktree is a real checkout: its branch and folder let
+        // its pull request and checks be watched where it lives (issue #787).
+        (
+            "project",
+            c["spaceId"]
+                .as_str()
+                .filter(|space| known.contains(space))
+                .map_or(Value::Nil, Value::from),
+        ),
+        ("branch", opt(c["branch"].as_str())),
+        ("source_branch", opt(c["sourceContext"]["branch"].as_str())),
+        (
+            "cwd",
+            resolved_cwd(c["cwd"].as_str(), bot_homes.iter().map(String::as_str))
+                .map_or(Value::Nil, |cwd| Value::from(cwd.as_str())),
         ),
         ("status", status.map_or(Value::Nil, Value::from)),
         ("updated", Value::from(updated as f64)),
@@ -1060,6 +1085,11 @@ fn top_row(
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
         empty: c["lastMessageAt"].is_null(),
+        summary: c["summary"]
+            .as_str()
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty())
+            .map(str::to_owned),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -1073,6 +1103,12 @@ fn top_row(
     let value = Value::record([
         ("id", Value::from(id)),
         ("title", Value::from(chat_title(c["title"].as_str()))),
+        // (The short summary the auto-titler writes beside the title; absent
+        // until it has, so an older engine's rows stay as they were.)
+        (
+            "summary",
+            with.summary.as_deref().map_or(Value::Nil, Value::from),
+        ),
         // (The bot its row is badged with: a chat the person talks to the
         // bot in and a thread it started both carry its id — ADR 0009.)
         ("bot", opt(c["botId"].as_str())),
@@ -1567,12 +1603,30 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // ADR 0015), and what its archive lists afterwards. Read on demand (a
     // chat opened, its turn moving), never polled: the engine's rows settle
     // as the children do.
+    let a = s.clone();
     host.async_action("sessions.bot_threads", move |args| {
+        let a = a.clone();
         async move {
             let chat = args.field("chat").map(text).unwrap_or_default();
-            let answer = engine::get()
-                .call("ListBotThreads", json!({ "chatId": chat }))
-                .await?;
+            let bot = args.field("bot").map(text).unwrap_or_default();
+            let mut params = json!({ "chatId": chat });
+            match ledger_target(&a.chats.borrow(), &a.bots.borrow(), &chat, &bot) {
+                LedgerTarget::Device(device) => {
+                    params["targetDeviceId"] = Json::from(device);
+                }
+                // The chat/bot row that names this conversation's device has
+                // not arrived yet: a local read would answer empty and the
+                // store would cache that for this stamp. Say "not yet" so it
+                // reads again once the row is here.
+                LedgerTarget::Unknown => {
+                    return Ok(Value::record([
+                        ("threads", Value::List(Vec::new().into())),
+                        ("pending", Value::Bool(true)),
+                    ]));
+                }
+                LedgerTarget::Here => {}
+            }
+            let answer = engine::get().call("ListBotThreads", params).await?;
             let threads: Vec<Value> = answer["threads"]
                 .as_array()
                 .into_iter()
@@ -1588,7 +1642,9 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // engine filters by the collaboration's own chat, so the host conversation
     // is filtered here. Read on demand (a chat opened, its rows moving), never
     // polled: a closed thread's row keeps its place in the ledger.
+    let a = s.clone();
     host.async_action("sessions.collaborations", move |args| {
+        let a = a.clone();
         async move {
             let chat = args.field("chat").map(text).unwrap_or_default();
             if chat.is_empty() {
@@ -1597,7 +1653,14 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                     Value::List(Vec::new().into()),
                 )]));
             }
-            let answer = engine::get().call("ListCollaborations", json!({})).await?;
+            let bot = args.field("bot").map(text).unwrap_or_default();
+            let mut params = json!({});
+            if let Some(device) =
+                target_device(&a.chats.borrow(), &a.bots.borrow(), &chat, &bot)
+            {
+                params["targetDeviceId"] = Json::from(device);
+            }
+            let answer = engine::get().call("ListCollaborations", params).await?;
             let secs = |at: &serde_json::Value| {
                 Value::from(
                     at.as_str()
@@ -1707,15 +1770,22 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // whether it is still owed (issue #117). Read on demand (the conversation
     // shown, its threads moving), never polled: the engine's rows move as the
     // work does.
+    let a = s.clone();
     host.async_action("sessions.tasks", move |args| {
+        let a = a.clone();
         async move {
             let chat = args.field("chat").map(text).unwrap_or_default();
             if chat.is_empty() {
                 return Ok(Value::record([("tasks", Value::List(Vec::new().into()))]));
             }
-            let answer = engine::get()
-                .call("ListTasks", json!({ "chatId": chat }))
-                .await?;
+            let bot = args.field("bot").map(text).unwrap_or_default();
+            let mut params = json!({ "chatId": chat });
+            if let Some(device) =
+                target_device(&a.chats.borrow(), &a.bots.borrow(), &chat, &bot)
+            {
+                params["targetDeviceId"] = Json::from(device);
+            }
+            let answer = engine::get().call("ListTasks", params).await?;
             let secs = |at: &serde_json::Value| {
                 Value::from(
                     at.as_str()
@@ -1805,14 +1875,24 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
     // The task's own status is not written here: the engine follows the run
     // it walks (issue #339), so the step the verdict lets it take closes the
     // task, and a second write from the app would argue with that reading.
-    host.async_action("sessions.workflow_verdict", move |args| async move {
+    let a = s.clone();
+    host.async_action("sessions.workflow_verdict", move |args| {
+        let a = a.clone();
+        async move {
             let run = args.field("run").map(text).unwrap_or_default();
             let verdict = args.field("verdict").map(text).unwrap_or_default();
             let reason = args.field("reason").map(text).unwrap_or_default();
             if run.is_empty() {
                 return Err("a verdict names the run it is about".to_string());
             }
-            let params = json!({ "run": run, "verdict": verdict, "reason": reason });
+            let chat = args.field("chat").map(text).unwrap_or_default();
+            let bot = args.field("bot").map(text).unwrap_or_default();
+            let mut params = json!({ "run": run, "verdict": verdict, "reason": reason });
+            if let Some(device) =
+                target_device(&a.chats.borrow(), &a.bots.borrow(), &chat, &bot)
+            {
+                params["targetDeviceId"] = Json::from(device);
+            }
             let answer = engine::get().call("RecordWorkflowVerdict", params).await?;
             Ok(Value::record([
             (
@@ -1824,6 +1904,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                 Value::from(answer["run"]["finished"].as_bool().unwrap_or(false)),
             ),
             ]))
+        }
     });
     // The reply expectations this conversation is holding (`ListReply
     // Expectations`, issue #79): the questions its bot asked other bots and
@@ -2646,6 +2727,7 @@ impl Sessions {
                 Value::record([
                     ("pinned", ids(&places.pinned)),
                     ("sections", Value::List(sections.into())),
+                    ("bots", ids(&places.bots)),
                 ]),
             ),
             ("places_ready", Value::Bool(self.places_ready.get())),
@@ -2811,7 +2893,7 @@ impl Sessions {
             let Some(c) = entry(id, &mut index) else {
                 continue;
             };
-            child_row(&mut rows, c, id, parent, live(id), at);
+            child_row(&mut rows, c, id, parent, live(id), at, known, &bot_homes);
             if !parents.contains(parent) {
                 parents.push(parent.clone());
             }
@@ -3249,6 +3331,48 @@ fn where_parent_is(chats: &Json, parent: &str) -> Option<Json> {
     Some(out)
 }
 
+/// Where a conversation-ledger read should run: the device its chat or bot
+/// row carries, or `Here` when the call names neither (nothing to look up).
+/// `Unknown` means the rows that would name a device have not arrived yet.
+#[derive(PartialEq, Debug)]
+enum LedgerTarget {
+    Here,
+    Device(String),
+    Unknown,
+}
+
+fn ledger_target(chats: &Json, bots: &Json, chat: &str, bot: &str) -> LedgerTarget {
+    match target_device(chats, bots, chat, bot) {
+        Some(device) => LedgerTarget::Device(device),
+        None if chat.trim().is_empty() && bot.trim().is_empty() => LedgerTarget::Here,
+        None => LedgerTarget::Unknown,
+    }
+}
+
+/// The device a conversation's ledgers live on: its chat row's `deviceId`, or
+/// the bot's when the call named a bot (or the chat row has not arrived yet).
+/// `None` when neither is known, leaving the call on this device.
+fn target_device(chats: &Json, bots: &Json, chat: &str, bot: &str) -> Option<String> {
+    let lookup = |rows: &Json, key: &str, id: &str| -> Option<String> {
+        rows.as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row[key].as_str() == Some(id))
+            .and_then(|row| row["deviceId"].as_str())
+            .filter(|device| !device.is_empty())
+            .map(str::to_owned)
+    };
+    if !chat.is_empty()
+        && let Some(device) = lookup(chats, "id", chat)
+    {
+        return Some(device);
+    }
+    if !bot.is_empty() {
+        return lookup(bots, "id", bot);
+    }
+    None
+}
+
 /// `ForkSideChat`'s params: the copy `id` of `source`, under `parent` (the
 /// source by default), made on the source's device.
 fn fork_params(chats: &Json, id: &str, source: &str, parent: Option<&str>) -> Json {
@@ -3551,6 +3675,7 @@ fn places_of_json(value: &Json) -> Places {
                 })
             })
             .collect(),
+        bots: ids(&value["botOrder"]),
     }
 }
 
@@ -3574,6 +3699,7 @@ fn places_of_value(value: &Value) -> Places {
             })
             .filter(|s| !s.id.is_empty())
             .collect(),
+        bots: ids(value.field("bots")),
     }
 }
 
@@ -3715,6 +3841,10 @@ fn changes(from: &Places, to: &Places) -> Vec<Json> {
         };
         out.push(json!({ "action": action, "sessionId": id, "after": after, "before": before }));
         put(&mut sim.pinned, id, after.as_deref(), before.as_deref());
+    }
+    if sim.bots != to.bots {
+        out.push(json!({ "action": "botOrder", "botIds": &to.bots }));
+        sim.bots = to.bots.clone();
     }
     out
 }
@@ -4436,7 +4566,40 @@ mod tests {
                     collapsed: false,
                 })
                 .collect(),
+            bots: Vec::new(),
         }
+    }
+
+    #[test]
+    fn places_carry_the_shared_bot_order_to_and_from_the_engine() {
+        let wire = json!({
+            "pinnedSessionIds": [],
+            "sections": [],
+            "botOrder": ["bot-umi", "bot-sora"],
+        });
+        assert_eq!(places_of_json(&wire).bots, ["bot-umi", "bot-sora"]);
+        let from_scripts = Value::from_json(
+            r#"{"pinned":[],"sections":[],"bots":["bot-umi","bot-sora"]}"#,
+        )
+        .expect("places json");
+        let places = places_of_value(&from_scripts);
+        assert_eq!(places.bots, ["bot-umi", "bot-sora"]);
+    }
+
+    #[test]
+    fn bot_order_change_is_one_sidebar_change() {
+        let from = places(&["a"], &[]);
+        let mut to = places(&["a"], &[]);
+        to.bots = vec!["bot-umi".into(), "bot-sora".into()];
+        let out = changes(&from, &to);
+        assert_eq!(
+            out,
+            vec![json!({
+                "action": "botOrder",
+                "botIds": ["bot-umi", "bot-sora"],
+            })]
+        );
+        assert!(changes(&to, &to).is_empty());
     }
 
     #[test]
@@ -4665,7 +4828,7 @@ mod tests {
     fn with_children(subagents_at: &str) -> super::Sessions {
         let s = super::Sessions::default();
         s.set_chats(serde_json::json!([
-            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z", "config": { "harness": "claude-code" } },
+            { "id": "p", "title": "Parent", "summary": "A parent chat.", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z", "config": { "harness": "claude-code" } },
             { "id": "a", "parentChatId": "p", "title": "", "lastMessagePreview": "Looking at the tests", "deviceId": "d",
               "createdAt": "2026-11-01T10:05:00Z", "lastMessageAt": "2026-11-01T10:06:00Z", "config": { "harness": "codex" },
               "childKind": "subagent" },
@@ -4710,6 +4873,35 @@ mod tests {
             cwd(&after, "scratch").as_deref(),
             Some("~/.zeron/scratch/2026-11-01-a1b2c3d4"),
             "other home-relative folders pass through"
+        );
+    }
+
+    #[test]
+    fn a_child_thread_row_carries_its_checkout_branch_and_folder() {
+        let s = super::Sessions::default();
+        s.set_chats(json!([
+            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z" },
+            {
+                "id": "t", "parentChatId": "p", "title": "Thread", "deviceId": "d",
+                "createdAt": "2026-11-01T10:05:00Z", "spaceId": "s1",
+                "branch": "zeron/thread-pr", "cwd": "/repo/.worktrees/thread-pr",
+                "sourceContext": { "branch": "zeron/thread-pr", "repoRoot": "/repo" },
+                "childKind": "subagent"
+            }
+        ]));
+        let v = s.value();
+        let kid = v.field("children").unwrap().field("p").unwrap().list()[0].clone();
+        assert_eq!(
+            kid.field("branch").map(crate::auth::text).as_deref(),
+            Some("zeron/thread-pr")
+        );
+        assert_eq!(
+            kid.field("source_branch").map(crate::auth::text).as_deref(),
+            Some("zeron/thread-pr")
+        );
+        assert_eq!(
+            kid.field("cwd").map(crate::auth::text).as_deref(),
+            Some("/repo/.worktrees/thread-pr")
         );
     }
 
@@ -4772,6 +4964,10 @@ mod tests {
                 .is_none_or(|k| matches!(k, zgx_script::Value::Nil))
         );
         let p = chat(&v, "p");
+        assert_eq!(
+            p.field("summary").map(crate::auth::text).as_deref(),
+            Some("A parent chat.")
+        );
         assert_eq!(p.field("side_chats").and_then(|n| n.as_f64()), Some(2.));
         assert_eq!(
             p.field("working_side_chats").and_then(|n| n.as_f64()),
@@ -4925,6 +5121,20 @@ mod tests {
             Some("Renamed")
         );
         assert!(same(&kid(&first, 0), &kid(&after, 0)));
+        // A summary landing on this chat alone builds its row again.
+        let before_summary = s.value();
+        let mut with_summary = s.chats.borrow().clone();
+        with_summary[0]["summary"] = serde_json::json!("A fresh summary.");
+        s.heard(super::Slot::Chats, with_summary);
+        let after_summary = s.value();
+        assert!(!same(chat(&before_summary, "p"), chat(&after_summary, "p")));
+        assert_eq!(
+            chat(&after_summary, "p")
+                .field("summary")
+                .map(crate::auth::text)
+                .as_deref(),
+            Some("A fresh summary.")
+        );
         // Its live state's change shows, whatever its entry.
         s.heard(
             super::Slot::Live,
@@ -5161,6 +5371,64 @@ mod tests {
         assert_eq!(
             super::fork_params(&chats, "new", "p", Some("top"))["parentChatId"],
             "top"
+        );
+    }
+
+    #[test]
+    fn a_conversation_ledger_is_looked_up_on_its_device() {
+        let chats = serde_json::json!([
+            { "id": "chat-mac", "deviceId": "mac", "botId": "ada" },
+            { "id": "chat-here", "deviceId": "here" },
+            { "id": "chat-nodev", "botId": "ada" },
+        ]);
+        let bots = serde_json::json!([
+            { "id": "ada", "deviceId": "mac" },
+            { "id": "sora", "deviceId": "box" },
+        ]);
+        assert_eq!(
+            super::target_device(&chats, &bots, "chat-mac", ""),
+            Some("mac".into())
+        );
+        assert_eq!(
+            super::target_device(&chats, &bots, "", "sora"),
+            Some("box".into())
+        );
+        // A chat row that has not arrived yet falls back to the named bot.
+        assert_eq!(
+            super::target_device(&chats, &bots, "missing", "sora"),
+            Some("box".into())
+        );
+        assert_eq!(
+            super::target_device(&chats, &bots, "missing", ""),
+            None
+        );
+        // A ledger read waits for the row that names its device rather than
+        // silently running on this one.
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "missing", ""),
+            super::LedgerTarget::Unknown
+        );
+        // A named bot whose row has not arrived yet waits the same way, and
+        // a chat row carrying no device falls back to the named bot's.
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "", "missing-bot"),
+            super::LedgerTarget::Unknown
+        );
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "chat-nodev", ""),
+            super::LedgerTarget::Unknown
+        );
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "chat-nodev", "ada"),
+            super::LedgerTarget::Device("mac".into())
+        );
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "", ""),
+            super::LedgerTarget::Here
+        );
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "chat-mac", ""),
+            super::LedgerTarget::Device("mac".into())
         );
     }
 

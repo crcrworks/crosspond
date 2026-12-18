@@ -65,6 +65,8 @@ pub const KIND_MIGRATIONS: &str = "migrations";
 
 /// Readiness only; membership and order live on individual pins.
 pub const SIDEBAR_PINS_STATE_ID: &str = "sidebarPins";
+/// The bots' shared manual sidebar order (issue #798), one preference row.
+pub const SIDEBAR_BOT_ORDER_ID: &str = "sidebarBotOrder";
 pub const KIND_SIDEBAR_PINS: &str = "sidebarPins";
 /// A repository's name and icon, shared by its copies; see `repository_looks`.
 pub const KIND_REPOSITORY_LOOKS: &str = "repositoryLooks";
@@ -800,6 +802,68 @@ impl RegistryDoc {
             .into_iter()
             .map(|(kind, id, authority)| ((kind, id), authority))
             .collect();
+    }
+
+    /// Drop rows owned by another device from this workspace (issue #832).
+    ///
+    /// A viewer syncing with a paired host caches that host's rows in the same
+    /// registry snapshot. Switching back to local mode must show this machine's
+    /// own rows, not the remote host's: remove every row whose authority names
+    /// another device, keeping this device's rows and presentation rows (which
+    /// have no authority). Returns how many rows were removed.
+    ///
+    /// The saved sync cursor belonged to the remote host's sequence, so it is
+    /// forgotten too: the next time this engine dials a host it must receive
+    /// that room's rows again rather than a delta from a cursor that skipped
+    /// the rows dropped here.
+    ///
+    /// Pending ops for a dropped row are removed with it: reads replay the
+    /// pending queue over the authoritative rows, so a queued upsert (a
+    /// re-seed batch built while the foreign rows were still here) would
+    /// resurrect a dropped row on the next read or push. A doc with no device
+    /// id cannot tell its own rows from a foreigner's and drops nothing.
+    pub fn drop_foreign_rows(&mut self) -> usize {
+        if self.device_id.is_empty() {
+            return 0;
+        }
+        let device = self.device_id.clone();
+        let mut removed_keys: HashSet<(String, String)> = HashSet::new();
+        let mut removed = 0;
+        for (kind, rows) in &mut self.authoritative {
+            let foreign: Vec<String> = rows
+                .iter()
+                .filter(|(_, row)| {
+                    fields_authority(kind, &row.fields)
+                        .is_some_and(|authority| authority != device)
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            removed += foreign.len();
+            for id in foreign {
+                removed_keys.insert((kind.clone(), id.clone()));
+                rows.remove(&id);
+            }
+        }
+        let mut pending_removed = false;
+        for batch in &mut self.pending {
+            let before = batch.ops.len();
+            batch.ops.retain(|op| {
+                !removed_keys.contains(&(op.kind.clone(), op.id.clone()))
+                    && !op.set.as_ref().is_some_and(|set| {
+                        fields_authority(&op.kind, set)
+                            .is_some_and(|authority| authority != device)
+                    })
+            });
+            pending_removed |= batch.ops.len() != before;
+        }
+        self.pending.retain(|batch| !batch.ops.is_empty());
+        if removed > 0 || pending_removed {
+            self.generation += 1;
+            self.server_seq = 0;
+            self.server_instance = None;
+            self.touch_everything();
+        }
+        removed
     }
 
     /// The authority of a row that lives in a paired peer's replica, when
@@ -1943,7 +2007,11 @@ impl RegistryDoc {
         if let Some(settings) = self.bot(zeron_proto::SETTINGS_BOT_ID)? {
             bots.push(settings);
         }
-        bots.sort_by(|a, b| a.id.cmp(&b.id));
+        bots.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(bots)
     }
 
@@ -2744,6 +2812,7 @@ impl RegistryDoc {
             ("id", json!(chat.id)),
             ("deviceId", json!(chat.device_id)),
             ("title", opt_str(chat.title.as_deref())),
+            ("summary", opt_str(chat.summary.as_deref())),
             ("archived", json!(chat.archived)),
             ("cwd", opt_str(chat.cwd.as_deref())),
             ("branch", opt_str(chat.branch.as_deref())),
@@ -3124,6 +3193,26 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// Record the auto-titler's short chat summary (issue #796). Its own
+    /// field and its own last write, so a person's rename never erases it and
+    /// a later summary never touches the title. `None` clears it.
+    pub fn set_chat_summary(
+        &mut self,
+        chat_id: &str,
+        summary: Option<&str>,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("summary", opt_str(summary))]),
+        );
+        Ok(true)
+    }
+
     /// Record the number a bot's chat was made with ("Ada 2", issue #225), so a
     /// rename to empty puts that same number back rather than the bot's current
     /// count (issue #267). Its own field, its own last write: a person's name
@@ -3443,6 +3532,7 @@ impl RegistryDoc {
                 .into_iter()
                 .map(|(id, _)| id)
                 .collect(),
+            bot_order: self.sidebar_bot_order(),
         })
     }
 
@@ -3572,6 +3662,7 @@ impl RegistryDoc {
                     ("id", json!(chat.id)),
                     ("deviceId", json!(chat.device_id)),
                     ("title", opt_str(chat.title.as_deref())),
+                    ("summary", opt_str(chat.summary.as_deref())),
                     ("archived", json!(chat.archived)),
                     ("cwd", opt_str(chat.cwd.as_deref())),
                     ("branch", opt_str(chat.branch.as_deref())),

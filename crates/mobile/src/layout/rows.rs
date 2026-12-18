@@ -39,8 +39,8 @@ pub enum RowKind {
     Reply,
     /// A bot's answer to a mention, as an attributed card.
     BotReply,
-    /// A speaker card's header (avatar and bot name/handle), at the top of a
-    /// bot turn's card.
+    /// A speaker card's header (the bot's wash avatar and name), at the top of
+    /// a bot turn's card.
     Speaker,
     /// An automation's card, said in the conversation it was made from.
     Automation,
@@ -108,13 +108,12 @@ pub const REPLY_SCHEME: &str = "zeron-entry";
 /// (`/resume`) that automation over the host's typed ledger RPC.
 pub const AUTOMATION_SCHEME: &str = "zeron-automation";
 
-/// The bot whose own conversation the transcript is: its name and handle as
-/// the workspace lists them, and its conversation (which a bot reply's card
-/// opens), when it has one.
+/// The bot whose own conversation the transcript is: its id (which seeds its
+/// wash avatar) and its name as the workspace lists them.
 #[derive(Clone)]
 struct BotConv {
+    id: String,
     name: String,
-    handle: String,
 }
 
 pub(crate) fn row_key(id: &str) -> u64 {
@@ -173,8 +172,8 @@ pub(crate) struct ReplyRef {
 /// A bot's answer to a mention, in the conversation that named it: the part's
 /// attribution (which bot, under which handle) over its words.
 pub(crate) struct BotReplyCard {
-    /// The bot's initials, in the card's avatar tile.
-    pub initials: PText,
+    /// Seed for the bot's wash avatar: its id, else its name.
+    pub avatar: String,
     /// Name and handle, one line, name first (`Hermes  @hermes`).
     pub who: PText,
     /// `BOT REPLY`.
@@ -186,9 +185,11 @@ pub(crate) struct BotReplyCard {
     pub footer: PText,
 }
 
-/// A speaker card's header: the bot's avatar initials and name/handle.
+/// A speaker card's header: the bot's wash avatar and its name.
 pub(crate) struct SpeakerHead {
-    pub initials: PText,
+    /// Seed for the bot's wash avatar: its id, else its name.
+    pub avatar: String,
+    /// The bot's name alone, as desktop's speaker card names it.
     pub who: PText,
 }
 
@@ -438,7 +439,7 @@ impl RowBuilder {
         // bot the chat row carries.
         let own_bot = input.bot_id.as_deref().and_then(|id| {
             let row = input.workspace.as_deref()?.bot(id)?;
-            Some(BotConv { name: row.name.clone(), handle: row.handle.clone() })
+            Some(BotConv { id: row.id.clone(), name: row.name.clone() })
         });
         let mut live_entries: HashSet<&str> = HashSet::with_capacity(input.entries.len());
         let mut live_parts: HashSet<String> = HashSet::new();
@@ -457,7 +458,7 @@ impl RowBuilder {
                 .as_deref()
                 .and_then(|id| {
                     let row = input.workspace.as_deref()?.bot(id)?;
-                    Some(BotConv { name: row.name.clone(), handle: row.handle.clone() })
+                    Some(BotConv { id: row.id.clone(), name: row.name.clone() })
                 })
                 .or_else(|| own_bot.clone());
             live_entries.insert(entry.id.as_str());
@@ -612,7 +613,7 @@ impl RowBuilder {
         use std::hash::{Hash, Hasher};
         let mut base = std::collections::hash_map::DefaultHasher::new();
         ((first as u64) | ((prev.map_or(0, |r| r as u64 + 1)) << 1)).hash(&mut base);
-        bot.map(|b| (b.name.as_str(), b.handle.as_str())).hash(&mut base);
+        bot.map(|b| (b.id.as_str(), b.name.as_str())).hash(&mut base);
         entry.reply_to.as_ref().map(|r| (r.id.as_str(), loaded.contains(r.id.as_str()))).hash(&mut base);
         for chip in chips {
             (
@@ -1423,40 +1424,26 @@ fn link_id(id: &str) -> String {
     out
 }
 
-/// The header of a bot turn's speaker card: its avatar initials and its name
-/// and handle (`Hermes  @hermes`), as the desktop's `ds/speaker_card` header.
+/// The header of a bot turn's speaker card: its seeded wash avatar and its
+/// name, as the desktop's `ds/speaker_card` header. The handle stays out of
+/// the header (issues #348, #349); a bot with no name yet still reads as one.
 fn speaker_head_row(ctx: &mut Ctx, entry_id: &str, bot: &BotConv) -> RowCore {
     let (size, lh) = TYPE.small;
     let name = match bot.name.trim() {
-        "" => {
-            let handle = bot.handle.trim_start_matches('@').trim();
-            if handle.is_empty() { "A bot".to_owned() } else { handle.to_owned() }
-        }
+        "" => "A bot".to_owned(),
         name => name.to_owned(),
     };
-    let handle = match bot.handle.trim() {
-        "" => String::new(),
-        h if h.starts_with('@') => format!("  {h}"),
-        h => format!("  @{h}"),
-    };
-    let mut pieces: Vec<(&str, Weight, f32, ColorRole)> = vec![(&name, Weight::Semibold, size, ColorRole::Text)];
-    if !handle.is_empty() {
-        pieces.push((&handle, Weight::Regular, size - 1.0, ColorRole::TextTertiary));
-    }
-    let initials: String = name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase();
-    let initials = if initials.is_empty() { "\u{2022}".to_owned() } else { initials };
-    let mut copy = name.clone();
-    copy.push_str(&handle);
+    let avatar = if bot.id.trim().is_empty() { name.clone() } else { bot.id.clone() };
     RowCore {
         key: row_key(&format!("{entry_id}#speaker")),
         version: next_version(),
         kind: RowKind::Speaker,
         entry_id: Arc::from(entry_id),
         content: Content::Speaker(SpeakerHead {
-            initials: line_text(ctx, &[(&initials, Weight::Semibold, 10.5, ColorRole::Accent)], 13.0, None),
-            who: line_text(ctx, &pieces, lh.max(18.0), None),
+            avatar,
+            who: line_text(ctx, &[(&name, Weight::Semibold, size, ColorRole::Text)], lh.max(18.0), None),
         }),
-        copy_text: copy,
+        copy_text: name,
     }
 }
 
@@ -1519,7 +1506,7 @@ fn bot_reply_row(
         h => h.to_owned(),
     };
     let handle = handle.trim_start_matches('@').to_owned();
-    let initials: String = name.chars().filter(|c| c.is_alphanumeric()).take(2).collect::<String>().to_uppercase();
+    let avatar = if bot_id.trim().is_empty() { name.clone() } else { bot_id.to_owned() };
     let who_handle = if handle.is_empty() { String::new() } else { format!("  @{handle}") };
     let (bsize, blh) = TYPE.body;
     let (ssize, slh) = TYPE.small;
@@ -1548,7 +1535,7 @@ fn bot_reply_row(
         kind: RowKind::BotReply,
         entry_id: Arc::from(entry_id),
         content: Content::BotReply(BotReplyCard {
-            initials: line_text(ctx, &[(&initials, Weight::Semibold, 10.5, ColorRole::Accent)], 13.0, None),
+            avatar,
             who: line_text(ctx, &[(&name, Weight::Semibold, ssize, ColorRole::Text), (&who_handle, Weight::Regular, 12.0, ColorRole::TextTertiary)], slh, None),
             label: line_text(ctx, &[("BOT REPLY", Weight::Bold, 10.5, ColorRole::Accent)], 13.0, None),
             body,
@@ -2226,17 +2213,15 @@ pub(crate) fn place_row(
     total
 }
 
-/// A speaker card's header: the bot's avatar tile (its initials) and its
-/// name/handle line, centered together.
+/// A speaker card's header: the bot's seeded wash avatar and its name,
+/// centered together.
 fn place_speaker_head(h: &SpeakerHead, px: Px, x: f32, top: f32, cw: f32, mut out: Option<&mut DisplayBuilder>) -> f32 {
     use geom::*;
     let avatar = px.v(SPEAKER_AVATAR);
     let height = avatar.max(h.who.lh);
     if let Some(out) = out.as_deref_mut() {
-        let tile_r = px.v(7.0);
-        out.fill(x, top, avatar, avatar, tile_r, ColorRole::AgentTile);
-        let iw = h.initials.p.max_content_width().min(avatar);
-        place_text_lines(&h.initials, x + (avatar - iw) / 2.0, top + (avatar - h.initials.lh) / 2.0, avatar, 1, px, out);
+        let ay = top + (height - avatar) / 2.0;
+        out.widget(WidgetKind::Avatar { seed: h.avatar.clone() }, (x, ay, avatar, avatar), None);
         let text_x = x + avatar + px.v(8.0);
         let text_w = (cw - avatar - px.v(8.0)).max(px.v(20.0));
         place_text_lines(&h.who, text_x, top + (height - h.who.lh) / 2.0, text_w, 1, px, out);
@@ -2288,10 +2273,8 @@ fn place_bot_reply(c: &BotReplyCard, px: Px, x: f32, top: f32, cw: f32, mut out:
         out.fill(x, top, cw, h, px.v(CARD_RADIUS), ColorRole::SpeakerCard);
         out.hairline(x, top, cw, h, px.v(CARD_RADIUS), ColorRole::SpeakerCardBorder);
         out.fill(x + px.v(1.0), top + pad_y * 0.5, bar, h - pad_y, bar, ColorRole::Accent);
-        let ay = top + pad_y;
-        out.fill(text_x, ay, avatar, avatar, px.v(7.0), ColorRole::AgentTile);
-        let iw = c.initials.p.max_content_width().min(avatar);
-        place_text_lines(&c.initials, text_x + (avatar - iw) / 2.0, ay + (avatar - c.initials.lh) / 2.0, avatar, 1, px, out);
+        let ay = top + pad_y + (head_h - avatar) / 2.0;
+        out.widget(WidgetKind::Avatar { seed: c.avatar.clone() }, (text_x, ay, avatar, avatar), None);
         let lw = c.label.p.max_content_width().ceil().min(text_w * 0.4);
         let who_x = text_x + avatar + px.v(8.0);
         let who_w = (text_x + text_w - px.v(8.0) - lw - who_x).max(px.v(30.0));
@@ -2577,14 +2560,14 @@ pub(crate) fn content_heap_bytes(content: &Content) -> usize {
         Content::Notice(n) => n.text.p.heap_bytes() + n.more.p.heap_bytes(),
         Content::Reply(r) => r.head.p.heap_bytes() + r.excerpt.p.heap_bytes(),
         Content::BotReply(c) => {
-            c.initials.p.heap_bytes()
+            c.avatar.len()
                 + c.who.p.heap_bytes()
                 + c.label.p.heap_bytes()
                 + c.body.p.heap_bytes()
                 + c.open.as_ref().map_or(0, |o| o.p.heap_bytes())
                 + c.footer.p.heap_bytes()
         }
-        Content::Speaker(h) => h.initials.p.heap_bytes() + h.who.p.heap_bytes(),
+        Content::Speaker(h) => h.avatar.len() + h.who.p.heap_bytes(),
         Content::Automation(a) => {
             a.name.p.heap_bytes() + a.trigger.p.heap_bytes() + a.state.p.heap_bytes() + a.bot.p.heap_bytes() + a.action.as_ref().map_or(0, |(_, l)| l.p.heap_bytes())
         }

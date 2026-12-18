@@ -440,6 +440,7 @@ async fn a_never_seeded_profile_with_bots_is_not_seeded_by_a_foreign_row() {
             user_id: "user".into(),
             edge: None,
             local_only: true,
+            local_workspace: false,
         },
     )
     .unwrap();
@@ -489,6 +490,7 @@ async fn a_profile_that_had_settings_and_lost_its_row_is_seeded_again() {
             user_id: "user".into(),
             edge: None,
             local_only: true,
+            local_workspace: false,
         },
     )
     .unwrap();

@@ -8754,6 +8754,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -8779,6 +8780,7 @@ name = "zeron-proto"
 version = "0.3.21"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "pulldown-cmark",
  "serde",
  "serde_json",

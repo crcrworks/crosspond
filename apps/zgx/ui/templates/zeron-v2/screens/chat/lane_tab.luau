@@ -235,6 +235,7 @@ local ThreadFooter = ui.component(function(props: {
 			h = Dock.FOOTER,
 			gap = "$space.1",
 			items = "center",
+			provide = { thread = props.chat },
 			ui.row {
 				id = `thread-footer-access-{props.chat}`,
 				h = 24,
@@ -260,6 +261,7 @@ local ThreadFooter = ui.component(function(props: {
 				end, size = 12 },
 				FadeText { location, text_size = "$font.size.sm", color = "$text.tertiary", shrink = 1, fade = 16 },
 			},
+			ui.slot("zeron.thread.pr", { shrink = 0 }),
 			ui.row {
 				id = `thread-footer-model-{props.chat}`,
 				h = 24,
@@ -1029,6 +1031,9 @@ local function composer(chat: string, view: any, name: string, focus: State<numb
 		on_close_question = asks.on_close_question,
 		on_back = asks.on_back,
 		approval = asks.approval,
+		ask_counts = asks.ask_counts,
+		on_prev_ask = asks.on_prev_ask,
+		on_next_ask = asks.on_next_ask,
 		can_always = asks.can_always,
 		on_approve = asks.on_approve,
 		on_deny = asks.on_deny,

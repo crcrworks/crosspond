@@ -32,11 +32,12 @@
 -- how the app records that decision (`RecordWorkflowVerdict` as
 -- `judge: "person"`).
 --
---   tasks.decide(run, verdict, reason)
+--   tasks.decide(run, verdict, reason, chat?)
 --                               the person's own judgment of the stage a run is
 --                               in: `advance` finishes the task, `loopBack`
 --                               asks the work for another round, `escalate`
---                               leaves it undecided
+--                               leaves it undecided; `chat` names the
+--                               conversation whose device hosts the run
 
 local sessions = require("@account/sessions")
 local threads = require("@account/bot_threads")
@@ -160,8 +161,8 @@ end
 -- engine records as `judge: "person"` — the identity its `confirm` gate asks
 -- for, and the only one that finishes a `confirm` task. `reason` is what the
 -- ledger keeps as the person's words about it.
-function M.decide(run: string, verdict: string, reason: string): any
-	return ui.call("sessions.workflow_verdict", { run = run, verdict = verdict, reason = reason })
+function M.decide(run: string, verdict: string, reason: string, chat: string?): any
+	return ui.call("sessions.workflow_verdict", { run = run, verdict = verdict, reason = reason, chat = chat })
 end
 
 -- The tasks of `chat`, written as the engine would list them, for a fixture

@@ -804,6 +804,7 @@ pub(crate) fn seed(
             id: demo.id.into(),
             device_id: demo.device.into(),
             title: Some(demo.title.into()),
+            summary: None,
             archived: demo.archived,
             cwd: Some(space.map_or_else(|| "~".to_owned(), |s| s.path.clone())),
             branch: demo

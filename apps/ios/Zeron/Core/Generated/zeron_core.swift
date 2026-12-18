@@ -1063,9 +1063,9 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func botLedgerScope(botId: String)  -> BotLedgerScope?
     
     /**
-     * The account's persistent bots, registry order (archived included: their
-     * conversation keeps working). Handle `bot_id` and `is_bot_conversation`
-     * on rows to group the sidebar.
+     * The account's persistent bots, in the desktop sidebar's shared order
+     * (archived included: their conversation keeps working). Handle `bot_id`
+     * and `is_bot_conversation` on rows to group the sidebar.
      */
     func bots()  -> [BotSummary]
     
@@ -1690,9 +1690,9 @@ open func botLedgerScope(botId: String) -> BotLedgerScope?  {
 }
     
     /**
-     * The account's persistent bots, registry order (archived included: their
-     * conversation keeps working). Handle `bot_id` and `is_bot_conversation`
-     * on rows to group the sidebar.
+     * The account's persistent bots, in the desktop sidebar's shared order
+     * (archived included: their conversation keeps working). Handle `bot_id`
+     * and `is_bot_conversation` on rows to group the sidebar.
      */
 open func bots() -> [BotSummary]  {
     return try!  FfiConverterSequenceTypeBotSummary.lift(try! rustCall() {
@@ -8213,6 +8213,11 @@ public struct BotConversationSummary: Equatable, Hashable {
     public var harness: String?
     public var model: String?
     public var createdAtMs: Int64
+    /**
+     * Nothing has been said in it yet (no `lastMessageAt`), as on the
+     * Dashboard: hidden from the list and reused by the `+` (ADR 0044).
+     */
+    public var empty: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8240,7 +8245,11 @@ public struct BotConversationSummary: Equatable, Hashable {
          */deviceId: String, deviceName: String?, deviceOnline: Bool, 
         /**
          * Wire harness id (`claude-code`).
-         */harness: String?, model: String?, createdAtMs: Int64) {
+         */harness: String?, model: String?, createdAtMs: Int64, 
+        /**
+         * Nothing has been said in it yet (no `lastMessageAt`), as on the
+         * Dashboard: hidden from the list and reused by the `+` (ADR 0044).
+         */empty: Bool) {
         self.chatId = chatId
         self.botId = botId
         self.title = title
@@ -8257,6 +8266,7 @@ public struct BotConversationSummary: Equatable, Hashable {
         self.harness = harness
         self.model = model
         self.createdAtMs = createdAtMs
+        self.empty = empty
     }
 
     
@@ -8290,7 +8300,8 @@ public struct FfiConverterTypeBotConversationSummary: FfiConverterRustBuffer {
                 deviceOnline: FfiConverterBool.read(from: &buf), 
                 harness: FfiConverterOptionString.read(from: &buf), 
                 model: FfiConverterOptionString.read(from: &buf), 
-                createdAtMs: FfiConverterInt64.read(from: &buf)
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                empty: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -8311,6 +8322,7 @@ public struct FfiConverterTypeBotConversationSummary: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.harness, into: &buf)
         FfiConverterOptionString.write(value.model, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterBool.write(value.empty, into: &buf)
     }
 }
 
@@ -14284,6 +14296,22 @@ public struct SessionRow: Equatable, Hashable {
     public var timeLabel: String
     public var createdAtMs: Int64
     public var unseen: Bool
+    /**
+     * How many of its messages the person has not read, as the host engine
+     * counted them on the chat row.
+     */
+    public var unreadCount: UInt32
+    /**
+     * Subagents of this chat streaming now (45s staleness-gated, like
+     * `indicator`).
+     */
+    public var runningSubagents: UInt32
+    /**
+     * Side chats under this chat (any depth) under way now, as the desktop
+     * sidebar counts them. The row's running total is
+     * `running_subagents + working_side_chats`.
+     */
+    public var workingSideChats: UInt32
     public var archived: Bool
     public var pinned: Bool
     public var sectionId: String?
@@ -14337,6 +14365,11 @@ public struct SessionRow: Equatable, Hashable {
      */
     public var botId: String?
     /**
+     * A plain workspace session (`bot_id = None`, ADR 0089): only its
+     * workspace and `ChatConfig`, with no bot home, memory or role.
+     */
+    public var isPlainSession: Bool
+    /**
      * This row is a bot's one main conversation (the default address for
      * automations, notifications and unattributed work).
      */
@@ -14353,6 +14386,11 @@ public struct SessionRow: Equatable, Hashable {
      * host state: read it with `CoreClient::list_bot_threads`, not from here.
      */
     public var isBotChildThread: Bool
+    /**
+     * Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
+     * `+` reopens instead of making another empty one (ADR 0044, issue #212).
+     */
+    public var empty: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -14386,7 +14424,20 @@ public struct SessionRow: Equatable, Hashable {
          */workingSinceMs: Int64?, lastActivityMs: Int64, 
         /**
          * `now` / `34m` / `4h` / `2d` at derive time.
-         */timeLabel: String, createdAtMs: Int64, unseen: Bool, archived: Bool, pinned: Bool, sectionId: String?, pullRequest: PullRequest?, 
+         */timeLabel: String, createdAtMs: Int64, unseen: Bool, 
+        /**
+         * How many of its messages the person has not read, as the host engine
+         * counted them on the chat row.
+         */unreadCount: UInt32, 
+        /**
+         * Subagents of this chat streaming now (45s staleness-gated, like
+         * `indicator`).
+         */runningSubagents: UInt32, 
+        /**
+         * Side chats under this chat (any depth) under way now, as the desktop
+         * sidebar counts them. The row's running total is
+         * `running_subagents + working_side_chats`.
+         */workingSideChats: UInt32, archived: Bool, pinned: Bool, sectionId: String?, pullRequest: PullRequest?, 
         /**
          * Oldest unadopted send from this device (open sessions only).
          */sendState: SendState?, parentChatId: String?, 
@@ -14425,6 +14476,10 @@ public struct SessionRow: Equatable, Hashable {
          * rows by this, never by parsing titles or handles out of prose.
          */botId: String?, 
         /**
+         * A plain workspace session (`bot_id = None`, ADR 0089): only its
+         * workspace and `ChatConfig`, with no bot home, memory or role.
+         */isPlainSession: Bool, 
+        /**
          * This row is a bot's one main conversation (the default address for
          * automations, notifications and unattributed work).
          */isBotConversation: Bool, 
@@ -14437,7 +14492,11 @@ public struct SessionRow: Equatable, Hashable {
          * This row is a thread the bot started (a child chat of its
          * conversation). Its ledger row — status, brief, result — is device-local
          * host state: read it with `CoreClient::list_bot_threads`, not from here.
-         */isBotChildThread: Bool) {
+         */isBotChildThread: Bool, 
+        /**
+         * Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
+         * `+` reopens instead of making another empty one (ADR 0044, issue #212).
+         */empty: Bool) {
         self.id = id
         self.revision = revision
         self.title = title
@@ -14462,6 +14521,9 @@ public struct SessionRow: Equatable, Hashable {
         self.timeLabel = timeLabel
         self.createdAtMs = createdAtMs
         self.unseen = unseen
+        self.unreadCount = unreadCount
+        self.runningSubagents = runningSubagents
+        self.workingSideChats = workingSideChats
         self.archived = archived
         self.pinned = pinned
         self.sectionId = sectionId
@@ -14477,9 +14539,11 @@ public struct SessionRow: Equatable, Hashable {
         self.wokeAtMs = wokeAtMs
         self.waitsOnProcess = waitsOnProcess
         self.botId = botId
+        self.isPlainSession = isPlainSession
         self.isBotConversation = isBotConversation
         self.isBotUserChat = isBotUserChat
         self.isBotChildThread = isBotChildThread
+        self.empty = empty
     }
 
     
@@ -14522,6 +14586,9 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 timeLabel: FfiConverterString.read(from: &buf), 
                 createdAtMs: FfiConverterInt64.read(from: &buf), 
                 unseen: FfiConverterBool.read(from: &buf), 
+                unreadCount: FfiConverterUInt32.read(from: &buf), 
+                runningSubagents: FfiConverterUInt32.read(from: &buf), 
+                workingSideChats: FfiConverterUInt32.read(from: &buf), 
                 archived: FfiConverterBool.read(from: &buf), 
                 pinned: FfiConverterBool.read(from: &buf), 
                 sectionId: FfiConverterOptionString.read(from: &buf), 
@@ -14537,9 +14604,11 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 wokeAtMs: FfiConverterOptionInt64.read(from: &buf), 
                 waitsOnProcess: FfiConverterBool.read(from: &buf), 
                 botId: FfiConverterOptionString.read(from: &buf), 
+                isPlainSession: FfiConverterBool.read(from: &buf), 
                 isBotConversation: FfiConverterBool.read(from: &buf), 
                 isBotUserChat: FfiConverterBool.read(from: &buf), 
-                isBotChildThread: FfiConverterBool.read(from: &buf)
+                isBotChildThread: FfiConverterBool.read(from: &buf), 
+                empty: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -14568,6 +14637,9 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterString.write(value.timeLabel, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
         FfiConverterBool.write(value.unseen, into: &buf)
+        FfiConverterUInt32.write(value.unreadCount, into: &buf)
+        FfiConverterUInt32.write(value.runningSubagents, into: &buf)
+        FfiConverterUInt32.write(value.workingSideChats, into: &buf)
         FfiConverterBool.write(value.archived, into: &buf)
         FfiConverterBool.write(value.pinned, into: &buf)
         FfiConverterOptionString.write(value.sectionId, into: &buf)
@@ -14583,9 +14655,11 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterOptionInt64.write(value.wokeAtMs, into: &buf)
         FfiConverterBool.write(value.waitsOnProcess, into: &buf)
         FfiConverterOptionString.write(value.botId, into: &buf)
+        FfiConverterBool.write(value.isPlainSession, into: &buf)
         FfiConverterBool.write(value.isBotConversation, into: &buf)
         FfiConverterBool.write(value.isBotUserChat, into: &buf)
         FfiConverterBool.write(value.isBotChildThread, into: &buf)
+        FfiConverterBool.write(value.empty, into: &buf)
     }
 }
 
@@ -17118,8 +17192,9 @@ public struct WorkspaceSnapshot: Equatable, Hashable {
     public var archived: [SessionRow]
     public var devices: [DeviceView]
     /**
-     * The account's persistent bots (registry order): who the app lists, and
-     * the `@handle` each answers to.
+     * The account's persistent bots, in the desktop sidebar's shared order
+     * (manual order, then registry order): who the app lists, and the
+     * `@handle` each answers to.
      */
     public var bots: [BotSummary]
 
@@ -17139,8 +17214,9 @@ public struct WorkspaceSnapshot: Equatable, Hashable {
          * Active sessions without a project.
          */projectless: [SessionRow], pullRequests: PullRequestGroups, archived: [SessionRow], devices: [DeviceView], 
         /**
-         * The account's persistent bots (registry order): who the app lists, and
-         * the `@handle` each answers to.
+         * The account's persistent bots, in the desktop sidebar's shared order
+         * (manual order, then registry order): who the app lists, and the
+         * `@handle` each answers to.
          */bots: [BotSummary]) {
         self.revision = revision
         self.computedAtMs = computedAtMs
@@ -19911,8 +19987,8 @@ public enum RowKind: Equatable, Hashable {
      */
     case botReply
     /**
-     * A speaker card's header (avatar and bot name/handle), at the top of a
-     * bot turn's card.
+     * A speaker card's header (the bot's wash avatar and name), at the top of
+     * a bot turn's card.
      */
     case speaker
     /**
@@ -22134,6 +22210,12 @@ public enum WidgetKind: Equatable, Hashable {
     case toolStatus(running: Bool, failed: Bool
     )
     /**
+     * A bot's seeded wash avatar (desktop `ds/avatar`): the painter draws the
+     * same three-hue wave face for `seed` (a bot's id, else its name).
+     */
+    case avatar(seed: String
+    )
+    /**
      * A remote image to load into the rect (generated images, attachments).
      */
     case image(reference: String
@@ -22229,38 +22311,41 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
         case 3: return .toolStatus(running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
         )
         
-        case 4: return .image(reference: try FfiConverterString.read(from: &buf)
+        case 4: return .avatar(seed: try FfiConverterString.read(from: &buf)
         )
         
-        case 5: return .working(sinceMs: try FfiConverterOptionInt64.read(from: &buf), streaming: try FfiConverterBool.read(from: &buf)
+        case 5: return .image(reference: try FfiConverterString.read(from: &buf)
         )
         
-        case 6: return .spinner
-        
-        case 7: return .detail(title: try FfiConverterString.read(from: &buf)
+        case 6: return .working(sinceMs: try FfiConverterOptionInt64.read(from: &buf), streaming: try FfiConverterBool.read(from: &buf)
         )
         
-        case 8: return .icon(name: try FfiConverterString.read(from: &buf), color: try FfiConverterTypeColorRole.read(from: &buf)
+        case 7: return .spinner
+        
+        case 8: return .detail(title: try FfiConverterString.read(from: &buf)
         )
         
-        case 9: return .chevron(expanded: try FfiConverterBool.read(from: &buf)
+        case 9: return .icon(name: try FfiConverterString.read(from: &buf), color: try FfiConverterTypeColorRole.read(from: &buf)
         )
         
-        case 10: return .toolRail(trunkX: try FfiConverterFloat.read(from: &buf), bend: try FfiConverterFloat.read(from: &buf), branchEnd: try FfiConverterFloat.read(from: &buf), rowMid: try FfiConverterFloat.read(from: &buf), tops: try FfiConverterSequenceFloat.read(from: &buf), heights: try FfiConverterSequenceFloat.read(from: &buf)
+        case 10: return .chevron(expanded: try FfiConverterBool.read(from: &buf)
         )
         
-        case 11: return .toolToggle(detail: try FfiConverterUInt64.read(from: &buf), open: try FfiConverterBool.read(from: &buf)
+        case 11: return .toolRail(trunkX: try FfiConverterFloat.read(from: &buf), bend: try FfiConverterFloat.read(from: &buf), branchEnd: try FfiConverterFloat.read(from: &buf), rowMid: try FfiConverterFloat.read(from: &buf), tops: try FfiConverterSequenceFloat.read(from: &buf), heights: try FfiConverterSequenceFloat.read(from: &buf)
         )
         
-        case 12: return .shimmer
-        
-        case 13: return .visual(id: try FfiConverterString.read(from: &buf)
+        case 12: return .toolToggle(detail: try FfiConverterUInt64.read(from: &buf), open: try FfiConverterBool.read(from: &buf)
         )
         
-        case 14: return .action(action: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        case 13: return .shimmer
+        
+        case 14: return .visual(id: try FfiConverterString.read(from: &buf)
         )
         
-        case 15: return .subagent(docId: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
+        case 15: return .action(action: try FfiConverterString.read(from: &buf), label: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 16: return .subagent(docId: try FfiConverterOptionString.read(from: &buf), title: try FfiConverterString.read(from: &buf), running: try FfiConverterBool.read(from: &buf), failed: try FfiConverterBool.read(from: &buf)
         )
         
         default: throw UniffiInternalError.unexpectedEnumCase
@@ -22286,39 +22371,44 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
             FfiConverterBool.write(failed, into: &buf)
             
         
-        case let .image(reference):
+        case let .avatar(seed):
             writeInt(&buf, Int32(4))
+            FfiConverterString.write(seed, into: &buf)
+            
+        
+        case let .image(reference):
+            writeInt(&buf, Int32(5))
             FfiConverterString.write(reference, into: &buf)
             
         
         case let .working(sinceMs,streaming):
-            writeInt(&buf, Int32(5))
+            writeInt(&buf, Int32(6))
             FfiConverterOptionInt64.write(sinceMs, into: &buf)
             FfiConverterBool.write(streaming, into: &buf)
             
         
         case .spinner:
-            writeInt(&buf, Int32(6))
+            writeInt(&buf, Int32(7))
         
         
         case let .detail(title):
-            writeInt(&buf, Int32(7))
+            writeInt(&buf, Int32(8))
             FfiConverterString.write(title, into: &buf)
             
         
         case let .icon(name,color):
-            writeInt(&buf, Int32(8))
+            writeInt(&buf, Int32(9))
             FfiConverterString.write(name, into: &buf)
             FfiConverterTypeColorRole.write(color, into: &buf)
             
         
         case let .chevron(expanded):
-            writeInt(&buf, Int32(9))
+            writeInt(&buf, Int32(10))
             FfiConverterBool.write(expanded, into: &buf)
             
         
         case let .toolRail(trunkX,bend,branchEnd,rowMid,tops,heights):
-            writeInt(&buf, Int32(10))
+            writeInt(&buf, Int32(11))
             FfiConverterFloat.write(trunkX, into: &buf)
             FfiConverterFloat.write(bend, into: &buf)
             FfiConverterFloat.write(branchEnd, into: &buf)
@@ -22328,28 +22418,28 @@ public struct FfiConverterTypeWidgetKind: FfiConverterRustBuffer {
             
         
         case let .toolToggle(detail,`open`):
-            writeInt(&buf, Int32(11))
+            writeInt(&buf, Int32(12))
             FfiConverterUInt64.write(detail, into: &buf)
             FfiConverterBool.write(`open`, into: &buf)
             
         
         case .shimmer:
-            writeInt(&buf, Int32(12))
+            writeInt(&buf, Int32(13))
         
         
         case let .visual(id):
-            writeInt(&buf, Int32(13))
+            writeInt(&buf, Int32(14))
             FfiConverterString.write(id, into: &buf)
             
         
         case let .action(action,label):
-            writeInt(&buf, Int32(14))
+            writeInt(&buf, Int32(15))
             FfiConverterString.write(action, into: &buf)
             FfiConverterString.write(label, into: &buf)
             
         
         case let .subagent(docId,title,running,failed):
-            writeInt(&buf, Int32(15))
+            writeInt(&buf, Int32(16))
             FfiConverterOptionString.write(docId, into: &buf)
             FfiConverterString.write(title, into: &buf)
             FfiConverterBool.write(running, into: &buf)
@@ -25380,7 +25470,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_bot_ledger_scope() != 17598) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_bots() != 5161) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_bots() != 32873) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_child_sessions() != 10159) {

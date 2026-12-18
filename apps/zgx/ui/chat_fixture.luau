@@ -417,6 +417,34 @@ do
 			require("@account/bot_threads").seed("s2", threads_of_x1("running", 0))
 		end,
 	}
+	-- A reply whose `answers` lands after its row was already built: the
+	-- engine writes the streaming entry first and stamps the prompt it answers
+	-- in a later commit, which a remote viewer's doc sync can deliver apart
+	-- (issue #418's row-capture class).
+	ui.command {
+		id = "thread_chips_answers_late",
+		title = "The reply row is made before its answers arrive",
+		run = function()
+			local row = table.clone(TRANSCRIPTS.s2[2])
+			row.answers = nil
+			TRANSCRIPTS.s2[2] = row
+		end,
+	}
+	ui.command {
+		id = "thread_chips_answers_land",
+		title = "The reply's answers arrive after its row was built",
+		run = function()
+			local list = table.clone(store.messages:peek())
+			for i, m in list do
+				if m.id == "x2" then
+					local row = table.clone(m)
+					row.answers = "x1"
+					list[i] = row
+				end
+			end
+			store.messages:set(list)
+		end,
+	}
 	ui.command {
 		id = "thread_chips_settle",
 		title = "The prompt's working thread settles",
@@ -2184,6 +2212,58 @@ ui.command {
 
 -- A settled reply the host gave no time (as Windows did before it could
 -- read one): its Copy shows all the same (tests/chat_in_place).
+-- A grantable approval (structured metadata says Always allow is possible).
+ui.command {
+	id = "ask_approval_grantable",
+	title = "The agent asks to run a command that can be allowed for good",
+	run = function()
+		if opened then
+			publish(opened, {
+				ask = {
+					request = "r2",
+					kind = "approval",
+					approval = {
+						title = "Run this command?",
+						command = "cargo test",
+						detail = "runs the test suite",
+						can_always = true,
+					},
+				},
+			})
+		end
+	end,
+}
+
+-- Several pending asks at once (issue #745): one approval and one question,
+-- with their counts and the way to step through them.
+ui.command {
+	id = "ask_many",
+	title = "Several approval cards are waiting in one chat",
+	run = function()
+		if opened then
+			local first = {
+				request = "r3",
+				kind = "approval",
+				approval = { title = "Run this command?", command = "cargo test", can_always = true },
+			}
+			local second = {
+				request = "q3",
+				kind = "question",
+				question = {
+					header = "Question",
+					text = "Which branch should the fix go on?",
+					options = { { value = "main", label = "main" } },
+				},
+			}
+			publish(opened, {
+				ask = first,
+				asks = { first, second },
+				ask_counts = { total = 2, approvals = 1, questions = 1 },
+			})
+		end
+	end,
+}
+
 ui.command {
 	id = "reply_without_time",
 	title = "A reply with no time",

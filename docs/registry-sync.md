@@ -117,6 +117,9 @@ Writers keep their rows quiet too:
   after its turn is not restamped at all; it used to be every 15 s for 30 minutes.
 - `lastMessagePreview`/`lastMessageAt` are written when a message is sent and when a
   segment ends, never per streamed delta.
+- `summary` is written by the auto-titler in the same model call as `title` (and is
+  still refreshed for a manually named chat whose `titleAuto` is false); it is its own
+  field write, so a rename and a summary refresh never overwrite each other.
 - Host stamps that repeat every turn (harness session, source context, branch, checkout,
   cwd, `roomGen`) push only fields whose value changed.
 
@@ -181,6 +184,16 @@ The existing sidebar preferences watch includes sections. Pin and section intent
 share the UI's ordered optimistic queue; a rejected write reveals the latest
 confirmed state. Later pin toggles from older apps still take effect through their
 existing `pinned` field clocks. Section syncing itself requires an updated app.
+
+## Bot order
+
+The desktop sidebar's manual bot order (issue #697) is shared through the same
+sidebar preferences watch so the phone lists bots in the same order (issue
+#798). It lives in one `sidebarBotOrder` preference row with a `botIds` list,
+written whole by `SidebarPinChange::BotOrder` from the desktop's drag gesture.
+Ids the workspace has no bot for are ignored, and a bot not named in the list
+follows the named ones in registry order. Older engines ignore the extra watch
+field and reject the mutation; older apps keep their creation-order fallback.
 
 Legacy per-profile UI sections import after an authoritative registry snapshot.
 Import skips existing section IDs (including deleted ones) and existing explicit

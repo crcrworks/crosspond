@@ -6,6 +6,7 @@
 pub mod agent;
 pub mod agent_messages;
 pub mod annotation;
+pub mod approval;
 pub mod attachment_mentions;
 pub mod authority;
 pub mod automation;
@@ -48,6 +49,7 @@ pub mod workflow;
 pub mod workspace;
 
 pub use agent::*;
+pub use approval::*;
 pub use authority::*;
 pub use automation::{
     Automation, AutomationRun, AutomationRunStatus, AutomationStatus, EventFilter, ExecutionThread,
@@ -75,8 +77,7 @@ pub use skill::{MAX_SHARED_SKILL_ID, SharedSkill, valid_shared_skill_id};
 pub use spawn::*;
 pub use subbot::{
     MAX_DESCRIPTION_BYTES, MAX_ROLE_BYTES, RoleBinding, Subbot, SubbotMemory, SubbotModel,
-    SubbotScope,
-    WORKER_ID_SEPARATOR, WORKER_NAME,
+    SubbotScope, WORKER_ID_SEPARATOR, WORKER_NAME,
 };
 pub use task::{Task, TaskStatus, TaskThread};
 pub use usage::*;

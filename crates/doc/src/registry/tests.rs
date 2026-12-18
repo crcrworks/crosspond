@@ -257,6 +257,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         id: id.into(),
         device_id: device_id.into(),
         title: Some("First chat".into()),
+        summary: None,
         archived: false,
         cwd: Some("/tmp/repo".into()),
         branch: Some("main".into()),
@@ -488,6 +489,124 @@ fn each_devices_settings_row_stays_its_own_across_a_sync() {
     assert_eq!(host_row.device_id, "host");
     let viewer_row = viewer.bot(zeron_proto::SETTINGS_BOT_ID).unwrap().expect("viewer settings");
     assert_eq!(viewer_row.home.as_deref(), Some("/viewer/moved"));
+}
+
+/// Issue #832: a viewer switching back to local mode keeps only this
+/// device's execution rows (and authority-less presentation rows), forgets
+/// the host's sync cursor, and is idempotent.
+#[test]
+fn drop_foreign_rows_keeps_only_this_devices_rows() {
+    let mut host = RegistryDoc::new("host");
+    let mut viewer = RegistryDoc::new("viewer");
+    host.upsert_device(&device("host", "Studio")).unwrap();
+    host.upsert_bot(&ordinary_bot("ada", "host")).unwrap();
+    host.upsert_chat(&chat("host-chat", "host")).unwrap();
+    viewer.upsert_device(&device("viewer", "Air")).unwrap();
+    viewer.upsert_bot(&ordinary_bot("air", "viewer")).unwrap();
+    viewer.write(
+        KIND_PREFERENCES,
+        "sidebar",
+        OpKind::Upsert,
+        fields([("botOrder", json!(["ada", "air"]))]),
+    );
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert_eq!(viewer.read_bots().unwrap().len(), 2, "both bots synced");
+    // The cursor the viewer syncs against the host's room.
+    viewer.server_seq = 42;
+    viewer.server_instance = Some("host-instance".into());
+
+    let generation = viewer.generation();
+    // The host's device row, bot and chat go; this device's rows and the
+    // presentation row stay.
+    assert_eq!(viewer.drop_foreign_rows(), 3);
+    assert_eq!(viewer.generation(), generation + 1);
+    assert_eq!(viewer.cursor(), 0, "the host's cursor is forgotten");
+    assert_eq!(viewer.server_instance(), None);
+    let bots = viewer.read_bots().unwrap();
+    assert_eq!(bots.len(), 1);
+    assert_eq!(bots[0].id, "air");
+    assert_eq!(viewer.read_devices().unwrap().len(), 1);
+    assert_eq!(viewer.read_devices().unwrap()[0].id, "viewer");
+    assert!(viewer.chat("host-chat").unwrap().is_none());
+    assert!(viewer.row_exists(KIND_PREFERENCES, "sidebar"));
+
+    assert_eq!(viewer.drop_foreign_rows(), 0, "idempotent");
+    assert_eq!(viewer.generation(), generation + 1);
+}
+
+/// Issue #832 review: a queued upsert for a foreign row (e.g. a re-seed batch
+/// built while the host's rows were still in the snapshot) must not resurrect
+/// the row through the pending overlay once the row itself is dropped, while
+/// this device's own queued writes survive.
+#[test]
+fn drop_foreign_rows_strips_pending_ops_for_dropped_rows() {
+    let mut host = RegistryDoc::new("host");
+    let mut viewer = RegistryDoc::new("viewer");
+    let ada = ordinary_bot("ada", "host");
+    host.upsert_bot(&ada).unwrap();
+    viewer.upsert_bot(&ordinary_bot("air", "viewer")).unwrap();
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut host, &mut viewer]);
+    assert_eq!(viewer.bot("ada").unwrap(), Some(ada));
+
+    // The viewer's own unsent write, plus two foreign upserts queued as a
+    // re-seed would: one for the synced row, one naming a foreign device
+    // for a row this snapshot never held.
+    let mut renamed = ordinary_bot("air", "viewer");
+    renamed.name = "Air Renamed".into();
+    viewer.upsert_bot(&renamed).unwrap();
+    let ada_op = viewer
+        .authoritative
+        .get(KIND_BOTS)
+        .and_then(|rows| rows.get("ada"))
+        .map(|row| RowOp {
+            kind: KIND_BOTS.into(),
+            id: "ada".into(),
+            op: OpKind::Upsert,
+            set: Some(row.fields.clone()),
+            hlc: hlc(9_000),
+            clocks: None,
+        })
+        .expect("ada row");
+    let ghost_op = RowOp {
+        kind: KIND_BOTS.into(),
+        id: "ghost".into(),
+        op: OpKind::Upsert,
+        set: Some(fields([
+            ("id", json!("ghost")),
+            ("deviceId", json!("host")),
+        ])),
+        hlc: hlc(9_001),
+        clocks: None,
+    };
+    viewer.pending.push(PendingBatch {
+        batch: "reseed".into(),
+        ops: vec![ada_op, ghost_op],
+        in_flight: false,
+    });
+    let queued = viewer.pending_ops_len();
+
+    assert_eq!(viewer.drop_foreign_rows(), 1);
+    assert_eq!(
+        viewer.pending_ops_len(),
+        queued - 2,
+        "only this device's queued write remains"
+    );
+    assert!(viewer.bot("ada").unwrap().is_none(), "no resurrection");
+    assert_eq!(viewer.bot("air").unwrap().unwrap().name, "Air Renamed");
+}
+
+/// A doc that does not know its own device cannot tell its rows from a
+/// foreigner's: it drops nothing rather than every attributed row.
+#[test]
+fn drop_foreign_rows_without_a_device_id_drops_nothing() {
+    let mut doc = RegistryDoc::new("");
+    doc.upsert_bot(&ordinary_bot("ada", "host")).unwrap();
+    assert_eq!(doc.drop_foreign_rows(), 0);
+    assert!(doc.bot("ada").unwrap().is_some());
 }
 
 fn write_plain_settings_row(doc: &mut RegistryDoc, bot: &zeron_proto::Bot) {
@@ -829,14 +948,17 @@ fn field_mutators_round_trip() {
         ws.set_chat_last_message("chat-1", "preview text", ts(5_000))
             .unwrap()
     );
+    assert!(ws.set_chat_summary("chat-1", Some("Short summary")).unwrap());
     assert!(ws.rename_device("dev-a", "workstation").unwrap());
     assert!(ws.set_device_last_seen("dev-a", ts(6_000)).unwrap());
     assert!(!ws.rename_chat("nope", "x").unwrap());
     assert!(!ws.set_chat_archived("nope", true).unwrap());
+    assert!(!ws.set_chat_summary("nope", Some("x")).unwrap());
     assert!(!ws.rename_device("nope", "x").unwrap());
 
     let chat = ws.chat("chat-1").unwrap().unwrap();
     assert_eq!(chat.title.as_deref(), Some("Renamed"));
+    assert_eq!(chat.summary.as_deref(), Some("Short summary"));
     assert_eq!(
         chat.title_auto,
         Some(false),
@@ -860,6 +982,11 @@ fn field_mutators_round_trip() {
     assert!(chat.archived);
     assert_eq!(chat.last_message_preview.as_deref(), Some("preview text"));
     assert_eq!(chat.last_message_at, Some(ts(5_000)));
+    // Its own field: a person's rename or a cleared title leaves the summary.
+    assert!(ws.rename_chat("chat-1", "Renamed again").unwrap());
+    assert_eq!(ws.chat("chat-1").unwrap().unwrap().summary.as_deref(), Some("Short summary"));
+    assert!(ws.set_chat_summary("chat-1", None).unwrap());
+    assert_eq!(ws.chat("chat-1").unwrap().unwrap().summary, None);
     // Cleared back to no name at all: no title and no engine mark, so the row
     // reads as an untitled chat and the auto-titler may name it again (issue
     // #267).
@@ -1685,6 +1812,53 @@ fn sidebar_preferences_preserve_unknown_empty_and_ordered_states() {
     assert_eq!(
         doc.sidebar_preferences().unwrap().pinned_session_ids,
         ["chat-b", "chat-a"]
+    );
+}
+
+#[test]
+fn sidebar_bot_order_syncs_between_devices_and_rejects_bad_lists() {
+    use zeron_proto::SidebarPinChange;
+    let mut desktop = RegistryDoc::new("desktop");
+    let mut phone = RegistryDoc::new("phone");
+    assert_eq!(desktop.sidebar_preferences(), None);
+    for bad in [
+        vec!["".to_string()],
+        vec!["bad id".to_string()],
+        vec!["bot-a".to_string(), "bot-a".to_string()],
+    ] {
+        assert!(
+            desktop
+                .change_sidebar_pin(&SidebarPinChange::BotOrder { bot_ids: bad })
+                .is_err()
+        );
+    }
+    assert_eq!(desktop.sidebar_preferences(), None, "rejected writes leave no state");
+
+    desktop
+        .change_sidebar_pin(&SidebarPinChange::BotOrder {
+            bot_ids: vec!["bot-umi".into(), "bot-sora".into()],
+        })
+        .unwrap();
+    assert_eq!(
+        desktop.sidebar_preferences().unwrap().bot_order,
+        ["bot-umi", "bot-sora"]
+    );
+    let mut server = HashMap::new();
+    let mut seq = 0;
+    server_round(&mut server, &mut seq, &mut [&mut desktop, &mut phone]);
+    assert_eq!(
+        phone.sidebar_preferences().unwrap().bot_order,
+        ["bot-umi", "bot-sora"]
+    );
+    phone
+        .change_sidebar_pin(&SidebarPinChange::BotOrder {
+            bot_ids: vec!["bot-sora".into(), "bot-umi".into()],
+        })
+        .unwrap();
+    server_round(&mut server, &mut seq, &mut [&mut desktop, &mut phone]);
+    assert_eq!(
+        desktop.sidebar_preferences().unwrap().bot_order,
+        ["bot-sora", "bot-umi"]
     );
 }
 
@@ -4828,6 +5002,7 @@ fn a_peer_replica_never_seeds_a_full_state_and_keeps_its_queue_empty() {
             id: "chat-on-b".into(),
             device_id: "device-b".into(),
             title: Some("local attempt".into()),
+            summary: None,
             archived: false,
             cwd: None,
             branch: None,
@@ -4923,6 +5098,7 @@ fn an_own_row_is_still_written_when_peers_are_known() {
             id: "chat-on-a".into(),
             device_id: "device-a".into(),
             title: None,
+            summary: None,
             archived: false,
             cwd: None,
             branch: None,

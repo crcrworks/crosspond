@@ -184,6 +184,10 @@ pub struct EdgeConfig {
     /// Direct sync's HTTPS client: same pin, for checkpoints/rows/registry.
     /// `None` = a fresh default client at each call site.
     http: Option<reqwest::Client>,
+    /// A paired remote host (ADR 0081 §2), rather than this engine's own
+    /// direct listener or an account edge: this workspace shows that host's
+    /// registry, not this machine's own (issue #832).
+    paired_host: bool,
 }
 
 impl std::fmt::Debug for EdgeConfig {
@@ -204,6 +208,7 @@ impl EdgeConfig {
             device_id: String::new(),
             tls: None,
             http: None,
+            paired_host: false,
         }
     }
 
@@ -223,6 +228,7 @@ impl EdgeConfig {
             device_id: device_id.into(),
             tls: Some(tls),
             http: Some(http),
+            paired_host: false,
         })
     }
 
@@ -242,6 +248,7 @@ impl EdgeConfig {
             device_id: device_id.into(),
             tls: Some(tls),
             http: Some(http),
+            paired_host: true,
         })
     }
 
@@ -249,6 +256,36 @@ impl EdgeConfig {
     /// mode, the caller's default otherwise.
     pub fn http(&self) -> Option<&reqwest::Client> {
         self.http.as_ref()
+    }
+
+    /// Whether this edge is a direct listener (this engine's own or a paired
+    /// host's): it has no `/device/{id}/nudge` relay route and dials its pinned
+    /// `/device/ws` directly.
+    pub fn is_direct(&self) -> bool {
+        self.tls.is_some()
+    }
+
+    /// Whether this edge is a paired remote host rather than this engine's own
+    /// listener or an account edge.
+    pub fn is_paired_host(&self) -> bool {
+        self.paired_host
+    }
+
+    /// The pinned TLS config for direct links, for a `LinkCache` dialing this
+    /// edge's `/device/ws`.
+    pub fn direct_tls(&self) -> Option<zeron_sync::direct::PinnedClientConfig> {
+        self.tls.clone()
+    }
+
+    /// The bearer source for a `LinkCache` dialing this edge.
+    pub fn token_source(&self) -> Arc<dyn zeron_rpc::TokenSource> {
+        self.token.clone()
+    }
+
+    /// The pinned TLS config for direct/paired edges (`None` for the public
+    /// edge, which uses system roots); preview signaling dials the same edge.
+    pub fn tls_client_config(&self) -> Option<Arc<rustls::ClientConfig>> {
+        self.tls.clone()
     }
 
     /// Attribute this engine's room sockets in edge logs.
@@ -384,6 +421,9 @@ struct DocHostInner {
     /// Passes the sync dispatcher has run (idle tests count them).
     #[cfg(test)]
     scheduler_passes: AtomicUsize,
+    /// Remote-wake delivery has one loop, started once its first transport
+    /// (an edge or peer links) is wired.
+    remote_wake_started: AtomicBool,
     /// Pages remote-wake delivery has read (idle tests count them).
     #[cfg(test)]
     remote_wake_scans: AtomicUsize,
@@ -449,6 +489,16 @@ struct DocHostInner {
     /// skill-driven procedure — its stage, its loop counts and its frozen
     /// acceptance criteria (issue #46, ADR 0021).
     workflows: OnceLock<crate::workflows::WorkflowStore>,
+    /// Durable input/approval request ledger and "Always allow" grants (issue
+    /// #745): outlives the run and engine restarts, independent of the
+    /// transcript that displays it.
+    input_ledger: OnceLock<crate::input_ledger::InputLedger>,
+    /// The RPC service a resolved workflow approval card is handed to (issue
+    /// #745): the engine wires a weak reference here, so a card resolves
+    /// through the same `RecordWorkflowVerdict` / `check_confirm` /
+    /// `check_move` route as the sidebar without keeping the RPC service (and
+    /// through it this host) alive after the engine retires.
+    workflow_rpc: Mutex<Option<std::sync::Weak<crate::rpc::EngineRpc>>>,
     /// Tasks (engine assembly): the durable containers a bot groups its threads
     /// into — pure data, with a workflow attachment at most (issue #47, ADR
     /// 0022).
@@ -473,8 +523,8 @@ struct DocHostInner {
     /// terminalizes the latter as Rejected instead of leaving a forever-
     /// Pending entry no retry could ever reach (2026-08-19 swallowed-send).
     executing: Mutex<HashSet<String>>,
-    /// Peer links (engine assembly, edge runtimes only) — the transport that
-    /// pushes queued attachment bytes to a remote host.
+    /// Opens direct links to other devices (edge and paired-host runtimes) —
+    /// the transport that pushes queued attachment bytes and forwards RPCs.
     links: OnceLock<Arc<zeron_rpc::LinkCache>>,
     /// The pinned peer dialer (ADR 0084 §1): chat2 follows a chat's host to
     /// the peer that hosts it, even though this engine keeps its own edge.
@@ -1676,6 +1726,7 @@ impl DocHost {
                 edge_disconnected: AtomicBool::new(false),
                 sync_kick: Arc::new(tokio::sync::Notify::new()),
                 remote_wake_kick: Arc::new(tokio::sync::Notify::new()),
+                remote_wake_started: AtomicBool::new(false),
                 #[cfg(test)]
                 scheduler_passes: AtomicUsize::new(0),
                 #[cfg(test)]
@@ -1703,6 +1754,8 @@ impl DocHost {
                 commitments: OnceLock::new(),
                 reply_expectations: OnceLock::new(),
                 workflows: OnceLock::new(),
+                input_ledger: OnceLock::new(),
+                workflow_rpc: Mutex::new(None),
                 task_ledger: OnceLock::new(),
                 connectivity: OnceLock::new(),
                 connectivity_started: AtomicBool::new(false),
@@ -1876,7 +1929,7 @@ impl DocHost {
             let Some(handle) = weak.upgrade() else {
                 return;
             };
-            let caught_up = self.inner.config.edge.is_none()
+            let caught_up = self.edge_for_chat_id(&handle.chat_id).is_none()
                 || lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up());
             if caught_up {
                 break handle;
@@ -1948,7 +2001,7 @@ impl DocHost {
     /// words themselves (chat2's rows) are different channels with no ordering
     /// between them, so "its turn ended" can arrive while the reply has not.
     pub(crate) fn chat_caught_up(&self, chat_id: &str) -> bool {
-        if self.inner.config.edge.is_none() {
+        if self.edge_for_chat_id(chat_id).is_none() {
             return true;
         }
         match self.open(chat_id) {
@@ -2217,6 +2270,324 @@ impl DocHost {
     /// The workflow ledger, when this assembly has one.
     pub fn workflows(&self) -> Option<crate::workflows::WorkflowStore> {
         self.inner.workflows.get().cloned()
+    }
+
+    /// Wire the durable input/approval ledger (engine assembly).
+    pub fn set_input_ledger(&self, ledger: crate::input_ledger::InputLedger) {
+        let _ = self.inner.input_ledger.set(ledger);
+    }
+
+    /// The input/approval ledger, when this assembly has one.
+    pub fn input_ledger(&self) -> Option<crate::input_ledger::InputLedger> {
+        self.inner.input_ledger.get().cloned()
+    }
+
+    /// Wire the RPC service that consumes resolved workflow approval cards
+    /// (engine RPC assembly). Weak on purpose: a strong `Arc<EngineRpc>` here
+    /// would form a host ↔ RPC cycle and keep a retired engine alive.
+    pub fn set_workflow_rpc(&self, rpc: &Arc<crate::rpc::EngineRpc>) {
+        *lock(&self.inner.workflow_rpc) = Some(Arc::downgrade(rpc));
+    }
+
+    /// Expire stale pending requests and make every surface agree: the
+    /// transcript card is stamped resolved and a live run still waiting on it
+    /// is released (issue #745).
+    pub fn sync_expired_inputs(&self, now_ms: i64) {
+        let Some(ledger) = self.input_ledger() else {
+            return;
+        };
+        let Ok(expired) = ledger.expire(now_ms) else {
+            return;
+        };
+        let sessions = self.sessions();
+        for row in expired {
+            let _ = self.resolve_input_part(&row.chat_id, &row.id, &[]);
+            if let Some(sessions) = sessions.as_ref() {
+                let _ = sessions.cancel_pending_input(&row.chat_id, &row.id);
+            }
+        }
+    }
+
+    /// Pending (or all) input requests visible from `chat_id` — its own plus
+    /// every descendant thread when `descendants` is true (issue #745). With
+    /// no `chat_id`, every pending request in the ledger.
+    pub fn list_input_requests(
+        &self,
+        chat_id: Option<&str>,
+        descendants: bool,
+        include_resolved: bool,
+    ) -> Result<Vec<zeron_proto::InputRequestRecord>, EngineError> {
+        let Some(ledger) = self.input_ledger() else {
+            // Bare doc-host tests without the ledger: derive the open parts
+            // from the chat's transcript so older paths still see them.
+            let Some(chat_id) = chat_id else {
+                return Ok(Vec::new());
+            };
+            let handle = self.open(chat_id)?;
+            let entries = handle.doc.read_entries_shared()?;
+            let mut out = Vec::new();
+            for entry in entries.iter() {
+                for part in entry.parts.iter() {
+                    if let MessagePart::Input {
+                        request_id,
+                        questions,
+                        resolved,
+                        answers,
+                        ..
+                    } = part
+                    {
+                        if include_resolved || !*resolved {
+                            let now = now_ms();
+                            out.push(crate::input_ledger::record_from_questions(
+                                request_id.clone(),
+                                chat_id.to_string(),
+                                None,
+                                None,
+                                None,
+                                questions.clone(),
+                                entry.created_at,
+                            ));
+                            let _ = now;
+                            if let Some(row) = out.last_mut() {
+                                row.status = if *resolved {
+                                    zeron_proto::InputRequestStatus::Answered
+                                } else {
+                                    zeron_proto::InputRequestStatus::Pending
+                                };
+                                row.answers = answers.clone();
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(out);
+        };
+        let now = now_ms();
+        self.sync_expired_inputs(now);
+        // A request whose source chat was archived or deleted must not wait
+        // forever: cancel it before listing (the ledger keeps the cancelled
+        // row for audit; the transcript, when it still exists, is stamped).
+        if let Some(ws) = self.workspace()
+            && let Ok(chats) = ws.read_chats()
+        {
+            let by_id: std::collections::HashMap<String, bool> = chats
+                .into_iter()
+                .map(|chat| (chat.id, chat.archived))
+                .collect();
+            if let Ok(pending) = ledger.list(None, true, now) {
+                for row in pending {
+                    let gone = by_id.get(&row.chat_id).is_none_or(|archived| *archived);
+                    if gone
+                        && ledger
+                            .cancel(&row.id, zeron_proto::InputActor::system(), now)
+                            .is_ok()
+                    {
+                        let _ = self.resolve_input_part(&row.chat_id, &row.id, &[]);
+                    }
+                }
+            }
+        }
+        let scope = match chat_id {
+            Some(chat_id) => {
+                let mut ids = std::collections::HashSet::new();
+                ids.insert(chat_id.to_string());
+                if descendants && let Some(ws) = self.workspace() {
+                    let rows: Vec<(String, Option<String>)> = ws
+                        .read_chats()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|chat| (chat.id, chat.parent_chat_id))
+                        .collect();
+                    ids.extend(crate::input_ledger::subtree(chat_id, &rows));
+                }
+                Some(ids)
+            }
+            None => None,
+        };
+        ledger
+            .list(scope.as_ref(), !include_resolved, now)
+            .map_err(|err| EngineError::Other(err.to_string()))
+    }
+
+    /// Record an input/approval card directly in a chat's transcript (for a
+    /// ledger-only request such as a workflow gate) and resolve it later in
+    /// step with the ledger.
+    pub fn emit_input_request(
+        &self,
+        chat_id: &str,
+        record: &zeron_proto::InputRequestRecord,
+    ) -> Result<(), EngineError> {
+        let handle = self.open(chat_id)?;
+        handle.doc.append_input_request(
+            &record.id,
+            record.questions.clone(),
+            record.created_at,
+            &self.inner.config.device_id,
+        )?;
+        self.kick_drains();
+        Ok(())
+    }
+
+    /// Keep a transcript card in step with a ledger resolution made outside
+    /// the live run bridge (or after the run died).
+    pub fn resolve_input_part(
+        &self,
+        chat_id: &str,
+        request_id: &str,
+        answers: &[zeron_proto::UserInputAnswer],
+    ) -> Result<bool, EngineError> {
+        let handle = self.open(chat_id)?;
+        Ok(handle.doc.resolve_input(request_id, answers)?)
+    }
+
+    /// Resolve workflow cards for a run/stage when the sidebar's
+    /// `RecordWorkflowVerdict` (or a merged pull request) settles the same
+    /// question: the ledger row and its transcript part close together, so
+    /// neither surface shows a stale card.
+    pub fn close_workflow_input_requests(
+        &self,
+        run_id: &str,
+        stage: &str,
+        verdict: &str,
+        actor: zeron_proto::InputActor,
+    ) {
+        let Some(ledger) = self.input_ledger() else {
+            return;
+        };
+        let now = now_ms();
+        let Ok(rows) = ledger.list(None, true, now) else {
+            return;
+        };
+        let status = match verdict {
+            "advance" => zeron_proto::InputRequestStatus::Approved,
+            "loopBack" => zeron_proto::InputRequestStatus::Denied,
+            "escalate" => zeron_proto::InputRequestStatus::Answered,
+            _ => zeron_proto::InputRequestStatus::Answered,
+        };
+        let label = match verdict {
+            "advance" => "Yes",
+            "loopBack" => "No",
+            other => other,
+        };
+        for row in rows {
+            let same_consumer = row
+                .metadata
+                .consumer
+                .as_ref()
+                .and_then(|c| c.get("workflowRunId"))
+                .and_then(|v| v.as_str())
+                == Some(run_id)
+                && row
+                    .metadata
+                    .consumer
+                    .as_ref()
+                    .and_then(|c| c.get("stage"))
+                    .and_then(|v| v.as_str())
+                    .is_none_or(|s| s == stage);
+            if !same_consumer {
+                continue;
+            }
+            let answers: Vec<zeron_proto::UserInputAnswer> = row
+                .questions
+                .iter()
+                .map(|q| zeron_proto::UserInputAnswer {
+                    question_id: q.id.clone(),
+                    labels: vec![label.to_string()],
+                })
+                .collect();
+            if ledger
+                .close_external(&row.id, status, answers.clone(), actor.clone(), now)
+                .is_ok()
+            {
+                let _ = self.resolve_input_part(&row.chat_id, &row.id, &answers);
+            }
+        }
+    }
+
+    /// Hand a resolved workflow approval card to the RPC service's person
+    /// verdict path. The verdict word is `advance`/`loopBack`/`escalate`.
+    async fn consume_input_request(
+        &self,
+        row: &zeron_proto::InputRequestRecord,
+    ) -> Result<(), String> {
+        let Some(consumer) = row.metadata.consumer.as_ref() else {
+            return Ok(());
+        };
+        let Some(run_id) = consumer.get("workflowRunId").and_then(|v| v.as_str()) else {
+            return Ok(());
+        };
+        let answers = row.answers.clone().unwrap_or_default();
+        let labels: Vec<String> = answers
+            .iter()
+            .flat_map(|a| a.labels.iter())
+            .map(|l| l.trim().to_ascii_lowercase())
+            .collect();
+        let verdict = match row.kind {
+            zeron_proto::UserInputKind::WorkflowConfirm
+            | zeron_proto::UserInputKind::WorkflowEscalate
+            | zeron_proto::UserInputKind::WorkflowForceAdvance => {
+                if let Some(explicit) = labels.iter().find_map(|l| match l.as_str() {
+                    "advance" | "loopback" | "loop_back" | "escalate" => Some(match l.as_str() {
+                        "advance" => "advance",
+                        "escalate" => "escalate",
+                        _ => "loopBack",
+                    }),
+                    _ => None,
+                }) {
+                    explicit.to_string()
+                } else if matches!(
+                    row.status,
+                    zeron_proto::InputRequestStatus::Approved
+                ) {
+                    "advance".into()
+                } else if matches!(
+                    row.status,
+                    zeron_proto::InputRequestStatus::Denied
+                ) {
+                    "loopBack".into()
+                } else {
+                    "escalate".into()
+                }
+            }
+            _ => return Ok(()),
+        };
+        let picked = labels.join(", ");
+        let reason = if picked.is_empty() {
+            format!("the person answered the approval card with `{verdict}`")
+        } else {
+            format!("the person answered the approval card (`{picked}`)")
+        };
+        let rpc = lock(&self.inner.workflow_rpc)
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
+        let Some(rpc) = rpc else {
+            // No RPC hook yet (bare host): still record the person's verdict
+            // in the workflow ledger so the state is durable.
+            if let Some(store) = self.workflows() {
+                let verdict_word = match verdict.as_str() {
+                    "advance" => zeron_proto::Verdict::Advance,
+                    "loopBack" => zeron_proto::Verdict::LoopBack,
+                    _ => zeron_proto::Verdict::Escalate,
+                };
+                let thread = None;
+                if let Some(run) = store.get(run_id) {
+                    let _ = store.record_verdict(
+                        &run.id,
+                        verdict_word,
+                        None,
+                        &reason,
+                        &[],
+                        &[],
+                        "person",
+                        thread,
+                        None,
+                        chrono::Utc::now(),
+                    );
+                }
+            }
+            return Ok(());
+        };
+        rpc.resolve_workflow_input(run_id, &verdict, &reason).await
     }
 
     /// Wire the task ledger (engine assembly): `StartTask` writes to it, and
@@ -2842,6 +3213,29 @@ impl DocHost {
     pub fn set_peer_links(&self, links: Arc<crate::peer_links::PeerLinks>) {
         let _ = self.inner.peer_links.set(links);
         lock(&self.inner.peer_edges).clear();
+        // `DocHost::new` runs before the engine wires peer links, so an
+        // edge-less runtime skipped the wake loop there. Starting it now is
+        // what lets its queued wakes go out once the workspace is wired.
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.spawn_remote_wake_delivery();
+            self.inner.remote_wake_kick.notify_one();
+        }
+    }
+
+    /// A client to another device through the shared transport resolver
+    /// (exact peer, configured cache for its own target, unlearnt peer row as
+    /// a last resort).
+    async fn remote_client(
+        &self,
+        target: &str,
+    ) -> Result<crate::remote_transport::RemoteClient, crate::remote_transport::RemoteClientError>
+    {
+        crate::remote_transport::resolve_remote_client(
+            target,
+            self.inner.links.get().cloned(),
+            self.inner.peer_links.get().cloned(),
+        )
+        .await
     }
 
     /// The edge a chat's sync dials (ADR 0084 §3, S3). A chat this device
@@ -2971,14 +3365,18 @@ impl DocHost {
     fn spawn_migration_sweep(&self) {
         const TICK: std::time::Duration = std::time::Duration::from_secs(30);
         const RETRY_GAP_MS: i64 = 10 * 60 * 1000;
-        let host = self.clone();
+        // Weak: an edge-less engine may be dropped without shutdown, and
+        // peer links are wired after the workspace, so the sweep cannot
+        // decide at spawn time that there will never be an edge to seed onto.
+        let weak = self.downgrade();
         self.spawn_worker(async move {
             let mut attempted: HashMap<String, i64> = HashMap::new();
             loop {
                 tokio::time::sleep(TICK).await;
-                let Some(edge) = host.inner.config.edge.clone() else {
-                    return; // edge-less engine: nothing to migrate onto
-                };
+                let Some(host) = weak.upgrade() else { return };
+                if host.inner.config.edge.is_none() && host.inner.peer_links.get().is_none() {
+                    continue;
+                }
                 let Some(ws) = host.workspace() else { continue };
                 let chats: Vec<zeron_proto::Chat> = ws.watch_chats().borrow().clone();
                 let device = host.inner.config.device_id.clone();
@@ -2986,11 +3384,13 @@ impl DocHost {
                 let candidate = chats.into_iter().find(|c| {
                     c.device_id == device
                         && c.room_gen.unwrap_or(1) < 2
+                        && host.edge_for_chat(c).is_some()
                         && !attempted
                             .get(&c.id)
                             .is_some_and(|t| now - *t <= RETRY_GAP_MS)
                 });
                 let Some(chat) = candidate else { continue };
+                let Some(edge) = host.edge_for_chat(&chat) else { continue };
                 attempted.insert(chat.id.clone(), now);
                 // A cached (warm) handle never re-enters open()'s build path,
                 // so arm the quiet-waiter directly; a cold chat opens, which
@@ -4991,6 +5391,7 @@ impl DocHost {
     async fn salvage_chat_transcript(&self, chat_id: &str) -> Result<(), String> {
         // Inspection must not register a handle or start sync. A healthy
         // history used to open one room per journal during every boot.
+        let synced = self.edge_for_chat_id(chat_id).is_some();
         let stored = self
             .inner
             .store
@@ -4999,7 +5400,7 @@ impl DocHost {
         if let Some((bytes, _, epoch)) = &stored {
             // A pre-chat2 snapshot may be discarded by open() during adoption;
             // its entries are a recovery SOURCE, not proof the new doc is healthy.
-            if *epoch >= crate::chat2_host::CHAT2_DOC_EPOCH || self.inner.config.edge.is_none() {
+            if *epoch >= crate::chat2_host::CHAT2_DOC_EPOCH || !synced {
                 let raw = loro::LoroDoc::new();
                 raw.import(bytes).map_err(|e| e.to_string())?;
                 for (_, update) in self
@@ -5040,7 +5441,7 @@ impl DocHost {
             return Ok(());
         }
         let handle = self.open(chat_id).map_err(|e| e.to_string())?;
-        if self.inner.config.edge.is_some() {
+        if synced {
             tokio::time::timeout(std::time::Duration::from_secs(90), async {
                 loop {
                     if lock(&handle.chat2).as_ref().is_some_and(|c| c.caught_up()) {
@@ -5707,7 +6108,7 @@ impl DocHost {
         if handle.publication_failed.load(Ordering::Acquire) {
             return S::StorageError;
         }
-        if self.inner.config.edge.is_none() {
+        if self.edge_for_chat_id(&handle.chat_id).is_none() {
             return S::Local;
         }
         if !snapshot.sync_started {
@@ -7025,8 +7426,40 @@ impl DocHost {
 
     /// Persist remote host discovery separately from the outgoing room rows.
     /// A row ACK does not prove a cold host has been told to open its room.
+    /// Whether a durable remote wake for this chat has any transport road to
+    /// try: an edge (cloud HTTP nudge or direct RPC), a direct cache that
+    /// serves this host, or an exact/learnt peer row on chat2. An edge-less
+    /// engine with an empty peer book must not keep persisting wake jobs that
+    /// delivery can only drop and rediscover every scan pass.
+    fn remote_wake_routable(&self, chat_id: &str, target: &str) -> bool {
+        let peers = self.inner.peer_links.get();
+        let links = self.inner.links.get();
+        match self.inner.config.edge.as_ref() {
+            Some(edge) if !edge.is_direct() => true,
+            Some(_) => {
+                links.is_some_and(|links| links.serves_device(target))
+                    || peers.is_some_and(|links| {
+                        links.has_peer(target) || links.has_unlearnt()
+                    })
+            }
+            None => {
+                let chat2 = self
+                    .workspace()
+                    .and_then(|ws| ws.chat(chat_id).ok().flatten())
+                    .is_some_and(|chat| chat.on_chat2());
+                chat2
+                    && peers.is_some_and(|links| {
+                        links.has_peer(target) || links.has_unlearnt()
+                    })
+            }
+        }
+    }
+
     fn nudge_remote_host(&self, chat_id: &str) {
-        if self.inner.config.edge.is_none() || self.remote_host_for(chat_id).is_none() {
+        let Some(target) = self.remote_host_for(chat_id) else {
+            return;
+        };
+        if !self.remote_wake_routable(chat_id, &target) {
             return;
         }
         if let Err(err) = self.inner.store.schedule_sync_job(chat_id, "remote-wake") {
@@ -7224,15 +7657,12 @@ impl DocHost {
         if !supported {
             return Err("host does not support relay delivery (version gate)".into());
         }
-        let links = self
-            .inner
-            .links
-            .get()
-            .ok_or_else(|| "peer links not wired".to_string())?;
-        let client = links
-            .client(target)
+        let resolved = self
+            .remote_client(target)
             .await
             .map_err(|e| format!("peer link: {e}"))?;
+        let client = resolved.client;
+        let links = resolved.transport;
         let params = serde_json::json!({ "chatId": chat_id, "entry": entry });
         let call = client.call(zeron_rpc::methods::RELAY_COMMAND, params);
         match tokio::time::timeout(RELAY_CALL_TIMEOUT, call).await {
@@ -7528,16 +7958,18 @@ impl DocHost {
         transfers: &[crate::uploads::AttachmentTransfer],
     ) -> Result<(), TransferError> {
         use TransferError::{Permanent, Transient};
-        let Some(links) = self.inner.links.get() else {
-            return Err(Permanent("peer links not wired".into()));
-        };
         let Some(uploads) = self.inner.uploads.get() else {
             return Err(Permanent("uploads not wired".into()));
         };
-        let client = links
-            .client(target)
-            .await
-            .map_err(|e| Transient(format!("peer link: {e}")))?;
+        let resolved = match self.remote_client(target).await {
+            Ok(found) => found,
+            Err(err @ crate::remote_transport::RemoteClientError::Unavailable { .. }) => {
+                return Err(Permanent(err.to_string()));
+            }
+            Err(err) => return Err(Transient(format!("peer link: {err}"))),
+        };
+        let client = resolved.client;
+        let links = resolved.transport;
         for transfer in transfers {
             // Bytes come from the uploads jail only — a transfer names an
             // upload identity, never an arbitrary path.
@@ -7616,7 +8048,7 @@ impl DocHost {
     /// degrades to "full output unavailable" — it must never block or fail
     /// the run. Offline/edge-less engines skip silently.
     pub fn upload_tool_sidecar(&self, chat_id: &str, payload: zeron_doc::SidecarPayload) {
-        let Some(edge) = self.inner.config.edge.clone() else {
+        let Some(edge) = self.edge_for_chat_id(chat_id) else {
             return;
         };
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -7690,23 +8122,25 @@ impl DocHost {
         if !valid {
             return Err(EngineError::Other(format!("bad blob ref: {blob_ref}")));
         }
-        let Some(edge) = self.inner.config.edge.clone() else {
-            return Err(EngineError::Other("offline: no edge configured".into()));
-        };
-        let bearer = edge.bearer().await?;
         // `valid` above guarantees the split; re-split to encode the part
         // segment for transport (PART_RE allows `#`, which a raw URL would
         // truncate as a fragment — the 2026-08-10 silent-collision bug).
         let (chat, part) = blob_ref.split_once('/').expect("validated above");
+        let Some(edge) = self.edge_for_chat_id(chat) else {
+            return Err(EngineError::Other("offline: no edge configured".into()));
+        };
+        let bearer = edge.bearer().await?;
         let url = format!(
             "{}/blob/{}/{}",
             edge.url.trim_end_matches('/'),
             chat,
             encode_part_segment(part)
         );
-        let res = self
-            .inner
-            .http
+        let http = edge
+            .http()
+            .cloned()
+            .unwrap_or_else(|| self.inner.http.clone());
+        let res = http
             .get(&url)
             .bearer_auth(&bearer)
             .send()
@@ -8332,18 +8766,17 @@ impl DocHost {
                             request.cwd = cwd;
                             fresh
                         }
-                        // A worktree is isolation, not a precondition for the
-                        // work. A repository whose `HEAD` is unborn (no commit
-                        // yet), or a folder another process holds, must not
-                        // throw the send away: the run works in the project's
-                        // own folder, and the log says the isolation was lost
-                        // (a bot thread loses its whole first message
-                        // otherwise, issue #536).
+                        // Only a repository with no commit to branch from
+                        // runs in its own folder (handled inside
+                        // `materialize_worktree`). Any other failure must not
+                        // quietly share the project's checkout between threads:
+                        // reject the Run so the sender sees why instead of
+                        // working on `main` in someone else's tree.
                         Err(err) => {
                             tracing::warn!(chat = %chat_id, repo = %spec.repo_path,
                                 error = %err,
-                                "a worktree could not be made; the run works in the project's folder");
-                            None
+                                "a worktree could not be made; refusing to run in the project's folder");
+                            return Err(err);
                         }
                     },
                     None => None,
@@ -8529,16 +8962,94 @@ impl DocHost {
             SessionCommandPayload::RespondInput {
                 request_id,
                 answers,
+                actor,
+                grant,
             } => {
-                if sessions.respond_input(chat_id, request_id, answers.clone())? {
-                    return Ok((SessionCommandStatus::Applied, None));
+                let actor = actor.clone().unwrap_or_else(|| {
+                    zeron_proto::InputActor::human(
+                        Some(self.inner.config.device_id.clone()),
+                        "command",
+                    )
+                });
+                let outcome = sessions.respond_input_as(
+                    chat_id,
+                    request_id,
+                    answers.clone(),
+                    actor,
+                    grant.clone(),
+                )?;
+                match outcome {
+                    crate::sessions::RespondInputOutcome::Live(_) => {
+                        return Ok((SessionCommandStatus::Applied, None));
+                    }
+                    crate::sessions::RespondInputOutcome::Rejected(why) => {
+                        return Ok((SessionCommandStatus::Rejected, Some(why)));
+                    }
+                    crate::sessions::RespondInputOutcome::LedgerOnly(row) => {
+                        // The ledger resolved it, but its run is gone (or it
+                        // was a ledger-only card such as a workflow gate):
+                        // stamp the transcript part and hand the result to
+                        // the consumer / orphan-turn fallback.
+                        let source_chat = row.chat_id.clone();
+                        if let Err(err) =
+                            self.resolve_input_part(&source_chat, request_id, &answers)
+                        {
+                            tracing::warn!(chat = %source_chat, request = %request_id, error = %err,
+                                "resolved input transcript part could not be stamped");
+                        }
+                        if let Err(err) = self.consume_input_request(&row).await {
+                            tracing::warn!(chat = %source_chat, request = %request_id, error = %err,
+                                "input request consumer failed");
+                        }
+                        if row.kind == zeron_proto::UserInputKind::Question {
+                            if answers.is_empty() {
+                                return Ok((
+                                    SessionCommandStatus::Applied,
+                                    Some("closed unanswered".into()),
+                                ));
+                            }
+                            let questions = row.questions.clone();
+                            let request = sessions
+                                .last_request(&source_chat)
+                                .or_else(|| self.request_from_chat_row(&source_chat, ""));
+                            let Some(mut request) = request else {
+                                return Ok((
+                                    SessionCommandStatus::Applied,
+                                    Some("answered (no run to resume)".into()),
+                                ));
+                            };
+                            request.prompt = respond_input_prompt(&questions, &answers);
+                            request.resume = None; // dispatch re-derives the harness session
+                            request.reply_to = None;
+                            request.attachments = Vec::new();
+                            let harness = self.harness_for_turn(&source_chat, &mut request);
+                            self.dispatch_with_source_context(
+                                sessions, &source_chat, harness, request, None,
+                            )
+                            .await?;
+                            return Ok((
+                                SessionCommandStatus::Applied,
+                                Some("answered as new turn".into()),
+                            ));
+                        }
+                        let resolution = match row.status {
+                            zeron_proto::InputRequestStatus::Denied => "denied",
+                            zeron_proto::InputRequestStatus::Approved => "approved",
+                            zeron_proto::InputRequestStatus::Cancelled => "closed unanswered",
+                            _ => row.status.as_str(),
+                        };
+                        return Ok((
+                            SessionCommandStatus::Applied,
+                            Some(resolution.to_string()),
+                        ));
+                    }
+                    crate::sessions::RespondInputOutcome::Unknown => {}
                 }
-                // No live resolver. Only a request id the doc shows as an
-                // OPEN question on a SETTLED entry gets the orphan fallback:
-                // a mismatched or already-resolved id is a stale/buggy answer
-                // and must still reject, and a still-streaming entry's
-                // question belongs to the live run (a just-consumed resolver
-                // racing a second answer must not spawn a duplicate turn).
+                // Legacy/no-ledger fallback: only a request id the doc shows
+                // as an OPEN question on a SETTLED entry gets the orphan
+                // fallback; a mismatched or already-resolved id is still
+                // rejected, and a streaming entry's question belongs to the
+                // live run.
                 let questions = handle.doc.read_entries_shared().ok().and_then(|entries| {
                     entries
                         .iter()
@@ -8574,10 +9085,7 @@ impl DocHost {
                 // The run died under the question (engine restart, crash).
                 // The question is still open in the doc and the command is
                 // durable, so honor it anyway — stamp the part resolved and
-                // deliver the answers as the next (resumed) turn, the same
-                // fallback a dead-run steer takes. The question UI stays up
-                // until the user answers (user requirement); this is what
-                // makes that answer still WORK.
+                // deliver the answers as the next (resumed) turn.
                 let request = sessions
                     .last_request(chat_id)
                     .or_else(|| self.request_from_chat_row(chat_id, ""));
@@ -8785,7 +9293,19 @@ impl DocHost {
         }
     }
 
-    async fn capture_source_context(&self, cwd: &str) -> Option<ConversationSourceContext> {
+    /// Stamp `chat_id`'s checkout source (branch, repo root, checkout id) from
+    /// `cwd`, so PR watches and checkout surfaces follow this chat's own
+    /// branch. Best-effort: a folder that is not a checkout keeps what it had.
+    pub(crate) async fn stamp_source_context(&self, chat_id: &str, cwd: &str) {
+        if let Some(workspace) = self.workspace()
+            && let Some(context) = self.capture_source_context(cwd).await
+            && let Err(err) = workspace.set_chat_source_context(chat_id, &context)
+        {
+            tracing::warn!(chat = %chat_id, error = %err, "conversation source stamp failed");
+        }
+    }
+
+    pub(crate) async fn capture_source_context(&self, cwd: &str) -> Option<ConversationSourceContext> {
         let repos = self.inner.repos.get()?;
         let path = Path::new(cwd);
         // Three `git` processes: side by side, not one after another.
@@ -8830,12 +9350,7 @@ impl DocHost {
             let chat_id = chat_id.to_owned();
             let cwd = request.cwd.clone();
             self.spawn_worker(async move {
-                if let Some(workspace) = host.workspace()
-                    && let Some(context) = host.capture_source_context(&cwd).await
-                    && let Err(err) = workspace.set_chat_source_context(&chat_id, &context)
-                {
-                    tracing::warn!(chat = %chat_id, error = %err, "conversation source stamp failed");
-                }
+                host.stamp_source_context(&chat_id, &cwd).await;
                 tracing::debug!(target: "first_word", chat = %chat_id, "source context: stamped");
             });
         }
@@ -8864,8 +9379,22 @@ impl DocHost {
             .repos
             .get()
             .ok_or_else(|| EngineError::Other("repos engine not wired".into()))?;
+        // A repository with no commit yet (a fresh `git init`) has nothing a
+        // worktree could branch from. The chat runs in the project's folder, as
+        // zgx's Current checkout does and the #536 regression pins; the drain
+        // still dispatches the send instead of throwing it away. Any other
+        // failure below stays an error rather than sharing the checkout.
+        let repo = std::path::Path::new(&spec.repo_path);
+        if let (Ok(false), Ok(false)) = (
+            repos.resolves_to_commit(repo, &spec.base).await,
+            repos.resolves_to_commit(repo, "HEAD").await,
+        ) {
+            tracing::info!(chat = %chat_id, repo = %spec.repo_path,
+                "worktree spec: the repository has no commit yet; running in its folder");
+            return Ok((spec.repo_path.clone(), None));
+        }
         let worktree = repos
-            .create_worktree(std::path::Path::new(&spec.repo_path), &spec.base)
+            .create_worktree(repo, &spec.base)
             .await?;
         tracing::info!(
             chat = %chat_id,
@@ -10282,6 +10811,67 @@ mod publication_eviction_tests {
         );
         assert_eq!(store.pending_chat_updates("evicted").unwrap(), before);
         drop(reopened);
+        host.shutdown_workers().await;
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_peer_synced_chat_uses_its_paired_host_edge_without_a_config_edge() {
+        use crate::workspace_host::WorkspaceHostConfig;
+        let _budget_guard = SYNC_TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let book_path = dir.path().join("direct-hosts.json");
+        let pairing = format!(
+            "crosspond-sync://127.0.0.1:1?token=t&pin={}",
+            "a".repeat(64)
+        );
+        let mut book = crate::direct_hosts_book::HostBook::open(book_path.clone());
+        book.upsert(crate::direct_hosts_book::PairedHostRecord {
+            id: "127.0.0.1:1".into(),
+            name: "peer".into(),
+            address: "127.0.0.1:1".into(),
+            pairing,
+            platform: None,
+            device_id: Some("peer-b".into()),
+            host_device_id: Some("peer-b".into()),
+            added_at: 0,
+            seen_at: None,
+        })
+        .unwrap();
+        let workspace = WorkspaceHost::open(
+            store.clone(),
+            WorkspaceHostConfig {
+                device_id: "here".into(),
+                device_name: "Here".into(),
+                platform: "macos".into(),
+                org_id: "local".into(),
+                user_id: "u".into(),
+                edge: None,
+                local_only: false,
+                local_workspace: false,
+            },
+        )
+        .unwrap();
+        workspace
+            .create_chat("remote-chat", None, Some("peer-b"), None, None)
+            .unwrap();
+        let links = crate::peer_links::PeerLinks::new(book_path, "here");
+        let host = DocHost::new(
+            store,
+            DocHostConfig {
+                device_id: "here".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        host.set_peer_links(links);
+        host.set_workspace(workspace);
+        let edge = host
+            .edge_for_chat_id("remote-chat")
+            .expect("a peer-hosted chat resolves the peer's edge");
+        assert_eq!(edge.url, "https://127.0.0.1:1");
+        assert_eq!(edge.bearer().await.unwrap(), "t");
+        // A local chat stays edge-less: caught-up is immediate.
+        assert!(host.chat_caught_up("local-chat"));
         host.shutdown_workers().await;
     }
 }

@@ -406,17 +406,37 @@ fn says_unreachable(refused: bool, answered: bool, startable: bool, down_for: Du
     refused || (!keeps_waiting(answered, startable) && down_for >= CONNECT_WAIT)
 }
 
-/// An engine error as a script's outcome word: `offline` (no engine, or the
-/// connection dropped mid-call), `signed_out`, or `failed`.
+/// An engine error as a script's outcome word: `offline` (no engine, no path
+/// to the target device, or the connection dropped mid-call), `signed_out`,
+/// or `failed`.
 pub fn outcome(error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
-    if error == "offline" || error == "closed" || lower.contains("unreachable") {
+    let unreachable = error == "offline"
+        || error == "closed"
+        || lower.contains("unreachable")
+        || lower.contains("connection closed")
+        || lower.contains("offline")
+        || lower.contains("remote routing unavailable")
+        || lower.contains("cannot reach")
+        || lower.contains("peer links not wired")
+        || lower.contains("no edge configured");
+    let outcome = if unreachable {
         "offline"
-    } else if lower.contains("signed out") || lower.contains("signed-in") || lower.contains("sign in") {
+    } else if lower.contains("signed out")
+        || lower.contains("signed in")
+        || lower.contains("signed-in")
+        || lower.contains("sign in")
+    {
         "signed_out"
     } else {
         "failed"
+    };
+    // The UI only shows the word, so keep the engine's own failure detail
+    // somewhere a person debugging a stuck send can actually read it.
+    if outcome == "failed" {
+        eprintln!("zeron-zgx: engine call failed: {error}");
     }
+    outcome
 }
 
 #[cfg(test)]
@@ -495,6 +515,19 @@ mod tests {
         assert!(dials_in_ten_minutes(true) <= 20, "{} dials", dials_in_ten_minutes(true));
         assert_eq!(next_delay(Duration::from_secs(3), false), Duration::from_secs(3));
         assert_eq!(next_delay(Duration::from_secs(40), true), STALE_TOKEN_WAIT);
+    }
+
+    #[test]
+    fn outcome_words_keep_remote_routing_failures_out_of_failed() {
+        assert_eq!(
+            outcome("cannot reach device remote: remote routing unavailable (offline)"),
+            "offline"
+        );
+        assert_eq!(outcome("cannot reach device remote: peer links not wired"), "offline");
+        assert_eq!(outcome("offline: no edge configured"), "offline");
+        assert_eq!(outcome("connection closed"), "offline");
+        assert_eq!(outcome("not signed in"), "signed_out");
+        assert_eq!(outcome("bad params: chat not found"), "failed");
     }
 
     /// Starting up, an engine this app can start is on its way, however long

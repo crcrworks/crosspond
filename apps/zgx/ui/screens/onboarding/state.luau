@@ -2,10 +2,8 @@
 -- save shows the step being worked on; `ZERON_ZGX_STEP` (through the host's
 -- `onboarding.start`) picks where a launch starts.
 --
--- There is no account to set up any more (ADR 0083): setup is this
--- computer's look, the agents it runs, and that is all. The steps that
--- asked for a name, a card, an organization or invitations went with the
--- account.
+-- Setup is this computer's (ADR 0083): its look, GitHub for Cloud when the
+-- engine offers Cloud, and the agents it runs.
 
 export type Step = "appearance" | "github" | "providers" | "done"
 export type Appearance = "system" | "dark" | "light"
@@ -13,7 +11,7 @@ export type Appearance = "system" | "dark" | "light"
 local M = {}
 
 -- The way through, in order: the look, GitHub for Cloud, the agents, and
--- You're all set.
+-- the ending.
 M.ORDER = { "appearance", "github", "providers", "done" } :: { Step }
 
 -- Someone who already had Crosspond, first in this interface: the intro,

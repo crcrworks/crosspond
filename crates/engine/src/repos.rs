@@ -108,32 +108,40 @@ pub(crate) fn expand_home(cwd: &str) -> Result<String, &'static str> {
 /// folder under `scratch_root`, created on first use — createChat only names
 /// it, possibly on another device.
 ///
-/// A bot home ([`zeron_proto::projectless::BOTS_DIR`]) is stored the same way
+/// Plain sessions and bot chats share the classification
+/// ([`zeron_proto::projectless::ChatCwd`]): a bot home
+/// ([`zeron_proto::projectless::BOTS_DIR`]) is stored the same way
 /// (`~/.zeron/bots/<name>`) but resolves beside the scratch root, under this
-/// host's data dir: the stored form is home-relative, the data dir need not be
-/// `~/.zeron` (a staging profile's is not).
+/// host's data dir; the stored form is home-relative, the data dir need not be
+/// `~/.zeron` (a staging profile's is not). Every other folder — a project's
+/// `Space` path, a worktree, a legacy `~` — resolves through [`expand_home`].
 pub(crate) fn resolve_chat_cwd(cwd: &str, scratch_root: &Path) -> Result<String, String> {
-    if let Some(folder) = bot_home_folder(cwd, scratch_root) {
-        std::fs::create_dir_all(&folder).map_err(|error| {
-            format!(
-                "could not create the bot's home {}: {error}",
-                folder.display()
-            )
-        })?;
-        return Ok(folder.to_string_lossy().into_owned());
+    match zeron_proto::projectless::ChatCwd::of(cwd) {
+        zeron_proto::projectless::ChatCwd::BotHome => {
+            let folder = bot_home_folder(cwd, scratch_root)
+                .ok_or_else(|| format!("could not resolve the bot's home {cwd}"))?;
+            std::fs::create_dir_all(&folder).map_err(|error| {
+                format!(
+                    "could not create the bot's home {}: {error}",
+                    folder.display()
+                )
+            })?;
+            Ok(folder.to_string_lossy().into_owned())
+        }
+        zeron_proto::projectless::ChatCwd::Scratch => {
+            let name = cwd.trim().rsplit('/').next().unwrap_or_default();
+            let folder = scratch_root.join(name);
+            std::fs::create_dir_all(&folder).map_err(|error| {
+                format!(
+                    "could not create the chat's folder {}: {error}",
+                    folder.display()
+                )
+            })?;
+            Ok(folder.to_string_lossy().into_owned())
+        }
+        zeron_proto::projectless::ChatCwd::Home
+        | zeron_proto::projectless::ChatCwd::Folder => expand_home(cwd).map_err(str::to_string),
     }
-    if !zeron_proto::projectless::is_scratch_cwd(cwd) {
-        return expand_home(cwd).map_err(str::to_string);
-    }
-    let name = cwd.trim().rsplit('/').next().unwrap_or_default();
-    let folder = scratch_root.join(name);
-    std::fs::create_dir_all(&folder).map_err(|error| {
-        format!(
-            "could not create the chat's folder {}: {error}",
-            folder.display()
-        )
-    })?;
-    Ok(folder.to_string_lossy().into_owned())
 }
 
 /// `{data}/bots`, next to `{data}/scratch` (every caller passes the scratch
@@ -200,6 +208,10 @@ struct ReposInner {
     /// changes, so the full first-parent walk runs once per HEAD, not on
     /// every spaces repair pass.
     trunk_roots: std::sync::Mutex<HashMap<String, String>>,
+    /// Serializes worktree name allocation and `git worktree add`, so two
+    /// concurrent creations cannot choose the same fresh name before either
+    /// has created its branch/path.
+    worktree_create: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -268,6 +280,7 @@ impl Repos {
                 trunk_roots: std::sync::Mutex::new(HashMap::new()),
                 github_avatar_pages: std::sync::Mutex::new(HashSet::new()),
                 workspace_search: WorkspaceSearch::new(),
+                worktree_create: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -478,6 +491,28 @@ impl Repos {
         } else {
             branch
         })
+    }
+
+    /// Whether `rev` (a branch, `HEAD`, a commit) names a commit in the
+    /// repository at `repo_path`. In a fresh `git init` nothing does: HEAD is
+    /// unborn, and so is the branch it names ("invalid reference: HEAD").
+    pub async fn resolves_to_commit(
+        &self,
+        repo_path: &Path,
+        rev: &str,
+    ) -> Result<bool, EngineError> {
+        Ok(self
+            .git_probe(
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{rev}^{{commit}}"),
+                ],
+                Some(repo_path),
+            )
+            .await?
+            .is_some())
     }
 
     /// Commit checked out at `path`, or `None` for a repository without an
@@ -1522,33 +1557,45 @@ impl Repos {
                 repo_path.display()
             )));
         }
+        // Serialize allocation + add: a concurrent creator must see the branch
+        // and directory the previous one made before choosing a name.
+        let _creating = self.inner.worktree_create.lock().await;
         // Auto-generate a name colliding with neither an existing dir nor branch.
+        // The friendly adjective-noun pool is finite (16 x 16); a long-lived
+        // repository accumulates every base branch, so once the base is taken
+        // add a numeric suffix instead of failing. The suffix scan is
+        // unbounded because a finite collision list always leaves a free one.
         let existing: HashSet<String> = self
             .branches(repo_path)
             .await
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let mut name = None;
-        for attempt in 0..50u64 {
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos() as u64)
-                .unwrap_or(attempt)
-                .wrapping_add(attempt.wrapping_mul(0x9E37_79B9));
-            let candidate = format!(
-                "{}-{}",
-                ADJECTIVES[(seed % ADJECTIVES.len() as u64) as usize],
-                NOUNS[((seed / 31) % NOUNS.len() as u64) as usize]
-            );
-            if !base.join(&candidate).exists() && !existing.contains(&format!("zeron/{candidate}"))
-            {
-                name = Some(candidate);
-                break;
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0);
+        let stem = format!(
+            "{}-{}",
+            ADJECTIVES[(seed % ADJECTIVES.len() as u64) as usize],
+            NOUNS[((seed / 31) % NOUNS.len() as u64) as usize]
+        );
+        let name = {
+            let mut suffix = 1u64;
+            loop {
+                let candidate = if suffix == 1 {
+                    stem.clone()
+                } else {
+                    format!("{stem}-{suffix}")
+                };
+                if !base.join(&candidate).exists()
+                    && !existing.contains(&format!("zeron/{candidate}"))
+                {
+                    break candidate;
+                }
+                suffix += 1;
             }
-        }
-        let name =
-            name.ok_or_else(|| EngineError::Other("Could not allocate a worktree name".into()))?;
+        };
         let path = base.join(&name);
         #[cfg(windows)]
         validate_windows_worktree_path(&path.to_string_lossy())?;
@@ -2767,6 +2814,41 @@ mod tests {
     }
 
     #[test]
+    fn scratch_home_and_folder_chat_cwds_resolve_without_touching_bot_homes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("data").join("scratch");
+
+        // Scratch: created under this host's scratch root, never the literal
+        // `~/.zeron/scratch`.
+        let resolved =
+            super::resolve_chat_cwd("~/.zeron/scratch/2026-12-17-abcd1234", &scratch).unwrap();
+        let expected = scratch.join("2026-12-17-abcd1234");
+        assert_eq!(std::path::Path::new(&resolved), expected);
+        assert!(expected.is_dir(), "the scratch folder is created on first use");
+
+        // Home: a legacy projectless chat expands `~` to the host home.
+        let home = super::session_home_dir().expect("home available in test env");
+        assert_eq!(
+            std::path::Path::new(&super::resolve_chat_cwd("~", &scratch).unwrap()),
+            home
+        );
+        assert_eq!(
+            std::path::Path::new(&super::resolve_chat_cwd("~/dev/pond", &scratch).unwrap()),
+            home.join("dev").join("pond")
+        );
+
+        // Folder: an explicit workspace folder is used as-is and never
+        // created or moved into `{data}/bots`.
+        let project = tmp.path().join("project");
+        let resolved = super::resolve_chat_cwd(project.to_str().unwrap(), &scratch).unwrap();
+        assert_eq!(std::path::Path::new(&resolved), project);
+        assert!(
+            !project.exists(),
+            "resolving a workspace folder does not create it"
+        );
+    }
+
+    #[test]
     fn git_worktree_paths_strip_only_drive_and_unc_verbatim_prefixes() {
         for (native, expected) in [
             (
@@ -2849,6 +2931,100 @@ mod tests {
             Repos::with_worktrees_root(&tmp.path().join("data2"), "test", code.join("wt"));
         let worktree = sibling.create_worktree(&repo, "main").await.unwrap();
         assert!(Path::new(&worktree.path).starts_with(code.join("wt").join("comet")));
+    }
+
+    async fn committed_repo(tmp: &tempfile::TempDir) -> (Repos, PathBuf) {
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        let repos = Repos::with_worktrees_root(
+            &tmp.path().join("data"),
+            "test",
+            tmp.path().join("worktrees"),
+        );
+        repos
+            .git(&["init", "-b", "main"], Some(&repo))
+            .await
+            .unwrap();
+        repos
+            .git(&["config", "user.name", "Test"], Some(&repo))
+            .await
+            .unwrap();
+        repos
+            .git(&["config", "user.email", "test@example.com"], Some(&repo))
+            .await
+            .unwrap();
+        repos
+            .git(&["commit", "--allow-empty", "-m", "init"], Some(&repo))
+            .await
+            .unwrap();
+        (repos, repo)
+    }
+
+    /// Issue #828: a long-lived repository eventually has a `zeron/<name>`
+    /// branch (or directory) for every adjective-noun pair. Creation must add a
+    /// suffix instead of failing into the shared project checkout.
+    #[tokio::test]
+    async fn worktree_names_suffix_when_every_friendly_name_is_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repos, repo) = committed_repo(&tmp).await;
+        let head = repos
+            .git(&["rev-parse", "HEAD"], Some(&repo))
+            .await
+            .unwrap();
+        for adjective in ADJECTIVES {
+            for noun in NOUNS {
+                let branch = format!("refs/heads/zeron/{adjective}-{noun}");
+                repos
+                    .git(&["update-ref", &branch, &head], Some(&repo))
+                    .await
+                    .unwrap();
+            }
+        }
+        let first = repos
+            .create_worktree(&repo, "main")
+            .await
+            .expect("a free suffixed name is found even when every base name is taken");
+        assert!(Path::new(&first.path).is_dir(), "{}", first.path);
+        assert!(
+            first.name.chars().any(|c| c.is_ascii_digit()),
+            "the allocated name carries a numeric suffix: {}",
+            first.name
+        );
+        let second = repos
+            .create_worktree(&repo, "main")
+            .await
+            .expect("another free suffixed name");
+        assert_ne!(first.path, second.path);
+        assert_ne!(first.branch, second.branch);
+    }
+
+    #[tokio::test]
+    async fn concurrent_worktree_creations_get_distinct_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (repos, repo) = committed_repo(&tmp).await;
+        let calls = (0..8).map(|_| {
+            let repos = repos.clone();
+            let repo = repo.clone();
+            async move { repos.create_worktree(&repo, "main").await.unwrap() }
+        });
+        let trees = futures::future::join_all(calls).await;
+        let paths: HashSet<&str> = trees.iter().map(|tree| tree.path.as_str()).collect();
+        let branches: HashSet<&str> = trees.iter().map(|tree| tree.branch.as_str()).collect();
+        assert_eq!(paths.len(), trees.len(), "every creator got its own folder");
+        assert_eq!(
+            branches.len(),
+            trees.len(),
+            "every creator got its own branch"
+        );
+        let listed = repos
+            .git(&["worktree", "list", "--porcelain"], Some(&repo))
+            .await
+            .unwrap();
+        assert_eq!(
+            listed.matches("worktree ").count(),
+            trees.len() + 1,
+            "the primary checkout plus one linked tree each: {listed}"
+        );
     }
 
     async fn two_step_fixture(hook_exit: u8) -> (tempfile::TempDir, Repos, PathBuf) {

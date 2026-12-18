@@ -30,7 +30,7 @@ The questions this slice answers are the phone's, not the wire's:
 ### 1. The Keychain keeps the pieces, not the string
 
 `DirectHost` is a five-field record — host, port, `https://host:port`, token,
-pin — stored as one Keychain item (`sh.zeron.ios` / `direct-host`, the same
+pin — stored as one Keychain item (`com.crcrworks.crosspond` / `direct-host`, the same
 service as the account credentials). The pairing string itself is not stored:
 re-printing a credential the person already gave to another device is a
 capability nobody asked for, and a five-field record is what the client config

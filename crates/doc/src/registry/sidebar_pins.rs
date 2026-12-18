@@ -23,6 +23,19 @@ impl RegistryDoc {
         pins
     }
 
+    /// The bots' shared manual order (issue #798), as stored in the preference
+    /// row. Empty means no manual order: every bot follows registry order.
+    pub(super) fn sidebar_bot_order(&self) -> Vec<String> {
+        self.overlay_row(KIND_PREFERENCES, SIDEBAR_BOT_ORDER_ID)
+            .and_then(|row| row.fields.get("botIds").and_then(Value::as_array).cloned())
+            .map(|ids| {
+                ids.into_iter()
+                    .filter_map(|id| id.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// Readiness survives restarts even when the list is empty. No data import.
     pub(super) fn initialize_sidebar_pins(&mut self) {
         if !self.sidebar_pins_initialized() {
@@ -36,6 +49,28 @@ impl RegistryDoc {
     }
 
     pub fn change_sidebar_pin(&mut self, change: &SidebarPinChange) -> Result<(), DocError> {
+        if let SidebarPinChange::BotOrder { bot_ids } = change {
+            let mut seen = HashSet::new();
+            if bot_ids.iter().any(|id| {
+                id.is_empty()
+                    || id.len() > 256
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"_.:@/-".contains(&b))
+                    || !seen.insert(id.as_str())
+            }) {
+                return Err(DocError::Schema("Invalid bot order".into()));
+            }
+            self.initialize_sidebar_pins();
+            self.observe_sidebar_row(KIND_PREFERENCES, SIDEBAR_BOT_ORDER_ID);
+            self.write(
+                KIND_PREFERENCES,
+                SIDEBAR_BOT_ORDER_ID,
+                OpKind::Upsert,
+                fields([("botIds", json!(bot_ids))]),
+            );
+            return Ok(());
+        }
         if let SidebarPinChange::Section { change } = change {
             return self.change_sidebar_section(change);
         }

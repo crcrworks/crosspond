@@ -343,6 +343,7 @@ fn question_chip_reads_what_was_answered() {
         multi_select: false,
         prefill: None,
         multiline: false,
+        ..Default::default()
     };
     let chip = |questions: Vec<zeron_proto::UserInputQuestion>, resolved: bool, answers: Option<Vec<zeron_proto::UserInputAnswer>>| {
         let mut w = worker(390.0);
@@ -1816,8 +1817,16 @@ fn a_bot_turns_are_speaker_cards() {
         .collect();
     assert_eq!(headers.len(), 2, "each bot turn opens its own card");
     let hd = frame.display(headers[0]).unwrap();
-    assert!(hd.text.contains("Hermes") && hd.text.contains("@hermes"), "{}", hd.text);
-    assert!(hd.text.contains("HE"), "avatar initials: {}", hd.text);
+    // The header names the bot alone (issues #348, #349) and wears its seeded
+    // wash avatar instead of an initials tile (issue #791).
+    assert_eq!(hd.text, "Hermes");
+    assert!(!hd.text.contains('@'), "no handle beside the bot's name: {}", hd.text);
+    let avatar = hd.widgets.iter().find_map(|w| match &w.kind {
+        display::WidgetKind::Avatar { seed } => Some((seed.as_str(), w.w, w.h)),
+        _ => None,
+    });
+    assert_eq!(avatar, Some(("bot1", 20.0, 20.0)), "the bot's id seeds its avatar");
+    assert!(hd.boxes.iter().all(|b| b.color != display::ColorRole::AgentTile), "no initials tile");
     assert!(hd.boxes.iter().any(|b| b.color == display::ColorRole::SpeakerCard && b.corners == display::BoxCorners::Top));
     assert!(hd.boxes.iter().any(|b| b.color == display::ColorRole::SpeakerCardBorder && b.corners == display::BoxCorners::Top));
     // The answer's markdown sits inside the card: its rows carry the card
@@ -1939,6 +1948,11 @@ fn a_bot_reply_is_an_attributed_card() {
     let d = frame.display(ix).unwrap();
     assert!(d.text.contains("BOT REPLY"), "{}", d.text);
     assert!(d.text.contains("Hermes") && d.text.contains("@hermes"), "{}", d.text);
+    assert!(
+        d.widgets.iter().any(|w| matches!(&w.kind, display::WidgetKind::Avatar { seed } if seed == "bot1")),
+        "the reply card wears the bot's seeded avatar: {:?}",
+        d.widgets
+    );
     assert!(d.text.contains("@you the fold keeps the first row"), "{}", d.text);
     assert!(d.links.iter().any(|l| l.url == "zeron-chat://open?id=chat-hermes"), "{:?}", d.links);
     // The card is drawn with desktop's speaker-card wash, its hairline, and

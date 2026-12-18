@@ -1499,7 +1499,8 @@ impl<'de> Deserialize<'de> for WorkflowWhen {
 }
 
 /// One named route through a template (issue #419): `feature`, `tiny`,
-/// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. It names where the run
+/// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`, `spec`,
+/// `eval`, `visual-parity`. It names where the run
 /// starts and which stages it may occupy; the routes themselves are still the
 /// template's transitions,
 /// so a path is a name over stages that already exist rather than a graph of its
@@ -1519,6 +1520,11 @@ pub struct WorkflowPath {
     /// The stages the run may occupy. One the template does not declare is a
     /// load error; a stage the path leaves out is not walked.
     pub stages: Vec<String>,
+    /// Who says done on this path, when the path differs from the template:
+    /// `confirm` waits for the person's verdict before the terminal stage and
+    /// `auto` takes the reviewer's. Absent means the template's `mergeMode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_mode: Option<MergeMode>,
 }
 
 /// A workflow template as data: the whole vocabulary the machine interprets —
@@ -1538,6 +1544,11 @@ pub struct WorkflowTemplate {
     pub id: String,
     /// What the workflow is called, in words (`Development`).
     pub title: String,
+    /// One line saying when to use this workflow, for a parent choosing one
+    /// (issue #838). Defaults to [`Self::title`] when a template omits it, so
+    /// hand-written templates stay readable in the prompt index.
+    #[serde(default)]
+    pub description: String,
     /// The stage a new run starts in.
     pub entry: String,
     /// The stage that ends it: a run there does not move again.
@@ -1730,17 +1741,17 @@ impl WorkflowTemplate {
     ///   a `loopBack` that sends the proposal back for another round. A rejected
     ///   proposal merges nothing.
     /// - a **conclusion** — a named outcome the template routes into the
-    ///   terminal stage (issue #419: `budget-met`, `no-change`, `conclusion`) —
-    ///   is the run ending on the artifact it handed over, not a change being
-    ///   proposed. There is nothing to propose, so no publish step runs: a
+    ///   terminal stage (issue #419: `budget-met`, `no-change`, `conclusion`)
+    ///   or a genuinely trivial `review` outcome (issue #810) — is the run
+    ///   ending on the artifact it handed over, not a change being proposed. A
     ///   `publish-pr` here would open an orphan pull request for a change
-    ///   nobody made, which is exactly what the conclusion outcomes exist to
-    ///   say. `merge-pr` is not a publish step and keeps its own rule below, so
-    ///   a template that expresses an approval as an outcome is still able to
-    ///   merge on it.
+    ///   nobody made, so that step alone is skipped; a judged stage's
+    ///   `post-review` still certifies the work it judged. `merge-pr` keeps its
+    ///   own rule below, so a template that expresses an approval as an outcome
+    ///   is still able to merge on it.
     pub fn publishes_on(&self, step: PublishStep, on: TransitionOn, to: &str) -> bool {
         let concludes = on == TransitionOn::Outcome && self.is_finished(to);
-        if concludes && !step.acts_on_the_move() {
+        if concludes && step == PublishStep::PullRequest {
             return false;
         }
         if !step.acts_on_the_move() {
@@ -1854,7 +1865,10 @@ impl WorkflowTemplate {
     }
 
     /// The stages a run **on `path`** may move to from `from` (issue #419): the
-    /// template's transitions filtered to that path's stage set. Without a path
+    /// template's transitions resolved through
+    /// [`WorkflowTemplate::transition_candidates`], so a path modifier wins
+    /// over an unqualified fallback and another path's modifier is never
+    /// offered, and targets are filtered to the path's stage set. Without a path
     /// every declared target is offered, which is what a run did before paths
     /// existed, and a stage the path excludes is never one of them.
     pub fn next_stages_on(&self, path: Option<&str>, from: &str) -> Vec<&str> {
@@ -1868,13 +1882,7 @@ impl WorkflowTemplate {
             .iter()
             .any(|step| step.from.eq_ignore_ascii_case(from.trim()));
         if declared_here {
-            return self
-                .transitions
-                .iter()
-                .filter(|step| step.from.eq_ignore_ascii_case(from.trim()))
-                .map(|step| step.to.as_str())
-                .filter(|to| self.path_includes(path, to))
-                .collect();
+            return self.transition_targets_on(from, path);
         }
         self.stages
             .iter()
@@ -1882,6 +1890,34 @@ impl WorkflowTemplate {
             .filter(|stage| !stage.eq_ignore_ascii_case(from.trim()))
             .filter(|stage| self.path_includes(path, stage))
             .collect()
+    }
+
+    /// The declared stages a run on `path` may move to from `from`, resolved
+    /// through [`WorkflowTemplate::transition_candidates`] so path modifiers
+    /// win over unqualified fallbacks and the path's stage set filters targets.
+    /// Empty for a template that declares no transitions from `from`.
+    pub fn transition_targets_on(&self, from: &str, path: Option<&str>) -> Vec<&str> {
+        let mut targets = Vec::new();
+        for step in &self.transitions {
+            if !step.from.eq_ignore_ascii_case(from.trim()) {
+                continue;
+            }
+            let candidate = self
+                .transition_candidates(from, step.on, path, step.outcome.as_deref())
+                .iter()
+                .any(|candidate| std::ptr::eq(*candidate, step));
+            if !candidate {
+                continue;
+            }
+            let target = self.stage_name(&step.to).unwrap_or(step.to.as_str());
+            if !targets
+                .iter()
+                .any(|known: &&str| known.eq_ignore_ascii_case(target))
+            {
+                targets.push(target);
+            }
+        }
+        targets
     }
 
     /// The transition an `outcome` verdict named on `from` takes (issue #419):
@@ -1946,6 +1982,9 @@ impl WorkflowTemplate {
         stage: &str,
         path: Option<&str>,
     ) -> Vec<&WorkflowTransition> {
+        if !self.path_includes(path, stage) {
+            return Vec::new();
+        }
         self.transitions
             .iter()
             .filter(|step| {
@@ -1960,12 +1999,22 @@ impl WorkflowTemplate {
             .collect()
     }
 
+    /// The merge mode a run on `path` uses: the path's own `mergeMode` when it
+    /// sets one, otherwise the template's.
+    pub fn merge_mode_for(&self, path: Option<&str>) -> MergeMode {
+        path.map(str::trim)
+            .filter(|path| !path.is_empty())
+            .and_then(|name| self.path(name))
+            .and_then(|path| path.merge_mode)
+            .unwrap_or(self.merge_mode)
+    }
+
     /// Who says the last word for the moves out of `stage` on `path` that end
     /// the run: `auto` takes the judgment, `confirm` waits for the person. `None`
     /// when no declared move from this stage reaches the terminal stage on that
     /// path.
     pub fn finishing_mode(&self, stage: &str, path: Option<&str>) -> Option<MergeMode> {
-        (!self.finishing_transitions(stage, path).is_empty()).then_some(self.merge_mode)
+        (!self.finishing_transitions(stage, path).is_empty()).then(|| self.merge_mode_for(path))
     }
 
     /// Whether a run in `stage` is finished.
@@ -1976,9 +2025,15 @@ impl WorkflowTemplate {
     /// The template as a caller reads it: what the stages are, and what the
     /// loops mean (the procedure markdown is a separate document).
     pub fn view(&self) -> serde_json::Value {
+        let description = if self.description.trim().is_empty() {
+            self.title.as_str()
+        } else {
+            self.description.as_str()
+        };
         serde_json::json!({
             "id": self.id,
             "title": self.title,
+            "description": description,
             "entry": self.entry,
             "terminal": self.terminal,
             // Who says done (issue #298): read back rather than inferred from
@@ -1987,11 +2042,17 @@ impl WorkflowTemplate {
             "stages": self.stages,
             // The named routes a run may take (issue #419): read back so a
             // caller choosing one sees where each starts and what it covers.
-            "paths": self.paths.iter().map(|path| serde_json::json!({
-                "name": path.name,
-                "entry": path.entry,
-                "stages": path.stages,
-            })).collect::<Vec<serde_json::Value>>(),
+            "paths": self.paths.iter().map(|path| {
+                let mut view = serde_json::json!({
+                    "name": path.name,
+                    "entry": path.entry,
+                    "stages": path.stages,
+                });
+                if let Some(mode) = path.merge_mode {
+                    view["mergeMode"] = serde_json::json!(mode.as_str());
+                }
+                view
+            }).collect::<Vec<serde_json::Value>>(),
             "loops": self.loops.iter().map(|looped| {
                 let mut view = serde_json::json!({
                     "edge": looped.edge,
@@ -2602,7 +2663,8 @@ pub struct WorkflowRun {
     /// The workflow's id (`development`, or a template the bot wrote).
     pub workflow: String,
     /// The named route the run walks (issue #419): `feature`, `tiny`,
-    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. Frozen with the
+    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`,
+    /// `spec`, `eval`, `visual-parity`. Frozen with the
     /// criteria at start, so the stages it excludes are never entered, offered
     /// or recorded. `None` for a
     /// run that named none (the template's own default route) and for a row
@@ -2735,6 +2797,12 @@ pub struct WorkflowAttention {
     /// is unspent (issue #339), so whose wait it is has to be on the record.
     #[serde(default)]
     pub for_person: bool,
+    /// The durable input/approval ledger card this wait is shown on (issue
+    /// #745). The attention row stays the workflow's navigation/task mark; the
+    /// ledger row is the decision's state, so the sidebar can point at one card
+    /// instead of keeping a second answer state of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     pub at: DateTime<Utc>,
 }
 
@@ -3109,21 +3177,21 @@ mod tests {
             !template.publishes_on(PublishStep::Merge, TransitionOn::Outcome, "fix"),
             "an outcome into a non-terminal stage merges nothing"
         );
-        // Issue #419 (review round 1): a named outcome into the terminal stage
-        // is a *conclusion* — the run ends on the artifact it handed over, not
-        // on a change being proposed — so no publish step runs on it. A
-        // `publish-pr` there would open an orphan pull request for a change
-        // nobody made, which is the opposite of what `budget-met` says.
-        for step in [
-            PublishStep::Issue,
-            PublishStep::PullRequest,
-            PublishStep::Review,
-        ] {
-            assert!(
-                !template.publishes_on(step, TransitionOn::Outcome, "done"),
-                "{step:?} publishes nothing on a conclusion"
-            );
-        }
+        // Issue #419 (review round 1) and #810: a named outcome into the
+        // terminal stage is a *conclusion* — the run ends on the artifact it
+        // handed over, not on a change being proposed — so `publish-pr` does
+        // not run on it. A `publish-pr` there would open an orphan pull request
+        // for a change nobody made, which is the opposite of what `budget-met`
+        // says. A judged stage's `post-review` still certifies the verdict it
+        // judged (review's `trivial` outcome both posts its review and merges).
+        assert!(
+            !template.publishes_on(PublishStep::PullRequest, TransitionOn::Outcome, "done"),
+            "publish-pr publishes nothing on a conclusion"
+        );
+        assert!(
+            template.publishes_on(PublishStep::Review, TransitionOn::Outcome, "done"),
+            "post-review certifies the judged stage even when its outcome ends the run"
+        );
         // The narrowing is the conclusion only: an outcome into a non-terminal
         // stage is still a handover, and an `advance` into the terminal stage is
         // the ordinary last move (`publish-pr` on it is a re-publish, not an
@@ -3726,6 +3794,235 @@ mod tests {
             overridden.finishing_mode("review", Some("tiny")),
             None,
             "the path's own edge overrides the unqualified finish"
+        );
+    }
+
+    #[test]
+    fn next_stages_on_follows_path_modifiers_and_keeps_finishing_mode_path_aware() {
+        let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "routes",
+            "entry": "implement",
+            "terminal": "done",
+            "mergeMode": "auto",
+            "stages": [
+                "implement", "parity", "visual-review", "review", "fix", "done",
+                "prototype", "prototype-review"
+            ],
+            "paths": [
+                {
+                    "name": "feature",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "fix", "done"]
+                },
+                {
+                    "name": "tiny",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "done"]
+                },
+                {
+                    "name": "visual-parity",
+                    "entry": "implement",
+                    "stages": [
+                        "implement", "parity", "visual-review", "review", "fix", "done"
+                    ],
+                    "mergeMode": "confirm"
+                },
+                {
+                    "name": "prototype",
+                    "entry": "prototype",
+                    "stages": ["prototype", "prototype-review", "done"]
+                }
+            ],
+            "transitions": [
+                { "from": "implement", "on": "deliverables", "to": "review" },
+                { "from": "implement", "on": "deliverables", "to": "parity", "path": "visual-parity" },
+                { "from": "parity", "on": "deliverables", "to": "visual-review" },
+                { "from": "visual-review", "on": "advance", "to": "review" },
+                { "from": "visual-review", "on": "loopBack", "to": "fix" },
+                { "from": "fix", "on": "deliverables", "to": "review" },
+                { "from": "fix", "on": "deliverables", "to": "parity", "path": "visual-parity" },
+                { "from": "review", "on": "advance", "to": "fix" },
+                { "from": "review", "on": "advance", "to": "done", "path": "tiny" },
+                { "from": "review", "on": "advance", "to": "done", "path": "visual-parity" },
+                { "from": "prototype", "on": "deliverables", "to": "prototype-review" },
+                { "from": "prototype-review", "on": "advance", "to": "done" },
+                { "from": "prototype-review", "on": "loopBack", "to": "prototype" }
+            ],
+        }))
+        .unwrap();
+        // On `visual-parity`, both `review` and `parity` are in the path's stage
+        // set, but the path-qualified exit replaces the unqualified one in
+        // `next_stages` just as it does for `advance`.
+        assert_eq!(
+            template.next_stages_on(Some("visual-parity"), "implement"),
+            ["parity"]
+        );
+        assert_eq!(
+            template.next_stages_on(Some("visual-parity"), "fix"),
+            ["parity"]
+        );
+        assert_eq!(
+            template.next_stages_on(Some("feature"), "implement"),
+            ["review"]
+        );
+        // `tiny`'s `review -> done` edge is not offered on `feature` even though
+        // `done` is in `feature`'s stage set.
+        assert_eq!(
+            template.next_stages_on(Some("feature"), "review"),
+            ["fix"],
+            "another path's modifier is not a next stage on this path"
+        );
+        assert_eq!(template.next_stages_on(Some("tiny"), "review"), ["done"]);
+        assert_eq!(
+            template.next_stages_on(Some("prototype"), "prototype-review"),
+            ["done", "prototype"]
+        );
+        // Finishing follows the same path-aware resolution: the visual path
+        // inherits its `confirm` override, while `feature`'s review does not
+        // finish there.
+        assert_eq!(
+            template.finishing_mode("review", Some("visual-parity")),
+            Some(MergeMode::Confirm)
+        );
+        assert_eq!(template.finishing_mode("review", Some("feature")), None);
+        assert_eq!(
+            template.finishing_mode("prototype-review", Some("prototype")),
+            Some(MergeMode::Auto)
+        );
+    }
+
+    #[test]
+    fn a_path_can_override_the_templates_merge_mode() {
+        let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "routes",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "review", "fix", "done"],
+            "mergeMode": "auto",
+            "paths": [
+                {
+                    "name": "feature",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "done"]
+                },
+                {
+                    "name": "fast",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "done"],
+                    "mergeMode": "auto"
+                },
+                {
+                    "name": "cautious",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "done"],
+                    "mergeMode": "confirm"
+                }
+            ],
+            "transitions": [
+                { "from": "review", "on": "advance", "to": "done" }
+            ],
+        }))
+        .unwrap();
+        assert_eq!(template.merge_mode, MergeMode::Auto);
+        assert_eq!(template.path("feature").unwrap().merge_mode, None);
+        assert_eq!(
+            template.path("cautious").unwrap().merge_mode,
+            Some(MergeMode::Confirm)
+        );
+        assert_eq!(template.merge_mode_for(None), MergeMode::Auto);
+        assert_eq!(template.merge_mode_for(Some("feature")), MergeMode::Auto);
+        assert_eq!(
+            template.merge_mode_for(Some("cautious")),
+            MergeMode::Confirm
+        );
+        assert_eq!(
+            template.finishing_mode("review", Some("feature")),
+            Some(MergeMode::Auto)
+        );
+        assert_eq!(
+            template.finishing_mode("review", Some("cautious")),
+            Some(MergeMode::Confirm)
+        );
+        let view = template.view();
+        assert_eq!(view["paths"][1]["mergeMode"], "auto");
+        assert_eq!(view["paths"][2]["mergeMode"], "confirm");
+        assert!(
+            view["paths"][0].get("mergeMode").is_none(),
+            "an unset path inherits the template's mode: {view}"
+        );
+        // A path's override also wins when the template itself says confirm.
+        let confirm_path: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "cautious",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "review", "done"],
+            "mergeMode": "confirm",
+            "paths": [
+                {
+                    "name": "quick",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "done"],
+                    "mergeMode": "auto"
+                }
+            ],
+            "transitions": [
+                { "from": "review", "on": "advance", "to": "done" }
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            confirm_path.finishing_mode("review", Some("quick")),
+            Some(MergeMode::Auto)
+        );
+        assert_eq!(
+            confirm_path.path("quick").unwrap().merge_mode,
+            Some(MergeMode::Auto)
+        );
+    }
+
+    #[test]
+    fn transition_targets_resolve_with_the_runs_path() {
+        let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
+            "id": "routes",
+            "entry": "implement",
+            "terminal": "done",
+            "stages": ["implement", "review", "fix", "done"],
+            "paths": [
+                {
+                    "name": "feature",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "fix", "done"]
+                },
+                {
+                    "name": "tiny",
+                    "entry": "implement",
+                    "stages": ["implement", "review", "fix", "done"]
+                }
+            ],
+            "transitions": [
+                { "from": "review", "on": "advance", "to": "done" },
+                { "from": "review", "on": "advance", "to": "fix", "path": "tiny" },
+                { "from": "review", "on": "loopBack", "to": "fix" }
+            ],
+        }))
+        .unwrap();
+        assert_eq!(
+            template.transition_targets_on("review", Some("feature")),
+            ["done", "fix"]
+        );
+        assert_eq!(
+            template.transition_targets_on("review", Some("tiny")),
+            ["fix"],
+            "the tiny modifier replaces the unqualified advance target"
+        );
+        assert_eq!(
+            template.transition_targets_on("review", None),
+            ["done", "fix"]
+        );
+        assert!(
+            template
+                .transition_targets_on("done", Some("feature"))
+                .is_empty()
         );
     }
 

@@ -304,6 +304,11 @@ export type Props = {
 	on_back: (() -> ())?,
 	on_close_question: (() -> ())?,
 	approval: State<ask.Approval?>?,
+	-- A chat can have several pending asks at once (issue #745): their
+	-- counts, and the way to step through them.
+	ask_counts: State<{ total: number, approvals: number, questions: number }>?,
+	on_prev_ask: (() -> ())?,
+	on_next_ask: (() -> ())?,
 	on_approve: ((scope: "once" | "always") -> ())?,
 	on_deny: (() -> ())?,
 	-- Whether an approval can be given for good ("Always allow"); by
@@ -1962,6 +1967,47 @@ return ui.component(function(props: Props): Node
 		right = 0,
 		top = 0,
 		w_full = true,
+		ui.show(function(): boolean
+			local c = if props.ask_counts then props.ask_counts:get() else nil
+			return c ~= nil and (c.total or 0) > 1
+		end, ui.row {
+			class = "composer-ask-more",
+			w_full = true,
+			px = "$space.4",
+			pt = "$space.2",
+			gap = "$space.2",
+			items = "center",
+			ui.text {
+				function(): string
+					local c = if props.ask_counts then props.ask_counts:get() else nil
+					local approvals = if c then c.approvals or 0 else 0
+					local questions = if c then c.questions or 0 else 0
+					return locale.s("ds.composer_ask.pending", {
+						approvals = tostring(approvals),
+						questions = tostring(questions),
+					})
+				end,
+				grow = 1,
+				text_size = "$font.size.xs",
+				color = "$text.tertiary",
+			},
+			if props.on_prev_ask
+				then Button {
+					locale.t("ds.composer_ask.prev"),
+					size = "sm",
+					tone = "ghost",
+					on_click = props.on_prev_ask,
+				}
+				else nil,
+			if props.on_next_ask
+				then Button {
+					locale.t("ds.composer_ask.next"),
+					size = "sm",
+					tone = "ghost",
+					on_click = props.on_next_ask,
+				}
+				else nil,
+		}),
 		ui.presence(function(): string?
 			local q = question()
 			if q then

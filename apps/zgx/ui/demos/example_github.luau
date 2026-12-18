@@ -1,8 +1,7 @@
--- Setup, this device's third step, only when you're signed in: GitHub, for
--- Cloud agents. They work in your repositories on machines of their own,
--- and GitHub is how they clone and push. Optional, and said so: Skip for
--- now stands beside the way on until it's connected, and it can be done
--- later in Settings → Cloud.
+-- Setup, this device's second numbered step: GitHub, for Cloud agents. They
+-- work in your repositories on machines of their own, and GitHub is how
+-- they clone and push. Optional, and said so: Skip for now stands beside the
+-- way on until it's connected, and it can be done later in Settings → Cloud.
 --
 -- The block is Settings → Cloud's own GitHub block (settings/cloud.rs
 -- render_github and its device flow), as the real step embeds it: GitHub's
@@ -32,7 +31,7 @@ local REPOS = { "halcyon-labs/atlas", "halcyon-labs/web", "mara-okafor/dotfiles"
 return {
 	id = "ex_github",
 	title = "Connect GitHub",
-	about = "This device's third setup step, only when signed in: GitHub for Cloud agents, optional, with Skip for now until it's connected. Settings → Cloud's own GitHub block: Connect, the code to enter on GitHub while it waits for the approval, a code that expired, and the account and its repositories once connected.",
+	about = "Setup's GitHub step for Cloud agents, optional, with Skip for now until it's connected. Settings → Cloud's own GitHub block: Connect, the code to enter on GitHub while it waits for the approval, a code that expired, and the connected login and its repositories.",
 	demo = function()
 		local function connected(): boolean
 			return shown:get() == "connected"
@@ -75,10 +74,11 @@ return {
 			state = shown,
 			w = 680,
 			h = 500,
-			-- GitHub joins the steps only signed in: the third of four.
+			-- The second of setup's three numbered pages (the look, GitHub,
+			-- the agents).
 			kit.step {
-				step = 3,
-				count = 4,
+				step = 2,
+				count = 3,
 				back = kit.back {},
 				aside = ui.show(function()
 					return not connected()

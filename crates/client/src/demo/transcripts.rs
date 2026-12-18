@@ -592,6 +592,7 @@ fn picker(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                             prefill: None,
                             multiline: false,
                             multi_select: false,
+                            ..Default::default()
                         },
                         UserInputQuestion {
                             note: None,
@@ -607,6 +608,7 @@ fn picker(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                             prefill: None,
                             multiline: false,
                             multi_select: true,
+                            ..Default::default()
                         },
                     ],
                     resolved: false,
@@ -1016,6 +1018,17 @@ fn release_audit(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                         prefill: None,
                         multiline: false,
                         multi_select: false,
+                        kind: zeron_proto::UserInputKind::Approval,
+                        metadata: Some(zeron_proto::InputRequestMetadata {
+                            requires_human: true,
+                            title: Some("Run this command?".into()),
+                            command: Some("cargo fuzz run parse -- -max_total_time=60".into()),
+                            target: Some(zeron_proto::InputTarget::new(
+                                "command",
+                                "cargo fuzz run parse -- -max_total_time=60",
+                            )),
+                            ..Default::default()
+                        })
                     }],
                     resolved: false,
                     answers: None,
@@ -1047,6 +1060,7 @@ fn release_branch(host: &str, now: i64) -> Vec<SessionMessageEntry> {
                         prefill: None,
                         multiline: false,
                         multi_select: false,
+                        ..Default::default()
                     }],
                     resolved: false,
                     answers: None,
@@ -1274,6 +1288,7 @@ pub(crate) fn asking() -> Vec<Step> {
             prefill: None,
             multiline: false,
             multi_select: false,
+            ..Default::default()
         }]),
     ]
 }

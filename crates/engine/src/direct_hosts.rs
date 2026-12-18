@@ -186,6 +186,10 @@ pub(crate) async fn probe_pinned_within(
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SelfIdentity {
     pub device_id: String,
+    /// The host engine's own device id even when the bearer is the host's
+    /// viewer pairing (whose `device_id` answer is `host`).
+    #[serde(default)]
+    pub host_device_id: Option<String>,
     #[serde(default)]
     pub platform: Option<String>,
 }

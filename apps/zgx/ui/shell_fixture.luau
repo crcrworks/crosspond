@@ -266,6 +266,10 @@ ui.shared("agent_icons", {} :: { [string]: string }):set({
 	["acp.factory-droid"] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M8 1l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg>',
 })
 
+-- (`fixture.places_delayed`: chats are ready, but the sidebar-preferences
+-- watch has not answered yet; `fixture.places_arrive` lets it. Kept across a
+-- mount so a test can start a fresh launch in the delayed state.)
+local places_delayed = ui.persist("fixture_places_delayed", false)
 local model = {
 	here = "mac",
 	devices = {
@@ -277,7 +281,7 @@ local model = {
 		{ id = "borealis", name = "Borealis", device = "box", path = "/srv/borealis", git = true },
 	},
 	chats = {
-		{ id = "a1", title = "Fix the build", project = "atlas", device = "mac", branch = "fix/build", status = "working", updated = NOW - 60, created = NOW - 2 * HOUR, agent = "claude" },
+		{ id = "a1", title = "Fix the build", summary = "Repairs the failing build and explains the fix.", project = "atlas", device = "mac", branch = "fix/build", status = "working", updated = NOW - 60, created = NOW - 2 * HOUR, agent = "claude" },
 		{ id = "a2", title = "Write the docs", project = "atlas", device = "mac", branch = "docs", updated = NOW - HOUR, created = NOW - 3 * HOUR, agent = "openai", harness = "codex", harness_session = "th 7/a" },
 		{ id = "a3", title = "Tidy the tests", project = "atlas", device = "mac", updated = NOW - 2 * HOUR, created = NOW - 5 * HOUR, agent = "claude" },
 		{ id = "b1", title = "Ship the release", project = "borealis", device = "box", status = "input", updated = NOW - 3 * HOUR, created = NOW - 6 * HOUR, agent = "claude" },
@@ -286,7 +290,9 @@ local model = {
 	archived = {
 		{ id = "z1", title = "Old experiment", project = "atlas", device = "mac", updated = NOW - 48 * HOUR, created = NOW - 50 * HOUR, agent = "claude" },
 	} :: { any },
-	places = { pinned = {}, sections = {} } :: any,
+	places = if places_delayed:peek()
+		then { pinned = {}, sections = {}, bots = { "sora", "umi" } }
+		else { pinned = {}, sections = {}, bots = {} } :: any,
 	-- (The registry's bots, as `WatchBots` lists them: none until a command
 	-- says the engine has some. A bot made while the app runs is added
 	-- later.)
@@ -319,8 +325,10 @@ local function publish()
 		projects = model.projects,
 		chats = chats,
 		archived = archived,
-		places = { pinned = table.clone(model.places.pinned), sections = sections },
-		places_ready = true,
+		places = if places_delayed:peek()
+			then { pinned = {}, sections = {}, bots = {} }
+			else { pinned = table.clone(model.places.pinned), sections = sections, bots = table.clone(model.places.bots or {}) },
+		places_ready = not places_delayed:peek(),
 		connection = (model :: any).connection,
 		-- Side chats, by their session (`side_chats`).
 		children = (model :: any).children,
@@ -356,6 +364,7 @@ stub.place = function(p: any)
 	-- (The same places again is nothing: the host sends only changes.)
 	local before = model.places
 	local same = #before.pinned == #p.pinned and #before.sections == #p.sections
+		and #(before.bots or {}) == #(p.bots or {})
 	if same then
 		for i, id in p.pinned do
 			same = same and before.pinned[i] == id
@@ -363,6 +372,9 @@ stub.place = function(p: any)
 		for i, s in p.sections do
 			local o = before.sections[i]
 			same = same and o ~= nil and o.id == s.id and o.name == s.name and #o.sessions == #s.sessions
+		end
+		for i, id in p.bots or {} do
+			same = same and (before.bots or {})[i] == id
 		end
 	end
 	if same then
@@ -817,6 +829,50 @@ ui.command {
 		publish()
 	end,
 }
+-- A bot thread with its own checkout branch (issue #787): one child chat of
+-- Write the docs, with the records and lane surfaces its pull request chip
+-- attaches to.
+ui.command {
+	id = "fixture.thread_pr",
+	title = "Fixture: a thread with its own branch for pull request surfaces",
+	run = function()
+		local at = NOW
+		local kids = (model :: any).children or {}
+		kids.a2 = {
+			{
+				id = "t-pr", parent = "a2", title = "Ship the thread PR", device = "mac",
+				project = "atlas", branch = "zeron/thread-pr", source_branch = "zeron/thread-pr",
+				cwd = "/work/atlas/.worktrees/thread-pr", status = "working",
+				updated = at - 10, created = at - HOUR, agent = "claude",
+				child_kind = "subagent", bot = "sora", subbot = "s1", since = at - 10,
+			},
+		}
+		;(model :: any).children = kids
+		ui.shared("fixture.chats", {} :: { [string]: any }):set_key("a2", {
+			session = {
+				id = "a2", state = "ready", title = "Write the docs", project = "atlas",
+				device = "mac", branch = "docs", cwd = "/work/atlas", harness = "claude-code",
+				model = "claude-code/opus-4.5", effort = "high", access = "full",
+			},
+			messages = {
+				{ id = "m1", role = "user", text = "Open a thread PR" },
+				{ id = "m2", role = "assistant", text = "Opening it now." },
+			},
+		})
+		publish()
+		local threads = require("@account/bot_threads")
+		threads.seed("a2", {
+			{
+				id = "bt-pr", bot = "sora", subbot = "s1", chat = "t-pr", parent = "a2",
+				turn = "x1", title = "Ship the thread PR", brief = "Open the pull request and watch its checks",
+				device = "mac", status = "running", created = at - HOUR, updated = at - 10, settled = 0,
+			},
+		})
+		require("@app/screens/panel").open_lane_tab("a2", {
+			kind = "subagent", id = "t-pr", title = "Ship the thread PR", data = { parent = "a2" },
+		})
+	end,
+}
 -- A bot's own Dashboard script (issue #425, Phase 2): the three shapes the
 -- page can be in, and the page's own tree for the ready one. A fixture has no
 -- host behind it, so the calls a page makes are answered here, as
@@ -1101,6 +1157,47 @@ ui.command {
 			empty = true,
 		})
 		publish()
+	end,
+}
+-- A draft put away in Umi's empty chat (issue #800): typed there, then
+-- left for another chat, as the composer's drafts are kept
+-- (screens/chat/shared's `show`): the `+` on Umi's row would reopen that
+-- chat, draft and all.
+ui.command {
+	id = "fixture.bot_empty_chat_draft",
+	title = "Fixture: a draft put away in Umi's empty chat",
+	run = function()
+		local shared = require("@app/screens/chat/shared")
+		shared.show("bot-umi-empty")
+		shared.text:set("a draft for later")
+		shared.show("")
+	end,
+}
+-- The same draft, taken out and cleared (issue #800): the empty chat is
+-- left with nothing in it, as sending its draft or deleting its words
+-- would leave it.
+ui.command {
+	id = "fixture.bot_empty_chat_draft_clear",
+	title = "Fixture: Umi's empty chat draft cleared",
+	run = function()
+		local shared = require("@app/screens/chat/shared")
+		shared.show("bot-umi-empty")
+		shared.text:set("")
+		shared.cargo:set({})
+		shared.chosen:set({})
+		shared.reply:set(nil)
+		shared.show("")
+	end,
+}
+-- Umi's empty chat showing with its draft out (issue #800): typed in it
+-- and not yet left, so nothing is put away anywhere.
+ui.command {
+	id = "fixture.bot_empty_chat_draft_showing",
+	title = "Fixture: Umi's empty chat showing, draft out",
+	run = function()
+		local shared = require("@app/screens/chat/shared")
+		shared.show("bot-umi-empty")
+		shared.text:set("being typed")
 	end,
 }
 -- Another device's empty, archived chat under Umi (issue #605): the Settings
@@ -2633,6 +2730,25 @@ ui.command {
 		ui.after(0, publish)
 	end,
 }
+-- Chats ready before the engine's sidebar preferences: the places watch has
+-- not arrived yet.
+ui.command {
+	id = "fixture.places_delayed",
+	title = "Fixture: chats ready, places watch delayed",
+	run = function()
+		places_delayed:set(true)
+		model.places = { pinned = {}, sections = {}, bots = { "sora", "umi" } }
+		publish()
+	end,
+}
+ui.command {
+	id = "fixture.places_arrive",
+	title = "Fixture: the engine's places watch arrives",
+	run = function()
+		places_delayed:set(false)
+		publish()
+	end,
+}
 -- Write the docs pinned (on another device).
 ui.command {
 	id = "pin",
@@ -2844,6 +2960,18 @@ ui.command {
 			},
 			bots = {},
 			dayProviders = {},
+		})
+	end,
+}
+ui.command {
+	id = "fixture.automation_due",
+	title = "Fixture: automations due now",
+	run = function()
+		local automations = require("@account/automations")
+		local at = os.time()
+		automations.seed("umi", {
+			{ id = "a2", bot = "umi", name = "Due reminder", trigger = "Once at 09:00", status = "active", paused = false, keepRunning = false, next = at + 20, lastAt = 0 },
+			{ id = "a3", bot = "umi", name = "Overdue reminder", trigger = "Once at 08:00", status = "active", paused = false, keepRunning = false, next = at - 120, lastAt = 0 },
 		})
 	end,
 }

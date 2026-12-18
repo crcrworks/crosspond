@@ -70,10 +70,11 @@ local function lane(props: {
 	agent: () -> string?,
 	at: () -> number?,
 	fallback_icon: Icon.Name,
+	session: string?,
 	on_click: () -> (),
 }): Node
 	local hovered = ui.use_state(false)
-	return ui.button {
+	local p: { [any]: any } = {
 		label = props.label,
 		w_full = true,
 		h = 30,
@@ -104,17 +105,22 @@ local function lane(props: {
 			icon = ui.div { color = "$text.tertiary", Icon { name = props.fallback_icon, size = 14 } },
 		}),
 		ui.text { props.name, grow = 1, min_w = 0, truncate = true, text_size = "$font.size.sm", color = "$text.primary" },
-		ui.text {
-			function(): string
-				local at = props.at()
-				return if at then status.ago(status.since(at)) else ""
-			end,
-			shrink = 0,
-			tabular = true,
-			text_size = "$font.size.xs",
-			color = "$text.tertiary",
-		},
 	}
+	if props.session ~= nil then
+		p.provide = { thread = props.session }
+		table.insert(p, ui.slot("zeron.thread.pr", { shrink = 0 }))
+	end
+	table.insert(p, ui.text {
+		function(): string
+			local at = props.at()
+			return if at then status.ago(status.since(at)) else ""
+		end,
+		shrink = 0,
+		tabular = true,
+		text_size = "$font.size.xs",
+		color = "$text.tertiary",
+	})
+	return ui.button(p)
 end
 
 -- An action row (a lane list with nothing in it yet).
@@ -222,6 +228,7 @@ return ui.component(function(props: Props): Node
 				return now:get().updated
 			end,
 			fallback_icon = "side-chat",
+			session = now:get().id,
 			on_click = function()
 				props.on_open_side(now:peek())
 			end,

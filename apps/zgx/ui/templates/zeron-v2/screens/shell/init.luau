@@ -390,6 +390,28 @@ return function(): Node
 	local frosted = ui.computed(function(): number
 		return if material.see_through() then 1 else 0
 	end)
+	-- A chat's composer asked for the keys (none other holding them): the
+	-- window's one composer, whose focus is set in this same turn, before a
+	-- printable key's Text arrives. Whether a chat was showing.
+	local function focus_composer(): boolean
+		local name = route.current:peek().name
+		if name == "session" or name == "home" then
+			local shared: any = boundary.load("@app/screens/chat/shared")
+			if shared and shared.focus then
+				shared.focus:add(1)
+				return true
+			end
+		end
+		return false
+	end
+	-- A single printable character, not Space (which activates focused
+	-- controls and scrolls).
+	local function printable_key(k: any): boolean
+		return type(k) == "string"
+			and k ~= " "
+			and utf8.len(k) == 1
+			and string.match(k, "%c") == nil
+	end
 	return ui.column {
 		ref = root,
 		-- (The window's width: the columns fit it.)
@@ -438,24 +460,28 @@ return function(): Node
 				local store: any = boundary.load("@app/screens/chat/store")
 				return store ~= nil and store.escape ~= nil and (store.escape :: any)() == true
 			end
-			-- A bare I nothing took, with no text field holding the keyboard,
-			-- on a chat or a new one: into the composer, as vim's insert
-			-- (Escape there gives the keyboard back: ds/composer).
+			-- A bare I nothing took still goes into the composer even while the
+			-- panel home shows its letters, and types the I too: the key is left
+			-- to its Text once the composer has focus in this same turn.
 			if e.key == "i" and not (e.editing or e.shift or e.cmd or e.alt or e.ctrl or e.meta or e["repeat"]) then
-				local name = route.current:peek().name
-				if name == "session" or name == "home" then
-					local shared: any = boundary.load("@app/screens/chat/shared")
-					if shared and shared.focus then
-						shared.focus:add(1)
-						return true
-					end
+				if focus_composer() then
+					return false
 				end
 			end
 			-- A bare letter nothing took, with no text field holding the
-			-- keyboard: the panel home's (B, F, T…), while it shows.
+			-- keyboard: the panel home's (B, F, T…), while it shows. (A letter it
+			-- passes to plugins' rows is still the home's, never the composer's.)
 			local panel: any = boundary.load("@app/screens/panel")
 			if panel and panel.home_key and (panel.home_key :: any)(e) == true then
 				return true
+			end
+			-- A printable character nothing took, with no text field holding
+			-- the keyboard, on a chat or a new one: into the composer
+			-- (Discord-style). The key stays unprevented, so its Text reaches the
+			-- composer now focused. Space is left to controls' activation, and
+			-- Cmd/Ctrl/Alt shortcuts are left to their bindings; Shift types.
+			if printable_key(e.key) and not (e.editing or e.cmd or e.ctrl or e.alt or e.meta or e["repeat"]) then
+				focus_composer()
 			end
 			return false
 		end,
@@ -584,6 +610,10 @@ return function(): Node
 							title = function(): string
 								local c = chat()
 								return if c then c.title else ""
+							end,
+							summary = function(): string?
+								local c = chat()
+								return if c then c.summary else nil
 							end,
 							time = function(): number?
 								local c = chat()

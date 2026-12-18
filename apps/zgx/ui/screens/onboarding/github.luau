@@ -1,15 +1,14 @@
--- GitHub, for Cloud agents, only when signed in: they work in your
--- repositories on machines of their own, and GitHub is how they clone and
--- push. Optional, and said so: Skip for now stands beside the way on until
--- it's connected, and it can be done later in Settings → Cloud. The
--- gallery's Connect GitHub is the design (ds.GitHubBlock, Settings →
--- Cloud's block).
+-- GitHub, for Cloud agents: they work in your repositories on machines of
+-- their own, and GitHub is how they clone and push. Optional, and said so:
+-- Skip for now stands beside the way on until it's connected, and it can be
+-- done later in Settings → Cloud. The gallery's Connect GitHub is the design
+-- (ds.GitHubBlock, Settings → Cloud's block).
 --
 -- The device flow is the engine's (account/github): Connect asks GitHub for
 -- a code, the block shows it (a click copies it; Open GitHub copies it and
 -- opens GitHub's page), and the step moves to connected once it's approved
--- there. An account Cloud isn't offered to says so in the block's own row,
--- and Skip for now is the way on.
+-- there. A computer whose engine doesn't offer Cloud says so in the block's
+-- own row ("Cloud isn't available yet"), and Skip for now is the way on.
 
 local ds = require("@ds")
 local github = require("@account/github")
@@ -22,8 +21,8 @@ local function now(): github.Now
 	return github.now:get() :: github.Now
 end
 
--- The block's phase: checking where the account stands reads as contacting
--- GitHub; an account without Cloud as the row's failure, with another go.
+-- The block's phase: checking where GitHub stands reads as contacting
+-- GitHub; a computer without Cloud as the row's failure, with another go.
 local function phase(): any
 	local p = now().phase
 	if p == "checking" then

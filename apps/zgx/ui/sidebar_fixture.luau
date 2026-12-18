@@ -47,6 +47,9 @@ local function sidebar(rail: boolean): Node
 		collapsed = ui.state(`test_sidebar_collapsed_{rail}`, rail),
 		island = rail,
 		selected = selected,
+		-- (These tests read the chat list; the tabs are exercised on the shell
+		-- in tests/sidebar_tabs.test.luau.)
+		tab = ui.state("test_sidebar_tab", "chats"),
 		places = places,
 		organize = organize,
 		projects = projects :: any,

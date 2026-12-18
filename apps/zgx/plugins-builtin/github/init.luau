@@ -23,6 +23,7 @@
 local zeron = require("./zeron")("github")
 local Badge = require("./badge")
 local CardRow = require("./card_row")
+local ThreadChip = require("./chip")
 -- GitHub through gh, as you're signed in on this Mac (pulls.luau), and each
 -- session's pull request, kept up to date (watch.luau).
 local pulls = require("./pulls")(zeron)
@@ -74,6 +75,32 @@ zeron.place {
 		return ui.show(function(): boolean
 			return pr() ~= nil
 		end, CardRow(pr))
+	end,
+}
+
+-- On a thread's rows: composer trays, panel lists, message chips and the
+-- subagent lane's footer (`zeron.thread.pr`, given the thread's chat id).
+zeron.place {
+	at = "slot:zeron.thread.pr",
+	after = function(): Node
+		local id = zeron.need("thread")
+		local pr = watch.pr(id)
+		local panel = zeron.context("panel")
+		return ThreadChip {
+			words = zeron,
+			pr = pr,
+			on_open = function()
+				local now = pr()
+				if now and panel then
+					panel.open_tab {
+						kind = "github-pr",
+						title = if now.title and now.title ~= "" then now.title else `#{now.number}`,
+						icon = "pull-request",
+						data = { url = now.url, number = now.number, session = id },
+					}
+				end
+			end,
+		}
 	end,
 }
 

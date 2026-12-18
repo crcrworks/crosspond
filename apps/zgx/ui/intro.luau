@@ -1,14 +1,14 @@
 -- Onboarding's intro, from zgx's `agents_intro` example: an art piece of its
 -- own (its values are the scene's, not the design system's). At launch, the
 -- host makes setup's window, hidden (`prepare`); taking the way in, it shows
--- under the scene (`reveal`), the scene closes onto it and sign-in decodes
--- out of it, and the intro hands over (`done`).
+-- under the scene (`reveal`), the scene closes onto it and setup's first
+-- screen decodes out of it, and the intro hands over (`done`).
 --
 -- "Your agents, anywhere": an intro played over the desktop, the desktop
 -- itself its frame. A sea at night decodes out of characters round the moon; it
 -- spreads as the night turns to blue hour and to sunrise, clouds drifting in
--- at their own speeds; the agents rise from the horizon; then the words, and
--- a way in.
+-- at their own speeds; the agents rise from the horizon; then the Crosspond
+-- wordmark and the words, and a way in.
 --
 -- The plates and clouds are painted (art/), drawn as characters (`characters`:
 -- a glyph a cell by the brightness there, over the picture, on the GPU as it
@@ -194,14 +194,6 @@ local leaving = false
 require("@ds").setup()
 local onboarding = require("@screens/onboarding")
 local onboarding_state = require("@screens/onboarding/state")
--- Where the card stood, in the setup window's terms: the right-hand column
--- the reveal opens out of. (Setup's sign-in card wall is gone with the
--- account — ADR 0083 — so the geometry lives here, where the intro uses it.)
-local CARD = { zoom = 0.72, over = 10, column_start = 84 }
-local function card_of(w: number): { x: number, y: number, w: number, h: number }
-	local cw, ch = 300 * CARD.zoom, 420 * CARD.zoom
-	return { x = w + CARD.over - cw, y = CARD.column_start, w = cw, h = ch }
-end
 require("@screens/onboarding/actions").appearance(onboarding_state.appearance:peek())
 -- Setup's window: its size (the host's), its corner radius (once it has
 -- opened), and the overlay's size it is centred in.
@@ -213,9 +205,6 @@ local onboarding_radius = ui.shared("onboarding.radius", 0)
 -- a new window for a few frames first: there it's asked for under the
 -- scene, as the way in comes (`prepare`).
 local prepares_hidden = ui.shared("onboarding.prepare_hidden", false):peek() == true
--- When the way in was taken: what the copy's card wall and the window's
--- reckon their drift from (the card geometry above), so they drift as one.
-local onboarding_epoch = ui.shared("onboarding.epoch", 0)
 local vw, vh = 0, 0
 local scenery = ui.ref()
 -- A picture of the scenery, taken as the way in is taken ("" before).
@@ -494,20 +483,21 @@ local function words()
 		opacity = { 0, 1 },
 		y = { 18, 0 },
 		blur = { 12, 0 },
-		delay = anime.stagger(140, { start = 6300 }),
+		-- (The wordmark first, then the headline's words one by one.)
+		delay = anime.stagger(140, { start = 6100 }),
 		duration = 1100,
 		ease = "outExpo",
 	})
 	play("#cta", {
 		opacity = { 0, 1 },
 		y = { 10, 0 },
-		delay = 7400,
+		delay = 7500,
 		duration = 900,
 		ease = "outExpo",
 	})
 	-- (A timer, not the animation's `onBegin`, which runs as it is made,
 	-- delay or not: the pointer would be taken from the desktop at once.)
-	ui.after(7400, function()
+	ui.after(7500, function()
 		ui.invoke("interactive")
 	end)
 	-- (A host that can't make it hidden: under the scene, as only the drift
@@ -530,18 +520,18 @@ local function start(w: number, h: number)
 	end)
 end
 
--- Out, as one moment carried into sign-in, built round its card:
+-- Out, as one moment carried into setup:
 --
 -- A picture of the scene is taken at once, the click's own moment (a
 -- frame's stall, felt as the press, before anything moves), and stands in
 -- for the scenery. It closes onto setup's window through characters, from
 -- the screen's edges in, so the sunrise's light ends at the window's edge.
--- Inside, sign-in decodes out of the same characters from its member card
--- out (the card's sky is drawn in them: the sea's glyphs settle into the
--- card first, and the screen spreads from it). The agents, the words and
--- the way in, in the picture too, go with it. The screen, now drawn as the window draws it,
--- fades onto the window (held to the same frame until then: setup's
--- `onboarding.arrived`), which takes over.
+-- Inside, setup's first screen decodes out of the same characters from its
+-- middle out (the sea's glyphs settle into the screen first, and it spreads
+-- from there). The agents, the words and the way in, in the picture too, go
+-- with it. The screen, now drawn as the window draws it, fades onto the
+-- window (held to the same frame until then: setup's `onboarding.arrived`),
+-- which takes over.
 local SCREEN_MS = 1700
 local COLLAPSE_AT, COLLAPSE_MS = 80, 1500
 
@@ -557,11 +547,9 @@ local function leave()
 	prepare()
 	handing:set(true)
 	local to = target()
-	-- Where the characters open: the middle of what shows of the card
-	-- (it runs past the window's right edge), from the screen's middle.
-	local card = card_of(to.w)
-	local ox = (card.x + to.w) / 2 - to.w / 2
-	local oy = card.y + card.h / 2 - to.h / 2
+	-- Where the characters open: setup's first screen is centred, so the
+	-- reveal opens from its middle, a little above centre where the title is.
+	local ox, oy = 0, -to.h * 0.08
 	local full = decode.full(ox, oy, to.w, to.h)
 	local function radius(): number
 		local r = onboarding_radius:peek() :: number
@@ -571,11 +559,8 @@ local function leave()
 	local live = scenery:peek()
 	local picture = live and live:snapshot(4096)
 	-- Setup's window shows now, under the scene and its picture (its first
-	-- frame and macOS's opening in this same stall, out of sight), its card
-	-- wall drifting from this moment, as the copy's here does.
-	local epoch = ui.now()
-	onboarding_epoch:set(epoch)
-	ui.invoke("reveal", epoch)
+	-- frame and macOS's opening in this same stall, out of sight).
+	ui.invoke("reveal")
 	if picture then
 		frozen:set(picture)
 		-- Mounted unseen: uploaded and its rect set before it stands in.
@@ -646,6 +631,19 @@ local function word(text: Label, italic: boolean?): Node
 	}
 end
 
+-- The wordmark over the headline, quiet and tracked out so the name reads
+-- first and the line reads after it.
+local function brand(text: Label): Node
+	return shadowed {
+		text,
+		font = "Geist",
+		text_size = 14,
+		weight = "$font.weight.semibold",
+		letter_spacing = 4,
+		color = "#ffffffe6",
+	}
+end
+
 -- Setup's first screen as its window draws it (size, tint, corners), placed
 -- over that window by `stage` and decoded by `leave` through `decode`.
 local sheet = ui.column {
@@ -694,9 +692,9 @@ local sheet = ui.column {
 	},
 }
 
--- The way in: setup's own forward pill, in frosted glass for the scene
--- (ds.Onboarding.WayIn), the object that becomes sign-in's Create an
--- account as the intro hands over. Unseen until the words are in.
+-- The way in: setup's own forward pill (ds.Onboarding.WayIn), dressed for
+-- the scene, the same pill Continue uses as the intro hands over. Unseen
+-- until the words are in.
 local button = ui.div {
 	id = "cta",
 	opacity = 0,
@@ -755,6 +753,18 @@ return ui.overlay {
 			layer("clouds-mid", 0, cover("assets/art/clouds-mid.png")),
 			layer("clouds-left", 0, cover("assets/art/clouds-left.png")),
 			layer("clouds-right", 0, cover("assets/art/clouds-right.png")),
+			-- A dusk veil down the lower half, under the words and the way in,
+			-- so white stays readable as the sunrise fills the frame.
+			ui.div {
+				id = "vignette",
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				pointer_events = "none",
+				gradient = { angle = 180, stops = { "#0b061800", "#0b061899" } },
+			},
 		},
 		-- The scenery as it was when the way in was taken, closing onto
 		-- setup's window (`leave`). Only then is it here: a layer shader over
@@ -783,23 +793,29 @@ return ui.overlay {
 		-- the words and the way in (which must take the click, not it).
 		sheet,
 		ui.overlay { id = "agents", absolute = true, left = 0, right = 0, top = 0, bottom = 0, table.unpack(agents) },
-		-- The title in the deep blue high up, where white reads best.
-		ui.row {
+		-- The wordmark and the title in the deep blue high up, where white
+		-- reads best: the name first, then the line, centred.
+		ui.column {
 			absolute = true,
 			left = 0,
 			right = 0,
-			top = "35%",
-			justify = "center",
-			ui.row {
+			top = "32%",
+			items = "center",
+			ui.column {
 				id = "title",
-				gap = 16,
-				word(ui.t("intro.headline.your")),
-				word(ui.t("intro.headline.agents")),
-				word(ui.t("intro.headline.anywhere"), true),
+				items = "center",
+				gap = 12,
+				brand(ui.t("intro.brand")),
+				ui.row {
+					gap = 16,
+					word(ui.t("intro.headline.your")),
+					word(ui.t("intro.headline.agents")),
+					word(ui.t("intro.headline.anywhere"), true),
+				},
 			},
 		},
 		-- The way in, on the sea under the sun.
-		ui.column { absolute = true, left = 0, right = 0, top = "48%", items = "center", button },
+		ui.column { absolute = true, left = 0, right = 0, top = "49%", items = "center", button },
 	},
 	-- What the scene meets later, made while staging, unseen (2 points, all
 	-- but clear): the collapse's shader, the way in's glass (a backdrop

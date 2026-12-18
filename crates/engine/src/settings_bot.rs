@@ -248,7 +248,10 @@ Read the request, then fill the ordinary details yourself:
    - create or link a GitHub issue before implementing work;
    - turn ideas or feature suggestions the person shares into GitHub issues so
      they are captured in the repository's issue tracker even when not
-     implemented immediately.
+     implemented immediately;
+   - do not hand-copy a workflow's stages or procedure into `BOTS.md`: the
+     bot's prompt lists the workflows and paths it offers, and `workflow_skill`
+     reads the full procedure.
 3. **Agent and model** — a harness this device already has working when there
    is no reason to pick another (`list_models` shows what the device offers).
    Leaving the model and effort unpinned, the new bot copies the device's shared
@@ -425,6 +428,27 @@ reach a service.
    never carry one. If a server still needs its sign-in, say so and point at
    Settings → MCP.
 ";
+
+/// The idempotency key of the message the engine writes into Settings'
+/// conversation when no coding agent is installed on this device. One row,
+/// however many boots see the same state.
+pub const NO_AGENT_GUIDANCE_KEY: &str = "settings-no-agent-guidance";
+
+/// What Settings' conversation opens with when no coding agent is installed:
+/// the next step, in the app's own words, rather than an empty chat whose
+/// every turn would fail before it starts.
+pub const NO_AGENT_GUIDANCE: &str = "\
+No coding agent is installed on this computer yet, so I can't answer a message \
+until one is added. Open Settings → Providers, install an agent (or sign in to \
+one you already use), then come back. Crosspond runs the agents you already \
+have — you can also choose a different agent for this bot in its model picker.";
+
+/// Whether `harness` is missing from what this device offers: a non-mock
+/// harness that is not installed (or is switched off). A missing one is the
+/// state the seeded Settings bot's conversation carries guidance for.
+pub fn harness_missing(harness: HarnessId, available: &[HarnessId]) -> bool {
+    harness != HarnessId::Mock && !available.contains(&harness)
+}
 
 /// Which harness a fresh profile's Settings bot is seeded onto.
 ///
@@ -1002,6 +1026,19 @@ mod tests {
             seed_harness(ClaudeCode, &[Devin, Pi]),
             seed_harness(ClaudeCode, &[Devin, Pi])
         );
+    }
+
+    /// Issue #752: a device with no coding agent gets a Settings bot whose
+    /// conversation says what to do next, not just a failed first turn.
+    #[test]
+    fn the_no_agent_guidance_names_the_next_step() {
+        for needle in ["No coding agent", "Settings → Providers", "install", "sign in"] {
+            assert!(NO_AGENT_GUIDANCE.contains(needle), "{NO_AGENT_GUIDANCE}");
+        }
+        assert!(!harness_missing(HarnessId::Mock, &[]), "the test seam is always there");
+        assert!(harness_missing(HarnessId::ClaudeCode, &[]));
+        assert!(harness_missing(HarnessId::ClaudeCode, &[HarnessId::Pi]));
+        assert!(!harness_missing(HarnessId::Pi, &[HarnessId::Pi]));
     }
 
     /// Issue #363: dev-type bots created by Settings should track work and
