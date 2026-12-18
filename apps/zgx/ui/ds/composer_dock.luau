@@ -2435,9 +2435,22 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 					exit = { opacity = 0, duration = 120 },
 				}),
 			}
+			-- (A bot's conversation calls the same rows its threads: the tab's
+			-- words are the caller's, and its glyph follows the same call —
+			-- the layered underway mark the sidebar counts threads with
+			-- (`status.BackgroundCount`, issue #801), not the side chat's
+			-- paper plane. Read at each draw, as the tab's words are.)
+			local function threads(): boolean
+				return agents and props.tasks_word ~= nil and (props.tasks_word :: () -> string)() == "threads"
+			end
 			-- Subagents: the right panel's side chat's glyph; what runs, the
 			-- command line's.
-			local glyph_name: Icon.Name = if agents then "side-chat" else "terminal"
+			local function glyph_name(): Icon.Name
+				if agents then
+					return if threads() then "status-underway" else "side-chat"
+				end
+				return "terminal"
+			end
 			local function asking(): string
 				if agents then
 					for _, t in running() do
@@ -2457,11 +2470,6 @@ local function build(props: Props): ({ Tab }, State<Tray?>, { [string]: number }
 					approval = status.StatusIcon { kind = "approval", size = size },
 					input = status.StatusIcon { kind = "input", size = size },
 				})
-			end
-			-- (A bot's conversation calls the same rows its threads: the tab's
-			-- words are the caller's, its glyph and rows unchanged.)
-			local function threads(): boolean
-				return agents and props.tasks_word ~= nil and (props.tasks_word :: () -> string)() == "threads"
 			end
 			-- (Read at each draw: a bot's conversation calls its rows threads
 			-- the moment it opens, and the tab says so without being made
