@@ -70,6 +70,11 @@ struct Stored {
     hosts: Vec<StoredHost>,
     #[serde(default)]
     active: Option<String>,
+    /// Explicit local mode: the person chose "this machine" rather than any
+    /// paired host. The list is kept intact, and `active` no longer falls back
+    /// to its first entry (issue #826).
+    #[serde(default)]
+    local: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -133,8 +138,12 @@ impl HostBook {
     }
 
     /// The host this device works with: the one chosen, else the first
-    /// added. `None` = no host at all (this device is an edge of its own).
+    /// added. `None` = local mode (this device works as itself): either
+    /// explicitly chosen with [`Self::deactivate`], or no host paired at all.
     pub fn active(&self) -> Option<PairedHostRecord> {
+        if self.stored.local {
+            return None;
+        }
         let id = self
             .stored
             .active
@@ -142,6 +151,12 @@ impl HostBook {
             .filter(|id| self.stored.hosts.iter().any(|host| &host.id == id))
             .or_else(|| self.stored.hosts.first().map(|host| host.id.clone()))?;
         self.hosts().into_iter().find(|host| host.id == id)
+    }
+
+    /// Whether this device is working locally rather than through a paired
+    /// host: explicitly chosen, or with no host paired at all.
+    pub fn is_local(&self) -> bool {
+        self.stored.local || self.active().is_none()
     }
 
     /// The pairing string of the active host: what the engine dials.
@@ -199,7 +214,7 @@ impl HostBook {
                     added_at: host.added_at,
                     seen_at: host.seen_at,
                 });
-                if self.stored.active.is_none() {
+                if self.stored.active.is_none() && !self.stored.local {
                     self.stored.active = Some(id);
                 }
             }
@@ -227,9 +242,19 @@ impl HostBook {
         if !self.stored.hosts.iter().any(|host| host.id == id) {
             return Ok(false);
         }
+        self.stored.local = false;
         self.stored.active = Some(id.to_owned());
         self.save()?;
         Ok(true)
+    }
+
+    /// Work locally (this machine) from now on, keeping every paired host in
+    /// the book for switching back (issue #826). The next engine start does
+    /// not dial a remote host.
+    pub fn deactivate(&mut self) -> std::io::Result<()> {
+        self.stored.local = true;
+        self.stored.active = None;
+        self.save()
     }
 
     /// The host was reached at `now`: its row says when it last was.
@@ -345,6 +370,41 @@ mod tests {
         let again = book(dir.path());
         assert_eq!(again.active().unwrap().name, "Air");
         assert_eq!(again.hosts().len(), 2);
+    }
+
+    #[test]
+    fn working_locally_keeps_every_host_and_does_not_fall_back_to_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hosts = book(dir.path());
+        let studio = record_for(&pairing("studio.tail.ts.net", 47821), None, None, 1);
+        let air = record_for(&pairing("air.tail.ts.net", 47821), None, None, 2);
+        hosts.upsert(studio.clone()).unwrap();
+        hosts.upsert(air.clone()).unwrap();
+        assert_eq!(hosts.active().unwrap().id, studio.address);
+        assert!(!hosts.is_local());
+
+        // Explicitly local: no remote host is active, but none is forgotten.
+        hosts.deactivate().unwrap();
+        assert_eq!(hosts.hosts().len(), 2);
+        assert!(hosts.active().is_none());
+        assert!(hosts.active_pairing().is_none());
+        assert!(hosts.is_local());
+        // Re-read from disk: local mode persists, and adding another host does
+        // not silently make it active either.
+        let mut again = book(dir.path());
+        assert!(again.active().is_none());
+        assert!(again.is_local());
+        again.upsert(studio.clone()).unwrap();
+        assert!(again.active().is_none(), "adding while local stays local");
+        assert_eq!(again.hosts().len(), 2);
+
+        // Switching back to a paired host clears local mode.
+        assert!(again.activate(&air.address).unwrap());
+        assert!(!again.is_local());
+        assert_eq!(again.active_pairing().unwrap(), air.pairing);
+        let after = book(dir.path());
+        assert_eq!(after.active().unwrap().id, air.address);
+        assert_eq!(after.hosts().len(), 2);
     }
 
     #[test]

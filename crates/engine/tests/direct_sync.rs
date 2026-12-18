@@ -19,6 +19,7 @@ use zeron_client::{
     Client, ClientConfig, Credentials, MessagePart, SendOutcome, SendRequest,
 };
 use zeron_doc::{MessageRole, SessionMessageEntry, SessionCommandPayload};
+use zeron_engine::direct_hosts_book::{HostBook, record_for};
 use zeron_engine::{
     DirectServeConfig, Engine, EngineConfig, EngineRuntime, HarnessId, WorkspaceScope,
 };
@@ -1386,6 +1387,132 @@ async fn a_device_keeps_its_hosts_switches_and_forgets_one() {
     viewer.shutdown().await;
     second_host_runtime.shutdown().await;
     host.shutdown().await;
+}
+
+/// Issue #826: a device can switch back to local (this machine) over RPC
+/// without forgetting its paired hosts, and startup then runs locally rather
+/// than dialing a remote host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_device_can_work_locally_again_without_forgetting_its_hosts() {
+    let dir = tempfile::tempdir().unwrap();
+    let one = zeron_sync::direct::Pairing {
+        host: "127.0.0.1".into(),
+        port: 1,
+        token: "fixture-not-a-real-token".into(),
+        fingerprint: "a".repeat(64),
+        name: Some("Studio".into()),
+    };
+    let two = zeron_sync::direct::Pairing {
+        host: "127.0.0.1".into(),
+        port: 2,
+        token: "fixture-not-a-real-token-either".into(),
+        fingerprint: "b".repeat(64),
+        name: Some("Air".into()),
+    };
+    let mut book = HostBook::open(HostBook::path_for(dir.path(), None));
+    book.upsert(record_for(&one, Some("Studio".into()), Some("macos".into()), 1))
+        .unwrap();
+    book.upsert(record_for(&two, Some("Air".into()), Some("macos".into()), 2))
+        .unwrap();
+    let first_id = book.hosts()[0].id.clone();
+    let second_id = book.hosts()[1].id.clone();
+    assert_eq!(book.active().map(|host| host.id), Some(first_id.clone()));
+
+    let config = host_config(dir.path(), None);
+    let auth = Engine::build_auth(&config).await;
+    let profile =
+        Engine::resolve_profile(&config, &auth, WorkspaceScope::Local).expect("a local profile");
+    let runtime = Engine::assemble_runtime(&config, auth, profile)
+        .await
+        .expect("engine assembles");
+    let rpc = zeron_rpc::memory_client(runtime.core().rpc_service());
+
+    let listed = rpc
+        .call(zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("ListDirectHosts");
+    assert_eq!(listed["local"], json!(false), "{listed}");
+    assert_eq!(listed["active"], json!(first_id));
+
+    let local = rpc
+        .call(zeron_rpc::methods::DEACTIVATE_DIRECT_HOST, json!({}))
+        .await
+        .expect("DeactivateDirectHost");
+    assert_eq!(local["ok"], json!(true), "{local}");
+    assert_eq!(local["local"], json!(true), "{local}");
+    assert!(local["active"].is_null(), "{local}");
+
+    let listed = rpc
+        .call(zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("ListDirectHosts after deactivate");
+    assert_eq!(listed["local"], json!(true), "{listed}");
+    assert!(listed.get("active").is_none_or(serde_json::Value::is_null), "{listed}");
+    assert_eq!(listed["hosts"].as_array().unwrap().len(), 2, "hosts kept: {listed}");
+    for row in listed["hosts"].as_array().unwrap() {
+        assert_eq!(row["active"], json!(false), "no remote host active: {row}");
+    }
+
+    // Switching back to a paired host still works, and clears local mode.
+    rpc.call(
+        zeron_rpc::methods::ACTIVATE_DIRECT_HOST,
+        json!({ "id": second_id }),
+    )
+    .await
+    .expect("ActivateDirectHost");
+    let listed = rpc
+        .call(zeron_rpc::methods::LIST_DIRECT_HOSTS, json!({}))
+        .await
+        .expect("ListDirectHosts after reactivate");
+    assert_eq!(listed["local"], json!(false), "{listed}");
+    assert_eq!(listed["active"], json!(second_id));
+
+    runtime.shutdown().await;
+}
+
+/// Issue #826: local mode is a real startup mode, not just UI state. With a
+/// paired host in the book but local mode active, the engine runs as itself
+/// (a local listener from the persisted ON) instead of being held as a viewer
+/// and dialing the remote host; the paired hosts stay in the book.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn local_mode_starts_as_local_even_with_paired_hosts_in_the_book() {
+    let dir = tempfile::tempdir().unwrap();
+    let pairing = zeron_sync::direct::Pairing {
+        host: "127.0.0.1".into(),
+        port: 1,
+        token: "fixture-not-a-real-token".into(),
+        fingerprint: "a".repeat(64),
+        name: Some("Studio".into()),
+    };
+    let mut book = HostBook::open(HostBook::path_for(dir.path(), None));
+    book.upsert(record_for(&pairing, Some("Studio".into()), Some("macos".into()), 1))
+        .unwrap();
+    book.deactivate().unwrap();
+    let mut pref = zeron_engine::direct_sync::DirectSyncSettings::load(dir.path());
+    pref.set_enabled(true).unwrap();
+    pref.set_kind(zeron_engine::direct_sync::DirectSyncKind::Local).unwrap();
+    let config = host_config(dir.path(), None);
+    let auth = Engine::build_auth(&config).await;
+    let profile =
+        Engine::resolve_profile(&config, &auth, WorkspaceScope::Local).expect("a local profile");
+    let runtime = Engine::assemble_runtime(&config, auth, profile)
+        .await
+        .expect("local engine assembles");
+    // (The host shell may export ZERON_DIRECT_SYNC* for a live listener, so a
+    // port conflict is possible here; what local mode changes is that this
+    // device is not held back as a viewer by the paired host in its book.)
+    let status = runtime.direct_sync();
+    assert_ne!(
+        status.reason.as_deref(),
+        Some(zeron_engine::direct_sync::REASON_VIEWER),
+        "{status:?}"
+    );
+    assert_eq!(status.preference, Some(true), "{status:?}");
+    let after = HostBook::open(HostBook::path_for(dir.path(), None));
+    assert!(after.is_local());
+    assert!(after.active().is_none());
+    assert_eq!(after.hosts().len(), 1, "the paired host was kept");
+    runtime.shutdown().await;
 }
 
 /// Issue #436 §3's review question: a host's own engine does not dial its book

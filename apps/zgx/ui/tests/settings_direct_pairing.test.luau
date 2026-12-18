@@ -47,10 +47,12 @@ test("the host's name is the machine's, and the pairing sections are there", fun
 	local app = open("Devices")
 	expect(asked(app, "settings.direct_devices")).to_be(true)
 	expect(asked(app, "settings.direct_hosts")).to_be(true)
-	-- The sections' names, and no "Local" standing in for this computer.
+	-- The sections' names, and this machine as its own explicit row (issue
+	-- #826), rather than the host being named "Local".
 	expect(shows(app, PAGE, "Pairing")).to_be(true)
 	expect(shows(app, PAGE, "Computers you work with")).to_be(true)
-	expect(app:has(`{PAGE} >> "Local"`)).to_be(false)
+	expect(shows(app, PAGE, "This machine")).to_be(true)
+	expect(shows(app, PAGE, "Local")).to_be(true)
 end)
 
 test("an ask is approved, and a device that stopped waiting is not", function()
@@ -151,6 +153,26 @@ test("switching hosts asks the engine to work through the other one", function()
 	expect(asked(app, "settings.activate_direct_host")).to_be(true)
 	-- (The engine dials its active host as it starts, so it is asked to.)
 	expect(asked(app, "engine.restart")).to_be(true)
+end)
+
+test("switching to this machine keeps paired hosts, and switching back activates one", function()
+	local app = open("Devices")
+	app:scroll(PAGE, 1200)
+	expect(shows(app, PAGE, "This machine")).to_be(true)
+	app:click(`{PAGE} >> role:button "Use this machine"`)
+	app:frames(20)
+	expect(asked(app, "settings.deactivate_direct_host")).to_be(true)
+	expect(asked(app, "engine.restart")).to_be(true)
+	expect(app:state("direct_hosts_local")).to_be(true)
+	-- Both paired hosts stay in the list, and each can be switched to.
+	expect(shows(app, PAGE, "Mac Studio")).to_be(true)
+	expect(shows(app, PAGE, "MacBook Air")).to_be(true)
+	expect(app:has(`{PAGE} >> role:button "Use this machine"`)).to_be(false)
+	expect(app:has(`{PAGE} >> role:button "Switch"[2]`)).to_be(true)
+	app:click(`{PAGE} >> role:button "Switch"[1]`)
+	app:frames(20)
+	expect(asked(app, "settings.activate_direct_host")).to_be(true)
+	expect(app:state("direct_hosts_local")).to_be(false)
 end)
 
 test("forgetting a host removes it from the list, behind a confirm", function()

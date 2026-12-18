@@ -3863,6 +3863,7 @@ impl EngineRpc {
             methods::RESOLVE_DIRECT_DEVICE => return self.resolve_direct_device(params),
             methods::LIST_DIRECT_HOSTS => return self.list_direct_hosts(),
             methods::ACTIVATE_DIRECT_HOST => return self.activate_direct_host(params),
+            methods::DEACTIVATE_DIRECT_HOST => return self.deactivate_direct_host(),
             methods::REMOVE_DIRECT_HOST => return self.remove_direct_host(params),
             methods::REGISTER_DELEGATED_TASK => {
                 let p: RegisterDelegatedParams = parse_params(params)?;
@@ -5091,6 +5092,7 @@ impl RpcService for EngineRpc {
             | methods::RESOLVE_DIRECT_DEVICE
             | methods::LIST_DIRECT_HOSTS
             | methods::ACTIVATE_DIRECT_HOST
+            | methods::DEACTIVATE_DIRECT_HOST
             | methods::REMOVE_DIRECT_HOST
             | methods::GET_ASYNC_DELEGATION
             | methods::SET_ASYNC_DELEGATION => self.delegation(method, params),

@@ -110,6 +110,7 @@ local direct_hosts = ui.state("settings_stub_direct_hosts", {
 		{ id = "air.example.ts.net:47821", name = "MacBook Air", address = "air.example.ts.net:47821", platform = "macos", active = false },
 	},
 	active = "studio.example.ts.net:47821",
+	["local"] = false,
 	applies = true,
 } :: any)
 -- What a sweep answers: one unpaired host, one already paired (kept off the
@@ -365,11 +366,22 @@ local answers: { [string]: (arg: any) -> any } = {
 	["settings.activate_direct_host"] = function(arg: any)
 		local d = hosts_copy()
 		d.active = arg.id
+		d["local"] = false
 		for _, h in d.hosts do
 			h.active = h.id == arg.id
 		end
 		direct_hosts:set(d)
-		return settled({ ok = true, active = arg.id })
+		return settled({ ok = true, active = arg.id, ["local"] = false })
+	end,
+	["settings.deactivate_direct_host"] = function()
+		local d = hosts_copy()
+		d.active = nil
+		d["local"] = true
+		for _, h in d.hosts do
+			h.active = false
+		end
+		direct_hosts:set(d)
+		return settled({ ok = true, active = nil, ["local"] = true })
 	end,
 	["settings.remove_direct_host"] = function(arg: any)
 		local d = hosts_copy()
@@ -381,6 +393,7 @@ local answers: { [string]: (arg: any) -> any } = {
 		end
 		if d.active == arg.id then
 			d.active = if d.hosts[1] then d.hosts[1].id else nil
+			d["local"] = d.active == nil
 		end
 		for _, h in d.hosts do
 			h.active = h.id == d.active
@@ -1010,7 +1023,7 @@ ui.command {
 	id = "settings_stub.no_hosts",
 	title = "No paired hosts",
 	run = function()
-		direct_hosts:set({ hosts = {} } :: any)
+		direct_hosts:set({ hosts = {}, ["local"] = true } :: any)
 	end,
 }
 ui.command {

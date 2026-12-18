@@ -522,7 +522,9 @@
         "empty_description": "这台电脑就是主机。在“设置 → 设备”里配对另一台。",
         "waiting": "切换在成为自己的主机后生效",
         "waiting_description": "切换会被保存，在这台电脑作为查看端工作后生效。",
-        "manage": "设备…"
+        "manage": "设备…",
+        "local": "此电脑",
+        "local_description": "本地 · 使用这台电脑自己的引擎，而不是配对的电脑。"
       }
     },
     "git": {
@@ -2043,7 +2045,10 @@
         "unavailable": "这台电脑运行的 Crosspond 较旧，无法列出你连接的电脑。",
         "failed": "没能读取你连接的电脑",
         "waiting": "切换在成为自己的主机后生效",
-        "waiting_description": "这台电脑正以账号运行 Crosspond，或自己就是直接同步主机，因此使用那一侧而不是这里的电脑。切换会被保存，在退出登录且不再提供服务后生效。"
+        "waiting_description": "这台电脑正以账号运行 Crosspond，或自己就是直接同步主机，因此使用那一侧而不是这里的电脑。切换会被保存，在退出登录且不再提供服务后生效。",
+        "local": "此电脑",
+        "local_description": "本地 · 使用这台电脑自己的引擎，而不是配对的电脑。",
+        "local_switch": "使用此电脑"
       }
     },
     "projects": {

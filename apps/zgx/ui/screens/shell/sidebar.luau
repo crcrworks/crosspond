@@ -1267,6 +1267,7 @@ M.user = user
 M.device_menu = {
 	hosts = direct.hosts,
 	active = direct.active,
+	local_mode = direct.local_mode,
 	applies = direct.applies,
 	status = direct.status,
 	error = direct.error,
@@ -1275,6 +1276,9 @@ M.device_menu = {
 	end,
 	on_activate = function(id: string)
 		direct.activate(id)
+	end,
+	on_local = function()
+		direct.use_local()
 	end,
 	on_settings = function()
 		route.settings("devices")

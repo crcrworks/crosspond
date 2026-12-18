@@ -2008,6 +2008,9 @@ impl Engine {
             &config.data_dir,
             config.direct_hosts_file.as_deref(),
         );
+        // A book explicitly in local mode (issue #826) has no active pairing,
+        // so the paired hosts it keeps do not hold this engine back as a
+        // viewer; it runs as itself (a local listener when direct sync is on).
         let has_paired_host = config
             .direct_host
             .as_deref()
@@ -2071,6 +2074,9 @@ impl Engine {
         // string comes from `ZERON_DIRECT_HOST`, else from this device's host
         // book (written by `ActivateDirectHost`), and never when the engine
         // serves its own listener or has an account's edge: those are edges.
+        // A book in explicit local mode (issue #826) has no active pairing, so
+        // this is `None` and the engine runs locally rather than dialing a
+        // remote host.
         let pairing_host = if direct.is_none() && !edge_enabled {
             config
                 .direct_host
