@@ -23,11 +23,10 @@ concurrency:
 jobs:
   upload:
     if: github.ref == 'refs/heads/main'
-    # Stable image. The Xcode step below selects the newest Xcode installed
-    # (27.1 when the image carries it, so iPhone Duo gets its native vertical
-    # bars; otherwise whatever the image ships) instead of depending on a
-    # preview runner label or a fixed Xcode path.
-    runs-on: macos-latest
+    # Xcode 27.1 (the iOS 27.1 SDK): built with an older SDK the app runs in
+    # compatibility mode on iPhone Duo, without its vertical bars or layouts.
+    # macos-latest tops out at Xcode 26; the xcode-27 image has 27.1.
+    runs-on: xcode-27
     # App Store Connect credentials live in this environment (main only).
     environment: apple-release
     # Cold Rust core build (release profile, thin LTO) + archive + processing.
@@ -147,11 +146,11 @@ jobs:
           key: ios-core
           cache-on-failure: true
 
-      # Pick the newest Xcode installed on the runner globally rather than via
-      # DEVELOPER_DIR: build-core.sh runs cargo under `env -i`. When the image
-      # has Xcode 27.1 the archive links against the iOS 27.1 SDK (iPhone Duo's
-      # native vertical bars); on an image without it the build still runs.
-      - name: Select Xcode and show SDK
+      # Pick the newest Xcode installed on the xcode-27 image globally rather
+      # than via DEVELOPER_DIR: build-core.sh runs cargo under `env -i`.
+      # iPhone Duo's native vertical bars need the iOS 27.1+ SDK, so fail
+      # rather than silently shipping a compatibility-mode TestFlight build.
+      - name: Select Xcode and require iOS 27.1+ SDK
         run: |
           xcode="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1 || true)"
           if [ -z "$xcode" ]; then
@@ -162,7 +161,17 @@ jobs:
           sudo xcode-select -s "$xcode"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
-          xcrun --sdk iphoneos --show-sdk-version
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iOS SDK $sdk_version"
+          python3 - "$sdk_version" <<'PY'
+          import sys
+          version = tuple(int(part) for part in sys.argv[1].split(".")[:2])
+          if version < (27, 1):
+              raise SystemExit(
+                  f"error: selected iOS SDK {sys.argv[1]} is below 27.1; "
+                  "TestFlight requires the iOS 27.1 SDK (Xcode 27.1+) for iPhone Duo vertical bars."
+              )
+          PY
 
       # No separate simulator build: a generic simulator destination also
       # builds x86_64, which the Rust core doesn't ship, and PR CI already
