@@ -2723,6 +2723,22 @@ impl WorkflowStore {
                     }
                 }
             }
+            // An entry outcome that names a route selects that route; a run
+            // frozen on another path cannot accept it and pretend it entered
+            // the subgraph it names (issue #810: `visual-parity` on `feature`).
+            if let Some(word) = outcome.as_deref()
+                && template.entry.eq_ignore_ascii_case(&run.stage)
+                && let Some(route) = template.path(word)
+                && route.entry.eq_ignore_ascii_case(&run.stage)
+                && let Some(frozen) = run.path.as_deref()
+                && !route.name.eq_ignore_ascii_case(frozen)
+            {
+                return Err(format!(
+                    "`{word}` selects the `{}` route at the `{}` entry, but this run is frozen \
+                     on path `{frozen}`: choose an outcome of that path, or start a run on `{}`",
+                    route.name, template.entry, route.name
+                ));
+            }
             // Identity, not a claim (ADR 0046 §8): a verdict from an agent
             // counts only from the reviewer thread this run recorded. The work
             // chat is refused by name — it is the one context that cannot
@@ -3877,11 +3893,23 @@ impl WorkflowStore {
             return Ok(None);
         }
         // The move the person's word would allow, exactly as the template
-        // declares it: the last gate is the one that ends the run.
-        let Some(step) = template
-            .transition_on_path(&run.stage, TransitionOn::Advance, run.path.as_deref())
-            .cloned()
-        else {
+        // declares it: the last gate is the one that ends the run. When the
+        // pending reviewer verdict named an outcome (`review`'s `trivial` on a
+        // confirm template), that outcome's route is the pending move rather
+        // than the bare `advance` edge.
+        let pending_outcome = run
+            .published_verdict(&run.stage)
+            .filter(|verdict| !verdict.is_person())
+            .and_then(|verdict| verdict.outcome.clone());
+        let pending_step = match pending_outcome.as_deref() {
+            Some(outcome) => template
+                .outcome_transition_on_path(&run.stage, outcome, run.path.as_deref())
+                .cloned(),
+            None => template
+                .transition_on_path(&run.stage, TransitionOn::Advance, run.path.as_deref())
+                .cloned(),
+        };
+        let Some(step) = pending_step else {
             return Ok(None);
         };
         if !template.is_finished(&step.to) {

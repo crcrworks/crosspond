@@ -8169,6 +8169,112 @@ async fn a_confirm_review_trivial_outcome_finishes_after_the_person_approves() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_merged_pull_request_settles_a_confirm_trivial_review() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_confirm_development("ada");
+    let tools = rig.tools(&chat);
+    let started = route_started(&rig, call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "criteria": ["the typo is fixed", "cargo test passes"],
+        }),
+    ).await, "feature").await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "fixed the typo in the parser." }),
+    )
+    .await;
+    let review_chat = handed["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let trivial = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "trivial",
+            "reason": "the actual diff is a one-line typo fix",
+        }),
+    )
+    .await;
+    assert_eq!(trivial["run"]["stage"], "review", "{trivial}");
+    let url = trivial["run"]["publications"]
+        .as_array()
+        .expect("publications")
+        .iter()
+        .find(|row| row["step"] == "publish-pr")
+        .and_then(|row| row["url"].as_str())
+        .expect("the published pull request")
+        .to_string();
+    rig.forge.merge(&url);
+    let settled = call(&tools, "workflow_state", json!({})).await;
+    assert_eq!(
+        settled["run"]["stage"], "done",
+        "merging the PR is the person's word on the confirm trivial gate: {settled}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    assert!(
+        run.history
+            .iter()
+            .any(|step| step.to == "done" && step.edge.as_deref() == Some("review-done")),
+        "{:?}",
+        run.history
+    );
+    assert!(
+        !run.history.iter().any(|step| step.to == "merge-proposal"),
+        "{:?}",
+        run.history
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_triage_outcome_outside_the_frozen_path_is_refused() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "path": "feature",
+            "criteria": ["the parser change is behaviour-preserving"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    let review_chat = started["run"]["threads"][1]["chatId"]
+        .as_str()
+        .expect("a review chat")
+        .to_string();
+    let review = review_tools(&rig, &review_chat, &run_id);
+    let refusal = refused(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "visual-parity",
+            "reason": "the work is visual",
+        }),
+    )
+    .await;
+    assert!(refusal.contains("visual-parity"), "{refusal}");
+    assert!(refusal.contains("feature"), "{refusal}");
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(run.stage, "triage", "the run did not enter feature: {run:?}");
+    assert_eq!(run.path.as_deref(), Some("feature"));
+    assert!(run.verdicts.is_empty(), "nothing was recorded: {:?}", run.verdicts);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn triage_visual_parity_without_a_start_path_enters_parity_and_confirm() {
     let rig = Rig::new();
     let chat = rig.chat("ada").await;
