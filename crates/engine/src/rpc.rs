@@ -84,7 +84,7 @@ pub(crate) mod browser;
 pub(crate) mod desktop;
 mod voice_chat;
 mod voice_remote;
-mod workflows;
+pub(crate) mod workflows;
 use async_trait::async_trait;
 use base64::Engine as _;
 use futures::StreamExt;
@@ -2228,24 +2228,16 @@ impl EngineRpc {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        let cache = self.links.clone();
-        let peers = self.peer_links.clone();
-        let client = if let Some(links) = &cache {
-            links.client(target).await?
-        } else if let Some(peers) = peers.as_ref().filter(|links| links.can_reach(target)) {
-            peers.client(target).await?
-        } else {
-            return Err(RpcError::Failed(format!(
-                "cannot reach device {target}: remote routing unavailable (offline)"
-            )));
-        };
-        let invalidate = |target: &str| {
-            if let Some(links) = &cache {
-                links.invalidate(target);
-            } else if let Some(links) = &peers {
-                links.invalidate(target);
-            }
-        };
+        let resolved = crate::remote_transport::resolve_remote_client(
+            target,
+            self.links.clone(),
+            self.peer_links.clone(),
+        )
+        .await
+        .map_err(|error| error.into_rpc_error())?;
+        let client = resolved.client;
+        let transport = resolved.transport;
+        let invalidate = |target: &str| transport.invalidate(target);
         if is_stream_method(method) {
             // Streams are unbounded by design (a quiet WATCH_* is healthy);
             // only unary calls below get the reply deadline.

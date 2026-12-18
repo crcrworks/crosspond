@@ -102,6 +102,7 @@ fn write_peer(asker_dir: &std::path::Path, host_id: &str, pairing: Pairing) {
         pairing: pairing.to_string(),
         platform: None,
         device_id: Some(host_id.to_owned()),
+        host_device_id: Some(host_id.to_owned()),
         added_at: 0,
         seen_at: None,
     })

@@ -95,6 +95,7 @@ pub mod presets;
 pub mod profile;
 pub mod project_actions;
 pub mod registry;
+mod remote_transport;
 pub mod remote_terminals;
 pub mod reply_expectations;
 pub mod repos;
@@ -1218,24 +1219,21 @@ impl EngineCore {
         &self,
         device_id: &str,
     ) -> Result<Arc<zeron_rpc::RpcClient>, EngineError> {
-        // A peer in the host book is a pinned direct link; the edge relay is
-        // the fallback only when one exists, so a hosting engine can still
-        // reach an account device it has no peer pairing with.
-        if let Some(peer_links) = self.peer_links()
-            && peer_links.can_reach(device_id)
-        {
-            return peer_links
-                .client(device_id)
-                .await
-                .map_err(|e| EngineError::Other(e.to_string()));
-        }
-        let links = self
-            .links()
-            .ok_or_else(|| EngineError::Other("peer links unavailable (offline)".into()))?;
-        links
-            .client(device_id)
-            .await
-            .map_err(|e| EngineError::Other(e.to_string()))
+        // Exact peer first, then the configured cache (including a fallback
+        // when the peer fails), then unlearnt book rows as a last resort.
+        let resolved = crate::remote_transport::resolve_remote_client(
+            device_id,
+            self.links(),
+            self.peer_links(),
+        )
+        .await
+        .map_err(|error| match error {
+            crate::remote_transport::RemoteClientError::Unavailable { .. } => {
+                EngineError::Other("peer links unavailable (offline)".into())
+            }
+            other => EngineError::Other(other.to_string()),
+        })?;
+        Ok(resolved.client)
     }
 
     /// Start hosting our device room: serve the full RPC surface to relay clients and
@@ -2456,7 +2454,7 @@ impl Engine {
         // so a peer that is offline reads as stale, never as an error.
         let peer_registries = peer_registries::PeerRegistries::new(
             core.workspace.docs_store(),
-            book_path,
+            book_path.clone(),
             core.device_id.clone(),
             core.workspace.org_id().to_string(),
             peer_links,
@@ -2468,54 +2466,86 @@ impl Engine {
         // `/device/ws`, so it needs a `LinkCache` too (`targetDeviceId`
         // forwarding and queued attachment transfers both dial through it).
         // Only an edge runtime hosts the edge relay seat beside that cache.
-        let links = edge
+        let paired_host_device = if let Some(pairing) = pairing_host.as_deref() {
+            let book = direct_hosts_book::HostBook::open(book_path.clone());
+            let record = book
+                .hosts()
+                .into_iter()
+                .find(|host| host.pairing == pairing);
+            let mut device = record.and_then(|host| {
+                host.host_device_id.or_else(|| {
+                    host.device_id.filter(|id| {
+                        id != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID
+                    })
+                })
+            });
+            if device.is_none()
+                && let Ok(parsed) = zeron_sync::direct::Pairing::parse(pairing)
+                && let Some(identity) = direct_hosts::direct_self(&parsed).await
+            {
+                let host_id = identity.host_device_id.clone().or_else(|| {
+                    (identity.device_id
+                        != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID)
+                        .then(|| identity.device_id.clone())
+                });
+                let _ = direct_hosts_book::HostBook::learn_identity_at(
+                    &book_path,
+                    pairing,
+                    &identity.device_id,
+                    host_id.as_deref(),
+                );
+                device = host_id;
+            }
+            device
+        } else {
+            None
+        };
+        if let Some(edge) = edge
             .as_ref()
             .filter(|_| edge_remote || pairing_host.is_some())
-            .map(|edge| {
-                let mut link_config = zeron_rpc::LinkCacheConfig::new(
-                    edge.url.clone(),
-                    edge.token_source(),
-                );
-                link_config.direct_tls = edge.direct_tls();
-                if edge_remote {
-                    // Registry-dark dial gate: devices with no recent presence
-                    // fail fast with zero dials; presence returning un-parks
-                    // them (the peer-alive hook below clears any cooldown at
-                    // the same moment).
-                    let workspace_for_liveness = core.workspace.clone();
-                    link_config.liveness = Some(Arc::new(move |device_id: &str| {
-                        workspace_for_liveness.peer_liveness(device_id)
+        {
+            let mut link_config =
+                zeron_rpc::LinkCacheConfig::new(edge.url.clone(), edge.token_source());
+            link_config.direct_tls = edge.direct_tls();
+            link_config.direct_device_id = paired_host_device;
+            if edge_remote {
+                // Registry-dark dial gate: devices with no recent presence
+                // fail fast with zero dials; presence returning un-parks them
+                // (the peer-alive hook below clears any cooldown at the same
+                // moment).
+                let workspace_for_liveness = core.workspace.clone();
+                link_config.liveness = Some(Arc::new(move |device_id: &str| {
+                    workspace_for_liveness.peer_liveness(device_id)
+                }));
+                // Prove which device dials (its registered plugin key), so the
+                // peer's edge stamps it and the peer knows who's asking
+                // (`Caller::Peer{device}`); without a key, dials go unstamped.
+                let (proof_dir, proof_device) = (config.data_dir.clone(), core.device_id.clone());
+                link_config.caller_proof =
+                    Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
+                        let (key, signature) = plugins::signing::device_link_proof(
+                            &proof_dir,
+                            target,
+                            conn_id,
+                            ts,
+                        )?;
+                        Some(zeron_rpc::CallerProof {
+                            device: proof_device.clone(),
+                            key,
+                            signature,
+                        })
                     }));
-                    // Prove which device dials (its registered plugin key), so
-                    // the peer's edge stamps it and the peer knows who's asking
-                    // (`Caller::Peer{device}`); without a key, dials go
-                    // unstamped.
-                    let (proof_dir, proof_device) =
-                        (config.data_dir.clone(), core.device_id.clone());
-                    link_config.caller_proof =
-                        Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
-                            let (key, signature) = plugins::signing::device_link_proof(
-                                &proof_dir, target, conn_id, ts,
-                            )?;
-                            Some(zeron_rpc::CallerProof {
-                                device: proof_device.clone(),
-                                key,
-                                signature,
-                            })
-                        }));
-                }
-                let links = zeron_rpc::LinkCache::new(link_config);
-                if edge_remote {
-                    let links_for_presence = links.clone();
-                    core.workspace
-                        .set_peer_alive_hook(Arc::new(move |device_id: &str| {
-                            links_for_presence.reset_cooldown(device_id);
-                        }));
-                }
-                core.set_links(links.clone());
-                links
-            });
-        let _ = links;
+            }
+            let links = zeron_rpc::LinkCache::new(link_config);
+            if edge_remote {
+                let links_for_presence = links.clone();
+                core.workspace
+                    .set_peer_alive_hook(Arc::new(move |device_id: &str| {
+                        links_for_presence.reset_cooldown(device_id);
+                    }));
+            }
+            core.set_links(links);
+        }
         let host_relay = edge
             .as_ref()
             .filter(|_| edge_remote)

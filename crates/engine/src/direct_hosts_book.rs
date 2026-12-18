@@ -19,9 +19,26 @@
 //! itself is [`HostBook::activate`], and the engine applies it at startup
 //! (`ZERON_DIRECT_HOST` or the active entry) — see [`EngineConfig::direct_host`].
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
+
+/// One lock per host-book path: learning is a read-modify-write and several
+/// links may learn different rows at once.
+fn book_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    locks
+        .entry(path.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
 /// One host this device paired with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +62,11 @@ pub struct PairedHostRecord {
     /// here, and is not a peer (ADR 0084 §1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
+    /// The host machine's engine device id, even for the host's own viewer
+    /// pairing. This is the id a direct `LinkCache` may route to; it does not
+    /// make the viewer row a peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_device_id: Option<String>,
     /// When it was added (Unix seconds).
     #[serde(default)]
     pub added_at: u64,
@@ -83,6 +105,8 @@ struct StoredHost {
     platform: Option<String>,
     #[serde(default)]
     device_id: Option<String>,
+    #[serde(default)]
+    host_device_id: Option<String>,
     #[serde(default)]
     added_at: u64,
     #[serde(default)]
@@ -126,6 +150,7 @@ impl HostBook {
                 pairing: host.pairing.clone(),
                 platform: host.platform.clone(),
                 device_id: host.device_id.clone(),
+                host_device_id: host.host_device_id.clone(),
                 added_at: host.added_at,
                 seen_at: host.seen_at,
             })
@@ -164,24 +189,39 @@ impl HostBook {
             .map(|host| host.pairing)
     }
 
-    /// Record the engine device id a host's `/direct/self` answered for its
-    /// pairing string. A host added while asleep has no id yet; the first
-    /// authenticated dial learns it so a peer can be keyed by the device a
-    /// chat names. Returns whether the book changed.
-    pub fn learn_device(&mut self, pairing: &str, device_id: &str) -> std::io::Result<bool> {
+    /// Record the identity a host's `/direct/self` answered for its pairing
+    /// string. A host added while asleep has no ids yet; the first
+    /// authenticated read learns them so a peer can be keyed by the device a
+    /// chat names and a viewer pairing still names the host it dials.
+    pub fn learn_identity_at(
+        path: &Path,
+        pairing: &str,
+        device_id: &str,
+        host_device_id: Option<&str>,
+    ) -> std::io::Result<bool> {
+        let guard = book_lock(path);
+        let _guard = guard.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut book = HostBook::open(path.to_path_buf());
         let device = device_id.trim();
-        if device.is_empty() {
-            return Ok(false);
-        }
-        let Some(host) = self.stored.hosts.iter_mut().find(|host| host.pairing == pairing) else {
+        let host_device = host_device_id.map(str::trim).filter(|id| !id.is_empty());
+        let Some(host) = book.stored.hosts.iter_mut().find(|host| host.pairing == pairing) else {
             return Ok(false);
         };
-        if host.device_id.as_deref() == Some(device) {
-            return Ok(false);
+        let mut changed = false;
+        if !device.is_empty() && host.device_id.as_deref() != Some(device) {
+            host.device_id = Some(device.to_owned());
+            changed = true;
         }
-        host.device_id = Some(device.to_owned());
-        self.save()?;
-        Ok(true)
+        if let Some(host_device) = host_device
+            && host.host_device_id.as_deref() != Some(host_device)
+        {
+            host.host_device_id = Some(host_device.to_owned());
+            changed = true;
+        }
+        if changed {
+            book.save()?;
+        }
+        Ok(changed)
     }
 
     /// Add (or replace) a host by its address, and keep its row the one a
@@ -206,6 +246,9 @@ impl HostBook {
                 if host.device_id.is_some() {
                     existing.device_id = host.device_id;
                 }
+                if host.host_device_id.is_some() {
+                    existing.host_device_id = host.host_device_id;
+                }
             }
             None => {
                 let id = host.id.clone();
@@ -216,6 +259,7 @@ impl HostBook {
                     pairing: host.pairing,
                     platform: host.platform,
                     device_id: host.device_id,
+                    host_device_id: host.host_device_id,
                     added_at: host.added_at,
                     seen_at: host.seen_at,
                 });
@@ -271,8 +315,18 @@ impl HostBook {
         let json = serde_json::to_vec_pretty(&self.stored)
             .map_err(|error| std::io::Error::other(format!("direct-hosts.json: {error}")))?;
         // Written beside and moved into place, so a crash mid-write leaves
-        // the list this device had.
-        let temporary = self.path.with_extension("json.tmp");
+        // the list this device had. A unique name keeps concurrent writers
+        // from sharing (and renaming away) the same temporary file.
+        static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("direct-hosts.json");
+        let temporary = self
+            .path
+            .with_file_name(format!(".{file_name}.tmp-{}-{sequence}", std::process::id()));
         {
             use std::io::Write;
             let mut options = std::fs::OpenOptions::new();
@@ -286,7 +340,11 @@ impl HostBook {
             file.write_all(&json)?;
             file.sync_all()?;
         }
-        std::fs::rename(&temporary, &self.path)
+        if let Err(error) = std::fs::rename(&temporary, &self.path) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -310,6 +368,7 @@ pub fn record_for(
         pairing: pairing.to_string(),
         platform,
         device_id: None,
+        host_device_id: None,
         added_at: now,
         seen_at: None,
     }
@@ -476,5 +535,54 @@ mod tests {
         assert_eq!(hosts.hosts().len(), 1);
         assert!(hosts.active_pairing().unwrap().contains(&again.token));
         assert_eq!(hosts.hosts()[0].platform.as_deref(), Some("macos"));
+    }
+
+    #[test]
+    fn concurrent_identity_learning_keeps_every_row_and_uses_unique_temps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = HostBook::path_for(dir.path(), None);
+        let mut book = HostBook::open(path.clone());
+        for n in 0..16 {
+            let paired = pairing(&format!("host{n}.ts.net"), 40000 + n);
+            book.upsert(record_for(&paired, None, None, 1)).unwrap();
+        }
+        let handles: Vec<_> = (0..16)
+            .map(|n| {
+                let path = path.clone();
+                let paired = pairing(&format!("host{n}.ts.net"), 40000 + n);
+                std::thread::spawn(move || {
+                    HostBook::learn_identity_at(
+                        &path,
+                        &paired.to_string(),
+                        &format!("device-{n}"),
+                        Some(&format!("host-device-{n}")),
+                    )
+                    .unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let book = HostBook::open(path);
+        for n in 0..16 {
+            let paired = pairing(&format!("host{n}.ts.net"), 40000 + n).to_string();
+            let record = book
+                .hosts()
+                .into_iter()
+                .find(|host| host.pairing == paired)
+                .expect("row survived concurrent learning");
+            assert_eq!(record.device_id.as_deref(), Some(format!("device-{n}").as_str()));
+            assert_eq!(
+                record.host_device_id.as_deref(),
+                Some(format!("host-device-{n}").as_str())
+            );
+        }
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "no temp files left: {leftovers:?}");
     }
 }

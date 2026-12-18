@@ -1143,6 +1143,11 @@ pub struct LinkCacheConfig {
     /// `/device/ws` with this pinned certificate instead of the edge-shaped
     /// `/device/{id}/ws` with system roots.
     pub direct_tls: Option<zeron_sync::direct::PinnedClientConfig>,
+    /// The device id of the paired host a direct cache dials. A direct
+    /// listener ignores the target segment, so this is what keeps a cache for
+    /// host B from being used to route a call meant for another device C.
+    /// `None` means the host id is unknown and the cache serves no target.
+    pub direct_device_id: Option<String>,
 }
 
 /// What proves the dialing device to the edge: this device's id, its
@@ -1198,6 +1203,7 @@ impl LinkCacheConfig {
             liveness: None,
             caller_proof: None,
             direct_tls: None,
+            direct_device_id: None,
         }
     }
 }
@@ -1241,6 +1247,13 @@ impl Drop for LinkCache {
 }
 
 impl LinkCache {
+    /// Whether this cache can route a call addressed to `device_id`: an edge
+    /// cache routes any device; a direct cache only the paired host it dials.
+    pub fn serves_device(&self, device_id: &str) -> bool {
+        self.config.direct_tls.is_none()
+            || self.config.direct_device_id.as_deref() == Some(device_id)
+    }
+
     pub fn new(config: LinkCacheConfig) -> Arc<Self> {
         let cache = Arc::new(Self {
             config,

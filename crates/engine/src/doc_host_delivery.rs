@@ -170,37 +170,75 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
             .and_then(|ws| ws.chat(chat).ok().flatten())
             .is_some_and(|chat| chat.on_chat2());
         let direct_edge = edge.as_ref().is_some_and(EdgeConfig::is_direct);
-        let peer_nudge = chat2
-            && host
+        let peer_links = host.inner.peer_links.get().cloned();
+        let peer_available = peer_links.as_ref().is_some_and(|links| {
+            links.has_peer(&target) || links.has_unlearnt()
+        });
+        let cache_serves = host
+            .inner
+            .links
+            .get()
+            .is_some_and(|links| links.serves_device(&target));
+        let routable = match edge.as_ref() {
+            Some(edge) if !edge.is_direct() => true,
+            Some(_) => cache_serves || peer_available,
+            None => chat2 && peer_available,
+        };
+        if !routable {
+            // No configured road can carry this wake. Settle the job so a
+            // stale entry cannot be rediscovered on every scan pass.
+            tracing::debug!(%chat, device = %target, "remote wake has no route; settling");
+            if let Err(err) = host
                 .inner
-                .peer_links
-                .get()
-                .is_some_and(|links| links.can_reach(&target));
+                .store
+                .complete_sync_job(chat, "remote-wake", version)
+            {
+                tracing::warn!(%err, %chat, "remote wake settlement failed");
+            }
+            return;
+        }
+        let peer_nudge = match edge.as_ref() {
+            Some(edge) if !edge.is_direct() => {
+                chat2
+                    && peer_links
+                        .as_ref()
+                        .is_some_and(|links| links.has_peer(&target))
+            }
+            Some(_) => direct_edge,
+            None => true,
+        };
         let accepted = if peer_nudge || direct_edge {
-            let sent = async {
-                let (client, links) = host
-                    .remote_client(&target)
-                    .await
-                    .map_err(EngineError::Other)?;
-                match client
-                    .call(
-                        zeron_rpc::methods::NUDGE_CHAT,
-                        serde_json::json!({ "chatId": chat }),
-                    )
-                    .await
-                {
-                    Ok(_) => Ok(()),
-                    Err(err) => {
-                        links.invalidate(&target);
-                        Err(EngineError::Other(err.to_string()))
+            match host.remote_client(&target).await {
+                Ok(resolved) => {
+                    let client = resolved.client;
+                    let transport = resolved.transport;
+                    match client
+                        .call(
+                            zeron_rpc::methods::NUDGE_CHAT,
+                            serde_json::json!({ "chatId": chat }),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            awaiting_credits = false;
+                            true
+                        }
+                        Err(err) => {
+                            transport.invalidate(&target);
+                            tracing::debug!(%chat, device = %target, %err,
+                                "peer chat wake retrying");
+                            false
+                        }
                     }
                 }
-            }
-            .await;
-            match sent {
-                Ok(()) => {
-                    awaiting_credits = false;
-                    true
+                Err(crate::remote_transport::RemoteClientError::Unavailable { .. }) => {
+                    tracing::debug!(%chat, device = %target,
+                        "remote wake found no matching transport; settling");
+                    let _ = host
+                        .inner
+                        .store
+                        .complete_sync_job(chat, "remote-wake", version);
+                    return;
                 }
                 Err(err) => {
                     tracing::debug!(%chat, device = %target, %err,
@@ -210,6 +248,10 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
             }
         } else {
             let Some(edge) = edge else {
+                let _ = host
+                    .inner
+                    .store
+                    .complete_sync_job(chat, "remote-wake", version);
                 return;
             };
             let sent = async {
@@ -484,6 +526,72 @@ mod tests {
         assert!(alive.load(Ordering::SeqCst) >= 1);
         host.shutdown_workers().await;
         server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_edge_less_unroutable_wake_is_not_queued_and_a_stale_one_settles() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(DocsStore::open(dir.path()).unwrap());
+        let workspace = WorkspaceHost::open(
+            store.clone(),
+            crate::workspace_host::WorkspaceHostConfig {
+                device_id: "sender".into(),
+                device_name: "Sender".into(),
+                platform: "linux".into(),
+                org_id: "org".into(),
+                user_id: "user".into(),
+                edge: None,
+                local_only: false,
+            },
+        )
+        .unwrap();
+        workspace
+            .create_chat("outgoing", None, Some("nowhere"), None, None)
+            .unwrap();
+        let host = DocHost::new(
+            store.clone(),
+            DocHostConfig {
+                device_id: "sender".into(),
+                default_harness: HarnessId::Mock,
+                edge: None,
+            },
+        );
+        host.set_workspace(workspace.clone());
+        // An empty peer book: peer_links is wired but cannot reach anyone.
+        host.set_peer_links(crate::peer_links::PeerLinks::new(
+            dir.path().join("direct-hosts.json"),
+            "sender",
+        ));
+        host.nudge_remote_host("outgoing");
+        assert!(
+            store.sync_job_version("outgoing", "remote-wake").unwrap().is_none(),
+            "no durable wake for a target with no transport road"
+        );
+
+        // A stale job left by an earlier configuration must settle once, not
+        // be rediscovered every SYNC_PASS_SPACING (100ms) forever.
+        store.schedule_sync_job("outgoing", "remote-wake").unwrap();
+        host.inner.remote_wake_kick.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while store
+                .sync_job_version("outgoing", "remote-wake")
+                .unwrap()
+                .is_some()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the unroutable stale wake did not settle");
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let settled = host.inner.remote_wake_scans.load(Ordering::Relaxed);
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        assert_eq!(
+            host.inner.remote_wake_scans.load(Ordering::Relaxed),
+            settled,
+            "a settled wake must not keep rescanning every 100ms"
+        );
+        host.shutdown_workers().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

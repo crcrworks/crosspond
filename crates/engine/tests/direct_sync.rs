@@ -25,6 +25,7 @@ use zeron_engine::{
     DirectServeConfig, Engine, EngineConfig, EngineRuntime, HarnessId, WorkspaceScope,
 };
 use zeron_proto::{RunRequest, SandboxLevel};
+use zeron_rpc::{LinkCache, LinkCacheConfig, StaticToken};
 use zeron_sync::direct::Pairing;
 
 const CHAT: &str = "chat-direct";
@@ -1425,7 +1426,12 @@ async fn a_host_says_its_host_book_is_not_what_it_dials() {
 /// Put an approved pairing into a device's host book before engine assembly.
 /// `device_id` is the host's engine id when known, or `None` to model a host
 /// that was added while asleep (the id is learnt on the first direct dial).
-fn put_pairing_in_book(dir: &std::path::Path, pairing: &str, device_id: Option<&str>) {
+fn put_pairing_in_book(
+    dir: &std::path::Path,
+    pairing: &str,
+    device_id: Option<&str>,
+    host_device_id: Option<&str>,
+) {
     let parsed = Pairing::parse(pairing).expect("pairing parses");
     let mut record = record_for(
         &parsed,
@@ -1434,6 +1440,7 @@ fn put_pairing_in_book(dir: &std::path::Path, pairing: &str, device_id: Option<&
         1,
     );
     record.device_id = device_id.map(str::to_owned);
+    record.host_device_id = host_device_id.map(str::to_owned);
     HostBook::open(HostBook::path_for(dir, None))
         .upsert(record)
         .expect("host book write");
@@ -1450,33 +1457,25 @@ async fn assemble_viewer(dir: &std::path::Path) -> EngineRuntime {
 }
 
 /// Issue #816: a `pairing_host` viewer must carry a direct-TLS `LinkCache`
-/// even though it hosts no edge, so `targetDeviceId` uploads reach the paired
-/// host's Peer-role `/device/ws` (and the host's DirectPeerGuard lets
-/// UploadChunk/UploadCommit through).
+/// even though it hosts no edge, so `targetDeviceId` uploads reach the host
+/// it paired with (using the host's own viewer pairing, as a person pasting
+/// the host's string does).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paired_viewer_wires_a_direct_link_cache_and_forwards_uploads() {
     let host_dir = tempfile::tempdir().unwrap();
     let host = assemble_host(host_dir.path()).await;
     let host_device = host.core().device_id.clone();
     let server = host.direct_server().expect("direct listener runs");
-    let approved = server
-        .file_pairing_ask("Viewer desktop", "viewer-device")
-        .await
-        .expect("the host pairs the viewer");
-    let pairing = format!(
-        "crosspond-sync://127.0.0.1:{}?token={}&pin={}",
-        server.port(),
-        approved.token,
-        server.fingerprint()
-    );
+    // The real viewer shape: the host's own pairing string, whose /direct/self
+    // identity is `host` plus the host machine's own device id.
+    let pairing = server.pairing("127.0.0.1").to_string();
 
     let viewer_dir = tempfile::tempdir().unwrap();
-    // A pasted host's own viewer row is not a keyed peer: only the direct
-    // LinkCache can route this upload.
     put_pairing_in_book(
         viewer_dir.path(),
         &pairing,
         Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID),
+        Some(&host_device),
     );
     let viewer = assemble_viewer(viewer_dir.path()).await;
     assert!(
@@ -1531,8 +1530,8 @@ async fn a_paired_viewer_wires_a_direct_link_cache_and_forwards_uploads() {
 
 /// Issue #816: a direct host has no `LinkCache`, so `forward` must fall back
 /// to `peer_links`; and when the host book never learnt the peer's device id,
-/// the first authenticated dial learns it from `LocalDevice` and the upload
-/// still lands on the Peer-guarded host.
+/// the first authenticated `/direct/self` read learns it and the upload still
+/// lands on the Peer-guarded host.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_host_forwards_uploads_over_peer_links_and_learns_an_unknowing_book_row() {
     let host_dir = tempfile::tempdir().unwrap();
@@ -1552,7 +1551,7 @@ async fn a_host_forwards_uploads_over_peer_links_and_learns_an_unknowing_book_ro
 
     let peer_dir = tempfile::tempdir().unwrap();
     // Added before the host was awake: the book row has no device id yet.
-    put_pairing_in_book(peer_dir.path(), &pairing, None);
+    put_pairing_in_book(peer_dir.path(), &pairing, None, None);
     let peer = assemble_host(peer_dir.path()).await;
     assert!(
         peer.core().links().is_none(),
@@ -1560,7 +1559,7 @@ async fn a_host_forwards_uploads_over_peer_links_and_learns_an_unknowing_book_ro
     );
     let links = peer.core().peer_links().expect("peer links");
     assert!(!links.has_peer(&host_device), "the id was not learnt yet");
-    assert!(links.can_reach(&host_device), "the unlearnt row can be tried");
+    assert!(links.has_unlearnt(), "the unlearnt row is a fallback candidate");
 
     let rpc = zeron_rpc::memory_client(peer.core().rpc_service());
     rpc.call(
@@ -1635,7 +1634,7 @@ async fn an_edge_less_engine_delivers_a_remote_wake_over_nudge_chat() {
     let peer = assemble_viewer(peer_dir.path()).await;
     assert!(peer.core().links().is_none(), "no edge LinkCache");
     // The host is in the book only afterwards, still with an unlearnt id.
-    put_pairing_in_book(peer_dir.path(), &pairing, None);
+    put_pairing_in_book(peer_dir.path(), &pairing, None, None);
     peer.core()
         .workspace
         .create_chat(CHAT, None, Some(&host_device), None, None)
@@ -1678,30 +1677,22 @@ async fn an_edge_less_engine_delivers_a_remote_wake_over_nudge_chat() {
 
 /// Issue #813's paired-host variant: a viewer whose edge is a paired host has
 /// no HTTP `/device/{target}/nudge` route to fall back to. Its wake goes as
-/// `NudgeChat` over the direct LinkCache, even when the host book's row is not
-/// a keyed peer.
+/// `NudgeChat` over the direct LinkCache, even when the host book's row is the
+/// host's own viewer pairing (not a keyed peer).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paired_host_viewer_wakes_with_nudge_chat_not_the_missing_http_route() {
     let host_dir = tempfile::tempdir().unwrap();
     let host = assemble_host(host_dir.path()).await;
     let host_device = host.core().device_id.clone();
     let server = host.direct_server().expect("direct listener runs");
-    let approved = server
-        .file_pairing_ask("Paired viewer", "viewer-device-2")
-        .await
-        .expect("the host pairs the viewer");
-    let pairing = format!(
-        "crosspond-sync://127.0.0.1:{}?token={}&pin={}",
-        server.port(),
-        approved.token,
-        server.fingerprint()
-    );
+    let pairing = server.pairing("127.0.0.1").to_string();
 
     let viewer_dir = tempfile::tempdir().unwrap();
     put_pairing_in_book(
         viewer_dir.path(),
         &pairing,
         Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID),
+        Some(&host_device),
     );
     let viewer = assemble_viewer(viewer_dir.path()).await;
     assert!(viewer.core().links().is_some(), "paired host LinkCache");
@@ -1729,6 +1720,427 @@ async fn a_paired_host_viewer_wakes_with_nudge_chat_not_the_missing_http_route()
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+
+    viewer.shutdown().await;
+    host.shutdown().await;
+}
+
+/// Warning 5 regression: a direct paired-host LinkCache must not be used to
+/// route a call addressed to some other device id to the paired host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forward_does_not_misroute_another_device_to_the_paired_host() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+    let pairing = server.pairing("127.0.0.1").to_string();
+
+    let viewer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(
+        viewer_dir.path(),
+        &pairing,
+        Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID),
+        Some(&host_device),
+    );
+    let viewer = assemble_viewer(viewer_dir.path()).await;
+    let rpc = zeron_rpc::memory_client(viewer.core().rpc_service());
+    let error = rpc
+        .call(
+            zeron_rpc::methods::UPLOAD_CHUNK,
+            json!({
+                "uploadId": "wrong-target-1",
+                "seq": 0,
+                "data": base64::engine::general_purpose::STANDARD.encode(b"wrong"),
+                "targetDeviceId": "device-elsewhere",
+            }),
+        )
+        .await
+        .expect_err("a direct cache for host B must not route device C");
+    assert!(
+        error.to_string().contains("remote routing unavailable"),
+        "got: {error}"
+    );
+    let stray = host
+        .core()
+        .uploads
+        .dir()
+        .join("wrong-ta-wrong.bin");
+    assert!(!stray.exists(), "the paired host never received the misrouted bytes");
+
+    viewer.shutdown().await;
+    host.shutdown().await;
+}
+
+/// Warning 4 regression: a host's own viewer pairing (`host` bearer, id never
+/// learnt yet) must stay a viewer row. Its `/direct/self` answer is recorded,
+/// but it is never classified as an engine peer for the host's real device id.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlearnt_viewer_pairing_is_not_learned_as_a_peer() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+    let pairing = server.pairing("127.0.0.1").to_string();
+
+    let peer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(peer_dir.path(), &pairing, None, None);
+    let peer = assemble_host(peer_dir.path()).await;
+    let rpc = zeron_rpc::memory_client(peer.core().rpc_service());
+    let refused = rpc
+        .call(
+            zeron_rpc::methods::UPLOAD_CHUNK,
+            json!({
+                "uploadId": "viewer-as-peer-1",
+                "seq": 0,
+                "data": base64::engine::general_purpose::STANDARD.encode(b"no"),
+                "targetDeviceId": host_device,
+            }),
+        )
+        .await;
+    assert!(refused.is_err(), "a viewer pairing is not a peer link: {refused:?}");
+    let book = HostBook::open(HostBook::path_for(peer_dir.path(), None));
+    let record = book.active().expect("the host row");
+    assert_eq!(
+        record.device_id.as_deref(),
+        Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID),
+        "the viewer identity is recorded as `host`, not the engine id"
+    );
+    assert_eq!(record.host_device_id.as_deref(), Some(host_device.as_str()));
+    assert!(
+        book.peer_pairing(&host_device).is_none(),
+        "the peer lookup keeps viewer rows out"
+    );
+    assert!(
+        !peer
+            .core()
+            .peer_links()
+            .expect("peer links")
+            .has_peer(&host_device)
+    );
+
+    peer.shutdown().await;
+    host.shutdown().await;
+}
+
+/// Blocker 1 / Warning 5 regression: when the configured cache fails, forward
+/// falls through to the unlearnt peer fallback and the upload still lands on
+/// the peer host.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_forward_falls_back_from_a_failing_cache_to_peer_links() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+    let approved = server
+        .file_pairing_ask("Fallback peer", "fallback-device")
+        .await
+        .expect("the host pairs the peer");
+    let pairing = format!(
+        "crosspond-sync://127.0.0.1:{}?token={}&pin={}",
+        server.port(),
+        approved.token,
+        server.fingerprint()
+    );
+
+    let peer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(peer_dir.path(), &pairing, None, None);
+    let peer = assemble_host(peer_dir.path()).await;
+    // A configured cache that points at a dead address and fails to dial.
+    let mut config = LinkCacheConfig::new(
+        "http://127.0.0.1:9",
+        Arc::new(StaticToken("dead-edge".into())),
+    );
+    config.probe_timeout = Duration::from_millis(200);
+    config.cooldown_base = Duration::from_millis(10);
+    config.cooldown_max = Duration::from_millis(50);
+    peer.core().set_links(LinkCache::new(config));
+
+    let rpc = zeron_rpc::memory_client(peer.core().rpc_service());
+    rpc.call(
+        zeron_rpc::methods::UPLOAD_CHUNK,
+        json!({
+            "uploadId": "fallback-cache-1",
+            "seq": 0,
+            "data": base64::engine::general_purpose::STANDARD.encode(b"fallback"),
+            "targetDeviceId": host_device,
+        }),
+    )
+    .await
+    .expect("the failing cache falls back to peer links");
+    let committed = rpc
+        .call(
+            zeron_rpc::methods::UPLOAD_COMMIT,
+            json!({
+                "uploadId": "fallback-cache-1",
+                "fileName": "fallback.bin",
+                "targetDeviceId": host_device,
+            }),
+        )
+        .await
+        .expect("commit falls back to peer links");
+    let path = committed["path"].as_str().expect("host path");
+    assert!(std::path::Path::new(path).is_file(), "{path}");
+    assert!(std::path::Path::new(path).starts_with(host_dir.path()), "{path}");
+
+    peer.shutdown().await;
+    host.shutdown().await;
+}
+
+/// Warning 6 regression: queued `pending://` attachment bytes transfer over
+/// the peer link when the sender has no edge LinkCache.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_pending_attachment_transfers_over_peer_links() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+    let approved = server
+        .file_pairing_ask("Attachment peer", "attachment-device")
+        .await
+        .expect("the host pairs the peer");
+    let pairing = format!(
+        "crosspond-sync://127.0.0.1:{}?token={}&pin={}",
+        server.port(),
+        approved.token,
+        server.fingerprint()
+    );
+
+    let peer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(peer_dir.path(), &pairing, Some(&host_device), Some(&host_device));
+    let peer = assemble_host(peer_dir.path()).await;
+    host.core()
+        .workspace
+        .create_chat(CHAT, None, Some(&host_device), None, None)
+        .expect("host chat row");
+    wait_for(
+        || peer.core().workspace.chat(CHAT).ok().flatten().is_some(),
+        "the remote chat row on the peer",
+    )
+    .await;
+
+    let upload_id = "attpeer1";
+    let file_name = "photo.png";
+    let bytes = b"\x89PNG\r\n\x1a\npeer-image";
+    peer.core()
+        .uploads
+        .append(
+            upload_id,
+            &base64::engine::general_purpose::STANDARD.encode(bytes),
+            Some(0),
+        )
+        .expect("stage attachment");
+    peer.core()
+        .uploads
+        .commit(upload_id, file_name)
+        .expect("commit locally");
+
+    let rpc = zeron_rpc::memory_client(peer.core().rpc_service());
+    rpc.call(
+        zeron_rpc::methods::QUEUE_MESSAGE,
+        json!({
+            "chatId": CHAT,
+            "text": "look at this",
+            "attachments": ["pending://attpeer1/photo.png"],
+            "transfers": [{ "uploadId": upload_id, "fileName": file_name }],
+            "holdForTurnEnd": true,
+        }),
+    )
+    .await
+    .expect("queue the pending attachment row");
+
+    let landed = host.core().uploads.dir().join("attpeer1-photo.png");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !landed.is_file() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the pending attachment never crossed the peer link"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(std::fs::read(&landed).expect("read landed file"), bytes);
+
+    peer.shutdown().await;
+    host.shutdown().await;
+}
+
+/// Warning 6 regression: the peer relay command road works when the peer is a
+/// direct host (no LinkCache) and the chat is on legacy s2 (so the chat2 early
+/// return does not bypass the escort).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_relays_over_peer_links_when_rows_are_dark() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+    let approved = server
+        .file_pairing_ask("Relay peer", "relay-device")
+        .await
+        .expect("the host pairs the peer");
+    let pairing = format!(
+        "crosspond-sync://127.0.0.1:{}?token={}&pin={}",
+        server.port(),
+        approved.token,
+        server.fingerprint()
+    );
+
+    let peer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(peer_dir.path(), &pairing, Some(&host_device), Some(&host_device));
+    let peer = assemble_host(peer_dir.path()).await;
+    host.core()
+        .workspace
+        .create_chat(CHAT, None, Some(&host_device), None, None)
+        .expect("host chat row");
+    host.core()
+        .workspace
+        .set_chat_room_gen(CHAT, 1)
+        .expect("legacy s2 chat");
+    wait_for(
+        || {
+            peer.core()
+                .workspace
+                .chat(CHAT)
+                .ok()
+                .flatten()
+                .is_some_and(|chat| !chat.on_chat2())
+        },
+        "the legacy s2 chat row on the peer",
+    )
+    .await;
+    peer.core().workspace.upsert_device_row(&zeron_proto::Device {
+        id: host_device.clone(),
+        name: "Host".into(),
+        platform: "linux".into(),
+        last_seen_at: Some(chrono::Utc::now()),
+        created_at: None,
+        version: Some("0.3.21".into()),
+        cursor_sdk_version: None,
+        capabilities: zeron_proto::capabilities::current(),
+    });
+
+    let command = SessionCommandPayload::Run {
+        request: RunRequest {
+            reply_to: None,
+            mcp: None,
+            prompt: "relayed over peer".into(),
+            harness: None,
+            model: None,
+            reasoning: None,
+            model_options: Default::default(),
+            cwd: "/tmp".into(),
+            sandbox: SandboxLevel::WorkspaceWrite,
+            auto_approve: true,
+            access: Default::default(),
+            plan: false,
+            code_mode: false,
+            zeron_mcp_only: false,
+            attachments: Vec::new(),
+            worktree: None,
+            resume: None,
+            env: Default::default(),
+            extra_mcp: Vec::new(),
+        },
+        message_id: "msg-peer-relay-1".into(),
+    };
+    zeron_rpc::memory_client(peer.core().rpc_service())
+        .call(
+            zeron_rpc::methods::QUEUE_COMMAND,
+            json!({ "chatId": CHAT, "command": command }),
+        )
+        .await
+        .expect("queue command for relay escort");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
+    loop {
+        let landed = host
+            .core()
+            .doc_host
+            .open(CHAT)
+            .ok()
+            .and_then(|handle| handle.doc().read_entries().ok())
+            .unwrap_or_default()
+            .iter()
+            .any(|entry| {
+                entry.role == MessageRole::User
+                    && entry.parts.iter().any(|part| {
+                        matches!(
+                            part,
+                            zeron_doc::MessagePart::Text { text, .. }
+                                if text.contains("relayed over peer")
+                        )
+                    })
+            });
+        if landed {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the relayed command never reached the peer host"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    peer.shutdown().await;
+    host.shutdown().await;
+}
+/// Blocker 1 regression: `dial_device` tries an exact peer first, then falls
+/// back to the configured cache when that peer dial fails (not only when a
+/// peer row is absent).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dial_device_falls_back_to_the_link_cache_after_a_stale_peer_row_fails() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+    let pairing = server.pairing("127.0.0.1").to_string();
+
+    let viewer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(
+        viewer_dir.path(),
+        &pairing,
+        Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID),
+        Some(&host_device),
+    );
+    // A second row claims this device id as a peer, but its endpoint is dead:
+    // the exact peer dial fails and the direct LinkCache must still answer.
+    let stale = Pairing {
+        host: "127.0.0.1".into(),
+        port: 1,
+        token: server.token(),
+        fingerprint: server.fingerprint().to_owned(),
+        name: Some("Stale peer".into()),
+    };
+    let mut stale_record = record_for(
+        &stale,
+        Some("Stale peer".into()),
+        Some(std::env::consts::OS.into()),
+        2,
+    );
+    stale_record.device_id = Some(host_device.clone());
+    stale_record.host_device_id = Some(host_device.clone());
+    HostBook::open(HostBook::path_for(viewer_dir.path(), None))
+        .upsert(stale_record)
+        .expect("stale peer row");
+
+    let viewer = assemble_viewer(viewer_dir.path()).await;
+    assert!(
+        viewer
+            .core()
+            .peer_links()
+            .expect("peer links")
+            .has_peer(&host_device),
+        "the stale row is an exact peer row"
+    );
+    assert!(viewer.core().links().is_some(), "the direct cache is wired");
+    let client = viewer
+        .core()
+        .dial_device(&host_device)
+        .await
+        .expect("peer failure falls back to the direct LinkCache");
+    let answer = client
+        .call(zeron_rpc::methods::LOCAL_DEVICE, json!({}))
+        .await
+        .expect("the fallback link reaches the host");
+    assert_eq!(answer["deviceId"], json!(host_device));
 
     viewer.shutdown().await;
     host.shutdown().await;

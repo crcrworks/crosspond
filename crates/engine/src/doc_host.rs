@@ -534,22 +534,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Which cached link a remote call went through, so a failed call drops that
-/// link and the next attempt dials fresh.
-enum RemoteLinks {
-    Cache(Arc<zeron_rpc::LinkCache>),
-    Peer(Arc<crate::peer_links::PeerLinks>),
-}
-
-impl RemoteLinks {
-    fn invalidate(&self, target: &str) {
-        match self {
-            Self::Cache(links) => links.invalidate(target),
-            Self::Peer(links) => links.invalidate(target),
-        }
-    }
-}
-
 /// The queued-attachment transfers a command's `pending://` refs imply —
 /// shared by the retry escort and the retry re-issue.
 fn command_transfers(entry: &SessionCommandEntry) -> Vec<crate::uploads::AttachmentTransfer> {
@@ -3219,55 +3203,20 @@ impl DocHost {
         }
     }
 
-    /// A client to another device: its pinned peer link when the book knows
-    /// it, else the configured `LinkCache` (the edge or a paired host direct
-    /// link). On failure the transport used is returned so the caller can
-    /// invalidate it for the next attempt.
+    /// A client to another device through the shared transport resolver
+    /// (exact peer, configured cache for its own target, unlearnt peer row as
+    /// a last resort).
     async fn remote_client(
         &self,
         target: &str,
-    ) -> Result<(Arc<zeron_rpc::RpcClient>, RemoteLinks), String> {
-        let peer = self
-            .inner
-            .peer_links
-            .get()
-            .filter(|links| links.can_reach(target))
-            .cloned();
-        let cache = self.inner.links.get().cloned();
-        // Keep the known-peer fast path; when it exists beside a configured
-        // cache and its id was never learnt, let the cache go first: a direct
-        // paired-host link does not need the device id.
-        let peer_first = peer.as_ref().is_some_and(|links| links.has_peer(target))
-            || cache.is_none();
-        let mut peer_error = None;
-        if peer_first {
-            if let Some(links) = &peer {
-                match links.client(target).await {
-                    Ok(client) => return Ok((client, RemoteLinks::Peer(links.clone()))),
-                    Err(err) => peer_error = Some(err.to_string()),
-                }
-            }
-            if let Some(links) = &cache {
-                return match links.client(target).await {
-                    Ok(client) => Ok((client, RemoteLinks::Cache(links.clone()))),
-                    Err(err) => Err(err.to_string()),
-                };
-            }
-        } else {
-            if let Some(links) = &cache {
-                match links.client(target).await {
-                    Ok(client) => return Ok((client, RemoteLinks::Cache(links.clone()))),
-                    Err(err) => peer_error = Some(err.to_string()),
-                }
-            }
-            if let Some(links) = &peer {
-                match links.client(target).await {
-                    Ok(client) => return Ok((client, RemoteLinks::Peer(links.clone()))),
-                    Err(err) => peer_error = Some(err.to_string()),
-                }
-            }
-        }
-        Err(peer_error.unwrap_or_else(|| "peer links not wired".into()))
+    ) -> Result<crate::remote_transport::RemoteClient, crate::remote_transport::RemoteClientError>
+    {
+        crate::remote_transport::resolve_remote_client(
+            target,
+            self.inner.links.get().cloned(),
+            self.inner.peer_links.get().cloned(),
+        )
+        .await
     }
 
     /// The edge a chat's sync dials (ADR 0084 §3, S3). A chat this device
@@ -7451,12 +7400,40 @@ impl DocHost {
 
     /// Persist remote host discovery separately from the outgoing room rows.
     /// A row ACK does not prove a cold host has been told to open its room.
+    /// Whether a durable remote wake for this chat has any transport road to
+    /// try: an edge (cloud HTTP nudge or direct RPC), a direct cache that
+    /// serves this host, or an exact/learnt peer row on chat2. An edge-less
+    /// engine with an empty peer book must not keep persisting wake jobs that
+    /// delivery can only drop and rediscover every scan pass.
+    fn remote_wake_routable(&self, chat_id: &str, target: &str) -> bool {
+        let peers = self.inner.peer_links.get();
+        let links = self.inner.links.get();
+        match self.inner.config.edge.as_ref() {
+            Some(edge) if !edge.is_direct() => true,
+            Some(_) => {
+                links.is_some_and(|links| links.serves_device(target))
+                    || peers.is_some_and(|links| {
+                        links.has_peer(target) || links.has_unlearnt()
+                    })
+            }
+            None => {
+                let chat2 = self
+                    .workspace()
+                    .and_then(|ws| ws.chat(chat_id).ok().flatten())
+                    .is_some_and(|chat| chat.on_chat2());
+                chat2
+                    && peers.is_some_and(|links| {
+                        links.has_peer(target) || links.has_unlearnt()
+                    })
+            }
+        }
+    }
+
     fn nudge_remote_host(&self, chat_id: &str) {
-        // Match the delivery loop's transport gate: edge-less engines can wake
-        // a paired host through their peer links just as well.
-        if (self.inner.config.edge.is_none() && self.inner.peer_links.get().is_none())
-            || self.remote_host_for(chat_id).is_none()
-        {
+        let Some(target) = self.remote_host_for(chat_id) else {
+            return;
+        };
+        if !self.remote_wake_routable(chat_id, &target) {
             return;
         }
         if let Err(err) = self.inner.store.schedule_sync_job(chat_id, "remote-wake") {
@@ -7521,7 +7498,7 @@ impl DocHost {
                     .inner
                     .peer_links
                     .get()
-                    .is_some_and(|links| links.can_reach(&target));
+                    .is_some_and(|links| links.has_peer(&target));
             if peer_chat2 {
                 return;
             }
@@ -7654,10 +7631,12 @@ impl DocHost {
         if !supported {
             return Err("host does not support relay delivery (version gate)".into());
         }
-        let (client, links) = self
+        let resolved = self
             .remote_client(target)
             .await
             .map_err(|e| format!("peer link: {e}"))?;
+        let client = resolved.client;
+        let links = resolved.transport;
         let params = serde_json::json!({ "chatId": chat_id, "entry": entry });
         let call = client.call(zeron_rpc::methods::RELAY_COMMAND, params);
         match tokio::time::timeout(RELAY_CALL_TIMEOUT, call).await {
@@ -7956,11 +7935,15 @@ impl DocHost {
         let Some(uploads) = self.inner.uploads.get() else {
             return Err(Permanent("uploads not wired".into()));
         };
-        let (client, links) = match self.remote_client(target).await {
+        let resolved = match self.remote_client(target).await {
             Ok(found) => found,
-            Err(err) if err == "peer links not wired" => return Err(Permanent(err)),
+            Err(err @ crate::remote_transport::RemoteClientError::Unavailable { .. }) => {
+                return Err(Permanent(err.to_string()));
+            }
             Err(err) => return Err(Transient(format!("peer link: {err}"))),
         };
+        let client = resolved.client;
+        let links = resolved.transport;
         for transfer in transfers {
             // Bytes come from the uploads jail only — a transfer names an
             // upload identity, never an arbitrary path.
