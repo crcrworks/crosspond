@@ -266,6 +266,10 @@ ui.shared("agent_icons", {} :: { [string]: string }):set({
 	["acp.factory-droid"] = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path fill="currentColor" d="M8 1l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></svg>',
 })
 
+-- (`fixture.places_delayed`: chats are ready, but the sidebar-preferences
+-- watch has not answered yet; `fixture.places_arrive` lets it. Kept across a
+-- mount so a test can start a fresh launch in the delayed state.)
+local places_delayed = ui.persist("fixture_places_delayed", false)
 local model = {
 	here = "mac",
 	devices = {
@@ -286,7 +290,9 @@ local model = {
 	archived = {
 		{ id = "z1", title = "Old experiment", project = "atlas", device = "mac", updated = NOW - 48 * HOUR, created = NOW - 50 * HOUR, agent = "claude" },
 	} :: { any },
-	places = { pinned = {}, sections = {}, bots = {} } :: any,
+	places = if places_delayed:peek()
+		then { pinned = {}, sections = {}, bots = { "sora", "umi" } }
+		else { pinned = {}, sections = {}, bots = {} } :: any,
 	-- (The registry's bots, as `WatchBots` lists them: none until a command
 	-- says the engine has some. A bot made while the app runs is added
 	-- later.)
@@ -299,9 +305,6 @@ local model = {
 local unheard = false
 -- (`fixture.engine_offline`: no engine to ask, nothing heard.)
 local no_engine = false
--- (`fixture.places_delayed`: chats are ready, but the sidebar-preferences
--- watch has not answered yet; `fixture.places_arrive` lets it.)
-local places_arrived = true
 local function publish()
 	local chats = {}
 	for _, c in model.chats do
@@ -322,10 +325,10 @@ local function publish()
 		projects = model.projects,
 		chats = chats,
 		archived = archived,
-		places = if places_arrived
-			then { pinned = table.clone(model.places.pinned), sections = sections, bots = table.clone(model.places.bots or {}) }
-			else { pinned = {}, sections = {}, bots = {} },
-		places_ready = places_arrived,
+		places = if places_delayed:peek()
+			then { pinned = {}, sections = {}, bots = {} }
+			else { pinned = table.clone(model.places.pinned), sections = sections, bots = table.clone(model.places.bots or {}) },
+		places_ready = not places_delayed:peek(),
 		connection = (model :: any).connection,
 		-- Side chats, by their session (`side_chats`).
 		children = (model :: any).children,
@@ -2648,7 +2651,7 @@ ui.command {
 	id = "fixture.places_delayed",
 	title = "Fixture: chats ready, places watch delayed",
 	run = function()
-		places_arrived = false
+		places_delayed:set(true)
 		model.places = { pinned = {}, sections = {}, bots = { "sora", "umi" } }
 		publish()
 	end,
@@ -2657,7 +2660,7 @@ ui.command {
 	id = "fixture.places_arrive",
 	title = "Fixture: the engine's places watch arrives",
 	run = function()
-		places_arrived = true
+		places_delayed:set(false)
 		publish()
 	end,
 }
