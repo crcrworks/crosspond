@@ -123,3 +123,22 @@ places where the two had drifted apart:
 
 Not in this revision, and deliberately left for later: tapping a bot's row to
 open a Dashboard, and any widget surface.
+
+## Revision (2026-12-18, issue #781)
+
+The phone's Sessions rows follow the desktop sidebar's current one-line shape
+for bot rows and bot chats, and both mobile apps read the engine's unread and
+running-thread counts:
+
+- **Bot rows are one line of identity.** The `@handle` and the
+  `harness @ device` subtitle are gone from the bot row (desktop issues #349,
+  #585, #591); the row is avatar, name and `+`, as on desktop.
+- **Bot chat rows drop their subtitle and move unread to the lead.** A bot's
+  chat row no longer draws `harness @ device · N threads`: its unread and
+  running-subagent counts come from `SessionRow.unreadCount` and the
+  freshness-gated `SessionRow.runningSubagents` (issue #692, ADR 0034),
+  exposed through the mobile FFI. Unread messages take the leading slot in
+  place of the chat icon while there are any (desktop issue #728); running
+  subagents sit in a pill beside the corner state. The normal session rows
+  draw both counts as trailing pills; Android's session rows carry the same
+  counts (its Bots section remains future work per this ADR).

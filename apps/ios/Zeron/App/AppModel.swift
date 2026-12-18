@@ -859,7 +859,13 @@ final class AppModel {
                 isBotChildThread: row.isBotChildThread,
                 parentChatId: row.parentChatId,
                 archived: row.archived,
-                activity: BotRows.activity(indicator: row.indicator, unseen: row.unseen, lastActivity: TimeInterval(row.lastActivityMs) / 1000),
+                activity: BotRows.activity(
+                    indicator: row.indicator,
+                    unseen: row.unseen,
+                    lastActivity: TimeInterval(row.lastActivityMs) / 1000,
+                    unreadCount: Int(row.unreadCount),
+                    runningSubagents: Int(row.runningSubagents) + Int(row.workingSideChats)
+                ),
                 timeLabel: row.timeLabel
             )
         }
@@ -867,7 +873,13 @@ final class AppModel {
             let device = byDevice[bot.deviceId]
             let conversationRow = bot.conversationChatId.flatMap { rows[$0] }
             let conversation = conversationRow.map {
-                BotRows.activity(indicator: $0.indicator, unseen: $0.unseen, lastActivity: TimeInterval($0.lastActivityMs) / 1000)
+                BotRows.activity(
+                    indicator: $0.indicator,
+                    unseen: $0.unseen,
+                    lastActivity: TimeInterval($0.lastActivityMs) / 1000,
+                    unreadCount: Int($0.unreadCount),
+                    runningSubagents: Int($0.runningSubagents) + Int($0.workingSideChats)
+                )
             }
             // Its own child chats first (synced rows carry the engine's
             // reading), then whatever its ledger names that this device has
@@ -878,12 +890,24 @@ final class AppModel {
                 known.insert(row.id)
                 threads.append(BotThreadSignal(
                     chatId: row.id,
-                    activity: BotRows.activity(indicator: row.indicator, unseen: row.unseen, lastActivity: TimeInterval(row.lastActivityMs) / 1000)
+                    activity: BotRows.activity(
+                        indicator: row.indicator,
+                        unseen: row.unseen,
+                        lastActivity: TimeInterval(row.lastActivityMs) / 1000,
+                        unreadCount: Int(row.unreadCount),
+                        runningSubagents: Int(row.runningSubagents) + Int(row.workingSideChats)
+                    )
                 ))
             }
             for thread in ledgers[bot.botId] ?? [] where !known.contains(thread.childChatId) {
                 let synced = rows[thread.childChatId].map {
-                    BotRows.activity(indicator: $0.indicator, unseen: $0.unseen, lastActivity: TimeInterval($0.lastActivityMs) / 1000)
+                    BotRows.activity(
+                        indicator: $0.indicator,
+                        unseen: $0.unseen,
+                        lastActivity: TimeInterval($0.lastActivityMs) / 1000,
+                        unreadCount: Int($0.unreadCount),
+                        runningSubagents: Int($0.runningSubagents) + Int($0.workingSideChats)
+                    )
                 }
                 threads.append(BotThreadSignal(
                     chatId: thread.childChatId,
@@ -1120,6 +1144,8 @@ final class AppModel {
             status: status(r.indicator),
             timeLabel: r.timeLabel,
             unseen: r.unseen,
+            unreadCount: Int(r.unreadCount),
+            runningSubagents: Int(r.runningSubagents) + Int(r.workingSideChats),
             pinned: r.pinned,
             sendFailed: r.sendState == .failed,
             waiting: r.indicator == .waiting,

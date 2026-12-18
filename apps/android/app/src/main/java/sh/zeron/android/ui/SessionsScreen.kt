@@ -540,7 +540,14 @@ fun SessionItem(row: SessionRow, index: Int, count: Int, actions: RowActions) {
             supportingContent = { Subline(row) },
             trailingContent = {
                 Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusLabel(row)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        UnreadPill(row.unreadCount)
+                        SubagentsPill(runningThreadCount(row.runningSubagents, row.workingSideChats))
+                        StatusLabel(row)
+                    }
                     row.pullRequest?.let { PrBadge(it.number, it.state) }
                 }
             },
@@ -620,7 +627,7 @@ private fun Subline(row: SessionRow) {
             return@Row
         }
         Text(
-            project?.name ?: row.deviceName ?: "No project",
+            project?.name ?: "No project",
             style = MaterialTheme.typography.bodyMedium,
             color = muted,
             maxLines = 1,

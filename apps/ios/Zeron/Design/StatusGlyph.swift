@@ -237,6 +237,104 @@ final class PRBadgeView: UIView {
     }
 }
 
+/// A list row's count: unread messages (solid accent pill, the Desktop
+/// `SessionRow.unread`) or threads running under the row (the Desktop
+/// `status.BackgroundCount`: no fill, the layered underway mark and the
+/// numeral both in `$zeron.status.background` cyan). Past 99 it reads "99+".
+final class CountPillView: UIView {
+    enum Style {
+        case unread
+        case subagents
+    }
+
+    private let style: Style
+    private let icon = UIImageView()
+    private let label = UILabel()
+
+    /// The word the pill draws ("3", "99+").
+    var shownText: String { label.text ?? "" }
+
+    init(style: Style) {
+        self.style = style
+        super.init(frame: .zero)
+        layer.cornerCurve = .continuous
+        isUserInteractionEnabled = false
+        icon.contentMode = .center
+        label.textAlignment = .center
+        addSubview(icon)
+        addSubview(label)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(count: Int) {
+        isHidden = count <= 0
+        guard count > 0 else { return }
+        let shown = count > 99 ? "99+" : "\(count)"
+        let size = TypeScale.size(11.5)
+        label.text = shown
+        switch style {
+        case .unread:
+            icon.isHidden = true
+            icon.image = nil
+            backgroundColor = Palette.accent
+            label.textColor = Palette.dual(UIColor(hex: 0xFFFFFF), UIColor(hex: 0x0B0B0C))
+            label.font = Fonts.ui(.sansBold, size)
+            accessibilityLabel = count == 1 ? "1 unread message" : "\(count) unread messages"
+        case .subagents:
+            // Borderless, as the desktop's `BackgroundCount`: the mark and
+            // the numeral in the background cyan, no pill fill behind them.
+            icon.isHidden = false
+            icon.image = UIImage(
+                systemName: "square.stack.3d.up",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: size - 1, weight: .medium)
+            )
+            icon.tintColor = Palette.statusBackground
+            backgroundColor = .clear
+            label.textColor = Palette.statusBackground
+            label.font = Fonts.ui(.sansMedium, size)
+            accessibilityLabel = count == 1 ? "1 subagent running" : "\(count) subagents running"
+        }
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let k = TypeScale.factor
+        let side = (20 * k).rounded()
+        let pad = (6 * k).rounded()
+        let iconSide = (12 * k).rounded()
+        let gap = (3 * k).rounded()
+        let text = ceil(label.sizeThatFits(CGSize(width: 120, height: side)).width)
+        let leading = style == .subagents ? iconSide + gap : 0
+        // The borderless running count carries no pill padding: just the
+        // hair of breathing room its mark needs, so it never squeezes the
+        // title beside it the way the filled pill's padding did.
+        let inlinePad = style == .subagents ? (2 * k).rounded() : pad
+        return CGSize(width: max(side, inlinePad * 2 + leading + text), height: side)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+        let k = TypeScale.factor
+        let pad = style == .subagents ? (2 * k).rounded() : (6 * k).rounded()
+        let iconSide = (12 * k).rounded()
+        let gap = (3 * k).rounded()
+        if style == .subagents {
+            icon.frame = CGRect(x: pad, y: 0, width: iconSide, height: bounds.height)
+            label.frame = CGRect(
+                x: icon.frame.maxX + gap,
+                y: 0,
+                width: bounds.width - icon.frame.maxX - gap - pad,
+                height: bounds.height
+            )
+        } else {
+            label.frame = bounds
+        }
+    }
+}
+
 /// `pull-request.svg` from the desktop (24 grid, 1.5 stroke), as a template image.
 enum PRIcon {
     private static var cache: [CGFloat: UIImage] = [:]

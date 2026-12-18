@@ -1,25 +1,27 @@
 import UIKit
 
-/// A bot's row on the home page: its seed-drawn wash, name, `@handle`,
-/// where it runs, and the `+` that starts one more conversation with it
-/// (issue #595). Nothing about what it is doing belongs here: a bot's row is
-/// its identity and its Dashboard entry, and the chat rows under it carry
-/// their own state, unread count and running threads (issues #545, #575, #585,
-/// #591).
+/// A bot's row on the home page: its seed-drawn wash, name, and the `+` that
+/// starts one more conversation with it (issue #595). Desktop draws a bot's
+/// row as one line of identity, with no `@handle` and no harness/device
+/// subtitle (issues #349, #585, #591, #781). Nothing about what it is doing
+/// belongs here: the chat rows under it carry their own state, unread count
+/// and running threads.
 ///
 /// Laid out by hand like `SessionCell` (fixed height, no Auto Layout solving,
 /// no per-cell measurement), so the Bots list costs the same to scroll as the
 /// chats under it. Its tone and type are the app's own: `Palette`, `Fonts`,
 /// `TypeScale`.
 ///
-///   [◍]  Hermes @hermes                 +
-///        claude-code @ MacBook Pro
+///   [◍]  Hermes                         +
 final class BotCell: UICollectionViewListCell {
-    static var height: CGFloat { (60 * TypeScale.factor).rounded() }
+    /// One line at the phone's tap floor (44pt), not the old 48: Desktop
+    /// gives the bot row and its chats the same 30pt slot and the same type
+    /// (`SessionRow.SLOT`, `ds/bot_row.luau`), so the parent reads bigger
+    /// only through its avatar, never through a taller, airier row.
+    static var height: CGFloat { (44 * TypeScale.factor).rounded() }
 
     private let avatar = WavesAvatarView()
     private let identity = FadingLabel()
-    private let subline = FadingLabel()
     /// The trailing `+`: one more conversation with this bot (issue #595).
     /// The Dashboard's Conversations `+` keeps the same action; this is the
     /// fast path from the row, as the desktop sidebar has it (issue #180).
@@ -30,14 +32,13 @@ final class BotCell: UICollectionViewListCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         identity.textColor = Palette.text
-        subline.textColor = Palette.tertiary
         newConversationButton.setImage(
             UIImage(systemName: "plus", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)),
             for: .normal
         )
         newConversationButton.tintColor = Palette.secondary
         newConversationButton.addTarget(self, action: #selector(newConversationPressed), for: .touchUpInside)
-        for v in [avatar, identity, subline, newConversationButton] as [UIView] { contentView.addSubview(v) }
+        for v in [avatar, identity, newConversationButton] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
@@ -67,15 +68,9 @@ final class BotCell: UICollectionViewListCell {
     func configure(_ vm: BotRowVM) {
         self.vm = vm
         avatar.configure(id: vm.id)
-        let nameFont = Fonts.ui(.sansMedium, TypeScale.size(16.5))
-        let handleFont = Fonts.ui(.sans, TypeScale.size(12.5))
-        let text = NSMutableAttributedString(string: vm.name, attributes: [.font: nameFont, .foregroundColor: Palette.text])
-        if !vm.handle.isEmpty {
-            text.append(NSAttributedString(string: "  @" + vm.handle, attributes: [.font: handleFont, .foregroundColor: Palette.tertiary]))
-        }
-        identity.attributedText = text
-        subline.text = vm.subline
-        subline.font = Fonts.ui(.sans, TypeScale.size(13.5))
+        identity.text = vm.name
+        identity.font = Fonts.ui(.sansMedium, TypeScale.size(16.5))
+        identity.textColor = Palette.text
         // A host the phone cannot reach cannot make the chat: the `+` stays
         // visible (the row's shape does not move) and is disabled instead of
         // failing after the press.
@@ -87,10 +82,9 @@ final class BotCell: UICollectionViewListCell {
         // (An archived bot has no row to dim: `BotRows.rows` leaves it out,
         // issue #698.)
         let dim: CGFloat = vm.deviceOnline ? 1 : 0.5
-        [avatar, identity, subline, newConversationButton].forEach { $0.alpha = dim }
+        [avatar, identity, newConversationButton].forEach { $0.alpha = dim }
 
-        accessibilityLabel = [vm.name, "@" + vm.handle]
-            .compactMap { $0 }.joined(separator: ", ")
+        accessibilityLabel = vm.name
         accessibilityIdentifier = "bot-\(vm.id)"
         setNeedsLayout()
     }
@@ -101,21 +95,20 @@ final class BotCell: UICollectionViewListCell {
         let k = TypeScale.factor
         let left: CGFloat = 20
         let right: CGFloat = 8
-        let side = (38 * k).rounded()
+        // Desktop's avatar is 22 in its 30pt slot; 30 here keeps that
+        // proportion instead of letting the wash dwarf the chat rows below.
+        let side = (30 * k).rounded()
         avatar.frame = CGRect(x: left, y: ((b.height - side) / 2).rounded(), width: side, height: side)
 
         let plusSide = (44 * k).rounded()
         newConversationButton.frame = CGRect(x: b.width - right - plusSide, y: ((b.height - plusSide) / 2).rounded(), width: plusSide, height: plusSide)
 
-        let textX = avatar.frame.maxX + 12
+        let textX = avatar.frame.maxX + 10
         let nameH = (22 * k).rounded()
-        let subH = (18 * k).rounded()
-        let blockH = nameH + subH
-        let top = ((b.height - blockH) / 2).rounded()
+        let top = ((b.height - nameH) / 2).rounded()
 
         let textRight = newConversationButton.frame.minX - 8
         identity.frame = CGRect(x: textX, y: top, width: max(0, textRight - textX), height: nameH)
-        subline.frame = CGRect(x: textX, y: top + nameH, width: max(0, textRight - textX), height: subH)
     }
 
     @objc private func newConversationPressed() {

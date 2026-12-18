@@ -452,6 +452,16 @@ pub struct SessionRow {
     pub time_label: String,
     pub created_at_ms: i64,
     pub unseen: bool,
+    /// How many of its messages the person has not read, as the host engine
+    /// counted them on the chat row.
+    pub unread_count: u32,
+    /// Subagents of this chat streaming now (45s staleness-gated, like
+    /// `indicator`).
+    pub running_subagents: u32,
+    /// Side chats under this chat (any depth) under way now, as the desktop
+    /// sidebar counts them. The row's running total is
+    /// `running_subagents + working_side_chats`.
+    pub working_side_chats: u32,
     pub archived: bool,
     pub pinned: bool,
     pub section_id: Option<String>,
@@ -528,6 +538,9 @@ impl From<&zc::SessionRow> for SessionRow {
             time_label: r.time_label.clone(),
             created_at_ms: r.created_at_ms,
             unseen: r.unseen,
+            unread_count: r.unread_count,
+            running_subagents: r.running_subagents,
+            working_side_chats: r.working_side_chats,
             archived: r.archived,
             pinned: r.pinned,
             section_id: r.section_id.clone(),
@@ -1757,6 +1770,18 @@ mod tests {
         );
     }
 
+    #[test]
+    fn session_rows_carry_unread_and_running_subagent_counts() {
+        let mut row = test_session_row("chat-1", None);
+        row.unread_count = 7;
+        row.running_subagents = 2;
+        row.working_side_chats = 3;
+        let ffi = SessionRow::from(&row);
+        assert_eq!(ffi.unread_count, 7);
+        assert_eq!(ffi.running_subagents, 2);
+        assert_eq!(ffi.working_side_chats, 3);
+    }
+
     /// The smallest `SessionRow` a row-reading test needs, from the same
     /// fields `CoreClient::bot_conversations` reads.
     fn test_session_row(id: &str, bot: Option<&str>) -> zc::SessionRow {
@@ -1785,6 +1810,9 @@ mod tests {
             time_label: "now".into(),
             created_at_ms: 1_000,
             unseen: false,
+            unread_count: 0,
+            running_subagents: 0,
+            working_side_chats: 0,
             archived: false,
             pinned: false,
             section_id: None,
