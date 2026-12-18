@@ -26,6 +26,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -33,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import sh.zeron.android.design.LocalDarkTheme
 import sh.zeron.android.design.ProjectColors
+import sh.zeron.android.design.ZIcon
+import sh.zeron.android.design.ZIcons
 import uniffi.zeron_core.ChatIndicator
 import uniffi.zeron_core.SessionRow
 import uniffi.zeron_core.projectColorIndex
@@ -122,6 +126,10 @@ fun successColor(): Color = if (LocalDarkTheme.current) Color(0xFF34D399) else C
 @Composable
 fun warningColor(): Color = if (LocalDarkTheme.current) Color(0xFFFACC15) else Color(0xFFA16207)
 
+/** Desktop `$zeron.status.background` (`palette.cyan.400` / `.600`): the hue of work running under a row. */
+@Composable
+fun statusBackgroundColor(): Color = if (LocalDarkTheme.current) Color(0xFF22D3EE) else Color(0xFF0891B2)
+
 /** Live status at the trailing edge of a session row (desktop wording). */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -153,6 +161,60 @@ fun StatusLabel(row: SessionRow) {
             }
             Text(row.timeLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline)
         }
+    }
+}
+
+/** A count pill's text: 99+ past 99, matching the desktop's count badge. */
+internal fun countBadgeText(count: UInt): String = if (count > 99u) "99+" else count.toString()
+
+internal fun unreadBadgeDescription(count: UInt): String =
+    if (count == 1u) "1 unread message" else "$count unread messages"
+
+internal fun subagentsBadgeDescription(count: UInt): String =
+    if (count == 1u) "1 subagent running" else "$count subagents running"
+
+/** Messages not read yet: solid accent pill, as the desktop sidebar's unread badge. */
+@Composable
+fun UnreadPill(count: UInt) {
+    if (count == 0u) return
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        modifier = Modifier.semantics { contentDescription = unreadBadgeDescription(count) },
+    ) {
+        Text(
+            countBadgeText(count),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+        )
+    }
+}
+
+/** Threads running under a chat, as the desktop sidebar sums them: subagents in flight plus working side chats under it. */
+internal fun runningThreadCount(runningSubagents: UInt, workingSideChats: UInt): UInt =
+    runningSubagents + workingSideChats
+
+/** Threads running under a chat: borderless, as the desktop's `BackgroundCount` — the background mark and the count, both in the status-background cyan, no pill fill. */
+@Composable
+fun SubagentsPill(count: UInt) {
+    if (count == 0u) return
+    val tone = statusBackgroundColor()
+    Row(
+        Modifier.semantics { contentDescription = subagentsBadgeDescription(count) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ZIcon(ZIcons.Companions, null, Modifier.size(12.dp), tint = tone)
+        Spacer(Modifier.width(3.dp))
+        Text(
+            countBadgeText(count),
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = tone,
+            maxLines = 1,
+        )
     }
 }
 

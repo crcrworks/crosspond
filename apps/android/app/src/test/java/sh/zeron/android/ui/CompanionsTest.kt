@@ -19,7 +19,7 @@ class CompanionsTest {
         harness = null, harnessLabel = null, model = null, modelLabel = null, reasoning = null,
         branch = null, cwd = null, indicator = ChatIndicator.IDLE, hostIndicator = ChatIndicator.IDLE,
         workingSinceMs = null, lastActivityMs = 0, timeLabel = "", createdAtMs = 0,
-        unseen = false, archived = archived, pinned = false, sectionId = null, pullRequest = null,
+        unseen = false, unreadCount = 0u, runningSubagents = 0u, workingSideChats = 0u, archived = archived, pinned = false, sectionId = null, pullRequest = null,
         sendState = null, parentChatId = "parent", delegated = delegated, waitingOn = waitingOn,
         waitingSinceMs = null, childAsks = false, roomGen = 2u, sleepUntilMs = null, wokeAtMs = null, waitsOnProcess = false,
         botId = null, isBotConversation = false, isBotUserChat = false, isBotChildThread = false,
