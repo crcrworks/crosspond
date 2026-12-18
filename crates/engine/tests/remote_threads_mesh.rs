@@ -397,6 +397,14 @@ fn the_peer_method_list_and_capability_names_are_gated() {
         zeron_rpc::methods::NUDGE_CHAT,
         &json!({})
     ));
+    assert!(zeron_rpc::peer_allowed(
+        zeron_rpc::methods::UPLOAD_CHUNK,
+        &json!({})
+    ));
+    assert!(zeron_rpc::peer_allowed(
+        zeron_rpc::methods::UPLOAD_COMMIT,
+        &json!({})
+    ));
     assert!(!zeron_rpc::peer_allowed(
         zeron_rpc::methods::GET_DIRECT_SYNC,
         &json!({})

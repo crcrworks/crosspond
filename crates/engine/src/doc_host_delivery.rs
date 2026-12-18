@@ -16,6 +16,9 @@ impl DocHost {
         if self.inner.config.edge.is_none() && self.inner.peer_links.get().is_none() {
             return;
         }
+        if self.inner.remote_wake_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let weak = Arc::downgrade(&self.inner);
         let kick = self.inner.remote_wake_kick.clone();
         let mut jobs = self.inner.store.watch_sync_jobs();
@@ -155,38 +158,43 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
         let rows_flushed = host.inner.store.has_pending_chat_updates(chat).ok() == Some(false);
         // A paired peer whose chat row is on chat2 hosts that room itself:
         // the wake is one RPC over that pinned link, and the command rows
-        // follow through the room. The edge's `/device/{target}/nudge` route
-        // does not exist on a direct listener, so using it for a chat2 peer
-        // would leave the host asleep while its room holds unread rows. A
-        // paired peer still on legacy s2 keeps the edge path; its command
-        // road is the relay escort, not a chat2 room.
+        // follow through the room. A direct listener (this host or a
+        // `paired_host` viewer's edge) has no `/device/{target}/nudge` HTTP
+        // route at all, so every wake there goes as `NudgeChat` over a real
+        // link — the pinned peer when the book can resolve it (learning an
+        // unlearnt device id), else the direct `LinkCache`. A non-direct edge
+        // with a legacy s2 peer keeps the edge HTTP path; its command road is
+        // the relay escort, not a chat2 room.
         let chat2 = host
             .workspace()
             .and_then(|ws| ws.chat(chat).ok().flatten())
             .is_some_and(|chat| chat.on_chat2());
-        let peer = chat2
-            .then(|| {
-                host.inner
-                    .peer_links
-                    .get()
-                    .filter(|links| links.has_peer(&target))
-                    .cloned()
-            })
-            .flatten();
-        let accepted = if let Some(peers) = peer {
+        let direct_edge = edge.as_ref().is_some_and(EdgeConfig::is_direct);
+        let peer_nudge = chat2
+            && host
+                .inner
+                .peer_links
+                .get()
+                .is_some_and(|links| links.can_reach(&target));
+        let accepted = if peer_nudge || direct_edge {
             let sent = async {
-                let client = peers
-                    .client(&target)
+                let (client, links) = host
+                    .remote_client(&target)
                     .await
-                    .map_err(|err| EngineError::Other(err.to_string()))?;
-                client
+                    .map_err(EngineError::Other)?;
+                match client
                     .call(
                         zeron_rpc::methods::NUDGE_CHAT,
                         serde_json::json!({ "chatId": chat }),
                     )
                     .await
-                    .map(|_| ())
-                    .map_err(|err| EngineError::Other(err.to_string()))
+                {
+                    Ok(_) => Ok(()),
+                    Err(err) => {
+                        links.invalidate(&target);
+                        Err(EngineError::Other(err.to_string()))
+                    }
+                }
             }
             .await;
             match sent {
@@ -195,7 +203,6 @@ async fn deliver(weak: std::sync::Weak<DocHostInner>, chat: &str) {
                     true
                 }
                 Err(err) => {
-                    peers.invalidate(&target);
                     tracing::debug!(%chat, device = %target, %err,
                         "peer chat wake retrying");
                     false

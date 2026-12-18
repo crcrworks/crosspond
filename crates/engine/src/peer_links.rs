@@ -53,6 +53,16 @@ impl PeerLinks {
         self.book().peer_pairing(device).is_some()
     }
 
+    /// Whether this book can try to reach `device` as a peer: either it
+    /// already knows the device id, or it holds a pairing whose host device id
+    /// was never learnt (the first dial learns it from `LocalDevice`).
+    pub fn can_reach(&self, device: &str) -> bool {
+        self.has_peer(device)
+            || self.book().hosts().into_iter().any(|host| {
+                host.device_id.is_none() && !host.pairing.trim().is_empty()
+            })
+    }
+
     /// The pairing string this book holds for `device`, when it is a peer.
     pub fn pairing(&self, device: &str) -> Option<String> {
         self.book().peer_pairing(device)
@@ -74,19 +84,64 @@ impl PeerLinks {
         if let Some(link) = self.cached(device) {
             return Ok(link.client());
         }
-        let pairing = self.book().peer_pairing(device).ok_or_else(|| {
+        let book = self.book();
+        let mut pairings = Vec::new();
+        if let Some(pairing) = book.peer_pairing(device) {
+            pairings.push(pairing);
+        } else {
+            // A host added while asleep (or by an older build) has a pairing
+            // but no device id yet. Try those rows and learn the id its
+            // authenticated `LocalDevice` answer names.
+            for host in book.hosts() {
+                if host.device_id.is_none() && !host.pairing.trim().is_empty() {
+                    pairings.push(host.pairing);
+                }
+            }
+        }
+        if pairings.is_empty() {
+            return Err(RpcError::Transport(format!(
+                "{device} is not a peer in this device's host book; pair with it first"
+            )));
+        }
+        let mut last_error = None;
+        for pairing in pairings {
+            match self.dial_pairing(&pairing).await {
+                Ok((link, answered)) => {
+                    if !answered.is_empty() {
+                        self.learn_device(&pairing, &answered);
+                    }
+                    if answered == device {
+                        lock(&self.links).insert(device.to_owned(), link.clone());
+                        tracing::info!(device = %device, "peer: direct link connected");
+                        return Ok(link.client());
+                    }
+                    last_error = Some(RpcError::Transport(format!(
+                        "peer {device}: the host answered as {answered}; its pairing is stale"
+                    )));
+                }
+                Err(err) => last_error = Some(err),
+            }
+        }
+        Err(last_error.unwrap_or_else(|| {
             RpcError::Transport(format!(
                 "{device} is not a peer in this device's host book; pair with it first"
             ))
-        })?;
-        let parsed = zeron_sync::direct::Pairing::parse(&pairing)
-            .map_err(|error| RpcError::Transport(format!("peer {device}: {error}")))?;
-        let edge = EdgeConfig::paired_host(&pairing, self.self_device.clone())
-            .map_err(|error| RpcError::Transport(format!("peer {device}: {error}")))?;
+        }))
+    }
+
+    /// Dial one pairing string and prove which engine answered on it.
+    async fn dial_pairing(
+        &self,
+        pairing: &str,
+    ) -> Result<(Arc<zeron_rpc::DeviceLink>, String), RpcError> {
+        let parsed = zeron_sync::direct::Pairing::parse(pairing)
+            .map_err(|error| RpcError::Transport(format!("peer pairing: {error}")))?;
+        let edge = EdgeConfig::paired_host(pairing, self.self_device.clone())
+            .map_err(|error| RpcError::Transport(format!("peer pairing: {error}")))?;
         let token = edge
             .bearer()
             .await
-            .map_err(|error| RpcError::Transport(format!("peer {device}: {error}")))?;
+            .map_err(|error| RpcError::Transport(format!("peer pairing: {error}")))?;
         let ws_base = edge.url.replacen("http", "ws", 1);
         let url = format!(
             "{}/device/ws?token={}",
@@ -98,7 +153,7 @@ impl PeerLinks {
         let link = zeron_rpc::DeviceLink::connect_pinned(&url, Some(tls))
             .await
             .map_err(|error| {
-                RpcError::Transport(format!("peer {device}: direct link failed: {error}"))
+                RpcError::Transport(format!("peer direct link failed: {error}"))
             })?;
         let link = Arc::new(link);
         // Prove which engine answered before caching: a book row for the
@@ -108,20 +163,26 @@ impl PeerLinks {
             .call(zeron_rpc::methods::LOCAL_DEVICE, serde_json::json!({}))
             .await
             .map_err(|error| {
-                RpcError::Transport(format!("peer {device}: identity check failed: {error}"))
+                RpcError::Transport(format!("peer identity check failed: {error}"))
             })?;
         let answered = answer
             .get("deviceId")
             .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        if answered != device {
-            return Err(RpcError::Transport(format!(
-                "peer {device}: the host answered as {answered}; its pairing is stale"
-            )));
+            .unwrap_or_default()
+            .to_owned();
+        Ok((link, answered))
+    }
+
+    /// Remember the engine id a pairing's host answered, if the book still
+    /// holds that string. A host's own viewer pairing answers `host`; that is
+    /// recorded too, so it is not retried as a peer on every call.
+    fn learn_device(&self, pairing: &str, device_id: &str) {
+        let mut book = HostBook::open(self.book_path.clone());
+        match book.learn_device(pairing, device_id) {
+            Ok(true) => tracing::info!(device = %device_id, "peer: learnt host device id from direct link"),
+            Ok(false) => {}
+            Err(err) => tracing::warn!(%err, "peer: could not record host device id"),
         }
-        lock(&self.links).insert(device.to_owned(), link.clone());
-        tracing::info!(device = %device, "peer: direct link connected");
-        Ok(link.client())
     }
 
     /// Drop a cached link after a failed call, so the next call re-dials.

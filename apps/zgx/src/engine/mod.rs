@@ -410,13 +410,19 @@ fn says_unreachable(refused: bool, answered: bool, startable: bool, down_for: Du
 /// connection dropped mid-call), `signed_out`, or `failed`.
 pub fn outcome(error: &str) -> &'static str {
     let lower = error.to_ascii_lowercase();
-    if error == "offline" || error == "closed" || lower.contains("unreachable") {
+    let outcome = if error == "offline" || error == "closed" || lower.contains("unreachable") {
         "offline"
     } else if lower.contains("signed out") || lower.contains("signed-in") || lower.contains("sign in") {
         "signed_out"
     } else {
         "failed"
+    };
+    // The UI only shows the word, so keep the engine's own failure detail
+    // somewhere a person debugging a stuck send can actually read it.
+    if outcome == "failed" {
+        eprintln!("zeron-zgx: engine call failed: {error}");
     }
+    outcome
 }
 
 #[cfg(test)]

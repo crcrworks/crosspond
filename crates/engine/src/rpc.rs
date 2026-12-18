@@ -2228,12 +2228,24 @@ impl EngineRpc {
         method: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        let Some(links) = &self.links else {
+        let cache = self.links.clone();
+        let peers = self.peer_links.clone();
+        let client = if let Some(links) = &cache {
+            links.client(target).await?
+        } else if let Some(peers) = peers.as_ref().filter(|links| links.can_reach(target)) {
+            peers.client(target).await?
+        } else {
             return Err(RpcError::Failed(format!(
                 "cannot reach device {target}: remote routing unavailable (offline)"
             )));
         };
-        let client = links.client(target).await?;
+        let invalidate = |target: &str| {
+            if let Some(links) = &cache {
+                links.invalidate(target);
+            } else if let Some(links) = &peers {
+                links.invalidate(target);
+            }
+        };
         if is_stream_method(method) {
             // Streams are unbounded by design (a quiet WATCH_* is healthy);
             // only unary calls below get the reply deadline.
@@ -2248,7 +2260,7 @@ impl EngineRpc {
                     Ok(rx) => rx,
                     Err(err) => {
                         if should_invalidate_link(&err) {
-                            links.invalidate(target);
+                            invalidate(target);
                         }
                         return Err(err);
                     }
@@ -2262,7 +2274,7 @@ impl EngineRpc {
                 Ok(rx) => rx,
                 Err(err) => {
                     if should_invalidate_link(&err) {
-                        links.invalidate(target);
+                        invalidate(target);
                     }
                     return Err(err);
                 }
@@ -2280,7 +2292,7 @@ impl EngineRpc {
             Ok(Ok(value)) => Ok(RpcReply::Value(value)),
             Ok(Err(err)) => {
                 if should_invalidate_link(&err) {
-                    links.invalidate(target);
+                    invalidate(target);
                 }
                 Err(err)
             }
@@ -2299,7 +2311,7 @@ impl EngineRpc {
                 // NOTE: the remote may still complete the forwarded work; the
                 // caller sees a retryable failure instead of hanging forever
                 // (the "Sending…" wedge, 2026-08-18).
-                links.invalidate(target);
+                invalidate(target);
                 Err(RpcError::Transport(format!(
                     "no reply from device {target} for {method} within {}s",
                     deadline.as_secs()

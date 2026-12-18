@@ -1222,7 +1222,7 @@ impl EngineCore {
         // the fallback only when one exists, so a hosting engine can still
         // reach an account device it has no peer pairing with.
         if let Some(peer_links) = self.peer_links()
-            && peer_links.has_peer(device_id)
+            && peer_links.can_reach(device_id)
         {
             return peer_links
                 .client(device_id)
@@ -2464,39 +2464,62 @@ impl Engine {
         peer_registries.set_wake(core.workspace.changed_watch());
         core.workspace.set_peer_registries(peer_registries);
 
-        let host_relay = edge.as_ref().filter(|_| edge_remote).map(|edge| {
-            let mut link_config =
-                zeron_rpc::LinkCacheConfig::new(edge.url.clone(), Arc::new(auth.clone()));
-            // Registry-dark dial gate: devices with no recent presence fail
-            // fast with zero dials; presence returning un-parks them (the
-            // peer-alive hook below clears any cooldown at the same moment).
-            let workspace_for_liveness = core.workspace.clone();
-            link_config.liveness = Some(Arc::new(move |device_id: &str| {
-                workspace_for_liveness.peer_liveness(device_id)
-            }));
-            // Prove which device dials (its registered plugin key), so the
-            // peer's edge stamps it and the peer knows who's asking
-            // (`Caller::Peer{device}`); without a key, dials go unstamped.
-            let (proof_dir, proof_device) = (config.data_dir.clone(), core.device_id.clone());
-            link_config.caller_proof =
-                Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
-                let (key, signature) =
-                    plugins::signing::device_link_proof(&proof_dir, target, conn_id, ts)?;
-                    Some(zeron_rpc::CallerProof {
-                        device: proof_device.clone(),
-                        key,
-                        signature,
-                    })
-            }));
-            let links = zeron_rpc::LinkCache::new(link_config);
-            let links_for_presence = links.clone();
-            core.workspace
-                .set_peer_alive_hook(Arc::new(move |device_id: &str| {
-                    links_for_presence.reset_cooldown(device_id);
-                }));
-            core.set_links(links);
-            core.start_host_relay(&edge.url)
-        });
+        // A `pairing_host` viewer rides the paired host's pinned direct
+        // `/device/ws`, so it needs a `LinkCache` too (`targetDeviceId`
+        // forwarding and queued attachment transfers both dial through it).
+        // Only an edge runtime hosts the edge relay seat beside that cache.
+        let links = edge
+            .as_ref()
+            .filter(|_| edge_remote || pairing_host.is_some())
+            .map(|edge| {
+                let mut link_config = zeron_rpc::LinkCacheConfig::new(
+                    edge.url.clone(),
+                    edge.token_source(),
+                );
+                link_config.direct_tls = edge.direct_tls();
+                if edge_remote {
+                    // Registry-dark dial gate: devices with no recent presence
+                    // fail fast with zero dials; presence returning un-parks
+                    // them (the peer-alive hook below clears any cooldown at
+                    // the same moment).
+                    let workspace_for_liveness = core.workspace.clone();
+                    link_config.liveness = Some(Arc::new(move |device_id: &str| {
+                        workspace_for_liveness.peer_liveness(device_id)
+                    }));
+                    // Prove which device dials (its registered plugin key), so
+                    // the peer's edge stamps it and the peer knows who's asking
+                    // (`Caller::Peer{device}`); without a key, dials go
+                    // unstamped.
+                    let (proof_dir, proof_device) =
+                        (config.data_dir.clone(), core.device_id.clone());
+                    link_config.caller_proof =
+                        Some(Arc::new(move |target: &str, conn_id: &str, ts: i64| {
+                            let (key, signature) = plugins::signing::device_link_proof(
+                                &proof_dir, target, conn_id, ts,
+                            )?;
+                            Some(zeron_rpc::CallerProof {
+                                device: proof_device.clone(),
+                                key,
+                                signature,
+                            })
+                        }));
+                }
+                let links = zeron_rpc::LinkCache::new(link_config);
+                if edge_remote {
+                    let links_for_presence = links.clone();
+                    core.workspace
+                        .set_peer_alive_hook(Arc::new(move |device_id: &str| {
+                            links_for_presence.reset_cooldown(device_id);
+                        }));
+                }
+                core.set_links(links.clone());
+                links
+            });
+        let _ = links;
+        let host_relay = edge
+            .as_ref()
+            .filter(|_| edge_remote)
+            .map(|edge| core.start_host_relay(&edge.url));
 
         let notifier = desktop_notify::enabled()
             .then(|| desktop_notify::spawn(&core, config.data_dir.clone()));

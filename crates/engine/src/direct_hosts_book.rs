@@ -164,6 +164,26 @@ impl HostBook {
             .map(|host| host.pairing)
     }
 
+    /// Record the engine device id a host's `/direct/self` answered for its
+    /// pairing string. A host added while asleep has no id yet; the first
+    /// authenticated dial learns it so a peer can be keyed by the device a
+    /// chat names. Returns whether the book changed.
+    pub fn learn_device(&mut self, pairing: &str, device_id: &str) -> std::io::Result<bool> {
+        let device = device_id.trim();
+        if device.is_empty() {
+            return Ok(false);
+        }
+        let Some(host) = self.stored.hosts.iter_mut().find(|host| host.pairing == pairing) else {
+            return Ok(false);
+        };
+        if host.device_id.as_deref() == Some(device) {
+            return Ok(false);
+        }
+        host.device_id = Some(device.to_owned());
+        self.save()?;
+        Ok(true)
+    }
+
     /// Add (or replace) a host by its address, and keep its row the one a
     /// screen already drew. A first host becomes the active one: a device
     /// with one host has nothing to choose.
