@@ -345,7 +345,9 @@ fun SessionScreen(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val density = LocalDensity.current
             var stack by remember { mutableStateOf(0.dp) }
-            LaunchedEffect(stack) { transcript.bottomInset = stack.value + 12f }
+            // Clear the bottom fade band (FADE above the composer) with the same
+            // air desktop's transcript keeps under its last row.
+            LaunchedEffect(stack) { transcript.bottomInset = stack.value + FADE.value + 12f }
             Transcript(transcript, actions, Modifier.fillMaxSize())
             // Why a transcript with nothing in it has nothing in it.
             androidx.compose.animation.Crossfade(

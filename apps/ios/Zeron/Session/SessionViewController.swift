@@ -261,7 +261,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         bottomFade.translatesAutoresizingMaskIntoConstraints = false
         view.insertSubview(bottomFade, belowSubview: bottom)
         NSLayoutConstraint.activate([
-            bottomFade.topAnchor.constraint(equalTo: bottom.topAnchor, constant: -44),
+            bottomFade.topAnchor.constraint(equalTo: bottom.topAnchor, constant: -bottomFadeLead),
             bottomFade.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bottomFade.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             bottomFade.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -893,6 +893,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private let bottomFade = EdgeFadeOverlay()
+    /// How far above the composer the transcript starts fading into the
+    /// background. The transcript's last row rests clear of this band
+    /// (desktop `transcript.luau`'s TAIL over the foot), so a resting card's
+    /// bottom edge is never painted through the fade.
+    private let bottomFadeLead: CGFloat = 44
+    /// The air between the transcript's last row and the fade band.
+    private let transcriptTail: CGFloat = 8
 
     override func viewWillLayoutSubviews() {
         super.viewWillLayoutSubviews()
@@ -901,13 +908,26 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let covered = view.bounds.maxY - bottom.frame.minY + 8
-        let inset = max(0, covered - view.safeAreaInsets.bottom)
+        let covered = view.bounds.maxY - bottom.frame.minY + bottomFadeLead + transcriptTail
+        // `adjustedContentInset` is what the scroll view rests rows against:
+        // it is `contentInset` plus the safe-area contribution the *scroll
+        // view* absorbs, which need not equal this view's safe-area inset
+        // (a sheet, a split column, the keyboard's guide can all drive them
+        // apart). Ask the scroll view what it absorbed — measured, the last
+        // row lands exactly `transcriptTail` clear of the fade band — rather
+        // than assuming the two insets match and letting the difference
+        // (34pt of home-indicator on iPhone) eat the tail.
+        let absorbed = list.adjustedContentInset.bottom - list.contentInset.bottom
+        let inset = max(0, covered - absorbed)
         if abs(list.contentInset.bottom - inset) > 0.5 {
-            let following = list.following
             list.contentInset.bottom = inset
             list.verticalScrollIndicatorInsets.bottom = inset
-            if following { list.contentOffset.y = list.maxOffsetY }
+        }
+        // A bounds or safe-area change can move the tail without changing the
+        // inset; a following transcript rests on it after every layout, so
+        // the last row never settles inside the fade band.
+        if list.following, list.current != nil, abs(list.distanceFromBottom) > 0.5 {
+            list.contentOffset.y = list.maxOffsetY
         }
     }
 

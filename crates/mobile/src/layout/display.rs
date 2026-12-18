@@ -257,6 +257,9 @@ pub enum WidgetKind {
     Disclosure { expanded: bool },
     /// Status glyph for a tool (running spinner / done check / failed cross).
     ToolStatus { running: bool, failed: bool },
+    /// A bot's seeded wash avatar (desktop `ds/avatar`): the painter draws the
+    /// same three-hue wave face for `seed` (a bot's id, else its name).
+    Avatar { seed: String },
     /// A remote image to load into the rect (generated images, attachments).
     Image { reference: String },
     /// Working indicator at the tail of a live turn. The painter ticks the
