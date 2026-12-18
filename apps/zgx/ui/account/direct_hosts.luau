@@ -10,13 +10,16 @@
 --                        {name?, host, port, reachable, problem?}
 --   direct.add(text, name?, platform?)  pair with it: a promise of its row
 --   direct.activate(id)  use it from now on
+--   direct.use_local()   work on this machine, keeping every paired host
+--                        (issue #826)
 --   direct.remove(id)    forget it here
 --
 -- A pairing string is a credential: it is sent to the engine and never kept
 -- here, and no row the engine lists carries one. Switching hosts is the
--- engine's (`ActivateDirectHost`): it dials the one marked active when it
--- starts, so this module asks for a restart after a switch and the app's
--- supervisor brings the engine back on the other host.
+-- engine's (`ActivateDirectHost`, `DeactivateDirectHost`): it dials the one
+-- marked active when it starts, so this module asks for a restart after a
+-- switch and the app's supervisor brings the engine back on the other host
+-- or on this machine.
 
 local host = require("@app/screens/settings/host")
 
@@ -51,6 +54,9 @@ export type Discovered = {
 -- The paired hosts, and the one in use (its id), as the engine answered.
 M.hosts = ui.state("direct_hosts", {} :: { PairedHost })
 M.active = ui.state("direct_hosts_active", nil :: string?)
+-- Whether this machine itself is in use rather than a paired host (issue
+-- #826): no remote host is dialed, while the paired hosts stay listed.
+M.local_mode = ui.state("direct_hosts_local", false)
 -- Whether this engine dials the host it marks active: a host (its own
 -- listener) and a signed-in engine dial elsewhere, so a switch waits for the
 -- engine to become a viewer (issue #436 §3).
@@ -100,6 +106,9 @@ function M.load(visit: boolean?)
 		ui.batch(function()
 			M.hosts:set(ordered(answer.hosts or {}))
 			M.active:set(answer.active)
+			-- (An older engine has no `local` field; no active host still means
+			-- this machine is what it works as.)
+			M.local_mode:set(if answer["local"] ~= nil then answer["local"] == true else answer.active == nil)
 			M.applies:set(answer.applies ~= false)
 			M.status:set("ready")
 			M.error:set(nil)
@@ -169,15 +178,12 @@ end
 -- active when it starts, so this asks for a restart once it is saved: the
 -- app's supervisor starts the engine again on the other host.
 local switching = ui.state("direct_host_switching", false)
-function M.activate(id: string)
-	if switching:peek() or M.active:peek() == id then
-		return
-	end
+local function switched(entry: string, args: any?)
 	switching:set(true)
-	host.call("settings.activate_direct_host", { id = id }):after(function()
+	host.call(entry, args or {}):after(function()
 		M.load()
-		-- The engine dials its active host as it starts: it has to start
-		-- again for the switch to be the one it works through.
+		-- The engine dials its active host (or runs locally) as it starts: it
+		-- has to start again for the switch to be the one it works through.
 		host.call("engine.restart")
 		switching:set(false)
 	end, function(err: any)
@@ -185,6 +191,23 @@ function M.activate(id: string)
 		M.error:set(word(err))
 	end)
 end
+function M.activate(id: string)
+	if switching:peek() or M.active:peek() == id then
+		return
+	end
+	switched("settings.activate_direct_host", { id = id })
+end
+
+-- Work on this machine again without forgetting the hosts paired with it
+-- (issue #826). The engine keeps them in its book, so switching back later
+-- is just another activate.
+function M.use_local()
+	if switching:peek() or M.local_mode:peek() then
+		return
+	end
+	switched("settings.deactivate_direct_host")
+end
+M.deactivate = M.use_local
 
 function M.remove(id: string): any
 	local promise = host.call("settings.remove_direct_host", { id = id })
@@ -200,6 +223,7 @@ function M.forget()
 	ui.batch(function()
 		M.hosts:set({})
 		M.active:set(nil)
+		M.local_mode:set(false)
 		M.applies:set(true)
 		M.status:set("loading")
 		M.error:set(nil)

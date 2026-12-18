@@ -522,7 +522,9 @@
         "empty_description": "This computer is the host. Pair another in Settings → Devices.",
         "waiting": "Switches wait for a host of your own",
         "waiting_description": "A switch is saved and takes effect once this computer works as a viewer.",
-        "manage": "Devices…"
+        "manage": "Devices…",
+        "local": "This machine",
+        "local_description": "Local · Use this computer's own engine instead of a paired computer."
       }
     },
     "git": {
@@ -2013,7 +2015,10 @@
         "unavailable": "This computer is running an older Crosspond, which can't list the computers you work with.",
         "failed": "Couldn't read your computers",
         "waiting": "Switches wait for a host of your own",
-        "waiting_description": "This computer runs Crosspond with an account or its own direct listener, so it works through that rather than a host here. A switch is saved and takes effect once it is signed out and no longer serving."
+        "waiting_description": "This computer runs Crosspond with an account or its own direct listener, so it works through that rather than a host here. A switch is saved and takes effect once it is signed out and no longer serving.",
+        "local": "This machine",
+        "local_description": "Local · Use this computer's own engine instead of a paired computer.",
+        "local_switch": "Use this machine"
       }
     },
     "projects": {
