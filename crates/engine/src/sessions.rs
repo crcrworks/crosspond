@@ -3790,10 +3790,6 @@ impl Inner {
         if status != SessionStatus::Idle {
             lock(&self.runtime_waits).remove(chat_id);
         }
-        // (A turn of this chat's just ended: its reply is one more message the
-        // person has not read, if they have not read since. Counted after the
-        // row is written, from the transcript itself — see `note_unread`.)
-        let finished_turn = completed_turn.is_some();
         let waiting = (status == SessionStatus::Idle)
             .then(|| self.compose_waiting(chat_id, delegated))
             .flatten();
@@ -3877,11 +3873,11 @@ impl Inner {
         {
             ws.record_session(&session);
         }
-        // A finished turn is one more reply the person may not have read: the
-        // chat row carries how many there are, so a sidebar that is not
-        // showing this chat still says so (issue #161).
-        if finished_turn
-            && status == SessionStatus::Idle
+        // A settled turn — completed, errored or interrupted — leaves one more
+        // reply the person may not have read: the chat row carries how many
+        // there are, so a sidebar that is not showing this chat still says so
+        // (issue #161, #811).
+        if matches!(status, SessionStatus::Idle | SessionStatus::Errored)
             && let Some(ws) = self.workspace()
         {
             self.note_unread(&ws, chat_id);
@@ -4762,46 +4758,14 @@ impl Inner {
     }
 
     /// The chat's unread count, recounted from its transcript: how many of its
-    /// own assistant replies it holds that the person has not read since
-    /// (`Chat::unread_count`). A turn of a chat nobody is showing lands here,
-    /// so every device's sidebar can say how much waits. The person's own
-    /// messages and the machinery's system entries never count.
+    /// own assistant replies and bot-mention replies it holds that the person
+    /// has not read since (`Chat::unread_count`). A turn of a chat nobody is
+    /// showing lands here, so every device's sidebar can say how much waits.
+    /// The person's own messages and the machinery's system entries never
+    /// count.
     fn note_unread(&self, ws: &crate::workspace_host::WorkspaceHost, chat_id: &str) {
         let Some(host) = self.doc_host() else { return };
-        // (Never seen: every reply it has counts. A row written by an older
-        // peer has no such field, and its `lastSeenAt` alone says what was
-        // read.)
-        let (seen, unread_from) = match ws.chat(chat_id) {
-            Ok(Some(chat)) => (chat.last_seen_at.map(|at| at.timestamp_millis()), chat.unread_from),
-            _ => return,
-        };
-        let Ok(handle) = host.open(chat_id) else { return };
-        let Ok(entries) = handle.doc().read_entries() else { return };
-        let count_from = |slice: &[zeron_doc::SessionMessageEntry]| {
-            slice
-                .iter()
-                .filter(|entry| {
-                    entry.role == zeron_doc::MessageRole::Assistant
-                        && entry.continuation_of.is_none()
-                })
-                .count()
-        };
-        let unread = match unread_from.as_deref().and_then(|id| {
-            entries.iter().position(|entry| entry.id == id)
-        }) {
-            // A person marked the chat unread from a message: it and every
-            // reply after it count until the chat is seen.
-            Some(marked) => count_from(&entries[marked..]),
-            None => entries
-                .iter()
-                .filter(|entry| {
-                    entry.role == zeron_doc::MessageRole::Assistant
-                        && entry.continuation_of.is_none()
-                        && seen.is_none_or(|seen| entry.created_at > seen)
-                })
-                .count(),
-        };
-        ws.set_chat_unread(chat_id, u32::try_from(unread).unwrap_or(u32::MAX));
+        crate::unread::note_unread(&host, ws, chat_id);
     }
 
     /// Sidebar freshness: push a message-persist preview into the chat's workspace row.
@@ -4812,6 +4776,7 @@ impl Inner {
         }
         if let Some(ws) = self.workspace() {
             ws.note_message(chat_id, text);
+            self.note_unread(&ws, chat_id);
         }
     }
 
@@ -10899,5 +10864,117 @@ mod tests {
         let start = Instant::now();
         sessions.ipc_port_ready(limit).await;
         assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    /// A reply persisted into the transcript recounts the chat's unread count
+    /// when `note_message` moves its `lastMessageAt` (issue #811): without the
+    /// recount, `set_chat_last_message` made the row unseen while `unread_count`
+    /// stayed at 0.
+    #[tokio::test]
+    async fn a_persisted_reply_recounts_unread_when_note_message_moves_the_chat() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "chat-unread-note";
+        core.workspace
+            .create_chat(chat, None, Some(&core.device_id), None, None)
+            .unwrap();
+        core.workspace
+            .mark_chat_seen(chat, chrono::DateTime::from_timestamp(1, 0).unwrap())
+            .unwrap();
+        let handle = core.doc_host.open(chat).unwrap();
+        handle
+            .doc()
+            .push_message(&zeron_doc::SessionMessageEntry {
+                answers: None,
+                speaker_bot_id: None,
+                reply_to: None,
+                id: "reply-1".into(),
+                role: zeron_doc::MessageRole::Assistant,
+                parts: vec![zeron_doc::MessagePart::Text {
+                    id: "t0".into(),
+                    text: "persisted reply".into(),
+                }],
+                created_at: chrono::Utc::now().timestamp_millis(),
+                device_id: core.device_id.clone(),
+                status: Some(zeron_doc::MessageStatus::Complete),
+                continuation_of: None,
+                duration_ms: None,
+            })
+            .unwrap();
+        let before = core.workspace.chat(chat).unwrap().unwrap();
+        assert_eq!(before.unread_count, 0, "the transcript alone does not write the row");
+        core.sessions.inner.note_message(chat, "persisted reply");
+        let after = core.workspace.chat(chat).unwrap().unwrap();
+        assert_eq!(after.unread_count, 1);
+        assert!(after.last_message_at.is_some());
+        assert!(after.unseen());
+        core.sessions.shutdown().await;
+    }
+
+    /// A turn that settles without a completed notice — errored or interrupted
+    /// — still leaves a reply the person has not read (issue #811). Before the
+    /// recount ran only on `finished_turn && Idle`, these left `unread_count`
+    /// at 0 while `lastMessageAt` moved past `lastSeenAt`, so mobile drew the
+    /// bold unseen title with no unread badge.
+    #[tokio::test]
+    async fn errored_and_interrupted_turns_count_their_reply_as_unread() {
+        use super::*;
+        for (status, settled) in [
+            (DoneStatus::Errored, SessionStatus::Errored),
+            (DoneStatus::Interrupted, SessionStatus::Idle),
+        ] {
+            let (feed, rx) = mpsc::unbounded_channel();
+            let registry = HarnessRegistry::new();
+            registry.register(Arc::new(FeedHarness {
+                feed: Mutex::new(Some(rx)),
+            }));
+            let dir = tempfile::tempdir().unwrap();
+            let core =
+                crate::EngineCore::assemble(dir.path(), Arc::new(registry), HarnessId::Mock, None)
+                    .unwrap();
+            let chat = "chat-unread-settled";
+            core.workspace
+                .create_chat(chat, None, Some(&core.device_id), None, None)
+                .unwrap();
+            core.workspace
+                .mark_chat_seen(chat, chrono::DateTime::from_timestamp(1, 0).unwrap())
+                .unwrap();
+            core.sessions
+                .dispatch(chat, HarnessId::Mock, request(), None)
+                .await
+                .unwrap();
+            feed.send(started()).unwrap();
+            feed.send(text("partial reply")).unwrap();
+            feed.send(done(status)).unwrap();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if core
+                    .sessions
+                    .session_status(chat)
+                    .is_some_and(|s| s.status == settled && s.last_turn_outcome.is_some())
+                {
+                    break;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "the {status:?} turn did not settle"
+                );
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            let row = core.workspace.chat(chat).unwrap().unwrap();
+            assert_eq!(
+                row.unread_count, 1,
+                "a {status:?} turn's reply counts as unread"
+            );
+            assert!(row.unseen());
+            core.sessions.shutdown().await;
+        }
     }
 }

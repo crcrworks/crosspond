@@ -2851,23 +2851,12 @@ impl EngineRpc {
                     .doc()
                     .read_entries()
                     .map_err(|e| RpcError::Failed(e.to_string()))?;
-                let marked = entries
-                    .iter()
-                    .position(|e| e.id == message_id)
-                    .ok_or_else(|| RpcError::BadParams("message_not_found".into()))?;
-                let unread = entries[marked..]
-                    .iter()
-                    .filter(|entry| {
-                        entry.role == zeron_doc::MessageRole::Assistant
-                            && entry.continuation_of.is_none()
-                    })
-                    .count();
+                if !entries.iter().any(|entry| entry.id == message_id) {
+                    return Err(RpcError::BadParams("message_not_found".into()));
+                }
+                let unread = crate::unread::count_replies(&entries, None, Some(&message_id));
                 self.workspace
-                    .set_chat_unread_from(
-                        &chat_id,
-                        &message_id,
-                        u32::try_from(unread).unwrap_or(u32::MAX),
-                    )
+                    .set_chat_unread_from(&chat_id, &message_id, unread)
                     .map_err(failed)
                     .map(drop)
             }

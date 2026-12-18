@@ -1051,8 +1051,16 @@ impl Chat {
 
 impl Chat {
     /// True when the chat has activity the user hasn't seen on any device.
+    /// A manual unread boundary or an engine-counted unread reply counts even
+    /// when the seen stamp is already at or past `lastMessageAt` — the same
+    /// rule that clears them when the chat is marked seen.
     pub fn unseen(&self) -> bool {
         self.seen_marks().unseen()
+            || self.unread_count > 0
+            || self
+                .unread_from
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty())
     }
 
     /// What its display status reads from the chat itself.
