@@ -3249,6 +3249,49 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
         Some(1)
     );
 
+    // An agent's call may not ride these bot-scoped methods to another device:
+    // the target would see a peer and lose the calling-chat gate.
+    let service_a = core_a.rpc_service();
+    for method in [
+        methods::LIST_TASKS,
+        methods::LIST_BOT_THREADS,
+        methods::LIST_COLLABORATIONS,
+        methods::GET_WORKFLOW_STATE,
+        methods::LIST_WORKFLOW_RUNS,
+        methods::GET_WORKFLOW_SKILL,
+        methods::LIST_WORKFLOW_TEMPLATES,
+        methods::RECORD_WORKFLOW_VERDICT,
+    ] {
+        let refused = match zeron_rpc::with_caller(
+            zeron_rpc::Caller::Agent {
+                chat: Some("chat-remote".into()),
+            },
+            service_a.handle(
+                method,
+                serde_json::json!({
+                    "run": run.id,
+                    "verdict": "advance",
+                    "reason": "an agent crossing devices",
+                    "targetDeviceId": "device-b",
+                }),
+            ),
+        )
+        .await
+        {
+            Ok(_) => panic!("an agent routed {method} to another device"),
+            Err(error) => error,
+        };
+        assert!(
+            refused.to_string().contains("belongs to the bot conversation"),
+            "{method}: {refused}"
+        );
+    }
+    assert_eq!(
+        workflows.get(&run.id).expect("run B").verdicts.len(),
+        0,
+        "the refused agent call recorded nothing on B"
+    );
+
     let judged = client
         .call(
             methods::RECORD_WORKFLOW_VERDICT,
