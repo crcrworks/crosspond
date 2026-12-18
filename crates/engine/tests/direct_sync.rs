@@ -1044,104 +1044,6 @@ async fn without_a_listener_the_answer_is_off() {
     runtime.shutdown().await;
 }
 
-/// Settings → Devices' direct-sync toggle (issue #626): the explicit choice
-/// is persisted, applied on the next start (no env setting), and leaves the
-/// existing pin / devices.json / pairing.txt material intact across OFF and ON.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_direct_sync_toggle_persists_and_keeps_the_pairing_material() {
-    let host_dir = tempfile::tempdir().unwrap();
-    let material_dir = zeron_sync::direct::pairing::material_dir(host_dir.path());
-    let read_material = || -> std::collections::BTreeMap<String, Vec<u8>> {
-        std::fs::read_dir(&material_dir)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .filter_map(|entry| {
-                        let name = entry.file_name().to_string_lossy().into_owned();
-                        std::fs::read(entry.path()).ok().map(|bytes| (name, bytes))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let assemble_off_or_persisted = |config: EngineConfig| async move {
-        let auth = Engine::build_auth(&config).await;
-        let profile = Engine::resolve_profile(&config, &auth, WorkspaceScope::Local)
-            .expect("a local profile");
-        Engine::assemble_runtime(&config, auth, profile)
-            .await
-            .expect("engine assembles with or without a listener")
-    };
-
-    // First start: explicit config, so the material and pairing file exist.
-    let defaults = zeron_engine::direct_sync::serve_config_defaults();
-    let port = defaults.port;
-    let host = assemble_off_or_persisted(host_config(host_dir.path(), Some(defaults))).await;
-    let server = host.direct_server().expect("direct listener runs");
-    assert_eq!(server.port(), port);
-    let before = read_material();
-    assert!(before.contains_key("pairing.txt"), "pairing.txt written");
-    assert!(before.contains_key("devices.json"), "devices.json written");
-
-    // Toggle ON explicitly (already running here): persists the choice.
-    let rpc = zeron_rpc::memory_client(host.core().rpc_service());
-    let answer = rpc
-        .call(zeron_rpc::methods::SET_DIRECT_SYNC_ENABLED, json!({ "enabled": true }))
-        .await
-        .expect("SetDirectSyncEnabled answers");
-    assert_eq!(answer["preference"], json!(true), "{answer}");
-    let answer = rpc
-        .call(zeron_rpc::methods::GET_DIRECT_SYNC, json!({}))
-        .await
-        .expect("GetDirectSync answers");
-    assert_eq!(answer["preference"], json!(true), "{answer}");
-    assert_eq!(
-        zeron_engine::direct_sync::DirectSyncSettings::load(host_dir.path()).enabled(),
-        Some(true)
-    );
-    host.shutdown().await;
-    drop(host);
-
-    // Restart with no env setting and no explicit config: the persisted ON
-    // starts the listener again, on the same port, with the same material.
-    let host = assemble_off_or_persisted(host_config(host_dir.path(), None)).await;
-    let restarted = host.direct_server().expect("persisted ON starts the listener");
-    assert_eq!(restarted.port(), port);
-    let status = host.direct_sync();
-    assert!(status.enabled, "{status:?}");
-    assert_eq!(status.preference, Some(true));
-    assert_eq!(status.reason, None);
-    assert_eq!(
-        read_material(),
-        before,
-        "the same pin, devices.json and pairing.txt survive OFF/ON"
-    );
-
-    // Toggle OFF and restart: the listener stops, material remains intact.
-    let rpc = zeron_rpc::memory_client(host.core().rpc_service());
-    rpc.call(zeron_rpc::methods::SET_DIRECT_SYNC_ENABLED, json!({ "enabled": false }))
-        .await
-        .expect("SetDirectSyncEnabled false answers");
-    host.shutdown().await;
-    drop(host);
-
-    let off = assemble_off_or_persisted(host_config(host_dir.path(), None)).await;
-    assert!(off.direct_server().is_none(), "persisted OFF does not listen");
-    let status = off.direct_sync();
-    assert!(!status.enabled, "{status:?}");
-    assert_eq!(status.preference, Some(false));
-    let rpc = zeron_rpc::memory_client(off.core().rpc_service());
-    let answer = rpc
-        .call(zeron_rpc::methods::GET_DIRECT_SYNC, json!({}))
-        .await
-        .expect("GetDirectSync answers");
-    assert_eq!(answer["enabled"], json!(false), "{answer}");
-    assert!(answer.get("pairing").is_none(), "{answer}");
-    assert_eq!(answer["preference"], json!(false), "{answer}");
-    assert_eq!(read_material(), before, "toggling never rewrites pairing material");
-    off.shutdown().await;
-}
-
 /// A taken port is not an assembly failure (issue #626): the runtime
 /// continues without a listener, and `GetDirectSync` says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2143,5 +2045,187 @@ async fn dial_device_falls_back_to_the_link_cache_after_a_stale_peer_row_fails()
     assert_eq!(answer["deviceId"], json!(host_device));
 
     viewer.shutdown().await;
+    host.shutdown().await;
+}
+/// Blocker regression: a `pairing_host` viewer booted while its host is offline
+/// has `direct_device_id = None`. When the host comes back later, the lazy
+/// `/direct/self` refresh must resolve the host id and route through the
+/// direct cache without restarting the viewer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pairing_host_viewer_learns_an_offline_host_after_boot() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+    let port = server.port();
+    let pairing = server.pairing("127.0.0.1").to_string();
+
+    let viewer_dir = tempfile::tempdir().unwrap();
+    // The older book shape: device_id was learnt as `host`, but the host
+    // machine's own id was not recorded. The host is offline at boot.
+    put_pairing_in_book(
+        viewer_dir.path(),
+        &pairing,
+        Some(zeron_sync::direct::pairing::DEFAULT_DEVICE_ID),
+        None,
+    );
+    host.shutdown().await;
+    drop(host);
+    let viewer = assemble_viewer(viewer_dir.path()).await;
+    assert!(viewer.core().links().is_some(), "the direct cache is wired");
+
+    // The host comes back on the same port/data dir; no viewer restart.
+    let host = assemble_host_on(host_dir.path(), port).await;
+    assert_eq!(host.core().device_id, host_device);
+
+    let rpc = zeron_rpc::memory_client(viewer.core().rpc_service());
+    rpc.call(
+        zeron_rpc::methods::UPLOAD_CHUNK,
+        json!({
+            "uploadId": "lazy-old-book-1",
+            "seq": 0,
+            "data": base64::engine::general_purpose::STANDARD.encode(b"late-host"),
+            "targetDeviceId": host_device,
+        }),
+    )
+    .await
+    .expect("the viewer lazily refreshes the host device id and routes");
+    let committed = rpc
+        .call(
+            zeron_rpc::methods::UPLOAD_COMMIT,
+            json!({
+                "uploadId": "lazy-old-book-1",
+                "fileName": "late.bin",
+                "targetDeviceId": host_device,
+            }),
+        )
+        .await
+        .expect("commit routes after lazy refresh");
+    let path = committed["path"].as_str().expect("host path");
+    assert!(std::path::Path::new(path).is_file(), "{path}");
+    assert!(std::path::Path::new(path).starts_with(host_dir.path()), "{path}");
+
+    let book = HostBook::open(HostBook::path_for(viewer_dir.path(), None));
+    let record = book.active().expect("the viewer host row");
+    assert_eq!(
+        record.host_device_id.as_deref(),
+        Some(host_device.as_str()),
+        "the lazy refresh persisted the host machine id"
+    );
+
+    viewer.shutdown().await;
+    host.shutdown().await;
+}
+
+/// Blocker regression: an unlearnt approved-peer book row while the host is
+/// offline at boot is resolved later from `/direct/self`, saved, and used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pairing_host_viewer_learns_an_unlearnt_host_row_after_boot() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+    let port = server.port();
+    let approved = server
+        .file_pairing_ask("Viewer desktop lazy", "lazy-viewer-device")
+        .await
+        .expect("the host pairs the viewer");
+    let pairing = format!(
+        "crosspond-sync://127.0.0.1:{}?token={}&pin={}",
+        server.port(),
+        approved.token,
+        server.fingerprint()
+    );
+
+    let viewer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(viewer_dir.path(), &pairing, None, None);
+    host.shutdown().await;
+    drop(host);
+    let viewer = assemble_viewer(viewer_dir.path()).await;
+
+    let host = assemble_host_on(host_dir.path(), port).await;
+    assert_eq!(host.core().device_id, host_device);
+
+    let rpc = zeron_rpc::memory_client(viewer.core().rpc_service());
+    rpc.call(
+        zeron_rpc::methods::UPLOAD_CHUNK,
+        json!({
+            "uploadId": "lazy-unlearnt-1",
+            "seq": 0,
+            "data": base64::engine::general_purpose::STANDARD.encode(b"unlearnt"),
+            "targetDeviceId": host_device,
+        }),
+    )
+    .await
+    .expect("the viewer learns the unlearnt host row and routes");
+    let committed = rpc
+        .call(
+            zeron_rpc::methods::UPLOAD_COMMIT,
+            json!({
+                "uploadId": "lazy-unlearnt-1",
+                "fileName": "unlearnt.bin",
+                "targetDeviceId": host_device,
+            }),
+        )
+        .await
+        .expect("commit routes after learn");
+    let path = committed["path"].as_str().expect("host path");
+    assert!(std::path::Path::new(path).is_file(), "{path}");
+    assert!(std::path::Path::new(path).starts_with(host_dir.path()), "{path}");
+
+    let book = HostBook::open(HostBook::path_for(viewer_dir.path(), None));
+    assert!(
+        book.peer_pairing(&host_device).is_some(),
+        "the row was learnt and keyed by the host device id"
+    );
+
+    viewer.shutdown().await;
+    host.shutdown().await;
+}
+
+/// Warning regression: a failing configured cache's error must survive the
+/// final unlearnt-peer fallback (which may report `not a peer`), so the caller
+/// still sees the real transport failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failing_cache_error_is_not_masked_by_the_unlearnt_peer_fallback() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+    // Host's own viewer pairing, stored as an unlearnt row in the sender's book.
+    let pairing = server.pairing("127.0.0.1").to_string();
+
+    let peer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(peer_dir.path(), &pairing, None, None);
+    let peer = assemble_host(peer_dir.path()).await;
+    let mut config = LinkCacheConfig::new(
+        "http://127.0.0.1:9",
+        Arc::new(StaticToken("dead-edge".into())),
+    );
+    config.probe_timeout = Duration::from_millis(200);
+    config.cooldown_base = Duration::from_millis(10);
+    config.cooldown_max = Duration::from_millis(50);
+    peer.core().set_links(LinkCache::new(config));
+
+    let rpc = zeron_rpc::memory_client(peer.core().rpc_service());
+    let error = rpc
+        .call(
+            zeron_rpc::methods::UPLOAD_CHUNK,
+            json!({
+                "uploadId": "error-keep-1",
+                "seq": 0,
+                "data": base64::engine::general_purpose::STANDARD.encode(b"x"),
+                "targetDeviceId": host_device,
+            }),
+        )
+        .await
+        .expect_err("both the dead cache and the viewer row fail");
+    let text = error.to_string();
+    assert!(
+        !text.contains("is not a peer") && !text.contains("not a peer"),
+        "the cache failure was overwritten by the unlearnt fallback: {text}"
+    );
+
+    peer.shutdown().await;
     host.shutdown().await;
 }

@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -1147,7 +1147,12 @@ pub struct LinkCacheConfig {
     /// listener ignores the target segment, so this is what keeps a cache for
     /// host B from being used to route a call meant for another device C.
     /// `None` means the host id is unknown and the cache serves no target.
+    /// It can be learnt later through [`LinkCache::set_direct_device_id`].
     pub direct_device_id: Option<String>,
+    /// The pairing string a direct cache dials (a credential; never logged).
+    /// When the host id was unknown at boot (host offline, or an older book
+    /// row), the transport resolver uses this to refresh `/direct/self` later.
+    pub direct_pairing: Option<String>,
 }
 
 /// What proves the dialing device to the edge: this device's id, its
@@ -1204,6 +1209,7 @@ impl LinkCacheConfig {
             caller_proof: None,
             direct_tls: None,
             direct_device_id: None,
+            direct_pairing: None,
         }
     }
 }
@@ -1231,6 +1237,9 @@ struct DialState {
 /// so the next call re-dials.
 pub struct LinkCache {
     config: LinkCacheConfig,
+    /// The paired host id this direct cache currently serves; initialized
+    /// from the config and refreshed lazily when the host was unknown at boot.
+    direct_device_id: RwLock<Option<String>>,
     revoked: AtomicBool,
     links: Mutex<HashMap<String, Arc<DeviceLink>>>,
     /// A link was cached (or the cache went): wakes the idle sweeper.
@@ -1247,16 +1256,57 @@ impl Drop for LinkCache {
 }
 
 impl LinkCache {
+    /// Whether this is a direct paired-host cache (rather than an edge cache).
+    pub fn is_direct(&self) -> bool {
+        self.config.direct_tls.is_some()
+    }
+
+    /// The pairing string a direct cache dials, when the engine supplied one.
+    pub fn direct_pairing(&self) -> Option<String> {
+        self.config.direct_pairing.clone()
+    }
+
+    /// The paired host id this direct cache currently serves.
+    pub fn direct_device_id(&self) -> Option<String> {
+        self.direct_device_id
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Learn or refresh the paired host id a direct cache serves. Returns
+    /// whether the value changed.
+    pub fn set_direct_device_id(&self, device_id: &str) -> bool {
+        if self.config.direct_tls.is_none() {
+            return false;
+        }
+        let device = device_id.trim();
+        if device.is_empty() {
+            return false;
+        }
+        let mut slot = self
+            .direct_device_id
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.as_deref() == Some(device) {
+            return false;
+        }
+        *slot = Some(device.to_owned());
+        true
+    }
+
     /// Whether this cache can route a call addressed to `device_id`: an edge
     /// cache routes any device; a direct cache only the paired host it dials.
     pub fn serves_device(&self, device_id: &str) -> bool {
         self.config.direct_tls.is_none()
-            || self.config.direct_device_id.as_deref() == Some(device_id)
+            || self.direct_device_id().as_deref() == Some(device_id)
     }
 
     pub fn new(config: LinkCacheConfig) -> Arc<Self> {
+        let initial_direct_device_id = config.direct_device_id.clone();
         let cache = Arc::new(Self {
             config,
+            direct_device_id: RwLock::new(initial_direct_device_id),
             revoked: AtomicBool::new(false),
             links: Mutex::new(HashMap::new()),
             linked: Arc::new(tokio::sync::Notify::new()),

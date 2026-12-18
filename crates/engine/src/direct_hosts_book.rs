@@ -224,76 +224,104 @@ impl HostBook {
         Ok(changed)
     }
 
+    /// Run a read-modify-write against the current on-disk book under the
+    /// book's path lock, so identity learning and user operations (add,
+    /// remove, activate, seen) never lose each other's changes.
+    fn update_locked<R>(
+        &mut self,
+        update: impl FnOnce(&mut Self) -> std::io::Result<R>,
+    ) -> std::io::Result<R> {
+        let guard = book_lock(&self.path);
+        let _guard = guard.lock().unwrap_or_else(PoisonError::into_inner);
+        let stored = std::fs::read(&self.path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+            .unwrap_or_default();
+        let mut fresh = Self {
+            path: self.path.clone(),
+            stored,
+        };
+        let result = update(&mut fresh)?;
+        *self = fresh;
+        Ok(result)
+    }
+
     /// Add (or replace) a host by its address, and keep its row the one a
     /// screen already drew. A first host becomes the active one: a device
     /// with one host has nothing to choose.
     pub fn upsert(&mut self, host: PairedHostRecord) -> std::io::Result<()> {
-        match self
-            .stored
-            .hosts
-            .iter_mut()
-            .find(|existing| existing.id == host.id)
-        {
-            Some(existing) => {
-                // (The pairing may be the same string; the name and the
-                // platform may have been learnt since.)
-                existing.name = host.name;
-                existing.address = host.address;
-                existing.pairing = host.pairing;
-                if host.platform.is_some() {
-                    existing.platform = host.platform;
+        self.update_locked(|book| {
+            match book
+                .stored
+                .hosts
+                .iter_mut()
+                .find(|existing| existing.id == host.id)
+            {
+                Some(existing) => {
+                    // (The pairing may be the same string; the name and the
+                    // platform may have been learnt since.)
+                    existing.name = host.name;
+                    existing.address = host.address;
+                    existing.pairing = host.pairing;
+                    if host.platform.is_some() {
+                        existing.platform = host.platform;
+                    }
+                    if host.device_id.is_some() {
+                        existing.device_id = host.device_id;
+                    }
+                    if host.host_device_id.is_some() {
+                        existing.host_device_id = host.host_device_id;
+                    }
                 }
-                if host.device_id.is_some() {
-                    existing.device_id = host.device_id;
-                }
-                if host.host_device_id.is_some() {
-                    existing.host_device_id = host.host_device_id;
+                None => {
+                    let id = host.id.clone();
+                    book.stored.hosts.push(StoredHost {
+                        id: host.id,
+                        name: host.name,
+                        address: host.address,
+                        pairing: host.pairing,
+                        platform: host.platform,
+                        device_id: host.device_id,
+                        host_device_id: host.host_device_id,
+                        added_at: host.added_at,
+                        seen_at: host.seen_at,
+                    });
+                    if book.stored.active.is_none() {
+                        book.stored.active = Some(id);
+                    }
                 }
             }
-            None => {
-                let id = host.id.clone();
-                self.stored.hosts.push(StoredHost {
-                    id: host.id,
-                    name: host.name,
-                    address: host.address,
-                    pairing: host.pairing,
-                    platform: host.platform,
-                    device_id: host.device_id,
-                    host_device_id: host.host_device_id,
-                    added_at: host.added_at,
-                    seen_at: host.seen_at,
-                });
-                if self.stored.active.is_none() {
-                    self.stored.active = Some(id);
-                }
-            }
-        }
-        self.save()
+            book.save()
+        })
     }
 
     /// Forget one host. Removing the active one leaves the first remaining
     /// host active (or none).
     pub fn remove(&mut self, id: &str) -> std::io::Result<bool> {
-        let before = self.stored.hosts.len();
-        self.stored.hosts.retain(|host| host.id != id);
-        if self.stored.hosts.len() == before {
-            return Ok(false);
-        }
-        if self.stored.active.as_deref() == Some(id) {
-            self.stored.active = self.stored.hosts.first().map(|host| host.id.clone());
-        }
-        self.save()?;
-        Ok(true)
+        self.update_locked(|book| {
+            let before = book.stored.hosts.len();
+            book.stored.hosts.retain(|host| host.id != id);
+            if book.stored.hosts.len() == before {
+                return Ok(false);
+            }
+            if book.stored.active.as_deref() == Some(id) {
+                book.stored.active = book.stored.hosts.first().map(|host| host.id.clone());
+            }
+            book.save()?;
+            Ok(true)
+        })
     }
 
     /// Work with `id` from now on: the host the next connection dials.
     pub fn activate(&mut self, id: &str) -> std::io::Result<bool> {
-        if !self.stored.hosts.iter().any(|host| host.id == id) {
-            return Ok(false);
-        }
-        self.stored.active = Some(id.to_owned());
-        self.save()?;
-        Ok(true)
+        self.update_locked(|book| {
+            if !book.stored.hosts.iter().any(|host| host.id == id) {
+                return Ok(false);
+            }
+            book.stored.active = Some(id.to_owned());
+            book.save()?;
+            Ok(true)
+        })
     }
 
     /// The host was reached at `now`: its row says when it last was.
@@ -301,11 +329,13 @@ impl HostBook {
     /// can ever say "last reached" (nothing else dials a host on this
     /// device's behalf).
     pub fn mark_seen(&mut self, id: &str, now: u64) -> std::io::Result<()> {
-        let Some(host) = self.stored.hosts.iter_mut().find(|host| host.id == id) else {
-            return Ok(());
-        };
-        host.seen_at = Some(now);
-        self.save()
+        self.update_locked(|book| {
+            let Some(host) = book.stored.hosts.iter_mut().find(|host| host.id == id) else {
+                return Ok(());
+            };
+            host.seen_at = Some(now);
+            book.save()
+        })
     }
 
     fn save(&self) -> std::io::Result<()> {
@@ -584,5 +614,63 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp-"))
             .collect();
         assert!(leftovers.is_empty(), "no temp files left: {leftovers:?}");
+    }
+
+    #[test]
+    fn concurrent_learning_and_user_upserts_keep_both_changes() {
+        for _ in 0..12 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = HostBook::path_for(dir.path(), None);
+            let learned = pairing("learn.ts.net", 41001);
+            let added = pairing("added.ts.net", 41002);
+            let mut book = HostBook::open(path.clone());
+            book.upsert(record_for(&learned, None, None, 1)).unwrap();
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let learner = {
+                let (path, learned, barrier) = (path.clone(), learned.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    HostBook::learn_identity_at(
+                        &path,
+                        &learned.to_string(),
+                        "device-learned",
+                        Some("host-learned"),
+                    )
+                    .unwrap();
+                })
+            };
+            let adder = {
+                let (path, added, barrier) = (path.clone(), added.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let mut book = HostBook::open(path);
+                    book.upsert(record_for(&added, Some("Added".into()), None, 2))
+                        .unwrap();
+                })
+            };
+            learner.join().unwrap();
+            adder.join().unwrap();
+            let final_book = HostBook::open(path);
+            let learned_row = final_book
+                .hosts()
+                .into_iter()
+                .find(|host| host.pairing == learned.to_string())
+                .expect("learned row survived");
+            assert_eq!(
+                learned_row.device_id.as_deref(),
+                Some("device-learned")
+            );
+            assert_eq!(
+                learned_row.host_device_id.as_deref(),
+                Some("host-learned")
+            );
+            assert!(
+                final_book
+                    .hosts()
+                    .iter()
+                    .any(|host| host.pairing == added.to_string()),
+                "concurrent upsert survived identity learning"
+            );
+        }
     }
 }

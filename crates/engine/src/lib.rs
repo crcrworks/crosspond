@@ -2508,6 +2508,7 @@ impl Engine {
                 zeron_rpc::LinkCacheConfig::new(edge.url.clone(), edge.token_source());
             link_config.direct_tls = edge.direct_tls();
             link_config.direct_device_id = paired_host_device;
+            link_config.direct_pairing = pairing_host.clone();
             if edge_remote {
                 // Registry-dark dial gate: devices with no recent presence
                 // fail fast with zero dials; presence returning un-parks them

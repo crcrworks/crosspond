@@ -187,6 +187,17 @@ impl PeerLinks {
         }))
     }
 
+    /// Persist an identity learnt outside this peer dialer (for example the
+    /// direct cache's lazy `/direct/self` refresh).
+    pub(crate) fn record_identity(
+        &self,
+        pairing: &str,
+        device_id: &str,
+        host_device_id: Option<&str>,
+    ) {
+        self.learn_identity(pairing, device_id, host_device_id);
+    }
+
     /// Dial one pairing string and prove which engine answered on it.
     async fn dial_pairing(
         &self,

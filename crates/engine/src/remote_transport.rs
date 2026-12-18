@@ -101,6 +101,48 @@ pub(crate) struct RemoteClient {
     pub transport: RemoteTransport,
 }
 
+/// Resolve a direct paired-host cache's host device id when it was unknown
+/// at boot (host offline, or an older HostBook row with `device_id="host"`
+/// and no `host_device_id`). Prefer the book's learnt id, then refresh from
+/// the pinned authenticated `/direct/self` and persist the result.
+async fn refresh_direct_device_id(
+    links: &Arc<LinkCache>,
+    peers: Option<&Arc<PeerLinks>>,
+) -> Option<String> {
+    if !links.is_direct() {
+        return None;
+    }
+    let pairing = links.direct_pairing()?;
+    if let Some(peers) = peers {
+        let book = peers.book();
+        if let Some(host) = book.hosts().into_iter().find(|host| host.pairing == pairing)
+            && let Some(device) = host.host_device_id.or_else(|| {
+                host.device_id.filter(|id| {
+                    id != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID
+                })
+            })
+        {
+            links.set_direct_device_id(&device);
+            return Some(device);
+        }
+    }
+    let parsed = zeron_sync::direct::Pairing::parse(&pairing).ok()?;
+    let identity = crate::direct_hosts::direct_self(&parsed).await?;
+    let host_device = identity.host_device_id.clone().or_else(|| {
+        (identity.device_id != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID)
+            .then(|| identity.device_id.clone())
+    })?;
+    links.set_direct_device_id(&host_device);
+    if let Some(peers) = peers {
+        peers.record_identity(&pairing, &identity.device_id, Some(&host_device));
+    }
+    tracing::info!(
+        device = %host_device,
+        "direct cache: learnt paired host device id"
+    );
+    Some(host_device)
+}
+
 pub(crate) async fn resolve_remote_client(
     target: &str,
     links: Option<Arc<LinkCache>>,
@@ -109,7 +151,8 @@ pub(crate) async fn resolve_remote_client(
     let mut failure: Option<(TransportKind, RpcError)> = None;
 
     // 1. Exact peer row: routing decisions use the exact device id.
-    if let Some(peers) = peers.as_ref().filter(|links| links.has_peer(target)) {
+    let tried_exact_peer = peers.as_ref().is_some_and(|links| links.has_peer(target));
+    if tried_exact_peer && let Some(peers) = peers.as_ref() {
         match peers.client(target).await {
             Ok(client) => {
                 return Ok(RemoteClient {
@@ -121,23 +164,33 @@ pub(crate) async fn resolve_remote_client(
         }
     }
 
-    // 2. The configured cache, only if it serves this target. A direct
-    // paired-host cache refuses other device ids instead of misrouting.
-    if let Some(links) = links.as_ref().filter(|links| links.serves_device(target)) {
-        match links.client(target).await {
-            Ok(client) => {
-                return Ok(RemoteClient {
-                    client,
-                    transport: RemoteTransport::LinkCache(links.clone()),
-                });
+    // 2. The configured cache. A direct paired-host cache may not know its
+    // host id yet (offline at boot / old book row): refresh it lazily before
+    // deciding whether it serves this target.
+    if let Some(links) = links.as_ref() {
+        if links.is_direct() && !links.serves_device(target) {
+            let _ = refresh_direct_device_id(links, peers.as_ref()).await;
+        }
+        if links.serves_device(target) {
+            match links.client(target).await {
+                Ok(client) => {
+                    return Ok(RemoteClient {
+                        client,
+                        transport: RemoteTransport::LinkCache(links.clone()),
+                    });
+                }
+                Err(error) => failure = Some((TransportKind::LinkCache, error)),
             }
-            Err(error) => failure = Some((TransportKind::LinkCache, error)),
         }
     }
 
     // 3. Final fallback: unlearnt book rows, verified against the target id
-    // through the pinned /direct/self identity.
-    if let Some(peers) = peers.as_ref().filter(|links| links.has_unlearnt()) {
+    // through the pinned /direct/self identity. An exact peer row was already
+    // tried in step 1: never dial it a second time, and never let this
+    // fallback's "not a peer" mask a real cache/transport failure from step 2.
+    if !tried_exact_peer
+        && let Some(peers) = peers.as_ref().filter(|links| links.has_unlearnt())
+    {
         match peers.client_learning(target).await {
             Ok(client) => {
                 return Ok(RemoteClient {
@@ -145,7 +198,11 @@ pub(crate) async fn resolve_remote_client(
                     transport: RemoteTransport::PeerLinks(peers.clone()),
                 });
             }
-            Err(error) => failure = Some((TransportKind::PeerLinks, error)),
+            Err(error) => {
+                if failure.is_none() {
+                    failure = Some((TransportKind::PeerLinks, error));
+                }
+            }
         }
     }
 
