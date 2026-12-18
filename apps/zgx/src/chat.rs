@@ -1284,6 +1284,9 @@ struct Open {
     /// The session as last published, to republish the transcript when its
     /// turn starts or ends (the prompt's working line follows it).
     session_seen: Json,
+    /// The last user prompt id when its running turn ended or was interrupted,
+    /// so `SEND_GRACE_SECONDS` does not revert it to "sending".
+    stopped_prompt: Option<String>,
     /// A question's answers so far, page by page, for the request asked.
     answers: Vec<(String, Vec<String>)>,
     answering: Option<String>,
@@ -1508,9 +1511,15 @@ pub fn install(_cx: &mut WindowContext, host: &ScriptHost) {
             sent.map(|_| Value::Nil).map_err(String::from)
         } }
     });
-    host.async_action("chat.interrupt", move |id| async move {
-        command(&text(&id), json!({ "kind": "interrupt" })).await?;
-        Ok(Value::Nil)
+    let pick = which.clone();
+    host.async_action("chat.interrupt", move |id| {
+        let v = pick(&id);
+        let chat_id = text(&id);
+        async move {
+            command(&chat_id, json!({ "kind": "interrupt" })).await?;
+            v.mark_stopped(&chat_id);
+            Ok(Value::Nil)
+        }
     });
     // A background process of the chat's stopped, on its host (the shipping
     // app's `stop_background_task`): whether it's stopping.
@@ -1687,18 +1696,12 @@ impl Chats {
             me.publish_views();
             // A turn starting or ending: the newest prompt's line follows.
             for view in me.views() {
-                let changed = {
-                    let mut slot = view.open.borrow_mut();
-                    let Some(open) = slot.as_mut() else { continue };
-                    let now = me.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
-                    let changed = now["status"] != open.session_seen["status"]
-                        || now["startedAt"] != open.session_seen["startedAt"];
-                    open.session_seen = now;
-                    changed
+                let now = {
+                    let slot = view.open.borrow();
+                    let Some(open) = slot.as_ref() else { continue };
+                    me.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null)
                 };
-                if changed {
-                    view.publish_messages();
-                }
+                view.follow_session(now);
             }
         }));
         // The bots, by id: a chat's row names one, and how a message sent
@@ -3112,10 +3115,7 @@ impl View {
             if let Some(view) = weak.upgrade()
                 && view.generation.get() == generation
             {
-                if let Some(open) = view.open.borrow_mut().as_mut() {
-                    open.queue = item["items"].as_array().cloned().unwrap_or_default();
-                }
-                view.publish_session();
+                view.follow_queue(item["items"].as_array().cloned().unwrap_or_default());
             }
         });
         // (An engine from before it ends the watch at once: nothing waits, as before.)
@@ -3127,6 +3127,7 @@ impl View {
                 if let Some(open) = view.open.borrow_mut().as_mut() {
                     open.waiting = item["items"].as_array().cloned().unwrap_or_default();
                 }
+                view.publish_messages();
                 view.publish_session();
             }
         });
@@ -3282,17 +3283,88 @@ impl View {
         }
     }
 
-    /// Prompts sent from here that the transcript now has: the engine's copy
-    /// shows from now on, so this device's own goes (both would be two rows
-    /// with one id, which the transcript's list can't show).
-    fn drop_arrived_prompts(&self, open: &Open) {
-        let ids: std::collections::HashSet<&str> = open.entries.iter().map(|e| &*e.id).collect();
+    /// Prompts sent from here that the transcript or paused queue now has:
+    /// the engine's copy shows from now on, so this device's own goes (both
+    /// would be two rows with one id, which the transcript's list can't show,
+    /// and a message cancelled by Stop into the queue is no longer sending).
+    fn drop_arrived_prompts(&self, open: &Open) -> bool {
+        let ids: std::collections::HashSet<&str> = open
+            .entries
+            .iter()
+            .map(|e| &*e.id)
+            .chain(open.queue.iter().filter_map(|q| q["id"].as_str()))
+            .collect();
         let mut pending = self.pending.borrow_mut();
-        if let Some(prompts) = pending.get_mut(&open.id) {
-            prompts.retain(|p| !ids.contains(p.id.as_str()));
-            if prompts.is_empty() {
-                pending.remove(&open.id);
+        let Some(prompts) = pending.get_mut(&open.id) else {
+            return false;
+        };
+        let before = prompts.len();
+        prompts.retain(|p| !ids.contains(p.id.as_str()));
+        let changed = prompts.len() != before;
+        if prompts.is_empty() {
+            pending.remove(&open.id);
+        }
+        changed
+    }
+
+    fn follow_queue(&self, items: Vec<Json>) {
+        let dropped = {
+            let mut slot = self.open.borrow_mut();
+            let Some(open) = slot.as_mut() else { return };
+            open.queue = items;
+            self.drop_arrived_prompts(open)
+        };
+        if dropped {
+            self.publish_messages();
+        }
+        self.publish_session();
+    }
+
+    fn follow_session(&self, now: Json) {
+        let changed = {
+            let mut slot = self.open.borrow_mut();
+            let Some(open) = slot.as_mut() else { return };
+            let was_live = matches!(
+                open.session_seen["status"].as_str(),
+                Some("working" | "awaitingInput")
+            );
+            let now_live = matches!(
+                now["status"].as_str(),
+                Some("working" | "awaitingInput")
+            );
+            if was_live
+                && !now_live
+                && let Some(last) = open.entries.last()
+                && last["role"].as_str() == Some("user")
+            {
+                open.stopped_prompt = last["id"].as_str().map(str::to_owned);
+            } else if now_live {
+                open.stopped_prompt = None;
             }
+            let changed = now["status"] != open.session_seen["status"]
+                || now["startedAt"] != open.session_seen["startedAt"];
+            open.session_seen = now;
+            changed
+        };
+        if changed {
+            self.publish_messages();
+        }
+    }
+
+    fn mark_stopped(&self, chat_id: &str) {
+        let marked = {
+            let mut slot = self.open.borrow_mut();
+            let Some(open) = slot.as_mut().filter(|o| o.id == chat_id) else {
+                return;
+            };
+            let Some(last) = open.entries.last().filter(|e| e["role"].as_str() == Some("user")) else {
+                return;
+            };
+            open.stopped_prompt = last["id"].as_str().map(str::to_owned);
+            open.stopped_prompt.is_some()
+        };
+        if marked {
+            self.publish_messages();
         }
     }
 
@@ -3527,7 +3599,8 @@ impl View {
                 let session = chats.sessions.borrow().get(&open.id).cloned().unwrap_or(Json::Null);
                 let turn = seconds(&session["startedAt"]).map(|t| t as f64);
                 let running = chats.running(&open.id);
-                let fresh = now_seconds() as f64 - sent < SEND_GRACE_SECONDS;
+                let stopped = open.stopped_prompt.as_deref() == last["id"].as_str();
+                let fresh = !stopped && now_seconds() as f64 - sent < SEND_GRACE_SECONDS;
                 // Still on its way as the engine says (a Cloud machine coming
                 // up for it can take longer than the grace).
                 let awaited = open.waiting.iter().any(|w| {
