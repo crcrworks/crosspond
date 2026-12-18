@@ -1063,9 +1063,9 @@ public protocol CoreClientProtocol: AnyObject, Sendable {
     func botLedgerScope(botId: String)  -> BotLedgerScope?
     
     /**
-     * The account's persistent bots, registry order (archived included: their
-     * conversation keeps working). Handle `bot_id` and `is_bot_conversation`
-     * on rows to group the sidebar.
+     * The account's persistent bots, in the desktop sidebar's shared order
+     * (archived included: their conversation keeps working). Handle `bot_id`
+     * and `is_bot_conversation` on rows to group the sidebar.
      */
     func bots()  -> [BotSummary]
     
@@ -1690,9 +1690,9 @@ open func botLedgerScope(botId: String) -> BotLedgerScope?  {
 }
     
     /**
-     * The account's persistent bots, registry order (archived included: their
-     * conversation keeps working). Handle `bot_id` and `is_bot_conversation`
-     * on rows to group the sidebar.
+     * The account's persistent bots, in the desktop sidebar's shared order
+     * (archived included: their conversation keeps working). Handle `bot_id`
+     * and `is_bot_conversation` on rows to group the sidebar.
      */
 open func bots() -> [BotSummary]  {
     return try!  FfiConverterSequenceTypeBotSummary.lift(try! rustCall() {
@@ -17192,8 +17192,9 @@ public struct WorkspaceSnapshot: Equatable, Hashable {
     public var archived: [SessionRow]
     public var devices: [DeviceView]
     /**
-     * The account's persistent bots (registry order): who the app lists, and
-     * the `@handle` each answers to.
+     * The account's persistent bots, in the desktop sidebar's shared order
+     * (manual order, then registry order): who the app lists, and the
+     * `@handle` each answers to.
      */
     public var bots: [BotSummary]
 
@@ -17213,8 +17214,9 @@ public struct WorkspaceSnapshot: Equatable, Hashable {
          * Active sessions without a project.
          */projectless: [SessionRow], pullRequests: PullRequestGroups, archived: [SessionRow], devices: [DeviceView], 
         /**
-         * The account's persistent bots (registry order): who the app lists, and
-         * the `@handle` each answers to.
+         * The account's persistent bots, in the desktop sidebar's shared order
+         * (manual order, then registry order): who the app lists, and the
+         * `@handle` each answers to.
          */bots: [BotSummary]) {
         self.revision = revision
         self.computedAtMs = computedAtMs
@@ -25468,7 +25470,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_zeron_mobile_checksum_method_coreclient_bot_ledger_scope() != 17598) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_zeron_mobile_checksum_method_coreclient_bots() != 5161) {
+    if (uniffi_zeron_mobile_checksum_method_coreclient_bots() != 32873) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_zeron_mobile_checksum_method_coreclient_child_sessions() != 10159) {
