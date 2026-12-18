@@ -88,7 +88,7 @@ return function(props: Props): Node
 			end,
 			w_full = true,
 			wrap = true,
-			lines = 4,
+			lines = 6,
 			text_size = "$font.size.sm",
 			line_height = "$font.line.sm",
 			color = "$text.secondary",

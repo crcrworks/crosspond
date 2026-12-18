@@ -31,7 +31,9 @@ const CONTEXT_MESSAGE_CHARS: usize = 300;
 /// The title is the sidebar's short label: keep it tight even when a model
 /// ignores the instruction (the fuller context goes in the summary).
 const MAX_TITLE_CHARS: usize = 24;
-/// A hard ceiling for the 1-2 sentence summary.
+/// A hard ceiling for the 1-2 sentence summary. Stored in full; the
+/// sidebar hover card shows it over 6 lines (`ds/session_card.luau`), so a
+/// summary of this size is not clipped there.
 const MAX_SUMMARY_CHARS: usize = 280;
 
 struct Inner {
@@ -226,7 +228,12 @@ impl TitleGenerator {
             (TitleTarget::Name, None) => {
                 // Fallback so a chat is always named even if the model run
                 // produced nothing; rename_chat_auto keeps it replaceable.
-                (Some(fallback_title(prompt)), true, None)
+                // An empty prompt yields no fallback: writing "" would name
+                // the chat empty (and rename its worktree branch for nothing).
+                let Some(title) = fallback_name_title(prompt) else {
+                    return Ok(false);
+                };
+                (Some(title), true, None)
             }
             (TitleTarget::Rewrite { current, .. }, Some(output)) => {
                 let changed = !output.title.is_empty() && !same_title(&output.title, current);
@@ -640,6 +647,14 @@ fn fallback_title(prompt: &str) -> String {
         .to_owned()
 }
 
+/// The first-naming fallback title for `prompt`, or `None` when the prompt
+/// carries no words to name the chat from (an empty/whitespace prompt):
+/// the caller must write nothing then, never an empty title.
+fn fallback_name_title(prompt: &str) -> Option<String> {
+    let title = fallback_title(prompt);
+    (!title.is_empty()).then_some(title)
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ConversationContext {
     /// First user message in the transcript, used to recognise a fallback title.
@@ -780,7 +795,10 @@ fn parse_title_output(raw: &str) -> Option<TitleOutput> {
     }
     // A JSON object that decoded to nothing useful (or not at all) is not a
     // plain title: leave it to retry/fallback instead of naming the chat "{}".
-    if raw.trim_start().starts_with('{') {
+    // The same goes for malformed fenced JSON ("```json" would otherwise
+    // become the title) and prose-prefixed malformed JSON containing '{':
+    // both are a failed JSON attempt, not a plain title line.
+    if raw.trim_start().starts_with("```") || raw.contains('{') {
         return None;
     }
     let title = clean_title(raw);
@@ -1217,6 +1235,12 @@ mod tests {
         // Empty or useless output stays none so the retry/fallback runs.
         assert!(parse_title_output("   ").is_none());
         assert!(parse_title_output("{}").is_none());
+        // Malformed JSON — fenced or prose-prefixed — is a failed JSON
+        // attempt, not a plain title ("```json" must never become a title).
+        assert!(parse_title_output("```json\n{\"title\": }\n```").is_none());
+        assert!(parse_title_output("```json\nnot json\n```").is_none());
+        assert!(parse_title_output("Here is the title: {\"title\": }").is_none());
+        assert!(parse_title_output("Sure! {not valid json}").is_none());
         let capped = parse_title_output(&format!(
             "{{\"title\": \"T\", \"summary\": \"{}\"}}",
             "x".repeat(MAX_SUMMARY_CHARS + 50)
@@ -1236,6 +1260,13 @@ mod tests {
             "これは とても 長い 日本語 の メッセージ で"
         );
         assert!(fallback_title("   ").is_empty());
+    // The Name fallback path writes nothing at all for an empty prompt.
+    assert_eq!(fallback_name_title(""), None);
+    assert_eq!(fallback_name_title("   \n\t "), None);
+    assert_eq!(
+        fallback_name_title("fix the login flow"),
+        Some("fix the login flow".to_owned())
+    );
         assert!(fallback_title(&"x".repeat(100)).chars().count() <= MAX_TITLE_CHARS);
         assert!(same_title("Fix Login Flow", " fix  login flow. "));
         assert!(!same_title("Fix Login Flow", "Add Dark Mode"));
