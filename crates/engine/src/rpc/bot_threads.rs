@@ -523,6 +523,20 @@ impl EngineRpc {
             ),
             None => None,
         };
+        // If the parent conversation itself stands in a linked worktree of the
+        // project it hands on, a new thread must not inherit that tree: it is
+        // the parent's desk, not this thread's. Start from the project's source
+        // path so the supervisor cuts this thread its own worktree. An explicit
+        // `worktree` above is the one case that intentionally attaches to an
+        // existing checkout to continue its branch.
+        let parent_in_project_worktree = parent.cwd.as_deref().is_some_and(|cwd| {
+            inherited.as_ref().is_some_and(|space| {
+                crate::workspace_host::linked_worktree_root(std::path::Path::new(cwd))
+                    .is_some_and(|root| {
+                        same_file::is_same_file(&root, &space.path).unwrap_or(false)
+                    })
+            })
+        });
         let child_cwd = match &attached {
             // The existing checkout, exactly as the caller named it.
             Some(path) => Some(path.clone()),
@@ -530,6 +544,9 @@ impl EngineRpc {
                 // The project's own folder, exactly as a chat of that project is
                 // made (the host's checkout for it).
                 Some(space) => Some(space.path.clone()),
+                None if parent_in_project_worktree => inherited
+                    .as_ref()
+                    .map(|space| space.path.clone()),
                 // A thread that runs as a subbot more specific than the bot's
                 // `worker` works in the subbot's home (ADR 0046): its own folder,
                 // its own identity files, its own memory. It inherits a checkout

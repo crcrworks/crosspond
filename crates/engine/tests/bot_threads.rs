@@ -1754,6 +1754,126 @@ async fn a_thread_in_a_linked_project_runs_in_its_checkout() {
     rig.core.shutdown().await;
 }
 
+/// Issue #828: project threads get their own worktree even when every
+/// adjective-noun branch already exists, and concurrent threads in the same
+/// project never share one working tree.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn project_threads_get_distinct_worktrees_when_the_name_pool_is_exhausted() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rig = Rig::new(dir.path());
+    let chat_id = rig.bot("ada").await;
+    let project = dir.path().join("pond");
+    std::fs::create_dir_all(&project).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    git(&["init", "-b", "main"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(project.join("README.md"), "hello\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "init"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    for adjective in [
+        "swift", "calm", "bright", "bold", "keen", "brave", "clever", "lucky", "quiet", "warm",
+        "cool", "sharp", "gentle", "vivid", "amber", "cobalt",
+    ] {
+        for noun in [
+            "otter", "harbor", "falcon", "cedar", "meadow", "zeron", "delta", "ember", "lynx",
+            "maple", "onyx", "quartz", "raven", "summit", "willow", "aspen",
+        ] {
+            let branch = format!("refs/heads/zeron/{adjective}-{noun}");
+            git(&["update-ref", &branch, &head]);
+        }
+    }
+    let project_path = project.to_string_lossy().into_owned();
+    rig.space("pond-space", "pond", &project_path).await;
+    rig.rpc(
+        methods::LINK_BOT_PROJECT,
+        json!({ "botId": "ada", "project": "pond" }),
+    )
+    .await
+    .expect("link the project");
+    let worktrees = dir.path().join("worktrees");
+    rig.rpc(
+        methods::SET_WORKTREE_SETTINGS,
+        json!({ "useCustomDirectory": true, "customDirectory": worktrees }),
+    )
+    .await
+    .expect("choose the worktree directory");
+
+    let first = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "first concurrent task", "project": "pond" }),
+        )
+        .await
+        .expect("first thread");
+    let second = rig
+        .rpc(
+            methods::SPAWN_BOT_THREAD,
+            json!({ "botId": "ada", "brief": "second concurrent task", "project": "pond" }),
+        )
+        .await
+        .expect("second thread");
+    let first_child = first["childChatId"].as_str().unwrap().to_string();
+    let second_child = second["childChatId"].as_str().unwrap().to_string();
+    rig.wait_for("both threads ran", |rig| {
+        rig.thread_runs("first concurrent task") == 1
+            && rig.thread_runs("second concurrent task") == 1
+    })
+    .await;
+
+    let first_row = rig
+        .core
+        .workspace
+        .chat(&first_child)
+        .unwrap()
+        .expect("first child chat");
+    let second_row = rig
+        .core
+        .workspace
+        .chat(&second_child)
+        .unwrap()
+        .expect("second child chat");
+    let first_cwd = first_row.cwd.clone().expect("first folder");
+    let second_cwd = second_row.cwd.clone().expect("second folder");
+    assert_ne!(first_cwd, project_path, "first thread left the shared checkout");
+    assert_ne!(second_cwd, project_path, "second thread left the shared checkout");
+    assert_ne!(first_cwd, second_cwd, "threads never share a working tree");
+    assert_ne!(first_row.branch, second_row.branch, "each thread has its own branch");
+    let canonical_worktrees = std::fs::canonicalize(&worktrees).unwrap();
+    for cwd in [&first_cwd, &second_cwd] {
+        assert!(
+            std::fs::canonicalize(cwd)
+                .unwrap()
+                .starts_with(&canonical_worktrees),
+            "{cwd}"
+        );
+    }
+    assert_eq!(
+        git(&["branch", "--show-current"]),
+        "main",
+        "the shared checkout stays on main"
+    );
+    assert_eq!(git(&["status", "--porcelain"]), "", "the shared checkout stays clean");
+    assert_eq!(rig.threads(&chat_id).await.len(), 2);
+    rig.core.shutdown().await;
+}
+
 /// A repository with no commits has an unborn `HEAD`, so it cannot cut a
 /// worktree (`git: fatal: invalid reference: HEAD`). That is no reason to lose
 /// a bot thread's first message: the run works in the project's own folder and

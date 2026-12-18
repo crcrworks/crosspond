@@ -5819,6 +5819,21 @@ async fn a_task_in_a_git_project_works_in_its_threads_worktree_not_the_clone() {
     std::fs::write(clone.join("README.md"), "hello\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-m", "init"]);
+    // Issue #828: occupy every adjective-noun worktree branch, as a long-lived
+    // repository does. The task must still get its own suffixed worktree.
+    let head = git(&["rev-parse", "HEAD"]);
+    for adjective in [
+        "swift", "calm", "bright", "bold", "keen", "brave", "clever", "lucky", "quiet", "warm",
+        "cool", "sharp", "gentle", "vivid", "amber", "cobalt",
+    ] {
+        for noun in [
+            "otter", "harbor", "falcon", "cedar", "meadow", "zeron", "delta", "ember", "lynx",
+            "maple", "onyx", "quartz", "raven", "summit", "willow", "aspen",
+        ] {
+            let branch = format!("refs/heads/zeron/{adjective}-{noun}");
+            git(&["update-ref", &branch, &head]);
+        }
+    }
     let clone_path = clone.to_string_lossy().into_owned();
     rig.rpc(
         methods::MUTATE,
