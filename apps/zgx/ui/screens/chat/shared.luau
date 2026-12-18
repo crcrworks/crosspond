@@ -319,6 +319,28 @@ function M.show(key: string)
 	end)
 end
 
+-- Whether chat `key` has a draft: the one out now if it is shown (read by
+-- its edits, not copied whole), else the one put away for it — by the same
+-- marks `show` puts a draft away by (its words, what it carries, the
+-- options chosen in it, or the message it answers; issue #800). What the
+-- sidebar's bot rows ask for the chat their `+` would open, so a draft
+-- waiting there shows on the `+` before it is opened. Read as it changes:
+-- a keystroke in the chat shown, or a draft put away or taken out, is
+-- what every caller follows.
+function M.has_draft(key: string): boolean
+	if here:get() == key then
+		return M.text:len() > 0 or #M.cargo:get() > 0 or next(M.chosen:get()) ~= nil or M.reply:get() ~= nil
+	end
+	local d = kept:get()[key]
+	if type(d) ~= "table" then
+		return false
+	end
+	return (type(d.text) == "string" and d.text ~= "")
+		or (type(d.cargo) == "table" and #d.cargo > 0)
+		or (type(d.chosen) == "table" and next(d.chosen) ~= nil)
+		or d.reply ~= nil
+end
+
 -- What was typed and carried, taken for sending (the composer cleared).
 -- Inline atomic chips are encoded into their canonical links before quote
 -- expansion so atom offsets match the raw draft text; `raw` and `atoms` are

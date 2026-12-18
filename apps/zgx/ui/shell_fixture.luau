@@ -1103,6 +1103,47 @@ ui.command {
 		publish()
 	end,
 }
+-- A draft put away in Umi's empty chat (issue #800): typed there, then
+-- left for another chat, as the composer's drafts are kept
+-- (screens/chat/shared's `show`): the `+` on Umi's row would reopen that
+-- chat, draft and all.
+ui.command {
+	id = "fixture.bot_empty_chat_draft",
+	title = "Fixture: a draft put away in Umi's empty chat",
+	run = function()
+		local shared = require("@app/screens/chat/shared")
+		shared.show("bot-umi-empty")
+		shared.text:set("a draft for later")
+		shared.show("")
+	end,
+}
+-- The same draft, taken out and cleared (issue #800): the empty chat is
+-- left with nothing in it, as sending its draft or deleting its words
+-- would leave it.
+ui.command {
+	id = "fixture.bot_empty_chat_draft_clear",
+	title = "Fixture: Umi's empty chat draft cleared",
+	run = function()
+		local shared = require("@app/screens/chat/shared")
+		shared.show("bot-umi-empty")
+		shared.text:set("")
+		shared.cargo:set({})
+		shared.chosen:set({})
+		shared.reply:set(nil)
+		shared.show("")
+	end,
+}
+-- Umi's empty chat showing with its draft out (issue #800): typed in it
+-- and not yet left, so nothing is put away anywhere.
+ui.command {
+	id = "fixture.bot_empty_chat_draft_showing",
+	title = "Fixture: Umi's empty chat showing, draft out",
+	run = function()
+		local shared = require("@app/screens/chat/shared")
+		shared.show("bot-umi-empty")
+		shared.text:set("being typed")
+	end,
+}
 -- Another device's empty, archived chat under Umi (issue #605): the Settings
 -- bot's shape — one bot id on two devices — where the other device's chat
 -- must never be the one this device's `+` opens. Umi's row here is on "mac";

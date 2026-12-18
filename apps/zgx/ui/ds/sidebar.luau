@@ -330,6 +330,9 @@ export type Props = {
 	-- row) and one of them opened. With neither, a bot's row is its own and
 	-- nothing hangs under it. (Threads are never rows here: issue #211.)
 	on_new_bot_chat: ((bot: any) -> ())?,
+	-- (Whether the chat a bot's `+` would open already has a draft in it
+	-- (issue #800): the dot over that `+`'s top-right corner.)
+	bot_new_chat_draft: ((bot: any) -> boolean)?,
 	on_bot_chat: ((chat: any) -> ())?,
 	-- A bot's own row's menu, on a secondary click (issue #224): its entries
 	-- (ds/context_menu's), nil for none. Its chats under it take `menu`, the
@@ -571,6 +574,11 @@ local function BotsSection(
 			on_new_chat = if props.on_new_bot_chat
 				then function()
 					(props.on_new_bot_chat :: any)(cur())
+				end
+				else nil,
+			new_chat_draft = if props.bot_new_chat_draft
+				then function(): boolean
+					return (props.bot_new_chat_draft :: any)(cur())
 				end
 				else nil,
 			on_chat = props.on_bot_chat,

@@ -116,6 +116,10 @@ export type Props = {
 	compact: boolean?,
 	-- (One more chat with this bot: the `+` at the row's end, issue #180.)
 	on_new_chat: (() -> ())?,
+	-- (Whether the chat `+` would open already has a draft in it (issue
+	-- #800): a dot at the `+`'s top-right corner says so, out of the flow,
+	-- so the `+` never moves for it.)
+	new_chat_draft: (() -> boolean)?,
 }
 
 -- One chat the person talks to a bot in (issue #180): its own title, state and
@@ -151,6 +155,9 @@ export type BranchProps = {
 	on_click: (() -> ())?,
 	compact: boolean?,
 	on_new_chat: (() -> ())?,
+	-- (Whether the chat `+` would open already has a draft in it (issue
+	-- #800): the dot on the `+`, as `Props.new_chat_draft`.)
+	new_chat_draft: (() -> boolean)?,
 	-- (A chat of it opened: the chat's own conversation.)
 	on_chat: ((chat: Chat) -> ())?,
 	-- (A chat of it archived from its corner, as a session row's archive is:
@@ -264,16 +271,37 @@ function M.BotRow(props: Props): Node
 				-- every mark of a row's end shares (issue #222).)
 				if compact or props.on_new_chat == nil
 					then nil
-					else IconButton.IconButton {
-						icon = "plus",
-						label = locale.t("ds.bot_row.new_chat"),
-						tooltip = locale.s("ds.bot_row.new_chat"),
-						size = "sm",
-						tone = "quiet",
-						id = `bot-new-chat-{bot().id}`,
-						on_click = function()
-							(props.on_new_chat :: any)()
-						end,
+					else ui.div {
+						shrink = 0,
+						relative = true,
+						IconButton.IconButton {
+							icon = "plus",
+							label = locale.t("ds.bot_row.new_chat"),
+							tooltip = locale.s("ds.bot_row.new_chat"),
+							size = "sm",
+							tone = "quiet",
+							id = `bot-new-chat-{bot().id}`,
+							on_click = function()
+								(props.on_new_chat :: any)()
+							end,
+						},
+						-- (A draft waits in the chat `+` would open (issue #800):
+						-- a small round dot over the `+`'s top-right corner, out
+						-- of the flow so the row's measures never move for it.)
+						ui.show(function(): boolean
+							return props.new_chat_draft ~= nil and (props.new_chat_draft :: () -> boolean)()
+						end, ui.div {
+							id = `bot-new-chat-draft-{bot().id}`,
+							class = "bot-new-chat-draft-dot",
+							absolute = true,
+							top = 1,
+							right = 1,
+							w = 6,
+							h = 6,
+							rounded = "$radius.full",
+							bg = "$accent",
+							pointer_events = "none",
+						}),
 					},
 			},
 		},
@@ -691,6 +719,7 @@ function M.BotBranch(props: BranchProps): Node
 		on_click = props.on_click,
 		compact = compact,
 		on_new_chat = props.on_new_chat,
+		new_chat_draft = props.new_chat_draft,
 	}
 	-- (The bot's own menu on a secondary click, as a session row's: opened on
 	-- the row it is about, at the pointer, issue #224.)
