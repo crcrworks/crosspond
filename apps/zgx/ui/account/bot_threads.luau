@@ -74,6 +74,16 @@ local collaborations = ui.state("bot_collaborations", {} :: { [string]: { Thread
 -- table, since nothing drawn reads it (the rows published do).
 local asked: { [string]: string } = {}
 local asked_collaborations: { [string]: string } = {}
+-- Which read each chat last started, so a slow answer for an older stamp
+-- cannot overwrite a newer one (a remote read can land after a retry).
+local reads: { [string]: number } = {}
+-- Failed reads since the last good one, and waits before a retry: a remote
+-- host may still be waking or its link still coming up when a chat first
+-- opens. Bounded so an offline host is not polled forever; a later session
+-- move still reads again.
+local failures: { [string]: number } = {}
+local retrying: { [string]: boolean } = {}
+local RETRY_MS = { 500, 1000, 2000, 4000 }
 
 local function quietly(): (any) -> ()
 	return function() end
@@ -193,6 +203,8 @@ function M.seed(chat: string, list: { Thread })
 	end)
 	threads:set_key(chat, stamped)
 	asked[chat] = M.stamp(chat)
+	reads[chat] = (reads[chat] or 0) + 1
+	failures[chat] = 0
 end
 
 -- The collaboration threads of `chat`, seeded as the engine's
@@ -210,6 +222,31 @@ function M.seed_collaborations(chat: string, list: { any })
 	asked_collaborations[chat] = M.stamp(chat)
 end
 
+-- A failed read reads again soon, a few times with backoff: what the row
+-- already showed is not lost meanwhile.
+local function retry_later(chat: string)
+	if retrying[chat] then
+		return
+	end
+	local n = failures[chat] or 0
+	if n >= #RETRY_MS then
+		-- (The budget is spent: stop here, but hand the next read a fresh
+		-- one. Without the reset a later session move would read exactly
+		-- once and never retry again, however long the host stays away.)
+		failures[chat] = 0
+		return
+	end
+	failures[chat] = n + 1
+	retrying[chat] = true
+	ui.after(RETRY_MS[n + 1], function()
+		retrying[chat] = false
+		local now = M.stamp(chat)
+		if asked[chat] ~= now then
+			M.follow(chat, now)
+		end
+	end)
+end
+
 -- Read `chat`'s threads — and the collaborations it hosts — once per
 -- `stamp`, and keep what comes back.
 function M.follow(chat: string?, stamp: string)
@@ -222,7 +259,23 @@ function M.follow(chat: string?, stamp: string)
 		-- the tray and the archive stay empty rather than the page failing.)
 		local ok, promise = pcall(ui.call, "sessions.bot_threads", { chat = chat })
 		if ok then
+			local read = (reads[chat] or 0) + 1
+			reads[chat] = read
 			promise:after(function(answer: any)
+				if reads[chat] ~= read then
+					return
+				end
+				-- (The chat's row — the one that names its device — has not
+				-- arrived yet: ask again once it does, rather than keeping the
+				-- local empty answer for this stamp.)
+				if type(answer) == "table" and answer.pending == true then
+					if asked[chat] == stamp then
+						asked[chat] = ""
+					end
+					retry_later(chat)
+					return
+				end
+				failures[chat] = 0
 				local list: { Thread } = {}
 				if type(answer) == "table" and type(answer.threads) == "table" then
 					for _, t in answer.threads do
@@ -235,11 +288,13 @@ function M.follow(chat: string?, stamp: string)
 				-- (One key: only what moved is copied.)
 				threads:set_key(chat, list)
 			end, function()
-				-- (A read that failed reads again when the chat moves next: what
-				-- the row already showed is not lost.)
+				if reads[chat] ~= read then
+					return
+				end
 				if asked[chat] == stamp then
 					asked[chat] = ""
 				end
+				retry_later(chat)
 			end)
 		end
 	end

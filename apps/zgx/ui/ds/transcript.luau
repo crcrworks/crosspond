@@ -3171,31 +3171,43 @@ local function Transcript(props: Props): Node
 		-- reply went is a chip too, and a settled one keeps its own.
 		local threads_of = props.threads_of
 		local open_thread = props.on_open_thread
-		local spawned = if m.role == "assistant" and m.answers ~= nil and m.answers ~= "" then m.answers else nil
 		local chips: Node? = nil
-		if spawned ~= nil and threads_of ~= nil and open_thread ~= nil then
-			-- (One row of the turn carries them: its first reply, which a reply
-			-- written later in the same turn never moves.)
-			local first = true
-			for i = index:get() - 1, 1, -1 do
-				local other = messages:at(i)
-				if other == nil then
-					break
-				end
-				if other.role == "assistant" and other.answers == spawned then
-					first = false
-					break
-				end
-			end
-			if first then
-				local turn: string = spawned
-				chips = ThreadChip.ThreadChips {
-					threads = function()
-						return threads_of(turn)
-					end,
-					open = open_thread,
-				}
-			end
+		-- (Read from the row's own state, not the snapshot it was built with:
+		-- the engine writes a streaming entry before the commit that stamps
+		-- its `answers`, and a remote viewer's doc sync can deliver those
+		-- apart. A row built from the first frame must still show its chips
+		-- when the answers land — the same capture leak issue #400 fixed for
+		-- Reply.)
+		if m.role == "assistant" and threads_of ~= nil and open_thread ~= nil then
+			chips = ThreadChip.ThreadChips {
+				threads = function()
+					local turn = state:get().answers
+					if turn == nil or turn == "" then
+						return {}
+					end
+					-- (One row of the turn carries them: its first reply, which a
+					-- reply written later in the same turn never moves.)
+					for i = index:get() - 1, 1, -1 do
+						local other = messages:at(i)
+						if other == nil then
+							break
+						end
+						-- (The prompt this turn answers: no reply to it stands
+						-- above it, so the search need not run past it. When
+						-- the prompt is not in this list at all — a compacted
+						-- doc, another device's entry — the scan runs to the
+						-- top as before.)
+						if other.id == turn then
+							break
+						end
+						if other.role == "assistant" and other.answers == turn then
+							return {}
+						end
+					end
+					return threads_of(turn)
+				end,
+				open = open_thread,
+			}
 		end
 		-- (Each row's menu offers Reply and Mark unread — issue #293's Reply
 		-- moved off the lane into the right-click menu — and a tool's or

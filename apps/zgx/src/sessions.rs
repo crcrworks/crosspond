@@ -1595,10 +1595,21 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
             let chat = args.field("chat").map(text).unwrap_or_default();
             let bot = args.field("bot").map(text).unwrap_or_default();
             let mut params = json!({ "chatId": chat });
-            if let Some(device) =
-                target_device(&a.chats.borrow(), &a.bots.borrow(), &chat, &bot)
-            {
-                params["targetDeviceId"] = Json::from(device);
+            match ledger_target(&a.chats.borrow(), &a.bots.borrow(), &chat, &bot) {
+                LedgerTarget::Device(device) => {
+                    params["targetDeviceId"] = Json::from(device);
+                }
+                // The chat/bot row that names this conversation's device has
+                // not arrived yet: a local read would answer empty and the
+                // store would cache that for this stamp. Say "not yet" so it
+                // reads again once the row is here.
+                LedgerTarget::Unknown => {
+                    return Ok(Value::record([
+                        ("threads", Value::List(Vec::new().into())),
+                        ("pending", Value::Bool(true)),
+                    ]));
+                }
+                LedgerTarget::Here => {}
             }
             let answer = engine::get().call("ListBotThreads", params).await?;
             let threads: Vec<Value> = answer["threads"]
@@ -3303,6 +3314,24 @@ fn where_parent_is(chats: &Json, parent: &str) -> Option<Json> {
         }
     }
     Some(out)
+}
+
+/// Where a conversation-ledger read should run: the device its chat or bot
+/// row carries, or `Here` when the call names neither (nothing to look up).
+/// `Unknown` means the rows that would name a device have not arrived yet.
+#[derive(PartialEq, Debug)]
+enum LedgerTarget {
+    Here,
+    Device(String),
+    Unknown,
+}
+
+fn ledger_target(chats: &Json, bots: &Json, chat: &str, bot: &str) -> LedgerTarget {
+    match target_device(chats, bots, chat, bot) {
+        Some(device) => LedgerTarget::Device(device),
+        None if chat.trim().is_empty() && bot.trim().is_empty() => LedgerTarget::Here,
+        None => LedgerTarget::Unknown,
+    }
 }
 
 /// The device a conversation's ledgers live on: its chat row's `deviceId`, or
@@ -5317,6 +5346,7 @@ mod tests {
         let chats = serde_json::json!([
             { "id": "chat-mac", "deviceId": "mac", "botId": "ada" },
             { "id": "chat-here", "deviceId": "here" },
+            { "id": "chat-nodev", "botId": "ada" },
         ]);
         let bots = serde_json::json!([
             { "id": "ada", "deviceId": "mac" },
@@ -5338,6 +5368,34 @@ mod tests {
         assert_eq!(
             super::target_device(&chats, &bots, "missing", ""),
             None
+        );
+        // A ledger read waits for the row that names its device rather than
+        // silently running on this one.
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "missing", ""),
+            super::LedgerTarget::Unknown
+        );
+        // A named bot whose row has not arrived yet waits the same way, and
+        // a chat row carrying no device falls back to the named bot's.
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "", "missing-bot"),
+            super::LedgerTarget::Unknown
+        );
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "chat-nodev", ""),
+            super::LedgerTarget::Unknown
+        );
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "chat-nodev", "ada"),
+            super::LedgerTarget::Device("mac".into())
+        );
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "", ""),
+            super::LedgerTarget::Here
+        );
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "chat-mac", ""),
+            super::LedgerTarget::Device("mac".into())
         );
     }
 
