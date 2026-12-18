@@ -2744,6 +2744,7 @@ impl RegistryDoc {
             ("id", json!(chat.id)),
             ("deviceId", json!(chat.device_id)),
             ("title", opt_str(chat.title.as_deref())),
+            ("summary", opt_str(chat.summary.as_deref())),
             ("archived", json!(chat.archived)),
             ("cwd", opt_str(chat.cwd.as_deref())),
             ("branch", opt_str(chat.branch.as_deref())),
@@ -3120,6 +3121,26 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("title", json!(title)), ("titleAuto", json!(true))]),
+        );
+        Ok(true)
+    }
+
+    /// Record the auto-titler's short chat summary (issue #796). Its own
+    /// field and its own last write, so a person's rename never erases it and
+    /// a later summary never touches the title. `None` clears it.
+    pub fn set_chat_summary(
+        &mut self,
+        chat_id: &str,
+        summary: Option<&str>,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("summary", opt_str(summary))]),
         );
         Ok(true)
     }
@@ -3572,6 +3593,7 @@ impl RegistryDoc {
                     ("id", json!(chat.id)),
                     ("deviceId", json!(chat.device_id)),
                     ("title", opt_str(chat.title.as_deref())),
+                    ("summary", opt_str(chat.summary.as_deref())),
                     ("archived", json!(chat.archived)),
                     ("cwd", opt_str(chat.cwd.as_deref())),
                     ("branch", opt_str(chat.branch.as_deref())),

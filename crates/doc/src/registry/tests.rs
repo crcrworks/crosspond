@@ -257,6 +257,7 @@ fn chat(id: &str, device_id: &str) -> Chat {
         id: id.into(),
         device_id: device_id.into(),
         title: Some("First chat".into()),
+        summary: None,
         archived: false,
         cwd: Some("/tmp/repo".into()),
         branch: Some("main".into()),
@@ -829,14 +830,17 @@ fn field_mutators_round_trip() {
         ws.set_chat_last_message("chat-1", "preview text", ts(5_000))
             .unwrap()
     );
+    assert!(ws.set_chat_summary("chat-1", Some("Short summary")).unwrap());
     assert!(ws.rename_device("dev-a", "workstation").unwrap());
     assert!(ws.set_device_last_seen("dev-a", ts(6_000)).unwrap());
     assert!(!ws.rename_chat("nope", "x").unwrap());
     assert!(!ws.set_chat_archived("nope", true).unwrap());
+    assert!(!ws.set_chat_summary("nope", Some("x")).unwrap());
     assert!(!ws.rename_device("nope", "x").unwrap());
 
     let chat = ws.chat("chat-1").unwrap().unwrap();
     assert_eq!(chat.title.as_deref(), Some("Renamed"));
+    assert_eq!(chat.summary.as_deref(), Some("Short summary"));
     assert_eq!(
         chat.title_auto,
         Some(false),
@@ -860,6 +864,11 @@ fn field_mutators_round_trip() {
     assert!(chat.archived);
     assert_eq!(chat.last_message_preview.as_deref(), Some("preview text"));
     assert_eq!(chat.last_message_at, Some(ts(5_000)));
+    // Its own field: a person's rename or a cleared title leaves the summary.
+    assert!(ws.rename_chat("chat-1", "Renamed again").unwrap());
+    assert_eq!(ws.chat("chat-1").unwrap().unwrap().summary.as_deref(), Some("Short summary"));
+    assert!(ws.set_chat_summary("chat-1", None).unwrap());
+    assert_eq!(ws.chat("chat-1").unwrap().unwrap().summary, None);
     // Cleared back to no name at all: no title and no engine mark, so the row
     // reads as an untitled chat and the auto-titler may name it again (issue
     // #267).
@@ -4828,6 +4837,7 @@ fn a_peer_replica_never_seeds_a_full_state_and_keeps_its_queue_empty() {
             id: "chat-on-b".into(),
             device_id: "device-b".into(),
             title: Some("local attempt".into()),
+            summary: None,
             archived: false,
             cwd: None,
             branch: None,
@@ -4923,6 +4933,7 @@ fn an_own_row_is_still_written_when_peers_are_known() {
             id: "chat-on-a".into(),
             device_id: "device-a".into(),
             title: None,
+            summary: None,
             archived: false,
             cwd: None,
             branch: None,

@@ -1005,6 +1005,7 @@ impl Client {
             id,
             device_id,
             title: new.title.filter(|t| !t.trim().is_empty()),
+            summary: None,
             archived: false,
             cwd: Some(cwd),
             branch: new.branch,

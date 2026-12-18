@@ -11,7 +11,7 @@
 //!     devices = { { id, name, platform, here, online, seen? (while away), version? } },
 //!     projects = { { id, name, device, path, git, github?, repository?, created?,
 //!                    icon? = { emoji?, image?, hue? } } },
-//!     chats = { { id, title, project?, device, branch?, cwd?, status?,
+//!     chats = { { id, title, summary?, project?, device, branch?, cwd?, status?,
 //!                 updated, created, harness?, agent?, model?,
 //!                 running_subagents, side_chats, working_side_chats } },
 //!     children = { [parent id] = { { id, parent, title, device, status?,
@@ -246,6 +246,9 @@ struct RowWith {
     /// Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
     /// `+` opens instead of making another empty one (issue #212).
     empty: bool,
+    /// The chat's short 1-2 sentence summary, when the auto-titler has written
+    /// one (issue #796): shown on the sidebar's hover card.
+    summary: Option<String>,
 }
 
 /// A session row's finished turn, and whether the row is fresh: written in
@@ -789,6 +792,7 @@ fn child_row(
         turn: None,
         // (A child is made to be briefed: nothing empty about it.)
         empty: false,
+        summary: None,
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -1060,6 +1064,11 @@ fn top_row(
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
         empty: c["lastMessageAt"].is_null(),
+        summary: c["summary"]
+            .as_str()
+            .map(str::trim)
+            .filter(|summary| !summary.is_empty())
+            .map(str::to_owned),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -1073,6 +1082,12 @@ fn top_row(
     let value = Value::record([
         ("id", Value::from(id)),
         ("title", Value::from(chat_title(c["title"].as_str()))),
+        // (The short summary the auto-titler writes beside the title; absent
+        // until it has, so an older engine's rows stay as they were.)
+        (
+            "summary",
+            with.summary.as_deref().map_or(Value::Nil, Value::from),
+        ),
         // (The bot its row is badged with: a chat the person talks to the
         // bot in and a thread it started both carry its id — ADR 0009.)
         ("bot", opt(c["botId"].as_str())),
@@ -4665,7 +4680,7 @@ mod tests {
     fn with_children(subagents_at: &str) -> super::Sessions {
         let s = super::Sessions::default();
         s.set_chats(serde_json::json!([
-            { "id": "p", "title": "Parent", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z", "config": { "harness": "claude-code" } },
+            { "id": "p", "title": "Parent", "summary": "A parent chat.", "deviceId": "d", "createdAt": "2026-11-01T10:00:00Z", "config": { "harness": "claude-code" } },
             { "id": "a", "parentChatId": "p", "title": "", "lastMessagePreview": "Looking at the tests", "deviceId": "d",
               "createdAt": "2026-11-01T10:05:00Z", "lastMessageAt": "2026-11-01T10:06:00Z", "config": { "harness": "codex" },
               "childKind": "subagent" },
@@ -4772,6 +4787,10 @@ mod tests {
                 .is_none_or(|k| matches!(k, zgx_script::Value::Nil))
         );
         let p = chat(&v, "p");
+        assert_eq!(
+            p.field("summary").map(crate::auth::text).as_deref(),
+            Some("A parent chat.")
+        );
         assert_eq!(p.field("side_chats").and_then(|n| n.as_f64()), Some(2.));
         assert_eq!(
             p.field("working_side_chats").and_then(|n| n.as_f64()),
@@ -4925,6 +4944,20 @@ mod tests {
             Some("Renamed")
         );
         assert!(same(&kid(&first, 0), &kid(&after, 0)));
+        // A summary landing on this chat alone builds its row again.
+        let before_summary = s.value();
+        let mut with_summary = s.chats.borrow().clone();
+        with_summary[0]["summary"] = serde_json::json!("A fresh summary.");
+        s.heard(super::Slot::Chats, with_summary);
+        let after_summary = s.value();
+        assert!(!same(chat(&before_summary, "p"), chat(&after_summary, "p")));
+        assert_eq!(
+            chat(&after_summary, "p")
+                .field("summary")
+                .map(crate::auth::text)
+                .as_deref(),
+            Some("A fresh summary.")
+        );
         // Its live state's change shows, whatever its entry.
         s.heard(
             super::Slot::Live,

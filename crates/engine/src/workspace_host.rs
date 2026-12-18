@@ -1975,6 +1975,7 @@ impl WorkspaceHost {
                 id: chat_id.to_string(),
                 device_id: host_device.clone(),
                 title: None,
+                summary: None,
                 archived: false,
                 cwd: Some(cwd),
                 branch: None,
@@ -2335,6 +2336,17 @@ impl WorkspaceHost {
     /// replace once the chat has content (issue #225). `false` when no such row.
     pub fn rename_chat_auto(&self, chat_id: &str, title: &str) -> Result<bool, EngineError> {
         Ok(self.mutate(|doc| doc.rename_chat_auto(chat_id, title))??)
+    }
+
+    /// Record the auto-titler's short chat summary (issue #796), separately
+    /// from the title so it still updates when a person has renamed the chat.
+    /// `None` clears it.
+    pub fn set_chat_summary(
+        &self,
+        chat_id: &str,
+        summary: Option<&str>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_chat_summary(chat_id, summary))??)
     }
 
     /// Record which chat's bot opened a chat for itself (issue #455):

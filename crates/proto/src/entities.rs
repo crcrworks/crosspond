@@ -270,6 +270,11 @@ pub struct Chat {
     /// Owning (host) device.
     pub device_id: String,
     pub title: Option<String>,
+    /// A short 1-2 sentence summary of what this chat is about, written by the
+    /// auto-titler alongside the title (issue #796). Absent on chats not yet
+    /// summarized and on rows written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     pub archived: bool,
     pub cwd: Option<String>,
     pub branch: Option<String>,
