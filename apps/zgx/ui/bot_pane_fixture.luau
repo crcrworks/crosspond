@@ -349,7 +349,7 @@ end
 -- so. The engine's `confirm` gate is not played here: what a test reads is
 -- the call the panel made, not the ledger's rules. (The store's own function,
 -- as the writes above it are: the host action behind it is the engine's.)
-tasks.decide = function(run: string, verdict: string, reason: string): any
+tasks.decide = function(run: string, verdict: string, reason: string, _chat: string?): any
 	note(`decide:{run}:{verdict}:{reason}`)
 	local rows = {}
 	for _, t in tasks.of("z1") do
