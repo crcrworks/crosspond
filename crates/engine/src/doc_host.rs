@@ -10806,6 +10806,7 @@ mod publication_eviction_tests {
             pairing,
             platform: None,
             device_id: Some("peer-b".into()),
+            host_device_id: Some("peer-b".into()),
             added_at: 0,
             seen_at: None,
         })
