@@ -2396,6 +2396,35 @@ impl WorkflowStore {
         })
     }
 
+    /// Select the named path an entry stage's outcome routes the run into
+    /// (issue #810): a default run carries no path until `triage` names its
+    /// subgraph, so the route's path-qualified transitions and merge mode take
+    /// effect from here. An explicit path frozen at start is never overridden.
+    pub fn set_path(&self, id: &str, path: &str, now: DateTime<Utc>) -> Result<WorkflowRun, String> {
+        let id = id.to_string();
+        let named = path.trim().to_string();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            if run.path.is_some() {
+                return Ok(run.clone());
+            }
+            let template = template_of(run);
+            let Some(canonical) = template.path_name(&named) else {
+                return Err(format!(
+                    "`{named}` is not a path of the {} workflow",
+                    template.id
+                ));
+            };
+            run.path = Some(canonical.to_string());
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
     /// Record a stage's declared deliverable: the content is written to the
     /// run's own directory first (durable, run-scoped) and the row joins the
     /// ledger, so a restart — and the judging context, and the next stage —

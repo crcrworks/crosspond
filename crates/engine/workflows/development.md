@@ -728,8 +728,8 @@ baseline and its failing check is its proof.
 
 - **`baseline`** hands over `baseline-report`: the number as it stands, measured
   the way the budget will be (the command, the environment, the run), because a
-  baseline taken differently from the measurement is two numbers. The issue is
-  filed here.
+  baseline taken differently from the measurement is two numbers. The issue was
+  filed at `triage`.
 - **`change`** hands over `change-report`: the smallest change that could move
   the number, with the reasoning about why it addresses the cost.
 - **`measure`** is judged and branches. Hand over `measurement-report` — the same
@@ -775,8 +775,8 @@ subgraph has no edge to `implement` or any publishing stage, so never
 ## 10. `refactoring`: `characterize` → `restructure` → `review`
 
 - **`characterize`** hands over `characterization-report`: the checks that pin
-  the behaviour you are about to move, run before the move. It is the entry
-  stage, so the issue is filed here. A run whose code already has coverage does
+  the behaviour you are about to move, run before the move. The issue was filed
+  at `triage`. A run whose code already has coverage does
   not skip this stage by omitting the work: the path either has it or the task is
   a `feature`. If the coverage exists and is named, the report says which checks
   it is.
@@ -789,7 +789,8 @@ subgraph has no edge to `implement` or any publishing stage, so never
 
 - **`attempt`** fans out: several independent attempts at the same work, each a
   child that cannot see the others (`workflow_fanout`, `join: all`), and hands
-  over `attempt-report` joining what each produced. The issue is filed here.
+  over `attempt-report` joining what each produced. The issue was filed at
+  `triage`.
 - **`synthesize`** hands over `synthesis-report`: which attempt was kept and why,
   what was taken from the others, and what was rejected. `publish-pr` opens the
   pull request here.

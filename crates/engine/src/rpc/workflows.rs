@@ -651,8 +651,18 @@ impl EngineRpc {
             .map_err(RpcError::Failed)?;
         let recorded = judged.verdicts.last().cloned();
         // The word the move is made on (issue #419): the named outcome when the
-        // stage declares one, and the judgment's own word otherwise.
-        let outcome = recorded.as_ref().and_then(|row| row.outcome.clone());
+        // stage declares one, and the judgment's own word otherwise. A person's
+        // bare `advance` on a `confirm` stage finishes the move the reviewer
+        // already routed (issue #810: `review`'s `trivial` outcome still goes to
+        // `done` + `merge-pr` after the person approves).
+        let outcome = recorded
+            .as_ref()
+            .and_then(|row| row.outcome.clone())
+            .or_else(|| {
+                (thread.is_none() && verdict == Verdict::Advance)
+                    .then(|| pending_person_outcome(&judged))
+                    .flatten()
+            });
         tracing::info!(run = %judged.id, stage = %judged.stage, judge = %judge,
             verdict = %recorded.as_ref().map(|row| row.word().to_string()).unwrap_or_default(),
             "a workflow verdict was recorded");
@@ -698,7 +708,10 @@ impl EngineRpc {
                 }
                 driven
             }
-            Some(word) if outcome.is_some() => self.drive_outcome(&store, &judged, word).await,
+            Some(word) if outcome.is_some() => {
+                let chosen = outcome.as_deref().unwrap_or(word);
+                self.drive_outcome(&store, &judged, chosen).await
+            }
             Some("loopBack") => self.drive(&store, &judged, TransitionOn::LoopBack).await,
             _ => self.drive(&store, &judged, TransitionOn::Advance).await,
         };
@@ -1119,7 +1132,11 @@ impl EngineRpc {
         let mut driven = Driven::default();
         match word {
             zeron_proto::Verdict::Advance => {
-                driven = self.drive(&store, &judged, TransitionOn::Advance).await;
+                if let Some(outcome) = pending_person_outcome(&judged) {
+                    driven = self.drive_outcome(&store, &judged, &outcome).await;
+                } else {
+                    driven = self.drive(&store, &judged, TransitionOn::Advance).await;
+                }
             }
             zeron_proto::Verdict::LoopBack => {
                 driven = self.drive(&store, &judged, TransitionOn::LoopBack).await;
@@ -1236,15 +1253,31 @@ impl EngineRpc {
         if run.live_fanout().is_some() || template.transitions.is_empty() {
             return driven;
         }
-        match workflows::select_transition(&template, run, TransitionOn::Outcome, Some(outcome)) {
+        // An entry outcome may name a route (`visual-parity`): select that
+        // path now, so its path-qualified gates and merge mode are in force for
+        // a run that named no path at start (issue #810).
+        let run = if run.path.is_none()
+            && template.entry.eq_ignore_ascii_case(&run.stage)
+            && template
+                .path(outcome)
+                .is_some_and(|path| path.entry.eq_ignore_ascii_case(&run.stage))
+        {
+            store
+                .set_path(&run.id, outcome, Utc::now())
+                .unwrap_or_else(|_| run.clone())
+        } else {
+            run.clone()
+        };
+        let template = workflows::template_of(&run);
+        match workflows::select_transition(&template, &run, TransitionOn::Outcome, Some(outcome)) {
             workflows::TransitionSelection::None => {}
             workflows::TransitionSelection::Refused { reason, for_person } => {
-                self.attention(store, run, &reason, for_person, &mut driven);
+                self.attention(store, &run, &reason, for_person, &mut driven);
             }
             workflows::TransitionSelection::Take(chosen) => {
                 self.take_step(
                     store,
-                    run,
+                    &run,
                     &chosen.step,
                     TransitionOn::Outcome,
                     chosen.note.as_deref(),
@@ -3293,7 +3326,11 @@ impl EngineRpc {
         // verdict would take it — and once: a drive that cannot move the run
         // (a deliverable still owed, a forge step that refused) records the
         // exception it always records rather than retrying here.
-        self.drive(store, &recorded, TransitionOn::Advance).await;
+        if let Some(outcome) = pending_person_outcome(&recorded) {
+            self.drive_outcome(store, &recorded, &outcome).await;
+        } else {
+            self.drive(store, &recorded, TransitionOn::Advance).await;
+        }
         self.doc_host.close_workflow_input_requests(
             &recorded.id,
             &pending.stage,
@@ -4199,6 +4236,17 @@ fn person_brief(run: &WorkflowRun, reason: &str) -> String {
          so never ask them again whether the task may be closed.",
     );
     prompt
+}
+
+/// The named outcome a `confirm` stage's pending reviewer verdict routed to
+/// (issue #810): the person's bare `advance` is the last word on that move, not
+/// a fresh choice of the bare `advance` transition. `published_verdict`
+/// prefers the reviewer's verdict over the person's answer while the reviewer's
+/// verdict is unspent.
+fn pending_person_outcome(run: &WorkflowRun) -> Option<String> {
+    run.published_verdict(&run.stage)
+        .filter(|verdict| !verdict.is_person())
+        .and_then(|verdict| verdict.outcome.clone())
 }
 
 /// The edge the run crossed into the stage it is in now, when an `advance` asks
