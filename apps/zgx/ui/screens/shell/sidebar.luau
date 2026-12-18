@@ -11,6 +11,7 @@
 
 local ds = require("@ds")
 local sessions = require("@account/sessions")
+local direct = require("@account/direct_hosts")
 local project_calls = require("@account/projects")
 -- The project editor (screens/shell/project_editor, its emoji picker and
 -- the emoji's data): loaded as it's first opened, not with the window, and
@@ -1257,6 +1258,28 @@ local M = {}
 -- it's open; settings' own button is a toggle, on while a page of theirs
 -- other than your profile is open, a click again leaving them.
 M.user = user
+-- The device switcher at the main sidebar's foot (issue #812): the hosts this
+-- device works with, switched through the same direct-host book and
+-- activation as Settings → Devices (account/direct_hosts). The menu asks for
+-- the list afresh as it opens (the engine may have changed it elsewhere), and
+-- its last row opens Settings → Devices, so that page stays reachable from
+-- the foot.
+M.device_menu = {
+	hosts = direct.hosts,
+	active = direct.active,
+	applies = direct.applies,
+	status = direct.status,
+	error = direct.error,
+	on_open = function()
+		direct.load(true)
+	end,
+	on_activate = function(id: string)
+		direct.activate(id)
+	end,
+	on_settings = function()
+		route.settings("devices")
+	end,
+}
 M.account = {
 	on_user = function()
 		route.settings("profile")
@@ -2288,6 +2311,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 			end,
 		on_user = M.account.on_user,
 		user_open = M.account.user_open,
+		device_menu = M.device_menu,
 		on_settings = M.account.on_settings,
 		settings_open = M.account.settings_open,
 		menu = menu,
