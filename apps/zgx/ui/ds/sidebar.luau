@@ -459,7 +459,7 @@ local function BotsSection(
 	bot_list: State<{ any }>,
 	selected: State<string?>,
 	compact: State<boolean>,
-	choose_bots: (pending: boolean?) -> (),
+	choose_bots: () -> (),
 	hidden: () -> boolean,
 	wiring: { [string]: any }
 ): Node
@@ -557,7 +557,7 @@ local function BotsSection(
 			end,
 			on_click = if props.on_bot
 				then function()
-					choose_bots(false);
+					choose_bots();
 					(props.on_bot :: any)(cur())
 				end
 				else nil,
@@ -566,13 +566,13 @@ local function BotsSection(
 			end,
 			on_new_chat = if props.on_new_bot_chat
 				then function()
-					choose_bots(true);
+					choose_bots();
 					(props.on_new_bot_chat :: any)(cur())
 				end
 				else nil,
 			on_chat = if props.on_bot_chat
 				then function(c: any)
-					choose_bots(true);
+					choose_bots();
 					(props.on_bot_chat :: any)(c)
 				end
 				else nil,
@@ -821,29 +821,20 @@ local function SidebarTabs(
 	}
 	-- (A chat opened from search, a deep link or any other route that does not
 	-- click its row moves the sidebar to its side's tab; a bot chat to Bots,
-	-- an ordinary one to Chats. Switching tabs by hand does not move it back.)
+	-- an ordinary one to Chats. The first run only syncs the selection, so a
+	-- reload keeps the tab the person left chosen; selecting the chat already
+	-- open does nothing, and switching tabs by hand does not move it back.)
 	local seen_selected = selected:peek()
-	local first_selected = true
-	local bot_opened = false
-	local function choose_bots(pending: boolean?)
-		if pending then
-			bot_opened = true
-		end
+	local function choose_bots()
 		tab_state:set("bots")
 	end
 	ui.effect(function()
 		local id = selected:get()
-		if not first_selected and id == seen_selected then
+		if id == seen_selected then
 			return
 		end
-		first_selected = false
 		seen_selected = id
 		if id == nil then
-			return
-		end
-		if bot_opened then
-			bot_opened = false
-			tab_state:set("bots")
 			return
 		end
 		for _, b in bot_list:peek() do
@@ -860,7 +851,8 @@ local function SidebarTabs(
 		end
 		-- (An ordinary chat takes the Chats side; a chat not yet listed anywhere
 		-- — an empty bot chat made by a Dashboard's `+`, a new chat still on its
-		-- way — leaves the tab where it is rather than guessing.)
+		-- way — leaves the tab where it is: clicking a bot's row or its chat
+		-- already moves to Bots.)
 		local ix = index:peek()
 		if ix.by_id[id] ~= nil or ix.archived[id] ~= nil then
 			tab_state:set("chats")
@@ -889,9 +881,8 @@ local function SidebarTabs(
 		local seen: { [string]: boolean } = {}
 		for _, b in bot_list:get() do
 			best = pressing_of(best, b.status)
-			if (tonumber(b.subagents) or 0) > 0 or (tonumber(b.running_threads) or 0) > 0 then
-				best = pressing_of(best, "working")
-			end
+			-- (A bot's chats carry its states, unread counts and running threads;
+			-- the bot row itself has no counts of its own — issue #575.)
 			for _, c in b.chats or {} do
 				unread, best = add_badge(seen, unread, best, c)
 			end

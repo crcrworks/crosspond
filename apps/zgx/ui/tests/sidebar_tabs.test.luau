@@ -25,8 +25,13 @@ local function box(app: any, target: string): { x: number, y: number, w: number,
 end
 
 local function hidden(app: any, target: string): boolean
-	local tree = app:tree(target)
-	return tree ~= "" and string.find(tree, " hidden", 1, true) ~= nil
+	local line = string.match(app:tree(target), "^[^\n]+") or ""
+	return string.find(line, " hidden", 1, true) ~= nil
+end
+
+local function chosen(app: any, name: string): boolean
+	local tree = app:tree(`#sidebar-tabs >> role:radio "{name}"`)
+	return tree ~= "" and string.find(tree, "checked", 1, true) ~= nil and string.find(tree, "unchecked", 1, true) == nil
 end
 
 test("the sidebar tabs: one side at a time, in the sidebar's height", function()
@@ -127,5 +132,71 @@ test("the sidebar tabs: opening a chat from elsewhere brings its side forward", 
 	app:frames(30)
 	expect(app:has(`{SIDE} >> #sidebar >> role:button "Write the docs"`)).to_be(true)
 	expect(hidden(app, `{SIDE} >> #sidebar-bots`)).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the sidebar tabs: re-clicking the open bot chat does not pin Bots for the next chat", function()
+	local app = with_bots()
+	app:click("#bot-chat-bot-umi-2")
+	app:frames(30)
+	expect(app:state("shell_selected")).to_be("bot-umi-2")
+	-- Clicking the same already-selected bot chat again: no selection change,
+	-- and no pending state that could outlive the click.
+	app:click("#bot-chat-bot-umi-2")
+	app:frames(30)
+	expect(app:state("shell_selected")).to_be("bot-umi-2")
+	-- Then an ordinary chat selected from elsewhere switches to Chats, not
+	-- back to Bots.
+	app:set_state("shell_selected", "a2")
+	app:frames(30)
+	expect(app:has(`{SIDE} >> #sidebar >> role:button "Write the docs"`)).to_be(true)
+	expect(hidden(app, `{SIDE} >> #sidebar-bots`)).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the sidebar tabs: re-selecting the chat open leaves a hand-picked tab alone", function()
+	local app = with_bots()
+	app:set_state("shell_selected", "a2")
+	app:frames(30)
+	expect(chosen(app, "Chats")).to_be(true)
+	-- (The person looks at Bots; selecting the same chat again from elsewhere
+	-- does not pull the tab back — only a new selection moves it.)
+	app:click('#sidebar-tabs >> role:radio "Bots"')
+	app:frames(20)
+	expect(chosen(app, "Bots")).to_be(true)
+	app:set_state("shell_selected", "a2")
+	app:frames(30)
+	expect(chosen(app, "Bots")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
+test("the sidebar tabs: a reload keeps the tab chosen, even with a chat open", function()
+	local app = mount("sidebar_tabs_fixture.luau")
+	app:resize(500, 700)
+	app:frames(30)
+	-- (Saved Chats tab with a bot's chat selected: the first build does not
+	-- overwrite the saved tab.)
+	expect(chosen(app, "Chats")).to_be(true)
+	expect(hidden(app, "#sidebar")).to_be(false)
+	-- (Chosen Bots, then rebuilt as a reload: still Bots.)
+	app:click('#sidebar-tabs >> role:radio "Bots"')
+	app:frames(20)
+	expect(chosen(app, "Bots")).to_be(true)
+	app:set_state("test_tabs_generation", 2)
+	app:frames(30)
+	expect(chosen(app, "Bots")).to_be(true)
+	-- (Chosen Chats, then rebuilt while the bot's chat is still selected: still
+	-- Chats, the saved choice winning over the initial selection.)
+	app:click('#sidebar-tabs >> role:radio "Chats"')
+	app:frames(20)
+	app:set_state("test_tabs_generation", 3)
+	app:frames(30)
+	expect(chosen(app, "Chats")).to_be(true)
+	-- (A new selection after the rebuild still brings its own side forward.)
+	app:click('#sidebar-tabs >> role:radio "Bots"')
+	app:frames(20)
+	app:set_state("test_tabs_selected", "a1")
+	app:frames(30)
+	expect(chosen(app, "Chats")).to_be(true)
 	expect(app:error()).to_be(nil)
 end)

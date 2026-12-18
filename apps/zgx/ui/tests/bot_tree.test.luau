@@ -176,7 +176,7 @@ test("a tall bot tree scrolls to its last chat in the sidebar's full height", fu
 	expect(scroll.h > 0).to_be(true)
 	-- (Bots owns the height between the tabs and the foot: Chats is hidden,
 	-- not stacked beneath it.)
-	expect(app:tree("#sidebar"):find(" hidden", 1, true) ~= nil).to_be(true)
+	expect((string.match(app:tree("#sidebar"), "^[^\n]+") or ""):find(" hidden", 1, true) ~= nil).to_be(true)
 	expect(scroll.y + scroll.h <= foot.y).to_be(true)
 	expect(last.y + last.h > scroll.y + scroll.h).to_be(true)
 	-- Scrolling the actual viewport reaches the bottom row; the foot stays put.
