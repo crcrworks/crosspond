@@ -107,6 +107,30 @@ pub(crate) struct ClientInner {
     backgrounded_at: Mutex<Option<std::time::Instant>>,
 }
 
+/// The checkout branches whose pull requests the client watches: every
+/// non-archived chat carrying a resolved checkout source — top-level chats and
+/// a bot's child threads alike — deduplicated by `(device, repo root, branch)`.
+pub(crate) fn change_request_watch_targets(
+    state: &zeron_doc::WorkspaceState,
+) -> std::collections::HashSet<crate::live::relay::WatchKey> {
+    state
+        .chats
+        .iter()
+        .filter(|c| !c.archived)
+        .filter_map(|c| {
+            let source = c.source_context.as_ref()?;
+            let branch = source.branch.trim();
+            (!branch.is_empty() && !source.repo_root.is_empty()).then(|| {
+                crate::live::relay::WatchKey {
+                    device_id: c.device_id.clone(),
+                    cwd: source.repo_root.clone(),
+                    branch: branch.to_owned(),
+                }
+            })
+        })
+        .collect()
+}
+
 impl Drop for ClientInner {
     fn drop(&mut self) {
         // Released without `shutdown()`: stop every background task.
@@ -274,22 +298,7 @@ impl ClientInner {
             return;
         }
         let (state, _) = self.workspace.state();
-        let targets = state
-            .chats
-            .iter()
-            .filter(|c| !c.archived && c.parent_chat_id.is_none())
-            .filter_map(|c| {
-                let source = c.source_context.as_ref()?;
-                let branch = source.branch.trim();
-                (!branch.is_empty() && !source.repo_root.is_empty()).then(|| {
-                    crate::live::relay::WatchKey {
-                        device_id: c.device_id.clone(),
-                        cwd: source.repo_root.clone(),
-                        branch: branch.to_owned(),
-                    }
-                })
-            })
-            .collect();
+        let targets = change_request_watch_targets(&state);
         live.relay.reconcile_watches(self, targets);
     }
 
@@ -2163,5 +2172,63 @@ mod tests {
         });
         assert_eq!(pending, 0);
         assert_eq!(title.as_deref(), Some("title 19"));
+    }
+
+    #[test]
+    fn child_threads_with_a_checkout_source_are_watched_and_ones_without_are_not() {
+        let state: zeron_doc::WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [{ "id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null }],
+            "spaces": [],
+            "chats": [
+                {
+                    "id": "parent", "deviceId": "mac", "archived": false, "parentChatId": null,
+                    "createdAt": "2026-11-01T00:00:00Z",
+                    "sourceContext": {
+                        "checkoutId": "co-parent", "repoRoot": "/repo", "cwd": "/repo",
+                        "branch": "main", "observedAt": "2026-11-01T00:00:00Z"
+                    }
+                },
+                {
+                    "id": "thread", "deviceId": "mac", "archived": false, "parentChatId": "parent",
+                    "botId": "ada", "childKind": "subagent",
+                    "createdAt": "2026-11-01T00:01:00Z",
+                    "sourceContext": {
+                        "checkoutId": "co-thread", "repoRoot": "/repo", "cwd": "/repo/.worktrees/thread",
+                        "branch": "zeron/thread-pr", "observedAt": "2026-11-01T00:01:00Z"
+                    }
+                },
+                {
+                    "id": "unversioned", "deviceId": "mac", "archived": false, "parentChatId": "parent",
+                    "botId": "ada", "childKind": "subagent",
+                    "createdAt": "2026-11-01T00:02:00Z"
+                },
+                {
+                    "id": "archived-thread", "deviceId": "mac", "archived": true, "parentChatId": "parent",
+                    "createdAt": "2026-11-01T00:03:00Z",
+                    "sourceContext": {
+                        "checkoutId": "co-old", "repoRoot": "/repo", "cwd": "/repo/.worktrees/old",
+                        "branch": "zeron/old", "observedAt": "2026-11-01T00:03:00Z"
+                    }
+                }
+            ],
+            "sessions": []
+        }))
+        .unwrap();
+        let targets = change_request_watch_targets(&state);
+        let branches: Vec<(&str, &str, &str)> = {
+            let mut out: Vec<(&str, &str, &str)> = targets
+                .iter()
+                .map(|key| (key.device_id.as_str(), key.cwd.as_str(), key.branch.as_str()))
+                .collect();
+            out.sort();
+            out
+        };
+        assert_eq!(
+            branches,
+            vec![
+                ("mac", "/repo", "main"),
+                ("mac", "/repo", "zeron/thread-pr"),
+            ]
+        );
     }
 }

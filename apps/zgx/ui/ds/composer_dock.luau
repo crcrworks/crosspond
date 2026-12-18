@@ -85,6 +85,9 @@ export type Task = {
 	id: string,
 	kind: TaskKind,
 	name: string,
+	-- The child chat this row is (a bot's child thread, not a runtime spawn):
+	-- what its pull request badge follows (issue #787).
+	session: string?,
 	-- A word on it, after its name (":5173", "reading 14 files").
 	detail: string?,
 	-- When it started, in `os.time()` seconds.
@@ -1391,6 +1394,10 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 		p.active = { bg = "$pressed" }
 		p.on_click = open
 	end
+	if t.session ~= nil then
+		p.provide = { thread = t.session }
+	end
+	local pr_slot: Child? = if t.session ~= nil then ui.slot("zeron.thread.pr", { shrink = 0 }) else nil
 	local parts: { Child } = {
 		ui.div {
 			w = 18,
@@ -1426,6 +1433,7 @@ local function task_row(t: Task, row: State<Task>, now: State<number>, props: Pr
 				return if ended() then "$text.tertiary" else "$text.primary"
 			end,
 		},
+		if pr_slot ~= nil then pr_slot else nil,
 		-- The word on it takes what the name leaves (from nothing, not from
 		-- its own width): a long command beside it would otherwise take the
 		-- larger share of the shrinking and cut the name to a few letters.
@@ -1529,6 +1537,7 @@ local function work_thread_row(t: WorkThread, threads: State<{ WorkThread }>, pr
 	local opens = props.on_open_work_thread ~= nil
 	local p: { [any]: any } = {
 		id = `composer-task-thread-{t.chat}`,
+		provide = { thread = t.chat },
 		h = height,
 		w_full = true,
 		-- (Under the task's words: its inset, its glyph and the gap.)
@@ -1593,6 +1602,7 @@ local function work_thread_row(t: WorkThread, threads: State<{ WorkThread }>, pr
 			text_size = "$font.size.xs",
 			color = "$text.tertiary",
 		},
+		ui.slot("zeron.thread.pr", { shrink = 0 }),
 		ui.div { grow = 1 },
 		-- (How long a running one has run, as its tray row said.)
 		ui.text {

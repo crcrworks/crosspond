@@ -75,9 +75,23 @@ pub fn session_records(permissions: &[String], list: &Value) -> (Value, Value) {
         .iter()
         .filter_map(|p| Some((text(p.field("id"))?, text(p.field("path"))?)))
         .collect();
+    // A bot's threads are child chats (`children`, by parent); they are
+    // sessions too, with their own checkout branch and folder (issue #787).
+    let mut all = items("chats");
+    if let Some(Value::Map(parents)) = list.field("children") {
+        for (_, kids) in parents.iter() {
+            if let Value::List(kids) = kids {
+                all.extend(kids.iter().cloned());
+            }
+        }
+    }
     let mut sessions: Vec<(Rc<str>, Value)> = Vec::new();
-    for chat in items("chats") {
+    let mut seen: std::collections::HashSet<Rc<str>> = std::collections::HashSet::new();
+    for chat in all {
         let Some(id) = text(chat.field("id")) else { continue };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
         let mut fields = pick(&chat, &["title", "status", "project", "device", "updated", "created", "branch", "source_branch"]);
         let cwd = text(chat.field("cwd"));
         // Each project's folder: a session elsewhere is in a worktree of its
@@ -251,6 +265,26 @@ mod tests {
         assert_eq!(r["profile"], json!({ "id": "u1", "name": "Ada", "username": "ada" }));
         let r = records(&p(&["files.read"]), &sources(false));
         assert_eq!(r["files_read"], true);
+    }
+
+    #[test]
+    fn a_child_thread_is_a_session_record_with_its_own_checkout() {
+        let mut s = sources(false);
+        s.sessions["children"] = json!({
+            "p1": [{
+                "id": "thread-1", "parent": "s1", "title": "Audit the parser",
+                "device": "d1", "project": "p1", "branch": "zeron/thread-1",
+                "source_branch": "zeron/thread-1", "cwd": "/secret/path/.worktrees/thread-1",
+                "status": "working", "updated": 9, "created": 8,
+            }]
+        });
+        let r = records(&p(&["sessions.read", "files.read"]), &s);
+        let thread = &r["sessions"]["thread-1"];
+        assert_eq!(thread["project"], "p1");
+        assert_eq!(thread["branch"], "zeron/thread-1");
+        assert_eq!(thread["source_branch"], "zeron/thread-1");
+        assert_eq!(thread["cwd"], "/secret/path/.worktrees/thread-1");
+        assert_eq!(thread["worktree"], true);
     }
 
     #[test]
