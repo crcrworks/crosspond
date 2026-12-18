@@ -263,9 +263,10 @@ export type Props = {
 	-- list is scrolled, and what's folded (sections, groups, Pinned).
 	offset: State<number>?,
 	folded: State<{ [string]: boolean }>?,
-	-- The groups showing all their sessions (by group key), past the first
-	-- few a group shows ("Show N more"). Kept by the caller for as long as
-	-- it likes (the app: until it quits).
+	-- The groups showing all their sessions (by group key) and bots showing
+	-- all their chats (by `BotRow.more_key`), past the first few each shows
+	-- ("Show N more"). Kept by the caller for as long as it likes (the app:
+	-- until it quits).
 	expanded: State<{ [string]: boolean }>?,
 	-- Written: the sessions its list shows, in its order (those folded away
 	-- left out), what ⌘1–9 go by.
@@ -437,6 +438,7 @@ local function BotsSection(
 	selected: State<string?>,
 	compact: State<boolean>,
 	total: () -> number,
+	expanded: State<{ [string]: boolean }>,
 	wiring: { [string]: any }
 ): Node
 	local bots = props.bots :: any
@@ -602,6 +604,9 @@ local function BotsSection(
 			show_chats = function(): boolean
 				return bots_drag.id:get() == nil
 			end,
+			-- (Its chats fold after the first few; the expanded map is the
+			-- sidebar's own, shared with the keyboard step, issue #797.)
+			expanded = expanded,
 			row_ref = row_ref,
 			dragging = function(): boolean
 				return bots_drag.id:get() == b.id
@@ -4274,12 +4279,16 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local shown: { string } = {}
 			local picks: { string } = {}
 			-- (The bots' chats come before the list, as the bots stand above
-			-- it; hidden while their section is folded, none is picked.)
+			-- it; hidden while their section is folded, none is picked, and a
+			-- bot's folded chats past its first few are not picked either
+			-- (issue #797).)
 			if props.bots and (props.bots_open == nil or props.bots_open:get()) then
 				local all_bots = control.value(props.bots)
 				if type(all_bots) == "table" then
+					local open = expanded:get()
 					for _, b in all_bots do
-						for _, c in BotRow.chats_in_order(b.chats or {}) do
+						local whole = open[BotRow.more_key(b.id)] == true
+						for _, c in BotRow.shown_chats(BotRow.chats_in_order(b.chats or {}), whole) do
 							table.insert(picks, c.id)
 						end
 					end
@@ -5668,7 +5677,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	if props.bots and not is_island then
 		table.insert(body, BotsSection(props, body_ref, chats_ref, selected, compact, function(): number
 			return list_total
-		end, {
+		end, expanded, {
 			marked = marked,
 			mark_through = mark_through,
 			unmark_all = unmark_all,

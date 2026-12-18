@@ -81,8 +81,8 @@ async fn answers_on_its_port(port: u16, data_dir: &Path) -> Result<(), String> {
 
 /// Whether the servers answer at all. If they don't, the network is the problem
 /// and a new version can't be blamed for not reaching them.
-async fn edge_answers(edge_url: &str) -> bool {
-    let url = format!("{}/releases/latest.txt", edge_url.trim_end_matches('/'));
+async fn edge_answers(_edge_url: &str) -> bool {
+    let url = format!("{}/latest.txt", zeron_update::RELEASE_FEED);
     let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(15))
         .build()

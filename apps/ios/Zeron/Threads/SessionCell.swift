@@ -30,6 +30,12 @@ struct SessionRowVM: Hashable {
     var status: Status
     var timeLabel: String
     var unseen: Bool
+    /// How many of its messages are unread (`SessionRow.unreadCount`).
+    var unreadCount = 0
+    /// Threads running under it now: subagents plus working side chats
+    /// (`SessionRow.runningSubagents + workingSideChats`), as the desktop
+    /// sidebar sums them.
+    var runningSubagents = 0
     var pinned: Bool
     var sendFailed: Bool
     /// Waiting on background work that will wake its agent (drawn as
@@ -76,6 +82,8 @@ final class SessionCell: UICollectionViewListCell {
     private let time = UILabel()
     private let status = StatusGlyph()
     private let prBadge = PRBadgeView()
+    let unreadPill = CountPillView(style: .unread)
+    let subagentsPill = CountPillView(style: .subagents)
     private let more = UILabel()
     private var vm: SessionRowVM?
     /// The session open beside the sidebar (iPad): a quiet fill.
@@ -88,7 +96,7 @@ final class SessionCell: UICollectionViewListCell {
         harness.contentMode = .scaleAspectFit
         harness.tintColor = Palette.text
         more.textAlignment = .right
-        for v in [harness, title, meta, time, status, prBadge, more] as [UIView] { contentView.addSubview(v) }
+        for v in [harness, title, meta, time, status, prBadge, more, unreadPill, subagentsPill] as [UIView] { contentView.addSubview(v) }
         var bg = UIBackgroundConfiguration.listCell()
         bg.backgroundColor = .clear
         backgroundConfiguration = bg
@@ -175,6 +183,8 @@ final class SessionCell: UICollectionViewListCell {
         more.text = "+\(vm.waitingMore) more"
         more.font = Fonts.ui(.sansMedium, TypeScale.size(12.5))
         more.textColor = StatusTone.time
+        unreadPill.configure(count: vm.unreadCount)
+        subagentsPill.configure(count: vm.runningSubagents)
         let corner = Self.corner(vm)
         if let corner {
             time.text = corner.word
@@ -189,7 +199,15 @@ final class SessionCell: UICollectionViewListCell {
             status.kind = .none
             status.isHidden = true
         }
-        accessibilityLabel = [vm.title, vm.botName, vm.projectName, corner?.word, prBadge.isHidden ? nil : prBadge.accessibilityLabel].compactMap { $0 }.joined(separator: ", ")
+        accessibilityLabel = [
+            vm.title,
+            vm.botName,
+            vm.projectName,
+            corner?.word,
+            prBadge.isHidden ? nil : prBadge.accessibilityLabel,
+            unreadPill.isHidden ? nil : unreadPill.accessibilityLabel,
+            subagentsPill.isHidden ? nil : subagentsPill.accessibilityLabel,
+        ].compactMap { $0 }.joined(separator: ", ")
         accessibilityIdentifier = "session-\(vm.id)"
         setNeedsLayout()
     }
@@ -218,6 +236,14 @@ final class SessionCell: UICollectionViewListCell {
         if !status.isHidden {
             status.frame = CGRect(x: time.frame.minX - 5 - 12, y: titleY + titleH / 2 - 6, width: 12, height: 12)
             trailing = status.frame.minX - 10
+        }
+        let pillH = (20 * k).rounded()
+        let pillGap = (6 * k).rounded()
+        let pillY = titleY + ((titleH - pillH) / 2).rounded()
+        for pill in [subagentsPill, unreadPill] as [UIView] where !pill.isHidden {
+            let w = ceil(pill.intrinsicContentSize.width)
+            pill.frame = CGRect(x: trailing - w, y: pillY, width: w, height: pillH)
+            trailing = pill.frame.minX - pillGap
         }
         title.frame = CGRect(x: textX, y: titleY, width: max(0, trailing - textX), height: titleH)
         let x = textX

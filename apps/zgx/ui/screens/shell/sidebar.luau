@@ -89,8 +89,8 @@ local shared = {
 		-- unseen: on, so folding a group away never hides what needs you.
 		keep_active = ui.persist("shell_sidebar_keep_active", true),
 	},
-	-- The groups showing all their sessions ("Show N more"): until the app
-	-- quits (a reload keeps them).
+	-- The groups showing all their sessions ("Show N more"), and the bots
+	-- showing all their chats: until the app quits (a reload keeps them).
 	expanded = ui.state("shell_sidebar_expanded", {} :: { [string]: boolean }),
 	-- The project the list is narrowed to (nil: all of them), while the
 	-- filter shows.
@@ -1064,7 +1064,7 @@ end
 -- "Star on GitHub", over you at the foot, until it's put away (its × or
 -- following it), and then never again on this Mac: Crosspond's, to where its
 -- landing page links.
-local REPO = "https://github.com/zeronsh/comet"
+local REPO = "https://github.com/crcrworks/crosspond"
 local starred = ui.persist("shell_star_banner_dismissed", false)
 function star(): Node
 	local function away()
@@ -1269,7 +1269,8 @@ ui.effect(function()
 	end
 end)
 -- The sessions the list shows, in its order (those folded away, and those
--- past a group's "Show N more", left out): ⌘1–9 go to its first nine.
+-- past a group's or a bot's "Show N more", left out): ⌘1–9 go to its first
+-- nine.
 M.order = ui.state("shell_sidebar_order", {} :: { string })
 -- Every chat the sidebar draws, in the order it draws them: the bots' chats
 -- above the sessions' (their own section stands above the list), those
@@ -1285,11 +1286,13 @@ M.bots_open = ui.state("shell_sidebar_bots_open", true)
 ui.effect(function()
 	local bots = bots:get()
 	local list = M.order:get()
+	local open = shared.expanded:get()
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
 	if M.bots_open:get() then
 		for _, b in bots do
-			for _, c in ds_bot_row.chats_in_order(b.chats or {}) do
+			local whole = open[ds_bot_row.more_key(b.id)] == true
+			for _, c in ds_bot_row.shown_chats(ds_bot_row.chats_in_order(b.chats or {}), whole) do
 				if not seen[c.id] then
 					seen[c.id] = true
 					table.insert(out, c.id)

@@ -94,6 +94,19 @@ pub struct SessionRow {
     pub time_label: String,
     pub created_at_ms: i64,
     pub unseen: bool,
+    /// How many of its messages the person has not read, as the host engine
+    /// counted them on the chat row. Missing on older peers reads as 0.
+    pub unread_count: u32,
+    /// Subagents of this chat streaming now, staleness-gated like
+    /// [`SessionRow::indicator`] (45s): a row past the window counts none.
+    pub running_subagents: u32,
+    /// Side chats under this chat (at any depth) under way now — working or
+    /// waiting on work that wakes them, as the desktop sidebar counts them
+    /// (`apps/zgx/src/sessions.rs` `working_below`, issue #351): each counted
+    /// once, a cycle in the parents counted none twice. The row's running
+    /// total, as the desktop shows it, is `running_subagents +
+    /// working_side_chats` (`sidebar.luau`).
+    pub working_side_chats: u32,
     pub archived: bool,
     pub pinned: bool,
     pub section_id: Option<String>,
@@ -143,6 +156,10 @@ pub struct SessionRow {
     /// Device-local thread ledgers are *not* folded in here — the app reads
     /// them through `ListBotThreads`.
     pub is_bot_child_thread: bool,
+    /// Nothing has been said in it yet (its chat row has no `lastMessageAt`):
+    /// the chat a bot's `+` reuses instead of making another empty one (issue
+    /// #212, ADR 0044).
+    pub empty: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -577,6 +594,9 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.time_label.hash(&mut h);
     row.created_at_ms.hash(&mut h);
     row.unseen.hash(&mut h);
+    row.unread_count.hash(&mut h);
+    row.running_subagents.hash(&mut h);
+    row.working_side_chats.hash(&mut h);
     row.archived.hash(&mut h);
     row.pinned.hash(&mut h);
     row.section_id.hash(&mut h);
@@ -605,6 +625,7 @@ fn hash_row(row: &SessionRow) -> u64 {
     row.is_bot_conversation.hash(&mut h);
     row.is_bot_user_chat.hash(&mut h);
     row.is_bot_child_thread.hash(&mut h);
+    row.empty.hash(&mut h);
     h.finish()
 }
 
@@ -620,6 +641,9 @@ struct RowContext<'a> {
     /// Each bot's conversation chat id, by bot id: what tells a bot's own
     /// conversation from a thread it started (both carry `bot_id`).
     bot_conversations: HashMap<&'a str, &'a str>,
+    /// Descendant side chats under way per chat (see
+    /// [`SessionRow::working_side_chats`]); only chats with any appear.
+    working_side_chats: HashMap<String, u32>,
 }
 
 /// One thing a chat waits on: a child chat's agent, its device where that's
@@ -759,6 +783,13 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         time_label: relative_time_label(sort_key(chat).timestamp_millis(), now_ms),
         created_at_ms: chat.created_at.timestamp_millis(),
         unseen: zeron_proto::view::has_unseen_activity(chat, session),
+        unread_count: chat.unread_count,
+        running_subagents: zeron_proto::view::running_subagents(session, cx.now),
+        working_side_chats: rc
+            .working_side_chats
+            .get(chat.id.as_str())
+            .copied()
+            .unwrap_or(0),
         archived: chat.archived,
         pinned: rc.pinned.contains(chat.id.as_str()),
         section_id: rc.section_of.get(chat.id.as_str()).map(|s| (*s).to_owned()),
@@ -777,6 +808,7 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         is_bot_user_chat,
         is_bot_child_thread: chat.bot_id.is_some() && !is_bot_user_chat,
         bot_id: chat.bot_id.clone(),
+        empty: chat.last_message_at.is_none(),
     };
     row.revision = hash_row(&row);
     // Unchanged rows keep their Arc across snapshots (pointer-equal diffing).
@@ -787,6 +819,65 @@ fn build_row(chat: &Chat, rc: &RowContext<'_>, cx: &DeriveContext<'_>) -> Arc<Se
         return previous.clone();
     }
     Arc::new(row)
+}
+
+/// Side chats under way under each chat, at any depth: the count the
+/// desktop sidebar puts on a row beside its running subagents
+/// (`working_below` + `Kids::sort` in `apps/zgx/src/sessions.rs`, issue
+/// #351). A chat is under way when its display status is working or waiting
+/// on work that will wake it; each chat counts once for an ancestor, so a
+/// cycle in the parents ends instead of looping. Only chats with a nonzero
+/// count appear.
+fn working_side_chats_by_chat(
+    state: &WorkspaceState,
+    sessions: &HashMap<&str, &Session>,
+    now: DateTime<Utc>,
+) -> HashMap<String, u32> {
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut named: HashSet<(&str, &str)> = HashSet::new();
+    for chat in &state.chats {
+        if let Some(parent) = chat.parent_chat_id.as_deref()
+            && named.insert((parent, chat.id.as_str()))
+        {
+            children.entry(parent).or_default().push(chat.id.as_str());
+        }
+    }
+    let under_way: HashSet<&str> = state
+        .chats
+        .iter()
+        .filter(|c| {
+            matches!(
+                display_status(c, sessions.get(c.id.as_str()).copied(), now),
+                ChatIndicator::Working | ChatIndicator::Waiting
+            )
+        })
+        .map(|c| c.id.as_str())
+        .collect();
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    for chat in &state.chats {
+        // (The chat itself is seen first, so a cycle back to it never counts
+        // it as its own side chat.)
+        let mut seen: HashSet<&str> = HashSet::from([chat.id.as_str()]);
+        let mut frontier: Vec<&str> = children
+            .get(chat.id.as_str())
+            .map_or_else(Vec::new, Vec::clone);
+        let mut working = 0;
+        while let Some(id) = frontier.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if under_way.contains(id) {
+                working += 1;
+            }
+            if let Some(kids) = children.get(id) {
+                frontier.extend(kids.iter().copied());
+            }
+        }
+        if working > 0 {
+            counts.insert(chat.id.clone(), working);
+        }
+    }
+    counts
 }
 
 /// Build the whole snapshot. Pure given its inputs.
@@ -804,15 +895,17 @@ pub(crate) fn derive(
             section_of.entry(id.as_str()).or_insert(section.id.as_str());
         }
     }
+    let sessions: HashMap<&str, &Session> = state
+        .sessions
+        .iter()
+        .map(|s| (s.chat_id.as_str(), s))
+        .collect();
+    let working_side_chats = working_side_chats_by_chat(state, &sessions, cx.now);
     let rc = RowContext {
         all_spaces: &state.spaces,
         spaces: state.spaces.iter().map(|s| (s.id.as_str(), s)).collect(),
         devices: state.devices.iter().map(|d| (d.id.as_str(), d)).collect(),
-        sessions: state
-            .sessions
-            .iter()
-            .map(|s| (s.chat_id.as_str(), s))
-            .collect(),
+        sessions,
         pinned: pinned_order.iter().map(String::as_str).collect(),
         section_of,
         asking_under: HashSet::new(),
@@ -825,6 +918,7 @@ pub(crate) fn derive(
                     .map(|chat_id| (chat_id, bot.id.as_str()))
             })
             .collect(),
+        working_side_chats,
     };
     let rc = RowContext {
         asking_under: state
@@ -1145,7 +1239,8 @@ mod tests {
                 // own transcript, the bot's identity, no parent.
                 {"id": "chat-ada-2", "deviceId": "mac", "title": "Ada 2",
                  "archived": false, "botId": "ada", "botChatKind": "chat",
-                 "createdAt": "2026-11-03T12:00:00Z"},
+                 "createdAt": "2026-11-03T12:00:00Z",
+                 "lastMessageAt": "2026-11-03T13:00:00Z"},
                 // A person's own chat.
                 {"id": "chat-mine", "deviceId": "mac", "title": "Mine", "archived": false,
                  "createdAt": "2026-11-04T00:00:00Z"}
@@ -1188,6 +1283,7 @@ mod tests {
         assert!(conversation.is_bot_conversation);
         assert!(conversation.is_bot_user_chat);
         assert!(!conversation.is_bot_child_thread);
+        assert!(conversation.empty, "no lastMessageAt reads as nothing said yet");
 
         // A second chat of the same bot is a user-facing chat, not a thread —
         // and it is not the main conversation.
@@ -1196,6 +1292,7 @@ mod tests {
         assert!(second.is_bot_user_chat);
         assert!(!second.is_bot_conversation);
         assert!(!second.is_bot_child_thread);
+        assert!(!second.empty, "a chat with a message is not empty");
 
         let thread = snapshot.session("chat-work").unwrap();
         assert_eq!(thread.bot_id.as_deref(), Some("ada"));
@@ -1370,6 +1467,117 @@ mod tests {
         let row = snapshot.session("parent").unwrap();
         assert_eq!(row.indicator, ChatIndicator::Waiting);
         assert!(row.waiting_on.is_empty() && row.waiting_since_ms.is_some());
+    }
+
+    #[test]
+    fn rows_carry_unread_count_and_fresh_running_subagents() {
+        let now = "2026-12-16T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let fresh = now - chrono::Duration::seconds(10);
+        let stale = now - chrono::Duration::seconds(60);
+        let state = |updated_at: DateTime<Utc>| -> WorkspaceState {
+            serde_json::from_value(serde_json::json!({
+                "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
+                "spaces": [],
+                "chats": [
+                    {"id": "chat-1", "deviceId": "mac", "title": "Work", "archived": false,
+                     "createdAt": "2026-12-15T00:00:00Z", "unreadCount": 3}
+                ],
+                "sessions": [
+                    {"chatId": "chat-1", "deviceId": "mac", "status": "working",
+                     "startedAt": updated_at, "updatedAt": updated_at, "runningSubagents": 2}
+                ]
+            }))
+            .unwrap()
+        };
+        let derive = |state: &WorkspaceState| {
+            super::derive(
+                state,
+                None,
+                &DeriveContext {
+                    self_device_id: "phone",
+                    now,
+                    presence: &HashMap::new(),
+                    change_requests: &[],
+                    send_states: &HashMap::new(),
+                    synced: true,
+                    previous: None,
+                },
+            )
+        };
+        let snapshot = derive(&state(fresh));
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(row.unread_count, 3);
+        assert_eq!(row.running_subagents, 2);
+
+        // A session row nobody refreshed inside the 45s window counts none.
+        let snapshot = derive(&state(stale));
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(
+            row.unread_count, 3,
+            "unread is the engine's persisted count"
+        );
+        assert_eq!(row.running_subagents, 0);
+    }
+
+    #[test]
+    fn rows_count_working_side_chats_below_them_at_any_depth() {
+        let now = "2026-12-16T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let fresh = now - chrono::Duration::seconds(10);
+        let stale = now - chrono::Duration::seconds(60);
+        let at = |t: DateTime<Utc>| t.to_rfc3339();
+        // chat-1 runs 2 subagents of its own and has side chats under it:
+        // one working (with a working grandchild under it), one idle, and
+        // one whose working row is past the 45s window. As the desktop
+        // sidebar sums them (`sidebar.luau`), the row reads 2 + 2.
+        let state: WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
+            "spaces": [],
+            "chats": [
+                {"id": "chat-1", "deviceId": "mac", "title": "Work", "archived": false,
+                 "createdAt": "2026-12-15T00:00:00Z"},
+                {"id": "side-1", "deviceId": "mac", "title": "Side", "archived": false,
+                 "createdAt": "2026-12-15T00:00:00Z", "parentChatId": "chat-1"},
+                {"id": "grand-1", "deviceId": "mac", "title": "Grand", "archived": false,
+                 "createdAt": "2026-12-15T00:00:00Z", "parentChatId": "side-1"},
+                {"id": "side-idle", "deviceId": "mac", "title": "Idle", "archived": false,
+                 "createdAt": "2026-12-15T00:00:00Z", "parentChatId": "chat-1"},
+                {"id": "side-stale", "deviceId": "mac", "title": "Stale", "archived": false,
+                 "createdAt": "2026-12-15T00:00:00Z", "parentChatId": "chat-1"}
+            ],
+            "sessions": [
+                {"chatId": "chat-1", "deviceId": "mac", "status": "working",
+                 "startedAt": at(fresh), "updatedAt": at(fresh), "runningSubagents": 2},
+                {"chatId": "side-1", "deviceId": "mac", "status": "working",
+                 "startedAt": at(fresh), "updatedAt": at(fresh), "runningSubagents": 0},
+                {"chatId": "grand-1", "deviceId": "mac", "status": "working",
+                 "startedAt": at(fresh), "updatedAt": at(fresh), "runningSubagents": 0},
+                {"chatId": "side-idle", "deviceId": "mac", "status": "idle",
+                 "startedAt": at(fresh), "updatedAt": at(fresh), "runningSubagents": 0},
+                {"chatId": "side-stale", "deviceId": "mac", "status": "working",
+                 "startedAt": at(stale), "updatedAt": at(stale), "runningSubagents": 0}
+            ]
+        }))
+        .unwrap();
+        let snapshot = super::derive(
+            &state,
+            None,
+            &DeriveContext {
+                self_device_id: "phone",
+                now,
+                presence: &HashMap::new(),
+                change_requests: &[],
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+        let row = snapshot.session("chat-1").unwrap();
+        assert_eq!(row.running_subagents, 2);
+        assert_eq!(row.working_side_chats, 2);
+        assert_eq!(row.running_subagents + row.working_side_chats, 4);
+        // The grandchild counts for the side chat above it too.
+        assert_eq!(snapshot.session("side-1").unwrap().working_side_chats, 1);
+        assert_eq!(snapshot.session("grand-1").unwrap().working_side_chats, 0);
     }
 
     #[test]

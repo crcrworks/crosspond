@@ -1,6 +1,6 @@
 # Zeron in zgx
 
-Zeron's desktop app, built on [zgx](https://zgx.zeron.sh). The interface is
+Crosspond's desktop app, built on [zgx](https://github.com/zeronsh/zgx). The interface is
 Luau (`ui/`): it hot-reloads as it is saved, keeping its state, so most work
 never rebuilds Rust. The Rust host (`src/main.rs`) makes windows, registers
 fonts, answers the scripts' actions, and speaks to a Zeron engine
@@ -22,7 +22,7 @@ the installed `~/.zeron` data dir and port `27654` (see `dist/README.md`).
 
 You need Rust 1.85 or newer (edition 2024). The app builds and ships on macOS
 (Apple silicon, macOS 13+), Linux (x86_64 and aarch64), and Windows (x86_64).
-It lives in `apps/zgx` in `zeronsh/zeron`.
+It lives in `apps/zgx` in `crcrworks/crosspond`.
 
 On macOS you also need Zig 0.16 (`brew install zig@0.16`): Ghostty draws the
 panel's terminals there (`zgx-desktop`'s `ghostty` feature), and zgx builds it

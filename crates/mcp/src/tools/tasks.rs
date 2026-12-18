@@ -44,7 +44,8 @@ pub(super) struct StartTaskArgs {
     /// `development` to walk a procedure, omitted for a plain task.
     workflow: Option<String>,
     /// The named route the run walks (`feature`, `tiny`, `bug-fix`, `perf`,
-    /// `why`, `refactoring`, `swarm-race`), when the workflow declares paths
+    /// `why`, `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`,
+    /// `visual-parity`), when the workflow declares paths
     /// (issue #419).
     path: Option<String>,
     /// Required with a workflow: the acceptance criteria, frozen at the start.

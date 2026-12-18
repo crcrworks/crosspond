@@ -1987,7 +1987,8 @@ pub struct NewRun {
     pub cwd: Option<String>,
     pub workflow: String,
     /// The named route the run walks (issue #419): `feature`, `tiny`,
-    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. The engine refuses
+    /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`, `prototype`,
+    /// `spec`, `eval`, `visual-parity`. The engine refuses
     /// a name the template does not declare, and starts the run at the path's
     /// entry with the path frozen
     /// beside the criteria. `None` is the template's own default route, which is
@@ -5154,7 +5155,11 @@ transitions:
                 "perf",
                 "why",
                 "refactoring",
-                "swarm-race"
+                "swarm-race",
+                "prototype",
+                "spec",
+                "eval",
+                "visual-parity"
             ]
         );
         assert_eq!(
@@ -5177,6 +5182,13 @@ transitions:
         );
         assert_eq!(template.entry_of(Some("bug-fix")), Some("reproduce"));
         assert_eq!(template.entry_of(Some("why")), Some("observe"));
+        assert_eq!(template.entry_of(Some("prototype")), Some("prototype"));
+        assert_eq!(template.entry_of(Some("spec")), Some("spec"));
+        assert_eq!(template.entry_of(Some("eval")), Some("eval"));
+        assert_eq!(
+            template.entry_of(Some("visual-parity")),
+            Some("implement")
+        );
         assert_eq!(template.merge_mode, MergeMode::Auto);
         // The edges the markdown's procedure counts, with the one cap.
         // Every path's loop is counted, and only `review-fix` and the two
@@ -5208,6 +5220,21 @@ transitions:
             "restructure-review",
             "attempt-synthesize",
             "synthesize-review",
+            "prototype-prototype-review",
+            "prototype-review-done",
+            "prototype-review-prototype",
+            "spec-spec-review",
+            "spec-review-implement",
+            "spec-review-spec",
+            "eval-eval-review",
+            "eval-review-implement",
+            "eval-review-done",
+            "eval-review-eval",
+            "implement-parity",
+            "parity-visual-review",
+            "visual-review-review",
+            "visual-review-fix",
+            "fix-parity",
         ] {
             assert!(
                 template.knows_edge(edge),
@@ -5218,16 +5245,20 @@ transitions:
         assert_eq!(template.loop_limit("measure-change"), Some(3));
         assert_eq!(template.loop_limit("cause-interrogate"), Some(2));
         assert_eq!(template.loop_limit("decide-cause"), Some(2));
+        assert_eq!(template.loop_limit("prototype-review-prototype"), Some(2));
+        assert_eq!(template.loop_limit("spec-review-spec"), Some(2));
+        assert_eq!(template.loop_limit("eval-review-eval"), Some(2));
+        assert_eq!(template.loop_limit("visual-review-fix"), Some(2));
         assert_eq!(template.loop_limit("implement-review"), None);
         // The engine takes every transition the shipped file declares, so the
         // file is the whole orchestration and not a stage list with a walk in
         // code.
         assert_eq!(
             template.transitions.len(),
-            29,
+            44,
             "every stage's step is declared, routes included"
         );
-        assert_eq!(template.contracts.len(), 18);
+        assert_eq!(template.contracts.len(), 26);
         // Issue #419: the named outcomes are the routes a judgment may take,
         // and each one has a transition of its own.
         assert_eq!(
@@ -5243,6 +5274,15 @@ transitions:
             [
                 "confirmed".to_string(),
                 "no-change".to_string(),
+                "escalate".to_string(),
+            ]
+        );
+        assert_eq!(
+            template.outcomes("eval-review"),
+            [
+                "implement".to_string(),
+                "conclude".to_string(),
+                "needs-more-evidence".to_string(),
                 "escalate".to_string(),
             ]
         );
@@ -5263,6 +5303,24 @@ transitions:
                 .outcome_transition("decide", "conclusion")
                 .map(|step| step.to.as_str()),
             Some("done")
+        );
+        assert_eq!(
+            template
+                .outcome_transition("eval-review", "implement")
+                .map(|step| step.to.as_str()),
+            Some("implement")
+        );
+        assert_eq!(
+            template
+                .outcome_transition("eval-review", "conclude")
+                .map(|step| step.to.as_str()),
+            Some("done")
+        );
+        assert_eq!(
+            template
+                .outcome_transition("eval-review", "needs-more-evidence")
+                .map(|step| step.to.as_str()),
+            Some("eval")
         );
         // The refused cases the loader answers with a name.
         let mut broken = development_template();
@@ -5350,6 +5408,78 @@ transitions:
         assert_eq!(words("root-cause", Some("bug-fix")), ["no-change"]);
         assert_eq!(words("measure", Some("perf")), ["budget-met"]);
         assert_eq!(words("decide", Some("why")), ["conclusion"]);
+        assert_eq!(words("eval-review", Some("eval")), ["conclude"]);
+        // Issue #783: the new paths are path-aware at the finishing gate and in
+        // the stages `nextStages` offers. `prototype` ends unshipped, `spec` and
+        // `eval` inherit `auto`, and `visual-parity` requires the person.
+        assert_eq!(
+            template.finishing_mode("prototype-review", Some("prototype")),
+            Some(MergeMode::Auto)
+        );
+        assert_eq!(
+            template.finishing_mode("review", Some("prototype")),
+            None
+        );
+        assert_eq!(
+            template.finishing_mode("merge-proposal", Some("visual-parity")),
+            Some(MergeMode::Confirm)
+        );
+        assert_eq!(
+            template.merge_mode_for(Some("visual-parity")),
+            MergeMode::Confirm
+        );
+        assert_eq!(
+            template.finishing_mode("merge-proposal", Some("spec")),
+            Some(MergeMode::Auto)
+        );
+        assert_eq!(
+            template.next_stages_on(Some("visual-parity"), "implement"),
+            ["parity"],
+            "a path-qualified transition replaces the unqualified fallback"
+        );
+        assert_eq!(
+            template.next_stages_on(Some("visual-parity"), "fix"),
+            ["parity"]
+        );
+        assert_eq!(
+            template.next_stages_on(Some("feature"), "review"),
+            ["merge-proposal", "fix"],
+            "another path's `review -> done` edge is not offered"
+        );
+        assert_eq!(
+            template.next_stages_on(Some("visual-parity"), "review"),
+            ["merge-proposal", "fix"]
+        );
+        assert_eq!(
+            template.next_stages_on(Some("prototype"), "prototype-review"),
+            ["done", "prototype"]
+        );
+        assert_eq!(
+            template.next_stages_on(Some("spec"), "spec-review"),
+            ["implement", "spec"]
+        );
+        assert_eq!(
+            template.next_stages_on(Some("eval"), "eval-review"),
+            ["implement", "done", "eval"]
+        );
+        assert_eq!(
+            template
+                .publishes("prototype")
+                .iter()
+                .map(|declared| declared.step)
+                .collect::<Vec<_>>(),
+            [PublishStep::Issue]
+        );
+        assert!(template.publishes("prototype-review").is_empty());
+        for stage in template.stages_of(Some("prototype")) {
+            assert!(
+                !template
+                    .publishes(stage)
+                    .iter()
+                    .any(|declared| declared.step == PublishStep::PullRequest),
+                "the prototype path never publishes a pull request: `{stage}`"
+            );
+        }
         // The lightweight path keeps the forge steps: the issue and pull request
         // publish as before, and the terminal review advance merges.
         assert_eq!(
@@ -7472,6 +7602,257 @@ transitions:
         let feature = store.start(new_run("chat:t3", "t3"), now).unwrap();
         assert_eq!(feature.path, None);
         assert_eq!(feature.stage, "implement");
+    }
+
+    /// Issue #783: the four new paths move only through their path-qualified
+    /// transitions and keep `check_move`, `next_stages` and `finishing_mode`
+    /// on the run's route.
+    #[test]
+    fn the_new_paths_stay_path_aware_through_their_declared_transitions() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+
+        // `prototype`: prototype → prototype-review → done, with no shipping
+        // stage and no `publish-pr`.
+        let mut new = new_run("chat:proto", "chat:proto");
+        new.path = Some("prototype".into());
+        let run = store.start(new, now).unwrap();
+        let template = template_of(&run);
+        assert_eq!(run.stage, "prototype");
+        assert_eq!(
+            template.next_stages_on(run.path.as_deref(), &run.stage),
+            ["prototype-review"]
+        );
+        assert_eq!(
+            template.finishing_mode("prototype-review", Some("prototype")),
+            Some(MergeMode::Auto)
+        );
+        assert!(
+            template
+                .stages_of(Some("prototype"))
+                .iter()
+                .all(|stage| template
+                    .publishes(stage)
+                    .iter()
+                    .all(|declared| declared.step != PublishStep::PullRequest)),
+            "the prototype path never publishes a pull request"
+        );
+        let run = hand_over(&store, &run, now);
+        let run = store
+            .advance(
+                &run.id,
+                "prototype-review",
+                Some("prototype-prototype-review"),
+                None,
+                now,
+            )
+            .unwrap();
+        assert_eq!(run.stage, "prototype-review");
+        let refused = store
+            .advance(&run.id, "review", Some("prototype-review-done"), None, now)
+            .unwrap_err();
+        assert!(
+            refused.contains("review") && refused.contains("prototype"),
+            "{refused}"
+        );
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                None,
+                "the experiment answers the question",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let done = store
+            .advance(&run.id, "done", Some("prototype-review-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+
+        // `spec`: the spec/review loop is capped and hands its approval to
+        // `implement`.
+        let mut new = new_run("chat:spec", "chat:spec");
+        new.path = Some("spec".into());
+        let run = store.start(new, now).unwrap();
+        assert_eq!(run.stage, "spec");
+        let template = template_of(&run);
+        assert_eq!(template.loop_limit("spec-review-spec"), Some(2));
+        let run = hand_over(&store, &run, now);
+        let run = store
+            .advance(&run.id, "spec-review", Some("spec-spec-review"), None, now)
+            .unwrap();
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::LoopBack,
+                None,
+                "name the invariant",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let run = store
+            .advance(&run.id, "spec", Some("spec-review-spec"), None, now)
+            .unwrap();
+        assert_eq!(run.stage, "spec");
+        assert_eq!(run.loop_count("spec-review-spec"), 1);
+        let run = hand_over(&store, &run, now);
+        let run = store
+            .advance(&run.id, "spec-review", Some("spec-spec-review"), None, now)
+            .unwrap();
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                None,
+                "the plan is approved",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let run = store
+            .advance(&run.id, "implement", Some("spec-review-implement"), None, now)
+            .unwrap();
+        assert_eq!(run.stage, "implement");
+
+        // `eval`: its judged review can conclude the run without implementation.
+        let mut new = new_run("chat:eval", "chat:eval");
+        new.path = Some("eval".into());
+        let run = store.start(new, now).unwrap();
+        assert_eq!(run.stage, "eval");
+        let template = template_of(&run);
+        assert_eq!(template.loop_limit("eval-review-eval"), Some(2));
+        let run = hand_over(&store, &run, now);
+        let run = store
+            .advance(&run.id, "eval-review", Some("eval-eval-review"), None, now)
+            .unwrap();
+        assert_eq!(
+            template.next_stages_on(run.path.as_deref(), &run.stage),
+            ["implement", "done", "eval"]
+        );
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                Some("conclude"),
+                "the numbers miss the decision criteria",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let done = store
+            .advance(&run.id, "done", Some("eval-review-done"), None, now)
+            .unwrap();
+        assert_eq!(done.stage, "done");
+        assert_eq!(
+            template.finishing_mode("eval-review", Some("eval")),
+            Some(MergeMode::Auto)
+        );
+
+        // `visual-parity`: implement and fix leave through the path-qualified
+        // parity exits, and the merge is the person's (`confirm`).
+        let mut new = new_run("chat:visual", "chat:visual");
+        new.path = Some("visual-parity".into());
+        let run = store.start(new, now).unwrap();
+        assert_eq!(run.stage, "implement");
+        let template = template_of(&run);
+        assert_eq!(
+            template.next_stages_on(run.path.as_deref(), &run.stage),
+            ["parity"]
+        );
+        assert_eq!(
+            template.merge_mode_for(run.path.as_deref()),
+            MergeMode::Confirm
+        );
+        assert_eq!(
+            template.finishing_mode("merge-proposal", Some("visual-parity")),
+            Some(MergeMode::Confirm)
+        );
+        let run = hand_over(&store, &run, now);
+        let refused = store
+            .advance(&run.id, "review", Some("implement-review"), None, now)
+            .unwrap_err();
+        assert!(
+            refused.contains("declared transition") && refused.contains("parity"),
+            "{refused}"
+        );
+        let run = store
+            .advance(&run.id, "parity", Some("implement-parity"), None, now)
+            .unwrap();
+        let run = hand_over(&store, &run, now);
+        let run = store
+            .advance(
+                &run.id,
+                "visual-review",
+                Some("parity-visual-review"),
+                None,
+                now,
+            )
+            .unwrap();
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                None,
+                "the parity evidence matches the reference",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let run = store
+            .advance(&run.id, "review", Some("visual-review-review"), None, now)
+            .unwrap();
+        store
+            .record_verdict(
+                &run.id,
+                Verdict::LoopBack,
+                None,
+                "one visual finding",
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                now,
+            )
+            .unwrap();
+        let run = store
+            .advance(&run.id, "fix", Some("review-fix"), None, now)
+            .unwrap();
+        let run = hand_over(&store, &run, now);
+        let refused = store
+            .advance(&run.id, "review", Some("fix-review"), None, now)
+            .unwrap_err();
+        assert!(
+            refused.contains("declared transition") && refused.contains("parity"),
+            "fix returns to parity before review on this path: {refused}"
+        );
+        let run = store
+            .advance(&run.id, "parity", Some("fix-parity"), None, now)
+            .unwrap();
+        assert_eq!(run.stage, "parity");
     }
 
     /// A named outcome routes a judged stage's verdict to its declared next
