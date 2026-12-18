@@ -804,6 +804,38 @@ impl RegistryDoc {
             .collect();
     }
 
+    /// Drop rows owned by another device from this workspace (issue #832).
+    ///
+    /// A viewer syncing with a paired host caches that host's rows in the same
+    /// registry snapshot. Switching back to local mode must show this machine's
+    /// own rows, not the remote host's: remove every row whose authority names
+    /// another device, keeping this device's rows and presentation rows (which
+    /// have no authority). Returns how many rows were removed.
+    ///
+    /// The saved sync cursor belonged to the remote host's sequence, so it is
+    /// forgotten too: the next time this engine dials a host it must receive
+    /// that room's rows again rather than a delta from a cursor that skipped
+    /// the rows dropped here.
+    pub fn drop_foreign_rows(&mut self) -> usize {
+        let device = self.device_id.clone();
+        let mut removed = 0;
+        for (kind, rows) in &mut self.authoritative {
+            let before = rows.len();
+            rows.retain(|_, row| {
+                !fields_authority(kind, &row.fields)
+                    .is_some_and(|authority| authority != device)
+            });
+            removed += before - rows.len();
+        }
+        if removed > 0 {
+            self.generation += 1;
+            self.server_seq = 0;
+            self.server_instance = None;
+            self.touch_everything();
+        }
+        removed
+    }
+
     /// The authority of a row that lives in a paired peer's replica, when
     /// this doc's local table does not hold it.
     pub fn foreign_authority(&self, kind: &str, id: &str) -> Option<&str> {

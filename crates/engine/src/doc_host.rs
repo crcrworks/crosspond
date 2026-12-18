@@ -184,6 +184,10 @@ pub struct EdgeConfig {
     /// Direct sync's HTTPS client: same pin, for checkpoints/rows/registry.
     /// `None` = a fresh default client at each call site.
     http: Option<reqwest::Client>,
+    /// A paired remote host (ADR 0081 §2), rather than this engine's own
+    /// direct listener or an account edge: this workspace shows that host's
+    /// registry, not this machine's own (issue #832).
+    paired_host: bool,
 }
 
 impl std::fmt::Debug for EdgeConfig {
@@ -204,6 +208,7 @@ impl EdgeConfig {
             device_id: String::new(),
             tls: None,
             http: None,
+            paired_host: false,
         }
     }
 
@@ -223,6 +228,7 @@ impl EdgeConfig {
             device_id: device_id.into(),
             tls: Some(tls),
             http: Some(http),
+            paired_host: false,
         })
     }
 
@@ -242,6 +248,7 @@ impl EdgeConfig {
             device_id: device_id.into(),
             tls: Some(tls),
             http: Some(http),
+            paired_host: true,
         })
     }
 
@@ -256,6 +263,12 @@ impl EdgeConfig {
     /// `/device/ws` directly.
     pub fn is_direct(&self) -> bool {
         self.tls.is_some()
+    }
+
+    /// Whether this edge is a paired remote host rather than this engine's own
+    /// listener or an account edge.
+    pub fn is_paired_host(&self) -> bool {
+        self.paired_host
     }
 
     /// The pinned TLS config for direct links, for a `LinkCache` dialing this
@@ -10821,6 +10834,7 @@ mod publication_eviction_tests {
                 user_id: "u".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();

@@ -403,6 +403,7 @@ mod tests {
                 user_id: "user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -493,6 +494,7 @@ mod tests {
                 user_id: "user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -542,6 +544,7 @@ mod tests {
                 user_id: "user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -644,6 +647,7 @@ mod tests {
                 user_id: "user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -701,6 +705,7 @@ mod tests {
                 user_id: "user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();

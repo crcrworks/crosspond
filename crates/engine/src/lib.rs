@@ -555,6 +555,11 @@ impl EngineCore {
                 // A direct listener makes even a local profile's workspace
                 // sync — with this engine, not an account's edge.
                 local_only: matches!(profile.scope(), WorkspaceScope::Local) && edge.is_none(),
+                // A local profile not dialing a paired host works as itself;
+                // a paired host's rows from a viewer snapshot stay its own
+                // (issue #832).
+                local_workspace: matches!(profile.scope(), WorkspaceScope::Local)
+                    && !edge.as_ref().is_some_and(EdgeConfig::is_paired_host),
             },
         )?;
         if !bot_model_default.existing_bots_snapshotted() {

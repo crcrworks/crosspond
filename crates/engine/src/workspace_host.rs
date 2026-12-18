@@ -220,6 +220,10 @@ pub struct WorkspaceHostConfig {
     /// later must keep its writes as ops — re-seeding folded rows as full
     /// upserts would revive rows another device deleted meanwhile.
     pub local_only: bool,
+    /// This runtime works as this machine itself rather than as a viewer of a
+    /// paired host: rows owned by another device left in the registry snapshot
+    /// are shown by neither its lists nor its reads (issue #832).
+    pub local_workspace: bool,
 }
 
 struct WorkspaceHostInner {
@@ -637,6 +641,18 @@ impl WorkspaceHost {
             }
             Ok(_) => {}
             Err(error) => tracing::warn!(%error, "bundled presets could not be seeded"),
+        }
+        // A local workspace that was last a viewer of a paired host still holds
+        // that host's rows in its snapshot: keep only this machine's own rows
+        // (issue #832) before the boot snapshot and any room join see them.
+        if config.local_workspace {
+            let removed = doc.drop_foreign_rows();
+            if removed > 0 {
+                tracing::info!(
+                    removed,
+                    "dropped another device's rows from the local workspace"
+                );
+            }
         }
         let state = doc.read_all()?;
         let (chats_tx, _) = watch::channel(state.chats);
@@ -3535,6 +3551,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3585,6 +3602,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3646,6 +3664,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3707,6 +3726,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3813,6 +3833,7 @@ mod tests {
                 // Local-only: writes fold in, nothing waits in `pending` (with
                 // no transport, unsent writes would keep every save prompt).
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3906,6 +3927,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -3952,6 +3974,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -4009,6 +4032,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -4053,6 +4077,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -4083,6 +4108,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -4204,6 +4230,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -4244,6 +4271,7 @@ mod tests {
                 // Unreachable edge: writes queue (and retry) without acks.
                 edge: Some(EdgeConfig::with_static_token("http://127.0.0.1:1", "test")),
                 local_only: false,
+                local_workspace: false,
             },
         )
         .unwrap();
@@ -4313,6 +4341,7 @@ mod tests {
                 user_id: "test-user".into(),
                 edge: None,
                 local_only: true,
+                local_workspace: false,
             },
         )
         .unwrap();
