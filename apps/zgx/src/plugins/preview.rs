@@ -107,6 +107,7 @@ pub const BLOCKED: &[&str] = &[
     "settings.set_direct_sync",
     "settings.add_direct_host",
     "settings.activate_direct_host",
+    "settings.deactivate_direct_host",
     "settings.remove_direct_host",
     "settings.resolve_direct_device",
     "projects.clone",

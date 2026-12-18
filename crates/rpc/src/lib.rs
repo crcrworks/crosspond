@@ -1062,10 +1062,11 @@ pub mod methods {
     /// machine too (issue #436 §4).
     pub const VALIDATE_DIRECT_PAIRING: &str = "ValidateDirectPairing";
     /// The hosts *this device* paired with (issue #436 §3): `{}` →
-    /// `{hosts: [{id, name, address, platform?, active, seenAt?}], active?}`.
-    /// A row never carries its pairing string, which is a credential; this
-    /// device's own book alone ([`crate::local_only`]), so a peer cannot read
-    /// one.
+    /// `{hosts: [{id, name, address, platform?, active, seenAt?}], active?, local}`.
+    /// `local` says no remote host is active (this machine is); `active` is
+    /// absent then (issue #826). A row never carries its pairing string, which
+    /// is a credential; this device's own book alone ([`crate::local_only`]),
+    /// so a peer cannot read one.
     pub const LIST_DIRECT_HOSTS: &str = "ListDirectHosts";
     /// Add a host from a pasted `crosspond-sync://…` string
     /// (`{pairing, name?, platform?}` → the row), or replace the row at the
@@ -1074,6 +1075,10 @@ pub mod methods {
     /// Work with one of them from now on: `{id}` → `{ok, active}`. The
     /// engine dials the active host when it starts.
     pub const ACTIVATE_DIRECT_HOST: &str = "ActivateDirectHost";
+    /// Work locally (this machine) instead of a paired host: `{}` →
+    /// `{ok, active: null, local: true}`. Every paired host stays in the
+    /// book for switching back (issue #826).
+    pub const DEACTIVATE_DIRECT_HOST: &str = "DeactivateDirectHost";
     /// Forget one: `{id}` → `{ok}`. Its string goes with it; the host's own
     /// list is unchanged (that is the host's `ResolveDirectDevice`).
     pub const REMOVE_DIRECT_HOST: &str = "RemoveDirectHost";
@@ -1748,6 +1753,7 @@ pub fn local_only(method: &str) -> bool {
             | methods::LIST_DIRECT_HOSTS
             | methods::ADD_DIRECT_HOST
             | methods::ACTIVATE_DIRECT_HOST
+            | methods::DEACTIVATE_DIRECT_HOST
             | methods::REMOVE_DIRECT_HOST
             | methods::QUIT_CHECK
             | methods::APP_QUITTING
@@ -2546,6 +2552,13 @@ mod tests {
             &serde_json::Value::Null
         ));
         assert!(!agent_allowed(methods::SET_DIRECT_SYNC_KIND));
+        // The host book's deactivate (issue #826) is this device's alone too.
+        assert!(local_only(methods::DEACTIVATE_DIRECT_HOST));
+        assert!(peer_refused(
+            methods::DEACTIVATE_DIRECT_HOST,
+            &serde_json::Value::Null
+        ));
+        assert!(!agent_allowed(methods::DEACTIVATE_DIRECT_HOST));
     }
 
     #[test]

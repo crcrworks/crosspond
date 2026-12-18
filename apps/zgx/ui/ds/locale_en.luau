@@ -399,6 +399,8 @@ return {
 	["ds.sidebar.tab_chats"] = "Chats",
 	["ds.sidebar.switcher.title"] = "Devices",
 	["ds.sidebar.switcher.heading"] = "Computers",
+	["ds.sidebar.switcher.local"] = "This machine",
+	["ds.sidebar.switcher.local_description"] = "Local · Use this computer's own engine instead of a paired computer.",
 	["ds.sidebar.switcher.loading"] = "Loading computers…",
 	["ds.sidebar.switcher.failed"] = "Couldn't load computers",
 	["ds.sidebar.switcher.failed_description"] = "Check that Crosspond is running, then try again.",
