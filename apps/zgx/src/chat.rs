@@ -139,6 +139,10 @@ struct Chats {
     /// and the requests answered from here.
     ask_tries: RefCell<HashMap<String, u32>>,
     answered: RefCell<std::collections::HashSet<String>>,
+    /// Chats whose `markChatSeen` is in flight (#846): both watch listeners
+    /// can converge on the same watched badge in the same breath, and only
+    /// the first tells the engine.
+    seen_inflight: RefCell<std::collections::HashSet<String>>,
     ask_parts_shared: RefCell<Vec<Shared>>,
     /// Every pending request per chat from the durable ledger (issue #745):
     /// multiple cards in one chat / descendants are all kept, not just the
@@ -1703,6 +1707,17 @@ impl Chats {
                 };
                 view.follow_session(now);
             }
+            // The settle this listener exists for (#846): the engine writes
+            // the unread recount before the session goes idle, so the
+            // `WatchChats` frame carrying the badge landed while this one
+            // still said working, and nothing re-asked. Now settled, the
+            // watched chat's badge is told seen — convergence from either
+            // frame's arrival order.
+            for view in me.views() {
+                if let Some(id) = view.open_id_unread() {
+                    tell_seen(&id);
+                }
+            }
         }));
         // The bots, by id: a chat's row names one, and how a message sent
         // mid-turn reaches it is that bot's choice (issue #428). Read whole
@@ -1741,6 +1756,18 @@ impl Chats {
             }
             me.chats_heard.set(true);
             me.publish_views();
+            // A reply that landed in a chat a view is watching recounted
+            // that chat's unread badge on the host, badge now showing on
+            // the very chat being read (issue #846): tell it seen again,
+            // or the numeral sits on the open chat until it is left and
+            // reopened — and re-clicking its row opens nothing new. (A
+            // manual Mark unread is never auto-cleared here, and while the
+            // turn still runs the `WatchSessions` settle re-asks.)
+            for view in me.views() {
+                if let Some(id) = view.open_id_unread() {
+                    tell_seen(&id);
+                }
+            }
         }));
         *self.listening.borrow_mut() = listening;
         let weak = Rc::downgrade(self);
@@ -2674,6 +2701,19 @@ impl Chats {
         }
     }
 
+    /// Claim the one in-flight `markChatSeen` for `chat_id`: `false` when
+    /// one is already on its way, so settling frames in a burst tell the
+    /// engine once, not per frame (#846).
+    fn claim_seen(&self, chat_id: &str) -> bool {
+        self.seen_inflight.borrow_mut().insert(chat_id.to_owned())
+    }
+
+    /// The in-flight `markChatSeen` for `chat_id` landed: the next badge
+    /// that settles may tell again.
+    fn release_seen(&self, chat_id: &str) {
+        self.seen_inflight.borrow_mut().remove(chat_id);
+    }
+
     /// Whether opening chat `id` marks it seen: when that changes what it
     /// shows (`seen_would_change`), or its row isn't known yet.
     fn marks_seen(&self, id: &str) -> bool {
@@ -2698,9 +2738,7 @@ impl Chats {
     /// heard from lately.
     fn running(&self, id: &str) -> bool {
         let sessions = self.sessions.borrow();
-        let Some(s) = sessions.get(id) else { return false };
-        let live = matches!(s["status"].as_str(), Some("working" | "awaitingInput"));
-        live && !stale(&s["updatedAt"])
+        sessions.get(id).is_some_and(|s| turn_running(s, now_seconds()))
     }
 
     /// `model`'s name in `harness`'s catalog; with none, its first model's
@@ -3028,9 +3066,7 @@ impl View {
         // there's something to see (opening a chat looked at already writes
         // nothing, so it doesn't send every window the chat list again).
         if let Some(id) = self.open_id().filter(|id| chats.marks_seen(id)) {
-            engine::get().spawn(async move {
-                let _ = engine::get().call("Mutate", json!({ "op": "markChatSeen", "chatId": id })).await;
-            });
+            tell_seen(&id);
         }
     }
 
@@ -3048,6 +3084,17 @@ impl View {
         self.subagents.set(Value::List(Rc::from([])));
         self.draft.set(draft_value("", ""));
         self.publish_session();
+        // A finished subagent read here is read, as in `open_chat`: its
+        // finished state seen (issue #846 — this path never told it, so a
+        // thread read in its pane kept its unread badge). This is the
+        // explicit-open path, so `marks_seen` applies in full, manual
+        // boundary included (issue #709): the person navigated here to
+        // read it. (An `id` with no chat row asks anyway; the engine
+        // no-ops it.) Unrelated is the automatic watched re-tell, which
+        // must never clear a manual Mark unread under the watcher.
+        if CHATS.with(|c| c.marks_seen(&id)) {
+            tell_seen(&id);
+        }
         let generation = self.generation.get();
         let weak = Rc::downgrade(self);
         let blob = blob_ref(chat.as_deref(), &id);
@@ -3070,6 +3117,15 @@ impl View {
 
     fn open_id(&self) -> Option<String> {
         self.open.borrow().as_ref().map(|o| o.id.clone())
+    }
+
+    /// The chat this view watches, when a reply landed in it while open and
+    /// its row now carries an unread badge ([`watched_needs_seen`]).
+    fn open_id_unread(&self) -> Option<String> {
+        let id = self.open_id()?;
+        let chat = CHATS.with(|c| c.chats.borrow().get(&id).cloned())?;
+        let session = CHATS.with(|c| c.sessions.borrow().get(&id).cloned()).unwrap_or(Json::Null);
+        watched_needs_seen(&chat, &session, now_seconds()).then_some(id)
     }
 
     /// The open chat's watches, on the connection there is (again on each
@@ -8570,7 +8626,12 @@ fn models_note(error: &str) -> &'static str {
 }
 
 fn stale(updated: &Json) -> bool {
-    seconds(updated).is_some_and(|at| now_seconds() - at > STALE_SECONDS)
+    stale_at(updated, now_seconds())
+}
+
+/// [`stale`] at `now_secs`, for a caller holding its own clock.
+fn stale_at(updated: &Json, now_secs: i64) -> bool {
+    seconds(updated).is_some_and(|at| now_secs - at > STALE_SECONDS)
 }
 
 /// Whether marking `chat` seen at `now` changes anything a viewport reads
@@ -8595,7 +8656,7 @@ fn seen_would_change(chat: &Json, session: &Json, now: chrono::DateTime<chrono::
     }
     // A manual unread boundary (or the count it set) is cleared by marking
     // seen even when `lastSeenAt` itself has nowhere to move.
-    if chat["unreadFrom"].is_string() || chat["unreadCount"].as_u64().unwrap_or(0) > 0 {
+    if unread_badge(chat) {
         return true;
     }
     let Some(Some(seen)) = at(&chat["lastSeenAt"]) else { return true };
@@ -8612,6 +8673,57 @@ fn seen_would_change(chat: &Json, session: &Json, now: chrono::DateTime<chrono::
         None => true,
         Some(stamp) => stamp.is_some_and(|stamp| stamp >= seen),
     })
+}
+
+/// Whether `chat`'s row carries the sidebar's unread badge now: the host
+/// engine's count (issue #811), or a manual unread boundary (issue #709).
+fn unread_badge(chat: &Json) -> bool {
+    chat["unreadFrom"].is_string() || chat["unreadCount"].as_u64().unwrap_or(0) > 0
+}
+
+/// Whether `chat` carries a manual Mark unread boundary (issue #709): a
+/// non-empty `unreadFrom`. The person put that badge there on purpose, so
+/// no automatic path may clear it under them.
+fn manual_unread(chat: &Json) -> bool {
+    chat["unreadFrom"].as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Whether `session`'s turn is still running (`Json::Null` when its live
+/// state is unknown): working, or waiting on an answer mid-turn, and heard
+/// from lately — a stale "working" is a host that went away, not a turn
+/// anyone is watching settle (as [`Chats::running`]).
+fn turn_running(session: &Json, now_secs: i64) -> bool {
+    matches!(session["status"].as_str(), Some("working" | "awaitingInput"))
+        && !stale_at(&session["updatedAt"], now_secs)
+}
+
+/// Whether a chat being watched needs telling seen again: a reply landed in
+/// it while it was open, so the host recounted its unread badge (issue
+/// #846) — the badge the watcher is looking at. Only that badge: a manual
+/// Mark unread (`manual_unread`) is the person's own mark and is never
+/// auto-cleared, or right-clicking Mark unread in the open chat would undo
+/// itself on the next frame. Mid-turn it waits: the count settles with the
+/// turn, and telling seen under a streaming reply would chase every
+/// persisted chunk.
+fn watched_needs_seen(chat: &Json, session: &Json, now_secs: i64) -> bool {
+    chat["unreadCount"].as_u64().unwrap_or(0) > 0
+        && !manual_unread(chat)
+        && !turn_running(session, now_secs)
+}
+
+/// Tell the engine `chat_id` was read (`markChatSeen`): its finished state
+/// seen, on every device. Fire and forget, as at [`View::open_chat`], but
+/// one in flight per chat: the watch listeners converge on a settling
+/// badge together and must not each send it (#846).
+fn tell_seen(chat_id: &str) {
+    if !CHATS.with(|c| c.claim_seen(chat_id)) {
+        return;
+    }
+    let chat_id = chat_id.to_owned();
+    engine::get().spawn(async move {
+        let _ = engine::get().call("Mutate", json!({ "op": "markChatSeen", "chatId": chat_id })).await;
+        CHATS.with(|c| c.release_seen(&chat_id));
+    });
 }
 
 /// "Jul 1, 4:12 PM": a local time's month (0-based), day, hour and minute,
@@ -8939,6 +9051,109 @@ mod tests {
         // Milliseconds, as the doc keeps them.
         let ms = json!({ "lastMessageAt": 1_794_000_000_500_i64, "lastSeenAt": 1_794_000_000_400_i64 });
         assert!(would(&ms, &none, now));
+    }
+
+    /// A reply landing in the chat being watched recounts its unread badge
+    /// on the host (issue #846): watched, settled and badged needs telling
+    /// seen again; streaming waits for the settle, and a cleared badge asks
+    /// nothing. A manual Mark unread is never auto-cleared (below).
+    #[test]
+    fn a_watched_chat_with_a_badge_is_told_seen_once_its_turn_settles() {
+        use super::seconds;
+        use super::watched_needs_seen as needs;
+        use serde_json::{Value as Json, json};
+        let now = seconds(&json!("2026-11-07T04:30:00Z")).unwrap();
+        let badged = json!({ "lastSeenAt": "2026-11-07T04:30:00Z", "unreadCount": 1 });
+        let idle = json!({ "status": "idle" });
+        // The reply landed while watched and the turn settled: told seen.
+        assert!(needs(&badged, &idle, now));
+        // Unknown live state (a thread between runs): still told.
+        assert!(needs(&badged, &Json::Null, now));
+        // Mid-turn: not yet — the count is still settling.
+        assert!(!needs(&badged, &json!({ "status": "working" }), now));
+        assert!(!needs(&badged, &json!({ "status": "awaitingInput" }), now));
+        // Cleared (or never badged): nothing to tell.
+        assert!(!needs(&json!({ "unreadCount": 0, "unreadFrom": null }), &idle, now));
+        assert!(!needs(&json!({}), &idle, now));
+        // An empty boundary is no boundary: a landed reply's count tells.
+        assert!(needs(&json!({ "unreadCount": 1, "unreadFrom": "" }), &idle, now));
+        assert!(needs(&json!({ "unreadCount": 1, "unreadFrom": null }), &idle, now));
+    }
+
+    /// Mark unread is the person's own mark (#709): the automatic watched
+    /// re-tell must never undo it in the open chat, boundary or no (#846
+    /// review) — only the explicit open (`marks_seen`) clears it.
+    #[test]
+    fn a_manual_mark_unread_is_never_auto_cleared_from_the_watched_chat() {
+        use super::seconds;
+        use super::watched_needs_seen as needs;
+        use serde_json::{Value as Json, json};
+        let now = seconds(&json!("2026-11-07T04:30:00Z")).unwrap();
+        let idle = json!({ "status": "idle" });
+        // Boundary alone, and boundary with its counted badge: both stay.
+        assert!(!needs(&json!({ "unreadFrom": "m2" }), &idle, now));
+        assert!(!needs(&json!({ "unreadFrom": "m2", "unreadCount": 2 }), &idle, now));
+        assert!(!needs(&json!({ "unreadFrom": "  m2  " }), &Json::Null, now));
+    }
+
+    /// The engine recounts before the session goes idle, so the two watch
+    /// frames race (#846 review): whichever lands last converges the badge
+    /// — the chats frame while still working waits for the sessions
+    /// settle, and a settle before the badge arrives waits for the chats.
+    #[test]
+    fn a_watched_badge_converges_whichever_watch_frame_lands_last() {
+        use super::seconds;
+        use super::watched_needs_seen as needs;
+        use serde_json::{Value as Json, json};
+        let now = seconds(&json!("2026-11-07T04:30:00Z")).unwrap();
+        let badged = json!({ "unreadCount": 1 });
+        let clear = json!({ "unreadCount": 0 });
+        let working = json!({ "status": "working" });
+        let idle = json!({ "status": "idle" });
+        // WatchChats first: badged but still working — not yet; the
+        // WatchSessions settle (idle) is what tells.
+        assert!(!needs(&badged, &working, now));
+        assert!(needs(&badged, &idle, now));
+        // WatchSessions first: settled but the badge has not landed — not
+        // yet; the WatchChats badge is what tells.
+        assert!(!needs(&clear, &idle, now));
+        assert!(needs(&badged, &idle, now));
+        // Either way, once cleared nothing asks again.
+        assert!(!needs(&clear, &idle, now));
+    }
+
+    /// A "working" nobody has heard from lately is a host that went away,
+    /// not a turn settling (as `Chats::running`): stale waits no longer,
+    /// fresh still does (#846 review).
+    #[test]
+    fn a_stale_working_session_no_longer_holds_the_watched_badge() {
+        use super::seconds;
+        use super::watched_needs_seen as needs;
+        use serde_json::json;
+        let heard = "2026-11-07T04:00:00Z";
+        let working = json!({ "status": "working", "updatedAt": heard });
+        let badged = json!({ "unreadCount": 1 });
+        let fresh = seconds(&json!("2026-11-07T04:00:30Z")).unwrap();
+        let stale = seconds(&json!("2026-11-07T04:02:00Z")).unwrap();
+        assert!(!needs(&badged, &working, fresh));
+        assert!(needs(&badged, &working, stale));
+    }
+
+    /// Both watch listeners converge on a settling badge in the same
+    /// breath (#846 review): only the first tell is in flight per chat.
+    #[test]
+    fn only_one_seen_tell_is_in_flight_per_chat() {
+        let chats = Chats::default();
+        assert!(chats.claim_seen("c1"));
+        assert!(!chats.claim_seen("c1"));
+        assert!(chats.claim_seen("c2"));
+        chats.release_seen("c1");
+        assert!(chats.claim_seen("c1"));
+        assert!(!chats.claim_seen("c1"));
+        chats.release_seen("c1");
+        chats.release_seen("c2");
+        assert!(chats.claim_seen("c1"));
+        assert!(chats.claim_seen("c2"));
     }
 
     /// A queued message's files come back to an edit as chips named as they
