@@ -3525,6 +3525,7 @@ async fn a_bot_written_yaml_workflow_runs_end_to_end() {
         .find(|template| template["id"] == "arena")
         .unwrap_or_else(|| panic!("the bot's own workflow is offered: {listed}"));
     assert_eq!(arena["title"], "Arena");
+    assert_eq!(arena["description"], "Arena");
     assert_eq!(arena["entry"], "draft");
     assert_eq!(arena["terminal"], "shipped");
     assert_eq!(
@@ -7058,6 +7059,15 @@ async fn the_development_workflow_is_a_seeded_file_in_the_bots_home() {
         .find(|template| template["id"] == "development")
         .unwrap_or_else(|| panic!("the seeded development is offered: {listed}"));
     assert_eq!(development["bundled"], json!(false), "{development}");
+    assert_eq!(
+        development["description"],
+        json!(
+            "Code work in a repository: new features, bug fixes, performance work, research \
+             (\"why\"), refactoring, parallel attempts, prototypes, specs, evals and visual \
+             parity; triage routes the run to the path it needs."
+        ),
+        "{development}"
+    );
     assert_eq!(development["hasSkill"], json!(true), "{development}");
     assert_eq!(development["skillFile"], json!("development.md"));
     assert_eq!(development["staleSeeded"], json!(false));

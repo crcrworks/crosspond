@@ -440,8 +440,8 @@ mod tests {
     use super::*;
     use crate::workflows::development_template;
     use zeron_proto::workflow::{
-        PublishDeclaration, PublishStep, StageContract, Verdict, WorkflowPublication,
-        WorkflowRun, WorkflowStep, WorkflowTemplate, WorkflowVerdict,
+        PublishDeclaration, PublishStep, StageContract, Verdict, WorkflowPublication, WorkflowRun,
+        WorkflowStep, WorkflowTemplate, WorkflowVerdict,
     };
 
     fn issue_row(number: u64) -> WorkflowPublication {
@@ -593,6 +593,7 @@ mod tests {
         WorkflowTemplate {
             id: "development".into(),
             title: "Development".into(),
+            description: "Development".into(),
             entry: "implement".into(),
             terminal: "done".into(),
             stages: ["implement", "merge-proposal", "done"]

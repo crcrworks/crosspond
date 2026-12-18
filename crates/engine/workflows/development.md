@@ -144,15 +144,16 @@ measurement; "the diff is a one-line typo fix" is `trivial` on `review`, with
 the diff that shows it.
 
 This procedure is one of the workflows you can walk, not the only one: the engine
-holds templates as data, so a method is a file. `workflow_templates` lists what
-you offer — your home's `workflows/development.yaml`, plus every other
-`<your home>/workflows/<id>.yaml` you (or your person) wrote — with its stages,
-paths, edges and contracts, and names any file that did not load and why. Pick
-the one that fits the task before you start it, and read its procedure with
-`workflow_skill`; the engine ships `development` only to seed it into your home
-(and to answer for it if that file is missing or broken, which `bundled` says),
-so a method — the default included — is a file, and no release is needed to
-change one.
+holds templates as data, so a method is a file. Your prompt's workflow index is
+the short list of what you offer — your home's `workflows/development.yaml`, plus
+every other `<your home>/workflows/<id>.yaml` you (or your person) wrote — with
+each one's when-to-use line, paths and judged outcomes, and `workflow_templates`
+returns the full stages, edges and contracts and names any file that did not
+load and why. Pick the one that fits the task before you start it, and read its
+procedure with `workflow_skill`; the engine ships `development` only to seed it
+into your home (and to answer for it if that file is missing or broken, which
+`bundled` says), so a method — the default included — is a file, and no release
+is needed to change one.
 
 Each stage declares what it hands over. A stage does not move while one of its
 deliverables is missing: the refusal names the one it is owed, and

@@ -1544,6 +1544,11 @@ pub struct WorkflowTemplate {
     pub id: String,
     /// What the workflow is called, in words (`Development`).
     pub title: String,
+    /// One line saying when to use this workflow, for a parent choosing one
+    /// (issue #838). Defaults to [`Self::title`] when a template omits it, so
+    /// hand-written templates stay readable in the prompt index.
+    #[serde(default)]
+    pub description: String,
     /// The stage a new run starts in.
     pub entry: String,
     /// The stage that ends it: a run there does not move again.
@@ -2020,9 +2025,15 @@ impl WorkflowTemplate {
     /// The template as a caller reads it: what the stages are, and what the
     /// loops mean (the procedure markdown is a separate document).
     pub fn view(&self) -> serde_json::Value {
+        let description = if self.description.trim().is_empty() {
+            self.title.as_str()
+        } else {
+            self.description.as_str()
+        };
         serde_json::json!({
             "id": self.id,
             "title": self.title,
+            "description": description,
             "entry": self.entry,
             "terminal": self.terminal,
             // Who says done (issue #298): read back rather than inferred from
