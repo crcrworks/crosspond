@@ -230,6 +230,10 @@ local function retry_later(chat: string)
 	end
 	local n = failures[chat] or 0
 	if n >= #RETRY_MS then
+		-- (The budget is spent: stop here, but hand the next read a fresh
+		-- one. Without the reset a later session move would read exactly
+		-- once and never retry again, however long the host stays away.)
+		failures[chat] = 0
 		return
 	end
 	failures[chat] = n + 1

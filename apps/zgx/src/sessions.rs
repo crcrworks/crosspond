@@ -5346,6 +5346,7 @@ mod tests {
         let chats = serde_json::json!([
             { "id": "chat-mac", "deviceId": "mac", "botId": "ada" },
             { "id": "chat-here", "deviceId": "here" },
+            { "id": "chat-nodev", "botId": "ada" },
         ]);
         let bots = serde_json::json!([
             { "id": "ada", "deviceId": "mac" },
@@ -5373,6 +5374,20 @@ mod tests {
         assert_eq!(
             super::ledger_target(&chats, &bots, "missing", ""),
             super::LedgerTarget::Unknown
+        );
+        // A named bot whose row has not arrived yet waits the same way, and
+        // a chat row carrying no device falls back to the named bot's.
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "", "missing-bot"),
+            super::LedgerTarget::Unknown
+        );
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "chat-nodev", ""),
+            super::LedgerTarget::Unknown
+        );
+        assert_eq!(
+            super::ledger_target(&chats, &bots, "chat-nodev", "ada"),
+            super::LedgerTarget::Device("mac".into())
         );
         assert_eq!(
             super::ledger_target(&chats, &bots, "", ""),

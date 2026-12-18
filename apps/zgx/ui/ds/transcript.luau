@@ -3192,6 +3192,14 @@ local function Transcript(props: Props): Node
 						if other == nil then
 							break
 						end
+						-- (The prompt this turn answers: no reply to it stands
+						-- above it, so the search need not run past it. When
+						-- the prompt is not in this list at all — a compacted
+						-- doc, another device's entry — the scan runs to the
+						-- top as before.)
+						if other.id == turn then
+							break
+						end
 						if other.role == "assistant" and other.answers == turn then
 							return {}
 						end
