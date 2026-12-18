@@ -72,7 +72,7 @@ $env:LUAU_CXXFLAGS = '-DNDEBUG'
 cargo build --release --locked -p zeron --bin zeron
 $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
 ./scripts/package-windows.ps1 `
-  -ReleasesUrl https://zeron.sh/releases `
+  -ReleasesUrl https://github.com/crcrworks/crosspond/releases/latest/download `
   -ZgxVersion $version `
   -ZgxEngine "$PWD\target\release\zeron.exe"
 ```

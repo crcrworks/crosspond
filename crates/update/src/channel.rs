@@ -11,8 +11,11 @@
 //! back to Stable. Stable builds there, headless daemons and source builds are
 //! always on stable.
 //!
-//!   stable  `{edge}/releases/manifest.json` (and `latest.txt`), unchanged
-//!   beta    `{edge}/releases/beta/manifest.json`
+//!   stable  `{feed}/manifest.json` (and `latest.txt`), where `{feed}` is
+//!           `https://github.com/crcrworks/crosspond/releases/latest/download`
+//!   beta    the newer of that stable release and the newest `beta-v*` GitHub
+//!           prerelease's `manifest.json` (other feeds keep their `beta/`
+//!           subdirectory)
 //!
 //! Opting in: a "Get beta updates" choice in the app (`select`), or a beta
 //! download whose first launch claims the channel (`claim_for_beta_build`).
@@ -73,8 +76,10 @@ impl Channel {
         }
     }
 
-    /// The release feed's base for this channel, under `stable` (the edge's
-    /// `/releases` or `ZERON_RELEASES_URL`).
+    /// The release feed's base for this channel under `stable` (the GitHub
+    /// latest-release feed or `ZERON_RELEASES_URL`). GitHub beta releases don't
+    /// live under a `beta/` subdirectory; the updater resolves those from the
+    /// GitHub API instead, and this suffix is for feeds that do.
     pub fn base(self, stable: &str) -> String {
         let stable = stable.trim_end_matches('/');
         match self {
@@ -307,8 +312,14 @@ mod tests {
 
     #[test]
     fn beta_reads_its_own_folder() {
-        assert_eq!(Channel::Stable.base("https://edge.zeron.sh/releases/"), "https://edge.zeron.sh/releases");
-        assert_eq!(Channel::Beta.base("https://edge.zeron.sh/releases"), "https://edge.zeron.sh/releases/beta");
+        assert_eq!(
+            Channel::Stable.base("https://example.com/releases/"),
+            "https://example.com/releases"
+        );
+        assert_eq!(
+            Channel::Beta.base("https://example.com/releases"),
+            "https://example.com/releases/beta"
+        );
     }
 
     #[test]

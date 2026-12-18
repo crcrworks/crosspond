@@ -280,6 +280,7 @@ fn question_script() -> Vec<UserInputQuestion> {
             prefill: None,
             multiline: false,
             multi_select: false,
+            ..Default::default()
         },
         UserInputQuestion {
             note: None,
@@ -294,6 +295,7 @@ fn question_script() -> Vec<UserInputQuestion> {
             prefill: None,
             multiline: false,
             multi_select: true,
+            ..Default::default()
         },
     ]
 }

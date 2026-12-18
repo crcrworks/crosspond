@@ -41,6 +41,10 @@
 -- state at rest and, under the pointer, its archive (`on_archive`), as a
 -- session row's corner is (issue #223).
 --
+-- More chats than fit show as the first five and a pager row ("Show N more",
+-- then "Show less" once opened, issue #797), the sidebar keeping which bots
+-- are opened in its `expanded` state.
+--
 -- A bot with no chat draws its row alone (issue #212): no empty branch, no
 -- line under it. Its chats sit on the sidebar's one indent
 -- grid — a step in from the bot, their glyph where a session row's under a
@@ -79,6 +83,28 @@ local split_grouped = ui.shared("split.grouped", {} :: { string })
 local split_dragging = ui.shared("split.dragging", false)
 local function in_split(id: string): boolean
 	return table.find(split_grouped:get(), id) ~= nil
+end
+
+-- How many of a bot's chats show before the rest fold under "Show N more"
+-- (issue #797): the same count the phone's bot rows show (BotChildRowVM).
+M.SHOWN_WHEN_COLLAPSED = 5
+
+-- The key a bot's "Show N more" fold keeps in the sidebar's `expanded` map.
+function M.more_key(bot_id: string): string
+	return `bot:{bot_id}`
+end
+
+-- A bot's chats as its branch draws them: the whole list when opened, or its
+-- first few with the rest folded under the pager.
+function M.shown_chats(chats: { Chat }, whole: boolean): { Chat }
+	if whole or #chats <= M.SHOWN_WHEN_COLLAPSED then
+		return chats
+	end
+	local out: { Chat } = {}
+	for i = 1, M.SHOWN_WHEN_COLLAPSED do
+		table.insert(out, chats[i])
+	end
+	return out
 end
 
 -- A bot's chats, in the order its branch draws them: newest first by when
@@ -125,8 +151,8 @@ export type Chat = {
 	id: string,
 	title: string?,
 	status: status.Kind?,
-	-- (Its corner at rest when idle: when it last moved, or while asleep when
-	-- it wakes — as a session row's `time`.)
+	-- (Its corner at rest when idle: nothing for when it last moved (issue
+	-- #761); while asleep, when it wakes — as a session row's `time`.)
 	time: (number | string)?,
 	unread: number?,
 	subagents: number?,
@@ -184,6 +210,10 @@ export type BranchProps = {
 	-- (The chats under its row, hidden while the bots are being reordered so
 	-- the bot rows alone stand under the pointer (issue #697).)
 	show_chats: (() -> boolean)?,
+	-- (The bots whose whole branch is open, by `more_key`: shared with the
+	-- sidebar so a reload keeps it and the keyboard step skips the folded
+	-- chats, issue #797.)
+	expanded: State<{ [string]: boolean }>?,
 	-- (Its own row as a drag source among the bots, not its chats: the
 	-- sidebar keeps `row_ref` to read where the rows stand as one is dragged
 	-- (issue #697).)
@@ -347,9 +377,25 @@ function M.BotBranch(props: BranchProps): Node
 		local now = props.chats
 		return M.chats_in_order(if now then now() else {})
 	end
+	-- (Whether this bot's whole branch is open, past the first few chats.)
+	local expanded: State<{ [string]: boolean }> = props.expanded or ui.use_state({} :: { [string]: boolean })
+	local function whole(): boolean
+		return expanded:get()[M.more_key(bot().id)] == true
+	end
+	local function paged(): boolean
+		return #listed() > M.SHOWN_WHEN_COLLAPSED
+	end
+	local function toggle_whole()
+		local key = M.more_key(bot().id)
+		local next = table.clone(expanded:peek())
+		next[key] = if whole() then nil else true
+		expanded:set(next)
+	end
 	-- (Its chats, followed in place, so a chat made under the bot appears —
 	-- in its own place, newest first — without the row being built again.)
-	local chat_list = ui.computed(listed)
+	local chat_list = ui.computed(function(): { Chat }
+		return M.shown_chats(listed(), whole())
+	end)
 	local function current(c: Chat): Chat
 		for _, now in listed() do
 			if now.id == c.id then
@@ -674,6 +720,9 @@ function M.BotBranch(props: BranchProps): Node
 	end
 	local function chat_branch(c: Chat): Node
 		local function is_last(): boolean
+			if paged() then
+				return false
+			end
 			local all = listed()
 			return #all > 0 and all[#all].id == c.id
 		end
@@ -725,10 +774,48 @@ function M.BotBranch(props: BranchProps): Node
 		}
 		row_node = ui.div(wrap)
 	end
+	-- (The rest of the branch folded behind "Show N more" (issue #797): a
+	-- quiet row on the bot's own trunk, as a group's pager under its
+	-- project's.)
+	local function more_row(): Node
+		local says = SessionRow.pager_says(whole, function(): number
+			return #listed() - M.SHOWN_WHEN_COLLAPSED
+		end)
+		local tree = chat_tree(function(): boolean
+			return true
+		end)
+		local body = SessionRow.Frame {
+			name = says,
+			leads = function(): boolean
+				return true
+			end,
+			lead = SessionRow.pager_lead(whole),
+			words = SessionRow.pager_words(says),
+			h = SessionRow.SLOT,
+			center = true,
+			indent = function(): number
+				return SessionRow.gutter(tree)
+			end,
+			on_click = toggle_whole,
+			class = "bot-more-row",
+			id = `bot-more-{bot().id}`,
+		}
+		return SessionRow.on_tree(body, function(): SessionRow.Tree
+			return tree
+		end, function(): number
+			return MARK_LEAD
+		end, 0, `bot-more-{bot().id}-line`)
+	end
 	local function chat_rows(): Node
-		return ui.each(chat_list, chat_branch, { key = function(c: Chat): string
-			return c.id
-		end, w_full = true, gap = 0 })
+		return ui.column {
+			w_full = true,
+			shrink = 0,
+			gap = 0,
+			ui.each(chat_list, chat_branch, { key = function(c: Chat): string
+				return c.id
+			end, w_full = true, gap = 0 }),
+			ui.show(paged, more_row),
+		}
 	end
 	local chats: Node = if props.show_chats then ui.show(props.show_chats, chat_rows) else chat_rows()
 	return ui.column {

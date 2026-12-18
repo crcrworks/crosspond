@@ -25,7 +25,7 @@ on:
         type: string
         default: macos linux windows
       windows-feed:
-        description: zeron-update.json's releases_url for Windows installs.
+        description: zeron-update.json's releases_url for Windows installs (GitHub Releases latest/download).
         type: string
         required: true
 

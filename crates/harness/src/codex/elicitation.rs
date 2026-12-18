@@ -92,6 +92,7 @@ pub(super) fn form(params: &Value) -> Option<Form> {
             prefill: None,
             multiline: false,
             multi_select: false,
+            ..Default::default()
         };
         return Some(Form {
             fields: Vec::new(),
@@ -137,6 +138,7 @@ pub(super) fn form(params: &Value) -> Option<Form> {
             },
             multiline: false,
             multi_select,
+            ..Default::default()
         };
         fields.push(Field {
             key: key.clone(),

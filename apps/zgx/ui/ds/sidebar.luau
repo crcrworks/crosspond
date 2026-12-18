@@ -263,9 +263,10 @@ export type Props = {
 	-- list is scrolled, and what's folded (sections, groups, Pinned).
 	offset: State<number>?,
 	folded: State<{ [string]: boolean }>?,
-	-- The groups showing all their sessions (by group key), past the first
-	-- few a group shows ("Show N more"). Kept by the caller for as long as
-	-- it likes (the app: until it quits).
+	-- The groups showing all their sessions (by group key) and bots showing
+	-- all their chats (by `BotRow.more_key`), past the first few each shows
+	-- ("Show N more"). Kept by the caller for as long as it likes (the app:
+	-- until it quits).
 	expanded: State<{ [string]: boolean }>?,
 	-- Written: the sessions its list shows, in its order (those folded away
 	-- left out), what ⌘1–9 go by.
@@ -337,7 +338,9 @@ export type Props = {
 	bot_menu: ((bot: any) -> { ContextMenu.Entry }?)?,
 	-- A bot's row dropped among the bots (issue #697): the new order of bot
 	-- ids. While one is dragged every bot's chat tree hides so only the rows
-	-- stand under the pointer; dropping elsewhere, Escape or a refused drop
+	-- stand under the pointer, and a line (`#bot-insert-<id>`, or
+	-- `#bot-insert-end` past the last row) stands where it would land
+	-- (issue #758); dropping elsewhere, Escape or a refused drop
 	-- restores the trees and leaves the order as it was.
 	on_bots_reorder: ((ids: { string }) -> ())?,
 }
@@ -435,6 +438,7 @@ local function BotsSection(
 	selected: State<string?>,
 	compact: State<boolean>,
 	total: () -> number,
+	expanded: State<{ [string]: boolean }>,
 	wiring: { [string]: any }
 ): Node
 	local bots = props.bots :: any
@@ -445,6 +449,10 @@ local function BotsSection(
 	local bots_drag = {
 		id = ui.use_state(nil :: string?),
 		held = ui.use_state(0 :: number),
+		-- (Where a held bot would land among the rows, by `bot_slot`:
+		-- the gap before that row, `#all` past the last; nil off the bots
+		-- or where it would land back where it was (issue #758).)
+		slot = ui.use_state(nil :: number?),
 		refs = {} :: { [string]: any },
 	}
 	-- The list itself, as a plain table: read once, here, so that the rows
@@ -492,6 +500,35 @@ local function BotsSection(
 		end
 		return limit
 	end
+	-- (The slot a held bot would land in now, unless that's where it
+	-- already stands: where the insert line stands while it is dragged
+	-- (issue #758). The drop recomputes it with the same `bot_slot`, so
+	-- the line and the landing never disagree.)
+	local function bot_insert(): number?
+		local dragged = bots_drag.id:get()
+		local slot = bots_drag.slot:get()
+		if dragged == nil or slot == nil then
+			return nil
+		end
+		for j, b in bot_list:get() do
+			if b.id == dragged then
+				local from0 = j - 1
+				local at = if slot > from0 then slot - 1 else slot
+				return if at == from0 then nil else slot
+			end
+		end
+		return nil
+	end
+	local function insert_line(id: string): Node
+		return ui.div {
+			id = id,
+			w_full = true,
+			h = 2,
+			shrink = 0,
+			rounded = "$radius.full",
+			bg = "$accent",
+		}
+	end
 	local function bot_row(b: any): Node
 		local row_ref = ui.ref()
 		bots_drag.refs[b.id] = row_ref
@@ -508,7 +545,7 @@ local function BotsSection(
 		-- (Its row, and under it the chats the person talks to it in —
 		-- issue #180's tree, chats only (issue #211). A bot row with no
 		-- chats is the row alone.)
-		return BotRow.BotBranch {
+		local branch = BotRow.BotBranch {
 			bot = cur,
 			compact = function(): boolean
 				return compact:get()
@@ -567,6 +604,9 @@ local function BotsSection(
 			show_chats = function(): boolean
 				return bots_drag.id:get() == nil
 			end,
+			-- (Its chats fold after the first few; the expanded map is the
+			-- sidebar's own, shared with the keyboard step, issue #797.)
+			expanded = expanded,
 			row_ref = row_ref,
 			dragging = function(): boolean
 				return bots_drag.id:get() == b.id
@@ -577,6 +617,7 @@ local function BotsSection(
 				end
 				bots_drag.held:set(bots_height())
 				bots_drag.id:set(b.id)
+				bots_drag.slot:set(nil)
 				return { bot = b.id }
 			end,
 			drag_preview = function(): Node
@@ -605,7 +646,29 @@ local function BotsSection(
 			on_drag_end = function(_payload: any, _accepted: boolean)
 				bots_drag.id:set(nil)
 				bots_drag.held:set(0)
+				bots_drag.slot:set(nil)
 			end,
+		}
+		-- (The insert line above this row while a held bot would land
+		-- before it (issue #758): a held bot's trees are hidden, so this
+		-- is the row it stands over.)
+		return ui.column {
+			w_full = true,
+			shrink = 0,
+			gap = 0,
+			ui.show(function(): boolean
+				local slot = bot_insert()
+				if slot == nil then
+					return false
+				end
+				for j, now in bot_list:get() do
+					if now.id == b.id then
+						return slot == j - 1
+					end
+				end
+				return false
+			end, insert_line(`bot-insert-{b.id}`)),
+			branch,
 		}
 	end
 	return ui.column {
@@ -651,6 +714,16 @@ local function BotsSection(
 			drop_when = function(payload: any): boolean
 				return type(payload) == "table" and type(payload.bot) == "string"
 			end,
+			-- (Where the held bot would land, as the pointer moves over the
+			-- bots: the insert line follows it (issue #758).)
+			on_drag_over = function(payload: any, ev: any)
+				if type(payload) == "table" and type(payload.bot) == "string" then
+					bots_drag.slot:set(bot_slot(bot_list:peek(), bots_drag.refs, ev.y))
+				end
+			end,
+			on_drag_leave = function()
+				bots_drag.slot:set(nil)
+			end,
 			on_drop = function(payload: any, ev: any)
 				local from = payload.bot
 				local all = bot_list:peek()
@@ -678,6 +751,7 @@ local function BotsSection(
 				end
 				bots_drag.id:set(nil)
 				bots_drag.held:set(0)
+				bots_drag.slot:set(nil)
 			end,
 			ui.column {
 				ref = bots_list_ref,
@@ -692,6 +766,11 @@ local function BotsSection(
 					gap = "$zeron.list.gap",
 					animate = motion.layout({ duration = motion.BASE, ease = motion.EASE }),
 				}),
+				-- (Past the last row: the insert line at the foot (issue #758).)
+				ui.show(function(): boolean
+					local slot = bot_insert()
+					return slot ~= nil and slot == #bot_list:get()
+				end, insert_line("bot-insert-end")),
 			},
 		}),
 	}
@@ -4200,12 +4279,16 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 			local shown: { string } = {}
 			local picks: { string } = {}
 			-- (The bots' chats come before the list, as the bots stand above
-			-- it; hidden while their section is folded, none is picked.)
+			-- it; hidden while their section is folded, none is picked, and a
+			-- bot's folded chats past its first few are not picked either
+			-- (issue #797).)
 			if props.bots and (props.bots_open == nil or props.bots_open:get()) then
 				local all_bots = control.value(props.bots)
 				if type(all_bots) == "table" then
+					local open = expanded:get()
 					for _, b in all_bots do
-						for _, c in BotRow.chats_in_order(b.chats or {}) do
+						local whole = open[BotRow.more_key(b.id)] == true
+						for _, c in BotRow.shown_chats(BotRow.chats_in_order(b.chats or {}), whole) do
 							table.insert(picks, c.id)
 						end
 					end
@@ -5594,7 +5677,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 	if props.bots and not is_island then
 		table.insert(body, BotsSection(props, body_ref, chats_ref, selected, compact, function(): number
 			return list_total
-		end, {
+		end, expanded, {
 			marked = marked,
 			mark_through = mark_through,
 			unmark_all = unmark_all,

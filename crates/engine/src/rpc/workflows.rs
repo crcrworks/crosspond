@@ -80,9 +80,10 @@ impl EngineRpc {
             chat_id: Option<String>,
             #[serde(default)]
             workflow: Option<String>,
-            /// The named route the run walks (issue #419): `feature`, `bug-fix`,
-            /// `perf`, `why`, `swarm-race`. Omitted is the template's own
-            /// default route; a name it does not declare is refused by name.
+            /// The named route the run walks (issue #419): `feature`, `tiny`,
+            /// `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`. Omitted is
+            /// the template's own default route; a name it does not declare is
+            /// refused by name.
             #[serde(default)]
             path: Option<String>,
             #[serde(default)]
@@ -657,6 +658,19 @@ impl EngineRpc {
         // for the person, and the run's chat is told when an agent was the one
         // who could not judge.
         let word = recorded.as_ref().map(|row| row.word().to_string());
+        if thread.is_none()
+            && let Some(word) = word.as_deref()
+        {
+            self.doc_host.close_workflow_input_requests(
+                &judged.id,
+                &judged.stage,
+                word,
+                zeron_proto::InputActor::human(
+                    Some(self.doc_host.device_id().to_string()),
+                    "app",
+                ),
+            );
+        }
         let moves = recorded.as_ref().is_some_and(|row| row.allows_a_move());
         let driven = match word.as_deref() {
             Some(_) if !moves => {
@@ -1039,6 +1053,59 @@ impl EngineRpc {
         driven
     }
 
+    /// Resolve a workflow approval card (issue #745): record the person's
+    /// verdict through the same ledger path `RecordWorkflowVerdict` uses
+    /// (`judge: "person"`) and drive the declared transition, so a `confirm`
+    /// gate still requires the person's word and an escalated verdict still
+    /// waits for it.
+    pub(crate) async fn resolve_workflow_input(
+        &self,
+        run_id: &str,
+        verdict: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        let store = self
+            .workflow_store()
+            .map_err(|err| err.to_string())?;
+        let run = store
+            .get(run_id)
+            .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+        let word = match verdict {
+            "advance" => zeron_proto::Verdict::Advance,
+            "loopBack" => zeron_proto::Verdict::LoopBack,
+            "escalate" => zeron_proto::Verdict::Escalate,
+            other => return Err(format!("unknown workflow verdict `{other}`")),
+        };
+        let judged = store
+            .record_verdict(
+                &run.id,
+                word,
+                None,
+                reason,
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                Utc::now(),
+            )
+            .map_err(|err| err)?;
+        let mut driven = Driven::default();
+        match word {
+            zeron_proto::Verdict::Advance => {
+                driven = self.drive(&store, &judged, TransitionOn::Advance).await;
+            }
+            zeron_proto::Verdict::LoopBack => {
+                driven = self.drive(&store, &judged, TransitionOn::LoopBack).await;
+            }
+            zeron_proto::Verdict::Escalate => {}
+        }
+        let _ = driven;
+        let settled = store.get(&judged.id).unwrap_or(judged);
+        self.settle_task(&settled);
+        Ok(())
+    }
+
     /// Take a declared transition the engine's own driver decided on (issue
     /// #301), including a named outcome's route (issue #419): publish the
     /// stage's forge steps first, then move the run and tend the stage it lands
@@ -1216,6 +1283,115 @@ impl EngineRpc {
         }
     }
 
+    /// Issue a generic approval card (issue #745) for a workflow decision
+    /// that only the person can make: the `confirm` gate's last word or an
+    /// escalated judgment. The ledger row and the transcript part are created
+    /// together; resolving it records the person's verdict through
+    /// [`Self::resolve_workflow_input`] (the `RecordWorkflowVerdict` route).
+    fn issue_workflow_input(
+        &self,
+        run: &WorkflowRun,
+        kind: zeron_proto::UserInputKind,
+        reason: &str,
+    ) {
+        let Some(ledger) = self.doc_host.input_ledger() else {
+            return;
+        };
+        let now = crate::now_ms();
+        if ledger
+            .pending_consumer(&run.id, Some(&run.stage), kind, now)
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return;
+        }
+        let stating = self.stating_chat(run);
+        let Some(target_chat) = run.chat_id.clone().or_else(|| stating.clone()) else {
+            return;
+        };
+        let parent_chat = stating.filter(|parent| parent != &target_chat);
+        let template = workflows::template_of(run);
+        let (header, title, options) = match kind {
+            zeron_proto::UserInputKind::WorkflowEscalate => (
+                "Escalated workflow judgment",
+                "Decide this escalated workflow review",
+                vec!["Yes".to_string(), "No".to_string()],
+            ),
+            zeron_proto::UserInputKind::WorkflowForceAdvance => (
+                "Force-advance workflow",
+                "Force-advance this workflow?",
+                vec!["Yes".to_string(), "No".to_string()],
+            ),
+            _ => (
+                "Approve workflow completion",
+                "Approve finishing this workflow?",
+                vec!["Yes".to_string(), "No".to_string()],
+            ),
+        };
+        let consumer = json!({
+            "workflowRunId": run.id,
+            "stage": run.stage,
+            "workflow": template.id,
+        });
+        let q = zeron_proto::UserInputQuestion {
+            id: crate::new_id(),
+            header: header.to_string(),
+            question: reason.trim().to_string(),
+            options: options.clone(),
+            multi_select: false,
+            prefill: None,
+            multiline: false,
+            note: None,
+            kind,
+            metadata: Some(zeron_proto::InputRequestMetadata {
+                source_chat_id: Some(target_chat.clone()),
+                source_run_id: Some(run.id.clone()),
+                parent_chat_id: parent_chat.clone(),
+                target: Some(zeron_proto::InputTarget::new("workflow-run", run.id.clone())),
+                reason: Some(reason.trim().chars().take(2_000).collect()),
+                requires_human: true,
+                expires_at: Some(now + crate::input_ledger::DEFAULT_INPUT_TTL_MS),
+                title: Some(title.to_string()),
+                consumer: Some(consumer),
+                actions: vec![
+                    zeron_proto::InputAction::new("approve", "Yes", "approve"),
+                    zeron_proto::InputAction::new("deny", "No", "deny"),
+                ],
+                ..Default::default()
+            }),
+        };
+        let bot_id = self
+            .workspace
+            .chat(&target_chat)
+            .ok()
+            .flatten()
+            .and_then(|chat| chat.bot_id);
+        let record = crate::input_ledger::record_from_questions(
+            crate::new_id(),
+            target_chat.clone(),
+            Some(run.id.clone()),
+            parent_chat,
+            bot_id,
+            vec![q],
+            now,
+        );
+        match ledger.register(record, now) {
+            Ok((saved, _)) => {
+                if let Some(store) = self.doc_host.workflows() {
+                    let _ = store.link_attention_request(&run.id, &run.stage, &saved.id, chrono::Utc::now());
+                }
+                if let Err(err) = self.doc_host.emit_input_request(&target_chat, &saved) {
+                    tracing::warn!(run = %run.id, chat = %target_chat, %err,
+                        "workflow approval card could not be written to the transcript");
+                }
+            }
+            Err(err) => {
+                tracing::warn!(run = %run.id, %err, "workflow approval card could not be registered");
+            }
+        }
+    }
+
     /// Write down the exception and wake the chat that owes the next step about
     /// it — once per stage visit (issue #301): the row is durable, so a restart
     /// does not say the same thing twice, and a run that was already told stays
@@ -1252,6 +1428,25 @@ impl EngineRpc {
         // reconcile reads is the one on disk.
         if let Some(noted) = store.get(&run.id) {
             self.settle_task(&noted);
+        }
+        if for_person {
+            let template = workflows::template_of(run);
+            let escalated = run
+                .unspent_verdict(&run.stage)
+                .is_some_and(|verdict| !verdict.allows_a_move());
+            let kind = if escalated {
+                Some(zeron_proto::UserInputKind::WorkflowEscalate)
+            } else if template.merge_mode_for(run.path.as_deref())
+                == zeron_proto::workflow::MergeMode::Confirm
+                && reason.contains("`confirm`")
+            {
+                Some(zeron_proto::UserInputKind::WorkflowConfirm)
+            } else {
+                None
+            };
+            if let Some(kind) = kind {
+                self.issue_workflow_input(run, kind, reason);
+            }
         }
         let woke = match (for_person, self.stating_chat(run)) {
             // The chat that started the work is the run's own: there is no
@@ -1656,7 +1851,7 @@ impl EngineRpc {
                 }
             ));
         }
-        if let Some(note) = finishing_note(&template, &run.stage, true) {
+        if let Some(note) = finishing_note(&template, &run.stage, run.path.as_deref(), true) {
             prompt.push('\n');
             prompt.push_str(&note);
         }
@@ -3029,6 +3224,15 @@ impl EngineRpc {
         // (a deliverable still owed, a forge step that refused) records the
         // exception it always records rather than retrying here.
         self.drive(store, &recorded, TransitionOn::Advance).await;
+        self.doc_host.close_workflow_input_requests(
+            &recorded.id,
+            &pending.stage,
+            "advance",
+            zeron_proto::InputActor::human(
+                Some(self.doc_host.device_id().to_string()),
+                "app",
+            ),
+        );
         let settled = store.get(&recorded.id).unwrap_or(recorded);
         // The task follows its run (issue #339): the settlement's `drive` has
         // already reconciled it on main, for the move it took; this call is the
@@ -3212,10 +3416,12 @@ impl EngineRpc {
             // Issue #578: when completing this stage is the run's last move,
             // who says the word that finishes it — so a reader does not have to
             // combine `mergeMode` with the transition table itself.
-            "decides": template.finishing_mode(&run.stage).map(|mode| match mode {
-                zeron_proto::workflow::MergeMode::Auto => "reviewer",
-                zeron_proto::workflow::MergeMode::Confirm => "person",
-            }),
+            "decides": template
+                .finishing_mode(&run.stage, run.path.as_deref())
+                .map(|mode| match mode {
+                    zeron_proto::workflow::MergeMode::Auto => "reviewer",
+                    zeron_proto::workflow::MergeMode::Confirm => "person",
+                }),
             // Issue #292: what the engine writes to the forge when this stage
             // is left, and what the gate does when there is nowhere to publish
             // to (ADR 0061) — so a reader sees the gate rather than meeting it
@@ -3277,11 +3483,17 @@ impl EngineRpc {
         object.insert(
             "pathView".into(),
             match run.path.as_deref().and_then(|name| template.path(name)) {
-                Some(path) => json!({
-                    "name": path.name,
-                    "entry": path.entry,
-                    "stages": path.stages,
-                }),
+                Some(path) => {
+                    let mut view = json!({
+                        "name": path.name,
+                        "entry": path.entry,
+                        "stages": path.stages,
+                    });
+                    if let Some(mode) = path.merge_mode {
+                        view["mergeMode"] = json!(mode.as_str());
+                    }
+                    view
+                }
                 None => serde_json::Value::Null,
             },
         );
@@ -3436,11 +3648,12 @@ fn evidence_complete(
 fn finishing_note(
     template: &zeron_proto::workflow::WorkflowTemplate,
     stage: &str,
+    path: Option<&str>,
     reviewer: bool,
 ) -> Option<String> {
-    let mode = template.finishing_mode(stage)?;
+    let mode = template.finishing_mode(stage, path)?;
     let terminal = template.terminal.trim();
-    let transitions = template.finishing_transitions(stage);
+    let transitions = template.finishing_transitions(stage, path);
     let routes: Vec<String> = transitions
         .iter()
         .map(|step| match step.on {
@@ -3676,7 +3889,7 @@ fn stage_brief(
              naming it as above (one call per deliverable).\n",
         );
     }
-    if let Some(note) = finishing_note(template, &run.stage, false) {
+    if let Some(note) = finishing_note(template, &run.stage, run.path.as_deref(), false) {
         prompt.push('\n');
         prompt.push_str(&note);
     }

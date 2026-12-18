@@ -8213,6 +8213,11 @@ public struct BotConversationSummary: Equatable, Hashable {
     public var harness: String?
     public var model: String?
     public var createdAtMs: Int64
+    /**
+     * Nothing has been said in it yet (no `lastMessageAt`), as on the
+     * Dashboard: hidden from the list and reused by the `+` (ADR 0044).
+     */
+    public var empty: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -8240,7 +8245,11 @@ public struct BotConversationSummary: Equatable, Hashable {
          */deviceId: String, deviceName: String?, deviceOnline: Bool, 
         /**
          * Wire harness id (`claude-code`).
-         */harness: String?, model: String?, createdAtMs: Int64) {
+         */harness: String?, model: String?, createdAtMs: Int64, 
+        /**
+         * Nothing has been said in it yet (no `lastMessageAt`), as on the
+         * Dashboard: hidden from the list and reused by the `+` (ADR 0044).
+         */empty: Bool) {
         self.chatId = chatId
         self.botId = botId
         self.title = title
@@ -8257,6 +8266,7 @@ public struct BotConversationSummary: Equatable, Hashable {
         self.harness = harness
         self.model = model
         self.createdAtMs = createdAtMs
+        self.empty = empty
     }
 
     
@@ -8290,7 +8300,8 @@ public struct FfiConverterTypeBotConversationSummary: FfiConverterRustBuffer {
                 deviceOnline: FfiConverterBool.read(from: &buf), 
                 harness: FfiConverterOptionString.read(from: &buf), 
                 model: FfiConverterOptionString.read(from: &buf), 
-                createdAtMs: FfiConverterInt64.read(from: &buf)
+                createdAtMs: FfiConverterInt64.read(from: &buf), 
+                empty: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -8311,6 +8322,7 @@ public struct FfiConverterTypeBotConversationSummary: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.harness, into: &buf)
         FfiConverterOptionString.write(value.model, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
+        FfiConverterBool.write(value.empty, into: &buf)
     }
 }
 
@@ -14284,6 +14296,22 @@ public struct SessionRow: Equatable, Hashable {
     public var timeLabel: String
     public var createdAtMs: Int64
     public var unseen: Bool
+    /**
+     * How many of its messages the person has not read, as the host engine
+     * counted them on the chat row.
+     */
+    public var unreadCount: UInt32
+    /**
+     * Subagents of this chat streaming now (45s staleness-gated, like
+     * `indicator`).
+     */
+    public var runningSubagents: UInt32
+    /**
+     * Side chats under this chat (any depth) under way now, as the desktop
+     * sidebar counts them. The row's running total is
+     * `running_subagents + working_side_chats`.
+     */
+    public var workingSideChats: UInt32
     public var archived: Bool
     public var pinned: Bool
     public var sectionId: String?
@@ -14358,6 +14386,11 @@ public struct SessionRow: Equatable, Hashable {
      * host state: read it with `CoreClient::list_bot_threads`, not from here.
      */
     public var isBotChildThread: Bool
+    /**
+     * Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
+     * `+` reopens instead of making another empty one (ADR 0044, issue #212).
+     */
+    public var empty: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -14391,7 +14424,20 @@ public struct SessionRow: Equatable, Hashable {
          */workingSinceMs: Int64?, lastActivityMs: Int64, 
         /**
          * `now` / `34m` / `4h` / `2d` at derive time.
-         */timeLabel: String, createdAtMs: Int64, unseen: Bool, archived: Bool, pinned: Bool, sectionId: String?, pullRequest: PullRequest?, 
+         */timeLabel: String, createdAtMs: Int64, unseen: Bool, 
+        /**
+         * How many of its messages the person has not read, as the host engine
+         * counted them on the chat row.
+         */unreadCount: UInt32, 
+        /**
+         * Subagents of this chat streaming now (45s staleness-gated, like
+         * `indicator`).
+         */runningSubagents: UInt32, 
+        /**
+         * Side chats under this chat (any depth) under way now, as the desktop
+         * sidebar counts them. The row's running total is
+         * `running_subagents + working_side_chats`.
+         */workingSideChats: UInt32, archived: Bool, pinned: Bool, sectionId: String?, pullRequest: PullRequest?, 
         /**
          * Oldest unadopted send from this device (open sessions only).
          */sendState: SendState?, parentChatId: String?, 
@@ -14446,7 +14492,11 @@ public struct SessionRow: Equatable, Hashable {
          * This row is a thread the bot started (a child chat of its
          * conversation). Its ledger row — status, brief, result — is device-local
          * host state: read it with `CoreClient::list_bot_threads`, not from here.
-         */isBotChildThread: Bool) {
+         */isBotChildThread: Bool, 
+        /**
+         * Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
+         * `+` reopens instead of making another empty one (ADR 0044, issue #212).
+         */empty: Bool) {
         self.id = id
         self.revision = revision
         self.title = title
@@ -14471,6 +14521,9 @@ public struct SessionRow: Equatable, Hashable {
         self.timeLabel = timeLabel
         self.createdAtMs = createdAtMs
         self.unseen = unseen
+        self.unreadCount = unreadCount
+        self.runningSubagents = runningSubagents
+        self.workingSideChats = workingSideChats
         self.archived = archived
         self.pinned = pinned
         self.sectionId = sectionId
@@ -14490,6 +14543,7 @@ public struct SessionRow: Equatable, Hashable {
         self.isBotConversation = isBotConversation
         self.isBotUserChat = isBotUserChat
         self.isBotChildThread = isBotChildThread
+        self.empty = empty
     }
 
     
@@ -14532,6 +14586,9 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 timeLabel: FfiConverterString.read(from: &buf), 
                 createdAtMs: FfiConverterInt64.read(from: &buf), 
                 unseen: FfiConverterBool.read(from: &buf), 
+                unreadCount: FfiConverterUInt32.read(from: &buf), 
+                runningSubagents: FfiConverterUInt32.read(from: &buf), 
+                workingSideChats: FfiConverterUInt32.read(from: &buf), 
                 archived: FfiConverterBool.read(from: &buf), 
                 pinned: FfiConverterBool.read(from: &buf), 
                 sectionId: FfiConverterOptionString.read(from: &buf), 
@@ -14550,7 +14607,8 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
                 isPlainSession: FfiConverterBool.read(from: &buf), 
                 isBotConversation: FfiConverterBool.read(from: &buf), 
                 isBotUserChat: FfiConverterBool.read(from: &buf), 
-                isBotChildThread: FfiConverterBool.read(from: &buf)
+                isBotChildThread: FfiConverterBool.read(from: &buf), 
+                empty: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -14579,6 +14637,9 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterString.write(value.timeLabel, into: &buf)
         FfiConverterInt64.write(value.createdAtMs, into: &buf)
         FfiConverterBool.write(value.unseen, into: &buf)
+        FfiConverterUInt32.write(value.unreadCount, into: &buf)
+        FfiConverterUInt32.write(value.runningSubagents, into: &buf)
+        FfiConverterUInt32.write(value.workingSideChats, into: &buf)
         FfiConverterBool.write(value.archived, into: &buf)
         FfiConverterBool.write(value.pinned, into: &buf)
         FfiConverterOptionString.write(value.sectionId, into: &buf)
@@ -14598,6 +14659,7 @@ public struct FfiConverterTypeSessionRow: FfiConverterRustBuffer {
         FfiConverterBool.write(value.isBotConversation, into: &buf)
         FfiConverterBool.write(value.isBotUserChat, into: &buf)
         FfiConverterBool.write(value.isBotChildThread, into: &buf)
+        FfiConverterBool.write(value.empty, into: &buf)
     }
 }
 

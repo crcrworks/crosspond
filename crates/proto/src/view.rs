@@ -1321,6 +1321,7 @@ mod input_outcome_tests {
             multi_select: false,
             prefill: None,
             multiline: false,
+            ..Default::default()
         }
     }
 

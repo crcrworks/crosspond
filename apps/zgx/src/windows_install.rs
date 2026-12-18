@@ -54,6 +54,8 @@ pub fn complete_if_needed(argv: &[String]) -> Result<(), Failed> {
     let Some(directory) = windows::incomplete_install(&exe, APP_VERSION) else {
         return Ok(());
     };
+    // A legacy upstream feed must become Crosspond's before completion reads it.
+    windows::migrate_legacy_feed(&directory);
     // A window launch: nothing, a link, or the update's relaunch.
     let window = argv
         .get(1)

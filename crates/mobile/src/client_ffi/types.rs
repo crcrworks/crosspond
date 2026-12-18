@@ -452,6 +452,16 @@ pub struct SessionRow {
     pub time_label: String,
     pub created_at_ms: i64,
     pub unseen: bool,
+    /// How many of its messages the person has not read, as the host engine
+    /// counted them on the chat row.
+    pub unread_count: u32,
+    /// Subagents of this chat streaming now (45s staleness-gated, like
+    /// `indicator`).
+    pub running_subagents: u32,
+    /// Side chats under this chat (any depth) under way now, as the desktop
+    /// sidebar counts them. The row's running total is
+    /// `running_subagents + working_side_chats`.
+    pub working_side_chats: u32,
     pub archived: bool,
     pub pinned: bool,
     pub section_id: Option<String>,
@@ -498,6 +508,9 @@ pub struct SessionRow {
     /// conversation). Its ledger row — status, brief, result — is device-local
     /// host state: read it with `CoreClient::list_bot_threads`, not from here.
     pub is_bot_child_thread: bool,
+    /// Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
+    /// `+` reopens instead of making another empty one (ADR 0044, issue #212).
+    pub empty: bool,
 }
 
 impl From<&zc::SessionRow> for SessionRow {
@@ -531,6 +544,9 @@ impl From<&zc::SessionRow> for SessionRow {
             time_label: r.time_label.clone(),
             created_at_ms: r.created_at_ms,
             unseen: r.unseen,
+            unread_count: r.unread_count,
+            running_subagents: r.running_subagents,
+            working_side_chats: r.working_side_chats,
             archived: r.archived,
             pinned: r.pinned,
             section_id: r.section_id.clone(),
@@ -550,6 +566,7 @@ impl From<&zc::SessionRow> for SessionRow {
             is_bot_conversation: r.is_bot_conversation,
             is_bot_user_chat: r.is_bot_user_chat,
             is_bot_child_thread: r.is_bot_child_thread,
+            empty: r.empty,
         }
     }
 }
@@ -877,6 +894,9 @@ pub struct BotConversationSummary {
     pub harness: Option<String>,
     pub model: Option<String>,
     pub created_at_ms: i64,
+    /// Nothing has been said in it yet (no `lastMessageAt`), as on the
+    /// Dashboard: hidden from the list and reused by the `+` (ADR 0044).
+    pub empty: bool,
 }
 
 impl BotConversationSummary {
@@ -901,6 +921,7 @@ impl BotConversationSummary {
             harness: row.harness.clone(),
             model: row.model.clone(),
             created_at_ms: row.created_at_ms,
+            empty: row.empty,
         }
     }
 }
@@ -1736,9 +1757,11 @@ mod tests {
         row.last_activity_ms = 5_000;
         row.time_label = "34m".into();
 
+        row.empty = true;
         let main = BotConversationSummary::of(&row, Some("chat-ada"));
         assert_eq!(main.chat_id, "chat-ada", "never parsed out of the title");
         assert_eq!(main.bot_id, "ada");
+        assert!(main.empty, "nothing said in it yet stays with the summary");
         assert!(
             main.is_main_conversation,
             "the bot's own conversation leads"
@@ -1776,6 +1799,27 @@ mod tests {
         assert_eq!(ffi.bot_id.as_deref(), Some("ada"));
     }
 
+    #[test]
+    fn session_rows_carry_unread_and_running_subagent_counts() {
+        let mut row = test_session_row("chat-1", None);
+        row.unread_count = 7;
+        row.running_subagents = 2;
+        row.working_side_chats = 3;
+        let ffi = SessionRow::from(&row);
+        assert_eq!(ffi.unread_count, 7);
+        assert_eq!(ffi.running_subagents, 2);
+        assert_eq!(ffi.working_side_chats, 3);
+    }
+
+    #[test]
+    fn session_rows_carry_whether_nothing_was_said_yet() {
+        let mut row = test_session_row("chat-1", None);
+        row.empty = true;
+        assert!(SessionRow::from(&row).empty);
+        row.empty = false;
+        assert!(!SessionRow::from(&row).empty);
+    }
+
     /// The smallest `SessionRow` a row-reading test needs, from the same
     /// fields `CoreClient::bot_conversations` reads.
     fn test_session_row(id: &str, bot: Option<&str>) -> zc::SessionRow {
@@ -1804,6 +1848,9 @@ mod tests {
             time_label: "now".into(),
             created_at_ms: 1_000,
             unseen: false,
+            unread_count: 0,
+            running_subagents: 0,
+            working_side_chats: 0,
             archived: false,
             pinned: false,
             section_id: None,
@@ -1823,6 +1870,7 @@ mod tests {
             is_bot_conversation: bot.is_some(),
             is_bot_user_chat: bot.is_some(),
             is_bot_child_thread: false,
+            empty: false,
         }
     }
 

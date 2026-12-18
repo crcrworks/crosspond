@@ -236,7 +236,9 @@ final class BotDashboardViewController: UIViewController, UICollectionViewDelega
             apply()
             return
         }
-        conversations = client.botConversations(botId: botId)
+        // Empty chats take no row until their first message, as on desktop
+        // (`visible_chats_of`, issue #672): `+` reopens one instead.
+        conversations = client.botConversations(botId: botId).filter { !$0.empty }
         guard let deviceId else {
             notice = "This bot isn't in the workspace yet."
             apply()

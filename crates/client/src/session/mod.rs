@@ -1823,6 +1823,9 @@ impl SessionHandle {
             SessionCommandPayload::RespondInput {
                 request_id: request_id.to_owned(),
                 answers,
+            
+                actor: None,
+                grant: None,
             },
         )?;
         client.after_command(&self.core, false);
