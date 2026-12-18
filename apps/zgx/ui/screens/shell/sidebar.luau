@@ -684,6 +684,25 @@ local function new_bot_chat(b: any)
 	end, done)
 end
 
+-- Whether the chat a bot's `+` would open already has a draft in it
+-- (issue #800): that chat is `empty_chat`'s, the newest with nothing said
+-- in it yet, and its draft is the composer's (`screens/chat/shared`'s,
+-- loaded as it's first asked for, as `project_editor` above), kept under
+-- its id — or out now, if the chat showing is that one. The row's `+`
+-- carries a dot for it while it lasts, so a draft put away in the chat
+-- `+` reuses is visible from the row that would open it.
+local chat_shared: any = nil
+local function composer_drafts(): any
+	if chat_shared == nil then
+		chat_shared = require("@app/screens/chat/shared")
+	end
+	return chat_shared
+end
+local function bot_new_chat_draft(b: any): boolean
+	local empty = sections.empty_chat(b)
+	return empty ~= nil and composer_drafts().has_draft(empty.id) == true
+end
+
 -- A bot's row clicked: its Dashboard (`/bot/:id`, issue #425), which is the
 -- bot's own surface — its conversations, threads, tasks, automations and
 -- settings — rather than a chat. Its main conversation survives as one chat
@@ -2253,6 +2272,7 @@ M.Sidebar = ui.component(function(props: Props): Node
 		bot_menu = if props.island then nil else bot_menu,
 		on_bot = if props.island then nil else open_bot,
 		on_new_bot_chat = if props.island then nil else new_bot_chat,
+		bot_new_chat_draft = if props.island then nil else bot_new_chat_draft,
 		on_bot_chat = if props.island
 			then nil
 			else function(c: any)
