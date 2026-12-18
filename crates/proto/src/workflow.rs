@@ -1736,17 +1736,17 @@ impl WorkflowTemplate {
     ///   a `loopBack` that sends the proposal back for another round. A rejected
     ///   proposal merges nothing.
     /// - a **conclusion** — a named outcome the template routes into the
-    ///   terminal stage (issue #419: `budget-met`, `no-change`, `conclusion`) —
-    ///   is the run ending on the artifact it handed over, not a change being
-    ///   proposed. There is nothing to propose, so no publish step runs: a
+    ///   terminal stage (issue #419: `budget-met`, `no-change`, `conclusion`)
+    ///   or a genuinely trivial `review` outcome (issue #810) — is the run
+    ///   ending on the artifact it handed over, not a change being proposed. A
     ///   `publish-pr` here would open an orphan pull request for a change
-    ///   nobody made, which is exactly what the conclusion outcomes exist to
-    ///   say. `merge-pr` is not a publish step and keeps its own rule below, so
-    ///   a template that expresses an approval as an outcome is still able to
-    ///   merge on it.
+    ///   nobody made, so that step alone is skipped; a judged stage's
+    ///   `post-review` still certifies the work it judged. `merge-pr` keeps its
+    ///   own rule below, so a template that expresses an approval as an outcome
+    ///   is still able to merge on it.
     pub fn publishes_on(&self, step: PublishStep, on: TransitionOn, to: &str) -> bool {
         let concludes = on == TransitionOn::Outcome && self.is_finished(to);
-        if concludes && !step.acts_on_the_move() {
+        if concludes && step == PublishStep::PullRequest {
             return false;
         }
         if !step.acts_on_the_move() {
@@ -1977,6 +1977,9 @@ impl WorkflowTemplate {
         stage: &str,
         path: Option<&str>,
     ) -> Vec<&WorkflowTransition> {
+        if !self.path_includes(path, stage) {
+            return Vec::new();
+        }
         self.transitions
             .iter()
             .filter(|step| {
@@ -3163,21 +3166,21 @@ mod tests {
             !template.publishes_on(PublishStep::Merge, TransitionOn::Outcome, "fix"),
             "an outcome into a non-terminal stage merges nothing"
         );
-        // Issue #419 (review round 1): a named outcome into the terminal stage
-        // is a *conclusion* — the run ends on the artifact it handed over, not
-        // on a change being proposed — so no publish step runs on it. A
-        // `publish-pr` there would open an orphan pull request for a change
-        // nobody made, which is the opposite of what `budget-met` says.
-        for step in [
-            PublishStep::Issue,
-            PublishStep::PullRequest,
-            PublishStep::Review,
-        ] {
-            assert!(
-                !template.publishes_on(step, TransitionOn::Outcome, "done"),
-                "{step:?} publishes nothing on a conclusion"
-            );
-        }
+        // Issue #419 (review round 1) and #810: a named outcome into the
+        // terminal stage is a *conclusion* — the run ends on the artifact it
+        // handed over, not on a change being proposed — so `publish-pr` does
+        // not run on it. A `publish-pr` there would open an orphan pull request
+        // for a change nobody made, which is the opposite of what `budget-met`
+        // says. A judged stage's `post-review` still certifies the verdict it
+        // judged (review's `trivial` outcome both posts its review and merges).
+        assert!(
+            !template.publishes_on(PublishStep::PullRequest, TransitionOn::Outcome, "done"),
+            "publish-pr publishes nothing on a conclusion"
+        );
+        assert!(
+            template.publishes_on(PublishStep::Review, TransitionOn::Outcome, "done"),
+            "post-review certifies the judged stage even when its outcome ends the run"
+        );
         // The narrowing is the conclusion only: an outcome into a non-terminal
         // stage is still a handover, and an `advance` into the terminal stage is
         // the ordinary last move (`publish-pr` on it is a re-publish, not an
@@ -3858,10 +3861,7 @@ mod tests {
             ["fix"],
             "another path's modifier is not a next stage on this path"
         );
-        assert_eq!(
-            template.next_stages_on(Some("tiny"), "review"),
-            ["done"]
-        );
+        assert_eq!(template.next_stages_on(Some("tiny"), "review"), ["done"]);
         assert_eq!(
             template.next_stages_on(Some("prototype"), "prototype-review"),
             ["done", "prototype"]
@@ -3873,10 +3873,7 @@ mod tests {
             template.finishing_mode("review", Some("visual-parity")),
             Some(MergeMode::Confirm)
         );
-        assert_eq!(
-            template.finishing_mode("review", Some("feature")),
-            None
-        );
+        assert_eq!(template.finishing_mode("review", Some("feature")), None);
         assert_eq!(
             template.finishing_mode("prototype-review", Some("prototype")),
             Some(MergeMode::Auto)

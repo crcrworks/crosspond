@@ -15,7 +15,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::StreamExt;
 use futures::stream::BoxStream;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use zeron_engine::bot_threads::Timing as ThreadTiming;
@@ -23,7 +23,9 @@ use zeron_engine::bot_turns::Timing as TurnTiming;
 use zeron_engine::{EngineCore, HarnessRegistry};
 use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_mcp::{Crosspond, Origin, Tools};
-use zeron_proto::{AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode};
+use zeron_proto::{
+    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+};
 use zeron_rpc::methods;
 
 /// Answers `done: <first line of the prompt>` and records every run with the MCP
@@ -114,9 +116,7 @@ impl Rig {
         std::fs::create_dir_all(path).ok();
         let runs: Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>> = Arc::default();
         let registry = HarnessRegistry::new();
-        registry.register(Arc::new(Recorder {
-            runs: runs.clone(),
-        }));
+        registry.register(Arc::new(Recorder { runs: runs.clone() }));
         let core = EngineCore::assemble(path, Arc::new(registry), HarnessId::Mock, None)
             .expect("engine core assembles");
         core.sessions.set_no_ipc_port();
@@ -204,7 +204,10 @@ impl Rig {
     }
 
     fn store(&self) -> zeron_engine::tasks::TaskStore {
-        self.core.doc_host.tasks().expect("the task ledger is wired")
+        self.core
+            .doc_host
+            .tasks()
+            .expect("the task ledger is wired")
     }
 
     fn runs(&self) -> Vec<(String, BTreeMap<String, String>)> {
@@ -275,8 +278,14 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
         assert!(task["stage"].is_null(), "a plain task has no stage: {task}");
         assert_eq!(task["title"], "find out why the nightly build is red");
         assert_eq!(task["threads"][0]["chatId"], plain_chat);
-        assert_eq!(task["threads"][0]["threadId"], started["thread"]["threadId"]);
-        assert_eq!(started["thread"]["brief"], "Read the nightly build's log and report the failing step.");
+        assert_eq!(
+            task["threads"][0]["threadId"],
+            started["thread"]["threadId"]
+        );
+        assert_eq!(
+            started["thread"]["brief"],
+            "Read the nightly build's log and report the failing step."
+        );
         assert!(started["run"].is_null(), "no workflow, no run: {started}");
 
         // A workflow task: the run is opened with the task's own id, and the
@@ -300,7 +309,7 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
             .to_string();
         assert_eq!(task["status"], "inProgress");
         assert_eq!(task["workflow"], "development");
-        assert_eq!(task["stage"], "implement");
+        assert_eq!(task["stage"], "triage");
         assert_eq!(
             task["criteria"],
             json!(["the importer accepts the sample file", "cargo test passes"]),
@@ -310,17 +319,22 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
         assert_eq!(task["threads"][0]["chatId"], workflow_chat);
         let run = &started["run"];
         assert_eq!(
-            run["taskId"], workflow_id.as_str(),
+            run["taskId"],
+            workflow_id.as_str(),
             "the run belongs to the task, not to the chat: {run}"
         );
         assert_eq!(run["chatId"], workflow_chat);
         assert_eq!(task["workflowRunId"], run["id"]);
-        assert_eq!(run["stage"], "implement");
+        assert_eq!(run["stage"], "triage");
         assert_eq!(run["criteria"], task["criteria"]);
 
         // Two tasks, and the ledger is one file beside the thread ledger.
         let listed = call(&tools, "tasks", json!({})).await;
-        assert_eq!(listed["tasks"].as_array().map(Vec::len), Some(2), "{listed}");
+        assert_eq!(
+            listed["tasks"].as_array().map(Vec::len),
+            Some(2),
+            "{listed}"
+        );
         assert!(rig.store().path().ends_with("tasks.json"));
 
         // A workflow task without criteria, and a workflow this engine does not
@@ -359,19 +373,41 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
         // The threads really ran, with the briefs the tasks stated.
         rig.wait_for("both threads ran", |rig| {
             let runs = rig.runs();
-            runs.iter().any(|(prompt, _)| prompt.contains("nightly build's log"))
-                && runs.iter().any(|(prompt, _)| prompt.contains("accept the sample file"))
+            runs.iter()
+                .any(|(prompt, _)| prompt.contains("nightly build's log"))
+                && runs
+                    .iter()
+                    .any(|(prompt, _)| prompt.contains("accept the sample file"))
         })
         .await;
 
         // The workflow task's thread walks the task's run: it reads the position
         // started with the task, and moves it.
         let thread = rig.tools_as(&workflow_chat, None);
-        assert!(!thread.has("start_task"), "a thread holds no container of its own");
+        assert!(
+            !thread.has("start_task"),
+            "a thread holds no container of its own"
+        );
         assert!(thread.has("workflow_state"));
         let state = call(&thread, "workflow_state", json!({})).await;
         assert_eq!(state["run"]["taskId"], workflow_id.as_str(), "{state}");
-        assert_eq!(state["run"]["stage"], "implement");
+        assert_eq!(state["run"]["stage"], "triage");
+        // The entry triage gate routes the change into the feature subgraph.
+        let run_id = state["run"]["id"].as_str().expect("a run id").to_string();
+        let routed = rig
+            .rpc(
+                methods::RECORD_WORKFLOW_VERDICT,
+                json!({
+                    "run": run_id,
+                    "verdict": "advance",
+                    "outcome": "feature",
+                    "reason": "the task is a change",
+                    "judge": "person",
+                }),
+            )
+            .await
+            .expect("route the triage gate");
+        assert_eq!(routed["run"]["stage"], "implement", "{routed}");
         // `implement` declares `implementation-report`, so the thread hands it
         // over before it moves: a stage does not cross its boundary without the
         // deliverable the next stage and the judgment read (issue #87).
@@ -446,7 +482,11 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
         .rpc(methods::LIST_TASKS, json!({ "botId": "ada" }))
         .await
         .expect("listTasks");
-    assert_eq!(by_bot["tasks"].as_array().map(Vec::len), Some(2), "{by_bot}");
+    assert_eq!(
+        by_bot["tasks"].as_array().map(Vec::len),
+        Some(2),
+        "{by_bot}"
+    );
 
     // Closing the plain task keeps its thread, and takes the task out of the
     // open list.
@@ -494,7 +534,10 @@ async fn a_plain_task_and_a_workflow_task_survive_a_restart() {
     rig.core.shutdown().await;
     drop(rig);
     let reopened = Rig::at(&path);
-    let stored = reopened.store().get(&plain_id).expect("the closed task survives");
+    let stored = reopened
+        .store()
+        .get(&plain_id)
+        .expect("the closed task survives");
     assert_eq!(stored.status, zeron_proto::TaskStatus::Done);
     assert_eq!(stored.threads.len(), 1);
     assert_eq!(stored.threads[0].chat_id, plain_chat);
@@ -515,14 +558,23 @@ async fn another_bots_conversation_cannot_read_or_move_a_task() {
         json!({ "title": "audit the importer", "brief": "Read the importer and list its bugs." }),
     )
     .await;
-    let task_id = started["task"]["taskId"].as_str().expect("an id").to_string();
+    let task_id = started["task"]["taskId"]
+        .as_str()
+        .expect("an id")
+        .to_string();
 
     // Grace's conversation sees its own (empty) list, whatever it asks for.
     let theirs = rig.tools(&grace);
     let listed = call(&theirs, "tasks", json!({})).await;
-    assert!(listed["tasks"].as_array().is_some_and(Vec::is_empty), "{listed}");
+    assert!(
+        listed["tasks"].as_array().is_some_and(Vec::is_empty),
+        "{listed}"
+    );
     let asked = refused(&theirs, "tasks", json!({ "task": task_id.clone() })).await;
-    assert!(asked.contains("no task"), "ada's task is not grace's: {asked}");
+    assert!(
+        asked.contains("no task"),
+        "ada's task is not grace's: {asked}"
+    );
     let refusal = refused(
         &theirs,
         "update_task",

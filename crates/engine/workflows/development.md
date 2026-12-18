@@ -1,76 +1,86 @@
 # Development workflow
 
 One procedure for a task of code work, in the shape of the work it turns out to
-be: `feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
-`prototype`, `spec`, `eval` or `visual-parity`.
-A **path**
-chooses which stages the run may occupy (issue #419); the **engine keeps your
-position and walks the stages**; you keep the work. The template declares each
-stage's transition, so the engine moves the run when a stage's deliverables land,
-opens the reviewer for a judged stage, and takes the step a verdict's word routes
-to. You do not narrate the walk: record what the stage hands over, and read the
-position back with `workflow_state` rather than holding the stage, the fix round,
-the path or the acceptance criteria in your head over a restart. The engine wakes
-you only when a step is yours — a loop at its cap, an escalated verdict, a
-decision that belongs to the person — and the wake says what the ledger refused.
-If a call is refused, the refusal names the reason: read it and correct the call,
-do not work around it.
+be: `feature`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
+`prototype`, `spec`, `eval` or `visual-parity`. The workflow's entry is the
+**`triage` gate**: it routes the run into the subgraph the work needs, and the
+subgraphs are structurally separated (issue #810). The investigation subgraph
+(`observe → interrogate → cause → decide`) has no edge to `implement`, `fix`,
+`merge-proposal` or `parity` — the stages that publish a pull request — so an
+investigation cannot turn into a change by following a route. A **path** may
+still narrow where a run starts and which stages it may occupy (issue #419); the
+**engine keeps your position and walks the stages**; you keep the work. The
+template declares each stage's transition, so the engine moves the run when a
+stage's deliverables land, opens the reviewer for a judged stage, and takes the
+step a verdict's word routes to. You do not narrate the walk: record what the
+stage hands over, and read the position back with `workflow_state` rather than
+holding the stage, the fix round, the path or the acceptance criteria in your
+head over a restart. The engine wakes you only when a step is yours — a loop at
+its cap, an escalated verdict, a decision that belongs to the person — and the
+wake says what the ledger refused. If a call is refused, the refusal names the
+reason: read it and correct the call, do not work around it.
 
-## The paths
+## The entry gate and the paths
 
-Start a run on a path by naming it (`workflow_state` action `start` with
-`path: "bug-fix"`, or `start_task`'s `path`). The path is frozen with the
-criteria, and a stage it leaves out is **not entered, not offered by
-`nextStages`, and not recorded in history**: a `feature` run never sees
-`reproduce` or `measure`, however the template declares them. A name the
-template does not declare is refused by name at the start; naming none walks the
-template's own entry and every stage, which is the `feature` route and what this
-workflow always did.
+Every run starts in `triage` (`entry: triage`). The gate is judged from the
+frozen criteria and routes the work into one subgraph by naming one of its
+`outcomes`: `feature`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
+`prototype`, `spec`, `eval`, `visual-parity` or `escalate`. `why` goes to
+`observe` and stays inside the investigation subgraph, which ends in `done` and
+publishes no pull request. `feature` goes to `implement`; after implementation
+the ordinary `review` decides whether the actual diff is genuinely trivial
+(`trivial` → `done` + `merge-pr`) or needs the normal merge proposal
+(`standard` → `merge-proposal`), or sends findings back with `loopBack` to
+`fix`. A small change is therefore not declared before the work starts — it is
+observed in the real diff by the reviewer.
+
+A path can still be named at start (`workflow_state` action `start` or
+`start_task` with `path: "bug-fix"`); it is frozen with the criteria and a stage
+outside it is **not entered, not offered by `nextStages`, and not recorded in
+history**. Naming none walks the whole template from `triage`. A name the
+template does not declare is refused by name. The `tiny` path is gone: the
+lightweight route is now the reviewer's `trivial` outcome on `review`.
 
 | path | starts at | stages it may occupy | choose it when |
 | --- | --- | --- | --- |
-| `feature` (the default) | `implement` | `implement` → `review` → `fix` → `merge-proposal` → `done` | something new is built or changed to a stated goal |
-| `tiny` | `implement` | `implement` → `review` → `fix` → `done` | a small, contained change with no separate merge proposal; the reviewer's `advance` on `review` finishes and merges |
-| `bug-fix` | `reproduce` | `reproduce` → `root-cause` → `fix` → `review` → `merge-proposal` → `done` | it is broken and the cause is not named yet |
-| `perf` | `baseline` | `baseline` → `change` → `measure` → `review` → `fix` → `merge-proposal` → `done` | a number is the criterion, and a measurement can end the run |
-| `why` | `observe` | `observe` → `interrogate` → `cause` → `decide` → `done` | the answer is an explanation, and "do not change it" is a valid one |
-| `refactoring` | `characterize` | `characterize` → `restructure` → `review` → `fix` → `merge-proposal` → `done` | the shape changes and behaviour must not; characterize first when the code has no coverage |
-| `swarm-race` | `attempt` | `attempt` → `synthesize` → `review` → `fix` → `merge-proposal` → `done` | several independent attempts are compared before one is kept |
-| `prototype` | `prototype` | `prototype` → `prototype-review` → `done` | a time-boxed experiment or spike records hypotheses and findings and concludes without shipping a change |
-| `spec` | `spec` | `spec` → `spec-review` → `implement` → `review` → `fix` → `merge-proposal` → `done` | a design or specification must be written and pass a judged review before implementation |
-| `eval` | `eval` | `eval` → `eval-review` → `implement` → `review` → `fix` → `merge-proposal` → `done` | an evaluation or benchmark captures measurements and decision criteria before deciding whether to implement |
-| `visual-parity` (`mergeMode: confirm`) | `implement` | `implement` → `parity` → `visual-review` → `review` → `fix` → `merge-proposal` → `done` | implementation is judged against a visual reference, with parity evidence and a visual/design review before merge |
+| `feature` (the default route's subgraph) | `triage` | `triage` → `implement` → `review` → `fix` → `merge-proposal` → `done` | something new is built or changed to a stated goal |
+| `bug-fix` | `triage` | `triage` → `reproduce` → `root-cause` → `fix` → `review` → `merge-proposal` → `done` | it is broken and the cause is not named yet |
+| `perf` | `triage` | `triage` → `baseline` → `change` → `measure` → `review` → `fix` → `merge-proposal` → `done` | a number is the criterion, and a measurement can end the run |
+| `why` | `triage` | `triage` → `observe` → `interrogate` → `cause` → `decide` → `done` | the answer is an explanation, and "do not change it" is a valid one |
+| `refactoring` | `triage` | `triage` → `characterize` → `restructure` → `review` → `fix` → `merge-proposal` → `done` | the shape changes and behaviour must not; characterize first when the code has no coverage |
+| `swarm-race` | `triage` | `triage` → `attempt` → `synthesize` → `review` → `fix` → `merge-proposal` → `done` | several independent attempts are compared before one is kept |
+| `prototype` | `triage` | `triage` → `prototype` → `prototype-review` → `done` | a time-boxed experiment or spike records hypotheses and findings and concludes without shipping a change |
+| `spec` | `triage` | `triage` → `spec` → `spec-review` → `implement` → `review` → `fix` → `merge-proposal` → `done` | a design or specification must be written and pass a judged review before implementation |
+| `eval` | `triage` | `triage` → `eval` → `eval-review` → `implement` → `review` → `fix` → `merge-proposal` → `done` | an evaluation or benchmark captures measurements and decision criteria before deciding whether to implement |
+| `visual-parity` (`mergeMode: confirm`) | `triage` | `triage` → `implement` → `parity` → `visual-review` → `review` → `fix` → `merge-proposal` → `done` | implementation is judged against a visual reference, with parity evidence and a visual/design review before merge |
 
 A path is a name over stages the template already declares, never a condition:
 it does not read a score or an artifact, and it cannot add a stage its file does
-not have. Its whole job is to say where the run starts and what it may occupy.
+not have. Its whole job is to narrow where a run starts and what it may occupy;
+the subgraph boundary itself is the graph's topology.
 
-### Start-time triage
+### Triage
 
-Choose the path when the run starts: it freezes with the criteria, and there is
-no reclassification halfway through. Read the request before `start`, pick the
-route that matches the work as a whole, and when two routes fit, prefer the one
-that keeps the gate the work needs.
+`triage` is judged once, at the start of the run (its reviewer thread is opened
+by the engine as soon as the run exists), and it hands over no deliverable of its
+own. The reviewer reads the frozen criteria and names one of the gate's
+outcomes:
 
-- **`tiny`** is for a small, contained change whose cause and shape are already
-  clear: a typo, a one-file bug fix, a small test or docs adjustment — something
-  that needs the workflow's issue, pull request, review and merge records but
-  not a separate merge-proposal document. It still files the issue, publishes
-  the pull request, requires the reviewer's judgment, and merges on that
-  judgment; it only drops the proposal stage.
-- **`feature`** is for new or changed behaviour that deserves a stated plan
-  certified in a `merge-proposal`, or when the scope is not yet known. When
-  unsure between `tiny` and `feature`, choose `feature`.
+- **`why`** is for an investigation whose answer may be "do not change it"; its
+  subgraph cannot reach `implement` or any pull-request stage.
+- **`feature`** is for new or changed behaviour that will go through
+  `implement → review` and, unless the diff is genuinely trivial, a
+  `merge-proposal`. Do not try to pick a lightweight route at start: `review`
+  decides tiny against the actual diff.
 - **`bug-fix`** is for a defect whose cause is not named yet: reproduce and name
   the cause before fixing.
 - **`perf`** is for a change judged by a number.
-- **`why`** is for an investigation whose answer may be "do not change it".
 - **`refactoring`** is for a shape change that must preserve behaviour.
 - **`swarm-race`** is for several independent attempts that must be compared.
 - **`prototype`** is for a time-boxed experiment or spike whose answer is whether
   an approach is feasible: the report records hypotheses, what was tried and
   findings, and `prototype-review` concludes the run without publishing or
-  merging a pull request. The path has no `publish-pr` stage.
+  merging a pull request. The subgraph has no `publish-pr` stage.
 - **`spec`** is for writing or refining a design or specification before code:
   `spec` → `spec-review` is a judged revision loop (at most two
   `spec-review-spec` rounds), and the review's `advance` hands the approved plan
@@ -86,15 +96,16 @@ that keeps the gate the work needs.
 
 ## The judged stages, and the words a judgment may use
 
-`review` is judged on every path (on `tiny` it is the last gate), and
-`merge-proposal` is judged wherever the path includes it. So is the stage that
+`triage` is judged at the start; `review` is judged on every route, and
+`merge-proposal` is judged wherever the route includes it. So is the stage that
 certifies a route's evidence: `root-cause` on `bug-fix`, `cause` and `decide` on
 `why`, `measure` on `perf`, `prototype-review` on `prototype`, `spec-review` on
 `spec`, `eval-review` on `eval`, and `visual-review` on `visual-parity`. A judged
 stage's move needs a verdict from a context that
 did not do the work — the reviewer subbot's thread of this task, read-only, with
 the frozen criteria and your deliverables in hand. The engine opens that thread
-and briefs it as soon as the judged stage's deliverables are recorded, so it is
+and briefs it as soon as the judged stage's deliverables are recorded (and at
+the start for the entry `triage` gate), so it is
 already reading while you stop; you do not open it. That thread records the
 verdict with `workflow_verdict` and writes nothing else. You cannot judge your
 own stage: the engine refuses a verdict from the chat walking the run, and this
@@ -103,18 +114,24 @@ around.
 
 A stage may list **outcomes**: named words its judgment can use, each routed by
 the template to its own next stage (`workflow_state` → `contract.outcomes`).
-`root-cause` on `bug-fix` declares `defect` (→ `fix`), `no-change` (→ `done`) and
-`escalate` (a wait for the person); `cause` on `why` declares `confirmed` (→
-`decide`), `no-change` (→ `done`) and `escalate`. `measure` declares
-`improved` (→ `merge-proposal`), `budget-met` (→ `done`), `needs-more-work` (→
-`change`) and `escalate`; `decide` declares `conclusion` (→ `done`),
-`needs-more-evidence` (→ `cause`) and `escalate`. The reviewer passes one as
-`outcome`:
+`triage` declares the subgraph entries (`why`, `feature`, `bug-fix`, `perf`,
+`refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`, plus
+`escalate`, a wait for the person); `review` declares `trivial` (→ `done`: the
+actual diff is genuinely small, so the same move takes `merge-pr`), `standard`
+(→ `merge-proposal`), and `escalate`, and keeps `loopBack` for findings that go
+to `fix`; `root-cause` on `bug-fix` declares `defect` (→ `fix`), `no-change`
+(→ `done`) and `escalate`; `cause` on `why` declares `confirmed` (→ `decide`),
+`no-change` (→ `done`) and `escalate`. `measure` declares `improved` (→
+`merge-proposal`), `budget-met` (→ `done`), `needs-more-work` (→ `change`) and
+`escalate`; `decide` declares `conclusion` (→ `done`), `needs-more-evidence`
+(→ `cause`) and `escalate`. The reviewer passes one as `outcome`:
 
 - `workflow_verdict` with `verdict` (which still says whether the work stood:
   `advance` for one of the route's yes-words, `loopBack` for another round) and
   `outcome` naming the declared word. The engine takes the step that word routes
-  to — including `done`, for the no-change conclusion.
+  to — including `done`, for a trivial diff or a no-change conclusion. On
+  `review`, `loopBack` without an outcome still means "back to `fix`", and a
+  bare `advance` is the default `standard` route to `merge-proposal`.
 - A word the stage does not declare is **refused by name, and nothing is moved or
   counted**. So is an `outcome` on a stage that lists none.
 - A stage that lists none is judged with the three words it always had:
@@ -123,7 +140,8 @@ the template to its own next stage (`workflow_state` → `contract.outcomes`).
 The words a verdict routes are the stage's evidence, not its prose: "no defect
 after all" is `no-change` on `root-cause`, with the report that shows it; "the
 budget was met before the change" is `budget-met` on `measure`, with the
-measurement.
+measurement; "the diff is a one-line typo fix" is `trivial` on `review`, with
+the diff that shows it.
 
 This procedure is one of the workflows you can walk, not the only one: the engine
 holds templates as data, so a method is a file. `workflow_templates` lists what
@@ -288,11 +306,12 @@ the project has no worktree to work in.
 
 1. `workflow_skill` (`development`) if you have not read this file in this task.
 2. `workflow_state` with `action: "start"`, the task's acceptance criteria (one
-   item per line, as the person stated them), optionally a `task` name, and the
-   `path` chosen by the start-time triage rules above. The engine writes the run
-   at the path's entry stage and **freezes** the criteria and path — and, on
+   item per line, as the person stated them), optionally a `task` name, and an
+   optional `path` narrowing the route. The engine writes the run at the entry
+   `triage` gate and **freezes** the criteria and path — and, on
    seeded `development`, **files the issue** the work is done against (see
-   §2, *The engine files the issue*). If the person already has an issue, put
+   §2, *The engine files the issue*). The reviewer thread for `triage` is
+   opened as soon as the run exists. If the person already has an issue, put
    its number in the criteria or the start `note` (`#292`,
    `crcrworks/crosspond#292`, or the full URL) and the engine adopts that issue
    instead of opening one.
@@ -355,7 +374,7 @@ Recording it is the handover: the engine moves the run to `review` on the
 `implement-review` edge and opens the review. This is not a formality — the next
 stage reads the artifact, and so does the judge.
 
-**The engine files the issue.** `implement` is the run's entry stage, and the
+**The engine files the issue.** `triage` is the run's entry stage, and
 `development` declares `publish-issue` there, so the engine files the
 task as an issue **when the run starts** — from the frozen criteria, before you
 do any work — and records its URL on the run. You do not run `gh issue create`,
@@ -395,9 +414,13 @@ the ledger claiming a URL whose head it does not know.
 
 `review` declares no deliverable of its own and is judged. The engine opens the
 reviewer's thread for it and briefs it with the frozen criteria and the
-artifacts above — never your transcript — and the verdict moves the run: an
-`advance` to `merge-proposal` (or straight to `done` on `tiny`), a `loopBack` to
-`fix`. Your part is to read what came back and do the next stage's work.
+artifacts above — never your transcript — and the verdict moves the run: a
+`standard` outcome (or a bare `advance`) to `merge-proposal`, a `trivial`
+outcome straight to `done` where the same move takes `merge-pr`, a `loopBack` to
+`fix`. The reviewer judges the actual diff, not a quantity declared before the
+work: a ten-file one-character typo correction can be `trivial`, and a one-file
+dangerous change is `standard`. Your part is to read what came back and do the
+next stage's work.
 
 **What a review is here: an attempt to break the change, and only proof counts.**
 The reviewer's brief restates this, and the two must not drift. Read the report's
@@ -433,14 +456,15 @@ would need a future change to matter are not this round's.
   Read the rows back with `workflow_state` → `verdicts`; a `loopBack` whose
   scores name three failing criteria is three concrete items for `fix`, not a
   sentence.
-- On `advance`: the engine has already moved the run to `merge-proposal` — or,
-  on `tiny`, straight to `done` — and, because `review` declares `post-review`,
-  it posted that same verdict to the pull request as a review before the move
-  landed, naming the reviewer thread it came from. You do not paste the verdict
-  into the pull request yourself; the ledger row and the forge review are one
-  fact. Read the reviewer's reason and its scores, and write the proposal §5
-  asks for (on `tiny` there is no proposal: the same last move also took
-  `merge-pr`, so report the finished run).
+- On `standard`/`advance`: the engine has already moved the run to
+  `merge-proposal` — and, because `review` declares `post-review`, it posted
+  that same verdict to the pull request as a review before the move landed,
+  naming the reviewer thread it came from. You do not paste the verdict into
+  the pull request yourself; the ledger row and the forge review are one fact.
+  Read the reviewer's reason and its scores, and write the proposal §5 asks for.
+- On `trivial`: the engine has already moved the run straight to `done` and,
+  because `review` declares `merge-pr`, merged the pull request on the same
+  move. There is no proposal: report the finished run.
 - On `loopBack`: the engine has already sent the run to `fix`, and the wake it
   gives you carries the reviewer's reason and scored criteria. The finding also
   landed on the pull request as a review, so the person's forge shows why
@@ -458,8 +482,8 @@ file states is a guard the ledger keeps, not advice a restart can quietly forget
 Two rounds is already a sign the first implementation was thin: in the `note` of
 the third, say plainly what keeps failing and stop guessing — that is a question
 for the person, not a fourth round. Leave the loop by proposing the merge
-(`review-merge`) or, on `tiny`, by the reviewer's `advance` into `done`
-(`review-done`), or stop and ask.
+(`review-merge`) or, on a genuinely trivial diff, by the reviewer's `trivial`
+outcome into `done` (`review-done`), or stop and ask.
 
 ### When one review is not enough: fan out the stage
 
@@ -583,10 +607,11 @@ run recorded.
 
 **The engine merges the pull request on the move that finishes the run.**
 `merge-proposal` declares `merge-pr` after its `post-review` (and `review`
-declares the same pair for `tiny`), so the pull request this run published is
-merged by the same step that walks the run out of its last gate — `merge-proposal`
-on longer paths, `review` on `tiny`: on an `auto` template that is the reviewer's
-`advance`, and on a `confirm` one it is the person's. The step is the merge — recorded in
+declares the same pair for its `trivial` outcome), so the pull request this run
+published is merged by the same step that walks the run out of its last gate —
+`merge-proposal` on a normal change, `review` on a genuinely trivial one: on an
+`auto` template that is the reviewer's verdict, and on a `confirm` one it is the
+person's. The step is the merge — recorded in
 `publications` with its URL and the verdict it stood on — so you do not run
 `gh pr merge` for it, and you do not report a merge you did not see in the
 ledger. It is idempotent: a pull request the person already merged themselves is
@@ -611,9 +636,9 @@ actually made.
 ## 6. `done` — on the reviewer's verdict (`auto`), or the person's (`confirm`)
 
 The `development` workflow is `mergeMode: auto`, and the engine keeps that
-sentence: the reviewer's `advance` on `merge-proposal` — or on `review` on
-`tiny` — moves the run to `done` without anyone else's word, and the engine
-merges the pull request on that same move. The proposal is what the person reads to see what was done, not a question
+sentence: the reviewer's `advance` on `merge-proposal` — or its `trivial`
+outcome on `review` — moves the run to `done` without anyone else's word, and
+the engine merges the pull request on that same move. The proposal is what the person reads to see what was done, not a question
 you have to ask them again — so say what was proposed and where, and do not
 invent a wait the run is not in. When the move lands, the engine wakes this chat
 with the completion notice and the `merge-pr` row (the merged URL, or why the
@@ -622,13 +647,13 @@ read.
 
 A template that declares `mergeMode: confirm` keeps the person's word: the run
 does not move to `done` until a verdict the person recorded is on it for its last
-gate (`merge-proposal`, or `review` on `tiny`), because the reviewer's `advance`
+gate (`merge-proposal`, or `review` on its `trivial` outcome), because the reviewer's verdict
 certifies the gate without saying the task is finished. There, ask the person to decide — that they merged
 it, or that the work is done — and the verdict is recorded from the app
 (`RecordWorkflowVerdict`, which records it as `judge: "person"`); your own note,
 or a second reviewer verdict, is not that word, and waiting for it is not a step
 you can skip. When it lands the engine takes the last step itself (`merge-done`,
-or `review-done` on `tiny`).
+or `review-done` on a trivial change).
 Always read the mode from `workflow_skill` rather than assuming this one, and
 never claim the run is done in either mode without what the mode names being on
 the run.
@@ -658,8 +683,9 @@ it was given, and the word that ended it.
 ## The route sections
 
 Each path's stages are described below, in the vocabulary every path shares. A
-`feature` run reads §2, §3, §4, §5 and §6. A `tiny` run reads §2–§4 and §6,
-ending on the reviewer's `advance` out of `review`; §12 states the differences.
+`feature` run reads §2, §3, §4, §5 and §6. A genuinely trivial change still
+reads §2–§4 and §6, ending on the reviewer's `trivial` outcome out of `review`
+instead of a proposal; §12 states the differences.
 A `bug-fix` run starts in §7 and then joins §3 (`review`), §4 (`fix`), §5 and
 §6 — its `reproduce` hands over a reproduction, and its `root-cause` is judged
 with the outcomes above. `perf`, `why`, `refactoring` and `swarm-race` have the
@@ -684,8 +710,8 @@ the report is the result the person asked for.
 - **`reproduce`** hands over `repro-report`: a failing check that is the bug,
   run, with the command and what it printed, and the smallest reproduction you
   found. A bug you cannot reproduce is not one to fix: make the report and stop
-  for the person rather than guessing at a cause. The engine files the issue on
-  this stage (it is the entry stage), as `implement` does on `feature`.
+  for the person rather than guessing at a cause. The issue was filed at the
+  `triage` entry before this subgraph began.
 - **`root-cause`** is judged, and it is where the path branches. Hand over
   `root-cause-report` (the cause, the mechanism, the experiment that excluded the
   alternatives, the blast radius) and the reviewer passes one of the declared
@@ -742,8 +768,9 @@ this" is a legitimate conclusion (issue #248).
   (→ `done`: the decision is the result), `needs-more-evidence` (→ `cause`,
   twice at most) or `escalate`.
 
-A `why` run opens no pull request: `observe` files the issue, and the rule holds
-— never `gh pr create` for an investigation.
+A `why` run opens no pull request: the issue was filed at `triage`, and the
+subgraph has no edge to `implement` or any publishing stage, so never
+`gh pr create` for an investigation.
 
 ## 10. `refactoring`: `characterize` → `restructure` → `review`
 
@@ -770,29 +797,32 @@ A `why` run opens no pull request: `observe` files the issue, and the rule holds
   reviewer judges the synthesis, not each attempt: comparing attempts is this
   stage's work, and a reviewer asked to rank them again is doing it twice.
 
-## 12. `tiny`: `implement` → `review` → `fix` → `done`
+## 12. trivial changes: judged on `review`, not chosen at start
 
-The lightweight route (issue #648) for a small change that needs the workflow's
-records but not a separate merge proposal.
+The lightweight route is no longer a start-time path (issue #810): every change
+goes `implement → review` first, and the reviewer sees the actual diff.
 
-- **`implement`** and **`fix`** are §2 and §4: the issue is filed at start,
-  `publish-pr` pushes the branch when `implement` is left, and a fix round hands
-  over `fix-report` and pushes its commits to the same pull request.
-- **`review`** is §3 and is still judged. Its `advance` goes straight to `done`
-  on the `review-done` edge and takes `post-review` and `merge-pr`, so on the
-  `auto` template the reviewer's verdict is the last word and the pull request is
-  merged; there is no `merge-proposal` to write or judge. Its `loopBack` goes to
-  `fix` on the same capped `review-fix` loop (at most three rounds).
-- The path is frozen at start and cannot add a stage another path has. If the
-  work turns out to need a separate proposal or another route's stage, that is a
-  new run on the right path, not a rewrite of this one.
+- **`implement`** and **`fix`** are §2 and §4: the issue is filed at `triage`
+  when the run starts, `publish-pr` pushes the branch when `implement` is left,
+  and a fix round hands over `fix-report` and pushes its commits to the same
+  pull request.
+- **`review`** is §3 and its `outcomes` route on the real diff: `trivial` goes
+  straight to `done` on `review-done` and takes `post-review` and `merge-pr`, so
+  on the `auto` template the pull request is merged with no merge proposal;
+  `standard` (or a bare `advance`) goes to `merge-proposal` on `review-merge`;
+  `loopBack` goes to `fix` on the capped `review-fix` loop (at most three
+  rounds). A `confirm` template still waits for the person's word before `done`.
+- A trivial decision is the reviewer's on the diff that exists, not a quantity
+  (file count, line count) declared before work began: a wide typo fix can be
+  `trivial` and a one-file dangerous edit is `standard`.
 
 ## 13. `prototype`: `prototype` → `prototype-review` → `done`
 
 The time-boxed experiment route (issue #783): its artifact is what was learned,
 and it concludes without shipping a change or opening a pull request.
 
-- **`prototype`** is the entry stage, so the issue is filed here. Hand over
+- **`prototype`** is the subgraph entry after `triage`; the issue was filed at
+  `triage`. Hand over
   `prototype-report`: the hypothesis, the experiment and its time box, the
   commands or setup, what was observed, and the feasibility finding. Do not add
   a `publish-pr` — this path has none and nothing is shipped.
@@ -809,7 +839,8 @@ and it concludes without shipping a change or opening a pull request.
 The design-before-code route (issue #783): a design or specification is written
 and judged before any implementation starts.
 
-- **`spec`** is the entry stage and files the issue. Hand over `spec-report`: the
+- **`spec`** is the subgraph entry after `triage`; the issue was filed at
+  `triage`. Hand over `spec-report`: the
   problem and intent, the constraints and invariants, the proposed interfaces and
   behaviour, the alternatives considered, and the checks that will prove the
   implementation. No implementation is expected yet.
@@ -818,15 +849,16 @@ and judged before any implementation starts.
   spec back to `spec` for revision (at most two `spec-review-spec` rounds).
 - **`implement`**, **`review`**, **`fix`**, **`merge-proposal`** and **`done`**
   are §2–§6: the approved spec is implemented, `publish-pr` opens the pull
-  request when `implement` is left (the issue was already filed at `spec`), and
-  the path inherits the template's `mergeMode: auto`.
+  request when `implement` is left (the issue was already filed at `triage`),
+  and the route inherits the template's `mergeMode: auto`.
 
 ## 15. `eval`: `eval` → `eval-review` → `implement`
 
 The evaluation-before-implementation route (issue #783): measurements and
 decision criteria are recorded before a judgment says whether to build.
 
-- **`eval`** is the entry stage and files the issue. Hand over `eval-report`: the
+- **`eval`** is the subgraph entry after `triage`; the issue was filed at
+  `triage`. Hand over `eval-report`: the
   evaluation or benchmark setup, the measurements (the command, environment and
   numbers), and the decision criteria stated before reading the result, plus the
   smallest reproduction of the measurement.
@@ -844,7 +876,7 @@ The visual-reference route (issue #783): implementation is checked against a
 visual reference with recorded parity evidence and a judged visual/design review
 before the ordinary review and merge gates.
 
-- **`implement`** is §2 and the entry stage: the issue is filed at start, and
+- **`implement`** is §2: the issue was filed at the `triage` entry, and
   `publish-pr` opens the pull request when `implement` is left. On this path the
   `implement-parity` transition sends the work to `parity` instead of directly to
   `review`.

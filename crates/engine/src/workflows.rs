@@ -2647,31 +2647,52 @@ impl WorkflowStore {
                 }
             }
             if !declared_outcomes.is_empty() {
-                let Some(word) = outcome.as_deref() else {
-                    return Err(format!(
-                        "stage `{}` declares the outcomes {}: a verdict on it names one of them \
-                         (`outcome`), because the stage routes each name to its own next step",
-                        run.stage,
-                        declared_outcomes.join(", ")
-                    ));
-                };
-                if !declared_outcomes
-                    .iter()
-                    .any(|known| known.eq_ignore_ascii_case(word))
-                {
-                    return Err(format!(
-                        "`{word}` is not an outcome of stage `{}`: it declares {} — a word the \
-                         stage does not declare routes nowhere, and nothing was moved or counted",
-                        run.stage,
-                        declared_outcomes.join(", ")
-                    ));
+                if let Some(word) = outcome.as_deref() {
+                    if !declared_outcomes
+                        .iter()
+                        .any(|known| known.eq_ignore_ascii_case(word))
+                    {
+                        return Err(format!(
+                            "`{word}` is not an outcome of stage `{}`: it declares {} — a word the \
+                             stage does not declare routes nowhere, and nothing was moved or counted",
+                            run.stage,
+                            declared_outcomes.join(", ")
+                        ));
+                    }
+                    // The word stands as the template spells it, so a caller's
+                    // `No-Change` is the declared `no-change`.
+                    outcome = declared_outcomes
+                        .iter()
+                        .find(|known| known.eq_ignore_ascii_case(word))
+                        .cloned();
+                } else {
+                    // A named outcome is the branch, but a stage may also keep
+                    // its own binary trigger (review's `loopBack` to fix, or a
+                    // bare `advance` as the default non-trivial route): that
+                    // word needs a declared transition of its own, and a stage
+                    // without one still requires an outcome name (issue #810).
+                    let trigger = match verdict {
+                        Verdict::Advance => Some(TransitionOn::Advance),
+                        Verdict::LoopBack => Some(TransitionOn::LoopBack),
+                        Verdict::Escalate => None,
+                    };
+                    let routed = trigger.is_some_and(|on| {
+                        template.transitions.iter().any(|step| {
+                            step.from.eq_ignore_ascii_case(&run.stage) && step.on == on
+                        })
+                    }) || (verdict == Verdict::Escalate
+                        && declared_outcomes
+                            .iter()
+                            .any(|known| known.eq_ignore_ascii_case("escalate")));
+                    if !routed {
+                        return Err(format!(
+                            "stage `{}` declares the outcomes {}: a verdict on it names one of them \
+                             (`outcome`), because the stage routes each name to its own next step",
+                            run.stage,
+                            declared_outcomes.join(", ")
+                        ));
+                    }
                 }
-                // The word stands as the template spells it, so a caller's
-                // `No-Change` is the declared `no-change`.
-                outcome = declared_outcomes
-                    .iter()
-                    .find(|known| known.eq_ignore_ascii_case(word))
-                    .cloned();
             }
             // Identity, not a claim (ADR 0046 §8): a verdict from an agent
             // counts only from the reviewer thread this run recorded. The work
@@ -3512,46 +3533,46 @@ impl WorkflowStore {
             // trigger's normal target (issue #653): the engine selected it on
             // purpose for this run's exhausted loop, so the gate lets the edge
             // through.
-            let exhausted_fallback = edge
-                .as_deref()
-                .map(str::trim)
-                .filter(|edge| !edge.is_empty())
-                .is_some_and(|named| {
-                    template.loops.iter().any(|looped| {
-                        let (Some(limit), Some(exhaust)) =
-                            (looped.limit, looped.on_exhaust.as_ref())
-                        else {
-                            return false;
-                        };
-                        if run.loop_count(&looped.edge) < limit {
-                            return false;
-                        }
-                        let Some(fallback) = resolve_exhaust_fallback(
-                            &template,
-                            &looped.edge,
-                            exhaust.edge.trim(),
-                            &run.stage,
-                        ) else {
-                            return false;
-                        };
-                        fallback.from.eq_ignore_ascii_case(&run.stage)
-                            && fallback.to.eq_ignore_ascii_case(stage)
-                            && fallback
-                                .edge
-                                .as_deref()
-                                .is_some_and(|edge| edge.eq_ignore_ascii_case(named))
-                            && template.path_includes(run.path.as_deref(), &fallback.to)
-                            && match fallback.path.as_deref() {
-                                None => true,
-                                Some(modifier) => run.path.as_deref().is_some_and(|path| {
-                                    path.trim().eq_ignore_ascii_case(modifier.trim())
-                                }),
+            let exhausted_fallback =
+                edge.as_deref()
+                    .map(str::trim)
+                    .filter(|edge| !edge.is_empty())
+                    .is_some_and(|named| {
+                        template.loops.iter().any(|looped| {
+                            let (Some(limit), Some(exhaust)) =
+                                (looped.limit, looped.on_exhaust.as_ref())
+                            else {
+                                return false;
+                            };
+                            if run.loop_count(&looped.edge) < limit {
+                                return false;
                             }
-                            && fallback.when.as_ref().is_none_or(|when| {
-                                when.evaluate(run, &template).unwrap_or(false)
-                            })
-                    })
-                });
+                            let Some(fallback) = resolve_exhaust_fallback(
+                                &template,
+                                &looped.edge,
+                                exhaust.edge.trim(),
+                                &run.stage,
+                            ) else {
+                                return false;
+                            };
+                            fallback.from.eq_ignore_ascii_case(&run.stage)
+                                && fallback.to.eq_ignore_ascii_case(stage)
+                                && fallback
+                                    .edge
+                                    .as_deref()
+                                    .is_some_and(|edge| edge.eq_ignore_ascii_case(named))
+                                && template.path_includes(run.path.as_deref(), &fallback.to)
+                                && match fallback.path.as_deref() {
+                                    None => true,
+                                    Some(modifier) => run.path.as_deref().is_some_and(|path| {
+                                        path.trim().eq_ignore_ascii_case(modifier.trim())
+                                    }),
+                                }
+                                && fallback.when.as_ref().is_none_or(|when| {
+                                    when.evaluate(run, &template).unwrap_or(false)
+                                })
+                        })
+                    });
             if !declared && !exhausted_fallback {
                 let on_path = match run.path.as_deref() {
                     Some(path) => format!(" on path `{path}`"),
@@ -4407,6 +4428,55 @@ mod tests {
         run.clone()
     }
 
+    /// A copy of a template with its entry `triage` gate bypassed for the
+    /// behavior tests: they start at the subgraph stage they are exercising,
+    /// while the gate itself is covered by its own tests against the real
+    /// template (issue #810).
+    fn without_triage(mut template: WorkflowTemplate) -> WorkflowTemplate {
+        if !template.entry.eq_ignore_ascii_case("triage") {
+            return template;
+        }
+        template.entry = "implement".into();
+        for path in &mut template.paths {
+            path.entry = match path.name.as_str() {
+                "feature" | "visual-parity" => "implement",
+                "bug-fix" => "reproduce",
+                "perf" => "baseline",
+                "why" => "observe",
+                "refactoring" => "characterize",
+                "swarm-race" => "attempt",
+                "prototype" => "prototype",
+                "spec" => "spec",
+                "eval" => "eval",
+                _ => path.entry.as_str(),
+            }
+            .to_string();
+        }
+        template
+    }
+
+    /// Start a run with the entry gate bypassed so a unit test lands on the
+    /// stage it is about; the gate's own route is tested separately.
+    fn start_routed(
+        store: &WorkflowStore,
+        mut new: NewRun,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let is_development = new.workflow.is_empty()
+            || new.workflow.eq_ignore_ascii_case("development")
+            || new.template.as_ref().is_some_and(|template| {
+                template.id.eq_ignore_ascii_case("development")
+                    || template.entry.eq_ignore_ascii_case("triage")
+            });
+        if is_development {
+            match new.template.take() {
+                Some(template) => new.template = Some(without_triage(template)),
+                None => new.template = Some(without_triage(development_template())),
+            }
+        }
+        store.start(new, now)
+    }
+
     /// Ask for, and get, a pass from a context that is not this run's chat.
     fn judged(store: &WorkflowStore, run: &WorkflowRun, now: DateTime<Utc>) -> WorkflowRun {
         if !template_of(run).is_judged(&run.stage) {
@@ -4437,7 +4507,8 @@ mod tests {
     }
 
     /// One full move: hand the stage over, get it judged when it declares a
-    /// judgment, then advance.
+    /// judgment, then advance. The verdict word and outcome follow the
+    /// transition being crossed (issue #810).
     fn step(
         store: &WorkflowStore,
         run: &WorkflowRun,
@@ -4446,7 +4517,51 @@ mod tests {
         now: DateTime<Utc>,
     ) -> WorkflowRun {
         let run = hand_over(store, run, now);
-        let run = judged(store, &run, now);
+        if template_of(&run).is_judged(&run.stage) {
+            if store
+                .get(&run.id)
+                .is_some_and(|now| now.unspent_verdict(&run.stage).is_none())
+            {
+                store
+                    .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
+                    .expect("a review is allowed");
+                let template = template_of(&run);
+                let step = template.transitions.iter().find(|step| {
+                    step.from.eq_ignore_ascii_case(&run.stage)
+                        && step.to.eq_ignore_ascii_case(to)
+                        && match (edge, step.edge.as_deref()) {
+                            (Some(asked), Some(declared)) => {
+                                asked.eq_ignore_ascii_case(declared)
+                            }
+                            (None, _) => true,
+                            (Some(_), None) => false,
+                        }
+                });
+                let (verdict, outcome) = match step {
+                    Some(step) if step.on == TransitionOn::LoopBack => {
+                        (Verdict::LoopBack, None)
+                    }
+                    Some(step) if step.on == TransitionOn::Outcome => {
+                        (Verdict::Advance, step.outcome.as_deref())
+                    }
+                    _ => (Verdict::Advance, None),
+                };
+                store
+                    .record_verdict(
+                        &run.id,
+                        verdict,
+                        outcome,
+                        "checked every frozen criterion",
+                        &[],
+                        &[],
+                        "judge-chat",
+                        Some("judge-chat"),
+                        Some("reviewer"),
+                        now,
+                    )
+                    .unwrap();
+            }
+        }
         store.advance(&run.id, to, edge, None, now).unwrap()
     }
 
@@ -4455,7 +4570,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         assert_eq!(run.stage, "implement");
         assert_eq!(run.workflow, "development");
         assert!(run.criteria_frozen());
@@ -4469,7 +4584,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let refused = store
             .freeze_criteria(&run.id, &["something easier".into()], now)
             .unwrap_err();
@@ -4484,7 +4599,7 @@ mod tests {
         let now = Utc::now();
         let mut new = new_run("chat:t1", "t1");
         new.criteria = vec![];
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         assert!(!run.criteria_frozen());
         let frozen = store
             .freeze_criteria(&run.id, &["tests pass".into()], now)
@@ -4502,7 +4617,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = step(&store, &run, "review", Some("implement-review"), now);
         let run = step(&store, &run, "fix", Some("review-fix"), now);
         let run = step(&store, &run, "review", Some("fix-review"), now);
@@ -4525,7 +4640,7 @@ mod tests {
         let now = Utc::now();
         let template = development_template();
         assert_eq!(template.loop_limit("review-fix"), Some(3));
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let mut run = step(&store, &run, "review", Some("implement-review"), now);
         // The skill's three rounds, and every one of them lands.
         for round in 1..=3 {
@@ -4583,7 +4698,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let mut run = step(&store, &run, "review", Some("Implement-Review"), now);
         assert_eq!(run.loop_count("implement-review"), 1);
         assert_eq!(
@@ -4696,7 +4811,7 @@ mod tests {
     ) -> WorkflowRun {
         let mut new = new_run("chat:t1", "t1");
         new.template = Some(template);
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         let run = hand_over(store, &run, now);
         let run = store
             .advance(&run.id, "review", Some("implement-review"), None, now)
@@ -4860,7 +4975,7 @@ mod tests {
         let mut new = new_run("chat:t1", "t1");
         new.template = Some(cautious);
         new.path = Some("feature".into());
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         let run = hand_over(&store, &run, now);
         let run = store
             .advance(&run.id, "review", Some("implement-review"), None, now)
@@ -4914,7 +5029,7 @@ mod tests {
         let mut new = new_run("chat:t2", "t2");
         new.template = Some(quick);
         new.path = Some("feature".into());
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         let run = hand_over(&store, &run, now);
         let run = store
             .advance(&run.id, "review", Some("implement-review"), None, now)
@@ -4947,7 +5062,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = hand_over(&store, &run, now);
         // `implement` declares only `implement -> review`; `fix` is in the
         // feature path but is not a declared move out of `implement`.
@@ -5010,7 +5125,7 @@ transitions:
         let now = Utc::now();
         {
             let store = store(dir.path());
-            let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+            let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
             step(&store, &run, "review", Some("implement-review"), now);
         }
         let reopened = store(dir.path());
@@ -5051,7 +5166,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = hand_over(&store, &run, now);
         let refused = store
             .advance(&run.id, "review", Some("implement-reveiw"), None, now)
@@ -5074,7 +5189,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = hand_over(&store, &run, now);
         let store = std::sync::Arc::new(store);
         let moved = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -5141,16 +5256,14 @@ transitions:
         let skill = DEVELOPMENT_SKILL;
         assert_eq!(template.id, "development");
         assert_eq!(template.title, "Development");
-        assert_eq!(template.entry, "implement");
+        assert_eq!(template.entry, "triage");
         assert_eq!(template.terminal, "done");
-        // Issue #419: one template carries the five methods as named paths, so
-        // the stage set is every route's stages and the default route is the
-        // `feature` one.
+        // Issue #810: every route starts at the entry `triage` gate and `tiny`
+        // is no longer a start-time path; `review` decides it on the diff.
         assert_eq!(
             template.path_names(),
             [
                 "feature",
-                "tiny",
                 "bug-fix",
                 "perf",
                 "why",
@@ -5162,38 +5275,39 @@ transitions:
                 "visual-parity"
             ]
         );
+        assert!(template.path("tiny").is_none());
         assert_eq!(
             template.path("feature").map(|path| path.stages.clone()),
             Some(
-                ["implement", "review", "fix", "merge-proposal", "done"]
+                ["triage", "implement", "review", "fix", "merge-proposal", "done"]
                     .iter()
                     .map(|stage| stage.to_string())
                     .collect::<Vec<String>>()
             )
         );
-        assert_eq!(
-            template.path("tiny").map(|path| path.stages.clone()),
-            Some(
-                ["implement", "review", "fix", "done"]
-                    .iter()
-                    .map(|stage| stage.to_string())
-                    .collect::<Vec<String>>()
-            )
-        );
-        assert_eq!(template.entry_of(Some("bug-fix")), Some("reproduce"));
-        assert_eq!(template.entry_of(Some("why")), Some("observe"));
-        assert_eq!(template.entry_of(Some("prototype")), Some("prototype"));
-        assert_eq!(template.entry_of(Some("spec")), Some("spec"));
-        assert_eq!(template.entry_of(Some("eval")), Some("eval"));
-        assert_eq!(
-            template.entry_of(Some("visual-parity")),
-            Some("implement")
-        );
+        for path in &template.paths {
+            assert_eq!(path.entry, "triage", "path `{}` starts at triage", path.name);
+        }
+        assert_eq!(template.entry_of(Some("bug-fix")), Some("triage"));
+        assert_eq!(template.entry_of(Some("why")), Some("triage"));
+        assert_eq!(template.entry_of(Some("prototype")), Some("triage"));
+        assert_eq!(template.entry_of(Some("spec")), Some("triage"));
+        assert_eq!(template.entry_of(Some("eval")), Some("triage"));
+        assert_eq!(template.entry_of(Some("visual-parity")), Some("triage"));
         assert_eq!(template.merge_mode, MergeMode::Auto);
         // The edges the markdown's procedure counts, with the one cap.
         // Every path's loop is counted, and only `review-fix` and the two
         // evidence loops are capped (ADR 0023).
         for edge in [
+            "triage-implement",
+            "triage-reproduce",
+            "triage-baseline",
+            "triage-observe",
+            "triage-characterize",
+            "triage-attempt",
+            "triage-prototype",
+            "triage-spec",
+            "triage-eval",
             "implement-review",
             "review-fix",
             "fix-review",
@@ -5255,12 +5369,54 @@ transitions:
         // code.
         assert_eq!(
             template.transitions.len(),
-            44,
+            55,
             "every stage's step is declared, routes included"
         );
-        assert_eq!(template.contracts.len(), 26);
+        assert_eq!(template.contracts.len(), 27);
         // Issue #419: the named outcomes are the routes a judgment may take,
         // and each one has a transition of its own.
+        assert_eq!(
+            template.outcomes("triage"),
+            [
+                "feature".to_string(),
+                "bug-fix".to_string(),
+                "perf".to_string(),
+                "why".to_string(),
+                "refactoring".to_string(),
+                "swarm-race".to_string(),
+                "prototype".to_string(),
+                "spec".to_string(),
+                "eval".to_string(),
+                "visual-parity".to_string(),
+                "escalate".to_string(),
+            ]
+        );
+        assert_eq!(
+            template.outcomes("review"),
+            [
+                "trivial".to_string(),
+                "standard".to_string(),
+                "escalate".to_string(),
+            ]
+        );
+        assert_eq!(
+            template
+                .outcome_transition("triage", "why")
+                .map(|step| step.to.as_str()),
+            Some("observe")
+        );
+        assert_eq!(
+            template
+                .outcome_transition("review", "trivial")
+                .map(|step| step.to.as_str()),
+            Some("done")
+        );
+        assert_eq!(
+            template
+                .outcome_transition("review", "standard")
+                .map(|step| step.to.as_str()),
+            Some("merge-proposal")
+        );
         assert_eq!(
             template.outcomes("root-cause"),
             [
@@ -5387,14 +5543,14 @@ transitions:
             template.finishing_mode("merge-proposal", Some("feature")),
             Some(MergeMode::Auto)
         );
-        // Issue #648: `review -> done` belongs to `tiny` only, so `feature`'s
-        // `review` is not a finishing stage while `tiny`'s is.
-        assert_eq!(template.finishing_mode("review", Some("feature")), None);
-        assert_eq!(template.finishing_mode("review", None), None);
+        // Issue #810: `review`'s `trivial` outcome is the finishing move on
+        // every route that carries `review`, and not on a route that excludes it.
         assert_eq!(
-            template.finishing_mode("review", Some("tiny")),
+            template.finishing_mode("review", Some("feature")),
             Some(MergeMode::Auto)
         );
+        assert_eq!(template.finishing_mode("review", None), Some(MergeMode::Auto));
+        assert_eq!(template.finishing_mode("review", Some("why")), None);
         let words = |stage: &str, path: Option<&str>| {
             template
                 .finishing_transitions(stage, path)
@@ -5403,8 +5559,8 @@ transitions:
                 .collect::<Vec<&str>>()
         };
         assert_eq!(words("merge-proposal", Some("feature")), ["advance"]);
-        assert_eq!(words("review", Some("tiny")), ["advance"]);
-        assert!(words("review", Some("feature")).is_empty());
+        assert_eq!(words("review", Some("feature")), ["trivial"]);
+        assert!(words("review", Some("why")).is_empty());
         assert_eq!(words("root-cause", Some("bug-fix")), ["no-change"]);
         assert_eq!(words("measure", Some("perf")), ["budget-met"]);
         assert_eq!(words("decide", Some("why")), ["conclusion"]);
@@ -5416,10 +5572,7 @@ transitions:
             template.finishing_mode("prototype-review", Some("prototype")),
             Some(MergeMode::Auto)
         );
-        assert_eq!(
-            template.finishing_mode("review", Some("prototype")),
-            None
-        );
+        assert_eq!(template.finishing_mode("review", Some("prototype")), None);
         assert_eq!(
             template.finishing_mode("merge-proposal", Some("visual-parity")),
             Some(MergeMode::Confirm)
@@ -5443,12 +5596,17 @@ transitions:
         );
         assert_eq!(
             template.next_stages_on(Some("feature"), "review"),
-            ["merge-proposal", "fix"],
-            "another path's `review -> done` edge is not offered"
+            ["done", "merge-proposal", "fix"],
+            "the trivial route, the standard route and the fix loop"
         );
         assert_eq!(
             template.next_stages_on(Some("visual-parity"), "review"),
-            ["merge-proposal", "fix"]
+            ["done", "merge-proposal", "fix"]
+        );
+        assert_eq!(
+            template.next_stages_on(Some("why"), "triage"),
+            ["observe"],
+            "the why path's triage only offers its own subgraph"
         );
         assert_eq!(
             template.next_stages_on(Some("prototype"), "prototype-review"),
@@ -5462,14 +5620,17 @@ transitions:
             template.next_stages_on(Some("eval"), "eval-review"),
             ["implement", "done", "eval"]
         );
+        // The issue is filed at `triage`, the shared entry, and `prototype`
+        // publishes no pull request at all.
         assert_eq!(
             template
-                .publishes("prototype")
+                .publishes("triage")
                 .iter()
                 .map(|declared| declared.step)
                 .collect::<Vec<_>>(),
             [PublishStep::Issue]
         );
+        assert!(template.publishes("prototype").is_empty());
         assert!(template.publishes("prototype-review").is_empty());
         for stage in template.stages_of(Some("prototype")) {
             assert!(
@@ -5497,7 +5658,7 @@ transitions:
             Some(MergeMode::Confirm)
         );
         assert_eq!(
-            confirming.finishing_mode("review", Some("tiny")),
+            confirming.finishing_mode("review", Some("feature")),
             Some(MergeMode::Confirm)
         );
         // Issue #301: the procedure no longer asks the bot to open the review —
@@ -5540,6 +5701,98 @@ transitions:
         );
     }
 
+    /// Issue #810: the run starts at `triage`, and its judged outcome routes
+    /// the run into the chosen subgraph — a `why` outcome reaches the
+    /// investigation stages and cannot jump to implementation.
+    #[test]
+    fn the_entry_triage_gate_routes_the_run_into_its_subgraph() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path());
+        let now = Utc::now();
+        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        assert_eq!(run.stage, "triage");
+        store
+            .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
+            .unwrap();
+        let decided = store
+            .record_verdict(
+                &run.id,
+                Verdict::Advance,
+                Some("why"),
+                "the work is an investigation, not a change",
+                &[],
+                &[],
+                "judge-chat",
+                Some("judge-chat"),
+                Some("reviewer"),
+                now,
+            )
+            .unwrap();
+        let why = store
+            .advance(&run.id, "observe", Some("triage-observe"), None, now)
+            .unwrap();
+        assert_eq!(decided.verdicts.last().unwrap().outcome.as_deref(), Some("why"));
+        assert_eq!(why.stage, "observe");
+        let refused = store
+            .advance(&run.id, "implement", None, None, now)
+            .unwrap_err();
+        assert!(
+            refused.contains("declared transition") && refused.contains("observe"),
+            "a why subgraph cannot jump to implement: {refused}"
+        );
+    }
+
+    /// Issue #810: the investigation subgraph is structurally separated from
+    /// implementation and publication — no transition out of a `why` node
+    /// reaches `implement`, `fix`, `merge-proposal`, `parity` or any stage that
+    /// publishes a pull request.
+    #[test]
+    fn the_why_subgraph_has_no_edge_to_implementation_or_pull_requests() {
+        let template = development_template();
+        let why_nodes = ["observe", "interrogate", "cause", "decide"];
+        let mut reachable: std::collections::BTreeSet<String> = why_nodes
+            .iter()
+            .map(|stage| stage.to_ascii_lowercase())
+            .collect();
+        let mut queue: Vec<String> = reachable.iter().cloned().collect();
+        while let Some(stage) = queue.pop() {
+            for step in &template.transitions {
+                if step.from.eq_ignore_ascii_case(&stage) {
+                    let to = step.to.to_ascii_lowercase();
+                    if reachable.insert(to.clone()) {
+                        queue.push(to);
+                    }
+                }
+            }
+        }
+        for forbidden in [
+            "implement",
+            "fix",
+            "merge-proposal",
+            "parity",
+            "restructure",
+            "synthesize",
+        ] {
+            assert!(
+                !reachable.contains(forbidden),
+                "a `why` node reaches `{forbidden}`: {reachable:?}"
+            );
+        }
+        for stage in &reachable {
+            if let Some(known) = template.stage_name(stage) {
+                assert!(
+                    !template
+                        .publishes(known)
+                        .iter()
+                        .any(|declared| declared.step == PublishStep::PullRequest),
+                    "a `why` node reaches `{known}`, which publishes a pull request"
+                );
+            }
+        }
+        assert!(template.knows("triage"));
+        assert_eq!(template.entry, "triage");
+    }
+
     /// Issue #420: the shipped pair is on disk as build assets — the engine
     /// contains no Rust literal for the default's stages, and the file it seeds
     /// is the file it falls back to.
@@ -5551,9 +5804,12 @@ transitions:
         assert!(DEVELOPMENT_YAML.contains("  - implement\n"));
         assert!(DEVELOPMENT_YAML.contains("paths:"));
         assert!(
-            DEVELOPMENT_YAML.contains("stages: [implement, review, fix, merge-proposal, done]"),
-            "the default route is the one `development` always walked"
+            DEVELOPMENT_YAML.contains(
+                "stages: [triage, implement, review, fix, merge-proposal, done]"
+            ),
+            "the default route starts at triage and walks the change subgraph"
         );
+        assert!(DEVELOPMENT_YAML.contains("entry: triage"));
         assert!(DEVELOPMENT_YAML.contains("mergeMode: auto"));
         assert!(DEVELOPMENT_YAML.contains("edge: review-fix"));
         // The shipped YAML and the shipped markdown are the engine's copy, and
@@ -6668,7 +6924,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let mut run = step(&store, &run, "review", Some("implement-review"), now);
         assert!(run.attention.is_none(), "a fresh stage has nothing waiting");
         // The engine's step is refused (the stage is judged and has no verdict),
@@ -6726,7 +6982,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let refused = store
             .advance(&run.id, "review", Some("implement-review"), None, now)
             .unwrap_err();
@@ -6786,7 +7042,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = step(&store, &run, "review", Some("implement-review"), now);
         assert_eq!(run.stage, "review");
         // No verdict: the move is refused and names how one is obtained.
@@ -6868,7 +7124,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = step(&store, &run, "review", Some("implement-review"), now);
         store
             .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
@@ -6944,7 +7200,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         // The entry stage runs as the implementer (issue #240): the run's own
         // chat, recorded by role, so the review thread is never that chat.
         let implementer = run.thread(IMPLEMENTER_ROLE).expect("the entry thread");
@@ -6995,7 +7251,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = step(&store, &run, "review", Some("implement-review"), now);
         store
             .begin_review(&run.id, "judge-chat", Some("reviewer".into()), now)
@@ -7096,7 +7352,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = step(&store, &run, "review", Some("implement-review"), now);
         let started = store
             .begin_fanout(&run.id, two_children(), JoinRule::All, 0, now)
@@ -7156,7 +7412,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = step(&store, &run, "review", Some("implement-review"), now);
         let started = store
             .begin_fanout(&run.id, two_children(), JoinRule::Quorum, 1, now)
@@ -7197,7 +7453,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         // `implement` fans out; `done` does not. A fan-out is at least two
         // children, labelled apart.
         let refused = store
@@ -7282,7 +7538,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let mut first = two_children();
         first[0].label = "checker".into();
         first[1].label = "other".into();
@@ -7336,7 +7592,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = step(&store, &run, "review", Some("implement-review"), now);
         store
             .begin_fanout(&run.id, two_children(), JoinRule::All, 0, now)
@@ -7367,7 +7623,7 @@ transitions:
         let (run_id, verdict_id);
         {
             let store = store(dir.path());
-            let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+            let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
             let run = step(&store, &run, "review", Some("implement-review"), now);
             let scored = store
                 .record_verdict(
@@ -7425,7 +7681,7 @@ transitions:
         let run_id;
         {
             let store = store(dir.path());
-            let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+            let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
             let run = step(&store, &run, "review", Some("implement-review"), now);
             store
                 .begin_fanout(&run.id, two_children(), JoinRule::All, 0, now)
@@ -7472,7 +7728,7 @@ transitions:
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        let run = store.start(new_run("chat:t1", "t1"), now).unwrap();
+        let run = start_routed(&store, new_run("chat:t1", "t1"), now).unwrap();
         let run = step(&store, &run, "review", Some("implement-review"), now);
         let refused = store
             .record_verdict(
@@ -7554,7 +7810,7 @@ transitions:
         let now = Utc::now();
         let mut new = new_run("chat:t1", "t1");
         new.path = Some("Bug-Fix".into());
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         assert_eq!(
             run.stage, "reproduce",
             "the path's entry, not the template's"
@@ -7599,7 +7855,7 @@ transitions:
         );
         assert!(store.of_task("chat:t2").is_none(), "no run was written");
         // A run that names no path walks every stage, as it always did.
-        let feature = store.start(new_run("chat:t3", "t3"), now).unwrap();
+        let feature = start_routed(&store, new_run("chat:t3", "t3"), now).unwrap();
         assert_eq!(feature.path, None);
         assert_eq!(feature.stage, "implement");
     }
@@ -7617,7 +7873,7 @@ transitions:
         // stage and no `publish-pr`.
         let mut new = new_run("chat:proto", "chat:proto");
         new.path = Some("prototype".into());
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         let template = template_of(&run);
         assert_eq!(run.stage, "prototype");
         assert_eq!(
@@ -7679,7 +7935,7 @@ transitions:
         // `implement`.
         let mut new = new_run("chat:spec", "chat:spec");
         new.path = Some("spec".into());
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         assert_eq!(run.stage, "spec");
         let template = template_of(&run);
         assert_eq!(template.loop_limit("spec-review-spec"), Some(2));
@@ -7725,14 +7981,20 @@ transitions:
             )
             .unwrap();
         let run = store
-            .advance(&run.id, "implement", Some("spec-review-implement"), None, now)
+            .advance(
+                &run.id,
+                "implement",
+                Some("spec-review-implement"),
+                None,
+                now,
+            )
             .unwrap();
         assert_eq!(run.stage, "implement");
 
         // `eval`: its judged review can conclude the run without implementation.
         let mut new = new_run("chat:eval", "chat:eval");
         new.path = Some("eval".into());
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         assert_eq!(run.stage, "eval");
         let template = template_of(&run);
         assert_eq!(template.loop_limit("eval-review-eval"), Some(2));
@@ -7771,7 +8033,7 @@ transitions:
         // parity exits, and the merge is the person's (`confirm`).
         let mut new = new_run("chat:visual", "chat:visual");
         new.path = Some("visual-parity".into());
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         assert_eq!(run.stage, "implement");
         let template = template_of(&run);
         assert_eq!(
@@ -7865,7 +8127,7 @@ transitions:
         let now = Utc::now();
         let mut new = new_run("chat:t1", "t1");
         new.path = Some("bug-fix".into());
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         let run = walked(&store, &run, now);
         assert_eq!(run.stage, "root-cause");
         let run = hand_over(&store, &run, now);
@@ -7936,7 +8198,7 @@ transitions:
         let now = Utc::now();
         let mut new = new_run("chat:t1", "t1");
         new.path = Some("perf".into());
-        let run = store.start(new, now).unwrap();
+        let run = start_routed(&store, new, now).unwrap();
         let run = walked(&store, &run, now);
         assert_eq!(run.stage, "change");
         let run = walked(&store, &run, now);

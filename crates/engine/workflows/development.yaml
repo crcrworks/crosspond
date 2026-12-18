@@ -14,9 +14,12 @@
 # names over the ledger's own facts, never a predicate.
 
 title: Development
-entry: implement
+entry: triage
 terminal: done
 stages:
+  # Entry gate (issue #810): route the work into the subgraph it needs before
+  # any implementation starts.
+  - triage
   # The default route, and every other route's stages: one file, so a method is
   # a path a run takes rather than a workflow a bot picks before it knows the
   # work (issue #419).
@@ -73,57 +76,64 @@ mergeMode: auto
 # goes to `fix`; a confirmed cause goes to the decision), and a stage cannot have
 # one contract per path.
 paths:
+  # Every route starts at the entry `triage` gate; the path narrows which
+  # subgraph the gate may route into. The investigation subgraph has no edges to
+  # implementation or publication, so the boundary is topological (issue #810).
   - name: feature
-    entry: implement
-    stages: [implement, review, fix, merge-proposal, done]
-  - name: tiny
-    entry: implement
-    # The lightweight route: the same implement → review → fix loop, but the
-    # reviewer's `advance` on `review` finishes and merges instead of opening a
-    # merge-proposal (issue #648).
-    stages: [implement, review, fix, done]
+    entry: triage
+    stages: [triage, implement, review, fix, merge-proposal, done]
   - name: bug-fix
-    entry: reproduce
-    stages: [reproduce, root-cause, fix, review, merge-proposal, done]
+    entry: triage
+    stages: [triage, reproduce, root-cause, fix, review, merge-proposal, done]
   - name: perf
-    entry: baseline
+    entry: triage
     # `review` and `fix` are in the route for the proposal's own rounds: the
     # measurement decides whether a change is proposed at all, and a proposal
     # sent back walks the same fix/review loop every other route does.
-    stages: [baseline, change, measure, review, fix, merge-proposal, done]
+    stages: [triage, baseline, change, measure, review, fix, merge-proposal, done]
   - name: why
-    entry: observe
-    stages: [observe, interrogate, cause, decide, done]
+    entry: triage
+    stages: [triage, observe, interrogate, cause, decide, done]
   - name: refactoring
-    entry: characterize
-    stages: [characterize, restructure, review, fix, merge-proposal, done]
+    entry: triage
+    stages: [triage, characterize, restructure, review, fix, merge-proposal, done]
   - name: swarm-race
-    entry: attempt
-    stages: [attempt, synthesize, review, fix, merge-proposal, done]
+    entry: triage
+    stages: [triage, attempt, synthesize, review, fix, merge-proposal, done]
   - name: prototype
-    entry: prototype
+    entry: triage
     # Time-boxed spike: the report records hypotheses, experiment and findings;
     # the review concludes the run without shipping or publishing a pull request.
-    stages: [prototype, prototype-review, done]
+    stages: [triage, prototype, prototype-review, done]
   - name: spec
-    entry: spec
+    entry: triage
     # Design/specification first: the judged review and its revision loop certify
     # the plan before implementation begins.
-    stages: [spec, spec-review, implement, review, fix, merge-proposal, done]
+    stages: [triage, spec, spec-review, implement, review, fix, merge-proposal, done]
   - name: eval
-    entry: eval
+    entry: triage
     # Evaluation/benchmark: measurements and decision criteria are captured
     # before the review decides whether to implement, refine, or conclude.
-    stages: [eval, eval-review, implement, review, fix, merge-proposal, done]
+    stages: [triage, eval, eval-review, implement, review, fix, merge-proposal, done]
   - name: visual-parity
-    entry: implement
+    entry: triage
     # Visual work: parity evidence and a visual/design review sit between
     # implementation and the ordinary review/proposal gates. The person decides
     # the merge because visual parity is their judgment.
     mergeMode: confirm
-    stages: [implement, parity, visual-review, review, fix, merge-proposal, done]
+    stages: [triage, implement, parity, visual-review, review, fix, merge-proposal, done]
 
 loops:
+  # The entry gate's routes into the separated subgraphs (issue #810).
+  - edge: triage-implement
+  - edge: triage-reproduce
+  - edge: triage-baseline
+  - edge: triage-observe
+  - edge: triage-characterize
+  - edge: triage-attempt
+  - edge: triage-prototype
+  - edge: triage-spec
+  - edge: triage-eval
   # The default route's rounds: `review-fix` is the one capped edge (ADR 0023).
   - edge: implement-review
   - edge: review-fix
@@ -131,8 +141,7 @@ loops:
   - edge: fix-review
   - edge: review-merge
   - edge: merge-done
-  # `tiny`: the same fix loop, finishing on the reviewer's advance out of
-  # `review` into `done`.
+  # `review -> done` is the genuinely trivial change route (issue #810).
   - edge: review-done
   # `bug-fix`
   - edge: reproduce-root-cause
@@ -196,6 +205,19 @@ loops:
 # bare `advance`/`loopBack`: each name is routed by an `on: outcome` transition,
 # and a name the stage does not declare is refused with nothing moved.
 contracts:
+  # The entry gate (issue #810) is judged once, from the frozen criteria, and
+  # routes the run into the subgraph its work belongs to. It files the task's
+  # issue at start, as every entry stage with `publish-issue` does.
+  - stage: triage
+    role: implementer
+    produces: []
+    judged: true
+    fanout: false
+    # Each name is a subgraph entry: why has no edge to implementation or a pull
+    # request, and `visual-parity` keeps the path-qualified parity gates.
+    outcomes: [feature, bug-fix, perf, why, refactoring, swarm-race, prototype, spec, eval, visual-parity, escalate]
+    publishes: [publish-issue]
+
   - stage: implement
     role: implementer
     produces: [implementation-report]
@@ -203,11 +225,10 @@ contracts:
     # Independent attempts at the same change, joined before it is handed over
     # as one report.
     fanout: true
-    # The task is filed as an issue when the run starts (`publish-issue` on an
-    # entry stage), and the work is pushed as a pull request when this stage is
-    # left (issue #362), so the move into review happens on a published branch
-    # with `Closes #<issue>` in its body.
-    publishes: [publish-issue, publish-pr]
+    # The work is pushed as a pull request when this stage is left (issue #362),
+    # so the move into review happens on a published branch with
+    # `Closes #<issue>` in its body. The issue was filed at `triage`, the entry.
+    publishes: [publish-pr]
 
   - stage: review
     role: reviewer
@@ -215,10 +236,13 @@ contracts:
     judged: true
     # Independent reviewers: none of them wrote what they read.
     fanout: true
+    # `trivial`: the actual diff is genuinely small, so the run ends in `done`
+    # and `merge-pr` merges it without a merge proposal. `standard`: a normal
+    # change goes through `merge-proposal`. `loopBack` sends findings to `fix`.
+    # `escalate` waits for the person.
+    outcomes: [trivial, standard, escalate]
     # The judgment the move consumes is posted as a review of the pull request
-    # (issue #292). On `tiny`, `review` is the last gate, so its advance into
-    # `done` also takes `merge-pr` (issue #648); on longer paths the same step
-    # waits for the terminal move out of `merge-proposal`.
+    # (issue #292), and a genuinely trivial change merges on that same move.
     publishes: [post-review, merge-pr]
 
   - stage: fix
@@ -258,7 +282,6 @@ contracts:
   - stage: reproduce
     role: implementer
     produces: [repro-report]
-    publishes: [publish-issue]
 
   - stage: root-cause
     role: implementer
@@ -275,7 +298,6 @@ contracts:
   - stage: baseline
     role: implementer
     produces: [baseline-report]
-    publishes: [publish-issue]
 
   - stage: change
     role: implementer
@@ -296,7 +318,6 @@ contracts:
   - stage: observe
     role: implementer
     produces: [evidence-report]
-    publishes: [publish-issue]
 
   - stage: interrogate
     role: implementer
@@ -321,7 +342,6 @@ contracts:
   - stage: characterize
     role: implementer
     produces: [characterization-report]
-    publishes: [publish-issue]
 
   - stage: restructure
     role: implementer
@@ -334,7 +354,6 @@ contracts:
     role: implementer
     produces: [attempt-report]
     fanout: true
-    publishes: [publish-issue]
 
   - stage: synthesize
     role: implementer
@@ -347,7 +366,6 @@ contracts:
     role: implementer
     produces: [prototype-report]
     fanout: false
-    publishes: [publish-issue]
 
   - stage: prototype-review
     role: reviewer
@@ -361,7 +379,6 @@ contracts:
     role: implementer
     produces: [spec-report]
     fanout: false
-    publishes: [publish-issue]
 
   - stage: spec-review
     role: reviewer
@@ -375,7 +392,6 @@ contracts:
     role: implementer
     produces: [eval-report]
     fanout: false
-    publishes: [publish-issue]
 
   - stage: eval-review
     role: reviewer
@@ -410,11 +426,78 @@ contracts:
 # without the person's verdict, a destination the run's path excludes — wakes
 # the run's chat.
 transitions:
+  # The entry gate routes into the structural subgraphs (issue #810). The
+  # investigation subgraph (`why`) ends in `done` and has no edge to any stage
+  # that implements or publishes a pull request.
+  - from: triage
+    on: outcome
+    outcome: feature
+    to: implement
+    edge: triage-implement
+  - from: triage
+    on: outcome
+    outcome: bug-fix
+    to: reproduce
+    edge: triage-reproduce
+  - from: triage
+    on: outcome
+    outcome: perf
+    to: baseline
+    edge: triage-baseline
+  - from: triage
+    on: outcome
+    outcome: why
+    to: observe
+    edge: triage-observe
+  - from: triage
+    on: outcome
+    outcome: refactoring
+    to: characterize
+    edge: triage-characterize
+  - from: triage
+    on: outcome
+    outcome: swarm-race
+    to: attempt
+    edge: triage-attempt
+  - from: triage
+    on: outcome
+    outcome: prototype
+    to: prototype
+    edge: triage-prototype
+  - from: triage
+    on: outcome
+    outcome: spec
+    to: spec
+    edge: triage-spec
+  - from: triage
+    on: outcome
+    outcome: eval
+    to: eval
+    edge: triage-eval
+  - from: triage
+    on: outcome
+    outcome: visual-parity
+    to: implement
+    edge: triage-implement
+
   # The default route.
   - from: implement
     on: deliverables
     to: review
     edge: implement-review
+  # A genuinely trivial diff ends on the reviewer's `trivial` outcome and takes
+  # `merge-pr`; a normal diff continues through `merge-proposal`. A bare
+  # `advance` is the default non-trivial route; `loopBack` is the fix round.
+  - from: review
+    on: outcome
+    outcome: trivial
+    to: done
+    edge: review-done
+  - from: review
+    on: outcome
+    outcome: standard
+    to: merge-proposal
+    edge: review-merge
   - from: review
     on: advance
     to: merge-proposal
@@ -436,13 +519,6 @@ transitions:
     to: fix
     edge: review-fix
 
-  # `tiny`: the lightweight route shares the implement/review/fix transitions
-  # and finishes on the reviewer's advance out of `review`.
-  - from: review
-    on: advance
-    to: done
-    edge: review-done
-    path: tiny
 
   # `bug-fix`
   - from: reproduce
