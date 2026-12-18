@@ -354,6 +354,21 @@ A scratch clone answers the same way where a worktree will not. A baseline you
 could only take by moving the tree under review is a baseline you do not take:
 record the failure as unconfirmed and say why.
 
+**UI changes carry before/after evidence.** A change **touches UI** when it
+changes a screen, component or theme on a desktop, mobile or web surface
+(including visible layout, styling, UI copy or interaction state); backend-only,
+test-only and docs-only changes do not. When the change touches UI, the
+`implementation-report` links before/after screenshots for every changed
+screen/surface, at matching viewport and theme where a before/after pair is
+shown, as files or links a reviewer can open rather than a prose description.
+If no capture is possible in the environment (headless CI, no display), the
+report says so explicitly — "no screenshot because …" — instead of silently
+omitting it; a non-UI change states "not applicable — no UI surface changed".
+Silence is not an exemption. This is lighter than the `visual-parity` path
+(§16): it attaches evidence to the ordinary route, is not a parity diff or
+tolerance judgment, adds no stage, and is not a reason to choose
+`visual-parity` at triage.
+
 When every criterion is met and you have run the checks the repository asks for,
 record the deliverable with `workflow_artifact`:
 
@@ -362,7 +377,9 @@ record the deliverable with `workflow_artifact`:
   change rests on, what changed and where (the files, the branch, the commits),
   why this approach and the smallest change that meets the criteria — including
   what you deliberately did not add — what you ran and what it printed, what you
-  left undone and why. A choice a principle decided is named in plain words, with
+  left undone and why. A UI-touching change also carries the screenshot links,
+  or the explicit "not applicable — no UI surface changed" / "could not capture
+  because …" line. A choice a principle decided is named in plain words, with
   the choice it changed. End with **unrelated / pre-existing failures**: every
   check that stayed red for reasons your change did not cause, named with the
   base-side run that showed it (or `unconfirmed`, when no clean baseline
@@ -438,6 +455,13 @@ legitimate `advance`. An inconclusive check is not a pass. Judge the diff as wel
 as the behaviour: the smallest change that meets the criteria is the standard, so
 a line no criterion needs is a finding, while style, naming and structure that
 would need a future change to matter are not this round's.
+
+For a UI-touching diff (the same test: a screen, component or theme changed on
+a desktop, mobile or web surface), missing or unexplained screenshots are a
+finding: the repro names the changed surface and viewport/theme that cannot be
+verified from the diff alone, and the next round attaches the captures or
+states why capture was impossible. Non-UI diffs are unaffected — do not ask
+for screenshots on backend-only, test-only or docs-only changes.
 
 - The reviewer thread is the reviewer subbot's own chat of this task, read-only,
   a child of this one. The thread persists across this task's review rounds, so
@@ -577,9 +601,15 @@ It is a decision document addressed to whoever the template names as the last
 word: on `auto` the reviewer reading it, on `confirm` the person. Either way it
 carries what proves the change and not what argues for it: for each criterion,
 the check that showed it; the diff; and, named plainly, what is verified, what
-was refuted and what is still open. "Verified" means a run a reader can point
-at, not a judgement you formed after reading — and nothing is presented as
-agreed before the verdict the template's mode actually asks for.
+was refuted and what is still open. For a UI-touching change it also carries
+the visual evidence next to the per-criterion checks: before/after screenshot
+links for every changed screen/surface (matching viewport/theme where paired),
+or the explicit line the report gave — "could not capture because …" when
+capture was impossible, and "not applicable — no UI surface changed" when the
+change touches no UI. A proposal for a UI change without that evidence is not
+ready. "Verified" means a run a reader can point at, not a judgement you formed
+after reading — and nothing is presented as agreed before the verdict the
+template's mode actually asks for.
 
 **Read `mergeMode` before you write the closing sentence.** `merge-proposal` is
 judged: recording the proposal opens its review, in the same reviewer thread, so
