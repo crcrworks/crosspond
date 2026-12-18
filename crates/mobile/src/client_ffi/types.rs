@@ -1761,6 +1761,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn session_rows_carry_the_plain_session_classification() {
+        let plain = test_session_row("chat-plain", None);
+        assert!(plain.is_plain_session);
+        let ffi = SessionRow::from(&plain);
+        assert!(ffi.is_plain_session, "a plain row stays plain across FFI");
+        assert_eq!(ffi.bot_id, None);
+
+        let bot = test_session_row("chat-ada", Some("ada"));
+        assert!(!bot.is_plain_session);
+        let ffi = SessionRow::from(&bot);
+        assert!(!ffi.is_plain_session, "a bot-owned row stays bot-owned");
+        assert_eq!(ffi.bot_id.as_deref(), Some("ada"));
+    }
+
     /// The smallest `SessionRow` a row-reading test needs, from the same
     /// fields `CoreClient::bot_conversations` reads.
     fn test_session_row(id: &str, bot: Option<&str>) -> zc::SessionRow {

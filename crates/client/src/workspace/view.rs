@@ -1231,6 +1231,62 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_with_a_dangling_space_id_is_hidden_from_active_lists() {
+        let state: WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [{"id": "mac", "name": "Studio", "platform": "macos", "lastSeenAt": null}],
+            "spaces": [
+                {"id": "pond", "deviceId": "mac", "path": "/Users/wing/pond",
+                 "createdAt": "2026-11-01T00:00:00Z"}
+            ],
+            "chats": [
+                {"id": "in-pond", "deviceId": "mac", "spaceId": "pond",
+                 "title": "In pond", "archived": false,
+                 "createdAt": "2026-11-02T00:00:00Z"},
+                // A row synced after its project was deleted: still a chat row,
+                // but no active list may render it under a missing project.
+                {"id": "dangling", "deviceId": "mac", "spaceId": "gone-space",
+                 "title": "Dangling", "archived": false,
+                 "createdAt": "2026-11-03T00:00:00Z"},
+                {"id": "free", "deviceId": "mac", "title": "Free", "archived": false,
+                 "createdAt": "2026-11-04T00:00:00Z"}
+            ],
+            "sessions": []
+        }))
+        .unwrap();
+        let presence = HashMap::new();
+        let snapshot = derive(
+            &state,
+            None,
+            &DeriveContext {
+                self_device_id: "mac",
+                now: Utc::now(),
+                presence: &presence,
+                change_requests: &[],
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+        let listed = |rows: &[Arc<SessionRow>]| -> Vec<String> {
+            rows.iter().map(|row| row.id.clone()).collect()
+        };
+        assert_eq!(listed(&snapshot.front.recent), vec!["free", "in-pond"]);
+        assert!(snapshot.front.pinned.is_empty());
+        assert!(snapshot.front.sections.is_empty());
+        assert_eq!(snapshot.projects.len(), 1);
+        assert_eq!(listed(&snapshot.projects[0].sessions), vec!["in-pond"]);
+        assert_eq!(listed(&snapshot.projectless), vec!["free"]);
+        assert!(listed(&snapshot.archived).is_empty());
+        assert!(
+            !snapshot.sessions["dangling"]
+                .project
+                .as_ref()
+                .is_some_and(|project| project.id == "gone-space"),
+            "a missing project is never resolved as a project"
+        );
+    }
+
+    #[test]
     fn cloud_projects_and_sessions_read_as_cloud_and_its_machines_arent_devices() {
         let state: WorkspaceState = serde_json::from_value(serde_json::json!({
             "devices": [

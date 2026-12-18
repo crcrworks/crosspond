@@ -2775,6 +2775,41 @@ mod tests {
     }
 
     #[test]
+    fn scratch_home_and_folder_chat_cwds_resolve_without_touching_bot_homes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let scratch = tmp.path().join("data").join("scratch");
+
+        // Scratch: created under this host's scratch root, never the literal
+        // `~/.zeron/scratch`.
+        let resolved =
+            super::resolve_chat_cwd("~/.zeron/scratch/2026-12-17-abcd1234", &scratch).unwrap();
+        let expected = scratch.join("2026-12-17-abcd1234");
+        assert_eq!(std::path::Path::new(&resolved), expected);
+        assert!(expected.is_dir(), "the scratch folder is created on first use");
+
+        // Home: a legacy projectless chat expands `~` to the host home.
+        let home = super::session_home_dir().expect("home available in test env");
+        assert_eq!(
+            std::path::Path::new(&super::resolve_chat_cwd("~", &scratch).unwrap()),
+            home
+        );
+        assert_eq!(
+            std::path::Path::new(&super::resolve_chat_cwd("~/dev/pond", &scratch).unwrap()),
+            home.join("dev").join("pond")
+        );
+
+        // Folder: an explicit workspace folder is used as-is and never
+        // created or moved into `{data}/bots`.
+        let project = tmp.path().join("project");
+        let resolved = super::resolve_chat_cwd(project.to_str().unwrap(), &scratch).unwrap();
+        assert_eq!(std::path::Path::new(&resolved), project);
+        assert!(
+            !project.exists(),
+            "resolving a workspace folder does not create it"
+        );
+    }
+
+    #[test]
     fn git_worktree_paths_strip_only_drive_and_unc_verbatim_prefixes() {
         for (native, expected) in [
             (
