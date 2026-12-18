@@ -33,7 +33,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
     /// quietly at the "N more" row's right.
     private var botMore: [String: (count: Int, detail: String)] = [:]
     /// The bots whose whole branch is open (a tap on "N more"). Held for the
-    /// process, as the mock decides: a restart shows the first three again.
+    /// process, as the mock decides: a restart shows the first five again.
     private var expandedBots = Set<String>()
     /// Bots whose row `+` has a NewBotChat in flight: a second press while it
     /// is out would make a second chat (the call is only idempotent when the
@@ -257,7 +257,7 @@ class SessionListController: UIViewController, UICollectionViewDelegate {
                 nextBots[b.id] = b
                 items.append(.bot(b.id))
                 // Its additional chats, indented under it (issue #227): the
-                // first three, or the whole branch once it was opened.
+                // first five, or the whole branch once it was opened.
                 let collapsed = b.children.count > BotChildRowVM.shownWhenCollapsed && !expandedBots.contains(b.id)
                 let shown = collapsed ? Array(b.children.prefix(BotChildRowVM.shownWhenCollapsed)) : b.children
                 let rest = b.children.count - shown.count
