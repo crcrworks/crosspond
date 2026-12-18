@@ -248,7 +248,10 @@ Read the request, then fill the ordinary details yourself:
    - create or link a GitHub issue before implementing work;
    - turn ideas or feature suggestions the person shares into GitHub issues so
      they are captured in the repository's issue tracker even when not
-     implemented immediately.
+     implemented immediately;
+   - do not hand-copy a workflow's stages or procedure into `BOTS.md`: the
+     bot's prompt lists the workflows and paths it offers, and `workflow_skill`
+     reads the full procedure.
 3. **Agent and model** — a harness this device already has working when there
    is no reason to pick another (`list_models` shows what the device offers).
    Leaving the model and effort unpinned, the new bot copies the device's shared

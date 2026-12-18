@@ -443,6 +443,9 @@ pub struct TemplateLibrary {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 struct RawTemplate {
     title: Option<String>,
+    /// One line saying when to use the workflow (issue #838). Optional for
+    /// back-compatibility: an existing file without one falls back to `title`.
+    description: Option<String>,
     entry: Option<String>,
     terminal: Option<String>,
     stages: Vec<String>,
@@ -784,9 +787,17 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
         .filter(|title| !title.is_empty())
         .unwrap_or(id)
         .to_string();
+    let description = raw
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|description| !description.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| title.clone());
     let template = WorkflowTemplate {
         id: id.to_string(),
         title,
+        description,
         entry: raw.entry.as_deref().unwrap_or_default().trim().to_string(),
         terminal: raw
             .terminal
@@ -5324,6 +5335,31 @@ transitions:
     }
 
     #[test]
+    fn a_template_description_defaults_to_its_title() {
+        let (without, _) = parse_template(
+            "title: Lint\nentry: run\nterminal: done\nstages: [run, done]\n",
+            "lint",
+        )
+        .unwrap();
+        assert_eq!(without.description, "Lint");
+        assert_eq!(without.view()["description"], "Lint");
+        let (with, _) = parse_template(
+            "title: Lint\ndescription: Use for style checks.\nentry: run\n\
+             terminal: done\nstages: [run, done]\n",
+            "lint",
+        )
+        .unwrap();
+        assert_eq!(with.description, "Use for style checks.");
+        assert_eq!(with.view()["description"], "Use for style checks.");
+        let (untitled, _) = parse_template(
+            "entry: run\nterminal: done\nstages: [run, done]\n",
+            "lint",
+        )
+        .unwrap();
+        assert_eq!(untitled.description, "lint");
+    }
+
+    #[test]
     fn a_run_resolves_by_id_prefix_and_task() {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
@@ -5344,6 +5380,12 @@ transitions:
         let skill = DEVELOPMENT_SKILL;
         assert_eq!(template.id, "development");
         assert_eq!(template.title, "Development");
+        assert!(
+            template.description.contains("Code work in a repository"),
+            "{}",
+            template.description
+        );
+        assert_eq!(template.description, template.view()["description"]);
         assert_eq!(template.entry, "triage");
         assert_eq!(template.terminal, "done");
         // Issue #810: every route starts at the entry `triage` gate and `tiny`
