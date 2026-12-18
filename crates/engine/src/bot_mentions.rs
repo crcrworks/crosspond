@@ -409,8 +409,10 @@ impl Supervisor {
             return;
         }
         // The sidebar's preview, as a message of the person's would: the chat
-        // moves when an answer arrives in it.
+        // moves when an answer arrives in it, and its unread count follows the
+        // reply row just written (issue #811).
         self.workspace.note_message(&mention_chat.id, reply);
+        crate::unread::note_unread(&self.doc_host, &self.workspace, &mention_chat.id);
         // The mention's thread has now reported: hand its row back to the
         // ordinary result path, but mark this answer as already reported so
         // the thread supervisor does not send the same words again. A later
@@ -680,6 +682,43 @@ mod tests {
         store.drop_row(&row.id);
         assert!(store.dump().is_empty());
         assert!(BotMentions::open(dir.path()).dump().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_posted_mention_reply_updates_the_chat_unread_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(crate::HarnessRegistry::new()),
+            crate::HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let workspace = core.workspace.clone();
+        let mention_chat = "thread";
+        let bot_chat = "ada-chat";
+        workspace
+            .create_chat(mention_chat, None, Some(&core.device_id), None, None)
+            .unwrap();
+        workspace
+            .create_chat(bot_chat, None, Some(&core.device_id), None, None)
+            .unwrap();
+        workspace
+            .mark_chat_seen(mention_chat, DateTime::from_timestamp(1, 0).unwrap())
+            .unwrap();
+        let mentions = BotMentions::open(dir.path());
+        let row = mentions.record(new_mention());
+        let supervisor = Supervisor {
+            mentions,
+            doc_host: core.doc_host.clone(),
+            workspace: workspace.clone(),
+            sessions: core.sessions.clone(),
+        };
+        let mention_chat_row = supervisor.workspace.chat(mention_chat).unwrap().unwrap();
+        supervisor.post(&row, &mention_chat_row, "the parser is fixed", Utc::now());
+        let updated = supervisor.workspace.chat(mention_chat).unwrap().unwrap();
+        assert_eq!(updated.unread_count, 1);
+        assert!(updated.unseen(), "the posted reply is unread until seen");
     }
 
     #[test]

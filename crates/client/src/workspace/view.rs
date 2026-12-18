@@ -1607,7 +1607,9 @@ mod tests {
                 "spaces": [],
                 "chats": [
                     {"id": "chat-1", "deviceId": "mac", "title": "Work", "archived": false,
-                     "createdAt": "2026-12-15T00:00:00Z", "unreadCount": 3}
+                     "createdAt": "2026-12-15T00:00:00Z",
+                     "lastMessageAt": "2026-12-15T01:00:00Z",
+                     "lastSeenAt": "2026-12-15T02:00:00Z", "unreadCount": 3}
                 ],
                 "sessions": [
                     {"chatId": "chat-1", "deviceId": "mac", "status": "working",
@@ -1634,6 +1636,10 @@ mod tests {
         let snapshot = derive(&state(fresh));
         let row = snapshot.session("chat-1").unwrap();
         assert_eq!(row.unread_count, 3);
+        assert!(
+            row.unseen,
+            "unread replies keep the row unseen even when lastSeenAt is newer than lastMessageAt"
+        );
         assert_eq!(row.running_subagents, 2);
 
         // A session row nobody refreshed inside the 45s window counts none.

@@ -73,19 +73,40 @@ final class BotRowTests: XCTestCase {
 
     /// The ledger's wire status and the synced chat agree on the run; the
     /// chat's own `unseen` rides on top, and the chat's engine reading wins
-    /// where the ledger has nothing to say.
+    /// where the ledger has nothing to say. The engine's counts survive a
+    /// ledger status that says work is under way (issue #811).
     func testLedgerStatusAndSyncedChatAgree() {
         let synced = BotRows.activity(indicator: .completed, unseen: true, lastActivity: 42)
         let activity = BotRows.activity(status: "completed", synced: synced)
         XCTAssertEqual(activity, synced)
         XCTAssertFalse(activity.working)
 
-        let running = BotRows.activity(status: "running", synced: BotRows.activity(indicator: .idle, unseen: false, lastActivity: 0))
+        let withCounts = BotRows.activity(
+            indicator: .completed,
+            unseen: true,
+            lastActivity: 42,
+            unreadCount: 4,
+            runningSubagents: 2
+        )
+        let running = BotRows.activity(status: "running", synced: withCounts)
         XCTAssertTrue(running.working)
+        XCTAssertEqual(running.unreadCount, 4, "the ledger's status must not drop the synced unread count")
+        XCTAssertEqual(running.runningSubagents, 2)
+        XCTAssertTrue(running.unseen)
 
-        // An older host's ledger knows less than the chat: the chat is used.
         let awaiting = BotRows.activity(status: "completed", synced: BotRows.activity(indicator: .awaitingInput, unseen: false, lastActivity: 1))
         XCTAssertTrue(awaiting.needsInput)
+
+        // An unread count alone keeps the row unseen even if an older caller
+        // passed `unseen: false`, and a ledger status cannot erase it either.
+        let counted = BotRows.activity(indicator: .idle, unseen: false, lastActivity: 0, unreadCount: 2)
+        XCTAssertTrue(counted.unseen)
+        var older = BotActivity(unseen: false, lastActivity: 7, unreadCount: 2)
+        let settled = BotRows.activity(status: "completed", synced: older)
+        XCTAssertTrue(settled.unseen)
+        XCTAssertEqual(settled.unreadCount, 2)
+        older.unreadCount = 0
+        XCTAssertFalse(BotRows.activity(status: "completed", synced: older).unseen)
     }
 
     // MARK: Chats
@@ -237,17 +258,19 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(child?.runningSubagents, 1)
     }
 
-    /// An offline host's chats step back with their bot: no count, the state
-    /// says it cannot be reached, and the second line is when it was last
-    /// known.
+    /// An offline host's chats step back with their bot: no attention badge or
+    /// live thread count, the state says it cannot be reached, and the second
+    /// line is when it was last known. Its synced unread count still shows
+    /// beside the unseen title (issue #811).
     func testOfflineHostChildrenClaimNothing() {
-        let chats = [chat("chat_second", userChat: true, activity: BotActivity(needsInput: true, lastActivity: 10), time: "2h")]
+        let chats = [chat("chat_second", userChat: true, activity: BotActivity(needsInput: true, unseen: true, lastActivity: 10, unreadCount: 2), time: "2h")]
         let row = BotRows.row(input(online: false), chats: chats)
         let child = row.children.first
         XCTAssertEqual(child?.state, .offline)
         XCTAssertNil(child?.badge)
         XCTAssertEqual(child?.subline, "")
-        XCTAssertEqual(child?.unreadCount, 0)
+        XCTAssertEqual(child?.unreadCount, 2)
+        XCTAssertEqual(child?.unseen, true)
         XCTAssertEqual(child?.runningSubagents, 0)
         XCTAssertEqual(child?.stateLabel, "Offline")
     }

@@ -319,10 +319,12 @@ enum BotRows {
         let running: Int
         if !online {
             // Nothing on an offline host's row can be acted on from here: no
-            // count; its corner says Offline.
+            // attention badge or live thread count; its corner says Offline.
+            // The unread count is synced history, so it still shows beside
+            // the unseen title rather than disappearing (issue #811).
             state = .offline
             badge = nil
-            unread = 0
+            unread = chat.activity.unreadCount
             running = 0
         } else {
             if chat.activity.needsInput {
@@ -350,7 +352,7 @@ enum BotRows {
             subline: "",
             state: state,
             badge: badge,
-            unseen: chat.activity.unseen,
+            unseen: chat.activity.unseen || unread > 0,
             unreadCount: unread,
             runningSubagents: running,
             timeLabel: chat.timeLabel,
@@ -385,6 +387,7 @@ enum BotRows {
         unreadCount: Int = 0,
         runningSubagents: Int = 0
     ) -> BotActivity {
+        let unseen = unseen || unreadCount > 0
         switch indicator {
         case .awaitingInput:
             return BotActivity(needsInput: true, unseen: unseen, lastActivity: lastActivity, unreadCount: unreadCount, runningSubagents: runningSubagents)
@@ -413,13 +416,23 @@ enum BotRows {
     static func activity(status: String, synced: BotActivity?) -> BotActivity {
         var a = activity(status: status)
         if let synced {
-            a.unseen = synced.unseen
+            a.unseen = synced.unseen || synced.unreadCount > 0
             a.lastActivity = synced.lastActivity
+            // The engine's own counts ride on the chat row regardless of what
+            // the ledger says the run is doing (issue #811): a running/failed
+            // ledger row must not erase the synced unread count or threads.
+            a.unreadCount = synced.unreadCount
+            a.runningSubagents = synced.runningSubagents
             // The chat's indicator is the engine's own reading of the same
             // run: it wins where the ledger has nothing to say (an old host
-            // whose ledger predates a status).
-            if a.needsInput || a.failed || a.working { return a }
-            return synced
+            // whose ledger predates a status). Keep the normalized `a` — its
+            // `unseen` already folds in the synced unread count — instead of
+            // returning `synced` and dropping that normalization.
+            if !(a.needsInput || a.failed || a.working) {
+                a.needsInput = synced.needsInput
+                a.failed = synced.failed
+                a.working = synced.working
+            }
         }
         return a
     }
