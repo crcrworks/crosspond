@@ -511,7 +511,19 @@
       "bot_thread": "{name}’s thread",
       "tabs": "侧边栏标签",
       "tab_bots": "机器人",
-      "tab_chats": "对话"
+      "tab_chats": "对话",
+      "switcher": {
+        "title": "设备",
+        "heading": "电脑",
+        "loading": "正在加载电脑…",
+        "failed": "没能加载电脑",
+        "failed_description": "确认 Crosspond 正在运行，然后重试。",
+        "empty": "还没有配对的电脑",
+        "empty_description": "这台电脑就是主机。在“设置 → 设备”里配对另一台。",
+        "waiting": "切换在成为自己的主机后生效",
+        "waiting_description": "切换会被保存，在这台电脑作为查看端工作后生效。",
+        "manage": "设备…"
+      }
     },
     "git": {
       "pull_request": "拉取请求",
