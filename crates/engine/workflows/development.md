@@ -1,7 +1,8 @@
 # Development workflow
 
 One procedure for a task of code work, in the shape of the work it turns out to
-be: `feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring` or `swarm-race`.
+be: `feature`, `tiny`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
+`prototype`, `spec`, `eval` or `visual-parity`.
 A **path**
 chooses which stages the run may occupy (issue #419); the **engine keeps your
 position and walks the stages**; you keep the work. The template declares each
@@ -35,6 +36,10 @@ workflow always did.
 | `why` | `observe` | `observe` → `interrogate` → `cause` → `decide` → `done` | the answer is an explanation, and "do not change it" is a valid one |
 | `refactoring` | `characterize` | `characterize` → `restructure` → `review` → `fix` → `merge-proposal` → `done` | the shape changes and behaviour must not; characterize first when the code has no coverage |
 | `swarm-race` | `attempt` | `attempt` → `synthesize` → `review` → `fix` → `merge-proposal` → `done` | several independent attempts are compared before one is kept |
+| `prototype` | `prototype` | `prototype` → `prototype-review` → `done` | a time-boxed experiment or spike records hypotheses and findings and concludes without shipping a change |
+| `spec` | `spec` | `spec` → `spec-review` → `implement` → `review` → `fix` → `merge-proposal` → `done` | a design or specification must be written and pass a judged review before implementation |
+| `eval` | `eval` | `eval` → `eval-review` → `implement` → `review` → `fix` → `merge-proposal` → `done` | an evaluation or benchmark captures measurements and decision criteria before deciding whether to implement |
+| `visual-parity` (`mergeMode: confirm`) | `implement` | `implement` → `parity` → `visual-review` → `review` → `fix` → `merge-proposal` → `done` | implementation is judged against a visual reference, with parity evidence and a visual/design review before merge |
 
 A path is a name over stages the template already declares, never a condition:
 it does not read a score or an artifact, and it cannot add a stage its file does
@@ -62,13 +67,31 @@ that keeps the gate the work needs.
 - **`why`** is for an investigation whose answer may be "do not change it".
 - **`refactoring`** is for a shape change that must preserve behaviour.
 - **`swarm-race`** is for several independent attempts that must be compared.
+- **`prototype`** is for a time-boxed experiment or spike whose answer is whether
+  an approach is feasible: the report records hypotheses, what was tried and
+  findings, and `prototype-review` concludes the run without publishing or
+  merging a pull request. The path has no `publish-pr` stage.
+- **`spec`** is for writing or refining a design or specification before code:
+  `spec` → `spec-review` is a judged revision loop (at most two
+  `spec-review-spec` rounds), and the review's `advance` hands the approved plan
+  to `implement`.
+- **`eval`** is for building or running an evaluation or benchmark whose
+  measurements and decision criteria decide whether implementation happens:
+  `eval-review` routes `implement`, `conclude` (ending in `done` with no pull
+  request), `needs-more-evidence` (back to `eval`, at most two rounds), or
+  `escalate`.
+- **`visual-parity`** is for work implemented against a visual reference:
+  `parity` captures the evidence, `visual-review` is the judged design review,
+  and the final merge waits for the person (`mergeMode: confirm`).
 
 ## The judged stages, and the words a judgment may use
 
 `review` is judged on every path (on `tiny` it is the last gate), and
 `merge-proposal` is judged wherever the path includes it. So is the stage that
 certifies a route's evidence: `root-cause` on `bug-fix`, `cause` and `decide` on
-`why`, and `measure` on `perf`. A judged stage's move needs a verdict from a context that
+`why`, `measure` on `perf`, `prototype-review` on `prototype`, `spec-review` on
+`spec`, `eval-review` on `eval`, and `visual-review` on `visual-parity`. A judged
+stage's move needs a verdict from a context that
 did not do the work — the reviewer subbot's thread of this task, read-only, with
 the frozen criteria and your deliverables in hand. The engine opens that thread
 and briefs it as soon as the judged stage's deliverables are recorded, so it is
@@ -644,9 +667,12 @@ sections §8–§11 in the same shape: they start where their path starts, their
 judged stages route as their `outcomes` say, and the run ends in `done` either
 through `merge-proposal` (a change is proposed and merged) or directly from the
 concluding stage (there is no change to merge, and the artifact is the answer).
+`prototype`, `spec`, `eval` and `visual-parity` are §13–§16, with the same shape:
+they start where their path starts and join §2–§6 once implementation begins.
 
 A run that ends on a conclusion — `root-cause`'s or `cause`'s `no-change`,
-`measure`'s `budget-met`, `decide`'s `conclusion` — reaches `done` with its
+`measure`'s `budget-met`, `decide`'s `conclusion`, `eval-review`'s `conclude`, or
+`prototype-review`'s `advance` (which has no pull request to publish) — reaches `done` with its
 artifact as the conclusion document. The engine runs **no publish step** on that
 move, whatever the stage's contract lists: a conclusion is not a change being
 proposed, so there is nothing to open a pull request for. Do not run
@@ -760,6 +786,84 @@ records but not a separate merge proposal.
 - The path is frozen at start and cannot add a stage another path has. If the
   work turns out to need a separate proposal or another route's stage, that is a
   new run on the right path, not a rewrite of this one.
+
+## 13. `prototype`: `prototype` → `prototype-review` → `done`
+
+The time-boxed experiment route (issue #783): its artifact is what was learned,
+and it concludes without shipping a change or opening a pull request.
+
+- **`prototype`** is the entry stage, so the issue is filed here. Hand over
+  `prototype-report`: the hypothesis, the experiment and its time box, the
+  commands or setup, what was observed, and the feasibility finding. Do not add
+  a `publish-pr` — this path has none and nothing is shipped.
+- **`prototype-review`** is judged, with no deliverable of its own. The reviewer
+  passes `advance` to conclude the run in `done`, or `loopBack` to run another
+  experiment on `prototype` (at most two `prototype-review-prototype` rounds).
+  Its `advance` publishes nothing and merges nothing: there is no change to
+  propose, so the report is the result.
+- **`done`** is terminal (§6). The path has no `merge-proposal`, and no pull
+  request was published or merged.
+
+## 14. `spec`: `spec` → `spec-review` → `implement`
+
+The design-before-code route (issue #783): a design or specification is written
+and judged before any implementation starts.
+
+- **`spec`** is the entry stage and files the issue. Hand over `spec-report`: the
+  problem and intent, the constraints and invariants, the proposed interfaces and
+  behaviour, the alternatives considered, and the checks that will prove the
+  implementation. No implementation is expected yet.
+- **`spec-review`** is judged, with no deliverable of its own. Its `advance`
+  approves the plan and moves the run to `implement`; its `loopBack` sends the
+  spec back to `spec` for revision (at most two `spec-review-spec` rounds).
+- **`implement`**, **`review`**, **`fix`**, **`merge-proposal`** and **`done`**
+  are §2–§6: the approved spec is implemented, `publish-pr` opens the pull
+  request when `implement` is left (the issue was already filed at `spec`), and
+  the path inherits the template's `mergeMode: auto`.
+
+## 15. `eval`: `eval` → `eval-review` → `implement`
+
+The evaluation-before-implementation route (issue #783): measurements and
+decision criteria are recorded before a judgment says whether to build.
+
+- **`eval`** is the entry stage and files the issue. Hand over `eval-report`: the
+  evaluation or benchmark setup, the measurements (the command, environment and
+  numbers), and the decision criteria stated before reading the result, plus the
+  smallest reproduction of the measurement.
+- **`eval-review`** is judged, with no deliverable of its own, and routes one of
+  its declared outcomes: `implement` (→ `implement`), `conclude` (→ `done`: the
+  evaluation is the result, and no pull request is published), `needs-more-evidence`
+  (→ `eval`, at most two `eval-review-eval` rounds) or `escalate`.
+- **`implement`**, **`review`**, **`fix`**, **`merge-proposal`** and **`done`**
+  are §2–§6 when the review chose `implement`. A `conclude` move runs no publish
+  step and opens no pull request, as every conclusion does.
+
+## 16. `visual-parity`: `implement` → `parity` → `visual-review` → `review`
+
+The visual-reference route (issue #783): implementation is checked against a
+visual reference with recorded parity evidence and a judged visual/design review
+before the ordinary review and merge gates.
+
+- **`implement`** is §2 and the entry stage: the issue is filed at start, and
+  `publish-pr` opens the pull request when `implement` is left. On this path the
+  `implement-parity` transition sends the work to `parity` instead of directly to
+  `review`.
+- **`parity`** hands over `parity-report`: the visual reference, captures at the
+  matching viewports and themes, the diff or measurements against the reference,
+  the tolerance used, and every remaining difference. Its `publish-pr` pushes the
+  evidence and any accompanying commits to the same pull request.
+- **`visual-review`** is the judged visual/design review, with no deliverable of
+  its own. Its `advance` moves to `review`, and its `loopBack` sends findings to
+  `fix` (at most two `visual-review-fix` rounds). It declares `post-review`, so
+  its verdict is posted to the pull request as a review.
+- **`review`**, **`fix`**, **`merge-proposal`** and **`done`** are §3–§6, with
+  one path-qualified exit: on `visual-parity`, leaving `fix` takes `fix-parity`
+  back to `parity`, so every fix round refreshes the parity evidence and visual
+  review before returning to the ordinary review.
+- This path declares `mergeMode: confirm`: the reviewer's `advance` on
+  `merge-proposal` certifies the proposal and posts its review, but the run moves
+  to `done` only on the person's own verdict, and that verdict is what allows
+  `merge-pr` to merge the pull request. Do not merge it by hand (§5, §6).
 
 ## Rules the engine enforces (so you do not have to)
 
