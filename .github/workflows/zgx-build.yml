@@ -107,7 +107,10 @@ jobs:
         # installed by the engine at boot from beside itself.
         run: scripts/desktop/build-helper.sh
       - name: package dmg
-        timeout-minutes: 20
+        # The cold GUI compile alone outgrew 20 minutes in the v0.3.22 run
+        # (run 50445311606) before codesign/notarization even started; the
+        # Windows cold build takes ~57 minutes end to end.
+        timeout-minutes: 60
         env:
           CARGO_FLAGS: --locked
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-zgx-macos.sh
@@ -187,7 +190,9 @@ jobs:
         timeout-minutes: 10
         run: scripts/desktop/build-helper.sh
       - name: package
-        timeout-minutes: 20
+        # Same cold GUI compile as macOS's `package dmg`: 20 minutes was
+        # already too tight there (v0.3.22, run 50445311606).
+        timeout-minutes: 60
         run: ZGX_ENGINE="$GITHUB_WORKSPACE/target/release/zeron-engine" scripts/package-linux.sh
       - name: inspect and install the tarball
         run: |
