@@ -3748,8 +3748,15 @@ local function Transcript(props: Props): Node
 			absolute = true,
 			left = 0,
 			right = 0,
-			bottom = foot,
-			pb = ui.raw(6, "Crosspond's: the pill floats six above the composer"),
+			bottom = function(): number
+				local f = foot()
+				return if f > 0 then f + 2 else 0
+			end,
+			pt = ui.raw(36, "room above the floating pill for its drop shadow when clipped above the composer"),
+			pb = function(): number
+				return ui.raw(if foot() > 0 then 4 else 6, "Crosspond's: the pill floats six above the composer")
+			end,
+			overflow = "hidden",
 			justify = "center",
 			pointer_events = "none",
 			-- (The composer's pill beside it: half its width and the gap between
