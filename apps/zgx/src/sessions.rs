@@ -2820,6 +2820,31 @@ impl Sessions {
                 // How a message sent while one of its turns runs reaches
                 // it (issue #428): nil means this device's default holds.
                 ("sendMode", send_mode_of(&b["sendMode"])),
+                // The MCP servers attached to this bot (issue #659, #871),
+                // as its row keeps them: their ids. Absent on a row with no
+                // attachment — said as an empty list here (as `projects`
+                // above), so the settings pane reads one shape and a flip
+                // writes back the whole list it saw, never an empty guess
+                // that drops the servers already attached.
+                (
+                    "mcpServers",
+                    Value::from_json(
+                        &Json::Array(b["mcpServers"].as_array().cloned().unwrap_or_default())
+                            .to_string(),
+                    )
+                    .unwrap_or(Value::List(vec![].into())),
+                ),
+                // The optional zeron tool profile this bot is offered
+                // (issue #659, #871): `{profile?, categories?}`, nil for the
+                // default core-only profile (as `threads` above reads).
+                (
+                    "toolProfile",
+                    if b["toolProfile"].is_object() {
+                        Value::from_json(&b["toolProfile"].to_string()).unwrap_or(Value::Nil)
+                    } else {
+                        Value::Nil
+                    },
+                ),
                 (
                     "archived_at",
                     archived_at.map_or(Value::Nil, |at| Value::from(at as f64)),
@@ -4292,6 +4317,60 @@ mod tests {
                 "toolProfile": { "profile": "default", "categories": ["themes"] },
             })
         );
+    }
+
+    /// A bot row as scripts read it keeps the MCP servers attached to it
+    /// and its tool profile (issue #871): dropping either made the bot
+    /// settings pane show every switch off again on return, and the next
+    /// flip write back a list built from that empty view. An absent
+    /// attachment reads as an empty list, an absent profile as nil, and
+    /// an empty-but-present profile as itself.
+    #[test]
+    fn a_bot_row_keeps_its_mcp_servers_and_tool_profile() {
+        use serde_json::json;
+
+        let s = super::Sessions::default();
+        s.heard(
+            Slot::Bots,
+            json!([
+                {
+                    "id": "ada", "name": "Ada", "deviceId": "mac",
+                    "mcpServers": ["linear", "plugin-git"],
+                    "toolProfile": { "profile": "default", "categories": ["themes"] }
+                },
+                { "id": "bob", "name": "Bob", "deviceId": "mac" },
+                {
+                    "id": "cid", "name": "Cid", "deviceId": "mac",
+                    "mcpServers": [], "toolProfile": {}
+                },
+            ]),
+        );
+        let (bots, archived) = s.bots_values();
+        assert!(archived.list().is_empty());
+        let rows = bots.list();
+        assert_eq!(rows.len(), 3);
+        let ids = |row: &Value, key: &str| -> Vec<String> {
+            row.field(key)
+                .expect(key)
+                .list()
+                .iter()
+                .map(super::text)
+                .collect()
+        };
+        // The attached servers and the profile come through whole.
+        assert_eq!(ids(&rows[0], "mcpServers"), ["linear", "plugin-git"]);
+        let profile = rows[0].field("toolProfile").expect("toolProfile");
+        assert_eq!(profile.field("profile").map(super::text).as_deref(), Some("default"));
+        assert_eq!(ids(&profile, "categories"), ["themes"]);
+        // Absent on the engine row: no servers (an empty list, never every
+        // server) and no profile — the default, said as nil.
+        assert!(ids(&rows[1], "mcpServers").is_empty());
+        assert!(matches!(rows[1].field("toolProfile"), Some(Value::Nil)));
+        // Present but empty: the empty list stays, and the profile is the
+        // empty object (also the default, but as written).
+        assert!(ids(&rows[2], "mcpServers").is_empty());
+        let empty = rows[2].field("toolProfile").expect("toolProfile");
+        assert!(matches!(&empty, Value::Map(_)), "an empty profile stays an object");
     }
 
     /// "Delete session?" counts what the engine's `deleteChat` takes: its
