@@ -3385,11 +3385,12 @@ fn git_s_diff_comments_go_to_the_chat_s_draft_and_mark_their_lines() {
     assert_eq!(app.error(), None);
 }
 
-/// Issue #787: a thread's own branch gets the compact PR chip on the composer
-/// tray row and the subagent lane footer, with CI pending as a running ring on
-/// the chip's right and settled pass/fail states after it.
+/// Issue #787, revised by #885: a thread's own branch gets the compact PR
+/// chip on the composer tray row and the subagent lane footer — a plain
+/// neutral chip carrying only the PR number, with no CI indicator inside
+/// it even while checks are pending (the old running ring's case).
 #[test]
-fn github_thread_pr_chip_shows_pr_and_ci_on_thread_surfaces() {
+fn github_thread_pr_chip_shows_plain_number_on_thread_surfaces() {
     let items = vec![builtin("github")];
     let rollup = |state: &str| json!({ "nodes": [{ "commit": { "statusCheckRollup": { "state": state } } }] });
     let pr = |state: &str| {
@@ -3419,35 +3420,31 @@ fn github_thread_pr_chip_shows_pr_and_ci_on_thread_surfaces() {
         "no thread PR chip in the composer tray: {}",
         app.tree()
     );
-    // Pending checks: the running ring sits inside the chip, to the right of
-    // the number.
+    // Pending checks, but no CI indicator anywhere in the chip: the number
+    // alone, centred in a chip that hugs it (its own padding, no room taken
+    // by a ring or a settled glyph beside it).
+    for indicator in [
+        "#chat-composer >> .github-pr-chip >> .github-pr-chip-running",
+        "#chat-composer >> .github-pr-chip >> .github-pr-chip-passing",
+        "#chat-composer >> .github-pr-chip >> .github-pr-chip-failing",
+        ".thread-readonly-footer >> .github-pr-chip >> .github-pr-chip-running",
+        ".thread-readonly-footer >> .github-pr-chip >> .github-pr-chip-passing",
+        ".thread-readonly-footer >> .github-pr-chip >> .github-pr-chip-failing",
+    ] {
+        assert!(app.find(indicator).is_none(), "a CI indicator in the plain chip: {indicator}\n{}", app.tree());
+    }
     let chip = app.bounds("#chat-composer >> .github-pr-chip");
     let number = app.bounds("#chat-composer >> .github-pr-chip >> \"#1264\"");
-    let ring = app.bounds("#chat-composer >> .github-pr-chip >> .github-pr-chip-running");
-    assert!(ring.width > 0. && ring.height > 0., "no running indicator: {:?}", ring);
     assert!(
-        ring.x >= number.x + number.width - 0.5 && ring.x + ring.width <= chip.x + chip.width + 0.5,
-        "the running ring is not on the chip's right: chip {chip:?} number {number:?} ring {ring:?}"
+        chip.width < number.width + 20.,
+        "the chip carries more than its number and padding: chip {chip:?} number {number:?}"
+    );
+    assert!(
+        (number.x - chip.x - (chip.width - number.width) / 2.).abs() < 0.5,
+        "the number is not centred in the chip: chip {chip:?} number {number:?}"
     );
     // The subagent lane's footer carries the same chip.
-    assert!(app.find(".thread-readonly-footer >> .github-pr-chip").is_some(), "{}", app.tree());
-
-    // Checks settle: failure then passing, both on the composer and lane rows.
-    github.borrow_mut()["branches"]["zeron/thread-pr"] = pr("FAILURE");
-    assert!(
-        refresh_until(&mut app, |app| {
-            app.find("#chat-composer >> .github-pr-chip >> .github-pr-chip-failing").is_some()
-                && app.find(".thread-readonly-footer >> .github-pr-chip >> .github-pr-chip-failing").is_some()
-        }),
-        "{}",
-        app.tree()
-    );
-    github.borrow_mut()["branches"]["zeron/thread-pr"] = pr("SUCCESS");
-    assert!(
-        refresh_until(&mut app, |app| app.find("#chat-composer >> .github-pr-chip >> .github-pr-chip-passing").is_some()),
-        "{}",
-        app.tree()
-    );
+    assert!(app.find(".thread-readonly-footer >> .github-pr-chip >> \"#1264\"").is_some(), "{}", app.tree());
 
     // A click opens the thread's pull request in the panel, addressed to the
     // thread's own chat.
