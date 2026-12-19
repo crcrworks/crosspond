@@ -218,6 +218,55 @@ pub(crate) struct RegistryPosture {
     pub last_failure: Option<String>,
 }
 
+/// Learn the paired host engine's device id from `/direct/self` and apply it
+/// to the settings row and the direct LinkCache. `None` when this is not a
+/// direct client or the host did not answer an identity.
+pub(crate) async fn learn_direct_host(inner: &Arc<ClientInner>) -> Option<String> {
+    let http = inner.direct_http()?;
+    let token = inner.credentials.direct_token().map(str::to_owned)?;
+    let edge = inner.config.edge_base().to_owned();
+    let url = format!("{}/direct/self", edge.trim_end_matches('/'));
+    let reply = http
+        .get(&url)
+        .bearer_auth(&token)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?;
+    if !reply.status().is_success() {
+        return None;
+    }
+    let body: serde_json::Value = reply.json().await.ok()?;
+    let id = body
+        .get("hostDeviceId")
+        .or_else(|| body.get("deviceId"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|id| {
+            !id.is_empty() && *id != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID
+        })?
+        .to_owned();
+    let _ = std::fs::write(
+        inner.config.data_dir.join(DIRECT_HOST_DEVICE_ID_FILE),
+        &id,
+    );
+    if let Some(live) = inner.live() {
+        live.relay.set_direct_device_id(&id);
+    }
+    let changed = inner.workspace.mutate(|doc| {
+        if doc.settings_device_id() == id.as_str() {
+            false
+        } else {
+            doc.set_settings_device_id(id.as_str());
+            true
+        }
+    });
+    if changed {
+        inner.registry_changed();
+    }
+    Some(id)
+}
+
 pub(crate) struct LiveBackend {
     pub(crate) edge: String,
     pub(crate) store: Arc<DocsStore>,
@@ -507,14 +556,12 @@ impl LiveBackend {
     /// `/direct/self` with `hostDeviceId`; a host that predates the field only
     /// answers its own peer id, so an old host simply leaves this unset.
     fn spawn_direct_identity(&self, inner: &Arc<ClientInner>) {
-        let Some(http) = inner.direct_http() else {
+        if inner.config.direct.is_none()
+            || inner.direct_http().is_none()
+            || inner.credentials.direct_token().is_none()
+        {
             return;
-        };
-        let Some(token) = inner.credentials.direct_token().map(str::to_owned) else {
-            return;
-        };
-        let edge = inner.config.edge_base().to_owned();
-        let data_dir = inner.config.data_dir.clone();
+        }
         let weak = Arc::downgrade(inner);
         let cancel = self.cancel.clone();
         crate::runtime::shared().spawn(async move {
@@ -522,46 +569,11 @@ impl LiveBackend {
                 if cancel.is_cancelled() {
                     return;
                 }
-                let url = format!("{}/direct/self", edge.trim_end_matches('/'));
-                let learnt = async {
-                    let reply = http
-                        .get(&url)
-                        .bearer_auth(&token)
-                        .timeout(Duration::from_secs(8))
-                        .send()
-                        .await
-                        .ok()?;
-                    if !reply.status().is_success() {
-                        return None;
-                    }
-                    let body: serde_json::Value = reply.json().await.ok()?;
-                    let id = body
-                        .get("hostDeviceId")
-                        .or_else(|| body.get("deviceId"))
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::trim)
-                        .filter(|id| !id.is_empty() && *id != zeron_sync::direct::pairing::DEFAULT_DEVICE_ID)?
-                        .to_owned();
-                    Some(id)
-                }
-                .await;
-                if let Some(id) = learnt {
-                    let _ = std::fs::write(data_dir.join(DIRECT_HOST_DEVICE_ID_FILE), &id);
-                    if let Some(inner) = weak.upgrade() {
-                        let changed = inner.workspace.mutate(|doc| {
-                            if doc.settings_device_id() == id {
-                                false
-                            } else {
-                                doc.set_settings_device_id(id);
-                                true
-                            }
-                        });
-                        if changed {
-                            inner.registry_changed();
-                        }
-                    }
+                let Some(inner) = weak.upgrade() else { return };
+                if learn_direct_host(&inner).await.is_some() {
                     return;
                 }
+                drop(inner);
                 let wait = Duration::from_secs(5);
                 tokio::select! {
                     _ = cancel.cancelled() => return,

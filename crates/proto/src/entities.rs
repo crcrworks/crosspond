@@ -277,6 +277,11 @@ pub struct Chat {
     /// Owning (host) device.
     pub device_id: String,
     pub title: Option<String>,
+    /// A short 1-2 sentence summary of what this chat is about, written by the
+    /// auto-titler alongside the title (issue #796). Absent on chats not yet
+    /// summarized and on rows written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
     pub archived: bool,
     pub cwd: Option<String>,
     pub branch: Option<String>,
@@ -1328,6 +1333,8 @@ pub enum WaitingKind {
     Process,
     /// A child chat it delegated to, on any device and provider.
     SubagentChat,
+    /// A durable workflow wait the engine will wake the chat for (issue #845).
+    WorkflowWait,
     /// A kind from a newer peer.
     #[serde(other)]
     Other,
@@ -2070,6 +2077,11 @@ pub struct ChangeRequestSummary {
     pub state: ChangeRequestState,
     pub base_ref: String,
     pub head_ref: String,
+    /// The commit the request's head pointed at when the provider answered
+    /// (provider-neutral head OID, issue #845). Absent on older rows and
+    /// responses that did not report it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub head_ref_oid: String,
     /// Where an open request's review and checks stand, when the provider
     /// told it. Absent from older engines and closed requests; clients that
     /// don't read it are unaffected.
@@ -2898,6 +2910,7 @@ mod tests {
                     state,
                     base_ref: "main".into(),
                     head_ref: "feature/change".into(),
+                    head_ref_oid: String::new(),
                     signals: None,
                 }),
                 updated_at: Utc.with_ymd_and_hms(2026, 8, 15, 12, 30, 0).unwrap(),

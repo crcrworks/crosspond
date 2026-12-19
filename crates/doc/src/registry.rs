@@ -692,7 +692,9 @@ impl RegistryDoc {
 
     /// The server answered from a new instance (it restarted): keep the fact
     /// and force the next hello to ask for full state, because the old cursor
-    /// says nothing about a sequence that started over.
+    /// says nothing about a sequence that started over. For the main doc this
+    /// also makes `apply_state` take the reseed path (`seq < server_seq`), so
+    /// rows the empty direct room no longer holds are re-seeded back to it.
     pub fn note_server_instance(&mut self, instance: Option<&str>) {
         if instance.is_none() {
             return;
@@ -779,6 +781,19 @@ impl RegistryDoc {
 
     pub fn is_replica(&self) -> bool {
         self.replica
+    }
+
+    /// Whether local writes fold straight into `authoritative` (no room will
+    /// ack them). Used to report whether a write is already durable locally
+    /// or merely queued for the room.
+    pub fn is_local_only(&self) -> bool {
+        self.local_only
+    }
+
+    /// Whether the pending queue holds a batch not yet handed to the
+    /// transport (used after an ack repairs a dropped update).
+    pub fn has_pushable(&self) -> bool {
+        self.pending.iter().any(|batch| !batch.in_flight)
     }
 
     /// The paired peers whose rows this local replica may read but not write.
@@ -1202,12 +1217,10 @@ impl RegistryDoc {
         if seq < self.server_seq {
             // The server lost state (reset/wipe). Local rows are the only
             // copy: keep them and re-seed the server with ORIGINAL clocks.
-            let seed: Vec<RowOp> = self
-                .authoritative
-                .values()
-                .flat_map(|m| m.values())
-                .map(row_to_seed_op)
-                .collect();
+            // Build the seed from the overlay (authoritative + pending) so a
+            // queued Update on a row the room lacks is carried by its seed
+            // rather than arriving before the row exists and being dropped.
+            let seed = self.seed_overlay_ops(None);
             for row in rows {
                 self.put_authoritative(row);
             }
@@ -1227,14 +1240,9 @@ impl RegistryDoc {
                 .or_default()
                 .insert(row.id.clone(), row);
         }
-        let mut seed: Vec<RowOp> = Vec::new();
-        for (kind, by_id) in &self.authoritative {
-            for (id, row) in by_id {
-                if !incoming.get(kind).is_some_and(|m| m.contains_key(id)) {
-                    seed.push(row_to_seed_op(row));
-                }
-            }
-        }
+        // Re-seed rows the server did not return, carrying their pending
+        // updates too: authoritative is about to be replaced by `incoming`.
+        let seed = self.seed_overlay_ops(Some(&incoming));
         self.authoritative = incoming;
         self.touch_everything();
         self.server_seq = seq;
@@ -1245,6 +1253,32 @@ impl RegistryDoc {
             self.enqueue_ops(seed);
             StateOutcome::Reseeded
         }
+    }
+
+    /// Seed ops for local rows the server may not hold, from each row's
+    /// overlay (authoritative + pending updates) with original clocks. When
+    /// `skip` is given, rows already present in that incoming table are
+    /// omitted (they were replaced by server truth; pending ops still push).
+    fn seed_overlay_ops(
+        &self,
+        skip: Option<&HashMap<String, HashMap<String, RegistryRow>>>,
+    ) -> Vec<RowOp> {
+        let mut seed = Vec::new();
+        for (kind, by_id) in &self.authoritative {
+            for id in by_id.keys() {
+                if skip.is_some_and(|incoming| {
+                    incoming
+                        .get(kind)
+                        .is_some_and(|rows| rows.contains_key(id))
+                }) {
+                    continue;
+                }
+                if let Some(row) = self.overlay_row_or_tombstone(kind, id) {
+                    seed.push(row_to_seed_op(&row));
+                }
+            }
+        }
+        seed
     }
 
     /// Apply a `rows` broadcast (merged truth for the touched rows).
@@ -1281,22 +1315,47 @@ impl RegistryDoc {
     /// while updates to already-known rows kept flowing). The cursor only
     /// advances with actual row payloads (state/pull/contiguous broadcasts);
     /// re-pulling our own batch is an idempotent LWW no-op.
-    pub fn ack_batch(&mut self, batch: &str, _seq: u64) -> bool {
-        let before = self.pending.len();
-        let acked: Vec<RowOp> = self
-            .pending
-            .iter()
-            .filter(|b| b.batch == batch)
-            .flat_map(|b| b.ops.iter().cloned())
-            .collect();
-        self.pending.retain(|b| b.batch != batch);
-        self.touch_ops(&acked);
-        if self.pending.len() != before {
-            self.generation += 1;
-            true
-        } else {
-            false
+    ///
+    /// `applied` is the number of ops the room actually changed. An `update`
+    /// op for a row the room does not hold is intentionally dropped by the
+    /// merge (`apply_op(None, Update) == (None, false)`), and an ephemeral
+    /// direct room starts empty after a restart. When a batch with Update ops
+    /// is under-applied, rebuild each affected row from the local overlay
+    /// (which still includes this batch) and enqueue it as a full Upsert seed
+    /// with its original field clocks. Retiring the batch without that would
+    /// silently erase the write (and an optimistic read) in both places.
+    pub fn ack_batch(&mut self, batch: &str, _seq: u64, applied: u64) -> bool {
+        let Some(index) = self.pending.iter().position(|b| b.batch == batch) else {
+            return false;
+        };
+        let acked = self.pending[index].ops.clone();
+        let mut repairs = Vec::new();
+        if applied < acked.len() as u64 {
+            let mut seen = HashSet::new();
+            for op in &acked {
+                if op.op != OpKind::Update {
+                    continue;
+                }
+                if !seen.insert((op.kind.clone(), op.id.clone())) {
+                    continue;
+                }
+                if let Some(row) = self.overlay_row(&op.kind, &op.id) {
+                    repairs.push(row_to_seed_op(&row));
+                }
+            }
         }
+        self.pending.remove(index);
+        self.touch_ops(&acked);
+        self.generation += 1;
+        if !repairs.is_empty() {
+            tracing::warn!(
+                batch,
+                rows = repairs.len(),
+                "registry: room did not apply update(s); re-seeding rows from the overlay"
+            );
+            self.enqueue_ops(repairs);
+        }
+        true
     }
 
     /// Batches to push: everything not already in flight on this connection.
@@ -2812,6 +2871,7 @@ impl RegistryDoc {
             ("id", json!(chat.id)),
             ("deviceId", json!(chat.device_id)),
             ("title", opt_str(chat.title.as_deref())),
+            ("summary", opt_str(chat.summary.as_deref())),
             ("archived", json!(chat.archived)),
             ("cwd", opt_str(chat.cwd.as_deref())),
             ("branch", opt_str(chat.branch.as_deref())),
@@ -3188,6 +3248,26 @@ impl RegistryDoc {
             chat_id,
             OpKind::Update,
             fields([("title", json!(title)), ("titleAuto", json!(true))]),
+        );
+        Ok(true)
+    }
+
+    /// Record the auto-titler's short chat summary (issue #796). Its own
+    /// field and its own last write, so a person's rename never erases it and
+    /// a later summary never touches the title. `None` clears it.
+    pub fn set_chat_summary(
+        &mut self,
+        chat_id: &str,
+        summary: Option<&str>,
+    ) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.write(
+            KIND_CHATS,
+            chat_id,
+            OpKind::Update,
+            fields([("summary", opt_str(summary))]),
         );
         Ok(true)
     }
@@ -3641,6 +3721,7 @@ impl RegistryDoc {
                     ("id", json!(chat.id)),
                     ("deviceId", json!(chat.device_id)),
                     ("title", opt_str(chat.title.as_deref())),
+                    ("summary", opt_str(chat.summary.as_deref())),
                     ("archived", json!(chat.archived)),
                     ("cwd", opt_str(chat.cwd.as_deref())),
                     ("branch", opt_str(chat.branch.as_deref())),

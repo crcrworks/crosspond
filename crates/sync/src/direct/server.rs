@@ -114,40 +114,45 @@ pub const MAX_PENDING_ASKS_PER_SOURCE: usize = 4;
 /// The socket an engine peer reaches over `wss /device/ws`.
 pub type PeerSocket =
     tokio_tungstenite::WebSocketStream<http::PrefixedStream<TlsStream<tokio::net::TcpStream>>>;
-/// Which guard a `/device/ws` caller gets, decided by the bearer's paired
-/// device row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Which guard a `/device/ws` caller gets, decided by the pairing intent
+/// recorded on the bearer's device row (issue #817).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum DeviceWsRole {
-    /// A paired phone/viewer (the host's own pairing-string bearer, the
-    /// legacy pre-#436 bearer, or a device that paired on a mobile platform):
-    /// the same `RelayGuard` surface the edge relay gives a paired device.
+    /// A paired viewer (a phone, the host's own pairing-string bearer, the
+    /// legacy pre-#436 bearer, or a desktop used as a UI client): the same
+    /// `RelayGuard` surface the edge relay gives a paired device.
+    #[default]
     Viewer,
-    /// An engine peer paired by approval on a computer (ADR 0084 §1): the
-    /// narrower `peer_allowed` mesh seam list.
+    /// An engine peer paired for the mesh (ADR 0084 §1): the narrower
+    /// `peer_allowed` mesh seam list.
     Peer,
 }
 
 impl DeviceWsRole {
+    /// Parse the pairing ask's intent (`viewer` / `peer`, with
+    /// `engine-peer` accepted as an alias).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "viewer" => Some(Self::Viewer),
+            "peer" | "engine-peer" | "engine_peer" => Some(Self::Peer),
+            _ => None,
+        }
+    }
+
     /// Which guard this paired device gets on `/device/ws`.
     ///
-    /// A phone is never an engine peer (ADR 0084 §1): the host's own bearer,
-    /// the legacy shared bearer, and mobile platforms are viewers. A device
-    /// paired by approval on a computer platform is an engine peer.
+    /// The host's own and legacy shared bearers are always viewers. Every
+    /// other device gets the role chosen when it paired; `platform` never
+    /// decides it, so an approved desktop used as a viewer is served as one.
+    /// Rows from before the role was recorded default to `Viewer`.
     pub fn of(device: &PairedDevice) -> Self {
         if device.id == super::pairing::DEFAULT_DEVICE_ID
             || device.id == super::pairing::LEGACY_DEVICE_ID
         {
             return Self::Viewer;
         }
-        match device.platform.as_deref().map(|p| p.trim().to_ascii_lowercase()) {
-            Some(platform)
-                if !platform.is_empty()
-                    && !matches!(platform.as_str(), "ios" | "android" | "ipados") =>
-            {
-                Self::Peer
-            }
-            _ => Self::Viewer,
-        }
+        device.role
     }
 }
 
@@ -254,6 +259,9 @@ struct PendingRequest {
     /// The address the ask came from. The per-source cap is what stops one
     /// anonymous caller from holding every slot (ADR 0077).
     source: std::net::IpAddr,
+    /// What the asking device is intended for (issue #817): a viewer or an
+    /// engine peer. Carried from the ask to the minted device row.
+    role: DeviceWsRole,
 }
 
 impl PendingRequest {
@@ -393,18 +401,22 @@ impl PairingDesk {
             entry.refused = false;
             (entry.request.name.clone(), entry.request.platform.clone())
         };
-        let device_id = {
+        let (device_id, role) = {
             let pending = self.pending_lock();
             pending
                 .iter()
                 .find(|entry| entry.request.id == id)
-                .and_then(|entry| entry.device_id.clone())
+                .map(|entry| (entry.device_id.clone(), entry.role))
+                .unwrap_or((None, DeviceWsRole::Viewer))
         };
         // Minted, not adopted: the bearer reaches the host's device list only
         // when the asking connection takes it ([`Self::wait_for`]).
-        let device = self
-            .lock()
-            .mint_with_id(&name, platform.as_deref(), device_id.as_deref());
+        let device = self.lock().mint_with_id(
+            &name,
+            platform.as_deref(),
+            device_id.as_deref(),
+            role,
+        );
         {
             let mut pending = self.pending_lock();
             match pending.iter_mut().find(|entry| entry.request.id == id) {
@@ -526,18 +538,28 @@ impl PairingDesk {
         resume: Option<(&str, &str)>,
         source: std::net::IpAddr,
     ) -> (PairOutcome, bool) {
-        self.ask_with_device(name, platform, None, resume, source)
-            .await
+        self.ask_with_device(
+            name,
+            platform,
+            None,
+            DeviceWsRole::Viewer,
+            resume,
+            source,
+        )
+        .await
     }
 
     /// [`Self::ask`], carrying the asking engine's own device id (ADR 0084
-    /// §1). A phone omits it; an engine peer supplies it so the host
-    /// attributes its bearer to the device it actually is.
+    /// §1) and its pairing intent (issue #817). A phone omits the id; an
+    /// engine supplies it so a peer call is attributed to the device it
+    /// actually is, and names explicitly whether it is a viewer or a mesh
+    /// peer. `role` is fixed by the initial ask; a later poll reuses it.
     async fn ask_with_device(
         &self,
         name: &str,
         platform: Option<&str>,
         device_id: Option<&str>,
+        role: DeviceWsRole,
         resume: Option<(&str, &str)>,
         source: std::net::IpAddr,
     ) -> (PairOutcome, bool) {
@@ -584,6 +606,7 @@ impl PairingDesk {
                     refused: false,
                     last_seen: std::time::Instant::now(),
                     source,
+                    role,
                 });
                 drop(pending);
                 (id, secret)
@@ -945,8 +968,8 @@ impl DirectServer {
     }
 
     /// The test rig's one-call pairing (S0, ADR 0084 §1): ask as an engine
-    /// with its own device id, have the person approve it, and poll once so
-    /// the minted bearer is adopted. The real app separates these steps; a
+    /// peer with its own device id, have the person approve it, and poll once
+    /// so the minted bearer is adopted. The real app separates these steps; a
     /// loopback test cannot wait on a person's click.
     pub async fn file_pairing_ask(&self, name: &str, device_id: &str) -> Option<PairedDevice> {
         let source = "127.0.0.1".parse().ok()?;
@@ -956,6 +979,7 @@ impl DirectServer {
                 name,
                 Some(std::env::consts::OS),
                 Some(device_id),
+                DeviceWsRole::Peer,
                 None,
                 source,
             )
@@ -1188,12 +1212,17 @@ async fn route_pairing(
                 .unwrap_or("Unnamed device");
             let platform = parsed.get("platform").and_then(|value| value.as_str());
             let asking_device = parsed.get("deviceId").and_then(|value| value.as_str());
+            let role = parsed
+                .get("role")
+                .and_then(|value| value.as_str())
+                .and_then(DeviceWsRole::parse)
+                .unwrap_or(DeviceWsRole::Viewer);
             let resume = parsed
                 .get("requestId")
                 .and_then(|value| value.as_str())
                 .zip(parsed.get("requestSecret").and_then(|value| value.as_str()));
             let (outcome, _answered) = pairing
-                .ask_with_device(name, platform, asking_device, resume, source)
+                .ask_with_device(name, platform, asking_device, role, resume, source)
                 .await;
             match outcome {
                 PairOutcome::Approved { device } => HttpReply::json(
@@ -1554,22 +1583,35 @@ mod tests {
     }
 
     #[test]
-    fn device_ws_role_separates_phones_and_viewers_from_engine_peers() {
-        let device = |id: &str, platform: Option<&str>| PairedDevice {
+    fn device_ws_role_follows_pairing_intent_not_platform() {
+        let device = |id: &str, platform: Option<&str>, role: DeviceWsRole| PairedDevice {
             id: id.to_owned(),
             name: id.to_owned(),
             token: "t".into(),
             platform: platform.map(str::to_owned),
+            role,
             paired_at: 0,
             legacy: false,
         };
         for viewer in [
-            device(super::super::pairing::DEFAULT_DEVICE_ID, None),
-            device(super::super::pairing::LEGACY_DEVICE_ID, None),
-            device("phone", Some("ios")),
-            device("phone", Some("android")),
-            device("phone", Some("ipados")),
-            device("unknown", None),
+            device(super::super::pairing::DEFAULT_DEVICE_ID, None, DeviceWsRole::Viewer),
+            device(super::super::pairing::LEGACY_DEVICE_ID, None, DeviceWsRole::Viewer),
+            device("phone", Some("ios"), DeviceWsRole::Viewer),
+            device("phone", Some("android"), DeviceWsRole::Viewer),
+            device("phone", Some("ipados"), DeviceWsRole::Viewer),
+            // An approved desktop used as a UI viewer is still a viewer.
+            device("viewer-desktop", Some("macos"), DeviceWsRole::Viewer),
+            device("viewer-desktop", Some("linux"), DeviceWsRole::Viewer),
+            // A row from before roles were recorded defaults to viewer.
+            PairedDevice {
+                id: "legacy-desktop".into(),
+                name: "legacy".into(),
+                token: "t".into(),
+                platform: Some("macos".into()),
+                role: DeviceWsRole::Viewer,
+                paired_at: 0,
+                legacy: false,
+            },
         ] {
             assert_eq!(
                 DeviceWsRole::of(&viewer),
@@ -1578,12 +1620,22 @@ mod tests {
             );
         }
         for peer in [
-            device("engine-a", Some("macos")),
-            device("engine-b", Some("linux")),
-            device("engine-c", Some("windows")),
+            device("engine-a", Some("macos"), DeviceWsRole::Peer),
+            device("engine-b", Some("linux"), DeviceWsRole::Peer),
+            device("engine-c", Some("windows"), DeviceWsRole::Peer),
         ] {
             assert_eq!(DeviceWsRole::of(&peer), DeviceWsRole::Peer, "{peer:?}");
         }
+        // Even an explicit peer role never turns the host or legacy row into a
+        // mesh peer: those bearers are this machine's own viewer credentials.
+        assert_eq!(
+            DeviceWsRole::of(&device(
+                super::super::pairing::DEFAULT_DEVICE_ID,
+                Some("macos"),
+                DeviceWsRole::Peer
+            )),
+            DeviceWsRole::Viewer
+        );
     }
 
     type Socket = tokio_tungstenite::WebSocketStream<

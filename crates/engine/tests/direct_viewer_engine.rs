@@ -5,7 +5,9 @@
 use std::time::Duration;
 
 use serde_json::json;
-use zeron_doc::{MessagePart, SessionCommandPayload};
+use zeron_doc::{
+    MessagePart, MessageRole, MessageStatus, SessionCommandPayload, SessionMessageEntry,
+};
 use zeron_engine::{
     DirectServeConfig, Engine, EngineConfig, EngineRuntime, HarnessId, WorkspaceScope,
 };
@@ -84,6 +86,31 @@ fn has_text(runtime: &EngineRuntime, chat: &str, needle: &str) -> bool {
             .iter()
             .any(|part| matches!(part, MessagePart::Text { text, .. } if text.contains(needle)))
     })
+}
+
+fn entry(
+    id: &str,
+    role: MessageRole,
+    text: &str,
+    created_at: i64,
+    device_id: &str,
+) -> SessionMessageEntry {
+    SessionMessageEntry {
+        answers: None,
+        speaker_bot_id: None,
+        reply_to: None,
+        id: id.to_string(),
+        role,
+        parts: vec![MessagePart::Text {
+            id: "t0".into(),
+            text: text.to_string(),
+        }],
+        created_at,
+        device_id: device_id.to_string(),
+        status: Some(MessageStatus::Complete),
+        continuation_of: None,
+        duration_ms: None,
+    }
 }
 
 async fn wait_for<F>(mut ok: F, what: &str)
@@ -286,6 +313,98 @@ async fn chat_stats(runtime: &EngineRuntime, chat: &str) -> Option<serde_json::V
         })
         .and_then(|row| row.get("room"))
         .cloned()
+}
+
+/// Issue #879 follow-up: the local direct listener's RegistryRoom is memory-only,
+/// so an engine restart starts it empty. The boot activity reconcile queues an
+/// Update for the missing `lastMessageAt` before reconnecting; the main registry
+/// doc must reseed the empty room and the queued update must not be retired on
+/// `applied=0`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restarted_direct_host_reseeds_the_chat_row_and_lands_its_boot_backfill() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble(config(
+        host_dir.path(),
+        Some(DirectServeConfig::new(0).with_bind(zeron_engine::DirectBind::Loopback)),
+        None,
+    ))
+    .await;
+    let port = host.direct_server().expect("direct listener").port();
+    {
+        let core = host.core();
+        zeron_rpc::memory_client(core.rpc_service())
+            .call(
+                zeron_rpc::methods::MUTATE,
+                json!({ "op": "createChat", "chatId": CHAT, "deviceId": core.device_id }),
+            )
+            .await
+            .expect("createChat");
+        let handle = core.doc_host.open(CHAT).expect("open chat");
+        let device = core.device_id.clone();
+        handle
+            .doc()
+            .push_message(&entry("u1", MessageRole::User, "hello", 1_000, &device))
+            .unwrap();
+        handle
+            .doc()
+            .push_message(&entry(
+                "a1",
+                MessageRole::Assistant,
+                "the latest reply",
+                2_000,
+                &device,
+            ))
+            .unwrap();
+        assert!(
+            core.workspace
+                .chat(CHAT)
+                .unwrap()
+                .unwrap()
+                .last_message_at
+                .is_none(),
+            "precondition: row is missing lastMessageAt"
+        );
+    }
+    wait_for(
+        || {
+            host.direct_server()
+                .unwrap()
+                .rooms()
+                .registry()
+                .row("chats", CHAT)
+                .is_some()
+        },
+        "the first room holds the chat row",
+    )
+    .await;
+    host.shutdown().await;
+    drop(host);
+
+    let host = assemble(config(
+        host_dir.path(),
+        Some(DirectServeConfig::new(port).with_bind(zeron_engine::DirectBind::Loopback)),
+        None,
+    ))
+    .await;
+    wait_for(
+        || {
+            host.direct_server()
+                .unwrap()
+                .rooms()
+                .registry()
+                .row("chats", CHAT)
+                .and_then(|row| row.fields.get("lastMessageAt").and_then(|v| v.as_i64()))
+                == Some(2_000)
+        },
+        "boot backfill lastMessageAt in the restarted host's registry room",
+    )
+    .await;
+    let row = host.core().workspace.chat(CHAT).unwrap().unwrap();
+    assert_eq!(
+        row.last_message_at.map(|at| at.timestamp_millis()),
+        Some(2_000)
+    );
+    host.shutdown().await;
 }
 
 /// A direct chat room is quiet between turns. The client's socket lease is 45 s;
