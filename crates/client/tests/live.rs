@@ -72,6 +72,7 @@ fn host_rows(now: chrono::DateTime<Utc>) -> (Device, Space, Chat) {
         id: CHAT.into(),
         device_id: HOST.into(),
         title: Some("Live chat".into()),
+        summary: None,
         archived: false,
         cwd: Some("/Users/dev/live".into()),
         branch: Some("main".into()),

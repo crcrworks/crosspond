@@ -1,7 +1,10 @@
 # ADR 0069: The engine merges the pull request the person approved
 
-- Status: Accepted (implemented: `PublishStep::Merge`, `GitHubForge`'s
-  `merge_pull_request`, `GitHubCli::merge`, `EngineRpc::publish_stage`)
+- Status: Superseded by [0090](0090-the-agent-merges-and-the-engine-verifies-the-receipt.md)
+  (issue #844). The engine no longer executes the merge: `PublishStep::Merge`,
+  `GitHubForge::merge_pull_request`, `GitHubCli::merge` and `merge_text` are
+  removed, and a YAML declaring `merge-pr` is refused at load. This record is
+  kept as the context the replacement answers.
 - Date: 2026-12-06
 - Issue: [#377](https://github.com/crcrworks/crosspond/issues/377)
 - Builds on: [0061](0061-a-workflow-declares-its-forge-steps.md) (a workflow

@@ -56,6 +56,9 @@ fn map_rpc(device_id: &str, method: &str, err: RpcError) -> ClientError {
 
 pub(crate) struct Relay {
     links: Arc<LinkCache>,
+    /// The client this relay belongs to, for the direct host's lazy identity
+    /// refresh (see [`super::learn_direct_host`]).
+    inner: Weak<ClientInner>,
     watches: Mutex<HashMap<WatchKey, CancellationToken>>,
     /// Bumped whenever presence says a device came back: wakes parked watches.
     alive: tokio::sync::watch::Sender<u64>,
@@ -77,7 +80,6 @@ impl Relay {
         device_id: &str,
     ) -> Result<Arc<zeron_voice_session::RpcTransport>> {
         let client = self
-            .links
             .client(device_id)
             .await
             .map_err(|e| map_rpc(device_id, methods::VOICE_CAPABILITIES_V2, e))?;
@@ -121,10 +123,31 @@ impl Relay {
         };
         Self {
             links,
+            inner: Arc::downgrade(inner),
             watches: Mutex::new(HashMap::new()),
             alive: tokio::sync::watch::Sender::new(0),
             unsupported: Mutex::new(HashSet::new()),
         }
+    }
+
+    pub(crate) fn set_direct_device_id(&self, device_id: &str) {
+        self.links.set_direct_device_id(device_id);
+    }
+
+    /// A live `RpcClient` to `device_id`. A direct client learns its paired
+    /// host's id from `/direct/self` first, so the cache fails closed for any
+    /// device other than that host.
+    pub(crate) async fn client(
+        &self,
+        device_id: &str,
+    ) -> std::result::Result<Arc<zeron_rpc::RpcClient>, RpcError> {
+        if !self.links.serves_device(device_id)
+            && self.links.direct_device_id().is_none()
+            && let Some(inner) = self.inner.upgrade()
+        {
+            let _ = super::learn_direct_host(&inner).await;
+        }
+        self.links.client(device_id).await
     }
 
     /// Let go of every host's socket until something next calls one.
@@ -152,7 +175,6 @@ impl Relay {
         let timeout = deadline(method);
         for attempt in 0..2 {
             let client = self
-                .links
                 .client(device_id)
                 .await
                 .map_err(|e| map_rpc(device_id, method, e))?;
@@ -186,7 +208,6 @@ impl Relay {
         params: Value,
     ) -> Result<zeron_rpc::RpcSubscription> {
         let client = self
-            .links
             .client(device_id)
             .await
             .map_err(|e| map_rpc(device_id, method, e))?;
@@ -399,7 +420,9 @@ fn spawn_watch(weak: Weak<ClientInner>, key: WatchKey, cancel: CancellationToken
                 continue;
             }
             let result = async {
-                let client = links.client(&key.device_id).await?;
+                let Some(inner) = weak.upgrade() else { return Err(RpcError::Closed) };
+                let Some(live) = inner.live() else { return Err(RpcError::Closed) };
+                let client = live.relay.client(&key.device_id).await?;
                 client
                     .subscribe_checked(
                         methods::WATCH_CHECKOUT_CHANGE_REQUEST,

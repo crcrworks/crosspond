@@ -1,4 +1,4 @@
-# 0090 — A judged stage names the role that decides it, not a model
+# 0091 — A bot decision model and a stage decision role
 
 - Status: Accepted (implemented: `decisionRole` on `StageContract`, role
   resolution in `crates/engine/src/subbots.rs`, decision-thread opening in

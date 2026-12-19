@@ -29,6 +29,7 @@
 //! edge past its limit (ADR 0023), and a loop count going down are all refused
 //! by name. Reading is free.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -36,13 +37,14 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 pub use zeron_proto::workflow::WorkflowRun;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishDeclaration, PublishStep,
-    Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
-    WorkflowFanOut, WorkflowPublication, WorkflowScore, WorkflowStep, WorkflowThread,
-    WorkflowVerdict,
+    ChildOutcome, ChildStatus, JoinRule, MERGE_RECEIPT, PublishAvailability, PublishDeclaration,
+    PublishStep, PublicationStep, REVIEWER_ROLE, Verdict, WorkflowArtifact, WorkflowChild,
+    WorkflowChildOutcomeRow, WorkflowFanOut, WorkflowPublication, WorkflowScore, WorkflowStep,
+    WorkflowThread, WorkflowVerdict,
 };
 
 use crate::EngineError;
+use crate::seeded::{self, Recorded, SeedDecision};
 
 /// How many stage transitions one run's history keeps (the audit trail a
 /// sidepane shows; older ones fall off the front).
@@ -75,6 +77,13 @@ const FINDING_LIMIT: usize = 1_000;
 /// handful; the cap is so a pathological ledger cannot grow without bound.
 const KEEP_ARTIFACTS: usize = 50;
 
+/// Durable wait rows one run keeps (issue #845): open rows always stay, closed
+/// ones are trimmed oldest first past this trace bound.
+const KEEP_WAITS: usize = 50;
+/// How many waits may be open at once on one run: a small cap on concurrent
+/// subjects so a run cannot park on unbounded facts.
+pub const MAX_OPEN_WAITS: usize = 4;
+
 /// Fan-outs one run keeps, and children one fan-out may have (issue #89). A
 /// stage fans out a handful of independent children, not a swarm of hundreds:
 /// each one is a chat the engine builds and pays for.
@@ -101,8 +110,9 @@ const ARTIFACT_BYTES: usize = 64 * 1024;
 /// `zeron_proto` data (issue #145): a bot's own YAML and the bundled
 /// `development` are the same type, so the ledger validates one shape.
 pub use zeron_proto::workflow::{
-    MergeMode, StageContract, TransitionOn, WhenComparison, WorkflowAttention, WorkflowLoop,
-    WorkflowLoopExhaust, WorkflowPath, WorkflowTemplate, WorkflowTransition, WorkflowWhen,
+    MergeMode, StageContract, TransitionOn, WaitKind, WaitStatus, WaitSubject, WhenComparison,
+    WorkflowAttention, WorkflowLoop, WorkflowLoopExhaust, WorkflowPath, WorkflowTemplate,
+    WorkflowTransition, WorkflowWait, WorkflowWhen,
 };
 
 /// The shipped `development` procedure, as data: the bot reads it with the
@@ -180,68 +190,123 @@ pub fn development_template() -> WorkflowTemplate {
 }
 
 /// What [`seed_development`] did, so a caller can say it rather than guess: the
-/// files written this time, the ones already there, and whether an earlier seed
-/// had already recorded this home.
+/// files written or auto-updated this time, the ones left in place (with why),
+/// and whether an earlier seed had already recorded this home (issue #849).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SeedOutcome {
-    /// The files written into `<home>/workflows/` this call.
+    /// The files written into `<home>/workflows/` or auto-updated in place.
     pub written: Vec<String>,
-    /// The files that were already there and were left exactly as they were.
+    /// Everything left in place (kept current, locally modified, or person-owned).
     pub kept: Vec<String>,
     /// Whether this home's `workflows/` had already been seeded (the `.seeded`
-    /// record was there), so nothing was written at all.
+    /// record was there), so a missing file stays missing (issue #80).
     pub recorded: bool,
+    /// Kept files whose body already matches the shipped body.
+    pub up_to_date: Vec<String>,
+    /// Kept seeded files that diverged from what was seeded (never overwritten).
+    pub locally_modified: Vec<String>,
+    /// Locally modified files whose shipped version also moved.
+    pub update_available: Vec<String>,
+    /// Kept files with no seed marker: the person's own files.
+    pub person_owned: Vec<String>,
 }
 
 impl SeedOutcome {
-    /// Whether this call wrote anything.
+    /// Whether this call wrote anything or has a local edit to surface.
     pub fn is_empty(&self) -> bool {
-        self.written.is_empty()
+        self.written.is_empty() && self.locally_modified.is_empty()
     }
 }
 
-/// Seed the engine's `development` pair into `<home>/workflows/` (issue #420),
-/// following `bot_skills::sync`'s contract:
+/// Seed the engine's `development` pair into `<home>/workflows/` (issues #420,
+/// #849), using the shared three-way content-hash rule:
 ///
-/// - **create only what is absent**: a file that is there — the person's edit,
-///   the bot's rewrite, a copy from another engine — is never overwritten;
-/// - **run once per home**: the `.seeded` record means a file the person deleted
-///   stays deleted (issue #80). The engine's own copy still answers for a home
-///   with no file, and `workflow_templates` says which copy did;
+/// - **create only what is absent**: a file that is there — a person's edit, a
+///   bot's rewrite, a copy from another engine — is never blindly overwritten;
+/// - **an unmodified seeded copy auto-updates** when the shipped copy moves:
+///   its body and marker are rewritten in place;
+/// - **a locally modified seeded copy is never overwritten** and is reported as
+///   locally modified / update available;
+/// - **a file with no marker is the person's** and is never touched;
+/// - **the `.seeded` record keeps a deleted file deleted** (issue #80): a file
+///   that is absent on an already-seeded home stays absent. The engine's own
+///   copy still answers for a home with no file, and `workflow_templates` says
+///   which copy did;
 /// - **a home that predates the file is seeded too** (issue #444): the record is
-///   absent on a home made before #421, so the pair is written there exactly as
-///   it is for a home made today. What marks a home as seeded is the record,
-///   never the `workflows/` folder: a bare folder (made by another path) is not
-///   evidence that the person ever saw the pair;
+///   absent on a home made before #421, so missing files are written there;
 /// - **never fail a caller**: a seed that cannot be written is a warning, and the
 ///   engine's copy still makes `start_task` with no workflow work.
 ///
-/// A second call on a seeded home changes nothing (`recorded: true`), which is
-/// what makes it safe to call from `BotStore::ensure_home` on every path, from
-/// [`seed_development_for_bots`] at boot, and from `Sessions::seed_development`
-/// on the one home a run stands in before its turn.
+/// It is safe to call on every path: `BotStore::ensure_home`, the boot walk
+/// [`seed_development_for_bots`], and `Sessions::seed_development` before a turn.
 pub fn seed_development(home: &Path) -> Result<SeedOutcome, EngineError> {
     let dir = home.join(WORKFLOWS_DIR);
     std::fs::create_dir_all(&dir)?;
     let record = dir.join(SEED_RECORD);
     let mut outcome = SeedOutcome::default();
-    if record.exists() {
-        outcome.recorded = true;
-        return Ok(outcome);
-    }
-    for (name, body) in [
-        (format!("{DEFAULT_WORKFLOW}.yaml"), seeded_template_text()),
-        (format!("{DEFAULT_WORKFLOW}.md"), seeded_skill_text()),
+    outcome.recorded = record.exists();
+    for (name, shipped, body) in [
+        (
+            format!("{DEFAULT_WORKFLOW}.yaml"),
+            DEVELOPMENT_YAML,
+            seeded_template_text(),
+        ),
+        (
+            format!("{DEFAULT_WORKFLOW}.md"),
+            DEVELOPMENT_SKILL,
+            seeded_skill_text(),
+        ),
     ] {
         let path = dir.join(&name);
-        if path.exists() {
-            outcome.kept.push(name);
+        let current = match std::fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(EngineError::Io(error)),
+        };
+        let Some(current) = current else {
+            if outcome.recorded {
+                // A deleted file stays deleted (issue #80).
+                continue;
+            }
+            std::fs::write(&path, body)?;
+            outcome.written.push(name);
             continue;
+        };
+        let recorded = parse_seed_marker(&current);
+        let current_body = strip_seed_prefix(&current);
+        let classified = seeded::classify(recorded, &current_body, shipped);
+        match classified.decision {
+            SeedDecision::PersonOwned => {
+                outcome.kept.push(name.clone());
+                outcome.person_owned.push(name);
+            }
+            SeedDecision::Current => {
+                if classified.legacy {
+                    // An identical legacy-marked copy gets a hashed marker so a
+                    // later update can tell it apart from an edit.
+                    std::fs::write(&path, body)?;
+                    outcome.written.push(name);
+                } else {
+                    outcome.kept.push(name.clone());
+                    outcome.up_to_date.push(name);
+                }
+            }
+            SeedDecision::AutoUpdate => {
+                std::fs::write(&path, body)?;
+                outcome.written.push(name);
+            }
+            SeedDecision::LocallyModified => {
+                outcome.kept.push(name.clone());
+                outcome.locally_modified.push(name.clone());
+                if classified.update_available {
+                    outcome.update_available.push(name);
+                }
+            }
         }
-        std::fs::write(&path, body)?;
-        outcome.written.push(name);
     }
-    std::fs::write(&record, format!("{DEFAULT_WORKFLOW}\n"))?;
+    if !outcome.recorded {
+        std::fs::write(&record, format!("{DEFAULT_WORKFLOW}\n"))?;
+    }
     Ok(outcome)
 }
 
@@ -284,7 +349,17 @@ pub fn seed_development_for_bots(
         }
         match seed_development(&home) {
             Ok(outcome) if !outcome.is_empty() => {
-                tracing::info!(home = %home.display(), files = ?outcome.written, "workflows: seeded `development` into an existing home");
+                if !outcome.written.is_empty() {
+                    tracing::info!(home = %home.display(), files = ?outcome.written, "workflows: seeded `development` into an existing home");
+                }
+                if !outcome.locally_modified.is_empty() {
+                    tracing::warn!(
+                        home = %home.display(),
+                        files = ?outcome.locally_modified,
+                        update_available = ?outcome.update_available,
+                        "workflows: kept locally modified `development` files; update available"
+                    );
+                }
                 written.push(home);
             }
             Ok(_) => {}
@@ -313,8 +388,9 @@ pub fn seeded_template_text() -> String {
     format!(
         "{SEED_MARKER}{}\n\
          # Seeded by Crosspond from its own `development` workflow (issue #420).\n\
-         # Edit this file freely: the engine never overwrites it, and the next run\n\
-         # reads it as it is. Delete it to be answered by the engine's copy again.\n\
+         # Edit this file freely: while it is unchanged the engine updates it with\n\
+         # its own copy; an edit is kept as it is. Delete it to be answered by the\n\
+         # engine's copy again.\n\
          \n{}",
         development_checksum(),
         DEVELOPMENT_YAML
@@ -342,12 +418,83 @@ fn strip_seed_marker(text: &str) -> &str {
     }
 }
 
+/// What a workflow file's seed marker records (issue #849): no marker, a
+/// legacy marker with no hash, or a hashed marker.
+fn parse_seed_marker(text: &str) -> Recorded {
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix(SEED_MARKER) {
+            let hash = rest.trim();
+            return if hash.is_empty() {
+                Recorded::Unhashed
+            } else {
+                Recorded::Hashed(hash.to_string())
+            };
+        }
+    }
+    Recorded::Absent
+}
+
 /// The checksum a template file records, when an engine seeded it.
 fn seed_marker(text: &str) -> Option<String> {
-    text.lines()
-        .find_map(|line| line.strip_prefix(SEED_MARKER))
-        .map(|checksum| checksum.trim().to_string())
-        .filter(|checksum| !checksum.is_empty())
+    match parse_seed_marker(text) {
+        Recorded::Hashed(hash) => Some(hash),
+        _ => None,
+    }
+}
+
+/// The body a seed file says: the marker line and the seeded header comment
+/// block are removed, so neither the marker nor this release's header wording
+/// counts as a local edit (issue #849).
+fn strip_seed_prefix(text: &str) -> String {
+    let mut lines = text.split_inclusive('\n').peekable();
+    if let Some(first) = lines.peek()
+        && first.starts_with(SEED_MARKER)
+    {
+        lines.next();
+    }
+    if let Some(line) = lines.peek()
+        && line.starts_with("# Seeded by Crosspond from its own")
+    {
+        while let Some(header) = lines.peek()
+            && header.starts_with('#')
+        {
+            lines.next();
+        }
+        if let Some(blank) = lines.peek()
+            && blank.trim().is_empty()
+        {
+            lines.next();
+        }
+    }
+    let mut body = String::new();
+    for line in lines {
+        body.push_str(line);
+    }
+    body
+}
+
+/// The classification of one half (template or procedure) of a seeded workflow
+/// pair against the engine's shipped copy (issue #849).
+#[derive(Debug, Clone)]
+pub struct SeededHalf {
+    pub decision: SeedDecision,
+    pub recorded_hash: Option<String>,
+    pub local_hash: String,
+    pub bundled_hash: String,
+    pub legacy: bool,
+    pub update_available: bool,
+    /// The local body without the seed marker/header lines.
+    pub body: String,
+}
+
+/// The hash of the shipped template+procedure pair, used in the update notice
+/// key so a change to either half re-surfaces the notice (issue #849).
+pub fn bundled_pair_hash() -> String {
+    seeded::content_hash(&format!("{DEVELOPMENT_YAML}\0{DEVELOPMENT_SKILL}"))
+}
+
+fn pair_hash(template_body: &str, skill_body: &str) -> String {
+    seeded::content_hash(&format!("{template_body}\0{skill_body}"))
 }
 
 /// One template a bot can choose from, with the procedure that goes with it
@@ -383,6 +530,17 @@ pub struct TemplateEntry {
     /// hand, so a stale procedure is reported beside a stale template rather
     /// than one silently answering for the other.
     pub skill_seeded_from: Option<String>,
+    /// The template file's body without its seed marker/header lines.
+    pub template_body: String,
+    /// The classified seed state of the template half, when this is the
+    /// engine's `development` pair and the file carries a seed marker (issue
+    /// #849). `None` for bundled entries, other templates and unmarked files.
+    pub template_seed: Option<SeededHalf>,
+    /// The classified seed state of the procedure half, when it was seeded.
+    pub skill_seed: Option<SeededHalf>,
+    /// Whether the person chose "Keep mine" for the current bundled/local pair
+    /// (issue #849): the notice stays quiet until either side changes.
+    pub kept: bool,
 }
 
 impl TemplateEntry {
@@ -577,6 +735,10 @@ impl TemplateLibrary {
                 bundled: true,
                 seeded_from: None,
                 skill_seeded_from: None,
+                template_body: DEVELOPMENT_YAML.to_string(),
+                template_seed: None,
+                skill_seed: None,
+                kept: false,
             }],
             rejected: Vec::new(),
         }
@@ -656,6 +818,7 @@ impl TemplateLibrary {
     /// The list a caller choosing a template reads: what each one offers, what
     /// it hands over, and which files could not be offered.
     pub fn view(&self) -> serde_json::Value {
+        let bundled_hash = bundled_pair_hash();
         serde_json::json!({
             "templates": self.entries.iter().map(|entry| {
                 let mut view = entry.template.view();
@@ -663,28 +826,35 @@ impl TemplateLibrary {
                     object.insert("skillFile".into(), entry.skill_file.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
                     object.insert("hasSkill".into(), entry.skill.is_some().into());
                     object.insert("bundled".into(), entry.bundled.into());
-                    // A seeded copy records the engine checksum it came from: a
-                    // later release whose own copy has moved is reported rather
-                    // than silently differing (issue #420, ADR 0072). An edit by
-                    // the person or the bot is not drift — it is the file they
-                    // meant — so it leaves this false; what it reports is the
-                    // one difference a reader cannot see from the home.
+                    // Where the seeded copy came from (issue #420, #578).
                     object.insert("seededFrom".into(), entry.seeded_from.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
                     object.insert("skillSeededFrom".into(), entry.skill_seeded_from.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null));
-                    // The template and its procedure are one seeded pair: either
-                    // half coming from an older engine is drift a reader cannot
-                    // see from the home (issue #578).
-                    object.insert(
-                        "staleSeeded".into(),
-                        (entry
-                            .seeded_from
-                            .as_deref()
-                            .is_some_and(|checksum| checksum != development_checksum())
-                            || entry.skill_seeded_from.as_deref().is_some_and(|checksum| {
-                                checksum != development_skill_checksum()
-                            }))
-                        .into(),
+                    let halves: Vec<&SeededHalf> = [entry.template_seed.as_ref(), entry.skill_seed.as_ref()]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    let locally_modified = halves
+                        .iter()
+                        .any(|half| half.decision == SeedDecision::LocallyModified);
+                    let auto_update = halves
+                        .iter()
+                        .any(|half| half.decision == SeedDecision::AutoUpdate);
+                    let update_available = halves.iter().any(|half| half.update_available);
+                    // Issue #849: split the old conflated `staleSeeded` into
+                    // the two facts. `staleSeeded` now only says a seeded file
+                    // is unmodified and the engine's copy moved (auto-updatable);
+                    // a locally edited file is `locallyModified` instead, and
+                    // says whether the bundled copy also moved.
+                    object.insert("staleSeeded".into(), auto_update.into());
+                    object.insert("updateAvailable".into(), update_available.into());
+                    object.insert("locallyModified".into(), locally_modified.into());
+                    let local_hash = pair_hash(
+                        &entry.template_body,
+                        entry.skill.as_deref().unwrap_or(""),
                     );
+                    object.insert("bundledHash".into(), serde_json::Value::String(bundled_hash.clone()));
+                    object.insert("localHash".into(), serde_json::Value::String(local_hash));
+                    object.insert("kept".into(), entry.kept.into());
                 }
                 view
             }).collect::<Vec<serde_json::Value>>(),
@@ -738,7 +908,329 @@ impl TemplateLibrary {
                 }
             }
         }
+        let kept = read_seed_kept(dir);
+        let bundled_hash = bundled_pair_hash();
+        for entry in &mut self.entries {
+            if entry.bundled {
+                continue;
+            }
+            let local_hash = pair_hash(
+                &entry.template_body,
+                entry.skill.as_deref().unwrap_or(""),
+            );
+            entry.kept = kept
+                .get(&entry.template.id)
+                .is_some_and(|stamp| stamp.bundled_hash == bundled_hash && stamp.local_hash == local_hash);
+        }
     }
+}
+
+/// The file recording a person's "Keep mine" answer for a seeded workflow pair,
+/// keyed by template id and stamped with the bundled/local hashes it answered
+/// (issue #849). A changed hash makes the notice resurface.
+const SEED_KEPT_RECORD: &str = ".seed-kept";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SeedKeptStamp {
+    bundled_hash: String,
+    local_hash: String,
+}
+
+fn read_seed_kept(dir: &Path) -> BTreeMap<String, SeedKeptStamp> {
+    let text = std::fs::read_to_string(dir.join(SEED_KEPT_RECORD)).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn write_seed_kept(
+    dir: &Path,
+    map: &BTreeMap<String, SeedKeptStamp>,
+) -> Result<(), EngineError> {
+    let path = dir.join(SEED_KEPT_RECORD);
+    if map.is_empty() {
+        let _ = std::fs::remove_file(path);
+        return Ok(());
+    }
+    let text = serde_json::to_string_pretty(map)
+        .map_err(|error| EngineError::Other(format!("seed keep record: {error}")))?;
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+/// One line of a seed update diff, shaped like the tool diffs the app already
+/// draws (issue #849).
+#[derive(Debug, Clone, Serialize)]
+pub struct SeedDiffLine {
+    pub kind: String,
+    pub old: Option<usize>,
+    pub new: Option<usize>,
+    pub text: String,
+}
+
+/// What applying the bundled copy would change in one seeded file.
+#[derive(Debug, Clone, Serialize)]
+pub struct SeedDiff {
+    pub added: usize,
+    pub removed: usize,
+    pub more: usize,
+    pub lines: Vec<SeedDiffLine>,
+}
+
+/// One seeded file with an update to review.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowUpdateFile {
+    pub name: String,
+    pub kind: String,
+    pub locally_modified: bool,
+    pub update_available: bool,
+    pub local_hash: String,
+    pub bundled_hash: String,
+    pub diff: SeedDiff,
+}
+
+/// One locally modified seeded workflow pair in a bot home (issue #849).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowUpdate {
+    pub bot_id: String,
+    pub bot_name: String,
+    pub template_id: String,
+    pub title: String,
+    pub bundled_hash: String,
+    pub local_hash: String,
+    pub locally_modified: bool,
+    pub update_available: bool,
+    pub kept: bool,
+    pub files: Vec<WorkflowUpdateFile>,
+}
+
+const DIFF_LINE_CAP: usize = 400;
+
+fn seed_diff(old: &str, new: &str) -> SeedDiff {
+    use similar::{ChangeTag, TextDiff};
+    let diff = TextDiff::from_lines(old, new);
+    let mut lines = Vec::new();
+    let (mut added, mut removed) = (0, 0);
+    let mut more = 0;
+    for group in diff.grouped_ops(3) {
+        let (Some(first), Some(last)) = (group.first(), group.last()) else {
+            continue;
+        };
+        let (o, n) = (first.old_range().start, first.new_range().start);
+        let (ol, nl) = (
+            last.old_range().end - o,
+            last.new_range().end - n,
+        );
+        let header = SeedDiffLine {
+            kind: "hunk".into(),
+            old: None,
+            new: None,
+            text: format!("@@ -{},{ol} +{},{nl} @@", o + 1, n + 1),
+        };
+        if lines.len() < DIFF_LINE_CAP {
+            lines.push(header);
+        } else {
+            more += 1;
+        }
+        for op in &group {
+            for change in diff.iter_changes(op) {
+                let text = change
+                    .value()
+                    .trim_end_matches(['\n', '\r'])
+                    .to_string();
+                let (kind, old, new) = match change.tag() {
+                    ChangeTag::Equal => (
+                        " ",
+                        change.old_index().map(|i| i + 1),
+                        change.new_index().map(|i| i + 1),
+                    ),
+                    ChangeTag::Delete => {
+                        removed += 1;
+                        ("-", change.old_index().map(|i| i + 1), None)
+                    }
+                    ChangeTag::Insert => {
+                        added += 1;
+                        ("+", None, change.new_index().map(|i| i + 1))
+                    }
+                };
+                let line = SeedDiffLine {
+                    kind: kind.into(),
+                    old,
+                    new,
+                    text,
+                };
+                if lines.len() < DIFF_LINE_CAP {
+                    lines.push(line);
+                } else {
+                    more += 1;
+                }
+            }
+        }
+    }
+    SeedDiff {
+        added,
+        removed,
+        more,
+        lines,
+    }
+}
+
+/// List the locally modified seeded `development` pair in one bot home
+/// (issue #849). Unmodified stale files are the seed walk's to auto-update and
+/// are not reported here as local edits; a deleted file is skipped.
+pub fn list_updates(home: &Path, bot_id: &str, bot_name: &str) -> Vec<WorkflowUpdate> {
+    let dir = home.join(WORKFLOWS_DIR);
+    let mut yaml_body = String::new();
+    let mut skill_body = String::new();
+    let mut files = Vec::new();
+    let mut any_locally_modified = false;
+    let mut any_update_available = false;
+    let pair = [
+        (
+            format!("{DEFAULT_WORKFLOW}.yaml"),
+            "template",
+            DEVELOPMENT_YAML,
+            seeded_template_text(),
+            true,
+        ),
+        (
+            format!("{DEFAULT_WORKFLOW}.md"),
+            "skill",
+            DEVELOPMENT_SKILL,
+            seeded_skill_text(),
+            false,
+        ),
+    ];
+    for (name, kind, shipped, _seeded, is_template) in pair {
+        let path = dir.join(&name);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let body = strip_seed_prefix(&text);
+        if is_template {
+            yaml_body = body.clone();
+        } else {
+            skill_body = body.clone();
+        }
+        let recorded = parse_seed_marker(&text);
+        if recorded == Recorded::Absent {
+            continue;
+        }
+        let classified = seeded::classify(recorded, &body, shipped);
+        match classified.decision {
+            SeedDecision::Current | SeedDecision::PersonOwned => continue,
+            SeedDecision::AutoUpdate | SeedDecision::LocallyModified => {}
+        }
+        let locally_modified = classified.decision == SeedDecision::LocallyModified;
+        any_locally_modified |= locally_modified;
+        any_update_available |= classified.update_available;
+        files.push(WorkflowUpdateFile {
+            name,
+            kind: kind.to_string(),
+            locally_modified,
+            update_available: classified.update_available,
+            local_hash: classified.local_hash,
+            bundled_hash: classified.bundled_hash,
+            diff: seed_diff(&body, shipped),
+        });
+    }
+    if !any_locally_modified {
+        return Vec::new();
+    }
+    let bundled_hash = bundled_pair_hash();
+    let local_hash = pair_hash(&yaml_body, &skill_body);
+    let kept = read_seed_kept(&dir)
+        .get(DEFAULT_WORKFLOW)
+        .is_some_and(|stamp| stamp.bundled_hash == bundled_hash && stamp.local_hash == local_hash);
+    vec![WorkflowUpdate {
+        bot_id: bot_id.to_string(),
+        bot_name: bot_name.to_string(),
+        template_id: DEFAULT_WORKFLOW.to_string(),
+        title: development_template().title,
+        bundled_hash,
+        local_hash,
+        locally_modified: true,
+        update_available: any_update_available,
+        kept,
+        files,
+    }]
+}
+
+/// Explicitly overwrite the locally modified seeded files of `template_id`
+/// with the engine's bundled pair (issue #849). Only files that exist and
+/// carry a seed marker are rewritten: a deleted file stays deleted, and an
+/// unmarked person file is never touched.
+pub fn update_seeded_workflow(
+    home: &Path,
+    template_id: &str,
+) -> Result<Vec<String>, EngineError> {
+    if !template_id.trim().eq_ignore_ascii_case(DEFAULT_WORKFLOW) {
+        return Err(EngineError::Other(format!(
+            "no bundled workflow `{template_id}` to update"
+        )));
+    }
+    let dir = home.join(WORKFLOWS_DIR);
+    let mut updated = Vec::new();
+    for (name, shipped, seeded) in [
+        (
+            format!("{DEFAULT_WORKFLOW}.yaml"),
+            DEVELOPMENT_YAML,
+            seeded_template_text(),
+        ),
+        (
+            format!("{DEFAULT_WORKFLOW}.md"),
+            DEVELOPMENT_SKILL,
+            seeded_skill_text(),
+        ),
+    ] {
+        let path = dir.join(&name);
+        let Ok(current) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if parse_seed_marker(&current) == Recorded::Absent {
+            continue;
+        }
+        let body = strip_seed_prefix(&current);
+        let classified = seeded::classify(parse_seed_marker(&current), &body, shipped);
+        if classified.decision == SeedDecision::Current && !classified.legacy && current == seeded {
+            continue;
+        }
+        std::fs::write(&path, &seeded)?;
+        updated.push(name);
+    }
+    let mut kept = read_seed_kept(&dir);
+    if kept.remove(DEFAULT_WORKFLOW).is_some() {
+        write_seed_kept(&dir, &kept)?;
+    }
+    Ok(updated)
+}
+
+/// Record "Keep mine" for the current bundled/local hashes (issue #849): the
+/// local file is left as it is, and the notice stays away until either side
+/// changes.
+pub fn keep_seeded_workflow(home: &Path, template_id: &str) -> Result<(), EngineError> {
+    if !template_id.trim().eq_ignore_ascii_case(DEFAULT_WORKFLOW) {
+        return Err(EngineError::Other(format!(
+            "no bundled workflow `{template_id}`"
+        )));
+    }
+    let dir = home.join(WORKFLOWS_DIR);
+    let yaml = std::fs::read_to_string(dir.join(format!("{DEFAULT_WORKFLOW}.yaml")))
+        .map(|text| strip_seed_prefix(&text))
+        .unwrap_or_default();
+    let skill = std::fs::read_to_string(dir.join(format!("{DEFAULT_WORKFLOW}.md")))
+        .map(|text| strip_seed_prefix(&text))
+        .unwrap_or_default();
+    let mut kept = read_seed_kept(&dir);
+    kept.insert(
+        DEFAULT_WORKFLOW.to_string(),
+        SeedKeptStamp {
+            bundled_hash: bundled_pair_hash(),
+            local_hash: pair_hash(&yaml, &skill),
+        },
+    );
+    write_seed_kept(&dir, &kept)
 }
 
 /// One file as a template, validated (issue #145): parseable, an id from its
@@ -761,7 +1253,21 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
     }
     let skill_text = std::fs::read_to_string(file.with_file_name(&skill_file)).ok();
     let skill_seeded_from = skill_text.as_deref().and_then(seed_marker);
-    let skill = skill_text.map(|text| strip_seed_marker(&text).to_string());
+    let template_body = strip_seed_prefix(&text);
+    let skill = skill_text
+        .as_deref()
+        .map(|text| strip_seed_marker(text).to_string());
+    let is_development = id.eq_ignore_ascii_case(DEFAULT_WORKFLOW);
+    let template_seed = is_development
+        .then(|| classify_half(&text, DEVELOPMENT_YAML))
+        .flatten();
+    let skill_seed = is_development
+        .then(|| {
+            skill_text
+                .as_deref()
+                .and_then(|text| classify_half(text, DEVELOPMENT_SKILL))
+        })
+        .flatten();
     Ok(TemplateEntry {
         template,
         skill,
@@ -769,6 +1275,30 @@ fn load_template_file(file: &Path, id: &str) -> Result<TemplateEntry, String> {
         bundled: false,
         seeded_from: seed_marker(&text),
         skill_seeded_from,
+        template_body,
+        template_seed,
+        skill_seed,
+        kept: false,
+    })
+}
+
+/// Classify one seeded workflow file against its shipped body; `None` when the
+/// file has no seed marker (it is the person's own file).
+fn classify_half(text: &str, shipped: &str) -> Option<SeededHalf> {
+    let recorded = parse_seed_marker(text);
+    if recorded == Recorded::Absent {
+        return None;
+    }
+    let body = strip_seed_prefix(text);
+    let classified = seeded::classify(recorded, &body, shipped);
+    Some(SeededHalf {
+        decision: classified.decision,
+        recorded_hash: classified.recorded,
+        local_hash: classified.local_hash,
+        bundled_hash: classified.bundled_hash,
+        legacy: classified.legacy,
+        update_available: classified.update_available,
+        body,
     })
 }
 
@@ -836,6 +1366,20 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                 let mut publishes: Vec<PublishDeclaration> = Vec::new();
                 for written in &contract.publishes {
                     let step = written.step();
+                    // Issue #844: merge execution moved from an engine
+                    // `publishes` step to the agent's `merge` stage. A file
+                    // still declaring `merge-pr` is refused at load with the
+                    // migration named, never silently left as a no-op.
+                    if step.trim().eq_ignore_ascii_case("merge-pr") {
+                        return Err(format!(
+                            "`publishes: merge-pr` on stage `{}` is no longer an engine step: \
+                             merging moved to the agent's `merge` stage — declare a `merge` \
+                             stage whose contract produces `{MERGE_RECEIPT}`, route the approved \
+                             gate into it, and let the agent merge with its forge CLI and record \
+                             the verified receipt with `workflow_merge`",
+                            contract.stage.trim()
+                        ));
+                    }
                     let named = PublishStep::named(step).ok_or_else(|| {
                         format!(
                             "`publishes: {step}` on stage `{}` is not a step this engine takes: \
@@ -1483,31 +2027,6 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
             ));
         }
     }
-    // `merge-pr` merges the pull request this run published (issue #377), so a
-    // template that declares it and never publishes one has a step that can
-    // only ever be skipped: the mistake is the template's, and the load error
-    // says so rather than leaving it to a gate that quietly does nothing.
-    let publishes_pull_request = template.contracts.iter().any(|contract| {
-        contract
-            .publishes
-            .iter()
-            .any(|declared| declared.step == PublishStep::PullRequest)
-    });
-    if !publishes_pull_request
-        && let Some(contract) = template.contracts.iter().find(|contract| {
-            contract
-                .publishes
-                .iter()
-                .any(|declared| declared.step == PublishStep::Merge)
-        })
-    {
-        return Err(format!(
-            "`{id}` publishes `merge-pr` on `{}` and never publishes a pull request: there is \
-             nothing to merge — declare `publish-pr` on the stage that opens one, or publish \
-             nothing",
-            contract.stage
-        ));
-    }
     // Graph reachability (issue #653): a template that declares transitions is
     // a graph, so every declared stage has to be reachable from an entry (the
     // template's own entry, or any named path's entry — a template with routes
@@ -2036,6 +2555,20 @@ pub struct NewRun {
     pub note: Option<String>,
 }
 
+/// What a caller declares a durable wait on a run with (issue #845). The
+/// ledger fills the stage, visit and creation time itself, under its lock.
+#[derive(Debug, Clone)]
+pub struct NewWait {
+    /// The row's id (`wait-…`), minted by the caller.
+    pub id: String,
+    pub kind: WaitKind,
+    pub reason: String,
+    pub subject: WaitSubject,
+    pub expect: String,
+    pub created_by: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
 /// One child a fan-out builds: the chat the engine made for it, what it was
 /// told, whether it was built read-only, and the checkout it runs in (issue #89,
 /// #143). It runs the parent's configuration: a child no longer names a model
@@ -2068,6 +2601,9 @@ pub struct WorkflowStore {
 struct Store {
     path: PathBuf,
     state: Mutex<State>,
+    /// Bumped on every successful write (issue #845): the wait supervisor
+    /// wakes on the ledger change instead of polling it blindly.
+    changed: tokio::sync::watch::Sender<u64>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2089,10 +2625,12 @@ impl WorkflowStore {
                 }
             })
             .unwrap_or_default();
+        let (changed, _rx) = tokio::sync::watch::channel(0_u64);
         Self {
             inner: Arc::new(Store {
                 path,
                 state: Mutex::new(state),
+                changed,
             }),
         }
     }
@@ -2101,6 +2639,11 @@ impl WorkflowStore {
     /// way in — the same truth the tools read).
     pub fn path(&self) -> &Path {
         &self.inner.path
+    }
+
+    /// A receiver that ticks whenever the ledger is written (issue #845).
+    pub(crate) fn watch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.changed.subscribe()
     }
 
     /// Every run, oldest first.
@@ -2363,6 +2906,7 @@ impl WorkflowStore {
                 // gate of the stage that declares them (issue #292).
                 publications: Vec::new(),
                 attention: None,
+                waits: Vec::new(),
                 created_at: now,
                 updated_at: now,
             };
@@ -2527,6 +3071,13 @@ impl WorkflowStore {
             };
             let stage = run.stage.clone();
             let visit = run.visit_of(&stage);
+            if canonical.eq_ignore_ascii_case(MERGE_RECEIPT) {
+                return Err(format!(
+                    "`{MERGE_RECEIPT}` is not recorded with `workflow_artifact`: the merge \
+                     stage's receipt is the engine-verified record `workflow_merge` writes \
+                     after the approval, repository URL and head checks hold"
+                ));
+            }
             if let Some(existing) = run.owed_artifact(&stage, canonical) {
                 return Err(format!(
                     "stage `{stage}` already handed over `{canonical}` at {} ({}): one \
@@ -2567,6 +3118,162 @@ impl WorkflowStore {
             if run.artifacts.len() > KEEP_ARTIFACTS {
                 let excess = run.artifacts.len() - KEEP_ARTIFACTS;
                 run.artifacts.drain(..excess);
+            }
+            run.updated_at = now;
+            Ok(run.clone())
+        })
+    }
+
+    /// Record the agent's verified merge receipt in the merge stage (issue
+    /// #844): the one write that records the `merge-receipt` deliverable and
+    /// the `PublicationStep::Merge` ledger row together, after checking the
+    /// approval that entered the stage and that this visit has no receipt yet.
+    /// The caller has already verified the URL against the checkout's remote
+    /// and the optional pinned head against the checkout; the checks that need
+    /// only the ledger are re-read here under the same lock as the write, so a
+    /// race cannot record two receipts or one without its approval.
+    pub fn record_merge_receipt(
+        &self,
+        id: &str,
+        url: &str,
+        head_oid: Option<&str>,
+        method: Option<&str>,
+        by: Option<&str>,
+        now: DateTime<Utc>,
+    ) -> Result<WorkflowRun, String> {
+        let url = url.trim().to_string();
+        if url.is_empty() {
+            return Err("a merge receipt needs the merged change request's `url`".into());
+        }
+        let head_oid = head_oid
+            .map(str::trim)
+            .filter(|head| !head.is_empty())
+            .map(str::to_string);
+        let method = method
+            .map(str::trim)
+            .filter(|method| !method.is_empty())
+            .map(str::to_string);
+        let by = by
+            .map(str::trim)
+            .filter(|by| !by.is_empty())
+            .map(str::to_string);
+        let id = id.to_string();
+        let path = self.artifact_root();
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == id)
+                .ok_or_else(|| format!("no such workflow run: {id}"))?;
+            let template = template_of(run);
+            if template.is_finished(&run.stage) {
+                return Err(format!(
+                    "workflow run {id} is in `{}`, which ends it: it accepts no merge receipt",
+                    run.stage
+                ));
+            }
+            if !template.is_merge_stage(&run.stage) {
+                return Err(format!(
+                    "a merge receipt is recorded only in the merge stage, and this run is in \
+                     `{}`: the merge stage is the one whose contract produces `{MERGE_RECEIPT}`",
+                    run.stage
+                ));
+            }
+            let approval = run.merge_approval_verdict(&template)?.clone();
+            let stage = run.stage.clone();
+            let visit = run.visit_of(&stage);
+            if let Some(existing) = run.merge_receipt(&stage, visit) {
+                return Err(format!(
+                    "stage `{stage}` visit {visit} already has a merge receipt ({}): a second \
+                     receipt for the same visit is refused",
+                    existing.url.as_deref().unwrap_or("no url")
+                ));
+            }
+            let Some(canonical) = template.artifact_name(&stage, MERGE_RECEIPT) else {
+                return Err(format!(
+                    "stage `{stage}` declares no `{MERGE_RECEIPT}` deliverable, so it has no \
+                     merge receipt to record"
+                ));
+            };
+            if let Some(existing) = run.owed_artifact(&stage, canonical) {
+                return Err(format!(
+                    "stage `{stage}` already handed over `{canonical}` at {} ({})",
+                    existing.at.to_rfc3339(),
+                    existing.file
+                ));
+            }
+            let detail = match method.as_deref() {
+                Some(method) => format!(
+                    "merged {url} via `{method}` (approval verdict {})",
+                    approval.id
+                ),
+                None => format!("merged {url} (approval verdict {})", approval.id),
+            };
+            let mut content = format!(
+                "# Merge receipt\n\n- Change request: {url}\n- Head: {}\n- Method: {}\n\
+                 - Approval verdict: {} ({})\n- Recorded by: {}\n- Recorded at: {}\n\n\
+                 Merged by the agent in the `{stage}` stage; the engine verified the approval \
+                 and repository checks and recorded this receipt.\n",
+                head_oid.as_deref().unwrap_or("not pinned"),
+                method.as_deref().unwrap_or("not stated"),
+                approval.id,
+                approval.word(),
+                by.as_deref().unwrap_or("person"),
+                now.to_rfc3339(),
+            );
+            if content.len() > ARTIFACT_BYTES {
+                content.truncate(ARTIFACT_BYTES);
+            }
+            let file = format!("{}/{stage}-v{visit}-{canonical}.md", run.id);
+            let full = path.join(&file);
+            if let Some(parent) = full.parent()
+                && let Err(error) = std::fs::create_dir_all(parent)
+            {
+                return Err(format!(
+                    "the merge receipt could not be written ({error}): nothing was recorded"
+                ));
+            }
+            let bytes = content.into_bytes();
+            let written = {
+                let tmp = full.with_extension("md.tmp");
+                std::fs::write(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &full))
+            };
+            if let Err(error) = written {
+                return Err(format!(
+                    "the merge receipt could not be written ({error}): nothing was recorded"
+                ));
+            }
+            run.artifacts.push(WorkflowArtifact {
+                name: canonical.to_string(),
+                stage: stage.clone(),
+                visit,
+                summary: format!("merged {url}"),
+                file,
+                bytes: bytes.len() as u64,
+                author: by.clone().unwrap_or_else(|| "person".to_string()),
+                at: now,
+            });
+            if run.artifacts.len() > KEEP_ARTIFACTS {
+                let excess = run.artifacts.len() - KEEP_ARTIFACTS;
+                run.artifacts.drain(..excess);
+            }
+            run.publications.push(WorkflowPublication {
+                step: PublicationStep::Merge,
+                stage,
+                visit,
+                published: true,
+                skipped: false,
+                url: Some(url.clone()),
+                head_oid: head_oid.clone(),
+                number: None,
+                detail,
+                by,
+                verdict: Some(approval.id.clone()),
+                at: now,
+            });
+            if run.publications.len() > KEEP_PUBLICATIONS {
+                let excess = run.publications.len() - KEEP_PUBLICATIONS;
+                run.publications.drain(..excess);
             }
             run.updated_at = now;
             Ok(run.clone())
@@ -3851,9 +4558,26 @@ impl WorkflowStore {
                  not a rewrite of this one)"
             ));
         }
+        // A merge stage moves on its verified receipt, never on a bare
+        // deliverable (issue #844): `workflow_merge` is the one way the
+        // deliverable is recorded, and a manually recorded `merge-receipt`
+        // artifact cannot walk the run to `done` without the publication row.
+        if template.is_merge_stage(&run.stage) {
+            let visit = run.visit_of(&run.stage);
+            if run.merge_receipt(&run.stage, visit).is_none() {
+                return Err(format!(
+                    "stage `{}` cannot move without a recorded merge receipt: call \
+                     `workflow_merge` with the merged change-request URL (and the pinned head) \
+                     after merging with the checkout remote's forge CLI — the engine records the \
+                     receipt only when the approval and repository checks hold",
+                    run.stage
+                ));
+            }
+        }
         // The last word is the person's when the workflow says so (issue
         // #298): a `confirm` template refuses the move into its terminal
-        // stage until a verdict the person recorded is unspent for the
+        // stage — or into the merge stage that now sits before it (issue
+        // #844) — until a verdict the person recorded is unspent for the
         // stage it leaves. The reviewer certified the proposal; saying the
         // task is finished is the person's call, and the engine keeps it.
         Self::check_confirm(run, &template, stage)?;
@@ -3875,7 +4599,14 @@ impl WorkflowStore {
         template: &WorkflowTemplate,
         stage: &str,
     ) -> Result<(), String> {
-        if !(template.is_finished(stage)
+        let entering_merge = template.is_merge_stage(stage);
+        // Leaving the merge stage for the terminal stage is the handover of the
+        // verified receipt, not a second person's decision (issue #844): the
+        // person's word was already consumed moving into `merge`.
+        let leaving_merge_to_terminal =
+            template.is_finished(stage) && template.is_merge_stage(&run.stage);
+        if !((entering_merge || template.is_finished(stage))
+            && !leaving_merge_to_terminal
             && template.merge_mode_for(run.path.as_deref()) == MergeMode::Confirm)
         {
             return Ok(());
@@ -3932,7 +4663,11 @@ impl WorkflowStore {
         let Some(stage) = template.stage_name(to) else {
             return Ok(false);
         };
-        if !(template.is_finished(stage)
+        let entering_merge = template.is_merge_stage(stage);
+        let leaving_merge_to_terminal =
+            template.is_finished(stage) && template.is_merge_stage(&run.stage);
+        if !((entering_merge || template.is_finished(stage))
+            && !leaving_merge_to_terminal
             && template.merge_mode_for(run.path.as_deref()) == MergeMode::Confirm)
         {
             return Ok(false);
@@ -3992,7 +4727,7 @@ impl WorkflowStore {
         let Some(step) = pending_step else {
             return Ok(None);
         };
-        if !template.is_finished(&step.to) {
+        if !(template.is_finished(&step.to) || template.is_merge_stage(&step.to)) {
             return Ok(None);
         }
         if run.unspent_person_verdict(&run.stage).is_some() {
@@ -4220,6 +4955,236 @@ impl WorkflowStore {
         })
     }
 
+    /// Declare an open durable wait on a run (issue #845). Refused by name for
+    /// a duplicate subject (same kind + subject), for a run past the open-wait
+    /// cap, and for a finished run.
+    pub fn start_wait(
+        &self,
+        run_id: &str,
+        new: NewWait,
+        now: DateTime<Utc>,
+    ) -> Result<(WorkflowRun, WorkflowWait), String> {
+        let run_id = run_id.to_string();
+        let reason: String = new.reason.trim().chars().take(2_000).collect();
+        if reason.is_empty() {
+            return Err("a wait needs a `reason`: why the run is parking".into());
+        }
+        let expect = new.expect.trim().to_string();
+        if expect.is_empty() {
+            return Err("a wait needs an `expect`: the named outcome that satisfies it".into());
+        }
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == run_id)
+                .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+            if template_of(run).is_finished(&run.stage) {
+                return Err(format!(
+                    "workflow run {run_id} is finished in stage `{}`: it declares no wait",
+                    run.stage
+                ));
+            }
+            let open: Vec<&WorkflowWait> =
+                run.waits.iter().filter(|w| w.status.is_open()).collect();
+            if let Some(existing) = open
+                .iter()
+                .find(|wait| wait.same_subject(new.kind, &new.subject))
+            {
+                return Err(format!(
+                    "an open wait on the same subject is already on this run ({} on `{}`): \
+                     wait for it to resolve, or cancel it before declaring another",
+                    existing.id, existing.expect
+                ));
+            }
+            if open.len() >= MAX_OPEN_WAITS {
+                return Err(format!(
+                    "this run already has {MAX_OPEN_WAITS} open waits ({}): the cap is small \
+                     on purpose — cancel one before declaring another",
+                    open.iter()
+                        .map(|wait| wait.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            let wait = WorkflowWait {
+                id: new.id,
+                stage: run.stage.clone(),
+                visit: run.visit_of(&run.stage),
+                kind: new.kind,
+                reason,
+                subject: new.subject,
+                expect,
+                created_by: new.created_by,
+                created_at: now,
+                expires_at: new.expires_at,
+                status: WaitStatus::Open,
+                satisfied_at: None,
+                evidence: None,
+                last_observed: None,
+                cancelled_reason: None,
+                superseded_by: None,
+            };
+            run.waits.push(wait.clone());
+            trim_waits(run);
+            run.updated_at = now;
+            Ok((run.clone(), wait))
+        })
+    }
+
+    /// Close one open wait on the record (issue #845). Only an open wait moves:
+    /// a second caller reaching an already-closed row gets `None`, which is
+    /// what makes the close (and the wake it gates) exactly-once.
+    pub fn close_wait(
+        &self,
+        run_id: &str,
+        wait_id: &str,
+        status: WaitStatus,
+        evidence: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<(WorkflowRun, WorkflowWait)>, String> {
+        let run_id = run_id.to_string();
+        let wait_id = wait_id.to_string();
+        let evidence: String = evidence.trim().chars().take(2_000).collect();
+        let (run, closed) = self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == run_id)
+                .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+            let Some(wait) = run.waits.iter_mut().find(|wait| wait.id == wait_id) else {
+                return Ok((run.clone(), None));
+            };
+            if !wait.status.is_open() {
+                return Ok((run.clone(), None));
+            }
+            wait.status = status;
+            wait.satisfied_at = Some(now);
+            wait.evidence = Some(evidence);
+            let row = wait.clone();
+            run.updated_at = now;
+            Ok((run.clone(), Some(row)))
+        })?;
+        Ok(closed.map(|wait| (run, wait)))
+    }
+
+    /// Update the last-observed summary an open wait carries (issue #845):
+    /// status and timeout evidence read it without asking the forge again.
+    pub fn observe_wait(
+        &self,
+        run_id: &str,
+        wait_id: &str,
+        observed: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let run_id = run_id.to_string();
+        let wait_id = wait_id.to_string();
+        let observed: String = observed.trim().chars().take(1_000).collect();
+        if observed.is_empty() {
+            return Ok(false);
+        }
+        let changed = self
+            .get(&run_id)
+            .and_then(|run| run.waits.iter().find(|w| w.id == wait_id).cloned())
+            .is_some_and(|wait| {
+                wait.status.is_open() && wait.last_observed.as_deref() != Some(observed.as_str())
+            });
+        if !changed {
+            return Ok(false);
+        }
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == run_id)
+                .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+            if let Some(wait) = run.waits.iter_mut().find(|wait| wait.id == wait_id)
+                && wait.status.is_open()
+            {
+                wait.last_observed = Some(observed);
+                run.updated_at = now;
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    /// Cancel one open wait by id/prefix, or every open wait when none is
+    /// named (issue #845), recording the reason.
+    pub fn cancel_waits(
+        &self,
+        run_id: &str,
+        wait_id: Option<&str>,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(WorkflowRun, Vec<WorkflowWait>), String> {
+        let run_id = run_id.to_string();
+        let named = wait_id
+            .map(str::trim)
+            .filter(|named| !named.is_empty())
+            .map(str::to_string);
+        let reason: String = reason.trim().chars().take(2_000).collect();
+        if reason.is_empty() {
+            return Err("cancelling a wait needs a `reason`: why it was disarmed".into());
+        }
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == run_id)
+                .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+            let target = match named.as_deref() {
+                Some(named) => {
+                    let wait = run
+                        .wait_by_id(named)
+                        .ok_or_else(|| format!("no such wait on run {run_id}: {named}"))?
+                        .clone();
+                    if !wait.status.is_open() {
+                        return Err(format!(
+                            "wait `{}` is already {}: there is nothing to cancel",
+                            wait.id,
+                            wait.status.as_str()
+                        ));
+                    }
+                    vec![wait.id]
+                }
+                None => run.open_waits().map(|wait| wait.id.clone()).collect(),
+            };
+            if target.is_empty() {
+                return Err(format!("workflow run {run_id} has no open wait to cancel"));
+            }
+            let mut cancelled = Vec::new();
+            for id in target {
+                if let Some(wait) = run.waits.iter_mut().find(|wait| wait.id == id)
+                    && wait.status.is_open()
+                {
+                    wait.status = WaitStatus::Cancelled;
+                    wait.satisfied_at = Some(now);
+                    wait.cancelled_reason = Some(reason.clone());
+                    wait.evidence = Some(format!("cancelled: {reason}"));
+                    cancelled.push(wait.clone());
+                }
+            }
+            run.updated_at = now;
+            Ok((run.clone(), cancelled))
+        })
+    }
+
+    /// Every open wait in the ledger with the run it belongs to (issue #845):
+    /// what the supervisor arms and the event intake matches.
+    pub fn open_waits(&self) -> Vec<(WorkflowRun, WorkflowWait)> {
+        let runs = lock(&self.inner.state);
+        runs.runs
+            .iter()
+            .flat_map(|run| {
+                run.open_waits()
+                    .cloned()
+                    .map(|wait| (run.clone(), wait))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// Record a run's start-time forge steps on it (issue #362): one write for
     /// the rows `publish_start` collected before the run existed, so a run is
     /// never on disk without the issue it was filed as.
@@ -4264,6 +5229,7 @@ impl WorkflowStore {
         prune(&mut next);
         self.write(&next)?;
         *state = next;
+        let _ = self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
         Ok(out)
     }
 
@@ -4392,11 +5358,22 @@ fn person_word(run: &WorkflowRun, stage: &str, now: DateTime<Utc>) -> WorkflowRu
 }
 
 /// Apply a checked move: the crossing is counted, the run stands in the new
-/// stage, and the step joins the history.
+/// stage, and the step joins the history. Open waits declared by the stage it
+/// leaves are superseded without a wake — a wait from stage X never fires into
+/// stage Y (issue #845).
 fn apply_move(run: &mut WorkflowRun, plan: PlannedMove, note: Option<String>, now: DateTime<Utc>) {
     if let Some(edge) = &plan.edge {
         let count = run.loop_count(edge);
         run.loops.insert(edge.clone(), count.saturating_add(1));
+    }
+    for wait in run.waits.iter_mut().filter(|wait| wait.status.is_open()) {
+        wait.status = WaitStatus::Superseded;
+        wait.satisfied_at = Some(now);
+        wait.evidence = Some(format!(
+            "stage moved from `{}` to `{}`",
+            plan.from, plan.to
+        ));
+        wait.superseded_by = Some(format!("stage:{}", plan.to));
     }
     run.stage = plan.to.clone();
     // The exception the parent was woken about belonged to the stage the run
@@ -4433,8 +5410,19 @@ fn unfinished<'a>(
 
 /// Keep the ledger bounded: unfinished runs always stay, finished ones go
 /// oldest first past [`KEEP_FINISHED`].
+/// Bound one run's wait rows, never dropping an open one.
+fn trim_waits(run: &mut WorkflowRun) {
+    while run.waits.len() > KEEP_WAITS {
+        let Some(index) = run.waits.iter().position(|wait| !wait.status.is_open()) else {
+            break;
+        };
+        run.waits.remove(index);
+    }
+}
+
 fn prune(state: &mut State) {
     for run in state.runs.iter_mut() {
+        trim_waits(run);
         if run.fanouts.len() > KEEP_FANOUTS {
             let excess = run.fanouts.len() - KEEP_FANOUTS;
             run.fanouts.drain(..excess);
@@ -4498,6 +5486,7 @@ mod tests {
             fanouts: Vec::new(),
             publications: Vec::new(),
             attention: None,
+            waits: Vec::new(),
             created_at: now,
             updated_at: now,
         }
@@ -4893,9 +5882,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = store(dir.path());
         let now = Utc::now();
-        // The bundled template is `auto` (issue #379): the reviewer's verdict is
-        // the last word, so the move into `done` goes through on its own.
+        // The bundled template is `auto` (issue #379): the reviewer's verdict
+        // is the approval, the agent's receipt hands over the merge stage, and
+        // the move into `done` goes through on its own.
         let run = at_the_merge_proposal(&store, now);
+        let run = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        let run = record_merge(&store, &run, now);
         let run = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
             .unwrap();
@@ -4969,6 +5963,21 @@ mod tests {
         template
     }
 
+    /// Record the agent's verified merge receipt in the merge stage, with the
+    /// approval verdict the test's walk already put on the run (issue #844).
+    fn record_merge(store: &WorkflowStore, run: &WorkflowRun, now: DateTime<Utc>) -> WorkflowRun {
+        store
+            .record_merge_receipt(
+                &run.id,
+                "https://github.com/acme/zeron/pull/1",
+                None,
+                Some("scripted merge"),
+                Some("chat:t1"),
+                now,
+            )
+            .unwrap()
+    }
+
     #[test]
     fn a_confirm_workflow_waits_for_the_person_and_takes_their_verdict() {
         let dir = tempfile::tempdir().unwrap();
@@ -4978,7 +5987,7 @@ mod tests {
         assert_eq!(run.stage, "merge-proposal");
         // The reviewer passed the proposal; no person has spoken.
         let refused = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
             .unwrap_err();
         assert!(refused.contains("confirm"), "{refused}");
         assert!(refused.contains("person"), "{refused}");
@@ -5006,12 +6015,12 @@ mod tests {
             Some(Verdict::Escalate)
         );
         let refused = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
             .unwrap_err();
         assert!(refused.contains("escalate"), "{refused}");
         // A person's `loopBack` is a request for another round, never consent to
-        // finish (issue #312 review): the terminal move is refused by name and
-        // the run stays put.
+        // finish (issue #312 review): the move is refused by name and the run
+        // stays put.
         let looped_back = store
             .record_verdict(
                 &run.id,
@@ -5033,7 +6042,7 @@ mod tests {
             Some(Verdict::LoopBack)
         );
         let refused = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
             .unwrap_err();
         assert!(refused.contains("loopBack"), "{refused}");
         assert_eq!(store.get(&run.id).unwrap().stage, "merge-proposal");
@@ -5042,7 +6051,7 @@ mod tests {
                 &run.id,
                 Verdict::Advance,
                 None,
-                "I merged it",
+                "I approve the merge",
                 &[],
                 &[],
                 "person",
@@ -5051,11 +6060,154 @@ mod tests {
                 now,
             )
             .unwrap();
+        let merging = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        assert_eq!(merging.stage, "merge");
+        assert_eq!(merging.loop_count("merge-proposal-merge"), 1);
+        // The receipt is the handover; the person is not asked twice.
+        let receipt = record_merge(&store, &merging, now);
+        assert_eq!(receipt.stage, "merge");
+        let expected_person = merging
+            .verdicts
+            .iter()
+            .rev()
+            .find(|verdict| verdict.is_person())
+            .unwrap()
+            .id
+            .clone();
+        assert_eq!(
+            receipt
+                .merge_approval_verdict(&template_of(&receipt))
+                .ok()
+                .map(|verdict| verdict.id.as_str()),
+            Some(expected_person.as_str())
+        );
         let done = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
             .unwrap();
         assert_eq!(done.stage, "done");
         assert_eq!(done.loop_count("merge-done"), 1);
+    }
+
+    #[test]
+    fn a_merge_receipt_refuses_a_missing_or_wrong_mode_approval_and_a_second_receipt() {
+        let now = Utc::now();
+
+        // An `auto` run whose move into `merge` consumed a person's verdict
+        // rather than the reviewer's: no receipt can stand on it.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let workflows = store(dir.path());
+            let run = at_the_merge_proposal(&workflows, now);
+            workflows
+                .record_verdict(
+                    &run.id,
+                    Verdict::Advance,
+                    None,
+                    "a person's word on an auto run",
+                    &[],
+                    &[],
+                    "person",
+                    None,
+                    None,
+                    now,
+                )
+                .unwrap();
+            let merging = workflows
+                .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+                .unwrap();
+            let refused = workflows
+                .record_merge_receipt(
+                    &merging.id,
+                    "https://github.com/acme/zeron/pull/1",
+                    None,
+                    Some("gh pr merge"),
+                    Some("chat:t1"),
+                    now,
+                )
+                .unwrap_err();
+            assert!(refused.contains("auto"), "{refused}");
+            assert!(refused.contains("reviewer"), "{refused}");
+            assert!(
+                workflows
+                    .get(&merging.id)
+                    .unwrap()
+                    .publications
+                    .iter()
+                    .all(|row| row.step != PublicationStep::Merge),
+                "a refused receipt writes nothing"
+            );
+        }
+
+        // A clean auto run records once; a second receipt for the same visit is
+        // refused by name and changes nothing.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let workflows = store(dir.path());
+            let run = at_the_merge_proposal(&workflows, now);
+            let merging = workflows
+                .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+                .unwrap();
+            let first = record_merge(&workflows, &merging, now);
+            assert_eq!(
+                first
+                    .publications
+                    .iter()
+                    .filter(|row| row.step == PublicationStep::Merge)
+                    .count(),
+                1
+            );
+            let second = workflows
+                .record_merge_receipt(
+                    &merging.id,
+                    "https://github.com/acme/zeron/pull/1",
+                    None,
+                    Some("gh pr merge"),
+                    Some("chat:t1"),
+                    now,
+                )
+                .unwrap_err();
+            assert!(second.contains("already has a merge receipt"), "{second}");
+            assert_eq!(
+                workflows
+                    .get(&merging.id)
+                    .unwrap()
+                    .publications
+                    .iter()
+                    .filter(|row| row.step == PublicationStep::Merge)
+                    .count(),
+                1
+            );
+        }
+
+        // A run in its merge stage with no approval verdict on the entry move:
+        // no receipt without an approval.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let workflows = store(dir.path());
+            let (template, _) = parse_template(
+                "title: Merge Only\nentry: merge\nterminal: done\nstages: [merge, done]\n\
+                 contracts:\n  - stage: merge\n    produces: [merge-receipt]\n\
+                 transitions:\n  - from: merge\n    on: deliverables\n    to: done\n",
+                "merge-only",
+            )
+            .unwrap();
+            let mut bare = new_run("chat:bare-merge", "bare-merge");
+            bare.template = Some(template);
+            let bare = workflows.start(bare, now).unwrap();
+            let refused = workflows
+                .record_merge_receipt(
+                    &bare.id,
+                    "https://github.com/acme/zeron/pull/1",
+                    None,
+                    None,
+                    None,
+                    now,
+                )
+                .unwrap_err();
+            assert!(refused.contains("no approval verdict"), "{refused}");
+        }
     }
 
     #[test]
@@ -5068,6 +6220,12 @@ mod tests {
         let run = at_the_merge_proposal(&store, now);
         assert_eq!(run.stage, "merge-proposal");
         assert_eq!(template_of(&run).merge_mode, MergeMode::Auto);
+        let merging = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        assert_eq!(merging.stage, "merge");
+        let receipt = record_merge(&store, &merging, now);
+        assert_eq!(receipt.stage, "merge");
         let done = store
             .advance(&run.id, "done", Some("merge-done"), None, now)
             .unwrap();
@@ -5085,8 +6243,12 @@ mod tests {
         template.merge_mode = MergeMode::Auto;
         let run = at_the_merge_proposal_of(&store, template, now);
         // No person verdict: the reviewer's is what `auto` declared enough.
+        let merging = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        let receipt = record_merge(&store, &merging, now);
         let done = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&receipt.id, "done", Some("merge-done"), None, now)
             .unwrap();
         assert_eq!(done.stage, "done");
         assert!(done.verdicts.iter().all(|verdict| !verdict.is_person()));
@@ -5125,13 +6287,13 @@ mod tests {
         let run = reviewed(&store, &run, now);
         assert_eq!(run.stage, "merge-proposal");
         let refused = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
             .unwrap_err();
         assert!(refused.contains("confirm"), "{refused}");
         assert!(refused.contains("person"), "{refused}");
         assert!(
             store
-                .awaiting_person(&run.id, "done", Some("merge-done"))
+                .awaiting_person(&run.id, "merge", Some("merge-proposal-merge"))
                 .unwrap(),
             "the path's confirm wait is the person's gate"
         );
@@ -5149,8 +6311,12 @@ mod tests {
                 now,
             )
             .unwrap();
+        let merging = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        let receipt = record_merge(&store, &merging, now);
         let done = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&receipt.id, "done", Some("merge-done"), None, now)
             .unwrap();
         assert_eq!(done.stage, "done");
 
@@ -5179,12 +6345,16 @@ mod tests {
         let run = reviewed(&store, &run, now);
         assert!(
             !store
-                .awaiting_person(&run.id, "done", Some("merge-done"))
+                .awaiting_person(&run.id, "merge", Some("merge-proposal-merge"))
                 .unwrap()
         );
         assert_eq!(store.person_merge_pending(&run.id).unwrap(), None);
+        let merging = store
+            .advance(&run.id, "merge", Some("merge-proposal-merge"), None, now)
+            .unwrap();
+        let receipt = record_merge(&store, &merging, now);
         let done = store
-            .advance(&run.id, "done", Some("merge-done"), None, now)
+            .advance(&receipt.id, "done", Some("merge-done"), None, now)
             .unwrap();
         assert_eq!(done.stage, "done");
         assert!(done.verdicts.iter().all(|verdict| !verdict.is_person()));
@@ -5447,7 +6617,7 @@ transitions:
         assert_eq!(
             template.path("feature").map(|path| path.stages.clone()),
             Some(
-                ["triage", "implement", "review", "fix", "merge-proposal", "done"]
+                ["triage", "implement", "review", "fix", "merge-proposal", "merge", "done"]
                     .iter()
                     .map(|stage| stage.to_string())
                     .collect::<Vec<String>>()
@@ -5480,8 +6650,8 @@ transitions:
             "review-fix",
             "fix-review",
             "review-merge",
+            "merge-proposal-merge",
             "merge-done",
-            "review-done",
             "reproduce-root-cause",
             "root-cause-fix",
             "root-cause-done",
@@ -5537,10 +6707,10 @@ transitions:
         // code.
         assert_eq!(
             template.transitions.len(),
-            55,
+            56,
             "every stage's step is declared, routes included"
         );
-        assert_eq!(template.contracts.len(), 27);
+        assert_eq!(template.contracts.len(), 28);
         // Issue #419: the named outcomes are the routes a judgment may take,
         // and each one has a transition of its own.
         assert_eq!(
@@ -5577,7 +6747,7 @@ transitions:
             template
                 .outcome_transition("review", "trivial")
                 .map(|step| step.to.as_str()),
-            Some("done")
+            Some("merge")
         );
         assert_eq!(
             template
@@ -5689,6 +6859,7 @@ transitions:
         // without a test saying so.
         assert!(skill.contains("workflow_artifact"));
         assert!(skill.contains("workflow_verdict"));
+        assert!(skill.contains("workflow_wait"));
         // Issue #414: the procedure carries pstack's norms, and a rewrite that
         // drops one of them fails here rather than quietly narrowing the method.
         for norm in [
@@ -5764,12 +6935,12 @@ transitions:
         );
         assert_eq!(
             template.next_stages_on(Some("feature"), "review"),
-            ["done", "merge-proposal", "fix"],
+            ["merge", "merge-proposal", "fix"],
             "the trivial route, the standard route and the fix loop"
         );
         assert_eq!(
             template.next_stages_on(Some("visual-parity"), "review"),
-            ["done", "merge-proposal", "fix"]
+            ["merge", "merge-proposal", "fix"]
         );
         assert_eq!(
             template.next_stages_on(Some("why"), "triage"),
@@ -5817,7 +6988,7 @@ transitions:
                 .iter()
                 .map(|declared| declared.step)
                 .collect::<Vec<_>>(),
-            [PublishStep::Review, PublishStep::Merge]
+            [PublishStep::Review]
         );
         let mut confirming = template.clone();
         confirming.merge_mode = MergeMode::Confirm;
@@ -5973,7 +7144,7 @@ transitions:
         assert!(DEVELOPMENT_YAML.contains("paths:"));
         assert!(
             DEVELOPMENT_YAML.contains(
-                "stages: [triage, implement, review, fix, merge-proposal, done]"
+                "stages: [triage, implement, review, fix, merge-proposal, merge, done]"
             ),
             "the default route starts at triage and walks the change subgraph"
         );
@@ -5991,22 +7162,23 @@ transitions:
         // The shipped YAML names no `skill:`, so the procedure beside it is the
         // `<id>.md` default — the same rule a bot's own file follows.
         assert!(skill.is_none());
-        // A seed marker that names another engine is reported, not silently
-        // accepted: the file still loads (the person may have edited it), and
-        // the view says the engine's copy has moved.
+        // Issue #849: an unmodified seeded copy from an older engine has
+        // H_now == H_old != H_new: it is stale (auto-updatable), not locally
+        // modified.
         let dir = tempfile::tempdir().unwrap();
         let workflows = dir.path().join(WORKFLOWS_DIR);
         std::fs::create_dir_all(&workflows).unwrap();
-        std::fs::write(
-            workflows.join("development.yaml"),
-            seeded.replace(development_checksum(), "0ld"),
-        )
-        .unwrap();
+        let old_body = DEVELOPMENT_YAML.replace("    limit: 3", "    limit: 4");
+        let old_yaml = format!(
+            "{SEED_MARKER}{}\n{old_body}",
+            zeron_engine_hash(&old_body)
+        );
+        std::fs::write(workflows.join("development.yaml"), &old_yaml).unwrap();
         std::fs::write(workflows.join("development.md"), DEVELOPMENT_SKILL).unwrap();
         let library = TemplateLibrary::for_bot_home(dir.path());
         let entry = library.get("development").expect("the bot's copy");
         assert!(!entry.bundled);
-        assert_eq!(entry.seeded_from.as_deref(), Some("0ld"));
+        assert_eq!(entry.seeded_from.as_deref(), Some(zeron_engine_hash(&old_body).as_str()));
         assert_eq!(entry.skill.as_deref(), Some(DEVELOPMENT_SKILL));
         let listed = library.view();
         assert_eq!(listed["templates"][0]["bundled"], serde_json::json!(false));
@@ -6015,36 +7187,59 @@ transitions:
             serde_json::json!(true)
         );
         assert_eq!(
-            listed["templates"][0]["seededFrom"],
-            serde_json::json!("0ld")
+            listed["templates"][0]["updateAvailable"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            listed["templates"][0]["locallyModified"],
+            serde_json::json!(false)
         );
 
-        // Issue #578: the procedure carries its own marker, so a stale
-        // markdown is reported even when the template half has not moved.
-        let current_yaml = seeded_template_text();
-        std::fs::write(workflows.join("development.yaml"), &current_yaml).unwrap();
-        let current_md = seeded_skill_text();
+        // A marker naming another engine with a *current* body is already
+        // current under content hashes: the marker alone is not drift.
         std::fs::write(
-            workflows.join("development.md"),
-            current_md.replace(development_skill_checksum(), "0ld"),
+            workflows.join("development.yaml"),
+            seeded.replace(development_checksum(), "0ld"),
         )
         .unwrap();
+        let listed = TemplateLibrary::for_bot_home(dir.path()).view();
+        assert_eq!(listed["templates"][0]["staleSeeded"], serde_json::json!(false));
+        assert_eq!(listed["templates"][0]["locallyModified"], serde_json::json!(false));
+
+        // Issue #578/#849: the procedure carries its own hash marker, so a
+        // stale unmodified markdown is reported even when the template half
+        // has not moved.
+        std::fs::write(workflows.join("development.yaml"), seeded_template_text()).unwrap();
+        let old_skill = format!(
+            "{SEED_MARKER}{}\n{}",
+            zeron_engine_hash(&DEVELOPMENT_SKILL.replace("One procedure", "Old procedure")),
+            DEVELOPMENT_SKILL.replace("One procedure", "Old procedure")
+        );
+        std::fs::write(workflows.join("development.md"), &old_skill).unwrap();
         let library = TemplateLibrary::for_bot_home(dir.path());
         assert_eq!(
             library.get("development").unwrap().skill.as_deref(),
-            Some(DEVELOPMENT_SKILL),
+            Some(DEVELOPMENT_SKILL.replace("One procedure", "Old procedure").as_str()),
             "the marker is not part of the procedure a bot reads"
         );
         let listed = library.view();
         assert_eq!(
             listed["templates"][0]["skillSeededFrom"],
-            serde_json::json!("0ld")
+            serde_json::json!(zeron_engine_hash(&DEVELOPMENT_SKILL.replace("One procedure", "Old procedure")))
         );
         assert_eq!(
             listed["templates"][0]["staleSeeded"],
             serde_json::json!(true),
             "the procedure came from another engine: {listed}"
         );
+        assert_eq!(
+            listed["templates"][0]["locallyModified"],
+            serde_json::json!(false)
+        );
+    }
+
+    fn zeron_engine_hash(text: &str) -> String {
+        crate::seeded::content_hash(text)
     }
 
     /// Issue #420: the pair is seeded into a new home once, and a second seed —
@@ -6338,17 +7533,24 @@ transitions:
         let entry = after.get("development").expect("the bot's edited copy");
         assert!(!entry.bundled);
         assert_eq!(entry.template.loop_limit("review-fix"), Some(5));
-        // The seeded file still records the engine it came from, and the edit is
-        // not drift: `staleSeeded` reports the engine's own copy having moved,
-        // which is the one difference a reader cannot see from the home (ADR
-        // 0071 §4). An edit is exactly what a person would see by opening it.
+        // Issue #849: the edit is locally modified, not merely stale. Its
+        // marker still records the current bundled copy, so no update is
+        // available yet.
         assert_eq!(entry.seeded_from.as_deref(), Some(development_checksum()));
         assert_eq!(
             after.view()["templates"][0]["staleSeeded"],
             serde_json::json!(false)
         );
-        // An older seed that the person also edited is still stale: the engine's
-        // copy moved, and the edit does not hide that.
+        assert_eq!(
+            after.view()["templates"][0]["locallyModified"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            after.view()["templates"][0]["updateAvailable"],
+            serde_json::json!(false)
+        );
+        // An older seed that the person also edited: locally modified AND
+        // update available (the bundled copy moved), never plain stale.
         std::fs::write(
             &yaml,
             std::fs::read_to_string(&yaml)
@@ -6368,8 +7570,133 @@ transitions:
         );
         assert_eq!(
             older.view()["templates"][0]["staleSeeded"],
+            serde_json::json!(false)
+        );
+        assert_eq!(
+            older.view()["templates"][0]["locallyModified"],
             serde_json::json!(true)
         );
+        assert_eq!(
+            older.view()["templates"][0]["updateAvailable"],
+            serde_json::json!(true)
+        );
+    }
+
+    /// Issue #849: seeded workflows auto-update only when unmodified, never
+    /// overwrite a local edit, keep deleted files deleted, and leave unmarked
+    /// person files alone.
+    #[test]
+    fn the_seeded_workflow_state_matrix_auto_updates_only_unmodified_copies() {
+        // Unmodified old seed -> auto-updated body and marker.
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&workflows).unwrap();
+        let yaml = workflows.join("development.yaml");
+        let md = workflows.join("development.md");
+        let old_body = DEVELOPMENT_YAML.replace("    limit: 3", "    limit: 4");
+        let old_yaml = format!(
+            "{SEED_MARKER}{}\n{old_body}",
+            zeron_engine_hash(&old_body)
+        );
+        std::fs::write(&yaml, &old_yaml).unwrap();
+        std::fs::write(&md, seeded_skill_text()).unwrap();
+        let outcome = seed_development(dir.path()).unwrap();
+        assert_eq!(outcome.written, ["development.yaml"]);
+        assert_eq!(std::fs::read_to_string(&yaml).unwrap(), seeded_template_text());
+        assert_eq!(std::fs::read_to_string(&md).unwrap(), seeded_skill_text());
+        let listed = TemplateLibrary::for_bot_home(dir.path()).view();
+        assert_eq!(listed["templates"][0]["staleSeeded"], serde_json::json!(false));
+
+        // Locally modified old seed -> never overwritten, surfaced.
+        let edited = old_yaml.replace("    limit: 4", "    limit: 6");
+        std::fs::write(&yaml, &edited).unwrap();
+        let outcome = seed_development(dir.path()).unwrap();
+        assert!(outcome.written.is_empty(), "{outcome:?}");
+        assert_eq!(outcome.locally_modified, ["development.yaml"]);
+        assert_eq!(outcome.update_available, ["development.yaml"]);
+        assert_eq!(std::fs::read_to_string(&yaml).unwrap(), edited);
+        let listed = TemplateLibrary::for_bot_home(dir.path()).view();
+        assert_eq!(listed["templates"][0]["locallyModified"], serde_json::json!(true));
+        assert_eq!(listed["templates"][0]["updateAvailable"], serde_json::json!(true));
+        assert_eq!(listed["templates"][0]["staleSeeded"], serde_json::json!(false));
+
+        // Deleted files stay deleted (issue #80).
+        std::fs::remove_file(&yaml).unwrap();
+        std::fs::remove_file(&md).unwrap();
+        let outcome = seed_development(dir.path()).unwrap();
+        assert!(outcome.is_empty(), "{outcome:?}");
+        assert!(!yaml.exists());
+        assert!(!md.exists());
+
+        // A person's unmarked file is never touched, even on an unseeded home.
+        let own = tempfile::tempdir().unwrap();
+        let own_workflows = own.path().join(WORKFLOWS_DIR);
+        std::fs::create_dir_all(&own_workflows).unwrap();
+        let own_yaml = own_workflows.join("development.yaml");
+        let mine = "title: Ours\nentry: write\nterminal: release\nstages: [write, release]\n";
+        std::fs::write(&own_yaml, mine).unwrap();
+        let outcome = seed_development(own.path()).unwrap();
+        assert_eq!(outcome.person_owned, ["development.yaml"]);
+        assert_eq!(outcome.written, ["development.md"]);
+        assert_eq!(std::fs::read_to_string(&own_yaml).unwrap(), mine);
+    }
+
+    /// Issue #849: listing a locally modified pair gives a reviewable diff,
+    /// "Keep mine" silences it for exactly those hashes, and an explicit
+    /// Update overwrites with the bundled pair without resurrecting deletions.
+    #[test]
+    fn seeded_workflow_updates_report_keep_and_explicitly_update() {
+        let dir = tempfile::tempdir().unwrap();
+        seed_development(dir.path()).unwrap();
+        let yaml = dir.path().join(WORKFLOWS_DIR).join("development.yaml");
+        let old_body = DEVELOPMENT_YAML.replace("    limit: 3", "    limit: 4");
+        let edited = format!(
+            "{SEED_MARKER}{}\n{}",
+            zeron_engine_hash(&old_body),
+            old_body.replace("    limit: 4", "    limit: 6")
+        );
+        std::fs::write(&yaml, &edited).unwrap();
+
+        let updates = list_updates(dir.path(), "ada", "Ada");
+        let update = updates.first().expect("one locally modified update");
+        assert_eq!(update.bot_id, "ada");
+        assert_eq!(update.bot_name, "Ada");
+        assert_eq!(update.template_id, "development");
+        assert!(update.locally_modified);
+        assert!(update.update_available);
+        assert!(!update.kept);
+        assert_eq!(update.bundled_hash, bundled_pair_hash());
+        let file = update
+            .files
+            .iter()
+            .find(|file| file.kind == "template")
+            .expect("the template file");
+        assert!(file.diff.added > 0 || file.diff.removed > 0);
+        assert!(file.diff.lines.iter().any(|line| line.kind == "+" || line.kind == "-"));
+
+        keep_seeded_workflow(dir.path(), "development").unwrap();
+        let kept = list_updates(dir.path(), "ada", "Ada");
+        assert!(kept[0].kept, "kept for the current hashes");
+        // The local file is untouched.
+        assert_eq!(std::fs::read_to_string(&yaml).unwrap(), edited);
+
+        // A local edit changes the local hash, so the notice resurfaces.
+        let edited_again = edited.replace("    limit: 6", "    limit: 7");
+        std::fs::write(&yaml, &edited_again).unwrap();
+        assert!(!list_updates(dir.path(), "ada", "Ada")[0].kept);
+
+        // Explicit Update overwrites the locally modified file with the bundled
+        // pair and clears the kept stamp.
+        let updated = update_seeded_workflow(dir.path(), "development").unwrap();
+        assert_eq!(updated, ["development.yaml"]);
+        assert_eq!(std::fs::read_to_string(&yaml).unwrap(), seeded_template_text());
+        assert!(list_updates(dir.path(), "ada", "Ada").is_empty());
+        assert!(!dir.path().join(WORKFLOWS_DIR).join(SEED_KEPT_RECORD).exists());
+
+        // A deleted file stays deleted when Update runs.
+        std::fs::remove_file(&yaml).unwrap();
+        update_seeded_workflow(dir.path(), "development").unwrap();
+        assert!(!yaml.exists());
     }
 
     /// A bot's own workflow is a file in its home (issue #145): the stem is
@@ -6683,18 +8010,10 @@ transitions:
                 "        on_unavailable: sometimes\n",
             ),
         );
-        // `merge-pr` merges the pull request the run published (issue #377): a
-        // template that declares only the merge has nothing to merge.
+        // Issue #844: a template still declaring `merge-pr` is refused at load
+        // with the agent-merge replacement named, never silently ignored.
         file(
-            "merge-nowhere.yaml",
-            concat!(
-                "  - stage: draft\n",
-                "    produces: [draft-report]\n",
-                "    publishes: [merge-pr]\n",
-            ),
-        );
-        file(
-            "merging.yaml",
+            "merge-pr-legacy.yaml",
             concat!(
                 "  - stage: draft\n",
                 "    produces: [draft-report]\n",
@@ -6757,79 +8076,86 @@ transitions:
             .expect("the issue step after the entry stage");
         assert!(late.error.contains("publish-issue"), "{}", late.error);
         assert!(late.error.contains("entry stage"), "{}", late.error);
-        // The gate that acts on the person's decision is declared where the
-        // pull request it merges is published (issue #377).
-        let merging = library
-            .get("merging")
-            .unwrap_or_else(|| panic!("the merge step: {:?}", library.rejected()));
-        assert_eq!(
-            merging.template.publishes("review"),
-            [
-                PublishDeclaration::skip(PublishStep::Review),
-                PublishDeclaration::skip(PublishStep::Merge)
-            ]
-        );
-        assert_eq!(
-            merging.template.view()["contracts"][1]["publishes"],
-            serde_json::json!([
-                { "step": "post-review", "onUnavailable": "skip" },
-                { "step": "merge-pr", "onUnavailable": "skip" },
-            ])
-        );
-        let nowhere = library
-            .rejection("merge-nowhere")
-            .expect("the merge with nothing to merge");
+        // Issue #844: `merge-pr` is refused at load, naming the `merge` stage
+        // and `workflow_merge`, and the template is not offered.
+        let legacy = library
+            .rejection("merge-pr-legacy")
+            .expect("the legacy merge-pr template is refused");
+        assert!(legacy.error.contains("merge-pr"), "{}", legacy.error);
         assert!(
-            nowhere.error.contains("never publishes a pull request"),
-            "{}",
-            nowhere.error
+            legacy.error.contains("`merge` stage"),
+            "the migration names the stage: {}",
+            legacy.error
         );
-        assert!(nowhere.error.contains("publish-pr"), "{}", nowhere.error);
+        assert!(
+            legacy.error.contains("workflow_merge"),
+            "the migration names the receipt call: {}",
+            legacy.error
+        );
+        assert!(library.get("merge-pr-legacy").is_none());
     }
 
-    /// The bundled `development` merges on the person's approval (issue #377):
-    /// `merge-proposal` declares `merge-pr` after its `post-review`, and the
-    /// policy is `skip` so a run with no pull request still finishes. `review`
-    /// declares the same pair for the `tiny` path's terminal advance (issue
-    /// #648), where `review` is the last gate.
+    /// Issue #844: the bundled `development` has a dedicated `merge` stage
+    /// whose deliverable is the verified `merge-receipt`, and no stage declares
+    /// `merge-pr` any more.
     #[test]
-    fn the_bundled_development_merges_the_pull_request_the_person_approved() {
+    fn the_bundled_development_has_a_merge_stage_and_no_merge_pr_step() {
         let template = development_template();
         assert_eq!(
             template.publishes("merge-proposal"),
-            [
-                PublishDeclaration::skip(PublishStep::Review),
-                PublishDeclaration::skip(PublishStep::Merge)
-            ]
+            [PublishDeclaration::skip(PublishStep::Review)]
         );
         assert_eq!(
             template.publishes("review"),
-            [
-                PublishDeclaration::skip(PublishStep::Review),
-                PublishDeclaration::skip(PublishStep::Merge)
-            ]
+            [PublishDeclaration::skip(PublishStep::Review)]
         );
-        // `review` merges only on the move that finishes a `tiny` run, never on
-        // the `feature` advance to `merge-proposal` or a loop-back.
-        assert!(template.publishes_on(PublishStep::Merge, TransitionOn::Advance, "done"));
-        assert!(!template.publishes_on(
-            PublishStep::Merge,
-            TransitionOn::Advance,
-            "merge-proposal"
-        ));
-        assert!(!template.publishes_on(PublishStep::Merge, TransitionOn::LoopBack, "fix"));
-        // No other stage merges: one that did would merge before anyone
-        // approved the work.
-        for stage in ["implement", "fix", "done"] {
+        assert_eq!(template.produces("merge"), ["merge-receipt"]);
+        assert!(template.is_merge_stage("merge"));
+        assert_eq!(template.role_of("merge"), Some("implementer"));
+        assert!(!template.is_judged("merge"));
+        assert!(template.publishes("merge").is_empty());
+        for contract in &template.contracts {
             assert!(
-                !template
-                    .publishes(stage)
+                !contract
+                    .publishes
                     .iter()
-                    .any(|declared| declared.step == PublishStep::Merge),
-                "`{stage}` declares a merge: {template:?}"
+                    .any(|declared| declared.step.as_str() == "merge-pr"),
+                "stage `{}` still declares merge-pr",
+                contract.stage
             );
         }
-        // The contract's exported view names it, so a reader sees the gate.
+        assert_eq!(
+            template
+                .outcome_transition("review", "trivial")
+                .map(|step| (step.to.as_str(), step.edge.as_deref())),
+            Some(("merge", Some("review-merge"))),
+            "a trivial diff enters the merge stage, not done directly"
+        );
+        assert_eq!(
+            template
+                .transition_on_path("merge-proposal", TransitionOn::Advance, Some("feature"))
+                .map(|step| (step.to.as_str(), step.edge.as_deref())),
+            Some(("merge", Some("merge-proposal-merge")))
+        );
+        assert_eq!(
+            template
+                .transition_on_path("merge", TransitionOn::Deliverables, Some("feature"))
+                .map(|step| (step.to.as_str(), step.edge.as_deref())),
+            Some(("done", Some("merge-done")))
+        );
+        // Every change path routes through merge; the conclusion paths do not.
+        for path in ["feature", "bug-fix", "perf", "refactoring", "swarm-race", "spec", "eval", "visual-parity"] {
+            assert!(
+                template.path_includes(Some(path), "merge"),
+                "path `{path}` must include merge"
+            );
+        }
+        for path in ["why", "prototype"] {
+            assert!(
+                !template.path_includes(Some(path), "merge"),
+                "conclusion path `{path}` must not include merge"
+            );
+        }
         let view = template.view();
         let proposal = view["contracts"]
             .as_array()
@@ -6839,10 +8165,7 @@ transitions:
             .expect("the proposal's contract");
         assert_eq!(
             proposal["publishes"],
-            serde_json::json!([
-                { "step": "post-review", "onUnavailable": "skip" },
-                { "step": "merge-pr", "onUnavailable": "skip" },
-            ])
+            serde_json::json!([{ "step": "post-review", "onUnavailable": "skip" }])
         );
     }
 
