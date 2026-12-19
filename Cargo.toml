@@ -42,7 +42,7 @@ members = [
 exclude = ["crates/desktop/helper"]
 
 [workspace.package]
-version = "0.3.23"
+version = "0.3.24"
 edition = "2024"
 license = "MIT"
 publish = false
