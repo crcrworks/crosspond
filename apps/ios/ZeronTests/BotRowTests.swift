@@ -216,6 +216,25 @@ final class BotRowTests: XCTestCase {
         XCTAssertEqual(BotChildRowVM.shownWhenCollapsed, 5)
     }
 
+    /// The branch's foot row follows Desktop's pager (issue #835): folded it
+    /// counts the rest, opened it offers "Show less", and a branch that
+    /// fits has neither.
+    func testBotBranchPagerFoldsAndCloses() {
+        XCTAssertEqual(BotChildRowVM.pager(childCount: 5, expanded: false), .none)
+        XCTAssertEqual(BotChildRowVM.pager(childCount: 5, expanded: true), .none)
+        XCTAssertEqual(BotChildRowVM.pager(childCount: 8, expanded: false), .more(count: 3))
+        XCTAssertEqual(BotChildRowVM.pager(childCount: 8, expanded: true), .less)
+    }
+
+    /// "Show less" is the foot row's own wording and stop (Desktop's
+    /// `ds.sidebar.show_less`, issue #835).
+    func testBotShowLessRowSaysShowLess() {
+        let cell = BotMoreCell(frame: CGRect(x: 0, y: 0, width: 390, height: BotMoreCell.height))
+        cell.configureShowLess(botId: "bot_1")
+        XCTAssertEqual(cell.accessibilityLabel, "Show less")
+        XCTAssertEqual(cell.accessibilityIdentifier, "bot-less-bot_1")
+    }
+
     /// A child row carries its own state and counts, not the bot's. Unread
     /// messages and running subagents are separate pills, not the attention
     /// badge (issue #692 / #781).
@@ -351,12 +370,24 @@ final class BotRowTests: XCTestCase {
         )
     }
 
-    /// Archiving an empty chat does not retire it from reuse, as on desktop
-    /// (`chats_of` includes archived chats even though the ladder hides them).
-    func testArchivedEmptyChatIsStillReused() {
-        let chats = [chat("chat_archived_empty", userChat: true, archived: true, created: 5, empty: true)]
+    /// An archived empty chat is not reused (issue #863): like the desktop
+    /// `empty_chat`, archiving it retires it from reuse, so `+` makes a new
+    /// chat instead of pulling the archived one back up.
+    func testArchivedEmptyChatIsNotReused() {
+        let chats = [
+            chat("chat_archived_empty", userChat: true, archived: true, created: 20, empty: true),
+            chat("chat_live_empty", userChat: true, created: 10, empty: true),
+        ]
         let empty = BotRows.newestEmptyChat(botId: "bot_1", deviceId: "dev_1", chats: chats)
-        XCTAssertEqual(empty?.id, "chat_archived_empty")
+        XCTAssertEqual(empty?.id, "chat_live_empty", "a live empty chat is reused, never the archived one")
+        XCTAssertNil(
+            BotRows.newestEmptyChat(
+                botId: "bot_1",
+                deviceId: "dev_1",
+                chats: [chat("chat_archived_empty", userChat: true, archived: true, created: 5, empty: true)]
+            ),
+            "an archived empty chat alone is not reused"
+        )
         XCTAssertTrue(BotRows.row(input(), chats: chats).children.isEmpty)
     }
 

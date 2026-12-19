@@ -418,6 +418,29 @@ test("the Dashboard's `+` and the sidebar's make one chat between them", functio
 	expect(app:error()).to_be(nil)
 end)
 
+test("an empty chat a bot opened counts in Conversations, a person's empty one does not (issue #894)", function()
+	local app = dashboard(open())
+	local function chats_num(): any
+		return app:tree("#bot-dashboard-kpi-chats-num")
+	end
+	-- (Umi's two chats, as the KPI counts them.)
+	expect(chats_num():find("2", 1, true) ~= nil).to_be(true)
+	-- (A bot opened this one (`new_bot_conversation`, `created_by_chat`
+	-- stamped): `visible_chats_of` counts it even with nothing said in it
+	-- yet, so the person can find the conversation the bot told them
+	-- about — in Conversations and in the count alike.)
+	app:command("fixture.bot_opened_empty_chat")
+	app:frames(30)
+	expect(chats_num():find("3", 1, true) ~= nil).to_be(true)
+	-- (The person's own empty chat — made by `+`, no opener — still takes
+	-- no row until its first message (issue #672): the count holds.)
+	app:command("fixture.bot_empty_chat")
+	app:frames(30)
+	expect(chats_num():find("3", 1, true) ~= nil).to_be(true)
+	expect(app:has("#bot-dashboard-chat-bot-umi-empty")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a `+` never reuses another device's empty chat (issue #605)", function()
 	local app = open()
 	-- (The Settings shape: one bot id on two devices. Umi's chats here are
@@ -442,16 +465,17 @@ test("a `+` never reuses another device's empty chat (issue #605)", function()
 	expect(app:error()).to_be(nil)
 end)
 
-test("a `+` still reuses this device's own archived empty chat (issue #605)", function()
-	local app = open()
+test("the Dashboard's `+` does not reuse an archived empty chat, and makes a fresh one (issue #863)", function()
+	local app = dashboard(open())
+	-- (The sidebar's `+` and the Dashboard's share one reuse rule
+	-- (`bot_sections.empty_chat`): an archived empty chat is not reused by
+	-- either, so both make a new chat instead of reopening it.)
 	app:command("fixture.bot_own_archived_empty_chat")
 	app:frames(30)
-	app:click("#bot-new-chat-umi")
+	app:click("#bot-dashboard-new-chat")
 	app:frames(30)
-	-- (Pinned behavior: an empty chat on the bot row's own device is reused
-	-- archived or not — only another device's chat is refused.)
-	expect(app:state("fixture_open_chat")).to_be("bot-umi-own-archived-empty")
-	expect(app:state("calls") ~= nil and (app:state("calls") :: string):find("new_bot_chat", 1, true) ~= nil).to_be(false)
+	expect(app:state("calls")).to_contain("new_bot_chat:umi")
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
 	expect(app:error()).to_be(nil)
 end)
 

@@ -1844,6 +1844,7 @@ mod tests {
                 state: ChangeRequestState::Open,
                 base_ref: "main".into(),
                 head_ref: "zeron/thread-pr".into(),
+                head_ref_oid: String::new(),
                 signals: Some(ChangeRequestSignals {
                     review_decision: ChangeRequestReviewDecision::ReviewRequired,
                     review_requested_of_viewer: Some(false),

@@ -9,6 +9,9 @@
 - Amends: [0021](0021-lightweight-workflows.md) §2/§4 (the template's contracts,
   what `advance` validates), [0058](0058-a-workflow-says-who-says-done.md) (the
   reviewer's verdict is now also written to the forge)
+- Amended by: [0090](0090-the-agent-merges-and-the-engine-verifies-the-receipt.md)
+  (issue #844) — forge steps are evidence publication only; merge execution
+  moved to the agent's `merge` stage and `merge-pr` is refused at load
 - Builds on: [#295](https://github.com/crcrworks/crosspond/issues/295) (the
   dogfooding program: the agreed direction is "publish steps in YAML, engine
   executes with provenance; the reviewer's path to the forge is a structural

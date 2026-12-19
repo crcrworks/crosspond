@@ -281,7 +281,7 @@ local model = {
 		{ id = "borealis", name = "Borealis", device = "box", path = "/srv/borealis", git = true },
 	},
 	chats = {
-		{ id = "a1", title = "Fix the build", project = "atlas", device = "mac", branch = "fix/build", status = "working", updated = NOW - 60, created = NOW - 2 * HOUR, agent = "claude" },
+		{ id = "a1", title = "Fix the build", summary = "Repairs the failing build and explains the fix.", project = "atlas", device = "mac", branch = "fix/build", status = "working", updated = NOW - 60, created = NOW - 2 * HOUR, agent = "claude" },
 		{ id = "a2", title = "Write the docs", project = "atlas", device = "mac", branch = "docs", updated = NOW - HOUR, created = NOW - 3 * HOUR, agent = "openai", harness = "codex", harness_session = "th 7/a" },
 		{ id = "a3", title = "Tidy the tests", project = "atlas", device = "mac", updated = NOW - 2 * HOUR, created = NOW - 5 * HOUR, agent = "claude" },
 		{ id = "b1", title = "Ship the release", project = "borealis", device = "box", status = "input", updated = NOW - 3 * HOUR, created = NOW - 6 * HOUR, agent = "claude" },
@@ -1159,6 +1159,32 @@ ui.command {
 		publish()
 	end,
 }
+-- An empty chat a bot opened (`new_bot_conversation`: `createdByChatId`
+-- stamped, nothing said in it yet) under Umi (issue #894): unlike a
+-- person's empty `+` chat, it takes a row in the sidebar and the
+-- Dashboard's Conversations, so the person can find what the bot opened.
+ui.command {
+	id = "fixture.bot_opened_empty_chat",
+	title = "Fixture: a bot with an empty chat it opened",
+	run = function()
+		if not find("bot-umi-opened") then
+			table.insert(model.chats, {
+				id = "bot-umi-opened",
+				title = "Umi opened",
+				project = "atlas",
+				device = "mac",
+				updated = NOW,
+				created = NOW,
+				agent = "claude",
+				bot = "umi",
+				bot_kind = "chat",
+				empty = true,
+				created_by_chat = "bot-umi",
+			})
+		end
+		publish()
+	end,
+}
 -- A draft put away in Umi's empty chat (issue #800): typed there, then
 -- left for another chat, as the composer's drafts are kept
 -- (screens/chat/shared's `show`): the `+` on Umi's row would reopen that
@@ -1223,9 +1249,9 @@ ui.command {
 		publish()
 	end,
 }
--- This device's own empty, archived chat under Umi (issue #605): the pinned
--- behavior is that `+` still reopens it — it is this device's chat, and
--- archiving an empty one does not retire it from reuse.
+-- This device's own empty, archived chat under Umi (issue #605): an archived
+-- empty chat is not reused by `+` (issue #863) — archiving one retires it, so
+-- a `+` makes a new chat rather than pulling the archived one back up.
 ui.command {
 	id = "fixture.bot_own_archived_empty_chat",
 	title = "Fixture: a bot with its own device's empty archived chat",

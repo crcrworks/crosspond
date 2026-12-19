@@ -2991,6 +2991,29 @@
       "description": "任务可以遵循的流程：模板及其阶段声明的角色。Workflow 既不拥有子机器人，也不拥有模型——这些由每个机器人在自己的设置里绑定。",
       "terms": "workflow workflows 模板 流程 角色 阶段",
       "ownership": "这里只有模板和角色名。子机器人是工具，由每个机器人绑定；模型也在每个机器人上设置。",
+      "updates": {
+        "section": "更新",
+        "terms": "更新 本地修改 内置 workflow",
+        "description": "本地编辑过且内置版本已更新的已播种 workflow。在你选择 Update 之前不会覆盖任何文件。",
+        "notice_title": "{name} 有 workflow 更新",
+        "notice_body": "本地编辑过的 workflow 有较新的内置版本。",
+        "title": "{name} · {bot}",
+        "body": "你保存的副本与较新的内置 workflow 不同。请查看差异，然后选择更新为内置副本或保留你的副本。",
+        "review": "查看",
+        "update": "更新",
+        "keep": "保留我的",
+        "kept_body": "在你的副本或内置 workflow 再次变化前，保留你的本地副本。",
+        "modified_body": "你的本地副本已编辑；内置版本尚未变化。",
+        "badge": "本地已修改",
+        "file_locally_modified": "你编辑的副本",
+        "file_update_available": "内置变更",
+        "file_diff": "+{added} −{removed}",
+        "more_lines": "还有 {count} 行变更",
+        "updated": "已为 {bot} 更新 {name}",
+        "update_failed": "未能更新 {name}",
+        "kept": "已为 {bot} 保留 {name}",
+        "keep_failed": "未能保留 {name}"
+      },
       "templates": {
         "title": "模板",
         "description": "任务经过哪些阶段，以及每个阶段交付什么。模板来自引擎或机器人主目录。",
@@ -3000,6 +3023,7 @@
         "roles": "角色：{roles}",
         "no_roles": "没有声明角色",
         "bundled": "内置",
+        "locally_modified": "本地已修改",
         "rejected_title": "无法加载的文件"
       },
       "roles": {

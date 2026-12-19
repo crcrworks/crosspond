@@ -8,9 +8,9 @@
 //! - `devices`: LoroMap keyed by deviceId → row map {id, name, platform, lastSeenAt}
 //! - `spaces`: LoroMap keyed by spaceId → row map {id, deviceId, path, name?,
 //!   gitDetected, gitCheckedAt?, checkoutId?, repositoryId?, createdAt}
-//! - `chats`: LoroMap keyed by chatId → row map {id, deviceId, title?, archived, cwd?,
-//!   branch?, checkoutId?, config?(json), lastMessagePreview?, lastMessageAt?, createdAt,
-//!   harnessSessionId?, harnessSessionCwd?, spaceId?, lastSeenAt?}
+//! - `chats`: LoroMap keyed by chatId → row map {id, deviceId, title?, summary?, archived,
+//!   cwd?, branch?, checkoutId?, config?(json), lastMessagePreview?, lastMessageAt?,
+//!   createdAt, harnessSessionId?, harnessSessionCwd?, spaceId?, lastSeenAt?}
 //! - `sessions`: LoroMap keyed by chatId → row map {chatId, deviceId, status, startedAt?,
 //!   updatedAt}
 //! - `meta`: LoroMap {schemaVersion} — in-band detection for future destructive changes
@@ -263,6 +263,7 @@ impl WorkspaceDoc {
         row.insert("id", chat.id.as_str())?;
         row.insert("deviceId", chat.device_id.as_str())?;
         set_opt_str(&row, "title", chat.title.as_deref())?;
+        set_opt_str(&row, "summary", chat.summary.as_deref())?;
         row.insert("archived", chat.archived)?;
         set_opt_str(&row, "cwd", chat.cwd.as_deref())?;
         set_opt_str(&row, "branch", chat.branch.as_deref())?;
@@ -377,6 +378,21 @@ impl WorkspaceDoc {
             return Ok(false);
         };
         row.insert("title", title)?;
+        self.doc.commit();
+        Ok(true)
+    }
+
+    /// LWW short chat summary (issue #796) set by the auto-titler. `None`
+    /// clears it. `false` when no such row.
+    pub fn set_chat_summary(
+        &self,
+        chat_id: &str,
+        summary: Option<&str>,
+    ) -> Result<bool, DocError> {
+        let Some(row) = self.existing_row("chats", chat_id) else {
+            return Ok(false);
+        };
+        set_opt_str(&row, "summary", summary)?;
         self.doc.commit();
         Ok(true)
     }
@@ -805,6 +821,9 @@ pub(crate) struct RawChat {
     device_id: String,
     #[serde(default)]
     title: Option<String>,
+    /// Short chat summary written by the auto-titler (issue #796).
+    #[serde(default)]
+    summary: Option<String>,
     #[serde(default)]
     archived: bool,
     #[serde(default)]
@@ -1141,6 +1160,7 @@ impl From<RawChat> for Chat {
             id: raw.id,
             device_id: raw.device_id,
             title: raw.title,
+            summary: raw.summary,
             archived: raw.archived,
             cwd: raw.cwd,
             branch: raw.branch,
@@ -1287,6 +1307,7 @@ mod tests {
             id: id.into(),
             device_id: device_id.into(),
             title: Some("First chat".into()),
+            summary: None,
             archived: false,
             cwd: Some("/tmp/repo".into()),
             branch: Some("main".into()),
@@ -1473,12 +1494,14 @@ mod tests {
         // Upsert refreshes in place — no duplicate rows, cleared options removed.
         let mut updated = chat("chat-1", "dev-a");
         updated.title = None;
+        updated.summary = Some("A short summary.".into());
         updated.last_message_preview = Some("hello".into());
         updated.last_message_at = Some(ts(9_000));
         ws.upsert_chat(&updated).unwrap();
         let chats = ws.read_chats().unwrap();
         assert_eq!(chats.len(), 1);
         assert_eq!(chats[0].title, None);
+        assert_eq!(chats[0].summary.as_deref(), Some("A short summary."));
         assert_eq!(chats[0].last_message_preview.as_deref(), Some("hello"));
     }
 
@@ -1507,15 +1530,18 @@ mod tests {
             ws.set_chat_last_message("chat-1", "preview text", ts(5_000))
                 .unwrap()
         );
+        assert!(ws.set_chat_summary("chat-1", Some("Short summary")).unwrap());
         assert!(ws.rename_device("dev-a", "workstation").unwrap());
         assert!(ws.set_device_last_seen("dev-a", ts(6_000)).unwrap());
         // Unknown rows report false, never invent rows.
         assert!(!ws.rename_chat("nope", "x").unwrap());
         assert!(!ws.set_chat_archived("nope", true).unwrap());
+        assert!(!ws.set_chat_summary("nope", Some("x")).unwrap());
         assert!(!ws.rename_device("nope", "x").unwrap());
 
         let chat = ws.chat("chat-1").unwrap().unwrap();
         assert_eq!(chat.title.as_deref(), Some("Renamed"));
+        assert_eq!(chat.summary.as_deref(), Some("Short summary"));
         assert!(chat.archived);
         assert_eq!(chat.last_message_preview.as_deref(), Some("preview text"));
         assert_eq!(chat.last_message_at, Some(ts(5_000)));
