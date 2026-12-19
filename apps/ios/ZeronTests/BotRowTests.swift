@@ -158,10 +158,11 @@ final class BotRowTests: XCTestCase {
 
     // MARK: Tree (issue #227)
 
-    /// A bot's user-facing chats hang under its row, the main conversation
-    /// first, then the additional ones; a thread it started is never a row,
-    /// nor an ordinary chat or another bot's (issue #227, #651).
-    func testUserChatsHangUnderTheirBotWithTheMainConversationFirst() {
+    /// A bot's user-facing chats hang under its row in update order only — the
+    /// main conversation is not pinned first, matching the desktop bot branch;
+    /// a thread it started is never a row, nor an ordinary chat or another
+    /// bot's (issue #227, #651).
+    func testUserChatsHangUnderTheirBotInUpdateOrder() {
         let chats = [
             chat("chat_main", userChat: true, main: true),
             chat("chat_second", userChat: true, activity: BotActivity(lastActivity: 10)),
@@ -170,7 +171,7 @@ final class BotRowTests: XCTestCase {
             chat("chat_other_bot", bot: "bot_2", userChat: true),
         ]
         let row = BotRows.row(input(), chats: chats)
-        XCTAssertEqual(row.children.map(\.id), ["chat_main", "chat_second"])
+        XCTAssertEqual(row.children.map(\.id), ["chat_second", "chat_main"])
     }
 
     /// The main conversation is a child row even when only its classification

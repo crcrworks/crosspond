@@ -355,6 +355,17 @@ fn merge_replica_rows<T>(
     Ok(rows)
 }
 
+/// Bots keep the registry read's order — creation time, then id — after a
+/// replica merge, which sorts every kind by id alone. Bots not named in the
+/// shared manual order fall back in this order on every client.
+fn sort_bots_by_creation(bots: &mut [Bot]) {
+    bots.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
 /// The registry replica a store holds: its whole snapshot plus the row
 /// deltas saved on it. `None` when the store has no registry.
 pub(crate) fn load_registry(
@@ -1204,13 +1215,19 @@ impl WorkspaceHost {
     /// the list; each device sees only its own.
     pub fn read_bots(&self) -> Result<Vec<Bot>, EngineError> {
         let local = self.read(|doc| doc.read_bots())?;
-        self.merge_peer_rows(local, |bot| bot.id.clone(), |doc| {
-            Ok(doc
-                .read_bots()?
-                .into_iter()
-                .filter(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID)
-                .collect())
-        })
+        let mut bots = self.merge_peer_rows(
+            local,
+            |bot| bot.id.clone(),
+            |doc| {
+                Ok(doc
+                    .read_bots()?
+                    .into_iter()
+                    .filter(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID)
+                    .collect())
+            },
+        )?;
+        sort_bots_by_creation(&mut bots);
+        Ok(bots)
     }
 
     /// One bot row as currently known (overlay view), or a peer's row. Another
@@ -2697,13 +2714,20 @@ impl WorkspaceHostInner {
         });
         let bots = changed(|v| v.bots).then(|| {
             let local = doc.read_bots()?;
-            merge_replica_rows(local, &replicas, |bot| bot.id.clone(), |doc| {
-                Ok(doc
-                    .read_bots()?
-                    .into_iter()
-                    .filter(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID)
-                    .collect())
-            })
+            let mut bots = merge_replica_rows(
+                local,
+                &replicas,
+                |bot| bot.id.clone(),
+                |doc| {
+                    Ok(doc
+                        .read_bots()?
+                        .into_iter()
+                        .filter(|bot| bot.id != zeron_proto::SETTINGS_BOT_ID)
+                        .collect())
+                },
+            )?;
+            sort_bots_by_creation(&mut bots);
+            Ok::<_, EngineError>(bots)
         });
         // Pins reconcile against the chats as they read now: just read, or
         // (unchanged) as last published.
@@ -4015,6 +4039,72 @@ mod tests {
             host.watch_spaces().borrow()[0].name.as_deref(),
             Some("Renamed")
         );
+    }
+
+    #[tokio::test]
+    async fn bots_read_and_publish_in_creation_order_with_id_tiebreak() {
+        use super::*;
+        use chrono::TimeZone;
+
+        let dir = tempfile::tempdir().unwrap();
+        let host = WorkspaceHost::open(
+            Arc::new(DocsStore::open(dir.path()).unwrap()),
+            WorkspaceHostConfig {
+                device_id: "test-device".into(),
+                device_name: "Test device".into(),
+                platform: "macos".into(),
+                org_id: "test-org".into(),
+                user_id: "test-user".into(),
+                edge: None,
+                local_only: false,
+                local_workspace: false,
+            },
+        )
+        .unwrap();
+        let mut watched = host.watch_bots();
+        let bot = |id: &str, day: u32| Bot {
+            id: id.into(),
+            name: id.into(),
+            device_id: "test-device".into(),
+            home: None,
+            backend: zeron_proto::BotBinding {
+                harness: HarnessId::Mock,
+                model: None,
+                reasoning: None,
+            },
+            conversation_chat_id: None,
+            projects: Vec::new(),
+            skills: Vec::new(),
+            mcp_servers: Vec::new(),
+            thread_limits: Default::default(),
+            threads: Default::default(),
+            send_mode: None,
+            tool_profile: Default::default(),
+            created_at: chrono::Utc.with_ymd_and_hms(2026, 1, day, 0, 0, 0).unwrap(),
+            updated_at: None,
+            archived_at: None,
+        };
+        // Id order (a-late, a-early, m-mid, z-early) differs from creation
+        // order; a-early and z-early share a day so the id tiebreak shows.
+        for (id, day) in [("a-late", 3), ("z-early", 1), ("m-mid", 2), ("a-early", 1)] {
+            host.upsert_bot(&bot(id, day)).unwrap();
+        }
+
+        let read: Vec<String> = host
+            .read_bots()
+            .unwrap()
+            .into_iter()
+            .map(|bot| bot.id)
+            .collect();
+        assert_eq!(read, ["a-early", "z-early", "m-mid", "a-late"]);
+
+        host.inner.publish();
+        let published: Vec<String> = watched
+            .borrow_and_update()
+            .iter()
+            .map(|bot| bot.id.clone())
+            .collect();
+        assert_eq!(published, read, "WatchBots and read_bots agree");
     }
 
     #[tokio::test]

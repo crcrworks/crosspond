@@ -1119,11 +1119,12 @@ pub(crate) fn derive(
 
     let bot_rank: HashMap<&str, usize> = prefs
         .map(|p| {
-            p.bot_order
-                .iter()
-                .enumerate()
-                .map(|(i, id)| (id.as_str(), i))
-                .collect()
+            let mut rank = HashMap::new();
+            for (i, id) in p.bot_order.iter().enumerate() {
+                // First mention wins, as the desktop sidebar's rank table does.
+                rank.entry(id.as_str()).or_insert(i);
+            }
+            rank
         })
         .unwrap_or_default();
     let rank = |id: &str| bot_rank.get(id).copied().unwrap_or(usize::MAX);
@@ -1385,6 +1386,46 @@ mod tests {
         );
         let ids: Vec<&str> = snapshot.bots.iter().map(|bot| bot.id.as_str()).collect();
         assert_eq!(ids, ["cy", "ada", "bo"]);
+    }
+
+    #[test]
+    fn duplicate_bot_order_entries_keep_the_first_rank() {
+        let state: WorkspaceState = serde_json::from_value(serde_json::json!({
+            "devices": [],
+            "spaces": [],
+            "bots": [
+                {"id": "ada", "name": "Ada", "deviceId": "mac",
+                 "backend": {"harness": "claude-code"},
+                 "createdAt": "2026-11-01T00:00:00Z"},
+                {"id": "bo", "name": "Bo", "deviceId": "mac",
+                 "backend": {"harness": "claude-code"},
+                 "createdAt": "2026-11-02T00:00:00Z"}
+            ],
+            "chats": [],
+            "sessions": []
+        }))
+        .unwrap();
+        let prefs = SidebarPreferences {
+            pinned_session_ids: vec![],
+            sections: vec![],
+            bot_order: vec!["bo".into(), "ada".into(), "bo".into()],
+        };
+        let presence = HashMap::new();
+        let snapshot = derive(
+            &state,
+            Some(&prefs),
+            &DeriveContext {
+                self_device_id: "phone",
+                now: Utc::now(),
+                presence: &presence,
+                change_requests: &[],
+                send_states: &HashMap::new(),
+                synced: true,
+                previous: None,
+            },
+        );
+        let ids: Vec<&str> = snapshot.bots.iter().map(|bot| bot.id.as_str()).collect();
+        assert_eq!(ids, ["bo", "ada"]);
     }
 
     #[test]
