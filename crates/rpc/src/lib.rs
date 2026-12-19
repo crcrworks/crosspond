@@ -1890,6 +1890,18 @@ pub fn peer_allowed(method: &str, params: &serde_json::Value) -> bool {
             // transfer escort) land on the chat's host device.
             | methods::UPLOAD_CHUNK
             | methods::UPLOAD_COMMIT
+            // Plugin delivery and calls between a person's devices: service
+            // calls, service events/messages, agent ops and key-revocation
+            // notices. The receiving host still verifies the plugin, author,
+            // version and its own allow decision.
+            | methods::PLUGIN_DELIVER
+            | methods::SERVE_PLUGIN_CALL
+            | methods::SERVE_PLUGIN_AGENTS
+            | methods::CHECK_PLUGIN_KEY
+            // A device's app asking the peer to start its own update; the
+            // target device still runs its own updater and refuses if it has
+            // none.
+            | methods::APPLY_UPDATE
     )
 }
 

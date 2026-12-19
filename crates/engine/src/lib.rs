@@ -1232,6 +1232,7 @@ impl EngineCore {
     /// [`Self::set_links`].
     pub fn set_peer_links(&self, links: Arc<peer_links::PeerLinks>) {
         self.doc_host.set_peer_links(links.clone());
+        self.plugins.set_peer_links(links.clone());
         *self
             .peer_links
             .lock()
