@@ -884,6 +884,7 @@ pub(crate) fn seed(
                     state,
                     base_ref: "main".into(),
                     head_ref: source.branch.clone(),
+                    head_ref_oid: String::new(),
                     signals: None,
                 }),
                 updated_at: Utc::now(),

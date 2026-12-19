@@ -31,14 +31,17 @@ use zeron_proto::bot_thread::{BotThread, BotThreadStatus, BotThreadWorkspace};
 use zeron_proto::task::TaskThread;
 use zeron_proto::workflow::{
     ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishDeclaration, PublishStep,
-    REVIEWER_ROLE, Verdict, WorkflowChild, WorkflowFanOut, WorkflowPublication, WorkflowRun,
-    WorkflowScore, WorkflowTemplate, WorkflowThread,
+    REVIEWER_ROLE, WaitKind, WaitSubject, Verdict, WorkflowChild, WorkflowFanOut,
+    WorkflowPublication, WorkflowRun, WorkflowScore, WorkflowTemplate, WorkflowThread,
+    WorkflowWait,
 };
 use zeron_rpc::{RpcError, RpcReply};
 
 use crate::workflow_publish::PublishRequest;
 
-use crate::workflows::{self, NewChildSlot, NewRun, TemplateLibrary, TransitionOn, WorkflowStore};
+use crate::workflows::{
+    self, NewChildSlot, NewRun, NewWait, TemplateLibrary, TransitionOn, WorkflowStore,
+};
 
 use super::EngineRpc;
 
@@ -238,6 +241,362 @@ impl EngineRpc {
             }
             None => RpcReply::value(&json!({ "run": null })),
         }
+    }
+
+    /// `WorkflowWait {action, run? | task? | chatId?, kind?, reason?, expect?,
+    /// branch?, url?, head_oid?, source?, filters?, at?, expiresInSecs?,
+    /// wait?}` — the agent's durable wait surface (issue #845).
+    ///
+    /// `start` declares a wait on the run's current stage visit, `status`
+    /// reads the open waits and the watcher's last observation without asking
+    /// the forge again, and `cancel` records why the wait was disarmed.
+    pub(super) async fn workflow_wait(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            action: Option<String>,
+            #[serde(default)]
+            run: Option<String>,
+            #[serde(default)]
+            task: Option<String>,
+            #[serde(default)]
+            chat_id: Option<String>,
+            #[serde(default)]
+            wait: Option<String>,
+            #[serde(default)]
+            kind: Option<String>,
+            #[serde(default)]
+            reason: Option<String>,
+            #[serde(default)]
+            expect: Option<String>,
+            #[serde(default)]
+            branch: Option<String>,
+            #[serde(default)]
+            url: Option<String>,
+            #[serde(default)]
+            head_oid: Option<String>,
+            #[serde(default)]
+            source: Option<String>,
+            #[serde(default)]
+            filters: Option<Vec<zeron_proto::automation::EventFilter>>,
+            #[serde(default)]
+            at: Option<chrono::DateTime<chrono::Utc>>,
+            #[serde(default)]
+            time: Option<chrono::DateTime<chrono::Utc>>,
+            #[serde(default)]
+            expires_in_secs: Option<u64>,
+        }
+        const DEFAULT_WAIT_SECS: u64 = 2 * 60 * 60;
+        const MAX_WAIT_SECS: u64 = 24 * 60 * 60;
+        let p: Params = super::parse_params(params)?;
+        let action = p
+            .action
+            .as_deref()
+            .map(str::trim)
+            .filter(|action| !action.is_empty())
+            .unwrap_or("status")
+            .to_ascii_lowercase();
+        let store = self.workflow_store()?;
+        match action.as_str() {
+            "start" | "declare" | "add" => {
+                let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+                let kind =
+                    WaitKind::parse(p.kind.as_deref().unwrap_or_default()).ok_or_else(|| {
+                        RpcError::BadParams(format!(
+                            "`{}` is not a wait kind: use {}",
+                            p.kind.as_deref().unwrap_or_default().trim(),
+                            "changeRequestCi (ci), changeRequestState, at, event or manual"
+                        ))
+                    })?;
+                let default_expect = match kind {
+                    WaitKind::ChangeRequestCi => "ci-passed",
+                    WaitKind::ChangeRequestState => "merged",
+                    WaitKind::At => "due",
+                    WaitKind::Event => "event",
+                    WaitKind::Manual => "manual",
+                };
+                let expect = p
+                    .expect
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|expect| !expect.is_empty())
+                    .unwrap_or(default_expect)
+                    .to_ascii_lowercase();
+                let allowed: &[&str] = match kind {
+                    WaitKind::ChangeRequestCi => &["ci-passed", "ci-terminal", "ci-failed"],
+                    WaitKind::ChangeRequestState => &["merged", "closed"],
+                    WaitKind::At => &["due"],
+                    WaitKind::Event | WaitKind::Manual => &[],
+                };
+                if !allowed.is_empty() && !allowed.contains(&expect.as_str()) {
+                    return Err(RpcError::BadParams(format!(
+                        "`{expect}` is not an expect for {}: use {}",
+                        kind.as_str(),
+                        allowed.join(", ")
+                    )));
+                }
+                let reason = p
+                    .reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+                    .ok_or_else(|| {
+                        RpcError::BadParams(
+                            "workflow_wait start needs a `reason`: why the run is parking".into(),
+                        )
+                    })?;
+                let secs = p.expires_in_secs.unwrap_or(DEFAULT_WAIT_SECS);
+                if secs == 0 || secs > MAX_WAIT_SECS {
+                    return Err(RpcError::BadParams(format!(
+                        "expiresInSecs must be between 1 and {MAX_WAIT_SECS} seconds (got {secs})"
+                    )));
+                }
+                let now = Utc::now();
+                let expires_at = Some(now + chrono::Duration::seconds(secs as i64));
+                let cwd = run
+                    .cwd
+                    .clone()
+                    .filter(|cwd| !cwd.trim().is_empty())
+                    .or_else(|| self.starting_cwd(run.chat_id.as_deref()));
+                let branch = p
+                    .branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|branch| !branch.is_empty())
+                    .map(str::to_string);
+                let url = p
+                    .url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                    .map(str::to_string);
+                let mut head_note = String::new();
+                let subject = match kind {
+                    WaitKind::ChangeRequestCi => {
+                        let branch = branch.clone().ok_or_else(|| {
+                            RpcError::BadParams(
+                                "a changeRequestCi wait needs `branch`: the branch whose checks                                  to watch"
+                                    .into(),
+                            )
+                        })?;
+                        let head = match p
+                            .head_oid
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|head| !head.is_empty())
+                        {
+                            Some(head) => head.to_string(),
+                            None => {
+                                let path = cwd.as_deref().map(PathBuf::from).ok_or_else(|| {
+                                    RpcError::Failed(
+                                        "a changeRequestCi wait pins `head_oid`: none was given                                          and the run has no checkout path to read HEAD from"
+                                            .into(),
+                                    )
+                                })?;
+                                let head = self
+                                    .repos
+                                    .head_sha(&path)
+                                    .await
+                                    .map_err(|error| RpcError::Failed(error.to_string()))?
+                                    .ok_or_else(|| {
+                                        RpcError::Failed(format!(
+                                            "a changeRequestCi wait pins `head_oid`: none was                                              given and {} has no readable HEAD commit",
+                                            path.display()
+                                        ))
+                                    })?;
+                                head_note =
+                                    format!("Head pinned to {head} from the run's checkout HEAD. ");
+                                head
+                            }
+                        };
+                        WaitSubject {
+                            cwd: cwd.clone(),
+                            branch: Some(branch),
+                            url: url.clone(),
+                            head_oid: Some(head),
+                            ..Default::default()
+                        }
+                    }
+                    WaitKind::ChangeRequestState => {
+                        let branch = branch.clone().ok_or_else(|| {
+                            RpcError::BadParams(
+                                "a changeRequestState wait needs `branch`: the branch whose                                  change request to watch"
+                                    .into(),
+                            )
+                        })?;
+                        WaitSubject {
+                            cwd: cwd.clone(),
+                            branch: Some(branch),
+                            url: url.clone(),
+                            head_oid: p
+                                .head_oid
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|head| !head.is_empty())
+                                .map(str::to_string),
+                            ..Default::default()
+                        }
+                    }
+                    WaitKind::At => {
+                        let time = p.at.or(p.time).ok_or_else(|| {
+                            RpcError::BadParams(
+                                "an `at` wait needs `at` (or `time`): the RFC 3339 instant that                                  is due"
+                                    .into(),
+                            )
+                        })?;
+                        WaitSubject {
+                            cwd: cwd.clone(),
+                            time: Some(time),
+                            ..Default::default()
+                        }
+                    }
+                    WaitKind::Event => WaitSubject {
+                        cwd: cwd.clone(),
+                        source: p
+                            .source
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|source| !source.is_empty())
+                            .map(str::to_string),
+                        filters: p.filters.unwrap_or_default(),
+                        ..Default::default()
+                    },
+                    WaitKind::Manual => WaitSubject {
+                        cwd: cwd.clone(),
+                        ..Default::default()
+                    },
+                };
+                let wait_id = format!("wait-{}", crate::new_id());
+                let created_by = super::bot_threads::calling_chat().or_else(|| run.chat_id.clone());
+                let (updated, wait) = store
+                    .start_wait(
+                        &run.id,
+                        NewWait {
+                            id: wait_id,
+                            kind,
+                            reason: reason.to_string(),
+                            subject,
+                            expect,
+                            created_by,
+                            expires_at,
+                        },
+                        now,
+                    )
+                    .map_err(RpcError::Failed)?;
+                if let Some(chat_id) = updated.chat_id.as_deref() {
+                    self.sessions.refresh_workflow_wait(chat_id);
+                }
+                self.settle_task(&updated);
+                tracing::info!(run = %run.id, wait = %wait.id, kind = %wait.kind.as_str(),
+                    expect = %wait.expect, "a workflow wait was declared");
+                RpcReply::value(&json!({
+                    "wait": self.wait_view(&wait),
+                    "run": self.workflow_view(&updated),
+                    "note": format!(
+                        "Declared. The engine watches it and wakes this run's chat once when it                          resolves or times out; end your turn and do not poll. {head_note}A                          second open wait on the same kind and subject is refused by name."
+                    ),
+                }))
+            }
+            "status" | "get" | "read" => {
+                let Some(run) = self.workflow_lookup(
+                    &store,
+                    p.run.as_deref(),
+                    p.task.as_deref(),
+                    p.chat_id.as_deref(),
+                )?
+                else {
+                    return RpcReply::value(&json!({
+                        "wait": null,
+                        "open": false,
+                        "waits": [],
+                        "lastObserved": null,
+                        "run": null,
+                    }));
+                };
+                let named = p
+                    .wait
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|wait| !wait.is_empty());
+                let selected = match named {
+                    Some(named) => run.wait_by_id(named).cloned(),
+                    None => run
+                        .open_wait()
+                        .cloned()
+                        .or_else(|| run.last_wait().cloned()),
+                };
+                let waits: Vec<serde_json::Value> =
+                    run.open_waits().map(|wait| self.wait_view(wait)).collect();
+                let wait_value = selected
+                    .as_ref()
+                    .map(|wait| self.wait_view(wait))
+                    .unwrap_or(serde_json::Value::Null);
+                let last_observed = selected.as_ref().and_then(|wait| {
+                    self.workflow_waits
+                        .as_ref()
+                        .and_then(|waits| waits.observation(&wait.id))
+                        .or_else(|| wait.last_observed.clone())
+                });
+                RpcReply::value(&json!({
+                    "wait": wait_value,
+                    "open": selected.as_ref().is_some_and(|wait| wait.status.is_open()),
+                    "waits": waits,
+                    "lastObserved": last_observed,
+                    "run": self.workflow_view(&run),
+                }))
+            }
+            "cancel" | "clear" => {
+                let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+                let reason = p
+                    .reason
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|reason| !reason.is_empty())
+                    .ok_or_else(|| {
+                        RpcError::BadParams(
+                            "workflow_wait cancel needs a `reason`: what disarms the wait".into(),
+                        )
+                    })?;
+                let (updated, cancelled) = store
+                    .cancel_waits(&run.id, p.wait.as_deref(), reason, Utc::now())
+                    .map_err(RpcError::Failed)?;
+                if let Some(chat_id) = updated.chat_id.as_deref() {
+                    self.sessions.refresh_workflow_wait(chat_id);
+                }
+                self.settle_task(&updated);
+                let cancelled: Vec<serde_json::Value> =
+                    cancelled.iter().map(|wait| self.wait_view(wait)).collect();
+                tracing::info!(run = %run.id, waits = cancelled.len(), "workflow wait cancelled");
+                RpcReply::value(&json!({
+                    "wait": cancelled.first().cloned().unwrap_or(serde_json::Value::Null),
+                    "cancelled": cancelled,
+                    "run": self.workflow_view(&updated),
+                    "note": "Cancelled on the record and disarmed: no wake will fire for it.",
+                }))
+            }
+            other => Err(RpcError::BadParams(format!(
+                "`{other}` is not a workflow_wait action: use start, status or cancel"
+            ))),
+        }
+    }
+
+    /// One wait as a caller reads it: the watcher's cached observation is
+    /// merged in without forcing a fresh provider call.
+    fn wait_view(&self, wait: &WorkflowWait) -> serde_json::Value {
+        let mut row = wait.clone();
+        if row.status.is_open()
+            && let Some(observed) = self
+                .workflow_waits
+                .as_ref()
+                .and_then(|waits| waits.observation(&row.id))
+        {
+            row.last_observed = Some(observed);
+        }
+        serde_json::to_value(row).unwrap_or(serde_json::Value::Null)
     }
 
     /// `AdvanceWorkflow {run? | task?, stage, edge?, note?}` → the run.
@@ -2828,6 +3187,7 @@ impl EngineRpc {
             fanouts: Vec::new(),
             publications: Vec::new(),
             attention: None,
+            waits: Vec::new(),
             created_at: Utc::now(),
             updated_at: Utc::now(),
         };
@@ -3592,6 +3952,23 @@ impl EngineRpc {
                 .map(fanout_view)
                 .unwrap_or(serde_json::Value::Null),
         );
+        // Issue #845: the durable waits on the run, with `wait` naming the
+        // first open one so the common single-wait read stays a row like
+        // `attention`. `waits` keeps the full trace (closed evidence included)
+        // and `openWaits` is the concurrent open set.
+        let waits: Vec<serde_json::Value> =
+            run.waits.iter().map(|wait| self.wait_view(wait)).collect();
+        let open_waits: Vec<serde_json::Value> =
+            run.open_waits().map(|wait| self.wait_view(wait)).collect();
+        object.insert(
+            "wait".into(),
+            open_waits
+                .first()
+                .cloned()
+                .unwrap_or(serde_json::Value::Null),
+        );
+        object.insert("waits".into(), json!(waits));
+        object.insert("openWaits".into(), json!(open_waits));
         object.insert("fanoutStages".into(), json!(template.fanout_stages()));
         // The named route this run walks (issue #419): read back so a caller
         // knows which stages it may occupy, and `nextStages` filters by it.

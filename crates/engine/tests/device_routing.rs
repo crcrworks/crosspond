@@ -319,6 +319,7 @@ fn change_request_lookup(root: &std::path::Path) -> Arc<StaticChangeRequestLooku
             state: ChangeRequestState::Open,
             base_ref: "main".into(),
             head_ref: "feature/status".into(),
+            head_ref_oid: String::new(),
             signals: None,
         },
         resolves: AtomicUsize::new(0),

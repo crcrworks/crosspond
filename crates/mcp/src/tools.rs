@@ -62,9 +62,9 @@ use tasks::{
 use workflows::{
     WORKFLOW_ADVANCE, WORKFLOW_ARTIFACT, WORKFLOW_CHILD_REPORT, WORKFLOW_CRITERIA, WORKFLOW_FANOUT,
     WORKFLOW_REVIEW, WORKFLOW_SKILL, WORKFLOW_STATE, WORKFLOW_TEMPLATES, WORKFLOW_VERDICT,
-    WorkflowAdvanceArgs, WorkflowArtifactArgs, WorkflowChildReportArgs, WorkflowCriteriaArgs,
-    WorkflowFanoutArgs, WorkflowReviewArgs, WorkflowSkillArgs, WorkflowStateArgs,
-    WorkflowVerdictArgs,
+    WORKFLOW_WAIT, WorkflowAdvanceArgs, WorkflowArtifactArgs, WorkflowChildReportArgs,
+    WorkflowCriteriaArgs, WorkflowFanoutArgs, WorkflowReviewArgs, WorkflowSkillArgs,
+    WorkflowStateArgs, WorkflowVerdictArgs, WorkflowWaitArgs,
 };
 pub(crate) use plugins::is_plugin_tool_name;
 
@@ -187,6 +187,8 @@ const WORKFLOW_REVIEW_DESCRIPTION: &str = "Open this stage's review thread now �
 const WORKFLOW_VERDICT_DESCRIPTION: &str = "The verdict on the stage this review thread was opened for. `verdict` is `advance` (complete against the frozen criteria), `loopBack` (another round) or `escalate` (not judgeable here, or the person decides); a stage that lists `outcomes` also takes `outcome`, one of its declared names, which routes the next step. When a move out of this stage ends the run, the template's `mergeMode` says who says that word: on `auto` the reviewer's verdict or outcome finishes the run and lets the engine merge the pull request; on `confirm` it certifies the stage and the run waits for the person's verdict. Read the deliverables in full first: they are files, not their summaries. `reason` says what you checked and found; `inputs` names the deliverables it rests on; `scores` is one row per criterion (`criterion`, `pass` or a 0-100 `score`, `note`). Leave `scores` out only when the criteria cannot be scored one by one, and say why. A verdict counts only from the run's recorded review thread; one from the chat that did the work is refused by name.";
 
 const WORKFLOW_FANOUT_DESCRIPTION: &str = "Fan this stage out into independent children that run in chats of their own, then join them. `action: start` with two or more `children` (each a `label` and a self-contained `brief`) builds one chat per child — read-only by construction unless the child says `readOnly: false`, a child of this chat, no bot, marked as a fan-out child — and sends it that one brief. A child's `cwd` names the checkout it runs in (make the worktree yourself); omitted, it runs in this chat's cwd. That is for work that is genuinely parallel: several implementations to compare, or independent verification by contexts that wrote none of what they read. The children do not see each other, and `join` is `all` (default), `any`, or `quorum` with a number. `action: join` waits a bounded time for the children and then collects them: it refuses while a child is still running (naming it) and while the rule is unsatisfied (naming the ones that failed), so the stage cannot move on an unjoined fan-out. `action: record` with a `child` (label, id or chat), `outcome` (`failed` or `cancelled`) and a `reason` writes down a child that cannot report for itself — a dead session is an outcome, not a silence to wait on — and you cannot record `succeeded` for it: only the child says what it produced. `action: abandon` with a `reason` gives up on the remaining children on the record — the running ones are cancelled with it — and is a decision to state in your `advance` note, never a success. One fan-out per stage visit: asking again returns the same children, and only briefs a crash left unsent are sent again. Asking again for the same stage and visit returns the children already built.";
+
+const WORKFLOW_WAIT_DESCRIPTION: &str = "A durable wait on an external fact that outlives your turn (issue #845): the engine watches the condition, records the outcome with evidence, and wakes this run's chat exactly once when it resolves, fails, is superseded or times out. `action`: `start` declares one in the current stage (give `kind`, `reason`, and `expect`), `status` reads the open wait(s) and the watcher's last observation from its cache without asking the forge, `cancel` records why it is disarmed. `kind`: `changeRequestCi` pins `branch` + `headOid` (defaults to the run checkout's HEAD, stated in the reply) and `expect` is `ci-passed`, `ci-terminal` or `ci-failed` — a green check on another head never satisfies it (a head change supersedes the wait and wakes you), and `NoChecks`/`Unknown` never satisfy `ci-passed`; `changeRequestState` watches `branch` for `merged`/`closed`; `at` fires at `at`/`time` (RFC 3339, `expect: due`); `event` matches `source` + `filters` on an intake event; `manual` clears only on cancel. `expiresInSecs` sets the timeout (default 2h, max 24h) and a timeout wakes you with the last observed state. Multiple waits may be open on different subjects (small cap); a second on the same kind + subject is refused by name. After `start`, end your turn — do not poll the forge.";
 
 const WORKFLOW_CHILD_REPORT_DESCRIPTION: &str = "Report what you produced to the parent whose fan-out you are one child of. Call it once, when the work is done or stopped: `outcome` is `succeeded` (you produced the work), `failed` (you could not) or `cancelled`; `status` is `pass` (nothing outstanding), `issues` (you found things the parent has to read) or `blocked` (you could not finish); `findings` lists what you found, one item each, so the parent joins them without re-reading your prose; `reason` says what you did or what stopped you; `content` is the work itself — the change, the findings, the evidence — not a promise to write it. The engine writes it to the parent run's own directory and records it against your child row, and the parent's join reads it with the other children's reports. This is your one write: you cannot move the run, record deliverables, judge it or fan it out — the parent joins and moves, and independence is what makes your report worth reading.";
 
@@ -326,7 +328,7 @@ pub fn offered(origin: &Origin) -> Vec<ToolDef> {
                 bot_workspace || workflow_review || workflow_child
             }
             WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
-            | WORKFLOW_FANOUT => bot_workspace,
+            | WORKFLOW_FANOUT | WORKFLOW_WAIT => bot_workspace,
             WORKFLOW_VERDICT => workflow_review,
             WORKFLOW_CHILD_REPORT => workflow_child,
             // Plugin, template and theme authoring tools are optional
@@ -411,7 +413,7 @@ fn appears_rule(name: &str) -> Option<&'static str> {
         SHOW_VISUAL | SHOW_IMAGE => IN_LAUNCHED_CHAT,
         WAIT_ON_BACKGROUND => IN_WAITING_CHAT,
         WORKFLOW_ADVANCE | WORKFLOW_CRITERIA | WORKFLOW_ARTIFACT | WORKFLOW_REVIEW
-        | WORKFLOW_FANOUT => IN_BOT_WORKSPACE,
+        | WORKFLOW_FANOUT | WORKFLOW_WAIT => IN_BOT_WORKSPACE,
         WORKFLOW_STATE => IN_ANY_CHAT,
         WORKFLOW_SKILL | WORKFLOW_TEMPLATES => IN_BOT_WORKSPACE_OR_REVIEW,
         desktop::DESKTOP => IN_A_THREAD,
@@ -1177,6 +1179,27 @@ fn catalog() -> Vec<ToolDef> {
                     "child": { "type": "string", "description": "For record: the child whose outcome this is — its label (as `workflow_state` → `fanout` lists it), its id or its chat." },
                     "outcome": { "type": "string", "enum": ["failed", "cancelled"], "description": "For record: `failed` (it could not do the work) or `cancelled` (it stopped). `succeeded` is the child's own report, never the parent's." },
                     "reason": { "type": "string", "description": "For record and abandon: why. For record it is required — what stopped the child, in your words." }
+                }
+            }),
+        },
+        ToolDef {
+            name: WORKFLOW_WAIT,
+            description: WORKFLOW_WAIT_DESCRIPTION,
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["start", "status", "cancel"], "description": "`status` (default): read the open wait(s) and watcher cache. `start`: declare a wait. `cancel`: disarm it with a reason." },
+                    "kind": { "type": "string", "enum": ["changeRequestCi", "changeRequestState", "at", "event", "manual"], "description": "For start: what condition the engine watches. `ci` is an alias for `changeRequestCi`." },
+                    "reason": { "type": "string", "description": "For start/cancel: why the run is parking, or why the wait is disarmed." },
+                    "expect": { "type": "string", "description": "For start: the named outcome (`ci-passed`, `ci-terminal`, `ci-failed`, `merged`, `closed`, `due`, `event`, `manual`)." },
+                    "branch": { "type": "string", "description": "For change-request kinds: the branch whose change request to watch." },
+                    "url": { "type": "string", "description": "For change-request kinds: the request URL, when known." },
+                    "headOid": { "type": "string", "description": "For CI kinds: the head commit to pin; defaults to the run checkout's HEAD." },
+                    "source": { "type": "string", "description": "For event: the intake source to match (`ci`, `deploy`, …)." },
+                    "filters": { "type": "array", "description": "For event: declarative filters, all of which must match.", "items": { "type": "object", "properties": { "field": { "type": "string" }, "is": { "type": "string" }, "contains": { "type": "string" } }, "required": ["field"] } },
+                    "at": { "type": "string", "description": "For at: the RFC 3339 instant that is due." },
+                    "expiresInSecs": { "type": "integer", "minimum": 1, "maximum": 86400, "description": "How long before the wait times out (default 7200, max 86400)." },
+                    "wait": { "type": "string", "description": "For status/cancel: a specific wait id or prefix; omitted reads the open wait and cancel clears all open waits." }
                 }
             }),
         },
@@ -2563,6 +2586,9 @@ impl Tools {
             }
             WORKFLOW_FANOUT => {
                 Box::pin(self.workflow_fanout(parse::<WorkflowFanoutArgs>(args)?)).await
+            }
+            WORKFLOW_WAIT => {
+                Box::pin(self.workflow_wait(parse::<WorkflowWaitArgs>(args)?)).await
             }
             WORKFLOW_CHILD_REPORT => {
                 Box::pin(self.workflow_child_report(parse::<WorkflowChildReportArgs>(args)?)).await

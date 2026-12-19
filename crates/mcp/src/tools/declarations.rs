@@ -129,6 +129,7 @@ pub(super) const PI_DIRECT_TOOLS: &[&str] = &[
     "workflow_review",
     "workflow_verdict",
     "workflow_fanout",
+    "workflow_wait",
     "workflow_child_report",
 ];
 
@@ -484,6 +485,14 @@ fn compact_description(name: &str, delegation: Delegation) -> Option<&'static st
              `note`. A chat that holds no task is told where one is walked, and `start` there is \
              refused."
         }
+        super::WORKFLOW_WAIT => {
+            "A durable wait on an external fact: `start` declares (`kind`, `reason`, `expect`, \
+             and `branch`/`headOid` for CI, `at`, or `source`+`filters` for an event; optional \
+             `expiresInSecs`, default 2h), `status` reads the open waits and the watcher's last \
+             observation without a fresh forge call, `cancel` records a `reason` and disarms. \
+             The engine watches it and wakes this run's chat once when it resolves, fails, is \
+             superseded or times out — end your turn after start, do not poll."
+        }
         super::WORKFLOW_FANOUT => {
             "Fan this stage out into independent children, then join them. `action` is `start`, \
              `join`, `record` or `abandon`. `start` with two or more `children` (`label`, `brief` \
@@ -610,6 +619,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
         (super::browser::BROWSER, _) => None,
         (super::WORKFLOW_FANOUT, "readOnly") => Some("Default true: cannot edit what it checks."),
         (super::WORKFLOW_FANOUT, _) => None,
+        (super::WORKFLOW_WAIT, _) => None,
         (super::mcp_servers::REQUEST_MCP_CHANGE, "auth") => Some("`oauth` (default) or `none`."),
         (super::mcp_servers::REQUEST_MCP_CHANGE, "wait_secs") => {
             Some("Seconds to wait (default 0).")

@@ -48,6 +48,7 @@ export const CORE_TOOL_NAMES = Object.freeze([
   "workflow_review",
   "workflow_verdict",
   "workflow_fanout",
+  "workflow_wait",
   "workflow_child_report",
 ]);
 

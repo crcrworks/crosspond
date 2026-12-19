@@ -75,6 +75,13 @@ const FINDING_LIMIT: usize = 1_000;
 /// handful; the cap is so a pathological ledger cannot grow without bound.
 const KEEP_ARTIFACTS: usize = 50;
 
+/// Durable wait rows one run keeps (issue #845): open rows always stay, closed
+/// ones are trimmed oldest first past this trace bound.
+const KEEP_WAITS: usize = 50;
+/// How many waits may be open at once on one run: a small cap on concurrent
+/// subjects so a run cannot park on unbounded facts.
+pub const MAX_OPEN_WAITS: usize = 4;
+
 /// Fan-outs one run keeps, and children one fan-out may have (issue #89). A
 /// stage fans out a handful of independent children, not a swarm of hundreds:
 /// each one is a chat the engine builds and pays for.
@@ -101,8 +108,9 @@ const ARTIFACT_BYTES: usize = 64 * 1024;
 /// `zeron_proto` data (issue #145): a bot's own YAML and the bundled
 /// `development` are the same type, so the ledger validates one shape.
 pub use zeron_proto::workflow::{
-    MergeMode, StageContract, TransitionOn, WhenComparison, WorkflowAttention, WorkflowLoop,
-    WorkflowLoopExhaust, WorkflowPath, WorkflowTemplate, WorkflowTransition, WorkflowWhen,
+    MergeMode, StageContract, TransitionOn, WaitKind, WaitStatus, WaitSubject, WhenComparison,
+    WorkflowAttention, WorkflowLoop, WorkflowLoopExhaust, WorkflowPath, WorkflowTemplate,
+    WorkflowTransition, WorkflowWait, WorkflowWhen,
 };
 
 /// The shipped `development` procedure, as data: the bot reads it with the
@@ -2013,6 +2021,20 @@ pub struct NewRun {
     pub note: Option<String>,
 }
 
+/// What a caller declares a durable wait on a run with (issue #845). The
+/// ledger fills the stage, visit and creation time itself, under its lock.
+#[derive(Debug, Clone)]
+pub struct NewWait {
+    /// The row's id (`wait-…`), minted by the caller.
+    pub id: String,
+    pub kind: WaitKind,
+    pub reason: String,
+    pub subject: WaitSubject,
+    pub expect: String,
+    pub created_by: Option<String>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
 /// One child a fan-out builds: the chat the engine made for it, what it was
 /// told, whether it was built read-only, and the checkout it runs in (issue #89,
 /// #143). It runs the parent's configuration: a child no longer names a model
@@ -2045,6 +2067,9 @@ pub struct WorkflowStore {
 struct Store {
     path: PathBuf,
     state: Mutex<State>,
+    /// Bumped on every successful write (issue #845): the wait supervisor
+    /// wakes on the ledger change instead of polling it blindly.
+    changed: tokio::sync::watch::Sender<u64>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2066,10 +2091,12 @@ impl WorkflowStore {
                 }
             })
             .unwrap_or_default();
+        let (changed, _rx) = tokio::sync::watch::channel(0_u64);
         Self {
             inner: Arc::new(Store {
                 path,
                 state: Mutex::new(state),
+                changed,
             }),
         }
     }
@@ -2078,6 +2105,11 @@ impl WorkflowStore {
     /// way in — the same truth the tools read).
     pub fn path(&self) -> &Path {
         &self.inner.path
+    }
+
+    /// A receiver that ticks whenever the ledger is written (issue #845).
+    pub(crate) fn watch(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.inner.changed.subscribe()
     }
 
     /// Every run, oldest first.
@@ -2340,6 +2372,7 @@ impl WorkflowStore {
                 // gate of the stage that declares them (issue #292).
                 publications: Vec::new(),
                 attention: None,
+                waits: Vec::new(),
                 created_at: now,
                 updated_at: now,
             };
@@ -4182,6 +4215,236 @@ impl WorkflowStore {
         })
     }
 
+    /// Declare an open durable wait on a run (issue #845). Refused by name for
+    /// a duplicate subject (same kind + subject), for a run past the open-wait
+    /// cap, and for a finished run.
+    pub fn start_wait(
+        &self,
+        run_id: &str,
+        new: NewWait,
+        now: DateTime<Utc>,
+    ) -> Result<(WorkflowRun, WorkflowWait), String> {
+        let run_id = run_id.to_string();
+        let reason: String = new.reason.trim().chars().take(2_000).collect();
+        if reason.is_empty() {
+            return Err("a wait needs a `reason`: why the run is parking".into());
+        }
+        let expect = new.expect.trim().to_string();
+        if expect.is_empty() {
+            return Err("a wait needs an `expect`: the named outcome that satisfies it".into());
+        }
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == run_id)
+                .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+            if template_of(run).is_finished(&run.stage) {
+                return Err(format!(
+                    "workflow run {run_id} is finished in stage `{}`: it declares no wait",
+                    run.stage
+                ));
+            }
+            let open: Vec<&WorkflowWait> =
+                run.waits.iter().filter(|w| w.status.is_open()).collect();
+            if let Some(existing) = open
+                .iter()
+                .find(|wait| wait.same_subject(new.kind, &new.subject))
+            {
+                return Err(format!(
+                    "an open wait on the same subject is already on this run ({} on `{}`): \
+                     wait for it to resolve, or cancel it before declaring another",
+                    existing.id, existing.expect
+                ));
+            }
+            if open.len() >= MAX_OPEN_WAITS {
+                return Err(format!(
+                    "this run already has {MAX_OPEN_WAITS} open waits ({}): the cap is small \
+                     on purpose — cancel one before declaring another",
+                    open.iter()
+                        .map(|wait| wait.id.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            let wait = WorkflowWait {
+                id: new.id,
+                stage: run.stage.clone(),
+                visit: run.visit_of(&run.stage),
+                kind: new.kind,
+                reason,
+                subject: new.subject,
+                expect,
+                created_by: new.created_by,
+                created_at: now,
+                expires_at: new.expires_at,
+                status: WaitStatus::Open,
+                satisfied_at: None,
+                evidence: None,
+                last_observed: None,
+                cancelled_reason: None,
+                superseded_by: None,
+            };
+            run.waits.push(wait.clone());
+            trim_waits(run);
+            run.updated_at = now;
+            Ok((run.clone(), wait))
+        })
+    }
+
+    /// Close one open wait on the record (issue #845). Only an open wait moves:
+    /// a second caller reaching an already-closed row gets `None`, which is
+    /// what makes the close (and the wake it gates) exactly-once.
+    pub fn close_wait(
+        &self,
+        run_id: &str,
+        wait_id: &str,
+        status: WaitStatus,
+        evidence: &str,
+        now: DateTime<Utc>,
+    ) -> Result<Option<(WorkflowRun, WorkflowWait)>, String> {
+        let run_id = run_id.to_string();
+        let wait_id = wait_id.to_string();
+        let evidence: String = evidence.trim().chars().take(2_000).collect();
+        let (run, closed) = self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == run_id)
+                .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+            let Some(wait) = run.waits.iter_mut().find(|wait| wait.id == wait_id) else {
+                return Ok((run.clone(), None));
+            };
+            if !wait.status.is_open() {
+                return Ok((run.clone(), None));
+            }
+            wait.status = status;
+            wait.satisfied_at = Some(now);
+            wait.evidence = Some(evidence);
+            let row = wait.clone();
+            run.updated_at = now;
+            Ok((run.clone(), Some(row)))
+        })?;
+        Ok(closed.map(|wait| (run, wait)))
+    }
+
+    /// Update the last-observed summary an open wait carries (issue #845):
+    /// status and timeout evidence read it without asking the forge again.
+    pub fn observe_wait(
+        &self,
+        run_id: &str,
+        wait_id: &str,
+        observed: &str,
+        now: DateTime<Utc>,
+    ) -> Result<bool, String> {
+        let run_id = run_id.to_string();
+        let wait_id = wait_id.to_string();
+        let observed: String = observed.trim().chars().take(1_000).collect();
+        if observed.is_empty() {
+            return Ok(false);
+        }
+        let changed = self
+            .get(&run_id)
+            .and_then(|run| run.waits.iter().find(|w| w.id == wait_id).cloned())
+            .is_some_and(|wait| {
+                wait.status.is_open() && wait.last_observed.as_deref() != Some(observed.as_str())
+            });
+        if !changed {
+            return Ok(false);
+        }
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == run_id)
+                .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+            if let Some(wait) = run.waits.iter_mut().find(|wait| wait.id == wait_id)
+                && wait.status.is_open()
+            {
+                wait.last_observed = Some(observed);
+                run.updated_at = now;
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
+
+    /// Cancel one open wait by id/prefix, or every open wait when none is
+    /// named (issue #845), recording the reason.
+    pub fn cancel_waits(
+        &self,
+        run_id: &str,
+        wait_id: Option<&str>,
+        reason: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(WorkflowRun, Vec<WorkflowWait>), String> {
+        let run_id = run_id.to_string();
+        let named = wait_id
+            .map(str::trim)
+            .filter(|named| !named.is_empty())
+            .map(str::to_string);
+        let reason: String = reason.trim().chars().take(2_000).collect();
+        if reason.is_empty() {
+            return Err("cancelling a wait needs a `reason`: why it was disarmed".into());
+        }
+        self.update(move |state| {
+            let run = state
+                .runs
+                .iter_mut()
+                .find(|run| run.id == run_id)
+                .ok_or_else(|| format!("no such workflow run: {run_id}"))?;
+            let target = match named.as_deref() {
+                Some(named) => {
+                    let wait = run
+                        .wait_by_id(named)
+                        .ok_or_else(|| format!("no such wait on run {run_id}: {named}"))?
+                        .clone();
+                    if !wait.status.is_open() {
+                        return Err(format!(
+                            "wait `{}` is already {}: there is nothing to cancel",
+                            wait.id,
+                            wait.status.as_str()
+                        ));
+                    }
+                    vec![wait.id]
+                }
+                None => run.open_waits().map(|wait| wait.id.clone()).collect(),
+            };
+            if target.is_empty() {
+                return Err(format!("workflow run {run_id} has no open wait to cancel"));
+            }
+            let mut cancelled = Vec::new();
+            for id in target {
+                if let Some(wait) = run.waits.iter_mut().find(|wait| wait.id == id)
+                    && wait.status.is_open()
+                {
+                    wait.status = WaitStatus::Cancelled;
+                    wait.satisfied_at = Some(now);
+                    wait.cancelled_reason = Some(reason.clone());
+                    wait.evidence = Some(format!("cancelled: {reason}"));
+                    cancelled.push(wait.clone());
+                }
+            }
+            run.updated_at = now;
+            Ok((run.clone(), cancelled))
+        })
+    }
+
+    /// Every open wait in the ledger with the run it belongs to (issue #845):
+    /// what the supervisor arms and the event intake matches.
+    pub fn open_waits(&self) -> Vec<(WorkflowRun, WorkflowWait)> {
+        let runs = lock(&self.inner.state);
+        runs.runs
+            .iter()
+            .flat_map(|run| {
+                run.open_waits()
+                    .cloned()
+                    .map(|wait| (run.clone(), wait))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// Record a run's start-time forge steps on it (issue #362): one write for
     /// the rows `publish_start` collected before the run existed, so a run is
     /// never on disk without the issue it was filed as.
@@ -4226,6 +4489,7 @@ impl WorkflowStore {
         prune(&mut next);
         self.write(&next)?;
         *state = next;
+        let _ = self.inner.changed.send_modify(|n| *n = n.wrapping_add(1));
         Ok(out)
     }
 
@@ -4354,11 +4618,22 @@ fn person_word(run: &WorkflowRun, stage: &str, now: DateTime<Utc>) -> WorkflowRu
 }
 
 /// Apply a checked move: the crossing is counted, the run stands in the new
-/// stage, and the step joins the history.
+/// stage, and the step joins the history. Open waits declared by the stage it
+/// leaves are superseded without a wake — a wait from stage X never fires into
+/// stage Y (issue #845).
 fn apply_move(run: &mut WorkflowRun, plan: PlannedMove, note: Option<String>, now: DateTime<Utc>) {
     if let Some(edge) = &plan.edge {
         let count = run.loop_count(edge);
         run.loops.insert(edge.clone(), count.saturating_add(1));
+    }
+    for wait in run.waits.iter_mut().filter(|wait| wait.status.is_open()) {
+        wait.status = WaitStatus::Superseded;
+        wait.satisfied_at = Some(now);
+        wait.evidence = Some(format!(
+            "stage moved from `{}` to `{}`",
+            plan.from, plan.to
+        ));
+        wait.superseded_by = Some(format!("stage:{}", plan.to));
     }
     run.stage = plan.to.clone();
     // The exception the parent was woken about belonged to the stage the run
@@ -4395,8 +4670,19 @@ fn unfinished<'a>(
 
 /// Keep the ledger bounded: unfinished runs always stay, finished ones go
 /// oldest first past [`KEEP_FINISHED`].
+/// Bound one run's wait rows, never dropping an open one.
+fn trim_waits(run: &mut WorkflowRun) {
+    while run.waits.len() > KEEP_WAITS {
+        let Some(index) = run.waits.iter().position(|wait| !wait.status.is_open()) else {
+            break;
+        };
+        run.waits.remove(index);
+    }
+}
+
 fn prune(state: &mut State) {
     for run in state.runs.iter_mut() {
+        trim_waits(run);
         if run.fanouts.len() > KEEP_FANOUTS {
             let excess = run.fanouts.len() - KEEP_FANOUTS;
             run.fanouts.drain(..excess);
@@ -4460,6 +4746,7 @@ mod tests {
             fanouts: Vec::new(),
             publications: Vec::new(),
             attention: None,
+            waits: Vec::new(),
             created_at: now,
             updated_at: now,
         }
@@ -5651,6 +5938,7 @@ transitions:
         // without a test saying so.
         assert!(skill.contains("workflow_artifact"));
         assert!(skill.contains("workflow_verdict"));
+        assert!(skill.contains("workflow_wait"));
         // Issue #414: the procedure carries pstack's norms, and a rewrite that
         // drops one of them fails here rather than quietly narrowing the method.
         for norm in [

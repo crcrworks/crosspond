@@ -219,6 +219,7 @@ impl EngineRpc {
         methods::LIST_COLLABORATIONS,
         methods::START_WORKFLOW,
         methods::GET_WORKFLOW_STATE,
+        methods::WORKFLOW_WAIT,
         methods::ADVANCE_WORKFLOW,
         methods::SET_WORKFLOW_CRITERIA,
         methods::LIST_WORKFLOW_RUNS,

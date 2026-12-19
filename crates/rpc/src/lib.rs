@@ -721,6 +721,14 @@ pub mod methods {
     /// engine made (`publications`). How a sidepane
     /// reads "this task is in review" without a stream.
     pub const GET_WORKFLOW_STATE: &str = "GetWorkflowState";
+    /// `WorkflowWait {action, run? | task?, kind?, reason?, expect?, branch?,
+    /// url?, headOid?, source?, filters?, at?, expiresInSecs?, wait?}` →
+    /// `{wait, waits, run, ...}`: declare, read or cancel a durable wait on a
+    /// workflow run (issue #845). The engine watches the named condition
+    /// (pinned-head CI checks, change-request state, a time, an event or a
+    /// manual cancel), closes it once on the record with evidence, and wakes
+    /// the run's chat exactly once.
+    pub const WORKFLOW_WAIT: &str = "WorkflowWait";
     /// `AdvanceWorkflow {run? | task?, stage, edge?, note?}` → the run: record a
     /// stage transition. The machine validates the write — a stage the workflow
     /// declares, a run that has not finished, a stage it is not already in — and
@@ -1993,6 +2001,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // write only says where the bot decided to go next.
             | methods::START_WORKFLOW
             | methods::GET_WORKFLOW_STATE
+            | methods::WORKFLOW_WAIT
             | methods::ADVANCE_WORKFLOW
             | methods::SET_WORKFLOW_CRITERIA
             | methods::LIST_WORKFLOW_RUNS

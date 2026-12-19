@@ -1046,6 +1046,9 @@ pub struct EngineRpc {
     /// The forge a workflow's declared publish steps write to (issue #292):
     /// the real `gh` by default, and a scripted one in the tests.
     forge: std::sync::Arc<dyn crate::ForgePublisher>,
+    /// The durable workflow wait service (issue #845): status reads its
+    /// cache, and event intake hands posted events to open waits.
+    workflow_waits: Option<crate::WorkflowWaits>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -1146,6 +1149,7 @@ impl EngineRpc {
             change_requests,
             github,
             forge,
+            workflow_waits: None,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1262,6 +1266,12 @@ impl EngineRpc {
     /// the engine's real `gh` unless a caller substitutes one.
     pub fn with_forge(mut self, forge: std::sync::Arc<dyn crate::ForgePublisher>) -> Self {
         self.forge = forge;
+        self
+    }
+
+    /// Attach the durable workflow wait service (issue #845).
+    pub fn with_workflow_waits(mut self, waits: crate::WorkflowWaits) -> Self {
+        self.workflow_waits = Some(waits);
         self
     }
 
@@ -3306,6 +3316,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_TASKS
             | methods::LIST_COLLABORATIONS
             | methods::GET_WORKFLOW_STATE
+            | methods::WORKFLOW_WAIT
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
             | methods::LIST_WORKFLOW_TEMPLATES
@@ -5536,6 +5547,7 @@ impl RpcService for EngineRpc {
             methods::RECORD_WORKFLOW_VERDICT => {
                 Box::pin(self.record_workflow_verdict(params)).await
             }
+            methods::WORKFLOW_WAIT => Box::pin(self.workflow_wait(params)).await,
             methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params).await,
             methods::RECORD_WORKFLOW_CHILD_OUTCOME => self.record_workflow_child_outcome(params),
             methods::JOIN_WORKFLOW_FAN_OUT => Box::pin(self.join_workflow_fanout(params)).await,

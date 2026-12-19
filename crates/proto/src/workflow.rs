@@ -2727,6 +2727,11 @@ pub struct WorkflowRun {
     /// its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<WorkflowAttention>,
+    /// The durable external waits this run declared (issue #845), oldest
+    /// first: open rows plus the closed evidence they left behind. A move
+    /// supersedes open waits from the stage it left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<WorkflowWait>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -2804,6 +2809,170 @@ pub struct WorkflowAttention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     pub at: DateTime<Utc>,
+}
+
+/// The closed vocabulary of conditions a durable workflow wait watches (issue
+/// #845). Each is a named kind over engine facts, never a forge call: a
+/// provider lands by extending the resolver behind the facts, not by adding a
+/// kind here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaitKind {
+    /// A change request's CI checks for a pinned head OID.
+    ChangeRequestCi,
+    /// A change request's own state (`merged`, `closed`).
+    ChangeRequestState,
+    /// A wall-clock instant (`due`).
+    At,
+    /// An outside event routed through the automation intake.
+    Event,
+    /// Only a person or agent message / cancel clears it.
+    Manual,
+}
+
+impl WaitKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ChangeRequestCi => "changeRequestCi",
+            Self::ChangeRequestState => "changeRequestState",
+            Self::At => "at",
+            Self::Event => "event",
+            Self::Manual => "manual",
+        }
+    }
+
+    /// Parse the names the tool surface accepts, including short aliases for
+    /// the provider-neutral change-request kinds.
+    pub fn parse(text: &str) -> Option<Self> {
+        let folded: String = text
+            .trim()
+            .chars()
+            .filter(|c| !matches!(c, '-' | '_' | ' '))
+            .flat_map(char::to_lowercase)
+            .collect();
+        match folded.as_str() {
+            "changerequestci" | "ci" | "prci" => Some(Self::ChangeRequestCi),
+            "changerequeststate" | "changerequest" | "prstate" | "state" => {
+                Some(Self::ChangeRequestState)
+            }
+            "at" | "time" | "timer" => Some(Self::At),
+            "event" => Some(Self::Event),
+            "manual" => Some(Self::Manual),
+            _ => None,
+        }
+    }
+}
+
+/// Where a wait stands. A closed row is the durable record of why it ended,
+/// with one line of evidence the wake carried (issue #845).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaitStatus {
+    Open,
+    /// The declared expectation was met.
+    Satisfied,
+    /// A terminal failure contradicted the expectation (CI failed on the
+    /// pinned head), distinct from satisfaction.
+    Failed,
+    TimedOut,
+    Cancelled,
+    Superseded,
+}
+
+impl WaitStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Satisfied => "satisfied",
+            Self::Failed => "failed",
+            Self::TimedOut => "timedOut",
+            Self::Cancelled => "cancelled",
+            Self::Superseded => "superseded",
+        }
+    }
+
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Open)
+    }
+}
+
+/// The subject a wait is pinned to, as data: only the fields the kind reads
+/// are set. It carries no provider-specific vocabulary.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct WaitSubject {
+    /// Checkout the watcher reads the branch in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Branch of the change request (or checkout branch).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The URL of a specific change request, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Pinned head commit: green checks for another commit never satisfy it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head_oid: Option<String>,
+    /// For `At`: the instant that is due.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time: Option<DateTime<Utc>>,
+    /// For `Event`: the intake source (`ci`, `deploy`, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// For `Event`: declarative filters, all of which must match.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<crate::automation::EventFilter>,
+}
+
+/// One durable, agent-declared wait on a workflow run (issue #845).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowWait {
+    /// The row's id (`wait-…`).
+    pub id: String,
+    /// The stage visit that declared it.
+    pub stage: String,
+    /// Which visit to that stage.
+    pub visit: u32,
+    pub kind: WaitKind,
+    /// Why, in the agent's words, shown in `workflow_state` and the chat's
+    /// `waitingOn` label.
+    pub reason: String,
+    /// What it watches, pinned at declaration.
+    pub subject: WaitSubject,
+    /// The named outcome that satisfies it (`ci-passed`, `ci-terminal`,
+    /// `merged`, `closed`, `due`, `event`, `manual`, …).
+    pub expect: String,
+    /// The chat that declared it, for provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
+    pub created_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime<Utc>>,
+    pub status: WaitStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub satisfied_at: Option<DateTime<Utc>>,
+    /// One line: what the engine observed when it fired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    /// The newest observation while it is open (never forces a fresh call when
+    /// the status tool reads it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_observed: Option<String>,
+    /// Why a cancel closed it, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancelled_reason: Option<String>,
+    /// Why a head-change supersede closed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+}
+
+impl WorkflowWait {
+    /// Whether this wait watches the same kind over the same subject as
+    /// `other`: the key that refuses a duplicate open wait.
+    pub fn same_subject(&self, kind: WaitKind, subject: &WaitSubject) -> bool {
+        self.kind == kind && &self.subject == subject
+    }
 }
 
 impl WorkflowRun {
@@ -2992,6 +3161,32 @@ impl WorkflowRun {
         })
     }
 
+    /// The waits on this run that are still open (issue #845).
+    pub fn open_waits(&self) -> impl Iterator<Item = &WorkflowWait> {
+        self.waits.iter().filter(|wait| wait.status.is_open())
+    }
+
+    /// The first open wait, for the singular `workflow_state.wait` view.
+    pub fn open_wait(&self) -> Option<&WorkflowWait> {
+        self.open_waits().next()
+    }
+
+    /// One wait row by its id or a unique id prefix.
+    pub fn wait_by_id(&self, named: &str) -> Option<&WorkflowWait> {
+        let named = named.trim();
+        if let Some(wait) = self.waits.iter().find(|wait| wait.id == named) {
+            return Some(wait);
+        }
+        let mut matches = self.waits.iter().filter(|wait| wait.id.starts_with(named));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
+    /// The newest wait row, open or closed.
+    pub fn last_wait(&self) -> Option<&WorkflowWait> {
+        self.waits.last()
+    }
+
     /// The exception the parent was woken about for `stage`, while it has not
     /// been answered: what keeps one refusal from being said twice (issue
     /// #301).
@@ -3065,6 +3260,7 @@ mod tests {
             fanouts: Vec::new(),
             publications: Vec::new(),
             attention: None,
+            waits: Vec::new(),
             template: None,
             created_at: now,
             updated_at: now,
@@ -3082,6 +3278,49 @@ mod tests {
         assert_eq!(back.loop_count("fix-review"), 0);
         assert!(back.criteria_frozen());
         assert_eq!(back.summary(), "implement · review-fix ×2");
+    }
+
+    #[test]
+    fn a_wait_row_is_provider_agnostic_and_round_trips() {
+        let now = Utc::now();
+        let wait = WorkflowWait {
+            id: "wait-1".into(),
+            stage: "implement".into(),
+            visit: 1,
+            kind: WaitKind::ChangeRequestCi,
+            reason: "waiting for CI".into(),
+            subject: WaitSubject {
+                cwd: Some("/repo".into()),
+                branch: Some("feature/x".into()),
+                url: None,
+                head_oid: Some("a".repeat(40)),
+                time: None,
+                source: None,
+                filters: Vec::new(),
+            },
+            expect: "ci-passed".into(),
+            created_by: Some("chat-1".into()),
+            created_at: now,
+            expires_at: Some(now + chrono::Duration::hours(2)),
+            status: WaitStatus::Open,
+            satisfied_at: None,
+            evidence: None,
+            last_observed: None,
+            cancelled_reason: None,
+            superseded_by: None,
+        };
+        let value = serde_json::to_value(&wait).unwrap();
+        let rendered = value.to_string().to_ascii_lowercase();
+        assert!(!rendered.contains("github"), "no provider-specific vocabulary: {value}");
+        assert_eq!(value["kind"], "changeRequestCi");
+        assert_eq!(
+            serde_json::from_value::<WorkflowWait>(value).unwrap(),
+            wait
+        );
+        assert_eq!(WaitKind::parse("ci"), Some(WaitKind::ChangeRequestCi));
+        assert_eq!(WaitKind::parse("Event"), Some(WaitKind::Event));
+        assert_eq!(WaitStatus::Satisfied.as_str(), "satisfied");
+        assert!(!WaitStatus::Failed.is_open());
     }
 
     #[test]
