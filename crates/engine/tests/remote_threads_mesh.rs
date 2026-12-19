@@ -467,6 +467,27 @@ fn the_peer_method_list_and_capability_names_are_gated() {
         zeron_rpc::methods::ENGINE_READY,
         &json!({})
     ));
+    // Issue #817: the UI surface a paired desktop viewer needs stays off the
+    // engine-mesh peer allow-list (it travels over RelayGuard as a viewer).
+    for method in [
+        zeron_rpc::methods::RESPOND_INPUT,
+        zeron_rpc::methods::LIST_MODELS,
+        zeron_rpc::methods::OPEN_TERMINAL,
+        zeron_rpc::methods::SUBSCRIBE_TERMINAL,
+        zeron_rpc::methods::WRITE_TERMINAL,
+        zeron_rpc::methods::LIST_REPOS,
+        zeron_rpc::methods::FETCH_ALL,
+        zeron_rpc::methods::WATCH_WORKSPACE_GIT_STATUS,
+        zeron_rpc::methods::OWN_VOICE_V2,
+        zeron_rpc::methods::READ_ATTACHMENT_CHUNK,
+        zeron_rpc::methods::READ_CHAT_IMAGE_CHUNK,
+        zeron_rpc::methods::READ_CHAT_AUDIO_CHUNK,
+    ] {
+        assert!(
+            !zeron_rpc::peer_allowed(method, &json!({})),
+            "{method} is a viewer operation, not a mesh seam"
+        );
+    }
 }
 
 // ── S2: read-only peer registries, one writer per row ───────────────────────
