@@ -52,7 +52,7 @@ final class SignInViewController: UIViewController {
             mark.heightAnchor.constraint(equalToConstant: 53),
         ])
         let title = UILabel()
-        title.text = "Welcome to Zeron"
+        title.text = "Welcome to Crosspond"
         title.font = Fonts.ui(.sansSemibold, 30)
         title.textColor = Palette.text
         title.textAlignment = .center
