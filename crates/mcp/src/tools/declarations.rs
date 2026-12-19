@@ -650,6 +650,7 @@ fn compact_property(tool: &str, property: &str) -> Option<&'static str> {
             "label" => Some("A unique label."),
             "brief" => Some("The whole task."),
             "criteria" => Some("The person's acceptance criteria."),
+            "issue" => Some("A GitHub issue: URL or owner/repo#N."),
             "workflow" => Some("`development`, or omit for a plain task."),
             "project" => Some("A linked project."),
             "device" => Some("Run it on that device."),
