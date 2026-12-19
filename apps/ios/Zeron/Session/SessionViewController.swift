@@ -93,8 +93,13 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         if #available(iOS 27.1, *) {
             voiceBar.item.axisBehavior = .verticalPreferred
             // Folding or turning the Duo moves the bar between the edge and the top.
-            registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) { (self: SessionViewController, _) in
-                self.syncBarItems()
+            // An SDK without the API (the 27.0 compatibility shim) has no traits
+            // to observe, and UIKit asserts if asked to register none.
+            let traits = UITraitCollection.systemTraitsAffectingVerticalBarEdge
+            if !traits.isEmpty {
+                registerForTraitChanges(traits) { (self: SessionViewController, _) in
+                    self.syncBarItems()
+                }
             }
         }
         #endif
