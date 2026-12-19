@@ -1,8 +1,8 @@
 //! The bots' section of the sidebar renders its rows (ADR 0009), on the
-//! shell's own fixture (ui/shell_fixture.luau): a row per bot under the
-//! "Bots" heading for the bots there at start and for one made while the app
-//! runs, a click opening the bot's Dashboard, and every chat's state and
-//! unread count on its own chat row rather than copied onto the bot's row
+//! shell's own fixture (ui/shell_fixture.luau): a row per bot (no heading
+//! over them, issue #890) for the bots there at start and for one made while
+//! the app runs, a click opening the bot's Dashboard, and every chat's state
+//! and unread count on its own chat row rather than copied onto the bot's row
 //! (issue #575).
 //!
 //! The shell hands `ds.Sidebar` a **computed** (`screens/shell/sidebar`'s
@@ -91,10 +91,10 @@ fn route_path(app: &TestApp) -> Option<String> {
 fn the_bots_there_at_start_are_rows_in_the_bots_section() {
     let mut app = shell_with_bots();
     let section = bots_section(&mut app).unwrap_or_else(|| panic!("no bots section:\n{}", app.tree()));
-    // The heading, as a node of its own, over the rows.
+    // No heading over the rows (issue #890).
     assert!(
-        app.find("#shell-sidebar >> #sidebar-bots >> \"Bots\"").is_some(),
-        "the section's heading:\n{}",
+        app.find("#shell-sidebar >> #sidebar-bots >> \"Bots\"").is_none(),
+        "the section has a heading:\n{}",
         app.tree()
     );
     // One row per bot, each showing its name.
