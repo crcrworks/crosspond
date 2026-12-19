@@ -3006,6 +3006,11 @@ async fn a_bot_opens_a_top_level_conversation_of_its_own() {
     assert_eq!(row.parent_chat_id, None, "it is top-level, not nested");
     assert_eq!(row.title.as_deref(), Some("Invoice triage"));
     assert_eq!(
+        row.title_auto,
+        Some(true),
+        "a creation-time title stays updateable by the auto-titler"
+    );
+    assert_eq!(
         row.created_by_chat_id.as_deref(),
         Some(second.as_str()),
         "the chat that opened it is recorded, engine-stamped"

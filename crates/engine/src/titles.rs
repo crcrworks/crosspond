@@ -191,6 +191,12 @@ impl TitleGenerator {
             return Ok(true); // the bot's main conversation is its row, never named by a titler
         };
         let context = self.conversation_context(chat_id, prompt);
+        if context.first_user_turn && matches!(target, TitleTarget::Rewrite { .. }) {
+            // A title made before the chat had any message (for example the
+            // explicit title a bot gave new_bot_conversation) describes no
+            // conversation yet: the first message names the chat fresh.
+            target = TitleTarget::Name;
+        }
         if let TitleTarget::Rewrite { current, .. } = &target
             && context
                 .first_user
@@ -257,7 +263,13 @@ impl TitleGenerator {
         // Re-read after the model call: a user may have named the chat or checked
         // out another branch while the throwaway generation was live.
         let latest = self.inner.workspace.chat(chat_id)?.unwrap_or(chat);
-        let latest_target = title_target(&latest, bot.as_ref());
+        let latest_target = title_target(&latest, bot.as_ref()).map(|target| {
+            if context.first_user_turn && matches!(target, TitleTarget::Rewrite { .. }) {
+                TitleTarget::Name
+            } else {
+                target
+            }
+        });
         let still_wanted = match (&target, latest_target) {
             (TitleTarget::Name, Some(TitleTarget::Name)) => true,
             (
@@ -551,10 +563,11 @@ enum TitleTarget {
 
 /// Decide whether a chat's title is the titler's to write or update.
 ///
-/// A person's rename (or any explicit title) writes `titleAuto=false` and is
-/// never touched. Engine-written titles (auto summaries, fallbacks, reserves)
-/// carry `titleAuto=true`; rows written before that mark existed (`None`) are
-/// only titler-owned when untitled or wearing a bot placeholder's shape.
+/// A person's rename writes `titleAuto=false` and is never touched.
+/// Engine-written titles (auto summaries, fallbacks, reserves, and a bot's
+/// creation-time explicit title) carry `titleAuto=true`; rows written before
+/// that mark existed (`None`) are only titler-owned when untitled or wearing a
+/// bot placeholder's shape.
 fn title_target(chat: &Chat, bot: Option<&Bot>) -> Option<TitleTarget> {
     if let Some(bot) = bot
         && bot.conversation_chat_id.as_deref() == Some(chat.id.as_str())
@@ -666,6 +679,9 @@ struct ConversationContext {
     first_user: Option<String>,
     /// Recent user/assistant turns, oldest first, each capped.
     recent: String,
+    /// True when the transcript holds only this turn's user message, so any
+    /// title already on the row was made before the conversation had content.
+    first_user_turn: bool,
 }
 
 fn conversation_context(
@@ -674,6 +690,8 @@ fn conversation_context(
 ) -> ConversationContext {
     let mut first_user = None;
     let mut messages: Vec<(MessageRole, String)> = Vec::new();
+    let mut had_entries = false;
+    let mut user_messages = 0usize;
     for entry in entries {
         if !matches!(entry.role, MessageRole::User | MessageRole::Assistant) {
             continue;
@@ -682,8 +700,12 @@ fn conversation_context(
         if text.is_empty() {
             continue;
         }
-        if entry.role == MessageRole::User && first_user.is_none() {
-            first_user = Some(text.clone());
+        had_entries = true;
+        if entry.role == MessageRole::User {
+            user_messages += 1;
+            if first_user.is_none() {
+                first_user = Some(text.clone());
+            }
         }
         messages.push((entry.role, text));
     }
@@ -696,6 +718,7 @@ fn conversation_context(
             .map(|(_, text)| text.trim());
         if last_user != Some(prompt_trimmed) {
             messages.push((MessageRole::User, current_prompt.to_owned()));
+            user_messages += 1;
             if first_user.is_none() {
                 first_user = Some(current_prompt.to_owned());
             }
@@ -718,7 +741,11 @@ fn conversation_context(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    ConversationContext { first_user, recent }
+    ConversationContext {
+        first_user,
+        recent,
+        first_user_turn: had_entries && user_messages == 1,
+    }
 }
 
 fn entry_text(entry: &SessionMessageEntry) -> String {
@@ -1302,6 +1329,7 @@ mod tests {
         ];
         let context = conversation_context(&entries, "now plan the weekend trip");
         assert_eq!(context.first_user.as_deref(), Some("please fix the login flow"));
+        assert!(!context.first_user_turn, "a later turn is not the first");
         assert!(context.recent.contains("User: please fix the login flow"));
         assert!(context.recent.contains("Assistant: Done, the login flow is fixed."));
         assert!(context.recent.contains("User: now plan the weekend trip"));
@@ -1312,6 +1340,10 @@ mod tests {
         assert!(prompt.contains("\"latest_request\":\"now plan the weekend trip\""), "{prompt}");
         assert!(prompt.contains("please fix the login flow"), "{prompt}");
         assert!(prompt.contains("Keep the current title unchanged"), "{prompt}");
+
+        let first = conversation_context(&entries[..1], "please fix the login flow");
+        assert_eq!(first.first_user.as_deref(), Some("please fix the login flow"));
+        assert!(first.first_user_turn, "only this turn's user message is present");
     }
 
     #[test]
