@@ -1232,8 +1232,10 @@ impl EngineRpc {
         }
         match title.map(|title| title.trim().to_string()) {
             Some(title) if !title.is_empty() => {
+                // A title given as the chat is made is engine-written, not a
+                // person's rename: keep it updateable by the auto-titler.
                 self.workspace
-                    .rename_chat(&chat_id, &title)
+                    .rename_chat_auto(&chat_id, &title)
                     .map_err(failed)?;
             }
             _ => {
