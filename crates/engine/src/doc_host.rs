@@ -849,6 +849,9 @@ pub(crate) enum RunMemory {
 pub struct ChatDocHandle {
     chat_id: String,
     device_id: String,
+    /// Registry host for stamping the chat row's activity at canonical
+    /// document writes. `None` only in tests that assemble DocHost alone.
+    workspace: Option<WorkspaceHost>,
     doc: Arc<SessionDoc>,
     /// The host's [`DocHostInner::sync_kick`]: a connected chat losing its
     /// last viewer or writer may now close, so the dispatcher looks again.
@@ -1359,7 +1362,28 @@ impl ChatDocHandle {
             status: Some(MessageStatus::Complete),
             continuation_of: None,
             duration_ms: None,
-        })
+        })?;
+        self.stamp_user_message(text, created_at);
+        Ok(())
+    }
+
+    /// Canonical user-message write stamps the registry row here, so no later
+    /// dispatch step (or its early return) can leave `lastMessageAt` missing.
+    fn stamp_user_message(&self, text: &str, created_at: i64) {
+        let Some(ws) = self.workspace.as_ref() else {
+            tracing::warn!(chat = %self.chat_id,
+                "registry last-message stamp skipped: workspace unavailable");
+            return;
+        };
+        let at = (created_at > 0)
+            .then(|| chrono::DateTime::from_timestamp_millis(created_at))
+            .flatten()
+            .unwrap_or_else(chrono::Utc::now);
+        if zeron_proto::delegation::wake_notice(text).is_some() {
+            ws.note_activity_at(&self.chat_id, at);
+        } else {
+            ws.note_message_at(&self.chat_id, text, at);
+        }
     }
 
     /// Record that the chat moved from provider `from` to provider `to`: a
@@ -3509,6 +3533,93 @@ impl DocHost {
         self.inner.workspace.get()
     }
 
+    /// Stamp a local chat row from its document's entries when the row lost or
+    /// never got `lastMessageAt`. Returns true when the row was written.
+    fn stamp_activity_from_entries(
+        workspace: &WorkspaceHost,
+        chat_id: &str,
+        entries: &[SessionMessageEntry],
+    ) -> bool {
+        let Some(latest) = entries.iter().max_by_key(|entry| entry.created_at) else {
+            return false;
+        };
+        let Some(at) = chrono::DateTime::from_timestamp_millis(latest.created_at) else {
+            return false;
+        };
+        let preview = entries.iter().rev().find_map(|entry| {
+            if entry.role == MessageRole::System {
+                return None;
+            }
+            let text = entry
+                .parts
+                .iter()
+                .filter_map(|part| match part {
+                    MessagePart::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (!text.trim().is_empty()
+                && zeron_proto::delegation::wake_notice(&text).is_none())
+                .then_some(text)
+        });
+        match workspace.backfill_chat_message(chat_id, preview.as_deref(), at) {
+            Ok(written) => written,
+            Err(err) => {
+                tracing::warn!(chat = %chat_id, error = %err, "chat activity backfill failed");
+                false
+            }
+        }
+    }
+
+    /// Reconcile locally hosted chat rows whose document has entries while the
+    /// registry row's `lastMessageAt` is missing (issue #879). Called at boot.
+    pub fn reconcile_missing_chat_activity(&self, workspace: &WorkspaceHost) -> usize {
+        let chats = match workspace.read_chats() {
+            Ok(chats) => chats,
+            Err(err) => {
+                tracing::warn!(error = %err, "chat activity reconcile: chat rows could not be read");
+                return 0;
+            }
+        };
+        let mut backfilled = 0;
+        for chat in chats {
+            if chat.device_id != self.inner.config.device_id
+                || chat.last_message_at.is_some()
+            {
+                continue;
+            }
+            let bytes = match self.inner.store.load_snapshot(&chat.id) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => continue,
+                Err(err) => {
+                    tracing::warn!(chat = %chat.id, error = %err,
+                        "chat activity reconcile: snapshot load failed");
+                    continue;
+                }
+            };
+            let raw = loro::LoroDoc::new();
+            if let Err(err) = raw.import(&bytes) {
+                tracing::warn!(chat = %chat.id, error = %err,
+                    "chat activity reconcile: snapshot import failed");
+                continue;
+            }
+            let doc = SessionDoc::from_doc(raw);
+            let entries = match doc.read_entries() {
+                Ok(entries) => entries,
+                Err(err) => {
+                    tracing::warn!(chat = %chat.id, error = %err,
+                        "chat activity reconcile: entries read failed");
+                    continue;
+                }
+            };
+            if Self::stamp_activity_from_entries(workspace, &chat.id, &entries) {
+                backfilled += 1;
+            }
+        }
+        backfilled
+    }
+
     pub fn device_id(&self) -> &str {
         &self.inner.config.device_id
     }
@@ -3834,6 +3945,15 @@ impl DocHost {
             }
         }
         let doc = Arc::new(doc);
+        if let Some(workspace) = self.workspace()
+            && let Ok(Some(row)) = workspace.chat(chat_id)
+            && row.device_id == self.inner.config.device_id
+            && row.last_message_at.is_none()
+            && let Ok(entries) = doc.read_entries()
+            && Self::stamp_activity_from_entries(workspace, chat_id, &entries)
+        {
+            tracing::info!(chat = %chat_id, "backfilled missing lastMessageAt from chat document");
+        }
         let persistence = (room_gen >= 2 && !deferred_adoption).then(|| {
             crate::chat_persistence::ChatPersistence::new(
                 &doc,
@@ -3903,6 +4023,7 @@ impl DocHost {
         let handle = Arc::new(ChatDocHandle {
             chat_id: chat_id.to_string(),
             device_id: self.inner.config.device_id.clone(),
+            workspace: self.workspace().cloned(),
             doc: doc.clone(),
             sync_kick: self.inner.sync_kick.clone(),
             unwatch_waiter: Arc::new(AtomicBool::new(false)),

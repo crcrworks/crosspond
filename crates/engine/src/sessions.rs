@@ -1764,13 +1764,7 @@ impl SessionsEngine {
                     if bootstrap.is_some() {
                         history_sent.store(true, std::sync::atomic::Ordering::Release);
                     }
-                    // Working BEFORE the lastMessageAt bump: both ride the
-                    // workspace doc from this one peer, so causal order makes it
-                    // impossible for an observer to hold [new message, old status]
-                    // — that gap read as unseen-with-no-live-run = a phantom
-                    // "completed" flash on every remote send (2026-07-31).
                     self.set_status(chat_id, SessionStatus::Working, false);
-                    self.inner.note_message(chat_id, &request.prompt);
                     return Ok(run_id);
                 }
                 // The run died around the send. If its exit drain already
@@ -1783,7 +1777,6 @@ impl SessionsEngine {
                     ledger.len() != before
                 };
                 if !reclaimed {
-                    self.inner.note_message(chat_id, &request.prompt);
                     return Ok(run_id);
                 }
                 // Keep the already-written doc entry's id for the fresh run
@@ -2111,12 +2104,6 @@ impl SessionsEngine {
             },
             true,
         );
-        // AFTER Working (same causal-order guarantee as the steer path): the
-        // lastMessageAt bump must never be observable ahead of the live run.
-        if !idle {
-            self.inner.note_message(chat_id, &request.prompt);
-        }
-
         // Name the chat off the first prompt as soon as the agent answers —
         // not after the first exchange completes ("called New session for a
         // long time for no reason"; the titler only needs the prompt and
@@ -2457,7 +2444,6 @@ impl SessionsEngine {
                 history_sent.store(true, std::sync::atomic::Ordering::Release);
             }
             self.set_status(chat_id, SessionStatus::Working, false);
-            self.inner.note_message(chat_id, prompt);
             return Ok(SteerOutcome::Accepted);
         }
         // The run died around the send. Exit drain claimed the entry → its
@@ -2473,7 +2459,6 @@ impl SessionsEngine {
         if reclaimed {
             return Ok(SteerOutcome::NotSteerable);
         }
-        self.inner.note_message(chat_id, prompt);
         Ok(SteerOutcome::Accepted)
     }
 
@@ -4829,22 +4814,49 @@ impl Inner {
         crate::unread::note_unread(&host, ws, chat_id);
     }
 
+    /// Stamp the row's `lastMessageAt` without a preview (wake notices,
+    /// error-only assistant segments). Logs a warning when it cannot write.
+    fn note_activity(&self, chat_id: &str) {
+        match self.workspace() {
+            Some(ws) => ws.note_activity(chat_id),
+            None => tracing::warn!(chat = %chat_id,
+                "registry activity stamp skipped: workspace unavailable"),
+        }
+    }
+
     /// Sidebar freshness: push a message-persist preview into the chat's workspace row.
     fn note_message(&self, chat_id: &str, text: &str) {
         if text.is_empty() {
+            tracing::warn!(chat = %chat_id,
+                "registry last-message stamp skipped: empty message text");
             return;
         }
-        if let Some(ws) = self.workspace() {
-            // (A wake is Crosspond's, not a message anyone reads in a preview —
-            // but it is still something the chat received, so its row moves
-            // (issue #863): with no `lastMessageAt` the chat keeps reading as
-            // empty and a bot's `+` reuses it forever.)
-            if zeron_proto::delegation::wake_notice(text).is_some() {
-                ws.note_activity(chat_id);
-            } else {
-                ws.note_message(chat_id, text);
-                self.note_unread(&ws, chat_id);
-            }
+        let Some(ws) = self.workspace() else {
+            tracing::warn!(chat = %chat_id,
+                "registry last-message stamp skipped: workspace unavailable");
+            return;
+        };
+        // (A wake is Crosspond's, not a message anyone reads in a preview —
+        // but it is still something the chat received, so its row moves
+        // (issue #863): with no `lastMessageAt` the chat keeps reading as
+        // empty and a bot's `+` reuses it forever.)
+        if zeron_proto::delegation::wake_notice(text).is_some() {
+            ws.note_activity(chat_id);
+        } else {
+            ws.note_message(chat_id, text);
+            self.note_unread(&ws, chat_id);
+        }
+    }
+
+    /// Canonical assistant document writes stamp from here: `sync_segment`
+    /// when the entry is opened and `finish_segment` when it is finalized.
+    /// Error-only segments still count as activity.
+    fn note_assistant_write(&self, chat_id: &str, parts: &[MessagePart]) {
+        let text = folded_text(parts);
+        if text.is_empty() {
+            self.note_activity(chat_id);
+        } else {
+            self.note_message(chat_id, &text);
         }
     }
 
@@ -6174,6 +6186,8 @@ fn sync_segment<'a>(
     device_id: &str,
     started_at: i64,
     folded: &[MessagePart],
+    chat_id: &str,
+    inner: &Inner,
 ) -> Result<(), DocError> {
     if folded.is_empty() {
         return Ok(());
@@ -6191,6 +6205,7 @@ fn sync_segment<'a>(
             w.set_speaker_bot(speaker)?;
         }
         *writer = Some(w);
+        inner.note_activity(chat_id);
     }
     if let Some(w) = writer.as_mut() {
         w.sync(&rendered)?;
@@ -6209,17 +6224,25 @@ fn finish_segment<'a>(
     started_at: i64,
     folded: &[MessagePart],
     status: MessageStatus,
+    chat_id: &str,
+    inner: &Inner,
 ) -> Result<(), DocError> {
     let rendered = render_parts(folded);
     match writer {
-        Some(w) => w.finish(&rendered, status),
+        Some(w) => {
+            w.finish(&rendered, status)?;
+            inner.note_assistant_write(chat_id, folded);
+            Ok(())
+        }
         None if !folded.is_empty() => {
             let mut w = SegmentWriter::begin(doc, entry_id, device_id, started_at)?;
             w.set_answers(answers.message_id())?;
             if let Some(speaker) = speaker {
                 w.set_speaker_bot(speaker)?;
             }
-            w.finish(&rendered, status)
+            w.finish(&rendered, status)?;
+            inner.note_assistant_write(chat_id, folded);
+            Ok(())
         }
         None => Ok(()),
     }
@@ -6757,6 +6780,8 @@ async fn drive_run(
                 &device_id,
                 segment_started,
                 &folded,
+                &chat_id,
+                &inner,
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "cloud setup steps write failed");
             }
@@ -7010,6 +7035,8 @@ async fn drive_run(
                     } else {
                         MessageStatus::Complete
                     },
+                    &chat_id,
+                    &inner,
                 )
             {
                 tracing::warn!(chat = %chat_id, error = %err, "setup entry finish failed");
@@ -7104,6 +7131,8 @@ async fn drive_run(
                 started_at,
                 &parts,
                 MessageStatus::Complete,
+                &chat_id,
+                &inner,
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "start failure entry failed");
             }
@@ -7591,7 +7620,7 @@ async fn drive_run(
                         tracing::debug!(target: "first_word", chat = %chat_id, "segment commit");
                         if let Err(err) = sync_segment(
                             doc_ref, &mut writer, &entry_id, &mut answers, speaker.as_deref(), &device_id,
-                            segment_started, &folded,
+                            segment_started, &folded, &chat_id, &inner,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "segment sync failed");
                         }
@@ -7657,10 +7686,11 @@ async fn drive_run(
                             segment_started,
                             &folded,
                             MessageStatus::Complete,
+                            &chat_id,
+                            &inner,
                         ) {
                             tracing::warn!(chat = %chat_id, error = %err, "quiesce segment finish failed");
                         }
-                        inner.note_message(&chat_id, &folded_text(&folded));
                     }
                     folded.clear();
                     dirty = false;
@@ -8316,10 +8346,11 @@ async fn drive_run(
                 segment_started,
                 &folded,
                 MessageStatus::Complete,
+                &chat_id,
+                &inner,
             ) {
                 tracing::warn!(chat = %chat_id, error = %err, "segment finish failed");
             }
-            inner.note_message(&chat_id, &folded_text(&folded));
             folded.clear();
             dirty = false;
             entry_id = next_assistant_message_id.clone().unwrap_or_else(new_id);
@@ -8480,10 +8511,11 @@ async fn drive_run(
                     segment_started,
                     &folded,
                     message_status,
+                    &chat_id,
+                    &inner,
                 ) {
                     tracing::warn!(chat = %chat_id, error = %err, "final segment finish failed");
                 }
-                inner.note_message(&chat_id, &folded_text(&folded));
             }
             // The turn's session has now seen the transcript through its reply.
             if let Some((session_id, cwd)) = &run_session {

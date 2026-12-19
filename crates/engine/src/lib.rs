@@ -584,6 +584,13 @@ impl EngineCore {
             bot_model_default.mark_existing_bots_snapshotted();
         }
         doc_host.set_workspace(workspace.clone());
+        let backfilled = doc_host.reconcile_missing_chat_activity(&workspace);
+        if backfilled > 0 {
+            tracing::info!(
+                backfilled,
+                "chat rows reconciled with lastMessageAt from their documents"
+            );
+        }
         async_delegation.set_workspace(workspace.clone());
         // Remote spawns (ADR 0084 §3): the parent's durable intents, and the
         // target's accept state. Both exist before boot recovery, because a
