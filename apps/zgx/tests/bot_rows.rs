@@ -331,6 +331,37 @@ fn a_compact_bot_row_keeps_its_content_and_height() {
 }
 
 #[test]
+fn a_bot_rows_name_stands_a_space_from_its_avatar() {
+    // (Issue #776. The 22-point avatar centred in the row's 30-point leading
+    // slot ends 4 points before the slot does, so the name right after the
+    // slot stood only 4 points from the avatar — half the 8 points
+    // (`$space.2`) every other avatar-and-name pairing keeps (`ds.People`'s
+    // Person, a speaker card, the sidebar's own bot drag preview), and the
+    // same 8 a session row's 14-point mark centred in the slot keeps before
+    // its title. The name now starts 34 points in: the slot (30) plus
+    // `$space.1` (4), so avatar-to-name is 8.)
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, ui_dir().join("bot_row_fixture.luau")));
+    app.ui.scene.borrow_mut().resize(300., 200.);
+    app.frames(20);
+    assert!(app.error().is_none(), "the fixture errored: {:?}", app.error());
+    for what in ["full", "compact"] {
+        let selector = format!("#bot-row-{what} >> role:button \"Sora\"");
+        let at = app.bounds(&selector);
+        let id = app.find(&selector).unwrap_or_else(|| panic!("no {what} row: {}", app.tree()));
+        let (_words, name_at) = texts(&mut app, id)
+            .into_iter()
+            .find(|(words, _)| words == "Sora")
+            .unwrap_or_else(|| panic!("no name in the {what} row: {}", app.tree()));
+        assert!(
+            (name_at.x - at.x - 34.).abs() < 1.,
+            "the {what} row's name starts 34 points in (8 past its avatar's right edge), not {:?} in row {:?}",
+            name_at.x - at.x,
+            at
+        );
+    }
+}
+
+#[test]
 fn a_bot_made_while_the_app_runs_becomes_a_row_without_a_restart() {
     let mut app = shell();
     assert!(row(&mut app, "Kite").is_none(), "Kite is not there yet:\n{}", app.tree());

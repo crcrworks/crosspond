@@ -6,8 +6,9 @@ be: `feature`, `bug-fix`, `perf`, `why`, `refactoring`, `swarm-race`,
 **`triage` gate**: it routes the run into the subgraph the work needs, and the
 subgraphs are structurally separated (issue #810). The investigation subgraph
 (`observe → interrogate → cause → decide`) has no edge to `implement`, `fix`,
-`merge-proposal` or `parity` — the stages that publish a pull request — so an
-investigation cannot turn into a change by following a route. A **path** may
+`merge-proposal`, `merge` or `parity` — the stages that publish a pull request
+or merge one — so an investigation cannot turn into a change by following a
+route. A **path** may
 still narrow where a run starts and which stages it may occupy (issue #419); the
 **engine keeps your position and walks the stages**; you keep the work. The
 template declares each stage's transition, so the engine moves the run when a
@@ -29,7 +30,7 @@ frozen criteria and routes the work into one subgraph by naming one of its
 `observe` and stays inside the investigation subgraph, which ends in `done` and
 publishes no pull request. `feature` goes to `implement`; after implementation
 the ordinary `review` decides whether the actual diff is genuinely trivial
-(`trivial` → `done` + `merge-pr`) or needs the normal merge proposal
+(`trivial` → `merge`, the agent-merges stage) or needs the normal merge proposal
 (`standard` → `merge-proposal`), or sends findings back with `loopBack` to
 `fix`. A small change is therefore not declared before the work starts — it is
 observed in the real diff by the reviewer.
@@ -43,16 +44,16 @@ lightweight route is now the reviewer's `trivial` outcome on `review`.
 
 | path | starts at | stages it may occupy | choose it when |
 | --- | --- | --- | --- |
-| `feature` (the default route's subgraph) | `triage` | `triage` → `implement` → `review` → `fix` → `merge-proposal` → `done` | something new is built or changed to a stated goal |
-| `bug-fix` | `triage` | `triage` → `reproduce` → `root-cause` → `fix` → `review` → `merge-proposal` → `done` | it is broken and the cause is not named yet |
-| `perf` | `triage` | `triage` → `baseline` → `change` → `measure` → `review` → `fix` → `merge-proposal` → `done` | a number is the criterion, and a measurement can end the run |
+| `feature` (the default route's subgraph) | `triage` | `triage` → `implement` → `review` → `fix` → `merge-proposal` → `merge` → `done` | something new is built or changed to a stated goal |
+| `bug-fix` | `triage` | `triage` → `reproduce` → `root-cause` → `fix` → `review` → `merge-proposal` → `merge` → `done` | it is broken and the cause is not named yet |
+| `perf` | `triage` | `triage` → `baseline` → `change` → `measure` → `review` → `fix` → `merge-proposal` → `merge` → `done` | a number is the criterion, and a measurement can end the run |
 | `why` | `triage` | `triage` → `observe` → `interrogate` → `cause` → `decide` → `done` | the answer is an explanation, and "do not change it" is a valid one |
-| `refactoring` | `triage` | `triage` → `characterize` → `restructure` → `review` → `fix` → `merge-proposal` → `done` | the shape changes and behaviour must not; characterize first when the code has no coverage |
-| `swarm-race` | `triage` | `triage` → `attempt` → `synthesize` → `review` → `fix` → `merge-proposal` → `done` | several independent attempts are compared before one is kept |
+| `refactoring` | `triage` | `triage` → `characterize` → `restructure` → `review` → `fix` → `merge-proposal` → `merge` → `done` | the shape changes and behaviour must not; characterize first when the code has no coverage |
+| `swarm-race` | `triage` | `triage` → `attempt` → `synthesize` → `review` → `fix` → `merge-proposal` → `merge` → `done` | several independent attempts are compared before one is kept |
 | `prototype` | `triage` | `triage` → `prototype` → `prototype-review` → `done` | a time-boxed experiment or spike records hypotheses and findings and concludes without shipping a change |
-| `spec` | `triage` | `triage` → `spec` → `spec-review` → `implement` → `review` → `fix` → `merge-proposal` → `done` | a design or specification must be written and pass a judged review before implementation |
-| `eval` | `triage` | `triage` → `eval` → `eval-review` → `implement` → `review` → `fix` → `merge-proposal` → `done` | an evaluation or benchmark captures measurements and decision criteria before deciding whether to implement |
-| `visual-parity` (`mergeMode: confirm`) | `triage` | `triage` → `implement` → `parity` → `visual-review` → `review` → `fix` → `merge-proposal` → `done` | implementation is judged against a visual reference, with parity evidence and a visual/design review before merge |
+| `spec` | `triage` | `triage` → `spec` → `spec-review` → `implement` → `review` → `fix` → `merge-proposal` → `merge` → `done` | a design or specification must be written and pass a judged review before implementation |
+| `eval` | `triage` | `triage` → `eval` → `eval-review` → `implement` → `review` → `fix` → `merge-proposal` → `merge` → `done` | an evaluation or benchmark captures measurements and decision criteria before deciding whether to implement |
+| `visual-parity` (`mergeMode: confirm`) | `triage` | `triage` → `implement` → `parity` → `visual-review` → `review` → `fix` → `merge-proposal` → `merge` → `done` | implementation is judged against a visual reference, with parity evidence and a visual/design review before merge |
 
 A path is a name over stages the template already declares, never a condition:
 it does not read a score or an artifact, and it cannot add a stage its file does
@@ -116,10 +117,10 @@ A stage may list **outcomes**: named words its judgment can use, each routed by
 the template to its own next stage (`workflow_state` → `contract.outcomes`).
 `triage` declares the subgraph entries (`why`, `feature`, `bug-fix`, `perf`,
 `refactoring`, `swarm-race`, `prototype`, `spec`, `eval`, `visual-parity`, plus
-`escalate`, a wait for the person); `review` declares `trivial` (→ `done`: the
-actual diff is genuinely small, so the same move takes `merge-pr`), `standard`
-(→ `merge-proposal`), and `escalate`, and keeps `loopBack` for findings that go
-to `fix`; `root-cause` on `bug-fix` declares `defect` (→ `fix`), `no-change`
+`escalate`, a wait for the person); `review` declares `trivial` (→ `merge`:
+the actual diff is genuinely small, so it goes to the agent-merges stage without
+a proposal), `standard` (→ `merge-proposal`), and `escalate`, and keeps
+`loopBack` for findings that go to `fix`; `root-cause` on `bug-fix` declares `defect` (→ `fix`), `no-change`
 (→ `done`) and `escalate`; `cause` on `why` declares `confirmed` (→ `decide`),
 `no-change` (→ `done`) and `escalate`. `measure` declares `improved` (→
 `merge-proposal`), `budget-met` (→ `done`), `needs-more-work` (→ `change`) and
@@ -434,8 +435,7 @@ the ledger claiming a URL whose head it does not know.
 reviewer's thread for it and briefs it with the frozen criteria and the
 artifacts above — never your transcript — and the verdict moves the run: a
 `standard` outcome (or a bare `advance`) to `merge-proposal`, a `trivial`
-outcome straight to `done` where the same move takes `merge-pr`, a `loopBack` to
-`fix`. The reviewer judges the actual diff, not a quantity declared before the
+outcome straight to `merge`, a `loopBack` to `fix`. The reviewer judges the actual diff, not a quantity declared before the
 work: a ten-file one-character typo correction can be `trivial`, and a one-file
 dangerous change is `standard`. Your part is to read what came back and do the
 next stage's work.
@@ -487,9 +487,10 @@ for screenshots on backend-only, test-only or docs-only changes.
   naming the reviewer thread it came from. You do not paste the verdict into
   the pull request yourself; the ledger row and the forge review are one fact.
   Read the reviewer's reason and its scores, and write the proposal §5 asks for.
-- On `trivial`: the engine has already moved the run straight to `done` and,
-  because `review` declares `merge-pr`, merged the pull request on the same
-  move. There is no proposal: report the finished run.
+- On `trivial`: the engine has already moved the run straight to `merge` —
+  there is no proposal. Do the merge stage's work below (§6): wait for green
+  checks if any, merge with the checkout remote's forge CLI, and record the
+  verified receipt with `workflow_merge`.
 - On `loopBack`: the engine has already sent the run to `fix`, and the wake it
   gives you carries the reviewer's reason and scored criteria. The finding also
   landed on the pull request as a review, so the person's forge shows why
@@ -508,7 +509,7 @@ Two rounds is already a sign the first implementation was thin: in the `note` of
 the third, say plainly what keeps failing and stop guessing — that is a question
 for the person, not a fourth round. Leave the loop by proposing the merge
 (`review-merge`) or, on a genuinely trivial diff, by the reviewer's `trivial`
-outcome into `done` (`review-done`), or stop and ask.
+outcome into `merge` (`review-merge`), or stop and ask.
 
 ### When one review is not enough: fan out the stage
 
@@ -616,100 +617,163 @@ judged: recording the proposal opens its review, in the same reviewer thread, so
 it remembers the round it already read. What the reviewer's `advance` then does
 depends on the template, not on this procedure's default:
 
-- on `auto`, that `advance` is the last move. The engine takes `merge-done`,
-  merges the pull request the run published (when it published one), and the run
-  is `done`; it wakes this chat with the merge result, so report what was
-  proposed and where — do not stop and ask the person to approve or merge it,
-  because no such wait exists;
-- on `confirm`, that `advance` certifies the proposal but does not finish the
-  run. The move into `done` waits for the person's own verdict, recorded from
-  the app (`RecordWorkflowVerdict`, `judge: "person"`). Ask them to decide —
-  merge the pull request (the engine reads the merge as their verdict), ask for
-  another round, or stop — and do not move the run yourself;
+- on `auto`, that `advance` is the approval. The engine moves the run into the
+  `merge` stage (`merge-proposal-merge`), wakes this chat with that stage's
+  brief, and leaves the merge to the agent: wait for green CI (`workflow_wait`),
+  merge with the forge CLI that matches the checkout's remote, and record the
+  engine-verified receipt with `workflow_merge`. Recording it hands over
+  `merge-receipt` and moves the run to `done`. Do not stop and ask the person
+  to approve or merge it — no such wait exists on `auto`;
+- on `confirm`, that `advance` certifies the proposal but does not enter
+  `merge`. The move into `merge` waits for the person's own verdict, recorded
+  from the app (`RecordWorkflowVerdict`, `judge: "person"`). Ask them to decide
+  — approve the merge, ask for another round, or stop — and do not move the run
+  yourself. Their approval enters `merge`; merging is the agent's stage's work
+  then (or, when the person merges the pull request on the forge themselves,
+  the engine's forge read settles their verdict and records the receipt);
 - on either mode, `loopBack` means the proposal is not ready: the engine sends
   the run back to `fix` for another round through `review`, with `fix-report`
-  and its own review. An `escalate` is a question for the person and stops the
-  walk there; on `auto` it is not how you ask for a merge approval, because
-  there is none to ask for.
+  and its own review. A rejected proposal never enters `merge` and merges
+  nothing. An `escalate` is a question for the person and stops the walk there;
+  on `auto` it is not how you ask for a merge approval, because there is none
+  to ask for.
 
-Do not run `gh pr merge` yourself in either mode: the merge is the engine's
-declared `merge-pr` step, and a merge outside the ledger is not the decision the
-run recorded.
+The engine no longer executes a merge and no template step named `merge-pr`
+exists: merge execution moved to the agent's `merge` stage, and a YAML still
+declaring `merge-pr` is refused at load with the migration named. Do not treat
+an approval as a merge, and do not report a merge until the ledger has the
+receipt.
 
-**The engine merges the pull request on the move that finishes the run.**
-`merge-proposal` declares `merge-pr` after its `post-review` (and `review`
-declares the same pair for its `trivial` outcome), so the pull request this run
-published is merged by the same step that walks the run out of its last gate —
-`merge-proposal` on a normal change, `review` on a genuinely trivial one: on an
-`auto` template that is the reviewer's verdict, and on a `confirm` one it is the
-person's. The step is the merge — recorded in
-`publications` with its URL and the verdict it stood on — so you do not run
-`gh pr merge` for it, and you do not report a merge you did not see in the
-ledger. It is idempotent: a pull request the person already merged themselves is
-the receipt, not a second merge, so either route ends the same way. A merge the
-forge refuses — a conflict above all — refuses the move, with the reason in
-`publications`, so the run stays here; fix what the refusal names on the branch,
-hand over a `fix-report` through the loop, and the retry merges. A run with no
-pull request (a task that never became one) records the step as skipped and
-finishes, so the default policy costs nothing.
+### Waiting for CI without polling (`workflow_wait`)
 
-**It merges on the decision, not on leaving the stage.** `merge-pr` is the one
-step that acts on the move rather than being part of it: it runs on the
-`advance` out of `merge-proposal` into the terminal stage, and not on the
-`loopBack` that sends the proposal back for another round. That `advance` is
-whoever the mode names — the reviewer on `auto`, the person on `confirm`. A
-rejected proposal merges nothing — the reviewer's `loopBack` and the person's
-alike — because the decision is what is being acted on, and a "no" is not one.
-So a `loopBack` here is a real refusal: the pull request stays open, the next
-round changes it, and the merge waits for an approval of the change that was
-actually made.
+CI takes minutes to tens of minutes and outlives a turn. After `publish-pr`, do
+not hold the turn open polling `gh pr checks` and do not end with only a prose
+"waiting": declare the wait and end the turn. `workflow_wait` with
+`action: "start"`, `kind: "changeRequestCi"`, `expect: "ci-passed"`, the
+`branch` the pull request was published from, and `headOid` pinned to that
+commit (omit it and the engine pins the checkout's current HEAD, stating the
+SHA in the reply), and a short `reason` (for example "waiting for CI on this
+head"). The engine subscribes to the change-request watch while the wait is
+open, and wakes this run's chat exactly once with an evidence line naming the
+head and the CI rollup — when the checks pass, when they fail (a failure wake is
+bad news, not a pass), when the pinned head moves (the wait is superseded with
+old/new head evidence; re-declare on the new head after a fix push), or when it
+times out (with the last observed state). On the wake, read the evidence and
+`workflow_state`, then take the next step: on green, merge with the checkout
+remote's forge CLI and record the receipt with `workflow_merge` (in the `merge`
+stage) or continue the stage the procedure says; on red, loop back to `fix`,
+fix the failure, push, and declare a fresh wait on the new head. A
+`ci-terminal` wait wakes on any terminal CI state and `ci-failed` waits for a
+failure; `NoChecks` and `Unknown` never satisfy `ci-passed`.
 
-## 6. `done` — on the reviewer's verdict (`auto`), or the person's (`confirm`)
+`workflow_wait` `action: "status"` reads the open wait(s) and the watcher's last
+observation without a fresh forge call; `action: "cancel"` with a `reason`
+records why the wait was disarmed. Several waits may be open at once on
+different subjects (a small cap; a second on the same kind + subject is refused
+by name), and a stage move supersedes any wait left open from the stage it left,
+so a wait never fires into a later stage. `kind: "event"` matches a posted event
+(`source` + `filters`) and wakes with its fields as evidence; `kind: "at"` fires
+at a pinned instant; `kind: "manual"` waits until cancelled. Do not use this for
+a judged-stage review — the engine opens and briefs that review itself.
+
+## 6. `merge` and `done` — the agent merges; the engine records the receipt
+
+The approval gate (on `auto` the reviewer's `advance` or `trivial` outcome; on
+`confirm` the person's own verdict) moves the run into the **`merge`** stage. The
+engine no longer calls a forge to merge. The agent does the merge with the CLI
+that matches the checkout's remote, and the engine verifies and records the
+receipt before the run may reach `done`.
+
+### The `merge` stage
+
+`merge` is unjudged and produces `merge-receipt`. Its brief wakes this chat when
+the approval lands. Do the work in this order:
+
+1. **Check what the remote is.** `git remote -v` decides the CLI — the remote,
+   not habit: `gh` for GitHub (`gh pr merge`), `glab` for GitLab
+   (`glab mr merge`), `tea` for Forgejo, or plain `git` where that is the
+   forge's way. Any host is fine; the engine's URL check is forge-agnostic.
+2. **Wait for green checks before merging.** If the change has CI checks, do
+   not hold the turn open polling and do not merge on red CI: declare
+   `workflow_wait` (`action: "start"`, `kind: "changeRequestCi"`,
+   `expect: "ci-passed"`, the branch and the commit `headOid`, and a `reason`)
+   and end your turn. The engine wakes you once with the head and CI rollup —
+   when checks pass, fail, the pinned head moves, or the wait times out. On
+   green, continue. On red, take the failure through a `fix` round, push, and
+   declare a fresh wait on the new head. If the checks are already green (or
+   there are none), merge now.
+3. **Merge; already merged is success.** Run the forge CLI's merge for the
+   change request the run's branch belongs to. If the person already merged it
+   by hand, do not merge twice — record the receipt for the merged URL. A merge
+   the CLI refuses (a conflict, a required review, a closed request) is not a
+   finished stage: leave the run in `merge`, fix what the refusal names through
+   `fix`, and try again.
+4. **Record the verified receipt with `workflow_merge`.** Pass:
+   - `url`: the merged change request URL — `https`, naming the same repository
+     as the checkout's remote (any host; `/pull/N` and `/-/merge_requests/N`
+     alike);
+   - `head_oid`: optional, the commit you merged (when given it must match the
+     checkout HEAD);
+   - `method`: optional, a short line naming the CLI/method used.
+
+   The engine refuses the receipt by name and writes nothing unless the run is
+   in `merge`, the verdict that entered it is the approval its `mergeMode`
+   requires (`auto`: the reviewer's; `confirm`: the person's), no receipt
+   exists for this visit, the URL names the checkout's repository, a pinned
+   head matches the checkout, and the URL does not contradict a covering
+   `publish-pr` row. When all hold it writes the `merge` publication row and
+   the `merge-receipt` deliverable and moves the run to `done`; do not call
+   `advance` for this stage. A run whose `publish-pr` was skipped (a GitLab or
+   Forgejo remote) merges the same way: the receipt is keyed to the approval
+   and the checkout's remote, not to a GitHub publication row.
+
+### `done`
 
 The `development` workflow is `mergeMode: auto`, and the engine keeps that
 sentence: the reviewer's `advance` on `merge-proposal` — or its `trivial`
-outcome on `review` — moves the run to `done` without anyone else's word, and
-the engine merges the pull request on that same move. The proposal is what the person reads to see what was done, not a question
-you have to ask them again — so say what was proposed and where, and do not
-invent a wait the run is not in. When the move lands, the engine wakes this chat
-with the completion notice and the `merge-pr` row (the merged URL, or why the
-step was skipped); report that, rather than discovering the finish on a later
-read.
+outcome on `review` — enters `merge` without anyone else's word, and the agent's
+recorded receipt moves the run to `done`. The proposal is what the person reads
+to see what was done, not a question you have to ask them again — so say what
+was proposed and where, and do not invent a wait the run is not in. When the
+receipt lands, the engine wakes this chat with the completion notice and the
+`merge` row (the merged URL); report that, rather than discovering the finish on
+a later read.
 
 A template that declares `mergeMode: confirm` keeps the person's word: the run
-does not move to `done` until a verdict the person recorded is on it for its last
-gate (`merge-proposal`, or `review` on its `trivial` outcome), because the reviewer's verdict
-certifies the gate without saying the task is finished. There, ask the person to decide — that they merged
-it, or that the work is done — and the verdict is recorded from the app
-(`RecordWorkflowVerdict`, which records it as `judge: "person"`); your own note,
-or a second reviewer verdict, is not that word, and waiting for it is not a step
-you can skip. When it lands the engine takes the last step itself (`merge-done`,
-or `review-done` on a trivial change).
-Always read the mode from `workflow_skill` rather than assuming this one, and
-never claim the run is done in either mode without what the mode names being on
-the run.
+does not enter `merge` until a verdict the person recorded is on it for its last
+gate (`merge-proposal`, or `review` on its `trivial` outcome), because the
+reviewer's verdict certifies the gate without saying the merge may proceed.
+There, ask the person to decide — approve the merge, ask for another round, or
+stop — and the verdict is recorded from the app (`RecordWorkflowVerdict`, which
+records it as `judge: "person"`); your own note, or a second reviewer verdict,
+is not that word, and waiting for it is not a step you can skip. When it lands
+the engine moves the run into `merge` for the agent to merge and record the
+receipt. Always read the mode from `workflow_skill` rather than assuming this
+one, and never claim the run is done in either mode without the approval and
+the verified receipt being on the run.
 
 **Merging the pull request is that word already given** (ADR 0065), on a
 `confirm` run. When the person tells you to merge, or merges it themselves, the
 merge *is* their decision: the engine reads the pull request this run published,
-records their verdict on it, and takes the last step — you do not ask them a
-second time whether the task may be closed. The merge itself is the engine's
-`merge-pr` step (§5), so the approval is the verdict and the merge follows from
-it: read the run back with `workflow_state` and say what the ledger says — it is
-in `done` with the pull request merged, or it is still here with the forge's
-reason recorded. What is merged is what they approved: never take their "merge
+records their verdict on it, and takes the merge stage's receipt from the forge
+read when the pull request is already merged — you do not ask them a second time
+whether the task may be closed. A run already in `merge` whose pull request the
+person merged by hand settles the same way: the forge read is the receipt, no
+double merge and no error. Read the run back with `workflow_state` and say what
+the ledger says. What is merged is what they approved: never take their "merge
 it" for the proposal they have not read, and never carry a `loopBack` decision's
-run into `done` — that answer is theirs too.
+run into `merge` — that answer is theirs too.
 
-**Do not merge by hand, in either mode.** A bot that runs `gh pr merge` writes to
-the forge outside the ledger, and the step that was meant to merge is then
-reduced to a receipt: the decision and the merge are one fact only when the gate
-takes it. When the person tells you to merge, that instruction is their verdict —
-have it recorded, and read the run back; the merge follows from the ledger.
+**Merge only in the `merge` stage.** A merge run before the approval verdict
+is a write to the forge outside the ledger. The engine cannot stop a shell from
+running `gh pr merge` early, but the ledger invariant holds: no receipt is
+recorded and no run reaches `done` without the approval verdict the template's
+`mergeMode` requires. Record the merge with `workflow_merge` so the receipt and
+the approval are one fact on the run.
 
 `done` is terminal: the engine refuses any further advance, and the run stays as
 the record of how the task went — every artifact it handed over, every verdict
-it was given, and the word that ended it.
+it was given, the verified merge receipt, and the word that ended it.
 
 ## The route sections
 
@@ -814,7 +878,7 @@ subgraph has no edge to `implement` or any publishing stage, so never
 - **`restructure`** hands over `refactor-report`: the shape change, the checks
   that prove behaviour did not change, and what deliberately did not move.
   `publish-pr` opens the pull request here.
-- **`review`**, **`fix`**, **`merge-proposal`** and **`done`** are §3–§6.
+- **`review`**, **`fix`**, **`merge-proposal`**, **`merge`** and **`done`** are §3–§6.
 
 ## 11. `swarm-race`: `attempt` → `synthesize` → `review`
 
@@ -825,7 +889,7 @@ subgraph has no edge to `implement` or any publishing stage, so never
 - **`synthesize`** hands over `synthesis-report`: which attempt was kept and why,
   what was taken from the others, and what was rejected. `publish-pr` opens the
   pull request here.
-- **`review`**, **`fix`**, **`merge-proposal`** and **`done`** are §3–§6. The
+- **`review`**, **`fix`**, **`merge-proposal`**, **`merge`** and **`done`** are §3–§6. The
   reviewer judges the synthesis, not each attempt: comparing attempts is this
   stage's work, and a reviewer asked to rank them again is doing it twice.
 
@@ -839,11 +903,12 @@ goes `implement → review` first, and the reviewer sees the actual diff.
   and a fix round hands over `fix-report` and pushes its commits to the same
   pull request.
 - **`review`** is §3 and its `outcomes` route on the real diff: `trivial` goes
-  straight to `done` on `review-done` and takes `post-review` and `merge-pr`, so
-  on the `auto` template the pull request is merged with no merge proposal;
-  `standard` (or a bare `advance`) goes to `merge-proposal` on `review-merge`;
-  `loopBack` goes to `fix` on the capped `review-fix` loop (at most three
-  rounds). A `confirm` template still waits for the person's word before `done`.
+  straight to `merge` on `review-merge` and takes `post-review`, so on the
+  `auto` template the agent merges with no merge proposal and records the
+  receipt; `standard` (or a bare `advance`) goes to `merge-proposal` on
+  `review-merge`; `loopBack` goes to `fix` on the capped `review-fix` loop (at
+  most three rounds). A `confirm` template still waits for the person's word
+  before `merge`.
 - A trivial decision is the reviewer's on the diff that exists, not a quantity
   (file count, line count) declared before work began: a wide typo fix can be
   `trivial` and a one-file dangerous edit is `standard`.
@@ -879,8 +944,8 @@ and judged before any implementation starts.
 - **`spec-review`** is judged, with no deliverable of its own. Its `advance`
   approves the plan and moves the run to `implement`; its `loopBack` sends the
   spec back to `spec` for revision (at most two `spec-review-spec` rounds).
-- **`implement`**, **`review`**, **`fix`**, **`merge-proposal`** and **`done`**
-  are §2–§6: the approved spec is implemented, `publish-pr` opens the pull
+- **`implement`**, **`review`**, **`fix`**, **`merge-proposal`**, **`merge`** and
+  **`done`** are §2–§6: the approved spec is implemented, `publish-pr` opens the pull
   request when `implement` is left (the issue was already filed at `triage`),
   and the route inherits the template's `mergeMode: auto`.
 
@@ -898,8 +963,8 @@ decision criteria are recorded before a judgment says whether to build.
   its declared outcomes: `implement` (→ `implement`), `conclude` (→ `done`: the
   evaluation is the result, and no pull request is published), `needs-more-evidence`
   (→ `eval`, at most two `eval-review-eval` rounds) or `escalate`.
-- **`implement`**, **`review`**, **`fix`**, **`merge-proposal`** and **`done`**
-  are §2–§6 when the review chose `implement`. A `conclude` move runs no publish
+- **`implement`**, **`review`**, **`fix`**, **`merge-proposal`**, **`merge`** and
+  **`done`** are §2–§6 when the review chose `implement`. A `conclude` move runs no publish
   step and opens no pull request, as every conclusion does.
 
 ## 16. `visual-parity`: `implement` → `parity` → `visual-review` → `review`
@@ -920,14 +985,15 @@ before the ordinary review and merge gates.
   its own. Its `advance` moves to `review`, and its `loopBack` sends findings to
   `fix` (at most two `visual-review-fix` rounds). It declares `post-review`, so
   its verdict is posted to the pull request as a review.
-- **`review`**, **`fix`**, **`merge-proposal`** and **`done`** are §3–§6, with
+- **`review`**, **`fix`**, **`merge-proposal`**, **`merge`** and **`done`** are
+  §3–§6, with
   one path-qualified exit: on `visual-parity`, leaving `fix` takes `fix-parity`
   back to `parity`, so every fix round refreshes the parity evidence and visual
   review before returning to the ordinary review.
 - This path declares `mergeMode: confirm`: the reviewer's `advance` on
-  `merge-proposal` certifies the proposal and posts its review, but the run moves
-  to `done` only on the person's own verdict, and that verdict is what allows
-  `merge-pr` to merge the pull request. Do not merge it by hand (§5, §6).
+  `merge-proposal` certifies the proposal and posts its review, but the run
+  enters `merge` only on the person's own verdict, and the agent then merges and
+  records the verified receipt (§6). Do not merge before that verdict.
 
 ## Rules the engine enforces (so you do not have to)
 
@@ -943,6 +1009,11 @@ before the ordinary review and merge gates.
   recorded on the run as an exception (`workflow_state` → `attention`) and the
   engine wakes this chat about it once. That wake is the sign the step is yours;
   nothing else needs a move from you.
+- A durable wait (`workflow_wait`) is engine-watched: open waits show in
+  `workflow_state` → `wait`/`waits` and as the chat's waiting label, the pinned
+  head is enforced, a timeout is a first-class outcome rather than a hang, and a
+  stage move or `cancel` disarms it. End your turn after declaring one instead
+  of polling the forge in-turn.
 - A stage does not move while a deliverable it declares is missing; the refusal
   names the artifact. A name the stage does not declare is refused by name, so a
   deliverable cannot be invented halfway through.
@@ -965,15 +1036,18 @@ before the ordinary review and merge gates.
   `escalate` verdict stops the walk instead of allowing it. An `escalate` is a
   question to the person: their own verdict answers it, supersedes it, and is
   what the next move is made on.
-- The move into the terminal stage is the reviewer's verdict on an `auto`
-  template (the default, and the `development` you have at home): its `advance` on the
-  last judged stage finishes the run. When the template is `mergeMode: confirm`
-  the move is the person's word instead: the refusal names the stage it wants a
-  person verdict for, and only the person's `advance` allows the move — their
-  `loopBack` asks for another round, and their `escalate` keeps the run where it
-  is. Merging the pull request the run published is that word: the engine reads
-  it off the forge, records their verdict and takes the step, so nothing asks
-  them to say it twice (ADR 0065).
+- The move into `merge` (and, on a template with no `merge` stage, into the
+  terminal stage) is the reviewer's approval on an `auto` template (the default,
+  and the `development` you have at home): its `advance` on the last judged
+  stage moves the run into the merge stage. When the template is
+  `mergeMode: confirm` the move is the person's word instead: the refusal names
+  the stage it wants a person verdict for, and only the person's `advance` moves
+  the run — their `loopBack` asks for another round, and their `escalate` keeps
+  the run where it is. Merging the pull request the run published is that word:
+  the engine reads it off the forge, records their verdict and takes the move,
+  so nothing asks them to say it twice (ADR 0065). The `merge` stage moves to
+  `done` only on its verified `merge-receipt`, recorded by `workflow_merge`
+  once the approval, repository URL, head and publication checks hold.
 - A verdict may carry `scores` — one row per acceptance criterion, each with the
   `criterion`, a `pass` or a 0-100 `score`, and a `note` — and a child report may
   carry a `status` (`pass`/`issues`/`blocked`) and `findings`. They are the
@@ -989,30 +1063,23 @@ before the ordinary review and merge gates.
 - A stage that declares `publishes` runs those forge steps when it is left, in
 the order the template lists them, and a step the forge refuses refuses the
 move (`publish-pr`: the branch is pushed and the pull request opened, or adopted
-when one is already there — `implement` and `fix` both declare it, so a fix
-round's commits reach the pull request, with `Closes #<issue>` in the body when
-the run has an issue; `post-review`: the stage's unspent verdict is posted to
-that pull request as a `COMMENT` review; `merge-pr`: the pull request this run
-published is merged on the move the template's decision allows — the reviewer's
-`advance` on an `auto` template, the person's verdict on `confirm`; the stage
-declaring it is what makes that move the merge — a pull request already merged
-is left alone, and a merge the forge refuses refuses the move). The exception is
-the **entry** stage:
-what it declares runs when the run **starts**, not when it is left — that is
-where `publish-issue` files (or adopts) the task's issue, and a step the forge
-refuses there refuses the start, so no run is written without the issue it was
-meant to have. Each result is a `publications` row — step, stage, visit, whether
-it landed, the URL, the issue's number when it is one, the chat whose move ran
-it, and the verdict it carried. A step already published for this stage visit is
-not run again: a retried move reuses the URL. What the step acts on is the
-**move**, not only the stage: `merge-pr` runs on the move the decision allows
-(the person's `advance` out of a `confirm` stage into the terminal one, an
-`auto` template's advance, or a named outcome routed there), and not on the
-`loopBack` that sends the proposal back for another round — publishing the
-certification the person reads is not merging on it, and a rejected proposal
-merges nothing. A **conclusion** — a named outcome routed into the terminal
-stage — runs no step at all: the run ends on the artifact it handed over, and a
-change nobody made is not proposed to the forge.
+when one is already there — `implement`, `fix` and the routes' publishing stages
+declare it, so a fix round's commits reach the pull request, with
+`Closes #<issue>` in the body when the run has an issue; `post-review`: the
+stage's unspent verdict is posted to that pull request as a `COMMENT` review).
+Merge execution is not an engine step anymore (issue #844): the agent merges in
+the `merge` stage and records the receipt with `workflow_merge`; a YAML still
+declaring `merge-pr` is refused at load with the migration named. The exception
+is the **entry** stage: what it declares runs when the run **starts**, not when
+it is left — that is where `publish-issue` files (or adopts) the task's issue,
+and a step the forge refuses there refuses the start, so no run is written
+without the issue it was meant to have. Each result is a `publications` row —
+step, stage, visit, whether it landed, the URL, the pinned head when there is
+one, the issue's number when it is one, the chat whose move ran it, and the
+verdict it carried. A step already published for this stage visit is not run
+again: a retried move reuses the URL. A **conclusion** — a named outcome routed
+into the terminal stage — runs no step at all: the run ends on the artifact it
+handed over, and a change nobody made is not proposed to the forge.
 - A step can say what to do when there is nowhere to publish to
 (`on_unavailable: skip|fail`, and `skip` is the default): `skip` records
 `skipped: true` in the ledger and the stage moves, `fail` refuses the move

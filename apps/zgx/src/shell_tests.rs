@@ -138,7 +138,11 @@ fn the_title_bar_moves_the_window_across_its_width() {
     app.frames(40);
 
     // Settings, under the top bar: the bar's strip is still what moves the window.
+    // (The foot's row opens the device switcher (issue #812); its Devices…
+    // row is the way into Settings → Devices.)
     app.click("#shell-sidebar >> role:button \"MacBook Pro\"");
+    app.frames(30);
+    app.click("#sidebar-devices-menu >> role:menuitem \"Devices…\"");
     app.frames(30);
     assert!(app.find("#settings").is_some(), "settings opened");
     dead.push(("settings' strip", dead_zones(&mut app, BAR)));
@@ -321,7 +325,12 @@ fn the_places_plugins_target_are_there() {
     assert!(app.find("#shell-sidebar >> #sidebar").is_some(), "#sidebar isn't the sidebar's");
     // (The rail is off: none.)
     assert!(app.find("#rail").is_none(), "a rail with the rail off");
+    // (The foot's row opens the device switcher (issue #812); Devices… in
+    // it opens Settings → Devices.)
     app.click("#shell-sidebar >> role:button \"MacBook Pro\"");
+    app.frames(30);
+    assert!(app.find("#sidebar-devices-menu").is_some(), "the device switcher opened");
+    app.click("#sidebar-devices-menu >> role:menuitem \"Devices…\"");
     app.frames(30);
     for target in ["#settings-nav", "#settings-page"] {
         assert!(app.find(target).is_some(), "no {target}:\n{}", app.tree());

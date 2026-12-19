@@ -255,7 +255,9 @@ final class BotBadgeView: UIView {
 }
 
 /// "＋ 2 more" at the foot of a bot's branch: one line, the folded chats named
-/// quietly at its right. Tapping it opens that bot's branch only.
+/// quietly at its right. Tapping it opens that bot's branch only. Open, the
+/// same row reads "Show less" (issue #835; Desktop's pager says `show_less`
+/// where its branch is opened whole) and tapping it folds the branch back.
 final class BotMoreCell: UICollectionViewListCell {
     static var height: CGFloat { (30 * TypeScale.factor).rounded() }
 
@@ -302,6 +304,21 @@ final class BotMoreCell: UICollectionViewListCell {
         }
         accessibilityLabel = "\(count) more chats: \(titles)"
         accessibilityIdentifier = "bot-more-\(botId)"
+        accessibilityTraits = .button
+    }
+
+    /// The expanded branch's foot row: Desktop's "Show less" pager.
+    func configureShowLess(botId: String) {
+        label.text = "Show less"
+        detail.text = ""
+        label.font = Fonts.ui(.sansMedium, TypeScale.size(13))
+        detail.font = Fonts.ui(.sans, TypeScale.size(12))
+        if shown?.count != 0 || shown?.detail != "" {
+            shown = (count: 0, detail: "")
+            setNeedsLayout()
+        }
+        accessibilityLabel = "Show less"
+        accessibilityIdentifier = "bot-less-\(botId)"
         accessibilityTraits = .button
     }
 
