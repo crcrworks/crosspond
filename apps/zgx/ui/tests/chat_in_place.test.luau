@@ -690,32 +690,29 @@ test("a message that wasn't delivered can be deleted instead of sent again", fun
 	expect(app:has('~"Not delivered"')).to_be(false)
 end)
 
-test("no byline over a reply; its time and Copy show under it on hover, as Crosspond's", function()
+test("a message's time sits in its header above the words, with no bottom Copy button", function()
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s6")
 	app:scroll("#transcript", -3000)
 	settle(app)
-	-- No model or mark over the replies, no time at rest.
+	-- No model or mark over the replies, but the time is in the card's header
+	-- at rest, above its words — and no Copy icon on the message.
 	expect(app:has('~"GPT-5.5"')).to_be(false)
-	expect(app:has('~"Sep 8"')).to_be(false)
 	expect(app:has('role:button "Copy message"')).to_be(false)
-	-- The reply under the pointer shows its time and Copy, nothing moving.
 	local tree = app:tree("#transcript")
 	local paint = y_in(tree, '"Paint is second')
+	local reply_stamp = y_in(tree, '"Sep 8, 1:43 PM"')
+	expect(reply_stamp ~= nil and paint ~= nil and reply_stamp < paint).to_be(true)
+	-- Hovering adds no Copy button and moves nothing.
 	app:hover('~"Paint is second"')
 	settle(app)
-	expect(app:has('"Sep 8, 1:43 PM"')).to_be(true)
-	expect(app:count('role:button "Copy message"')).to_be(1)
+	expect(app:has('role:button "Copy message"')).to_be(false)
 	expect(y_in(app:tree("#transcript"), '"Paint is second')).to_be(paint)
-	-- Under the reply's text, on its left.
-	local stamp = y_in(app:tree("#transcript"), '"Sep 8, 1:43 PM"')
-	expect(stamp ~= nil and paint ~= nil and stamp > paint).to_be(true)
-	-- A prompt's, under its bubble.
-	app:hover('~"Carry on from here"')
-	settle(app)
-	expect(app:has('"Sep 8, 1:42 PM"')).to_be(true)
-	expect(app:has('"Sep 8, 1:43 PM"')).to_be(false)
+	-- A person's message carries its time above its bubble too.
+	local prompt = y_in(tree, '"Carry on from here')
+	local prompt_stamp = y_in(tree, '"Sep 8, 1:42 PM"')
+	expect(prompt_stamp ~= nil and prompt ~= nil and prompt_stamp < prompt).to_be(true)
 end)
 
 test("a move to another agent shows its seam over the prompt that moved it", function()
@@ -733,18 +730,21 @@ test("a move to another agent shows its seam over the prompt that moved it", fun
 	expect(app:count('"Codex"')).to_be(1)
 end)
 
-test("a settled reply with no time still shows Copy under the pointer", function()
-	-- (Windows gave every message no time, and the strip went with it.)
+test("a settled reply with no time still has Copy in its right-click menu", function()
+	-- (Windows gave every message no time, but its words can still be copied.)
 	local app = mount("chat_fixture.luau")
 	app:resize(900, 700)
 	open(app, "s1")
 	app:command("reply_without_time")
 	settle(app)
-	app:hover('~"Answered with no clock"')
-	settle(app)
-	expect(app:count('role:button "Copy message"')).to_be(1)
-	app:click('role:button "Copy message"')
-	settle(app)
+	expect(app:has('role:button "Copy message"')).to_be(false)
+	app:right_click('~"Answered with no clock"')
+	app:wait("#no-such-node", { timeout_ms = 300 })
+	app:frames(5)
+	app:click('role:menuitem "Copy message"')
+	app:wait("#no-such-node", { timeout_ms = 300 })
+	app:frames(5)
+	expect(app:clipboard()).to_be("Answered with no clock.")
 	expect(app:error()).to_be(nil)
 end)
 
@@ -760,38 +760,6 @@ test("a reply being written shows no time or Copy, even under the pointer", func
 	settle(app)
 	expect(app:has('"Sep 8, 5:00 PM"')).to_be(false)
 	expect(app:has('role:button "Copy message"')).to_be(false)
-end)
-
--- The time of the reply `id` ("a7" → "Sep 8, 4:17 PM").
-local function time_of(id: string): string
-	return `Sep 8, 4:{10 + (tonumber(string.sub(id, 2)) :: number)} PM`
-end
-
-test("the lane goes with the pointer as the list scrolls under it", function()
-	local app = mount("chat_fixture.luau")
-	app:resize(900, 700)
-	open(app, "s1")
-	app:hover('~"Part 30 works like this"')
-	settle(app)
-	expect(app:state("transcript_hover")).to_be("a30")
-	expect(app:count('"' .. time_of("a30") .. '"')).to_be(1)
-	-- The list scrolls up under the still pointer, far enough that the
-	-- hovered row goes out of view.
-	app:scroll("#transcript", -1500)
-	app:wait("#never-shown", { timeout_ms = 120 })
-	settle(app)
-	local now = app:state("transcript_hover") :: string
-	expect(now).never.to_be("a30")
-	expect(app:has('~"' .. time_of("a30") .. '"')).to_be(false)
-	-- At most one lane shows, and it is the message's under the pointer.
-	local shown = 0
-	for i = 1, 30 do
-		if app:has('"' .. time_of(`a{i}`) .. '"') then
-			shown += 1
-			expect(`a{i}`).to_be(now)
-		end
-	end
-	expect(shown <= 1).to_be(true)
 end)
 
 test("a chat opened as it stands shows its end, with no runway under its last turn", function()

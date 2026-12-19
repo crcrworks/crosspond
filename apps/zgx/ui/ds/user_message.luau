@@ -64,6 +64,9 @@ export type Props = {
 	-- message box. (A prompt with no words has no bubble to hold it; its
 	-- caller draws the reference beside the row.)
 	reply: Node?,
+	-- When it was sent, shown above the bubble at its right (Crosspond's
+	-- caption). Nil when the host had no clock.
+	time: (() -> string?)?,
 	-- What the message carries at its foot, inside the bubble under its words
 	-- (the threads its turn started, issue #234): part of the message's own
 	-- box, so the record of what was handed out stays with what asked for it.
@@ -349,12 +352,36 @@ return ui.component(function(props: Props): Node
 			table.insert(attachments, chip(a, props.open))
 		end
 	end
+	local function time(): string?
+		if not props.time then
+			return nil
+		end
+		local at = props.time()
+		return if at and at ~= "" then at else nil
+	end
 	return ui.column {
 		w_full = true,
 		items = "end",
 		gap = "$space.2",
 		role = "article",
 		label = locale.t("ds.user_message.you"),
+		-- When it was sent, above the bubble at its right, never reserved as an
+		-- empty bottom lane.
+		ui.row {
+			w_full = true,
+			justify = "end",
+			ui.show(function(): boolean
+				return time() ~= nil
+			end, ui.text {
+				function(): string
+					return time() or ""
+				end,
+				literal = true,
+				text_size = "$font.size.xs",
+				color = "$text.secondary",
+				opacity = ui.raw(0.55, "Crosspond's timestamp: the muted ink at 55%"),
+			}),
+		},
 		-- What came with it rides above the words, at the right, as Crosspond's do
 		-- (not part of a selection of the words: it isn't what was said).
 		if #attachments > 0
