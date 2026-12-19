@@ -1184,6 +1184,32 @@ ui.command {
 		publish()
 	end,
 }
+-- An empty chat a bot opened (`new_bot_conversation`: `createdByChatId`
+-- stamped, nothing said in it yet) under Umi (issue #894): unlike a
+-- person's empty `+` chat, it takes a row in the sidebar and the
+-- Dashboard's Conversations, so the person can find what the bot opened.
+ui.command {
+	id = "fixture.bot_opened_empty_chat",
+	title = "Fixture: a bot with an empty chat it opened",
+	run = function()
+		if not find("bot-umi-opened") then
+			table.insert(model.chats, {
+				id = "bot-umi-opened",
+				title = "Umi opened",
+				project = "atlas",
+				device = "mac",
+				updated = NOW,
+				created = NOW,
+				agent = "claude",
+				bot = "umi",
+				bot_kind = "chat",
+				empty = true,
+				created_by_chat = "bot-umi",
+			})
+		end
+		publish()
+	end,
+}
 -- A draft put away in Umi's empty chat (issue #800): typed there, then
 -- left for another chat, as the composer's drafts are kept
 -- (screens/chat/shared's `show`): the `+` on Umi's row would reopen that

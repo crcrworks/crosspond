@@ -418,6 +418,29 @@ test("the Dashboard's `+` and the sidebar's make one chat between them", functio
 	expect(app:error()).to_be(nil)
 end)
 
+test("an empty chat a bot opened counts in Conversations, a person's empty one does not (issue #894)", function()
+	local app = dashboard(open())
+	local function chats_num(): any
+		return app:tree("#bot-dashboard-kpi-chats-num")
+	end
+	-- (Umi's two chats, as the KPI counts them.)
+	expect(chats_num():find("2", 1, true) ~= nil).to_be(true)
+	-- (A bot opened this one (`new_bot_conversation`, `created_by_chat`
+	-- stamped): `visible_chats_of` counts it even with nothing said in it
+	-- yet, so the person can find the conversation the bot told them
+	-- about — in Conversations and in the count alike.)
+	app:command("fixture.bot_opened_empty_chat")
+	app:frames(30)
+	expect(chats_num():find("3", 1, true) ~= nil).to_be(true)
+	-- (The person's own empty chat — made by `+`, no opener — still takes
+	-- no row until its first message (issue #672): the count holds.)
+	app:command("fixture.bot_empty_chat")
+	app:frames(30)
+	expect(chats_num():find("3", 1, true) ~= nil).to_be(true)
+	expect(app:has("#bot-dashboard-chat-bot-umi-empty")).to_be(false)
+	expect(app:error()).to_be(nil)
+end)
+
 test("a `+` never reuses another device's empty chat (issue #605)", function()
 	local app = open()
 	-- (The Settings shape: one bot id on two devices. Umi's chats here are
