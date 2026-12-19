@@ -37,6 +37,8 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     private let bottom = UIStackView()
     private var bottomRest: NSLayoutConstraint?
     private let jump = Glass.circleButton(symbol: "arrow.down", size: 40, pointSize: 15)
+    /// A bot user chat's identity in the bar: its washed avatar and name.
+    private let botHeader = SessionBotTitleView()
     private var shown = SessionChrome()
     private let openedAt = CACurrentMediaTime()
     private var reportedOpen = false
@@ -1123,6 +1125,7 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
     /// that ⋯'s content instead, so there's one ⋯ and whatever folds into it
     /// lists by name.
     private func syncBarItems() {
+        updateBotHeader()
         guard let voiceBar else { return }
         let vertical = onVerticalBar
         var items: [UIBarButtonItem] = vertical ? [companionsItem] : [menuItem, companionsItem]
@@ -1137,6 +1140,18 @@ final class SessionViewController: UIViewController, UIGestureRecognizerDelegate
         let current = navigationItem.rightBarButtonItems ?? []
         guard current.count != items.count || !zip(current, items).allSatisfy({ $0 === $1 }) else { return }
         navigationItem.setRightBarButtonItems(items, animated: view.window != nil)
+    }
+
+    /// Put a bot chat's avatar and name in the navigation bar. Both the
+    /// bot's row (botId) and its catalog entry arrive independently; until
+    /// the name is known the bar stays quiet, then fills in on the next
+    /// app change. Child threads keep their own title/subtitle.
+    private func updateBotHeader() {
+        guard parentId == nil, let botId, let bot = app.client?.bot(botId: botId) else { return }
+        botHeader.configure(botId: bot.botId, name: bot.name, handle: bot.handle)
+        if navigationItem.titleView !== botHeader {
+            navigationItem.titleView = botHeader
+        }
     }
 
     /// Headed by the session's title over "project @ device".
@@ -1417,6 +1432,57 @@ final class StatusPill: UIControl {
     override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
         if newWindow == nil { timer?.invalidate() } else { update() }
+    }
+}
+
+/// A bot user chat's title in the navigation bar: its washed avatar beside
+/// its name. The bar squeezes the name between the back button and the
+/// action pill; FadingLabel fades the tail instead of crowding it.
+final class SessionBotTitleView: UIView {
+    private let avatar = WavesAvatarView()
+    private let name = FadingLabel()
+    private let stack = UIStackView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        avatar.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            avatar.widthAnchor.constraint(equalToConstant: 22),
+            avatar.heightAnchor.constraint(equalToConstant: 22),
+        ])
+        name.font = Fonts.ui(.sansSemibold, 15.5)
+        name.textColor = Palette.text
+        name.fitsAlignment = .left
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        name.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(avatar)
+        stack.addArrangedSubview(name)
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            heightAnchor.constraint(equalToConstant: 28),
+            widthAnchor.constraint(lessThanOrEqualToConstant: 160),
+        ])
+        isAccessibilityElement = true
+        accessibilityTraits = .staticText
+        accessibilityIdentifier = "session-bot-header"
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(botId: String, name botName: String, handle: String) {
+        avatar.configure(id: botId)
+        name.text = botName
+        accessibilityLabel = handle.isEmpty ? botName : "\(botName), @\(handle)"
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
     }
 }
 
