@@ -435,6 +435,7 @@ pub(crate) fn started_run(criteria: &[&str], note: Option<&str>) -> WorkflowRun 
         fanouts: Vec::new(),
         publications: Vec::new(),
         attention: None,
+        waits: Vec::new(),
         created_at: now,
         updated_at: now,
     }
@@ -606,6 +607,7 @@ mod tests {
             fanouts: Vec::new(),
             publications: Vec::new(),
             attention: None,
+            waits: Vec::new(),
             template: None,
             created_at: now,
             updated_at: now,

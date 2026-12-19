@@ -664,6 +664,37 @@ So a `loopBack` here is a real refusal: the pull request stays open, the next
 round changes it, and the merge waits for an approval of the change that was
 actually made.
 
+### Waiting for CI without polling (`workflow_wait`)
+
+CI takes minutes to tens of minutes and outlives a turn. After `publish-pr`, do
+not hold the turn open polling `gh pr checks` and do not end with only a prose
+"waiting": declare the wait and end the turn. `workflow_wait` with
+`action: "start"`, `kind: "changeRequestCi"`, `expect: "ci-passed"`, the
+`branch` the pull request was published from, and `headOid` pinned to that
+commit (omit it and the engine pins the checkout's current HEAD, stating the
+SHA in the reply), and a short `reason` (for example "waiting for CI on this
+head"). The engine subscribes to the change-request watch while the wait is
+open, and wakes this run's chat exactly once with an evidence line naming the
+head and the CI rollup — when the checks pass, when they fail (a failure wake is
+bad news, not a pass), when the pinned head moves (the wait is superseded with
+old/new head evidence; re-declare on the new head after a fix push), or when it
+times out (with the last observed state). On the wake, read the evidence and
+`workflow_state`, then take the next step: on green, merge (or let the gate's
+`merge-pr` do it)/finish the stage as the procedure says; on red, loop back to
+`fix`, fix the failure, push, and declare a fresh wait on the new head. A
+`ci-terminal` wait wakes on any terminal CI state and `ci-failed` waits for a
+failure; `NoChecks` and `Unknown` never satisfy `ci-passed`.
+
+`workflow_wait` `action: "status"` reads the open wait(s) and the watcher's last
+observation without a fresh forge call; `action: "cancel"` with a `reason`
+records why the wait was disarmed. Several waits may be open at once on
+different subjects (a small cap; a second on the same kind + subject is refused
+by name), and a stage move supersedes any wait left open from the stage it left,
+so a wait never fires into a later stage. `kind: "event"` matches a posted event
+(`source` + `filters`) and wakes with its fields as evidence; `kind: "at"` fires
+at a pinned instant; `kind: "manual"` waits until cancelled. Do not use this for
+a judged-stage review — the engine opens and briefs that review itself.
+
 ## 6. `done` — on the reviewer's verdict (`auto`), or the person's (`confirm`)
 
 The `development` workflow is `mergeMode: auto`, and the engine keeps that
@@ -943,6 +974,11 @@ before the ordinary review and merge gates.
   recorded on the run as an exception (`workflow_state` → `attention`) and the
   engine wakes this chat about it once. That wake is the sign the step is yours;
   nothing else needs a move from you.
+- A durable wait (`workflow_wait`) is engine-watched: open waits show in
+  `workflow_state` → `wait`/`waits` and as the chat's waiting label, the pinned
+  head is enforced, a timeout is a first-class outcome rather than a hang, and a
+  stage move or `cancel` disarms it. End your turn after declaring one instead
+  of polling the forge in-turn.
 - A stage does not move while a deliverable it declares is missing; the refusal
   names the artifact. A name the stage does not declare is refused by name, so a
   deliverable cannot be invented halfway through.

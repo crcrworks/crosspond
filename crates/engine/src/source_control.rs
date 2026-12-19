@@ -2259,6 +2259,7 @@ fn to_summary(
         state: pull_request.state.into(),
         base_ref: pull_request.base_ref_name,
         head_ref: pull_request.head_ref_name,
+        head_ref_oid: pull_request.head_ref_oid.unwrap_or_default(),
         signals: None,
     })
 }
