@@ -161,6 +161,16 @@ for (let i = 0; i < 200; i++) {
 }
 "#;
 
+/// More in-viewport matches than the 400-node enumeration budget, with nothing
+/// else: the scan and text budgets must keep going after the list is full.
+const IN_VIEW_FILL_BODY: &str = r#"
+const body = document_.body;
+for (let i = 0; i < 500; i++) {
+  const b = body.append(new Node_('button'));
+  b.text = 'Action ' + i;
+}
+"#;
+
 /// What the test asks the page, in order, and what it prints.
 const RUN: &str = r#"
 const results = [];
@@ -540,6 +550,57 @@ console.log(JSON.stringify(results));
     let parsed_narrowed = parse_snapshot("tab-1", &serde_json::to_string(narrowed).unwrap()).unwrap();
     assert_eq!(parsed_narrowed.nodes.len(), 1);
     assert_eq!(parsed_narrowed.nodes[0].name, "Action 299");
+    assert!(!parsed_narrowed.truncated, "{narrowed}");
+    assert!(parsed_narrowed.hint.is_none());
+}
+
+/// When the viewport alone fills the 400-node list, the walk must still scan
+/// to the scan budget, count every match and collect the rest of the text.
+#[test]
+fn a_full_viewport_list_does_not_stop_the_scan_or_the_text_channel() {
+    if !node_available() {
+        eprintln!("browser: node isn't installed, so the page's scripts weren't run");
+        return;
+    }
+    let run = r#"
+const results = [];
+const run = (script) => eval(script);
+run(BASE);
+const all = JSON.parse(run(window.__snapshot()));
+const narrowed = JSON.parse(run(window.__snapshot({ nameContains: 'Action 499' })));
+results.push({ what: 'all', snapshot: all });
+results.push({ what: 'narrowed', snapshot: narrowed });
+console.log(JSON.stringify(results));
+"#;
+    let results = run_in_node(IN_VIEW_FILL_BODY, run);
+    let all = &results[0]["snapshot"];
+    assert_eq!(all["nodes"].as_array().unwrap().len(), 400, "{all}");
+    assert_eq!(all["truncated"], true, "{all}");
+    assert!(all["scanned"].as_u64().unwrap() >= 500, "{all}");
+    assert_eq!(all["matched"], 500, "{all}");
+    assert_eq!(all["inView"], 400, "{all}");
+    assert_eq!(all["outsideView"], 0, "{all}");
+    let parsed = parse_snapshot("tab-1", &serde_json::to_string(all).unwrap()).unwrap();
+    assert_eq!(parsed.nodes.len(), 400);
+    assert_eq!(parsed.scanned, all["scanned"].as_u64().unwrap() as u32);
+    assert_eq!(parsed.matched, 500);
+    assert_eq!(parsed.in_view, 400);
+    assert_eq!(parsed.outside_view, 0);
+    let hint = parsed.hint.expect("a truncated snapshot says how to narrow");
+    assert!(hint.contains("500 matched"), "{hint}");
+    assert!(hint.contains("400 in viewport"), "{hint}");
+    assert!(!hint.contains("401"), "{hint}");
+    assert!(parsed.text.contains("Action 0"), "{}", parsed.text);
+    assert!(
+        parsed.text.contains("Action 499"),
+        "text after the 400-node cap was not collected: {}",
+        parsed.text
+    );
+
+    let narrowed = &results[1]["snapshot"];
+    let parsed_narrowed = parse_snapshot("tab-1", &serde_json::to_string(narrowed).unwrap()).unwrap();
+    assert_eq!(parsed_narrowed.nodes.len(), 1);
+    assert_eq!(parsed_narrowed.nodes[0].name, "Action 499");
     assert!(!parsed_narrowed.truncated, "{narrowed}");
     assert!(parsed_narrowed.hint.is_none());
 }

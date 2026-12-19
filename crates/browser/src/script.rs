@@ -194,7 +194,9 @@ pub const SNAPSHOT: &str = r#"
     if (inv) inViewChars = chars; else outsideChars = chars;
   };
   const walk = (el, depth, inSensitive) => {
-    if (scanned >= SCAN || inViewNodes.length >= LIMIT) { truncated = true; return; }
+    // (The enumeration cap never stops the scan: totals, body text and filter
+    // matches keep counting up to the scan budget.)
+    if (scanned >= SCAN) { truncated = true; return; }
     if (depth > DEPTH) { truncated = true; return; }
     if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE' || el.tagName === 'NOSCRIPT' || el.tagName === 'TEMPLATE') return;
     const tag = el.tagName;
