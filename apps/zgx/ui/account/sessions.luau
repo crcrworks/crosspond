@@ -114,6 +114,10 @@ export type Chat = {
 	-- Nothing has been said in it yet (its row has no `lastMessageAt`): the
 	-- chat a bot's `+` opens instead of making another empty one (issue #212).
 	empty: boolean?,
+	-- The chat that opened this one, when a bot did (`createdByChatId`,
+	-- engine-stamped; issue #894): nil for a chat the person made. An empty
+	-- chat a bot opened is shown in lists, unlike a person's empty `+` chat.
+	created_by_chat: string?,
 	-- The subbot this chat runs as, when it is one more specific than its bot's
 	-- implicit `worker` (ADR 0046, issue #385): a workflow's implementer, its
 	-- reviewer, or a subbot a thread was started as. Nil everywhere else — a

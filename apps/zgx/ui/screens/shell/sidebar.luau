@@ -515,8 +515,9 @@ end)
 --
 -- Every such chat is the bot's row's, so the lists of chats leave them out
 -- (`bot_chats` below): one bot, its chats under it. A chat with nothing said
--- in it yet takes no row until its first message (issue #672); it still
--- exists, and the bot's `+` returns to it.
+-- in it yet takes no row until its first message (issue #672) — unless a bot
+-- opened it (`created_by_chat`, issue #894), which the person must be able
+-- to find; it still exists either way, and the bot's `+` returns to it.
 local bots = ui.computed(function(): { any }
 	local now = sessions.now:get()
 	local asked = asks:get()
@@ -606,9 +607,11 @@ local bots = ui.computed(function(): { any }
 				rank = if act then activity.rank(c, on_shelf) else nil,
 				-- (Nothing said in it yet — the host reads it off the chat row's
 				-- `lastMessageAt` — so the row can be one the bot's `+` opens
-				-- instead of making another, issue #212. Empty chats take no row
-				-- in the sidebar until their first message (issue #672).)
+				-- instead of making another, issue #212. A person's empty chats
+				-- take no row in the sidebar until their first message (#672);
+				-- a bot-opened one does (issue #894).)
 				empty = c.empty == true,
+				created_by_chat = c.created_by_chat,
 			}
 		end
 		-- (Its chats: every one it has that the person talks to it in — a
@@ -628,10 +631,12 @@ local bots = ui.computed(function(): { any }
 			local theirs = (c.bot == b.id and c.bot_kind == "chat")
 				or (c.bot_kind == nil and c.id == b.conversation)
 			local on_device = b.device == nil or b.device == "" or c.device == b.device
-			-- (An empty chat is hidden from the sidebar until its first message
-			-- (issue #672), while still existing for the bot's `+` to reuse —
-			-- `empty_chat` reads `sessions.now` directly, not this row.)
-			if theirs and on_device and c.empty ~= true and not seen[c.id] then
+			-- (A person's empty chat is hidden from the sidebar until its first
+			-- message (issue #672), while still existing for the bot's `+` to
+			-- reuse — `empty_chat` reads `sessions.now` directly, not this
+			-- row. A bot-opened empty chat (`created_by_chat`, issue #894) is
+			-- shown: the bot said it opened it, so it must be findable.)
+			if theirs and on_device and (c.empty ~= true or c.created_by_chat ~= nil) and not seen[c.id] then
 				seen[c.id] = true
 				table.insert(row.chats, entry(c))
 			end

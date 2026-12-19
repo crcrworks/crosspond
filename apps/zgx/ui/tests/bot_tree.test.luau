@@ -760,6 +760,23 @@ test("pressing `+` again opens the bot's empty chat instead of making another", 
 	expect(app:error()).to_be(nil)
 end)
 
+test("an empty chat a bot opened takes a row in the tree, a person's empty one does not (issue #894)", function()
+	local app = open()
+	-- (A bot opened this one (`new_bot_conversation`, `created_by_chat`
+	-- stamped): the bot told the person about it, so it is findable in the
+	-- tree even with nothing said in it yet.)
+	app:command("fixture.bot_opened_empty_chat")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-opened")).to_be(true)
+	-- (The person's own empty chat — made by `+`, no opener — still takes
+	-- no row until its first message (issue #672).)
+	app:command("fixture.bot_empty_chat")
+	app:frames(30)
+	expect(app:has("#bot-chat-bot-umi-empty")).to_be(false)
+	expect(app:has("#bot-chat-bot-umi-opened")).to_be(true)
+	expect(app:error()).to_be(nil)
+end)
+
 test("an empty chat keeps its draft when `+` returns to it from another place (issue #672)", function()
 	local app = open()
 	local BOX = "#chat-composer >> role:textbox"
