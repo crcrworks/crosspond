@@ -740,7 +740,7 @@ fn server_round(
     docs: &mut [&mut RegistryDoc],
 ) {
     // Collect each doc's pushable batches first (server applies in order).
-    let mut acks: Vec<(usize, String)> = Vec::new();
+    let mut acks: Vec<(usize, String, u64)> = Vec::new();
     let mut touched_all: Vec<RegistryRow> = Vec::new();
     let mut batches: Vec<(usize, PendingBatch)> = Vec::new();
     for (i, doc) in docs.iter_mut().enumerate() {
@@ -751,26 +751,28 @@ fn server_round(
     for (i, batch) in batches {
         *seq += 1;
         let mut touched: Vec<RegistryRow> = Vec::new();
+        let mut applied = 0u64;
         for op in &batch.ops {
             let key = (op.kind.clone(), op.id.clone());
             let (next, changed) = apply_op(server.get(&key), op);
             if let Some(mut next) = next
                 && changed
             {
+                applied += 1;
                 next.seq = *seq;
                 server.insert(key, next.clone());
                 touched.retain(|r| !(r.kind == next.kind && r.id == next.id));
                 touched.push(next);
             }
         }
-        acks.push((i, batch.batch));
+        acks.push((i, batch.batch, applied));
         touched_all.extend(touched);
     }
     for doc in docs.iter_mut() {
         let _ = doc.apply_rows(*seq, touched_all.clone());
     }
-    for (i, batch) in acks {
-        docs[i].ack_batch(&batch, *seq);
+    for (i, batch, applied) in acks {
+        docs[i].ack_batch(&batch, *seq, applied);
     }
 }
 
@@ -817,7 +819,7 @@ fn own_push_ack_never_advances_the_cursor() {
     let batch = ws.take_pushable().pop().expect("pending batch");
     // The server assigns our batch seq 15 — batches 11..=14 belong to peers
     // and have not reached us yet.
-    assert!(ws.ack_batch(&batch.batch, 15));
+    assert!(ws.ack_batch(&batch.batch, 15, batch.ops.len() as u64));
     assert_eq!(
         ws.cursor(),
         10,
@@ -3127,14 +3129,14 @@ fn in_flight_batches_are_never_coalesced_and_still_ack() {
     assert_eq!(doc.pending[1].ops.len(), 1);
     // The room broadcasts merged rows before the ack.
     assert!(doc.apply_rows(1, vec![applied(None, &sent[0].ops[0])]));
-    assert!(doc.ack_batch(&sent[0].batch, 1));
+    assert!(doc.ack_batch(&sent[0].batch, 1, sent[0].ops.len() as u64));
     assert_eq!(doc.pending_len(), 1);
     assert_eq!(
         doc.chat("chat-1").unwrap().unwrap().title.as_deref(),
         Some("title 9")
     );
     let renames = doc.take_pushable();
-    assert!(doc.ack_batch(&renames[0].batch, 2));
+    assert!(doc.ack_batch(&renames[0].batch, 2, renames[0].ops.len() as u64));
     assert_eq!(doc.pending_len(), 0);
 }
 
@@ -3150,7 +3152,7 @@ fn a_late_ack_for_a_coalesced_away_batch_cannot_drop_newer_writes() {
     assert_eq!(doc.pending_len(), 1);
     assert_ne!(doc.pending[0].batch, raced.batch);
     // …so the stale ack retires nothing and the rename still pushes.
-    assert!(!doc.ack_batch(&raced.batch, 1));
+    assert!(!doc.ack_batch(&raced.batch, 1, raced.ops.len() as u64));
     assert_eq!(doc.pending_ops_len(), 1);
     assert_eq!(
         doc.chat("chat-1").unwrap().unwrap().title.as_deref(),
@@ -3972,7 +3974,7 @@ fn cached_reads_match_full_reads_under_every_mutation() {
                 let pushed = doc.take_pushable();
                 if let Some(batch) = pushed.first() {
                     server_seq += 1;
-                    doc.ack_batch(&batch.batch, server_seq);
+                    doc.ack_batch(&batch.batch, server_seq, batch.ops.len() as u64);
                 }
             }
             5 | 6 => {
@@ -4122,7 +4124,7 @@ fn a_registry_saved_as_deltas_loads_back_the_same() {
             }
             _ => {
                 if let Some(batch) = doc.take_pushable().first() {
-                    doc.ack_batch(&batch.batch.clone(), step);
+                    doc.ack_batch(&batch.batch.clone(), step, batch.ops.len() as u64);
                 }
             }
         }

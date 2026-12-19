@@ -4030,7 +4030,17 @@ impl DocHost {
             && let Ok(entries) = doc.read_entries()
             && Self::stamp_activity_from_entries(workspace, chat_id, &entries)
         {
-            tracing::info!(chat = %chat_id, "backfilled missing lastMessageAt from chat document");
+            if workspace.writes_are_local_only() {
+                tracing::info!(
+                    chat = %chat_id,
+                    "backfilled missing lastMessageAt from chat document (local-only, authoritative)"
+                );
+            } else {
+                tracing::info!(
+                    chat = %chat_id,
+                    "queued missing lastMessageAt backfill from chat document (not yet authoritative)"
+                );
+            }
         }
         let persistence = (room_gen >= 2 && !deferred_adoption).then(|| {
             crate::chat_persistence::ChatPersistence::new(

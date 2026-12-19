@@ -1132,6 +1132,12 @@ impl WorkspaceHost {
         f(&lock(&self.inner.reg))
     }
 
+    /// Whether local writes fold into the authoritative snapshot immediately
+    /// (no room will ack them), for honest "applied vs queued" logging.
+    pub fn writes_are_local_only(&self) -> bool {
+        self.read(|doc| doc.is_local_only())
+    }
+
     /// The chat row as currently known (overlay view), from this device or a
     /// paired peer's read-only replica.
     pub fn chat(&self, chat_id: &str) -> Result<Option<Chat>, EngineError> {
