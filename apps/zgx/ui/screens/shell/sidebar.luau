@@ -2324,7 +2324,13 @@ M.Sidebar = ui.component(function(props: Props): Node
 		end,
 		notice = if props.island
 			then nil
-			else ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() },
+			else ui.show(function(): boolean
+				-- (Nothing to say while neither the project filter nor a narrowed
+				-- list shows: an empty notice still opened a gap under New chat.)
+				return shared.details.project_filter:get() or narrow:get() ~= nil
+			end, function(): Node
+				return ui.column { w_full = true, gap = "$zeron.list.gap", project_filter(), filter_notice() }
+			end),
 		tip = if props.island then nil else foot_notes(),
 		-- (The rail has no list to scroll, and its own folds.)
 		offset = if props.island then nil else shared.offset,

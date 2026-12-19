@@ -2843,33 +2843,39 @@ local places: State<Places> = props.places or ui.use_state({ pinned = pinned_ids
 	}
 	local pages = if props.pages
 		-- (Each page's row follows it: a plugin renaming its page or
-		-- changing its icon shows here in place.)
-		then ui.each(props.pages, function(_: any, _i: number, now: State<any>): Node
-			local function title(): string
-				return now:get().title or ""
-			end
-			return row {
-				name = title,
-				class = "plugin-page-row",
-				lead = ui.presence(function(): string
-					return now:get().icon or "widget"
-				end, function(icon: string): Node
-					return Icon { name = icon :: any, size = 16 }
-				end),
-				words = line(label(title)),
-				on_click = function()
-					if props.on_page then
-						props.on_page(now:peek())
-					end
+		-- changing its icon shows here in place. None at all takes no room:
+		-- an empty list was still a gap under New chat.)
+		then ui.show(function(): boolean
+			local list = control.value(props.pages)
+			return type(list) == "table" and #list > 0
+		end, function(): Node
+			return ui.each(props.pages :: any, function(_: any, _i: number, now: State<any>): Node
+				local function title(): string
+					return now:get().title or ""
+				end
+				return row {
+					name = title,
+					class = "plugin-page-row",
+					lead = ui.presence(function(): string
+						return now:get().icon or "widget"
+					end, function(icon: string): Node
+						return Icon { name = icon :: any, size = 16 }
+					end),
+					words = line(label(title)),
+					on_click = function()
+						if props.on_page then
+							props.on_page(now:peek())
+						end
+					end,
+				}
+			end, {
+				key = function(p: any): string
+					return `{p.plugin}/{p.id}`
 				end,
-			}
-		end, {
-			key = function(p: any): string
-				return `{p.plugin}/{p.id}`
-			end,
-			w_full = true,
-			gap = "$zeron.list.gap",
-		})
+				w_full = true,
+				gap = "$zeron.list.gap",
+			})
+		end)
 		else nil
 	local top: Node
 	if is_island then
@@ -5892,7 +5898,7 @@ fn layer(input:LayerInput)->vec4<f32> {
 		h_full = true,
 		shrink = 0,
 		px = ui.raw(PAD, "its inset, counted in its rows' widths"),
-		pt = ui.raw(if props.card then PAD else (props.top or 0) + 4, "the title bar's strip over it, then its own inset"),
+		pt = ui.raw(if props.card then PAD + 4 else (props.top or 0) + 4, "the title bar's strip over it, then its own inset"),
 		gap = "$space.2",
 		top,
 	}
