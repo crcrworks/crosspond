@@ -21,8 +21,9 @@
 --                                     newest one with nothing said in it yet
 --                                     (issue #212), never its main conversation
 --   BotSections.visible_chats_of(b)   the chats its lists show: chats_of
---                                     without the empty ones still waiting for
---                                     their first message (issue #672)
+--                                     without the person's empty ones still
+--                                     waiting for their first message (#672);
+--                                     a bot-opened empty chat shows (#894)
 --
 -- Every read is the store's (`account/sessions`, `account/bot_threads`,
 -- `account/tasks`, `account/automations`), read again as the bot's rows move
@@ -405,12 +406,16 @@ function M.empty_chat(b: sessions.Bot?): sessions.Chat?
 end
 
 -- The bot's chats as its lists show them: `chats_of` without the chats with
--- nothing said in them yet (issue #672). An empty chat still exists and is
--- what `+` reuses (`empty_chat`), but it takes no row until its first message.
+-- nothing said in them yet made by the person (issue #672). An empty chat
+-- still exists and is what `+` reuses (`empty_chat`), but a person's takes
+-- no row until its first message. A chat a bot opened
+-- (`new_bot_conversation`, its `created_by_chat` stamped) does take a row
+-- even while empty: the bot told the person about it, so it must be
+-- findable (issue #894).
 function M.visible_chats_of(b: sessions.Bot): { sessions.Chat }
 	local out: { sessions.Chat } = {}
 	for _, c in M.chats_of(b) do
-		if c.empty ~= true then
+		if c.empty ~= true or c.created_by_chat ~= nil then
 			table.insert(out, c)
 		end
 	end

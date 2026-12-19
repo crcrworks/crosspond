@@ -249,6 +249,11 @@ struct RowWith {
     /// Nothing has been said in it yet (no `lastMessageAt`): the chat a bot's
     /// `+` opens instead of making another empty one (issue #212).
     empty: bool,
+    /// The chat that opened this one, when a bot did (`createdByChatId`,
+    /// engine-stamped): nil for a chat the person made. An empty chat a bot
+    /// opened still takes a row — the person must be able to find the
+    /// conversation the bot told them about (issue #894).
+    created_by_chat: Option<String>,
 }
 
 /// A session row's finished turn, and whether the row is fresh: written in
@@ -794,6 +799,9 @@ fn child_row(
         turn: None,
         // (A child is made to be briefed: nothing empty about it.)
         empty: false,
+        // (A child row does not expose who opened it; only a bot's own
+        // conversation lists need `created_by_chat`, issue #894.)
+        created_by_chat: None,
     };
     if rows.get(id).is_some_and(|row| row.with == with) {
         return;
@@ -1081,6 +1089,10 @@ fn top_row(
         agent_icon: harness.and_then(crate::agents::registry_icon),
         turn: finished_turn(session, at).0,
         empty: c["lastMessageAt"].is_null(),
+        created_by_chat: c["createdByChatId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned),
     };
     if let Some(row) = rows.get(id).filter(|row| row.with == with) {
         return row.value.clone();
@@ -1131,6 +1143,13 @@ fn top_row(
         // (Nothing said in it yet: the chat a bot's `+` opens rather than
         // making another empty one, issue #212.)
         ("empty", Value::from(with.empty)),
+        // (The chat that opened this one, when a bot did (`createdByChatId`):
+        // a bot-opened empty chat is shown like any other, unlike the
+        // person's own empty `+` chats (issue #894).)
+        (
+            "created_by_chat",
+            with.created_by_chat.as_deref().map_or(Value::Nil, Value::from),
+        ),
         ("updated", Value::from(updated as f64)),
         ("created", Value::from(created as f64)),
         ("harness", opt(harness)),
@@ -4961,6 +4980,39 @@ mod tests {
         // (Nothing said in it yet — no `lastMessageAt`: the chat a bot's `+`
         // opens rather than making another empty one, issue #212.)
         assert!(p.field("empty").is_some_and(zgx_script::Value::truthy));
+    }
+
+    /// A chat a bot opened (`new_bot_conversation`) carries its opener on
+    /// its row — `createdByChatId`, engine-stamped — so the lists can show
+    /// it even while empty (issue #894); a person's own chat records none.
+    #[test]
+    fn a_bot_opened_chat_row_carries_its_opener() {
+        let now = super::now_seconds();
+        let at = |ago: i64| super::rfc3339(now - ago);
+        let s = super::Sessions::default();
+        s.set_chats(json!([
+            { "id": "main", "title": "Main", "deviceId": "d", "createdAt": at(100), "lastMessageAt": at(90),
+              "botId": "umi", "botChatKind": "chat", "config": { "harness": "claude-code" } },
+            { "id": "opened", "title": "Opened by the bot", "deviceId": "d", "createdAt": at(50),
+              "botId": "umi", "botChatKind": "chat", "createdByChatId": "main", "config": { "harness": "claude-code" } },
+            { "id": "mine", "title": "Opened by the person", "deviceId": "d", "createdAt": at(40),
+              "botId": "umi", "botChatKind": "chat", "config": { "harness": "claude-code" } },
+        ]));
+        let v = s.value();
+        let opened = chat(&v, "opened");
+        // (Nothing said in it yet, but the bot opened it.)
+        assert!(opened.field("empty").is_some_and(zgx_script::Value::truthy));
+        assert_eq!(
+            opened.field("created_by_chat").map(crate::auth::text).as_deref(),
+            Some("main")
+        );
+        let mine = chat(&v, "mine");
+        assert!(mine.field("empty").is_some_and(zgx_script::Value::truthy));
+        assert!(
+            mine.field("created_by_chat")
+                .is_none_or(|f| matches!(f, zgx_script::Value::Nil)),
+            "a person's chat records no opener"
+        );
     }
 
     /// A chat under a chat under another counts where the work came from: the
