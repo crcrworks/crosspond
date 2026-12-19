@@ -186,6 +186,12 @@ fun SessionsScreen(
     val connectivity by model.connectivity.collectAsState()
     val groupByProject by model.groupByProject.collectAsState()
     val collapsedGroups by model.collapsed.collectAsState()
+    // Groups opened whole past their first five (Desktop's pager, issue #835):
+    // held for the process, as the collapsed groups are not (they persist).
+    var expandedPagers by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val togglePager: (String) -> Unit = { gid ->
+        expandedPagers = if (gid in expandedPagers) expandedPagers - gid else expandedPagers + gid
+    }
     var filter by rememberSaveable { mutableStateOf(Filter.All) }
     val scope = rememberCoroutineScope()
     var newSection by remember { mutableStateOf<String?>(null) }
@@ -316,6 +322,8 @@ fun SessionsScreen(
                                 "pinned", "Pinned", front.pinned, actions,
                                 collapsed = "pinned" in collapsedGroups,
                                 onToggle = { model.setGroupCollapsed("pinned", "pinned" !in collapsedGroups) },
+                                pagerExpanded = "pinned" in expandedPagers,
+                                onTogglePager = { togglePager("pinned") },
                                 menu = listOf(MenuAction("Reorder…", ZIcons.Sort) { reorder = true }),
                             )
                         }
@@ -324,6 +332,8 @@ fun SessionsScreen(
                                 section.id, section.name, section.sessions, actions,
                                 collapsed = section.collapsed,
                                 onToggle = { model.setSectionCollapsed(section.id, !section.collapsed) },
+                                pagerExpanded = section.id in expandedPagers,
+                                onTogglePager = { togglePager(section.id) },
                                 menu = listOf(
                                     MenuAction("Rename section…", ZIcons.Rename) { renameSection = section },
                                     MenuAction("Delete section", ZIcons.Delete, destructive = true) { model.deleteSection(section.id) },
@@ -337,6 +347,8 @@ fun SessionsScreen(
                                     g.id, g.name, g.sessions, actions,
                                     collapsed = g.id in collapsedGroups,
                                     onToggle = { model.setGroupCollapsed(g.id, g.id !in collapsedGroups) },
+                                    pagerExpanded = g.id in expandedPagers,
+                                    onTogglePager = { togglePager(g.id) },
                                 )
                             }
                         } else if (front.recent.isNotEmpty()) {
@@ -344,6 +356,8 @@ fun SessionsScreen(
                                 "recent", "Recent", front.recent, actions,
                                 collapsed = "recent" in collapsedGroups,
                                 onToggle = { model.setGroupCollapsed("recent", "recent" !in collapsedGroups) },
+                                pagerExpanded = "recent" in expandedPagers,
+                                onTogglePager = { togglePager("recent") },
                             )
                         }
                     }
@@ -417,6 +431,18 @@ class RowActions(
     val selected: String? = null,
 )
 
+/** How many of a group's rows show before the rest fold under its pager: Desktop's first five (issue #835). */
+internal const val GROUP_SHOWN_WHEN_COLLAPSED = 5
+
+/** A group's foot row: "Show N more" folded, "Show less" opened whole (Desktop's pager), or none when all fit. */
+internal enum class GroupPager { MORE, LESS, NONE }
+
+internal fun groupPager(rowCount: Int, expanded: Boolean): GroupPager = when {
+    rowCount <= GROUP_SHOWN_WHEN_COLLAPSED -> GroupPager.NONE
+    expanded -> GroupPager.LESS
+    else -> GroupPager.MORE
+}
+
 private fun LazyListScope.group(
     id: String,
     title: String?,
@@ -424,6 +450,8 @@ private fun LazyListScope.group(
     actions: RowActions,
     collapsed: Boolean = false,
     onToggle: (() -> Unit)? = null,
+    pagerExpanded: Boolean = false,
+    onTogglePager: (() -> Unit)? = null,
     menu: List<MenuAction> = emptyList(),
 ) {
     if (title != null) {
@@ -463,10 +491,35 @@ private fun LazyListScope.group(
         item("h-$id") { Spacer(Modifier.height(8.dp)) }
     }
     if (collapsed) return
-    itemsIndexed(rows, key = { _, r -> "$id/${r.id}" }) { i, row ->
+    val pager = if (onTogglePager != null) groupPager(rows.size, pagerExpanded) else GroupPager.NONE
+    val shownRows = if (pager == GroupPager.MORE) rows.take(GROUP_SHOWN_WHEN_COLLAPSED) else rows
+    itemsIndexed(shownRows, key = { _, r -> "$id/${r.id}" }) { i, row ->
         Box(Modifier.animateItem().padding(horizontal = 16.dp).padding(bottom = ListItemDefaults.SegmentedGap)) {
-            SwipeableSessionRow(row, i, rows.size, actions)
+            SwipeableSessionRow(row, i, shownRows.size, actions)
         }
+    }
+    if (pager != GroupPager.NONE) {
+        item("pager-$id") {
+            GroupPagerRow(pager, rows.size - GROUP_SHOWN_WHEN_COLLAPSED, onTogglePager!!)
+        }
+    }
+}
+
+/** "Show N more" / "Show less": Desktop's pager — its chevron first, its words quiet (issue #835). */
+@Composable
+private fun GroupPagerRow(pager: GroupPager, moreCount: Int, onClick: () -> Unit) {
+    val label = if (pager == GroupPager.LESS) "Show less" else "Show $moreCount more"
+    val icon = if (pager == GroupPager.LESS) ZIcons.ChevronUp else ZIcons.ChevronDown
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = label, onClick = onClick)
+            .padding(start = 28.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ZIcon(icon, label, Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.width(8.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -245,7 +245,7 @@ final class RemoteVoiceController {
 
     static func message(for reason: VoiceEndReason, host: String) -> String {
         switch reason {
-        case .microphoneDenied: return "Zeron needs microphone access to talk with Codex."
+        case .microphoneDenied: return "Crosspond needs microphone access to talk with Codex."
         case .audioUnavailable: return "The audio connection closed. Start a new call to reconnect."
         case .signInRequired: return "Sign in to Codex with ChatGPT on \(host)."
         case .usageUnavailable: return "Codex usage is currently unavailable on \(host)."

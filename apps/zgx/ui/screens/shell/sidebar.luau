@@ -1354,9 +1354,6 @@ M.order = ui.state("shell_sidebar_order", {} :: { string })
 -- row the person can see is a row the keys reach — the bots' own rows are
 -- not among them: a click on one opens its Dashboard, not a chat.
 M.chats = ui.state("shell_sidebar_chats", {} :: { string })
--- (Whether the bots' section is open. The sidebar's own title toggles it, so
--- it is kept here, as its folds are, and read back by the step above.)
-M.bots_open = ui.state("shell_sidebar_bots_open", true)
 -- (Which sidebar tab — Bots or Chats — is chosen, for this window (a reload
 -- keeps it); nil until the person picks one, so it opens on Bots while there
 -- are bots and the tab bar is there, else on Chats. Issue #748.)
@@ -1369,14 +1366,12 @@ ui.effect(function()
 	local open = shared.expanded:get()
 	local out: { string } = {}
 	local seen: { [string]: boolean } = {}
-	if M.bots_open:get() then
-		for _, b in bots do
-			local whole = open[ds_bot_row.more_key(b.id)] == true
-			for _, c in ds_bot_row.shown_chats(ds_bot_row.chats_in_order(b.chats or {}), whole) do
-				if not seen[c.id] then
-					seen[c.id] = true
-					table.insert(out, c.id)
-				end
+	for _, b in bots do
+		local whole = open[ds_bot_row.more_key(b.id)] == true
+		for _, c in ds_bot_row.shown_chats(ds_bot_row.chats_in_order(b.chats or {}), whole) do
+			if not seen[c.id] then
+				seen[c.id] = true
+				table.insert(out, c.id)
 			end
 		end
 	end
@@ -2276,9 +2271,6 @@ M.Sidebar = ui.component(function(props: Props): Node
 		bots = if props.island
 			then nil
 			else bots :: any,
-		-- (Its section's fold, kept here so the step above knows whether its
-		-- rows are the person's to reach.)
-		bots_open = if props.island then nil else M.bots_open,
 		tab = if props.island then nil else M.tab,
 		-- (A bot row dragged among the bots, issue #697: the new order goes to
 		-- the shared places preference (issue #798) and keeps a local mirror.

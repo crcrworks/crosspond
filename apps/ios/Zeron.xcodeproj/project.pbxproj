@@ -600,7 +600,7 @@
 				DEVELOPMENT_TEAM = C234D94LS4;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ZeronLiveActivity/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Zeron;
+				INFOPLIST_KEY_CFBundleDisplayName = Crosspond;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -627,7 +627,7 @@
 				DEVELOPMENT_TEAM = C234D94LS4;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = ZeronLiveActivity/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Zeron;
+				INFOPLIST_KEY_CFBundleDisplayName = Crosspond;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

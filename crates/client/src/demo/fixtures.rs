@@ -804,6 +804,7 @@ pub(crate) fn seed(
             id: demo.id.into(),
             device_id: demo.device.into(),
             title: Some(demo.title.into()),
+            summary: None,
             archived: demo.archived,
             cwd: Some(space.map_or_else(|| "~".to_owned(), |s| s.path.clone())),
             branch: demo
@@ -884,6 +885,7 @@ pub(crate) fn seed(
                     state,
                     base_ref: "main".into(),
                     head_ref: source.branch.clone(),
+                    head_ref_oid: String::new(),
                     signals: None,
                 }),
                 updated_at: Utc::now(),

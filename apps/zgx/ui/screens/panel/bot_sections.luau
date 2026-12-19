@@ -374,28 +374,50 @@ local function on_bot_device(c: sessions.Chat, b: sessions.Bot): boolean
 	return b.device == nil or b.device == "" or c.device == b.device
 end
 
+-- Whether a chat row is one the person talks to the bot in: the engine's
+-- `bot_kind = "chat"`, or — for a row written before a bot could own more than
+-- one chat — the chat the bot row still names as its old conversation. Never a
+-- thread (`"thread"`).
+local function is_person_chat(c: sessions.Chat, b: sessions.Bot): boolean
+	local kind = (c :: any).bot_kind
+	if kind == "chat" then
+		return true
+	end
+	return kind == nil and b.conversation ~= nil and c.id == b.conversation
+end
+
+-- Whether a chat row is one of this bot row's own user-face chats: its bot,
+-- one the person talks to it in, and on the row's own device when it names one
+-- (issues #618, #863).
+local function bot_chat(c: sessions.Chat, b: sessions.Bot): boolean
+	return (c :: any).bot == b.id and is_person_chat(c, b) and on_bot_device(c, b)
+end
+
 -- The chat a `+` on a bot opens (issue #212): the newest of the chats it
 -- made that has nothing said in it yet, nil when there is none to reuse. One
 -- implementation for the sidebar's `+` and the Dashboard's, so pressing either
 -- twice in a row makes one chat, not two. Since issue #425's Phase 3 there is
--- no main conversation to leave out: `chats_of` lists only the ones the person
--- talks to the bot in, and an empty one of those is exactly what `+` reuses.
+-- no main conversation to leave out: only the ones the person talks to the bot
+-- in count, and an empty one of those is exactly what `+` reuses.
+--
+-- Only a live chat is reused (issue #863): a chat put away in the archive is
+-- retired from reuse, and `+` makes a new chat rather than pulling it back up
+-- (which would also open a chat the tree hides, issue #672).
 --
 -- Only a chat on the bot row's own device (`b.device`) can be reused (issues
 -- #605, #618): a bot id can be shared across devices — the built-in Settings
--- bot is `settings` on every one — so another device's empty chat (archived or
--- not) must never be opened from this row. `chats_of` scopes its chats to the
--- row's device, and a row whose device is not stated keeps the old unscoped
--- read. An own-device archived empty chat is still reused, as it was:
--- archiving it does not change that it is this device's chat to open.
+-- bot is `settings` on every one — so another device's empty chat must never
+-- be opened from this row. A row whose device is not stated keeps the old
+-- unscoped read.
 function M.empty_chat(b: sessions.Bot?): sessions.Chat?
 	if b == nil then
 		return nil
 	end
 	local newest: sessions.Chat? = nil
 	local newest_at = -1
-	for _, c in M.chats_of(b) do
-		if c.empty == true then
+	-- (`now.chats` alone: `chats_of` merges the archived list too.)
+	for _, c in sessions.now:get().chats or {} do
+		if bot_chat(c, b) and c.empty == true then
 			local at = c.created or 0
 			if newest == nil or at > newest_at then
 				newest, newest_at = c, at
@@ -422,18 +444,6 @@ function M.visible_chats_of(b: sessions.Bot): { sessions.Chat }
 	return out
 end
 
--- Whether a chat row is one the person talks to the bot in: the engine's
--- `bot_kind = "chat"`, or — for a row written before a bot could own more than
--- one chat — the chat the bot row still names as its old conversation. Never a
--- thread (`"thread"`).
-local function is_person_chat(c: sessions.Chat, b: sessions.Bot): boolean
-	local kind = (c :: any).bot_kind
-	if kind == "chat" then
-		return true
-	end
-	return kind == nil and b.conversation ~= nil and c.id == b.conversation
-end
-
 -- The bot's chats the person talks to it in: each newest first by when it last
 -- moved (the id as the tiebreak) — the rule the sidebar's branch reads them by
 -- (issue #259), reused here so the Dashboard and the tree agree. There is no
@@ -452,12 +462,12 @@ function M.chats_of(b: sessions.Bot): { sessions.Chat }
 		end
 	end
 	for _, c in now.chats or {} do
-		if (c :: any).bot == b.id and is_person_chat(c, b) and on_bot_device(c, b) then
+		if bot_chat(c, b) then
 			add(c)
 		end
 	end
 	for _, c in now.archived or {} do
-		if (c :: any).bot == b.id and is_person_chat(c, b) and on_bot_device(c, b) then
+		if bot_chat(c, b) then
 			add(c)
 		end
 	end

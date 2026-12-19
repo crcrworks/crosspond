@@ -1046,6 +1046,9 @@ pub struct EngineRpc {
     /// The forge a workflow's declared publish steps write to (issue #292):
     /// the real `gh` by default, and a scripted one in the tests.
     forge: std::sync::Arc<dyn crate::ForgePublisher>,
+    /// The durable workflow wait service (issue #845): status reads its
+    /// cache, and event intake hands posted events to open waits.
+    workflow_waits: Option<crate::WorkflowWaits>,
     diff_sync: CheckoutDiffSync,
     uploads: Uploads,
     agent_accounts: AgentAccounts,
@@ -1146,6 +1149,7 @@ impl EngineRpc {
             change_requests,
             github,
             forge,
+            workflow_waits: None,
             diff_sync,
             uploads,
             agent_accounts,
@@ -1262,6 +1266,12 @@ impl EngineRpc {
     /// the engine's real `gh` unless a caller substitutes one.
     pub fn with_forge(mut self, forge: std::sync::Arc<dyn crate::ForgePublisher>) -> Self {
         self.forge = forge;
+        self
+    }
+
+    /// Attach the durable workflow wait service (issue #845).
+    pub fn with_workflow_waits(mut self, waits: crate::WorkflowWaits) -> Self {
+        self.workflow_waits = Some(waits);
         self
     }
 
@@ -2211,14 +2221,6 @@ impl EngineRpc {
         target: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        if let Some(links) = &self.links
-            && let Err(err) = links.client(target).await
-        {
-            tracing::info!(%target, error = %err, "update asked of a device that can't be reached");
-            return Err(RpcError::Failed(
-                "That device can't be reached right now, so the update didn't start.".into(),
-            ));
-        }
         self.forward(target, methods::APPLY_UPDATE, params).await
     }
 
@@ -2234,7 +2236,16 @@ impl EngineRpc {
             self.peer_links.clone(),
         )
         .await
-        .map_err(|error| error.into_rpc_error())?;
+        .map_err(|error| {
+            if method == methods::APPLY_UPDATE {
+                tracing::info!(%target, error = %error, "update asked of a device that can't be reached");
+                RpcError::Failed(
+                    "That device can't be reached right now, so the update didn't start.".into(),
+                )
+            } else {
+                error.into_rpc_error()
+            }
+        })?;
         let client = resolved.client;
         let transport = resolved.transport;
         let invalidate = |target: &str| transport.invalidate(target);
@@ -3306,9 +3317,11 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_TASKS
             | methods::LIST_COLLABORATIONS
             | methods::GET_WORKFLOW_STATE
+            | methods::WORKFLOW_WAIT
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
             | methods::LIST_WORKFLOW_TEMPLATES
+            | methods::WORKFLOW_MERGE
             | methods::RECORD_WORKFLOW_VERDICT
     )
 }
@@ -5520,6 +5533,15 @@ impl RpcService for EngineRpc {
             methods::LIST_WORKFLOW_RUNS => self.list_workflow_runs(params),
             methods::GET_WORKFLOW_SKILL => self.get_workflow_skill(params),
             methods::LIST_WORKFLOW_TEMPLATES => self.list_workflow_templates(params),
+            methods::LIST_WORKFLOW_UPDATES => self.list_workflow_updates(params),
+            methods::UPDATE_WORKFLOW_SEED => {
+                self.settings_writer()?;
+                self.update_workflow_seed(params)
+            }
+            methods::KEEP_WORKFLOW_SEED => {
+                self.settings_writer()?;
+                self.keep_workflow_seed(params)
+            }
             methods::GET_BOT_DASHBOARD => self.get_bot_dashboard(params),
             methods::LIST_BOT_DASHBOARDS => self.list_bot_dashboards(params),
             methods::WATCH_BOT_DASHBOARD => self.watch_bot_dashboard(params),
@@ -5530,12 +5552,14 @@ impl RpcService for EngineRpc {
             methods::RECORD_WORKFLOW_ARTIFACT => {
                 Box::pin(self.record_workflow_artifact(params)).await
             }
+            methods::WORKFLOW_MERGE => Box::pin(self.record_workflow_merge(params)).await,
             // A review thread's creation is a large future (chat, subbot row,
             // brief, ledger): box it so the dispatcher's own frame stays small.
             methods::START_WORKFLOW_REVIEW => Box::pin(self.start_workflow_review(params)).await,
             methods::RECORD_WORKFLOW_VERDICT => {
                 Box::pin(self.record_workflow_verdict(params)).await
             }
+            methods::WORKFLOW_WAIT => Box::pin(self.workflow_wait(params)).await,
             methods::START_WORKFLOW_FAN_OUT => self.start_workflow_fanout(params).await,
             methods::RECORD_WORKFLOW_CHILD_OUTCOME => self.record_workflow_child_outcome(params),
             methods::JOIN_WORKFLOW_FAN_OUT => Box::pin(self.join_workflow_fanout(params)).await,
