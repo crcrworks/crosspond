@@ -1,10 +1,11 @@
 -- A session's card, as Crosspond's hover card (crates/ui shell/session_hover_card.rs):
--- its title (three lines at most), how long ago it moved, where it runs
--- (this device's glyph, or a remote one), its project and its branch. One
--- surface, the menus' glass (ds/glass): what floats over the page. It takes
--- no pointer; whoever places it shows and hides it (the sidebar, on a rest).
+-- its title (three lines at most), its short summary (1-2 sentences, when the
+-- engine has written one), how long ago it moved, where it runs (this device's
+-- glyph, or a remote one), its project and its branch. One surface, the menus'
+-- glass (ds/glass): what floats over the page. It takes no pointer; whoever
+-- places it shows and hides it (the sidebar, on a rest).
 --
---   SessionCard { title = fn, time = fn, device = fn, here = fn,
+--   SessionCard { title = fn, summary = fn, time = fn, device = fn, here = fn,
 --                 project = fn, waiting = fn, branch = fn, session = id }
 --
 -- Plugins add rows under its details (the GitHub plugin's pull request, as
@@ -12,8 +13,8 @@
 -- reading `zeron.need("session")`, the card's session (`session`).
 --
 -- Each prop a value or a function of state: `time` a time (`os.time()`
--- seconds) or text; `device`, `project`, `waiting`, `branch` nil when there's none
--- (the project then reads "No project").
+-- seconds) or text; `summary`, `device`, `project`, `waiting`, `branch` nil
+-- when there's none (the project then reads "No project").
 
 local Glass = require("@self/glass")
 local Icon = require("@self/icon")
@@ -22,6 +23,8 @@ local locale = require("@self/locale")
 
 export type Props = {
 	title: string | () -> string,
+	-- The chat's short summary, when it has one (issue #796).
+	summary: string? | () -> string?,
 	time: (number | string)? | () -> (number | string)?,
 	device: string? | () -> string?,
 	here: boolean? | () -> boolean?,
@@ -76,6 +79,20 @@ return function(props: Props): Node
 			weight = "$font.weight.medium",
 			color = "$text.primary",
 		},
+		ui.show(function(): boolean
+			local summary = read(props.summary)
+			return summary ~= nil and summary ~= ""
+		end, ui.text {
+			function(): string
+				return read(props.summary) or ""
+			end,
+			w_full = true,
+			wrap = true,
+			lines = 6,
+			text_size = "$font.size.sm",
+			line_height = "$font.line.sm",
+			color = "$text.secondary",
+		}),
 		ui.column {
 			w_full = true,
 			gap = "$space.1",

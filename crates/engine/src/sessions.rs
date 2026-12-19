@@ -735,6 +735,12 @@ impl SessionsEngine {
         self.inner.refresh_delegated(chat_id);
     }
 
+    /// A durable workflow wait on `chat_id`'s run opened or closed (issue
+    /// #845): refresh its `waitingOn` label while the chat is idle.
+    pub(crate) fn refresh_workflow_wait(&self, chat_id: &str) {
+        self.inner.publish_waiting(chat_id);
+    }
+
     /// The person's Stop: nothing `chat_id` delegated wakes it again, and an
     /// end held back for it is dropped. The children that still ran, for the
     /// caller to stop.
@@ -3926,22 +3932,57 @@ impl Inner {
         self.delegations.get()?.waiting_on(chat_id)
     }
 
+    /// Durable workflow waits open on the run `chat_id` walks (issue #845):
+    /// what makes an idle workflow chat say *why* it is waiting.
+    fn workflow_waits(&self, chat_id: &str) -> Vec<zeron_proto::WaitingOn> {
+        let Some(store) = self.doc_host().and_then(|host| host.workflows()) else {
+            return Vec::new();
+        };
+        let mut rows: Vec<zeron_proto::workflow::WorkflowWait> = store
+            .all()
+            .into_iter()
+            .filter(|run| run.chat_id.as_deref() == Some(chat_id))
+            .flat_map(|run| run.open_waits().cloned().collect::<Vec<_>>())
+            .collect();
+        rows.sort_by_key(|wait| wait.created_at);
+        rows.into_iter()
+            .map(|wait| zeron_proto::WaitingOn {
+                id: wait.id,
+                kind: zeron_proto::WaitingKind::WorkflowWait,
+                label: wait.reason,
+                child_chat_id: None,
+                device_id: None,
+                harness: None,
+                started_at: Some(wait.created_at),
+            })
+            .collect()
+    }
+
     /// What a settled chat waits on: its runtime's background work, then the
-    /// children it delegated to.
+    /// children it delegated to, then the durable workflow waits open on its
+    /// run.
     fn compose_waiting(
         &self,
         chat_id: &str,
         delegated: Option<Vec<zeron_proto::WaitingOn>>,
     ) -> Option<zeron_proto::SessionWaiting> {
         let runtime = lock(&self.runtime_waits).get(chat_id).cloned();
-        let Some(delegated) = delegated else {
-            return runtime;
-        };
+        let workflow = self.workflow_waits(chat_id);
+        if runtime.is_none() && delegated.is_none() && workflow.is_empty() {
+            return None;
+        }
         let mut waiting = runtime.unwrap_or_else(|| zeron_proto::SessionWaiting {
-            since: lock(&self.held_ends).get(chat_id).map_or_else(Utc::now, |end| end.since),
+            since: workflow
+                .first()
+                .and_then(|on| on.started_at)
+                .or_else(|| lock(&self.held_ends).get(chat_id).map(|end| end.since))
+                .unwrap_or_else(Utc::now),
             on: Vec::new(),
         });
-        waiting.on.extend(delegated);
+        if let Some(delegated) = delegated {
+            waiting.on.extend(delegated);
+        }
+        waiting.on.extend(workflow);
         Some(waiting)
     }
 
@@ -4719,7 +4760,17 @@ impl Inner {
         }
         match crate::workflows::seed_development(&home) {
             Ok(outcome) if !outcome.is_empty() => {
-                tracing::info!(bot = %bot.id, files = ?outcome.written, "workflows: seeded `development` into an existing home")
+                if !outcome.written.is_empty() {
+                    tracing::info!(bot = %bot.id, files = ?outcome.written, "workflows: seeded `development` into an existing home");
+                }
+                if !outcome.locally_modified.is_empty() {
+                    tracing::warn!(
+                        bot = %bot.id,
+                        files = ?outcome.locally_modified,
+                        update_available = ?outcome.update_available,
+                        "workflows: kept locally modified `development` files; update available"
+                    );
+                }
             }
             Ok(_) => {}
             Err(error) => {
@@ -4740,7 +4791,17 @@ impl Inner {
         }
         match crate::bundled_skills::seed(&home) {
             Ok(outcome) if !outcome.is_empty() => {
-                tracing::info!(bot = %bot.id, skills = ?outcome.written, "bundled skills: seeded into an existing home")
+                if !outcome.written.is_empty() {
+                    tracing::info!(bot = %bot.id, skills = ?outcome.written, "bundled skills: seeded into an existing home");
+                }
+                if !outcome.locally_modified.is_empty() {
+                    tracing::warn!(
+                        bot = %bot.id,
+                        skills = ?outcome.locally_modified,
+                        update_available = ?outcome.update_available,
+                        "bundled skills: kept locally modified copies; update available"
+                    );
+                }
             }
             Ok(_) => {}
             Err(error) => {
