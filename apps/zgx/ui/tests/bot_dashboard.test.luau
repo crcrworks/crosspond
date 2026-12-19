@@ -455,6 +455,20 @@ test("a `+` still reuses this device's own archived empty chat (issue #605)", fu
 	expect(app:error()).to_be(nil)
 end)
 
+test("the Dashboard's `+` does not reuse an archived empty chat, and makes a fresh one (issue #863)", function()
+	local app = dashboard(open())
+	-- (The sidebar's `+` and the Dashboard's share one reuse rule
+	-- (`bot_sections.empty_chat`): an archived empty chat is not reused by
+	-- either, so both make a new chat instead of reopening it.)
+	app:command("fixture.bot_own_archived_empty_chat")
+	app:frames(30)
+	app:click("#bot-dashboard-new-chat")
+	app:frames(30)
+	expect(app:state("calls")).to_contain("new_bot_chat:umi")
+	expect(app:state("fixture_open_chat")).to_be("bot-umi-new-1")
+	expect(app:error()).to_be(nil)
+end)
+
 test("another device's chat stays out of a Settings-shaped bot's lists (issue #618)", function()
 	local app = open()
 	-- (The Settings shape: one bot id on two devices. Umi's row is on "mac";

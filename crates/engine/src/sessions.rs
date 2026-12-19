@@ -10918,6 +10918,53 @@ mod tests {
         core.sessions.shutdown().await;
     }
 
+    /// A chat woken by a delegation result has received something (issue
+    /// #863): its row must not keep reading as empty (no `lastMessageAt`), or
+    /// a bot's `+` reuses it forever instead of making another chat. The
+    /// wake's machinery text stays out of the preview.
+    #[tokio::test]
+    async fn a_wake_notice_stamps_the_chat_row_but_not_its_preview() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::EngineCore::assemble(
+            dir.path(),
+            Arc::new(HarnessRegistry::new()),
+            HarnessId::Mock,
+            None,
+        )
+        .unwrap();
+        let chat = "chat-wake-note";
+        core.workspace
+            .create_chat(chat, None, Some(&core.device_id), None, None)
+            .unwrap();
+        let fresh = core.workspace.chat(chat).unwrap().unwrap();
+        assert!(fresh.last_message_at.is_none(), "a fresh chat has nothing said in it");
+        let notice = zeron_proto::delegation::WakeNotice {
+            kind: zeron_proto::delegation::WakeKind::Results,
+            tasks: Vec::new(),
+            open: 0,
+        };
+        let wake = zeron_proto::delegation::wake_message(&notice, "a child finished");
+        core.sessions.inner.note_message(chat, &wake);
+        let woke = core.workspace.chat(chat).unwrap().unwrap();
+        assert!(
+            woke.last_message_at.is_some(),
+            "a wake is something the chat received, not an empty chat"
+        );
+        assert!(woke.last_message_preview.is_none(), "wake text is not a preview");
+        core.sessions.inner.note_message(chat, "a person's message");
+        let said = core.workspace.chat(chat).unwrap().unwrap();
+        assert_eq!(said.last_message_preview.as_deref(), Some("a person's message"));
+        core.sessions.inner.note_message(chat, &wake);
+        let woken_again = core.workspace.chat(chat).unwrap().unwrap();
+        assert_eq!(
+            woken_again.last_message_preview.as_deref(),
+            Some("a person's message"),
+            "a wake does not replace the preview"
+        );
+        core.sessions.shutdown().await;
+    }
+
     /// A turn that settles without a completed notice — errored or interrupted
     /// — still leaves a reply the person has not read (issue #811). Before the
     /// recount ran only on `finished_turn && Idle`, these left `unread_count`
