@@ -197,6 +197,7 @@ impl EngineRpc {
         methods::START_TASK,
         methods::LIST_TASKS,
         methods::SET_TASK_STATUS,
+        methods::SET_TASK_ISSUE,
         methods::MEMORY_SEARCH,
         methods::CREATE_AUTOMATION,
         methods::LIST_AUTOMATIONS,

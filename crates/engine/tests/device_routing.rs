@@ -3095,6 +3095,7 @@ async fn task_thread_collaboration_and_verdict_calls_forward_to_the_host() {
                 workflow: None,
                 path: None,
                 criteria: vec![],
+                issue: None,
                 threads: vec![zeron_proto::task::TaskThread {
                     thread_id: "thread-b-1".into(),
                     chat_id: "thread-chat-b".into(),

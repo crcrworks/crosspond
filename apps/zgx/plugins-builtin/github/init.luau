@@ -30,6 +30,7 @@ local pulls = require("./pulls")(zeron)
 local watch = require("./watch")(zeron, pulls)
 local Viewer = require("./viewer")(zeron, pulls)
 local Board = require("./board")(zeron, pulls, Viewer)
+local Task = require("./task")(zeron, watch, pulls)
 -- Merged and closed pull requests, said (notices.luau).
 require("./notices")(zeron, watch)
 -- Its Bot Dashboard widget, offered in the add palette ("widgets.add").
@@ -78,8 +79,9 @@ zeron.place {
 	end,
 }
 
--- On a thread's rows: composer trays, panel lists, message chips and the
--- subagent lane's footer (`zeron.thread.pr`, given the thread's chat id).
+-- On a loose single thread's rows (composer trays, panel lists, message
+-- chips): the fallback PR chip (`zeron.thread.pr`, given the thread's chat id).
+-- A thread held by a Task shows its PR on the Task row instead (issue #861).
 zeron.place {
 	at = "slot:zeron.thread.pr",
 	after = function(): Node
@@ -100,6 +102,24 @@ zeron.place {
 					}
 				end
 			end,
+		}
+	end,
+}
+
+-- On a Task row and in its detail (Tasks tray, bot pane, Dashboard):
+-- the task's linked GitHub issue and its threads' aggregated pull requests
+-- with CI state (`zeron.task.links`, given the task's links view — issue #861).
+zeron.place {
+	at = "slot:zeron.task.links",
+	after = function(): Node
+		local task = zeron.live("task")
+		local panel = zeron.context("panel")
+		if type(task()) ~= "table" then
+			return ui.div {}
+		end
+		return Task.Links {
+			task = task,
+			panel = if panel ~= nil then { open_tab = panel.open_tab } else nil,
 		}
 	end,
 }

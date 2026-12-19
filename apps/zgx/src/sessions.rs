@@ -1813,6 +1813,16 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         .flatten()
                         .map(|c| Value::from(c.as_str().unwrap_or_default()))
                         .collect();
+                    // The GitHub issue linked to the task (issue #861), when
+                    // one is: the task row and detail draw it beside its PRs.
+                    let issue = if t["issue"].is_object() {
+                        Value::record([
+                            ("url", Value::from(t["issue"]["url"].as_str().unwrap_or_default())),
+                            ("number", Value::from(t["issue"]["number"].as_u64().unwrap_or(0) as f64)),
+                        ])
+                    } else {
+                        Value::Nil
+                    };
                     // The run a workflow task walks (issue #341): where it
                     // stands, who says done, and what the last judgment was —
                     // what the detail reads to ask the person for their word on
@@ -1837,6 +1847,7 @@ pub fn install(cx: &mut WindowContext, host: &ScriptHost) {
                         ("open", Value::from(t["open"].as_bool().unwrap_or(false))),
                         ("workflow", opt("workflow")),
                         ("stage", opt("stage")),
+                        ("issue", issue),
                         ("criteria", Value::List(criteria.into())),
                         ("threads", Value::List(threads.into())),
                         ("run", run),

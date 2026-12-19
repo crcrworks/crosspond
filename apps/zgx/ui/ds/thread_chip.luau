@@ -22,6 +22,7 @@ local locale = require("@self/locale")
 local status = require("@self/status")
 local subbots = require("@account/subbots")
 local sessions = require("@account/sessions")
+local TasksStore = require("@account/tasks")
 
 local M = {}
 
@@ -151,7 +152,11 @@ local function chip(t: Chip, live: () -> Chip, open: ((chat: string, title: stri
 			weight = "$font.weight.medium",
 			color = "$text.primary",
 		},
-		ui.slot("zeron.thread.pr", { shrink = 0 }),
+		-- (A task's thread has its PRs on the task row; a loose single thread
+		-- keeps its own chip — issue #861.)
+		ui.show(function(): boolean
+			return not TasksStore.holds_thread(t.chat)
+		end, ui.slot("zeron.thread.pr", { shrink = 0 })),
 		-- (Whose thread it is: its subbot's name, or the parent bot's when it
 		-- names no subbot. Issue #717.)
 		ui.show(function(): boolean

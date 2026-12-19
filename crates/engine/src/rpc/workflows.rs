@@ -188,6 +188,18 @@ impl EngineRpc {
                 .record_publications(&run.id, publications, Utc::now())
                 .map_err(RpcError::Failed)?
         };
+        // A task already in the ledger follows the issue the run filed or
+        // adopted (issue #861): fill it only when no issue is linked, so an
+        // explicit link is never overwritten.
+        if let Some(issue) = run
+            .published_issue()
+            .and_then(|row| row.url.as_deref())
+            .and_then(|url| zeron_proto::task::TaskIssue::parse(url).ok())
+            && let Some(tasks) = self.doc_host.tasks()
+            && let Err(error) = tasks.record_issue(&run.task_id, issue, Utc::now())
+        {
+            tracing::warn!(run = %run.id, %error, "the task's issue could not be recorded");
+        }
         // An entry stage that is judged (development's `triage` gate, issue
         // #810) opens its review as soon as the run exists: the gate is the
         // first thing a run needs, not something the work chat has to ask for.

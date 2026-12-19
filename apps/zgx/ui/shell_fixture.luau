@@ -873,6 +873,31 @@ ui.command {
 		})
 	end,
 }
+-- A Task holding the thread above, with its GitHub issue linked (issue #861):
+-- the Tasks tray's row aggregates the issue and the thread's PR.
+ui.command {
+	id = "fixture.task_pr",
+	title = "Fixture: a task holding the PR thread, with a linked issue",
+	run = function()
+		local tasks = require("@account/tasks")
+		tasks.seed("a2", {
+			{
+				id = "tk-pr",
+				bot = "sora",
+				chat = "a2",
+				title = "Ship the thread PR",
+				status = "inProgress",
+				open = true,
+				issue = { url = "https://github.com/zeronsh/zgx/issues/861", number = 861 },
+				criteria = {},
+				threads = { { id = "bt-pr", chat = "t-pr", added = NOW - HOUR } },
+				created = NOW - 120,
+				updated = NOW - 10,
+				closed = 0,
+			},
+		})
+	end,
+}
 -- A bot's own Dashboard script (issue #425, Phase 2): the three shapes the
 -- page can be in, and the page's own tree for the ready one. A fixture has no
 -- host behind it, so the calls a page makes are answered here, as

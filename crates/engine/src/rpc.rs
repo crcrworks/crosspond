@@ -3304,6 +3304,7 @@ fn forwardable(method: &str) -> bool {
             // the app reads them and records the person's verdict there.
             | methods::LIST_BOT_THREADS
             | methods::LIST_TASKS
+            | methods::SET_TASK_ISSUE
             | methods::LIST_COLLABORATIONS
             | methods::GET_WORKFLOW_STATE
             | methods::LIST_WORKFLOW_RUNS
@@ -5470,6 +5471,7 @@ impl RpcService for EngineRpc {
             methods::START_TASK => Box::pin(self.start_task(params)).await,
             methods::LIST_TASKS => self.list_tasks(params),
             methods::SET_TASK_STATUS => self.set_task_status(params),
+            methods::SET_TASK_ISSUE => self.set_task_issue(params),
             methods::GET_BOT_MODEL_DEFAULT => self.get_bot_model_default(params),
             // The shared bot default (issue #85): the same gate a bot's own
             // binding has — the person's app, and the settings bot.
@@ -8324,6 +8326,7 @@ mod tests {
         // A bot conversation's ledgers live on its host device.
         for method in [
             methods::LIST_TASKS,
+            methods::SET_TASK_ISSUE,
             methods::LIST_BOT_THREADS,
             methods::LIST_COLLABORATIONS,
             methods::GET_WORKFLOW_STATE,

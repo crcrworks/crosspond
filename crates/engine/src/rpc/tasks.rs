@@ -21,7 +21,7 @@
 
 use chrono::Utc;
 use serde_json::json;
-use zeron_proto::task::{Task, TaskStatus, TaskThread};
+use zeron_proto::task::{Task, TaskIssue, TaskStatus, TaskThread};
 use zeron_rpc::{RpcError, RpcReply};
 
 use crate::tasks::{self, NewTask, TaskStore};
@@ -31,7 +31,7 @@ use super::EngineRpc;
 
 impl EngineRpc {
     /// `StartTask {botId?, parentChatId?, title, brief, workflow?, criteria?,
-    /// project?, worktree?, subbot?}` → `{task, thread, run}`.
+    /// project?, worktree?, subbot?, issue?}` → `{task, thread, run}`.
     ///
     /// Starts one thread with the brief and writes the task that holds it, in
     /// one call: a task without its thread is a note, and a thread without its
@@ -65,6 +65,11 @@ impl EngineRpc {
             path: Option<String>,
             #[serde(default)]
             criteria: Option<Vec<String>>,
+            /// The GitHub issue this task is linked to up front (issue #861):
+            /// its URL or `owner/repo#N`. A workflow's `publish-issue` fills it
+            /// when this is absent.
+            #[serde(default)]
+            issue: Option<String>,
             #[serde(default)]
             project: Option<String>,
             /// An existing worktree of that project to work in instead of a
@@ -107,6 +112,15 @@ impl EngineRpc {
         let Some(store) = self.doc_host.tasks() else {
             return Err(RpcError::Failed("the task ledger is not wired here".into()));
         };
+        let linked_issue = match p
+            .issue
+            .as_deref()
+            .map(str::trim)
+            .filter(|issue| !issue.is_empty())
+        {
+            Some(raw) => Some(TaskIssue::parse(raw).map_err(RpcError::BadParams)?),
+            None => None,
+        };
         let (bot, parent) = self.thread_owner(p.bot_id, p.parent_chat_id)?;
         let task_id = format!("task-{}", crate::new_id());
         let mut new = NewTask {
@@ -118,6 +132,7 @@ impl EngineRpc {
             workflow: p.workflow,
             path: p.path,
             criteria: p.criteria.unwrap_or_default(),
+            issue: linked_issue,
             threads: Vec::new(),
             workflow_run_id: None,
         };
@@ -319,6 +334,16 @@ impl EngineRpc {
             added_at: Utc::now(),
         }];
         new.workflow_run_id = run.as_ref().map(|run| run.id.clone());
+        // A workflow's `publish-issue` filed or adopted the task's issue at the
+        // run's birth (issue #362): link it unless the caller named one
+        // explicitly (issue #861: an explicit link is never overwritten).
+        if new.issue.is_none() {
+            new.issue = run
+                .as_ref()
+                .and_then(|run| run.published_issue())
+                .and_then(|row| row.url.as_deref())
+                .and_then(|url| TaskIssue::parse(url).ok());
+        }
         // The per-task cap as this bot resolves it (issue #406): its own
         // override, else this device's, else the constant — and the refusal
         // names that number.
@@ -430,6 +455,45 @@ impl EngineRpc {
             .map_err(RpcError::Failed)?;
         tracing::info!(task = %moved.task_id, status = moved.status.as_str(),
             "a task's status moved");
+        RpcReply::value(&json!({ "task": self.task_view(&moved) }))
+    }
+
+    /// `SetTaskIssue {task, issue?}` → `{task}`: link, replace or clear a
+    /// task's GitHub issue (issue #861). `issue` is a GitHub issue URL or
+    /// `owner/repo#N`; absent/empty clears the link. An agent changes only its
+    /// own bot's tasks.
+    pub(super) fn set_task_issue(&self, params: serde_json::Value) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            task: String,
+            #[serde(default)]
+            issue: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.task_store()?;
+        let calling = super::bot_threads::calling_chat();
+        let scope = match &calling {
+            Some(chat) => Some(self.bot_conversation(chat)?),
+            None => None,
+        };
+        let task = store
+            .resolve(&p.task, scope.as_deref())
+            .map_err(RpcError::Failed)?;
+        let issue = match p
+            .issue
+            .as_deref()
+            .map(str::trim)
+            .filter(|issue| !issue.is_empty())
+        {
+            Some(raw) => Some(TaskIssue::parse(raw).map_err(RpcError::BadParams)?),
+            None => None,
+        };
+        let moved = store
+            .set_issue(&task.task_id, issue, Utc::now())
+            .map_err(RpcError::Failed)?;
+        tracing::info!(task = %moved.task_id, issue = ?moved.issue.as_ref().map(|i| &i.url),
+            "a task's issue moved");
         RpcReply::value(&json!({ "task": self.task_view(&moved) }))
     }
 
