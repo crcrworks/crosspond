@@ -916,7 +916,7 @@ async fn the_release_packaging_carries_the_helper() {
         ("scripts/package-linux.sh", "$STAGE/zeron-atspi-helper"),
         (
             "scripts/package-zgx-macos.sh",
-            "$APP/Contents/MacOS/zeron-atspi-helper",
+            "$APP/Contents/Resources/zeron-atspi-helper",
         ),
     ] {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

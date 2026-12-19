@@ -132,6 +132,10 @@ jobs:
           test "$("$app/Contents/MacOS/zeron" --version)" = "zeron $ZGX_VERSION"
           test -x "$app/Contents/MacOS/Crosspond Engine"
           test -f "$app/Contents/Resources/ui/app.luau"
+          # The Linux guest helper ships as a sealed resource, not host code
+          # in Contents/MacOS (where codesign --verify --strict rejects it).
+          test -f "$app/Contents/Resources/zeron-atspi-helper"
+          test ! -e "$app/Contents/MacOS/zeron-atspi-helper"
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -d --entitlements - "$app"
           if [ -n "${NOTARY_KEY_PATH:-}" ]; then
