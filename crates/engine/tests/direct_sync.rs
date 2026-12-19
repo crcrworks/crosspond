@@ -1042,6 +1042,7 @@ async fn an_approved_paired_desktop_viewer_reaches_host_ui_rpc_but_not_local_onl
     link_config.direct_tls = Some(
         zeron_sync::direct::pinned_client_config(server.fingerprint()).unwrap(),
     );
+    link_config.direct_device_id = Some(host_device.clone());
     let links = LinkCache::new(link_config);
     let direct = links
         .client(&host_device)
