@@ -1482,6 +1482,16 @@ impl WorkspaceHost {
         Ok(self.mutate(|doc| doc.set_bot_threads(bot_id, threads))??)
     }
 
+    /// The dedicated model for this bot's workflow judged stages, written
+    /// whole; `None` clears it back to the reviewer/role resolution.
+    pub fn set_bot_decision_model(
+        &self,
+        bot_id: &str,
+        model: Option<&zeron_proto::BotBinding>,
+    ) -> Result<bool, EngineError> {
+        Ok(self.mutate(|doc| doc.set_bot_decision_model(bot_id, model))??)
+    }
+
     /// Move legacy stored `worker` subbot rows onto their bots' `threads`
     /// settings (issue #639). Runs at open; exposed so tests can exercise the
     /// migration on a workspace already assembled.

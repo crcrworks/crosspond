@@ -51,6 +51,17 @@ pub struct StageContract {
     /// walked by the run's own chat, as every stage was before subbots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The role whose thread decides this stage when it is judged (issue #810
+    /// follow-up): a template may send a judged stage to a dedicated decision
+    /// role (for example `decision`, which a bot can bind to a fast model such
+    /// as Gemini) instead of the default `reviewer`. The role resolves through
+    /// the same per-bot role binding as every other role: a configured binding
+    /// answers with its subbot and model, an unbound decision role falls back
+    /// to `reviewer`, and an unbroken reviewer fallback therefore still runs the
+    /// bot itself when the bot has no reviewer binding either. Unjudged stages
+    /// cannot declare it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_role: Option<String>,
     /// Deliverable names the stage must record before it may move on. A name
     /// the contract does not declare is refused by name, so an artifact the
     /// next stage is not told about cannot be invented halfway through.
@@ -1711,6 +1722,26 @@ impl WorkflowTemplate {
     pub fn role_of(&self, stage: &str) -> Option<&str> {
         self.contract(stage)
             .and_then(|contract| contract.role.as_deref())
+            .map(str::trim)
+            .filter(|role| !role.is_empty())
+    }
+
+    /// The role that decides `stage`: the contract's `decisionRole`, or the
+    /// reviewer role when it names none. A judged stage uses this role to pick
+    /// the decision thread's subbot and model; an unjudged stage has no
+    /// decision role the engine consults.
+    pub fn decision_role_of(&self, stage: &str) -> &str {
+        self.contract(stage)
+            .and_then(|contract| contract.decision_role.as_deref())
+            .map(str::trim)
+            .filter(|role| !role.is_empty())
+            .unwrap_or(REVIEWER_ROLE)
+    }
+
+    /// The decision role exactly as the contract declares it, when it names one.
+    pub fn declared_decision_role(&self, stage: &str) -> Option<&str> {
+        self.contract(stage)
+            .and_then(|contract| contract.decision_role.as_deref())
             .map(str::trim)
             .filter(|role| !role.is_empty())
     }

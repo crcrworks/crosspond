@@ -2163,6 +2163,32 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// The dedicated model for this bot's judged workflow stages, written
+    /// whole; `None` clears it so the reviewer/role resolution applies.
+    /// `false` when no such row.
+    pub fn set_bot_decision_model(
+        &mut self,
+        id: &str,
+        model: Option<&BotBinding>,
+    ) -> Result<bool, DocError> {
+        let Some(key) = self.local_bot_row_key(id) else {
+            return Ok(false);
+        };
+        self.write(
+            KIND_BOTS,
+            &key,
+            OpKind::Update,
+            fields([
+                (
+                    "decisionModel",
+                    model.map(serde_json::to_value).transpose()?.unwrap_or(serde_json::Value::Null),
+                ),
+                ("updatedAt", json!(Self::now_ms())),
+            ]),
+        );
+        Ok(true)
+    }
+
     /// What a message sent while this bot's turn runs does (issue #428),
     /// written whole: one field, and `None` hands the choice back to this
     /// device's setting. `false` when no such row.

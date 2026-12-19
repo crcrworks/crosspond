@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 pub use zeron_proto::workflow::WorkflowRun;
 use zeron_proto::workflow::{
     ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishDeclaration, PublishStep,
-    REVIEWER_ROLE, Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
+    Verdict, WorkflowArtifact, WorkflowChild, WorkflowChildOutcomeRow,
     WorkflowFanOut, WorkflowPublication, WorkflowScore, WorkflowStep, WorkflowThread,
     WorkflowVerdict,
 };
@@ -516,6 +516,11 @@ struct RawContract {
     /// The role that runs the stage (`implementer`, `reviewer`): data a bot's
     /// own template declares exactly as the bundled one does (issue #240).
     role: Option<String>,
+    /// The role that decides a judged stage (default `reviewer`): a bot's
+    /// template can route one stage, or every judged stage, to a dedicated
+    /// decision role whose per-bot binding carries its subbot and model.
+    #[serde(default, alias = "decision_role")]
+    decision_role: Option<String>,
     produces: Vec<String>,
     judged: bool,
     fanout: bool,
@@ -870,6 +875,12 @@ fn parse_template(text: &str, id: &str) -> Result<(WorkflowTemplate, Option<Stri
                     stage: contract.stage.trim().to_string(),
                     role: contract
                         .role
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|role| !role.is_empty())
+                        .map(str::to_string),
+                    decision_role: contract
+                        .decision_role
                         .as_deref()
                         .map(str::trim)
                         .filter(|role| !role.is_empty())
@@ -1416,6 +1427,18 @@ fn validate_template(template: &WorkflowTemplate) -> Result<(), String> {
                  a named verdict, so the stage that lists them is judged",
                 contract.stage
             ));
+        }
+        if let Some(role) = contract.decision_role.as_deref() {
+            zeron_proto::RoleBinding::clean_role(role).map_err(|error| {
+                format!("`{id}` declares `decisionRole: {role}` on `{}`: {error}", contract.stage)
+            })?;
+            if !contract.judged {
+                return Err(format!(
+                    "`{id}` declares `decisionRole: {role}` on `{}`, which declares no judgment: \
+                     a decision role decides a judged stage, or it is a setting nothing reads",
+                    contract.stage
+                ));
+            }
         }
         // `publish-issue` files the task, which is a thing a run has once
         // (issue #362): declared on a stage after the entry stage it would run
@@ -2795,13 +2818,13 @@ impl WorkflowStore {
                         run.id
                     ));
                 }
-                // A judged stage is judged by the reviewer role, whatever its
-                // contract names: a bot-written template that says `judged:
-                // true` and no role (or another one) was reviewable before
-                // subbots and stays reviewable now. The contract's `role` says
-                // who runs the stage; judging is the reviewer's job.
-                let role = REVIEWER_ROLE;
-                let Some(reviewer) = run.thread(role) else {
+                // A judged stage is judged by its decision role (the
+                // contract's `decisionRole`, default `reviewer`), whatever its
+                // `role` names: the contract's `role` says who runs the stage,
+                // and a bot-written template that says `judged: true` with no
+                // decision role keeps the reviewer as its judge.
+                let role = template_of(run).decision_role_of(&run.stage).to_string();
+                let Some(reviewer) = run.thread(&role) else {
                     return Err(format!(
                         "run {} has no `{role}` thread recorded: it is opened for a judged \
                          stage once the stage's deliverables are in — a verdict counts only from \
@@ -2889,14 +2912,17 @@ impl WorkflowStore {
     /// brief to send once rather than a thread nothing ever speaks in (issue
     /// #240).
     ///
-    /// One reviewer thread per run, and it persists across rounds: a reviewer
-    /// has to remember its own findings to verify a fix, so asking again for the
-    /// same run returns the same thread. A later round or the next judged stage
-    /// is a new brief in that thread, recorded by `mark_thread_sent`. Refused by
-    /// name when the stage declares no judgment, when the chat is the run's own
-    /// work thread, and when a different reviewer thread is already recorded.
-    /// (A missing deliverable or an unspent verdict is refused before this is
-    /// called, by the engine's own review opening.)
+    /// One decision thread per role per run, and it persists across rounds: a
+    /// reviewer has to remember its own findings to verify a fix, so asking
+    /// again for the same run and role returns the same thread. A later round
+    /// or the next judged stage that names the same decision role is a new
+    /// brief in that thread, recorded by `mark_thread_sent`; a stage that names
+    /// another decision role gets its own thread, because its model and
+    /// identity may differ. Refused by name when the stage declares no
+    /// judgment, when the chat is the run's own work thread, and when a
+    /// different thread is already recorded for that role. (A missing
+    /// deliverable or an unspent verdict is refused before this is called, by
+    /// the engine's own review opening.)
     pub fn begin_review(
         &self,
         id: &str,
@@ -2962,20 +2988,21 @@ impl WorkflowStore {
                     verdict.id
                 ));
             }
-            if let Some(existing) = run.thread(REVIEWER_ROLE) {
+            let role = template.decision_role_of(&run.stage).to_string();
+            if let Some(existing) = run.thread(&role) {
                 if existing.chat_id == chat_id {
                     return Ok(run.clone());
                 }
                 return Err(format!(
-                    "run {id} already reviews in thread {}: within one task the reviewer thread \
-                     persists across rounds, so its findings are there next time",
+                    "run {id} already reviews in thread {} for `{role}`: within one task a \
+                     decision thread persists across rounds, so its findings are there next time",
                     existing.chat_id
                 ));
             }
             let stage = run.stage.clone();
             let visit = run.visit_of(&stage);
             run.threads.push(WorkflowThread {
-                role: REVIEWER_ROLE.to_string(),
+                role,
                 chat_id,
                 subbot_id,
                 started_at: now,
@@ -3543,8 +3570,12 @@ impl WorkflowStore {
     pub fn of_review(&self, chat_id: &str) -> Option<WorkflowRun> {
         self.latest(
             |run| {
-                run.thread(REVIEWER_ROLE)
-                    .is_some_and(|thread| thread.chat_id == chat_id)
+                run.thread_of_chat(chat_id).is_some_and(|thread| {
+                    // The run's own chat is the implementer's, never a review
+                    // thread; every other recorded thread is a decision
+                    // thread, whatever role its contract named.
+                    run.chat_id.as_deref() != Some(thread.chat_id.as_str())
+                })
             },
             true,
         )
@@ -4424,7 +4455,7 @@ fn prune(state: &mut State) {
 mod tests {
     use super::*;
     use crate::bots::BotStore;
-    use zeron_proto::workflow::IMPLEMENTER_ROLE;
+    use zeron_proto::workflow::{IMPLEMENTER_ROLE, REVIEWER_ROLE};
 
     fn store(dir: &Path) -> WorkflowStore {
         WorkflowStore::open(dir)
@@ -6213,6 +6244,7 @@ transitions:
             mcp_servers: Vec::new(),
             thread_limits: Default::default(),
             threads: Default::default(),
+            decision_model: None,
             send_mode: None,
             tool_profile: Default::default(),
             created_at: chrono::Utc::now(),
@@ -6934,6 +6966,7 @@ transitions:
             refused(|t| t.contracts.push(StageContract {
                 stage: "shipping".into(),
                 role: Some(IMPLEMENTER_ROLE.to_string()),
+                decision_role: None,
                 produces: vec!["report".into()],
                 judged: false,
                 fanout: false,
@@ -6946,6 +6979,7 @@ transitions:
             refused(|t| t.contracts.push(StageContract {
                 stage: "fix".into(),
                 role: Some(IMPLEMENTER_ROLE.to_string()),
+                decision_role: None,
                 produces: vec!["duplicate".into()],
                 judged: false,
                 fanout: false,
@@ -6957,6 +6991,29 @@ transitions:
         assert!(
             refused(|t| t.contracts[0].produces = vec![String::new()])
                 .contains("unnamed deliverable")
+        );
+        // A stage may name the role that decides it, and only a judged stage
+        // has a decision to route: the default is the reviewer role.
+        let mut decided = development_template();
+        assert_eq!(decided.decision_role_of("triage"), "reviewer");
+        assert_eq!(decided.declared_decision_role("triage"), None);
+        decided
+            .contracts
+            .iter_mut()
+            .find(|contract| contract.stage == "triage")
+            .unwrap()
+            .decision_role = Some("decision".into());
+        validate_template(&decided).expect("a judged stage may name its decision role");
+        assert_eq!(decided.decision_role_of("triage"), "decision");
+        assert!(
+            refused(|t| t
+                .contracts
+                .iter_mut()
+                .find(|contract| contract.stage == "done")
+                .unwrap()
+                .decision_role = Some("decision".into()))
+            .contains("declares no judgment"),
+            "a decision role on an unjudged stage is refused by name"
         );
         // Declared transitions (issue #301): the engine takes them without a
         // bot to notice a typo, so a step that names a stage or an edge that does

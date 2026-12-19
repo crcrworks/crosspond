@@ -630,6 +630,7 @@ mod tests {
             contracts: vec![StageContract {
                 stage: "merge-proposal".into(),
                 role: None,
+                decision_role: None,
                 produces: vec!["merge-proposal".into()],
                 judged: true,
                 fanout: false,

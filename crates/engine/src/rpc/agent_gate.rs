@@ -252,6 +252,7 @@ impl EngineRpc {
         methods::BOT_SETTINGS,
         methods::SET_BOT_BINDING,
         methods::SET_BOT_THREADS,
+        methods::SET_BOT_DECISION_MODEL,
         methods::RENAME_BOT,
         methods::DELETE_BOT,
         methods::SET_BOT_SKILLS,
