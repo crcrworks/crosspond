@@ -308,8 +308,9 @@ enum BotRows {
 
     /// The newest empty user-facing chat of a bot on its own device, if one
     /// exists: the chat `+` opens rather than making another (ADR 0044, issue
-    /// #212). Archived chats are included, as desktop `chats_of` includes
-    /// them: archiving an empty chat does not retire it from reuse.
+    /// #212). An archived chat is not reused (issue #863): like the desktop
+    /// `empty_chat`, archiving an empty chat retires it, so `+` makes a new
+    /// chat rather than pulling it back up.
     static func newestEmptyChat(botId: String, deviceId: String, chats: [BotChatRow]) -> BotChatRow? {
         chats
             .filter {
@@ -317,6 +318,7 @@ enum BotRows {
                     && $0.isBotUserChat
                     && $0.deviceId == deviceId
                     && $0.empty
+                    && !$0.archived
             }
             .sorted { a, b in
                 a.createdAt == b.createdAt ? a.id < b.id : a.createdAt > b.createdAt

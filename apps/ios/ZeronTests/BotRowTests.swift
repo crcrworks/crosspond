@@ -369,12 +369,24 @@ final class BotRowTests: XCTestCase {
         )
     }
 
-    /// Archiving an empty chat does not retire it from reuse, as on desktop
-    /// (`chats_of` includes archived chats even though the ladder hides them).
-    func testArchivedEmptyChatIsStillReused() {
-        let chats = [chat("chat_archived_empty", userChat: true, archived: true, created: 5, empty: true)]
+    /// An archived empty chat is not reused (issue #863): like the desktop
+    /// `empty_chat`, archiving it retires it from reuse, so `+` makes a new
+    /// chat instead of pulling the archived one back up.
+    func testArchivedEmptyChatIsNotReused() {
+        let chats = [
+            chat("chat_archived_empty", userChat: true, archived: true, created: 20, empty: true),
+            chat("chat_live_empty", userChat: true, created: 10, empty: true),
+        ]
         let empty = BotRows.newestEmptyChat(botId: "bot_1", deviceId: "dev_1", chats: chats)
-        XCTAssertEqual(empty?.id, "chat_archived_empty")
+        XCTAssertEqual(empty?.id, "chat_live_empty", "a live empty chat is reused, never the archived one")
+        XCTAssertNil(
+            BotRows.newestEmptyChat(
+                botId: "bot_1",
+                deviceId: "dev_1",
+                chats: [chat("chat_archived_empty", userChat: true, archived: true, created: 5, empty: true)]
+            ),
+            "an archived empty chat alone is not reused"
+        )
         XCTAssertTrue(BotRows.row(input(), chats: chats).children.isEmpty)
     }
 

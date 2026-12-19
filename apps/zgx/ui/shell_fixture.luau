@@ -1223,9 +1223,9 @@ ui.command {
 		publish()
 	end,
 }
--- This device's own empty, archived chat under Umi (issue #605): the pinned
--- behavior is that `+` still reopens it — it is this device's chat, and
--- archiving an empty one does not retire it from reuse.
+-- This device's own empty, archived chat under Umi (issue #605): an archived
+-- empty chat is not reused by `+` (issue #863) — archiving one retires it, so
+-- a `+` makes a new chat rather than pulling the archived one back up.
 ui.command {
 	id = "fixture.bot_own_archived_empty_chat",
 	title = "Fixture: a bot with its own device's empty archived chat",
