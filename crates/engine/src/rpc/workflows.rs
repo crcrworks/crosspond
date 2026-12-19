@@ -1349,12 +1349,30 @@ impl EngineRpc {
                 verdict.id
             )));
         }
-        // One review thread per run: the same thread takes the next round and
-        // the next judged stage. A stage name is not enough — the loop revisits
-        // `review` — so the brief is sent when the thread has not been briefed
-        // for this stage's visit. A duplicate request is answered without
-        // sending it twice.
-        if let Some(existing) = run.thread(REVIEWER_ROLE).cloned() {
+        // A judged stage names the role that decides it (`decisionRole`, default
+        // `reviewer`): a binding for that role supplies its subbot and model,
+        // and an unbound decision role falls back to the reviewer role. One
+        // decision thread persists per role across rounds and stages that name
+        // the same role; a stage naming another role gets its own thread so its
+        // model and identity can differ. A stage name is not enough — the loop
+        // revisits `review` — so the brief is sent when the thread has not been
+        // briefed for this stage's visit. A duplicate request is answered
+        // without sending it twice.
+        let decision_role = template.decision_role_of(&run.stage).to_string();
+        if let Some(existing) = run.thread(&decision_role).cloned() {
+            // The run's own chat is the work thread, whatever role the entry
+            // stage recorded it under. A decision role that names that role
+            // must never adopt the work chat as the judge: the ledger would
+            // refuse every verdict from it. Refuse the collision by name here,
+            // so the run records the refusal instead of stalling.
+            if run.chat_id.as_deref() == Some(existing.chat_id.as_str()) {
+                return Err(RpcError::Failed(format!(
+                    "stage `{}` names `{decision_role}` as its decision role, but that is the \
+                     run's work thread ({}) — the context that did the work cannot judge it: name \
+                     a decision role other than the work role, or omit it for `reviewer`",
+                    run.stage, existing.chat_id
+                )));
+            }
             // A caller that names a reviewer is answered about the thread the
             // run has: the role's binding is read at the first brief, and a
             // review thread is not swapped for another subbot mid-run — the
@@ -1413,11 +1431,11 @@ impl EngineRpc {
             // the next verdict as the old round's result.
             self.reopen_review_thread(run, &existing, &message_id);
             let run = store
-                .mark_thread_sent(&run.id, REVIEWER_ROLE, Utc::now())
+                .mark_thread_sent(&run.id, &decision_role, Utc::now())
                 .map_err(RpcError::Failed)?;
-            let thread = run.thread(REVIEWER_ROLE).cloned().unwrap_or(existing);
+            let thread = run.thread(&decision_role).cloned().unwrap_or(existing);
             tracing::info!(run = %run.id, review = %thread.chat_id, stage = %run.stage,
-                "the review thread was briefed for a new round");
+                role = %decision_role, "the decision thread was briefed for a new round");
             return Ok(ReviewOpen::Opened { run, thread });
         }
         let parent_chat_id = run.chat_id.clone().ok_or_else(|| {
@@ -1452,34 +1470,92 @@ impl EngineRpc {
             crate::bot_thread_spawn::admit_thread(&threads, &bot, &limits, pending_intents)
                 .map_err(|error| RpcError::Failed(error.to_string()))?;
         }
-        // Who reviews, and what it runs: through the one chain (issue #387,
-        // issue #641) — this bot's own binding → the bot's thread model, with
-        // the acting subbot on its own axis. A caller that names the subbot
-        // keeps it, and its own model configuration decides.
-        let (subbot, binding) = match subbot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(named) => {
-                let subbot = self.resolve_subbot(&bot, Some(named))?;
-                let binding = crate::subbots::actor_binding(subbot.as_ref(), &bot, None)
-                    .map_err(|error| RpcError::Failed(error.to_string()))?;
-                (subbot, binding)
-            }
-            None => {
-                let rows = self
-                    .workspace
-                    .read_subbots()
-                    .map_err(|error| RpcError::Failed(error.to_string()))?;
-                let bindings = self
-                    .workspace
-                    .read_role_bindings()
-                    .map_err(|error| RpcError::Failed(error.to_string()))?;
-                let resolved =
-                    crate::subbots::resolve_role(&rows, &bindings, &bot, REVIEWER_ROLE, None)
+        // Who decides, and what it runs: the stage's decision role resolves
+        // through the one chain (issue #387, issue #641) — this bot's own
+        // binding → the bot's thread model, with the acting subbot on its own
+        // axis — and a declared role with no binding falls back to `reviewer`.
+        // A caller that names the subbot keeps it, and its own model
+        // configuration decides.
+        let (resolved_role, subbot, binding) =
+            match subbot.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(named) => {
+                    let subbot = self.resolve_subbot(&bot, Some(named))?;
+                    let binding = crate::subbots::actor_binding(subbot.as_ref(), &bot, None)
                         .map_err(|error| RpcError::Failed(error.to_string()))?;
-                tracing::info!(run = %run.id, note = %resolved.explanation(REVIEWER_ROLE),
-                    "the review role resolved");
-                (resolved.subbot, resolved.binding)
-            }
-        };
+                    (decision_role.clone(), subbot, binding)
+                }
+                None => {
+                    let rows = self
+                        .workspace
+                        .read_subbots()
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    let bindings = self
+                        .workspace
+                        .read_role_bindings()
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                    // Priority: an explicit per-stage decision role that this
+                    // bot actually binds is the stage's own override (identity
+                    // and model); otherwise the bot's dedicated decision model
+                    // supplies the model, with the decision role's (or the
+                    // reviewer's) identity; otherwise the existing role chain.
+                    let stage_role = template
+                        .declared_decision_role(&run.stage)
+                        .map(str::trim)
+                        .filter(|role| !role.eq_ignore_ascii_case(REVIEWER_ROLE));
+                    let stage_bound = stage_role.is_some_and(|role| {
+                        bindings
+                            .iter()
+                            .any(|binding| binding.overrides(&bot.id) && binding.answers(role))
+                    });
+                    if stage_bound {
+                        let role = stage_role.expect("stage_bound implies a role");
+                        let resolved =
+                            crate::subbots::resolve_role(&rows, &bindings, &bot, role, None)
+                                .map_err(|error| RpcError::Failed(error.to_string()))?;
+                        tracing::info!(run = %run.id, declared = %decision_role, role = %role,
+                            note = %resolved.explanation(role),
+                            "the stage's decision role resolved");
+                        (role.to_string(), resolved.subbot, resolved.binding)
+                    } else {
+                        let (answered, mut resolved) = crate::subbots::resolve_decision_role(
+                            &rows,
+                            &bindings,
+                            &bot,
+                            &decision_role,
+                        )
+                        .map_err(|error| RpcError::Failed(error.to_string()))?;
+                        let mut source = resolved.explanation(&answered);
+                        if let Some(decision) = bot.decision_model.as_ref() {
+                            resolved.binding = crate::bots::effective_binding(decision, None);
+                            source = format!(
+                                "decision model → {}/{}",
+                                resolved.binding.harness.as_str(),
+                                resolved
+                                    .binding
+                                    .model
+                                    .as_deref()
+                                    .unwrap_or("(harness default)")
+                            );
+                        }
+                        tracing::info!(run = %run.id, declared = %decision_role, role = %answered,
+                            note = %source, "the decision role resolved");
+                        (answered, resolved.subbot, resolved.binding)
+                    }
+                }
+            };
+        // A decision model this device cannot run is refused here, by name,
+        // rather than opening a thread whose every turn would fail: the role
+        // binding still names the model, and no unreachable fallback quietly
+        // swaps it for another one.
+        self.registry.resolve(binding.harness).map_err(|error| {
+            RpcError::Failed(format!(
+                "the `{resolved_role}` role decides stage `{}` with {} / {}, which this device \
+                 cannot run: {error}",
+                run.stage,
+                binding.harness.as_str(),
+                binding.model.as_deref().unwrap_or("(harness default)"),
+            ))
+        })?;
         let review_chat_id = crate::new_id();
         // The thread's construction is what makes it a reviewer: the subbot's
         // binding, the run's own checkout (a review reads the work where it was
@@ -1540,9 +1616,9 @@ impl EngineRpc {
             }
         };
         let thread = assigned
-            .thread(REVIEWER_ROLE)
+            .thread(&decision_role)
             .cloned()
-            .ok_or_else(|| RpcError::Failed("the review thread was not recorded".into()))?;
+            .ok_or_else(|| RpcError::Failed("the decision thread was not recorded".into()))?;
         let message_id = self.send_review_brief(&assigned, &thread)?;
         self.register_review_thread(
             &assigned,
@@ -1554,12 +1630,15 @@ impl EngineRpc {
             &message_id,
         );
         let run = store
-            .mark_thread_sent(&assigned.id, REVIEWER_ROLE, Utc::now())
+            .mark_thread_sent(&assigned.id, &decision_role, Utc::now())
             .map_err(RpcError::Failed)?;
-        let thread = run.thread(REVIEWER_ROLE).cloned().unwrap_or(thread);
-        tracing::info!(run = %run.id, review = %review_chat_id,
+        let thread = run.thread(&decision_role).cloned().unwrap_or(thread);
+        tracing::info!(run = %run.id, review = %review_chat_id, role = %decision_role,
+            resolvedRole = %resolved_role,
             subbot = subbot.as_ref().map_or("-", |s| s.id.as_str()),
-            stage = %run.stage, "a workflow review was opened in the reviewer's thread");
+            harness = binding.harness.as_str(),
+            model = binding.model.as_deref().unwrap_or("-"),
+            stage = %run.stage, "a workflow decision thread was opened");
         Ok(ReviewOpen::Opened { run, thread })
     }
 
@@ -2308,10 +2387,31 @@ impl EngineRpc {
             let healed = run.chat_id.as_deref().and_then(|chat_id| {
                 let parent = self.workspace.chat(chat_id).ok().flatten()?;
                 let bot = self.review_bot(run).ok()?;
-                let subbot = self
-                    .resolve_subbot(&bot, thread.subbot_id.as_deref())
-                    .ok()?;
-                let binding = crate::subbots::actor_binding(subbot.as_ref(), &bot, None).ok()?;
+                let (subbot, binding) = match thread
+                    .subbot_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                {
+                    Some(id) => {
+                        let subbot = self.resolve_subbot(&bot, Some(id)).ok()?;
+                        let binding =
+                            crate::subbots::actor_binding(subbot.as_ref(), &bot, None).ok()?;
+                        (subbot, binding)
+                    }
+                    None => {
+                        let rows = self.workspace.read_subbots().ok()?;
+                        let bindings = self.workspace.read_role_bindings().ok()?;
+                        let (_, resolved) = crate::subbots::resolve_decision_role(
+                            &rows,
+                            &bindings,
+                            &bot,
+                            &thread.role,
+                        )
+                        .ok()?;
+                        (resolved.subbot, resolved.binding)
+                    }
+                };
                 Some((parent, bot, subbot, binding))
             });
             let Some((parent, bot, subbot, binding)) = healed else {
@@ -4285,6 +4385,12 @@ impl EngineRpc {
         if let Some(role) = template.role_of(&run.stage) {
             contract["role"] = json!(role);
         }
+        // The role that decides a judged stage, so a reader sees which
+        // per-bot binding (a dedicated decision model, or the reviewer
+        // fallback) will judge it.
+        if template.is_judged(&run.stage) {
+            contract["decisionRole"] = json!(template.decision_role_of(&run.stage));
+        }
         object.insert("contract".into(), contract);
         object.insert("owed".into(), json!(owed));
         // The task's issue, when the run filed or adopted one (issue #362):
@@ -4304,8 +4410,12 @@ impl EngineRpc {
         // outlives a verdict — it takes the next round — so its existence is
         // not the answer: it is running when it was briefed for this stage's
         // visit and no verdict for that visit has been recorded yet.
-        let review_running = run.thread(REVIEWER_ROLE).is_some_and(|thread| {
-            thread.sent_at.is_some()
+        let decision_role = template.decision_role_of(&run.stage);
+        let review_running = run.thread(decision_role).is_some_and(|thread| {
+            // The run's own chat is its work thread, never a review thread,
+            // even when a template names the work role as its decision role.
+            run.chat_id.as_deref() != Some(thread.chat_id.as_str())
+                && thread.sent_at.is_some()
                 && thread.briefed_stage.as_deref() == Some(run.stage.as_str())
                 && thread.briefed_visit == Some(run.visit_of(&run.stage))
                 && run.unspent_verdict(&run.stage).is_none()

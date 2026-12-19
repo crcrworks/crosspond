@@ -948,6 +948,10 @@ pub(crate) struct RawBot {
     /// existed, where a legacy worker row is migrated into it.
     #[serde(default)]
     threads: zeron_proto::BotThreads,
+    /// The dedicated model for this bot's workflow judged stages. Absent is
+    /// the existing reviewer/role resolution.
+    #[serde(default)]
+    decision_model: Option<zeron_proto::BotBinding>,
     /// How a message sent while this bot's turn runs reaches it (issue #428).
     /// Absent is not chosen here: this device's setting, then the built-in
     /// default (steer). An unknown word from a newer peer is no choice either
@@ -1024,6 +1028,7 @@ impl From<RawBot> for Bot {
             mcp_servers: raw.mcp_servers,
             thread_limits: raw.thread_limits,
             threads: raw.threads,
+            decision_model: raw.decision_model,
             send_mode: raw.send_mode,
             tool_profile: raw.tool_profile,
             created_at: dt(raw.created_at),

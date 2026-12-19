@@ -270,6 +270,10 @@ pub mod methods {
     /// what its threads run when they run as the bot itself — the thread model
     /// binding and the read-only capability flag (issue #639).
     pub const SET_BOT_THREADS: &str = "SetBotThreads";
+    /// `SetBotDecisionModel {botId, model?, clearModel?}` → the bot row: the
+    /// dedicated model a bot's workflow judged stages run on. Omitted/cleared
+    /// keeps the existing decision-role → reviewer → bot resolution.
+    pub const SET_BOT_DECISION_MODEL: &str = "SetBotDecisionModel";
     /// `CreateSubbot {subbotId, name, description?, scope, ownerBotId?,
     /// deviceId?, model?, memory?, skills?, mcpServers?, readOnly?}` → the subbot
     /// row (ADR 0046): an identity that acts in threads and never talks to the
@@ -2130,6 +2134,7 @@ pub fn agent_allowed(method: &str) -> bool {
             | methods::BOT_SETTINGS
             | methods::SET_BOT_BINDING
             | methods::SET_BOT_THREADS
+            | methods::SET_BOT_DECISION_MODEL
             // The shared bot default (issue #85): the settings bot reads it
             // before it makes a bot, so it can say what an unpinned bot will
             // actually run instead of pinning a catalog model (issue #108).

@@ -787,6 +787,14 @@ pub struct Bot {
     /// into it.
     #[serde(default, skip_serializing_if = "crate::BotThreads::is_empty")]
     pub threads: crate::BotThreads,
+    /// The dedicated model that decides this bot's workflow judged stages
+    /// (`triage`, `review`, `merge-proposal`, …), when the person sets one.
+    /// Absent is the existing reviewer-role resolution: the stage's decision
+    /// role's binding, else the reviewer role's binding, else the bot itself
+    /// with its thread model (the legacy `worker` fallback). A stage-specific
+    /// `decisionRole` binding still overrides this model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_model: Option<BotBinding>,
     /// What a message sent while one of this bot's turns runs does (issue
     /// #428): queue it, or steer it into the live turn. Absent is *not
     /// chosen here* — this device's setting (`GetSendMode`/`SetSendMode`)

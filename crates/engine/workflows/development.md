@@ -144,6 +144,22 @@ budget was met before the change" is `budget-met` on `measure`, with the
 measurement; "the diff is a one-line typo fix" is `trivial` on `review`, with
 the diff that shows it.
 
+**A judged stage can run on a dedicated decision model.** A bot's settings may
+carry a `decisionModel` binding (set with `SetBotDecisionModel`): when set, the
+thread that judges any workflow stage — `triage` included — runs that model,
+while its identity still follows the stage's decision role and the reviewer
+fallback. When it is unset, the existing resolution runs: the reviewer role
+(subbot and model, then the bot's thread model, then the bot itself — the
+legacy `worker` fallback). A template may also give one stage its own decision
+role with `decisionRole`; when this bot binds that role, the binding overrides
+the bot's `decisionModel` for that stage (its model and identity both), and an
+unbound declared role falls back to the reviewer role. A binding that names a
+subbot or model this device cannot run is refused by name, never silently
+replaced. The verdict, outcome, scores and engine validation are the same
+whichever model decides: a malformed verdict, an undeclared outcome or a
+malformed score row is refused, and an unavailable decision model leaves the
+stage where it is with the refusal recorded rather than moving on.
+
 This procedure is one of the workflows you can walk, not the only one: the engine
 holds templates as data, so a method is a file. Your prompt's workflow index is
 the short list of what you offer — your home's `workflows/development.yaml`, plus

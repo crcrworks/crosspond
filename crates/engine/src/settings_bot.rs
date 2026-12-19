@@ -609,6 +609,7 @@ pub fn ensure(
         mcp_servers: Vec::new(),
         thread_limits: Default::default(),
         threads: Default::default(),
+        decision_model: None,
         send_mode: None,
         tool_profile: zeron_proto::BotToolProfile::full(),
         created_at: chrono::Utc::now(),

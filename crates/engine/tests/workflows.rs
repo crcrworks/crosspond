@@ -27,7 +27,8 @@ use zeron_harness::{Harness, HarnessError, RunControls};
 use zeron_mcp::{Crosspond, Origin, Tools};
 use zeron_proto::workflow::{ChildOutcome, PublicationStep, PublishStep};
 use zeron_proto::{
-    AgentEvent, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest, SteeringMode,
+    AgentEvent, BotBinding, DoneStatus, HarnessId, Model, ReasoningLevel, RunRequest,
+    SteeringMode,
 };
 use zeron_rpc::methods;
 
@@ -9555,4 +9556,659 @@ transitions:
     let run = rig.store().get(&run_id).expect("the run");
     assert_eq!(run.stage, "fix");
     assert_eq!(run.loop_count("review-fix"), 1);
+}
+
+
+/// Issue #810's follow-up: a judged stage can name a dedicated decision role,
+/// and that role's per-bot binding supplies both its model and identity. Triage
+/// runs on the decision role's model; a later stage that keeps the default
+/// reviewer role gets the reviewer thread and model instead, and the verdict,
+/// outcome and score validation is the same whichever role decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_judged_stage_decides_on_the_decision_roles_model_and_thread() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let mut template = zeron_engine::workflows::development_template();
+    for contract in &mut template.contracts {
+        if contract.stage == "triage" {
+            contract.decision_role = Some("decision".into());
+        }
+    }
+    let mut value = serde_json::to_value(&template).expect("the template as data");
+    value.as_object_mut().expect("an object").remove("id");
+    rig.write_template(
+        "ada",
+        "development",
+        &serde_json::to_string_pretty(&value).expect("the template as JSON"),
+        zeron_engine::workflows::DEVELOPMENT_SKILL,
+    );
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "decision",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-2", "reasoning": "high" },
+        }),
+    )
+    .await
+    .expect("bind the decision role's model");
+    // The stage-specific role binding outranks the bot's decision model; set
+    // one here so the test proves the stage override wins.
+    rig.rpc(
+        methods::SET_BOT_DECISION_MODEL,
+        json!({
+            "botId": "ada",
+            "model": { "harness": "mock", "model": "mock-1" },
+        }),
+    )
+    .await
+    .expect("set the bot decision model");
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["triage picks the right route"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    assert_eq!(
+        started["run"]["contract"]["decisionRole"], "decision",
+        "the triage contract says which role decides it: {started}"
+    );
+    let threads = started["run"]["threads"].as_array().expect("threads");
+    let decision_thread = threads
+        .iter()
+        .find(|thread| thread["role"] == "decision")
+        .expect("the triage decision thread is open");
+    assert!(
+        threads.iter().all(|thread| thread["role"] != "reviewer"),
+        "triage's reviewer default was replaced by its decision role: {threads:?}"
+    );
+    let decision_chat = decision_thread["chatId"]
+        .as_str()
+        .expect("the decision chat")
+        .to_string();
+    assert!(decision_thread["subbotId"].is_null(), "{decision_thread}");
+    let row = rig
+        .core
+        .workspace
+        .chat(&decision_chat)
+        .unwrap()
+        .expect("the decision chat exists");
+    let config = row.config.clone().expect("a configuration");
+    assert_eq!(config.model.as_deref(), Some("mock-2"));
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+    assert_eq!(config.sandbox, zeron_proto::SandboxLevel::ReadOnly);
+    assert_eq!(config.access, zeron_proto::AccessMode::Supervised);
+    rig.wait_for("the decision thread's triage brief", |rig| {
+        rig.runs().iter().any(|(prompt, _)| {
+            prompt.contains("You are the reviewer thread")
+                && prompt.contains("stage `triage` (visit 1)")
+        })
+    })
+    .await;
+
+    let decision = review_tools(&rig, &decision_chat, &run_id);
+    // The existing judgment contract is enforced on the decision model too: a
+    // word the gate does not declare and a malformed score row are refused by
+    // name, with nothing moved or counted.
+    let bad_outcome = refused(
+        &decision,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "not-a-route",
+            "reason": "an undeclared word",
+        }),
+    )
+    .await;
+    assert!(bad_outcome.contains("not-a-route"), "{bad_outcome}");
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "triage");
+    let bad_scores = refused(
+        &decision,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "feature",
+            "reason": "the score row names no result",
+            "scores": [{ "criterion": "route", "note": "no result" }],
+        }),
+    )
+    .await;
+    assert!(
+        bad_scores.contains("score") || bad_scores.contains("pass"),
+        "{bad_scores}"
+    );
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "triage");
+    assert!(
+        rig.store()
+            .get(&run_id)
+            .unwrap()
+            .verdicts
+            .is_empty(),
+        "no refused verdict was counted"
+    );
+
+    let routed = call(
+        &decision,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "feature",
+            "reason": "the frozen criteria ask for new behaviour",
+        }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+
+    // `review` keeps the default reviewer role: it gets its own thread, on the
+    // bot's ordinary model, and the triage decision thread cannot judge it.
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({
+            "name": "implementation-report",
+            "content": "the parser change; tests pass.",
+        }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    assert_eq!(
+        handed["run"]["contract"]["decisionRole"], "reviewer",
+        "{handed}"
+    );
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(run.thread("decision").unwrap().chat_id, decision_chat);
+    let reviewer_chat = run
+        .thread("reviewer")
+        .expect("the review stage opened its own reviewer thread")
+        .chat_id
+        .clone();
+    assert_ne!(reviewer_chat, decision_chat);
+    let reviewer_config = rig
+        .core
+        .workspace
+        .chat(&reviewer_chat)
+        .unwrap()
+        .unwrap()
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        reviewer_config.model.as_deref(),
+        Some("mock-1"),
+        "the default reviewer role kept the bot's ordinary model"
+    );
+    let old_decision = review_tools(&rig, &decision_chat, &run_id);
+    let wrong_thread = refused(
+        &old_decision,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "standard",
+            "reason": "trying to judge another stage from the triage thread",
+        }),
+    )
+    .await;
+    assert!(
+        wrong_thread.contains("thread") || wrong_thread.contains("reviewer"),
+        "{wrong_thread}"
+    );
+    assert_eq!(rig.store().get(&run_id).unwrap().stage, "review");
+
+    let review = review_tools(&rig, &reviewer_chat, &run_id);
+    let moved = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "standard",
+            "reason": "the change needs a normal proposal",
+        }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "merge-proposal", "{moved}");
+}
+
+/// A stage may declare its decision role before the bot binds it: the declared
+/// role is recorded as the stage's decision thread, but with no binding it
+/// resolves through the reviewer role (a bound reviewer subbot here), keeping
+/// the existing reviewer → bot fallback intact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declared_decision_role_without_a_binding_falls_back_to_the_reviewer() {
+    const GATE_YAML: &str = "\
+title: Decision gate
+entry: gate
+terminal: done
+stages: [gate, done]
+contracts:
+  - stage: gate
+    judged: true
+    decisionRole: decision
+    outcomes: [go, escalate]
+  - stage: done
+loops:
+  - edge: gate-done
+transitions:
+  - from: gate
+    on: outcome
+    outcome: go
+    to: done
+    edge: gate-done
+";
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "gate", GATE_YAML, "# Gate\n");
+    rig.rpc(
+        methods::CREATE_SUBBOT,
+        json!({
+            "subbotId": "ada-reviewer",
+            "name": "reviewer",
+            "scope": "own",
+            "ownerBotId": "ada",
+            "model": {
+                "inheritParent": false,
+                "binding": { "harness": "mock", "model": "mock-2" },
+            },
+            "memory": "off",
+            "readOnly": true,
+        }),
+    )
+    .await
+    .expect("createSubbot");
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({ "role": "reviewer", "bot": "ada", "subbot": "ada-reviewer" }),
+    )
+    .await
+    .expect("bind reviewer");
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({
+            "action": "start",
+            "workflow": "gate",
+            "criteria": ["the gate routes the work"],
+        }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "gate", "{started}");
+    assert_eq!(started["run"]["contract"]["decisionRole"], "decision");
+    let thread = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "decision")
+        .expect("the declared decision role is the thread's key");
+    assert_eq!(
+        thread["subbotId"], "ada-reviewer",
+        "the unbound decision role fell back to the reviewer binding: {thread}"
+    );
+    let decision_chat = thread["chatId"].as_str().expect("a chat").to_string();
+    let config = rig
+        .core
+        .workspace
+        .chat(&decision_chat)
+        .unwrap()
+        .unwrap()
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-2"),
+        "the reviewer subbot's model answered the fallback"
+    );
+    // The binding listing surfaces the decision role and says what answers it.
+    let listed = rig
+        .rpc(methods::LIST_ROLE_BINDINGS, json!({ "bot": "ada" }))
+        .await
+        .expect("listRoleBindings");
+    let decision_row = listed["roles"]
+        .as_array()
+        .expect("roles")
+        .iter()
+        .find(|row| row["role"] == "decision")
+        .expect("the decision role is listed for binding: {listed}");
+    assert_eq!(decision_row["resolved"]["role"], "reviewer", "{decision_row}");
+    assert_eq!(
+        decision_row["resolved"]["subbotId"], "ada-reviewer",
+        "{decision_row}"
+    );
+    assert_eq!(decision_row["resolved"]["model"], "mock-2", "{decision_row}");
+
+    let decision = review_tools(&rig, &decision_chat, &run_id);
+    let done = call(
+        &decision,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "go",
+            "reason": "the gate routes the work",
+        }),
+    )
+    .await;
+    assert_eq!(done["run"]["stage"], "done", "{done}");
+}
+
+/// The bot's own dedicated decision model setting: when set, every judged
+/// stage's decision thread runs it even if the reviewer role names another
+/// model; the identity stays the reviewer role's, the contract is unchanged,
+/// and clearing the setting returns the bot to the existing resolution.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bots_decision_model_decides_every_judged_stage() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    // The reviewer role's own model is mock-1; the dedicated decision model is
+    // mock-2 and must win on triage and review.
+    rig.rpc(
+        methods::SET_ROLE_BINDING,
+        json!({
+            "role": "reviewer",
+            "bot": "ada",
+            "model": { "harness": "mock", "model": "mock-1" },
+        }),
+    )
+    .await
+    .expect("bind the reviewer role's model");
+    let updated = rig
+        .rpc(
+            methods::SET_BOT_DECISION_MODEL,
+            json!({
+                "botId": "ada",
+                "model": { "harness": "mock", "model": "mock-2", "reasoning": "high" },
+            }),
+        )
+        .await
+        .expect("set the bot decision model");
+    assert_eq!(
+        updated["decisionModel"]["model"], "mock-2",
+        "the bot row carries the decision model: {updated}"
+    );
+    let stored = rig.core.workspace.bot("ada").unwrap().expect("bot row");
+    assert_eq!(
+        stored
+            .decision_model
+            .as_ref()
+            .and_then(|model| model.model.as_deref()),
+        Some("mock-2"),
+        "the bot row persists the decision model"
+    );
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the decision model judges triage"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    assert_eq!(started["run"]["contract"]["decisionRole"], "reviewer");
+    let triage_thread = started["run"]["threads"]
+        .as_array()
+        .expect("threads")
+        .iter()
+        .find(|thread| thread["role"] == "reviewer")
+        .expect("the reviewer thread carries the default decision role");
+    let decision_chat = triage_thread["chatId"]
+        .as_str()
+        .expect("the decision chat")
+        .to_string();
+    let config = rig
+        .core
+        .workspace
+        .chat(&decision_chat)
+        .unwrap()
+        .expect("the decision chat exists")
+        .config
+        .clone()
+        .expect("a configuration");
+    assert_eq!(
+        config.model.as_deref(),
+        Some("mock-2"),
+        "the bot's decision model won over the reviewer role's model"
+    );
+    assert_eq!(config.reasoning, Some(ReasoningLevel::High));
+
+    let review = review_tools(&rig, &decision_chat, &run_id);
+    let routed = call(
+        &review,
+        "workflow_verdict",
+        json!({
+            "verdict": "advance",
+            "outcome": "feature",
+            "reason": "the work is a feature",
+        }),
+    )
+    .await;
+    assert_eq!(routed["run"]["stage"], "implement", "{routed}");
+    let handed = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "implementation-report", "content": "the change and its test" }),
+    )
+    .await;
+    assert_eq!(handed["run"]["stage"], "review", "{handed}");
+    let run = rig.store().get(&run_id).unwrap();
+    assert_eq!(
+        run.thread("reviewer").unwrap().chat_id,
+        decision_chat,
+        "the same reviewer thread takes the next judged stage"
+    );
+    assert_eq!(
+        rig.core
+            .workspace
+            .chat(&decision_chat)
+            .unwrap()
+            .unwrap()
+            .config
+            .unwrap()
+            .model
+            .as_deref(),
+        Some("mock-2"),
+        "review also runs on the bot's decision model"
+    );
+
+    let cleared = rig
+        .rpc(
+            methods::SET_BOT_DECISION_MODEL,
+            json!({ "botId": "ada", "clearModel": true }),
+        )
+        .await
+        .expect("clear the bot decision model");
+    assert!(
+        cleared["decisionModel"].is_null(),
+        "clearing removes the setting: {cleared}"
+    );
+    let cleared_row = rig.core.workspace.bot("ada").unwrap().expect("bot row");
+    assert!(
+        cleared_row.decision_model.is_none(),
+        "clearing removes the decision model from the row"
+    );
+}
+
+/// A decision role bound to a model this device cannot run is refused by name
+/// when the stage opens its decision thread; the stage stays where it is with
+/// the refusal recorded, and the reviewer fallback is not silently used.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unavailable_decision_model_is_refused_and_not_swapped_for_the_reviewer() {
+    const JURY_YAML: &str = "\
+title: Decision jury
+entry: draft
+terminal: done
+stages: [draft, jury, done]
+contracts:
+  - stage: draft
+    produces: [draft-report]
+  - stage: jury
+    judged: true
+    decisionRole: decision
+  - stage: done
+loops:
+  - edge: draft-jury
+  - edge: jury-done
+transitions:
+  - from: draft
+    on: deliverables
+    to: jury
+    edge: draft-jury
+  - from: jury
+    on: advance
+    to: done
+    edge: jury-done
+";
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    rig.write_template("ada", "jury", JURY_YAML, "# Jury\n");
+    // A stale binding (for example one synced from a device that had the
+    // harness): the API refuses it on write, but the run must refuse it too
+    // rather than quietly running the reviewer instead.
+    let unavailable = BotBinding {
+        harness: HarnessId::Grok,
+        model: Some("grok-1".into()),
+        reasoning: None,
+    };
+    rig.core
+        .workspace
+        .write_role_binding(Some("ada"), "decision", None, Some(Some(&unavailable)))
+        .expect("write a stale role binding");
+    let refused_write = rig
+        .rpc(
+            methods::SET_ROLE_BINDING,
+            json!({
+                "role": "decision",
+                "bot": "ada",
+                "model": { "harness": "grok", "model": "grok-1" },
+            }),
+        )
+        .await
+        .expect_err("the API refuses a model this device cannot run");
+    assert!(
+        refused_write.to_lowercase().contains("grok"),
+        "the write refusal names the harness: {refused_write}"
+    );
+    let refused_decision = rig
+        .rpc(
+            methods::SET_BOT_DECISION_MODEL,
+            json!({
+                "botId": "ada",
+                "model": { "harness": "grok", "model": "grok-1" },
+            }),
+        )
+        .await
+        .expect_err("the bot decision-model write checks availability too");
+    assert!(
+        refused_decision.to_lowercase().contains("grok"),
+        "the refusal names the harness: {refused_decision}"
+    );
+
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "workflow": "jury", "criteria": ["the draft is judged"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    let moved = call(
+        &tools,
+        "workflow_artifact",
+        json!({ "name": "draft-report", "content": "the draft, in full" }),
+    )
+    .await;
+    assert_eq!(moved["run"]["stage"], "jury", "{moved}");
+    let run = rig.store().get(&run_id).expect("the run");
+    assert!(
+        run.threads
+            .iter()
+            .all(|thread| thread.role != "decision" && thread.role != "reviewer"),
+        "no decision or fallback reviewer thread was opened: {:?}",
+        run.threads
+    );
+    let attention = run.attention.expect("the refusal is recorded on the run");
+    assert!(
+        attention.reason.contains("`decision`") && attention.reason.contains("cannot run"),
+        "the refusal names the decision role and why: {}",
+        attention.reason
+    );
+    let refusal = rig
+        .rpc(methods::START_WORKFLOW_REVIEW, json!({ "run": run_id }))
+        .await
+        .expect_err("explicitly opening the review reports the same refusal");
+    assert!(
+        refusal.contains("`decision`") && refusal.contains("cannot run"),
+        "{refusal}"
+    );
+    assert_eq!(
+        rig.store().get(&run_id).unwrap().stage,
+        "jury",
+        "the run did not move past a refused decision model"
+    );
+}
+
+
+/// A `decisionRole` naming the role the work chat is recorded under must not
+/// adopt that chat as the decision thread: the work context cannot judge its
+/// own stage. The engine refuses the collision by name and records the
+/// refusal on the run instead of exposing a review thread that can never
+/// produce an accepted verdict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_decision_role_naming_the_work_thread_is_refused_by_name() {
+    let rig = Rig::new();
+    let chat = rig.chat("ada").await;
+    let mut template = zeron_engine::workflows::development_template();
+    template
+        .contracts
+        .iter_mut()
+        .find(|contract| contract.stage == "triage")
+        .unwrap()
+        .decision_role = Some("implementer".into());
+    let mut value = serde_json::to_value(&template).expect("the template as data");
+    value.as_object_mut().expect("an object").remove("id");
+    rig.write_template(
+        "ada",
+        "development",
+        &serde_json::to_string_pretty(&value).expect("the template as JSON"),
+        zeron_engine::workflows::DEVELOPMENT_SKILL,
+    );
+    let tools = rig.tools(&chat);
+    let started = call(
+        &tools,
+        "workflow_state",
+        json!({ "action": "start", "criteria": ["the decision role is usable"] }),
+    )
+    .await;
+    let run_id = started["run"]["id"].as_str().expect("an id").to_string();
+    assert_eq!(started["run"]["stage"], "triage", "{started}");
+    assert_eq!(
+        started["run"]["contract"]["decisionRole"], "implementer",
+        "{started}"
+    );
+    assert_eq!(
+        started["run"]["reviewRunning"], false,
+        "the work chat is not an open decision thread: {started}"
+    );
+    let run = rig.store().get(&run_id).expect("the run");
+    assert_eq!(
+        run.threads.len(),
+        1,
+        "only the entry implementer thread is recorded: {:?}",
+        run.threads
+    );
+    assert_eq!(run.threads[0].role, "implementer");
+    assert_eq!(run.threads[0].chat_id, chat);
+    assert_eq!(run.stage, "triage");
+    let attention = run.attention.expect("the collision is recorded on the run");
+    assert!(
+        attention.reason.contains("work thread")
+            && attention.reason.contains("implementer")
+            && attention.reason.contains("cannot judge it"),
+        "the refusal names the role and why: {}",
+        attention.reason
+    );
 }
