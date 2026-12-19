@@ -586,10 +586,17 @@ impl EngineCore {
         doc_host.set_workspace(workspace.clone());
         let backfilled = doc_host.reconcile_missing_chat_activity(&workspace);
         if backfilled > 0 {
-            tracing::info!(
-                backfilled,
-                "chat rows reconciled with lastMessageAt from their documents"
-            );
+            if workspace.writes_are_local_only() {
+                tracing::info!(
+                    backfilled,
+                    "chat rows backfilled with lastMessageAt from their documents (local-only, authoritative)"
+                );
+            } else {
+                tracing::info!(
+                    queued = backfilled,
+                    "chat rows with missing lastMessageAt queued for backfill from their documents (not yet authoritative)"
+                );
+            }
         }
         async_delegation.set_workspace(workspace.clone());
         // Remote spawns (ADR 0084 §3): the parent's durable intents, and the
