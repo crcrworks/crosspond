@@ -76,6 +76,12 @@ test("the sidebar tabs: with bots, Bots is the default and Chats is one click aw
 	local list = box(app, `{SIDE} >> #sidebar`)
 	local foot = box(app, `{SIDE} >> #sidebar-foot`)
 	expect(list.y >= new_chat.y + new_chat.h).to_be(true)
+	-- (Balanced air at the top (#896): the card's top to the tabs has more
+	-- room than the gap under New chat, and an empty notice/pages list adds
+	-- no extra gap.)
+	local content = box(app, `{SIDE} >> #sidebar-content`)
+	expect(tabs.y - content.y).to_be(12)
+	expect(list.y - (new_chat.y + new_chat.h)).to_be(8)
 	expect(list.h > tabs.y + tabs.h + 0 and list.y + list.h <= foot.y).to_be(true)
 	expect(list.h > 600).to_be(true)
 	app:click('#sidebar-tabs >> role:radio "Bots"')
