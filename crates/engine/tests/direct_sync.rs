@@ -908,6 +908,161 @@ async fn a_direct_paired_phone_creates_a_bot_chat_and_is_refused_local_only_meth
     runtime.shutdown().await;
 }
 
+/// Issue #817: an approved paired desktop used as a viewer keeps the viewer
+/// surface (not the engine-mesh peer allow-list): forwarded UI calls reach the
+/// host, while local-only methods stay refused. Its own device id is still
+/// attributed to the bearer, and `platform` no longer decides the role.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approved_paired_desktop_viewer_reaches_host_ui_rpc_but_not_local_only() {
+    let host_dir = tempfile::tempdir().unwrap();
+    let host = assemble_host(host_dir.path()).await;
+    let host_device = host.core().device_id.clone();
+    let server = host.direct_server().expect("direct listener runs");
+
+    // A second desktop pairs by approval, carrying its own engine id and its
+    // computer platform, but no engine-peer intent: it is a viewer.
+    let http = zeron_sync::direct::pinned_http_client(server.fingerprint()).unwrap();
+    let base = server.local_url();
+    let first: serde_json::Value = http
+        .post(format!("{base}/direct/pair-requests"))
+        .json(&json!({
+            "name": "Second desktop",
+            "platform": "macos",
+            "deviceId": "viewer-desktop",
+        }))
+        .send()
+        .await
+        .expect("ask reaches host")
+        .json()
+        .await
+        .expect("pending answer");
+    assert_eq!(first["outcome"], json!("pending"), "{first}");
+    let request_id = first["requestId"].as_str().expect("ask id").to_owned();
+    let secret = first["requestSecret"].as_str().expect("ask secret").to_owned();
+    let granted = server
+        .approve_pairing(&request_id)
+        .expect("a fresh ask is approvable");
+    let answer: serde_json::Value = http
+        .post(format!("{base}/direct/pair-requests"))
+        .json(&json!({
+            "name": "Second desktop",
+            "platform": "macos",
+            "deviceId": "viewer-desktop",
+            "requestId": request_id,
+            "requestSecret": secret,
+        }))
+        .send()
+        .await
+        .expect("collect answer")
+        .json()
+        .await
+        .expect("approved answer");
+    assert_eq!(answer["outcome"], json!("approved"), "{answer}");
+    let device_id = answer["deviceId"].as_str().expect("device id").to_owned();
+    let token = answer["token"].as_str().expect("bearer").to_owned();
+    assert_eq!(device_id, "viewer-desktop");
+    let paired = server
+        .devices()
+        .into_iter()
+        .find(|device| device.id == device_id)
+        .expect("the paired desktop row");
+    assert_eq!(
+        paired.role,
+        zeron_sync::direct::DeviceWsRole::Viewer,
+        "a computer paired as a viewer is not a mesh peer"
+    );
+    assert_eq!(granted.role, zeron_sync::direct::DeviceWsRole::Viewer);
+
+    let pairing = format!(
+        "crosspond-sync://127.0.0.1:{}?token={}&pin={}",
+        server.port(),
+        token,
+        server.fingerprint()
+    );
+
+    // Forwarded from the viewer engine's RPC surface to the host: UI methods
+    // that the engine-mesh peer allow-list refuses must pass as a viewer.
+    let viewer_dir = tempfile::tempdir().unwrap();
+    put_pairing_in_book(viewer_dir.path(), &pairing, None, None);
+    let viewer = assemble_viewer(viewer_dir.path()).await;
+    let rpc = zeron_rpc::memory_client(viewer.core().rpc_service());
+    rpc.call(
+        zeron_rpc::methods::LIST_MODELS,
+        json!({ "harness": "mock", "targetDeviceId": host_device }),
+    )
+    .await
+    .expect("ListModels crosses to the approved desktop viewer");
+    rpc.call(
+        zeron_rpc::methods::LIST_REPOS,
+        json!({ "targetDeviceId": host_device }),
+    )
+    .await
+    .expect("ListRepos crosses to the approved desktop viewer");
+    rpc.call(
+        zeron_rpc::methods::LIST_HARNESSES,
+        json!({ "targetDeviceId": host_device }),
+    )
+    .await
+    .expect("ordinary ListHarnesses crosses to the approved desktop viewer");
+    for (method, params) in [
+        (
+            zeron_rpc::methods::RESPOND_INPUT,
+            json!({
+                "chatId": "no-such-chat",
+                "requestId": "no-such-request",
+                "answers": [],
+                "targetDeviceId": host_device,
+            }),
+        ),
+        (
+            zeron_rpc::methods::READ_ATTACHMENT_CHUNK,
+            json!({
+                "uploadId": "no-such-upload",
+                "seq": 0,
+                "targetDeviceId": host_device,
+            }),
+        ),
+    ] {
+        if let Err(error) = rpc.call(method, params).await {
+            let message = error.to_string();
+            assert!(
+                !message.contains("direct peer method list"),
+                "{method} must pass the desktop viewer guard, not the mesh peer list: {message}"
+            );
+        }
+    }
+
+    // The same bearer directly through LinkCache: the desktop viewer is
+    // served by RelayGuard, so local-only methods remain refused.
+    let mut link_config = LinkCacheConfig::new(
+        format!("https://127.0.0.1:{}", server.port()),
+        Arc::new(StaticToken(token)),
+    );
+    link_config.direct_tls = Some(
+        zeron_sync::direct::pinned_client_config(server.fingerprint()).unwrap(),
+    );
+    let links = LinkCache::new(link_config);
+    let direct = links
+        .client(&host_device)
+        .await
+        .expect("direct link + readiness probe");
+    direct
+        .call(zeron_rpc::methods::LIST_MODELS, json!({ "harness": "mock" }))
+        .await
+        .expect("desktop viewer may list models");
+    let refused = direct
+        .call(zeron_rpc::methods::GET_DIRECT_SYNC, json!({}))
+        .await
+        .expect_err("a local-only method is refused to a desktop viewer");
+    assert!(
+        refused.to_string().contains("local IPC"),
+        "refusal names local-only surface: {refused}"
+    );
+
+    viewer.shutdown().await;
+    host.shutdown().await;
+}
+
 /// The ask a device makes, waited for as a host's Settings would see it.
 async fn wait_for_request(
     server: &zeron_sync::direct::DirectServer,

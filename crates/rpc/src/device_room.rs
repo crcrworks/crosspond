@@ -406,10 +406,13 @@ impl RpcService for RelayGuard {
     }
 }
 
-/// The direct listener's guard: `/device/ws` is the mesh seam, so it reaches
-/// exactly [`crate::peer_allowed`] names — not the whole device-room surface.
+/// The direct listener's guard for an engine-mesh peer: `/device/ws` is the
+/// mesh seam, so it reaches exactly [`crate::peer_allowed`] names — not the
+/// whole device-room surface. The caller is recorded exactly as `RelayGuard`
+/// records a relayed peer, with the device its bearer authenticated.
 struct DirectPeerGuard {
     inner: Arc<dyn RpcService>,
+    device: Option<String>,
 }
 
 #[async_trait::async_trait]
@@ -426,7 +429,10 @@ impl RpcService for DirectPeerGuard {
                 format!("{method} is not on the direct peer method list")
             }));
         }
-        self.inner.handle(method, params).await
+        let caller = crate::Caller::Peer {
+            device: self.device.clone(),
+        };
+        crate::with_caller(caller, self.inner.handle(method, params)).await
     }
 }
 
@@ -824,7 +830,10 @@ pub async fn serve_peer_frames<S>(
             inner: service,
             device: Some(device_id.clone()),
         }),
-        zeron_sync::direct::DeviceWsRole::Peer => Arc::new(DirectPeerGuard { inner: service }),
+        zeron_sync::direct::DeviceWsRole::Peer => Arc::new(DirectPeerGuard {
+            inner: service,
+            device: Some(device_id.clone()),
+        }),
     };
     let (mut sink, mut stream) = ws.split();
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(256);
@@ -1726,6 +1735,76 @@ mod tests {
             }
         }
         assert_eq!(reached.load(Ordering::SeqCst), 2);
+    }
+
+    /// Issue #817: the direct mesh guard keeps its narrow allow-list, refuses
+    /// viewer-only and local-only methods before the service, and serves what
+    /// it does allow as `Caller::Peer { device }` (not `Unknown`).
+    #[tokio::test]
+    async fn direct_peer_guard_records_the_authenticated_device_as_caller() {
+        use crate::{RpcReply, RpcService, methods};
+        use std::sync::{Arc, Mutex};
+
+        struct Seen(Arc<Mutex<Vec<(String, crate::Caller)>>>);
+        #[async_trait::async_trait]
+        impl RpcService for Seen {
+            async fn handle(
+                &self,
+                method: &str,
+                _params: serde_json::Value,
+            ) -> Result<RpcReply, crate::RpcError> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((method.to_owned(), crate::caller()));
+                Ok(RpcReply::Value(serde_json::json!({})))
+            }
+        }
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let guard = super::DirectPeerGuard {
+            inner: Arc::new(Seen(seen.clone())),
+            device: Some("engine-a".into()),
+        };
+        for method in [
+            methods::RESPOND_INPUT,
+            methods::LIST_MODELS,
+            methods::OPEN_TERMINAL,
+            methods::LIST_REPOS,
+        ] {
+            let refused = match guard.handle(method, serde_json::json!({})).await {
+                Err(error) => error,
+                Ok(_) => panic!("{method}: viewer UI surface is refused to a mesh peer"),
+            };
+            assert!(
+                refused.to_string().contains("direct peer method list"),
+                "{method}: {refused}"
+            );
+        }
+        let refused = match guard
+            .handle(methods::GET_DIRECT_SYNC, serde_json::json!({}))
+            .await
+        {
+            Err(error) => error,
+            Ok(_) => panic!("local-only surface stays refused"),
+        };
+        assert!(refused.to_string().contains("local IPC"), "{refused}");
+        assert!(seen.lock().unwrap().is_empty(), "refused before the service");
+
+        guard
+            .handle(methods::LOCAL_DEVICE, serde_json::json!({}))
+            .await
+            .expect("mesh seam is allowed");
+        seen.lock().unwrap().iter().for_each(|(method, caller)| {
+            assert_eq!(method, methods::LOCAL_DEVICE);
+            assert_eq!(
+                caller,
+                &crate::Caller::Peer {
+                    device: Some("engine-a".into())
+                }
+            );
+        });
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     /// R6/R25: a peer device can't allow a plugin here, mint a review, sign,
