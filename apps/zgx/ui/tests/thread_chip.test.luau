@@ -29,6 +29,9 @@ test("the bot's message shows a chip per thread its turn started, and the prompt
 	expect(app:count(".message-user >> .message-thread-chip")).to_be(0)
 	-- (Its turn (`t9`) is no message here: no chip for it either.)
 	expect(app:has('~"Sweep the night\'s automations"')).to_be(false)
+	-- (No chip names its bot or subbot, issue #884.)
+	expect(app:has('#thread-chip-bt1 >> ~"Ada"')).to_be(false)
+	expect(app:has('#thread-chip-bt2 >> ~"Ada"')).to_be(false)
 	expect(app:error()).to_be(nil)
 end)
 
@@ -228,23 +231,24 @@ local function japanese_chip(): any
 	return app
 end
 
--- A long, unspaced Japanese title keeps the room left beside the shrink=0
--- subbot name and status word: it fills the chip's available width and
--- truncates there, never collapsing to a few characters with a wide gap
--- before the name (issue #857).
-test("a long unspaced Japanese title fills the chip and truncates at the subbot name", function()
+-- A long, unspaced Japanese title keeps the room left beside the status
+-- word: it fills the chip's available width and truncates there, never
+-- collapsing to a few characters with a wide gap (issue #857). The chip
+-- names no subbot beside it (issue #884).
+test("a long unspaced Japanese title fills the chip and truncates at the status word", function()
 	local app = japanese_chip()
 	local cx, _, cw = bounds(app, "#thread-chip-btja")
 	local tx, _, tw = bounds(app, `#thread-chip-btja >> "{JA_TITLE}"`)
-	local nx = bounds(app, '#thread-chip-btja >> "Q&A"')
 	local dx = bounds(app, '#thread-chip-btja >> "Done"')
 	-- (The chip has room to cap at 300, and the title keeps most of it.)
 	expect(cw).to_be(300)
 	expect(tw > 140).to_be(true)
-	-- (The subbot name follows the title's gaps and empty PR slot, not a
-	-- wide blank space; the status word ends at the chip's trailing air.)
-	expect(nx - (tx + tw) <= 16).to_be(true)
-	expect(nx - (tx + tw) >= 0).to_be(true)
+	-- (No subbot name stands beside the title; the status word follows the
+	-- title's gaps and empty PR slot, not a wide blank space, and ends at
+	-- the chip's trailing air.)
+	expect(app:has('#thread-chip-btja >> "Q&A"')).to_be(false)
+	expect(dx - (tx + tw) <= 16).to_be(true)
+	expect(dx - (tx + tw) >= 0).to_be(true)
 	expect(cx + cw - (dx + 26) <= 16).to_be(true)
 	-- (The full title stays the node's semantic text while its box is cut
 	-- short of it: truncation, not a dropped tail.)
@@ -254,8 +258,8 @@ test("a long unspaced Japanese title fills the chip and truncates at the subbot 
 end)
 
 -- The pull request badge contributed to the chip's `zeron.thread.pr` slot
--- is centred in the 24-point chip, never pushed past its bottom border
--- (issue #857).
+-- is centred in the chip, never pushed past its bottom border (issue #857;
+-- the chip is 28 points since #884).
 test("a pull request badge in a thread chip is vertically centred inside the chip", function()
 	local app = japanese_chip()
 	app:command("thread_chips_pr")
