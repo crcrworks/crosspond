@@ -20,7 +20,11 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::handshake::server::{Request as WsRequest, Response as WsResponse};
 
-use zeron_engine::{EngineCore, HarnessId, HarnessRegistry};
+use zeron_engine::{
+    DirectBind, DirectServeConfig, Engine as EngineFactory, EngineConfig, EngineCore,
+    EngineRuntime, HarnessId, HarnessRegistry, WorkspaceScope,
+};
+use zeron_sync::direct::Pairing;
 use zeron_rpc::{
     DeviceFrameHeader, LinkCache, LinkCacheConfig, RpcClient, StaticToken, decode_device_frame,
     encode_device_frame, methods,
@@ -106,9 +110,9 @@ async fn device_rooms() -> String {
 // ── Engines ─────────────────────────────────────────────────────────────────
 
 struct Engine {
-    core: EngineCore,
+    core: Arc<EngineCore>,
     client: RpcClient,
-    _host: zeron_rpc::HostRelay,
+    _host: Option<zeron_rpc::HostRelay>,
 }
 
 fn engine(dir: &Path, device: &str, rooms: &str) -> Engine {
@@ -126,7 +130,49 @@ fn engine(dir: &Path, device: &str, rooms: &str) -> Engine {
     }));
     core.set_links(LinkCache::new(links));
     let client = zeron_rpc::memory_client(core.rpc_service());
-    Engine { core, client, _host: host }
+    Engine { core: Arc::new(core), client, _host: Some(host) }
+}
+
+async fn direct_runtime(dir: &Path, device: &str) -> EngineRuntime {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("device-id"), device).unwrap();
+    let config = EngineConfig {
+        data_dir: dir.to_path_buf(),
+        edge_url: "http://127.0.0.1:1".into(),
+        edge_token: None,
+        ipc_port: 0,
+        default_harness: HarnessId::Mock,
+        org_id: None,
+        direct: Some(DirectServeConfig::new(0).with_bind(DirectBind::Loopback)),
+        direct_host: None,
+        direct_hosts_file: None,
+    };
+    let auth = EngineFactory::build_auth(&config).await;
+    let profile = EngineFactory::resolve_profile(&config, &auth, WorkspaceScope::Local)
+        .expect("a local profile");
+    EngineFactory::assemble_runtime(&config, auth, profile)
+        .await
+        .expect("direct engine assembles")
+}
+
+async fn pair_direct(asker: &EngineRuntime, host: &EngineRuntime) {
+    let asker_id = asker.core().device_id.clone();
+    let server = host.direct_server().expect("host listener");
+    let approved = server
+        .file_pairing_ask(&format!("peer {asker_id}"), &asker_id)
+        .await
+        .expect("the host pairs the peer");
+    let pairing = Pairing {
+        host: "127.0.0.1".into(),
+        port: server.port(),
+        token: approved.token,
+        fingerprint: server.fingerprint().to_owned(),
+        name: Some(server.device_name().to_owned()),
+    };
+    zeron_rpc::memory_client(asker.core().rpc_service())
+        .call(methods::ADD_DIRECT_HOST, json!({ "pairing": pairing.to_string() }))
+        .await
+        .expect("the asker keeps the approved host");
 }
 
 const SERVICE: &str = r#"
@@ -543,4 +589,97 @@ async fn one_device_installs_and_allows_a_plugin_on_another() {
     a.core.shutdown().await;
     b.core.shutdown().await;
     c.core.shutdown().await;
+}
+
+/// Issue #818: with no edge LinkCache, plugin service calls and service-event
+/// delivery route over the paired direct PeerLinks, and the direct peer guard
+/// admits the plugin-delivery methods.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn direct_peers_carry_plugin_calls_and_delivery_without_a_link_cache() {
+    let dirs = tempfile::tempdir().unwrap();
+    let (dir_a, dir_b) = (dirs.path().join("a"), dirs.path().join("b"));
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    // One person's two devices: the same plugin key (the same author).
+    zeron_engine::plugins::signing::load_or_create_key(&dir_a).unwrap();
+    std::fs::copy(
+        dir_a.join(zeron_engine::plugins::signing::KEY_FILE),
+        dir_b.join(zeron_engine::plugins::signing::KEY_FILE),
+    )
+    .unwrap();
+    let runtime_a = direct_runtime(&dir_a, "device-a").await;
+    let runtime_b = direct_runtime(&dir_b, "device-b").await;
+    pair_direct(&runtime_a, &runtime_b).await;
+    pair_direct(&runtime_b, &runtime_a).await;
+    assert!(runtime_a.core().links().is_none(), "no edge cache on A");
+    assert!(runtime_b.core().links().is_none(), "no edge cache on B");
+
+    let a = Engine {
+        core: runtime_a.core_arc(),
+        client: zeron_rpc::memory_client(runtime_a.core().rpc_service()),
+        _host: None,
+    };
+    let b = Engine {
+        core: runtime_b.core_arc(),
+        client: zeron_rpc::memory_client(runtime_b.core().rpc_service()),
+        _host: None,
+    };
+    install_asking(&a, &dir_a, "1.0.0", &["devices"]).await;
+    allow(&a).await;
+    install_asking(&b, &dir_b, "1.0.0", &["devices"]).await;
+    allow(&b).await;
+
+    // A -> B plugin service call over PeerLinks (ServePluginCall).
+    let answered = ask_when_up(&a, "device-b", "where", json!({})).await;
+    assert_eq!(
+        answered,
+        json!({ "ok": true, "value": { "device": "device-b", "from": "device-a", "echoed": "device-b\n" } }),
+    );
+
+    // PluginSend delivers to B over PeerLinks (PluginDeliver).
+    let mut b_channel = b
+        .client
+        .subscribe_scoped(methods::WATCH_PLUGIN_CHANNEL, json!({}))
+        .await
+        .unwrap();
+    let sent = a
+        .client
+        .call(
+            methods::PLUGIN_SEND,
+            json!({ "plugin": "hello-devices", "to": "device-b", "data": { "word": "direct" } }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent["results"]["device-b"], "delivered", "{sent}");
+    let message = tokio::time::timeout(Duration::from_secs(5), b_channel.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(message["from"]["id"], "device-a", "{message}");
+    assert_eq!(message["data"]["word"], "direct", "{message}");
+
+    // A watches B's service; B's event reaches A over PeerLinks (PluginDeliver).
+    let mut channel = a
+        .client
+        .subscribe_scoped(methods::WATCH_PLUGIN_CHANNEL, json!({}))
+        .await
+        .unwrap();
+    assert_eq!(ask(&a, "device-b", "@watch", Value::Null).await["ok"], true);
+    let mut event = None;
+    for _ in 0..20 {
+        assert_eq!(ask(&a, "device-b", "shout", json!({ "word": "across" })).await["ok"], true);
+        if let Ok(Some(heard)) =
+            tokio::time::timeout(Duration::from_millis(500), channel.recv()).await
+        {
+            event = Some(heard);
+            break;
+        }
+    }
+    let event = event.expect("B's event reached A over PeerLinks");
+    assert_eq!(event["event"], "shouted", "{event}");
+    assert_eq!(event["from"]["id"], "device-b", "{event}");
+    assert_eq!(event["data"]["word"], "across", "{event}");
+
+    runtime_a.shutdown().await;
+    runtime_b.shutdown().await;
 }

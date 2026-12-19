@@ -885,6 +885,7 @@ async fn a_direct_paired_phone_creates_a_bot_chat_and_is_refused_local_only_meth
     link_config.direct_tls = Some(
         zeron_sync::direct::pinned_client_config(server.fingerprint()).unwrap(),
     );
+    link_config.direct_device_id = Some(host_device.clone());
     let links = zeron_rpc::LinkCache::new(link_config);
     let direct = links
         .client(&host_device)

@@ -1385,6 +1385,15 @@ impl LinkCache {
     /// window should ride over it, not error (user report: refs/folders
     /// "unstable" vs the old app).
     pub async fn client(self: &Arc<Self>, device_id: &str) -> Result<Arc<RpcClient>, RpcError> {
+        // A direct cache dials one paired host, so it must never serve a call
+        // addressed to any other device. An unknown host id serves no target
+        // (fail closed); callers that can learn it through `/direct/self` use
+        // the transport resolver, which refreshes the id before calling here.
+        if !self.serves_device(device_id) {
+            return Err(RpcError::Transport(format!(
+                "direct link does not serve device {device_id}"
+            )));
+        }
         if self.revoked.load(Ordering::Acquire) {
             return Err(RpcError::Transport("not signed in".into()));
         }

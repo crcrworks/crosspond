@@ -370,6 +370,39 @@ async fn a_local_only_method_is_refused_to_a_peer() {
     b.shutdown().await;
 }
 
+/// Issue #818 follow-up: `ApplyUpdate` for another device resolves through
+/// PeerLinks (not a raw LinkCache pre-check), so a peer-only target reaches
+/// the host's DirectPeerGuard and updater instead of looking unreachable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_update_forward_resolves_over_peer_links_without_a_link_cache() {
+    let a_dir = tempfile::tempdir().unwrap();
+    let b_dir = tempfile::tempdir().unwrap();
+    let a = assemble(a_dir.path(), "device-a", 0).await;
+    let b = assemble(b_dir.path(), "device-b", 0).await;
+    pair(&a, a_dir.path(), &b).await;
+    assert!(a.core().links().is_none(), "A has no edge LinkCache");
+    let error = zeron_rpc::memory_client(a.core().rpc_service())
+        .call(
+            zeron_rpc::methods::APPLY_UPDATE,
+            json!({ "targetDeviceId": b.core().device_id }),
+        )
+        .await
+        .expect_err("B has no updater in this test");
+    let text = error.to_string();
+    assert!(
+        text.contains("wasn't installed") || text.contains("updates unavailable"),
+        "ApplyUpdate reached B's updater over peer links: {text}"
+    );
+    assert!(
+        !text.contains("can't be reached")
+            && !text.contains("remote routing unavailable")
+            && !text.contains("direct peer method list"),
+        "it was not rejected before reaching B: {text}"
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
 #[test]
 fn the_peer_method_list_and_capability_names_are_gated() {
     assert_eq!(zeron_proto::capabilities::ENGINE_HOST, "engine-host");
@@ -406,6 +439,18 @@ fn the_peer_method_list_and_capability_names_are_gated() {
         zeron_rpc::methods::UPLOAD_COMMIT,
         &json!({})
     ));
+    for method in [
+        zeron_rpc::methods::PLUGIN_DELIVER,
+        zeron_rpc::methods::SERVE_PLUGIN_CALL,
+        zeron_rpc::methods::SERVE_PLUGIN_AGENTS,
+        zeron_rpc::methods::CHECK_PLUGIN_KEY,
+        zeron_rpc::methods::APPLY_UPDATE,
+    ] {
+        assert!(
+            zeron_rpc::peer_allowed(method, &json!({})),
+            "{method} crosses a direct peer link"
+        );
+    }
     assert!(!zeron_rpc::peer_allowed(
         zeron_rpc::methods::GET_DIRECT_SYNC,
         &json!({})

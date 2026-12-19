@@ -2221,14 +2221,6 @@ impl EngineRpc {
         target: &str,
         params: serde_json::Value,
     ) -> Result<RpcReply, RpcError> {
-        if let Some(links) = &self.links
-            && let Err(err) = links.client(target).await
-        {
-            tracing::info!(%target, error = %err, "update asked of a device that can't be reached");
-            return Err(RpcError::Failed(
-                "That device can't be reached right now, so the update didn't start.".into(),
-            ));
-        }
         self.forward(target, methods::APPLY_UPDATE, params).await
     }
 
@@ -2244,7 +2236,16 @@ impl EngineRpc {
             self.peer_links.clone(),
         )
         .await
-        .map_err(|error| error.into_rpc_error())?;
+        .map_err(|error| {
+            if method == methods::APPLY_UPDATE {
+                tracing::info!(%target, error = %error, "update asked of a device that can't be reached");
+                RpcError::Failed(
+                    "That device can't be reached right now, so the update didn't start.".into(),
+                )
+            } else {
+                error.into_rpc_error()
+            }
+        })?;
         let client = resolved.client;
         let transport = resolved.transport;
         let invalidate = |target: &str| transport.invalidate(target);
