@@ -35,6 +35,10 @@ pub const IMPLEMENTER_ROLE: &str = "implementer";
 /// verdict is the only one a judged stage accepts.
 pub const REVIEWER_ROLE: &str = "reviewer";
 
+/// The deliverable the agent's verified merge receipt is recorded under (issue
+/// #844): a stage whose contract produces it is the merge stage.
+pub const MERGE_RECEIPT: &str = "merge-receipt";
+
 /// One stage's contract: what it hands over, and whether leaving it needs a
 /// judgment from another context (issue #87). Data on the template, so a bot's
 /// own YAML and the bundled `development` say the same thing the same way
@@ -95,14 +99,16 @@ impl StageContract {
     }
 }
 
-/// One thing the engine does at a forge for a stage (issue #292, #362).
+/// One forge write the engine runs at a stage's gate (issue #292, #362).
 ///
-/// The steps are the writes a reader of the task needs: the task has to exist
-/// as an issue before the work is filed against it, the work has to exist where
-/// the forge can see it, the verdict has to land there rather than only in this
-/// engine's ledger, and the merge the person approved has to actually happen
-/// (issue #377). A template declares them per stage, so which forge
-/// writes happen, and at which stage's gate, is data.
+/// The steps are the evidence-publishing writes a reader of the task needs: the
+/// task has to exist as an issue before the work is filed against it, the work
+/// has to exist where the forge can see it, and the verdict has to land there
+/// rather than only in this engine's ledger. Merge execution is **not** one of
+/// them (issue #844): the agent merges in its `merge` stage with the forge CLI
+/// its checkout's remote uses, and records a verified receipt (`workflow_merge`).
+/// A template declares these steps per stage, so which forge writes happen, and
+/// at which stage's gate, is data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PublishStep {
     /// File the run's own words as an issue, or adopt the issue they already
@@ -121,13 +127,6 @@ pub enum PublishStep {
     /// ledger holds, with the thread it came from.
     #[serde(rename = "post-review")]
     Review,
-    /// Merge the pull request this run published (issue #377): the stage that
-    /// declares it is the one the person's word moves into the terminal stage,
-    /// so approving the merge proposal is what merges it. Idempotent — a pull
-    /// request that is already merged is the receipt, not a second merge — and
-    /// a forge that refuses the merge refuses the move.
-    #[serde(rename = "merge-pr")]
-    Merge,
 }
 
 impl PublishStep {
@@ -137,7 +136,6 @@ impl PublishStep {
             PublishStep::Issue => "publish-issue",
             PublishStep::PullRequest => "publish-pr",
             PublishStep::Review => "post-review",
-            PublishStep::Merge => "merge-pr",
         }
     }
 
@@ -147,7 +145,6 @@ impl PublishStep {
             "publish-issue" => Some(PublishStep::Issue),
             "publish-pr" => Some(PublishStep::PullRequest),
             "post-review" => Some(PublishStep::Review),
-            "merge-pr" => Some(PublishStep::Merge),
             _ => None,
         }
     }
@@ -160,34 +157,70 @@ impl PublishStep {
         matches!(self, PublishStep::Issue)
     }
 
-    /// Whether this step carries out the decision it was gated on rather than
-    /// publishing the evidence for it (issue #377).
-    ///
-    /// A `confirm` stage's forge steps run once before the person's verdict, so
-    /// the certification they decide on is on the forge (issue #338) — but
-    /// `merge-pr` is the decision itself, and running it there would merge what
-    /// the person has not approved. It runs only at the gate the ledger accepts,
-    /// on the move the decision allows.
-    pub fn waits_for_the_decision(self) -> bool {
-        matches!(self, PublishStep::Merge)
-    }
-
-    /// Whether this step's write is the *response to* a move rather than part
-    /// of leaving a stage (issue #377): `merge-pr` merges because the person
-    /// approved the proposal, so it belongs to the move their approval allows
-    /// and to no other.
-    pub fn acts_on_the_move(self) -> bool {
-        matches!(self, PublishStep::Merge)
-    }
-
     /// Every step, for a refusal that lists them.
     pub fn all() -> &'static [PublishStep] {
         &[
             PublishStep::Issue,
             PublishStep::PullRequest,
             PublishStep::Review,
-            PublishStep::Merge,
         ]
+    }
+}
+
+/// One row's step in the workflow ledger ([`WorkflowPublication`]): the
+/// engine-executed evidence writes plus the agent's verified merge receipt
+/// (issue #844). Kept separate from [`PublishStep`] because `merge` is not a
+/// forge step the engine executes — it is a receipt the agent records, and a
+/// template declaration naming `merge-pr` is refused at load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PublicationStep {
+    #[serde(rename = "publish-issue")]
+    Issue,
+    #[serde(rename = "publish-pr")]
+    PullRequest,
+    #[serde(rename = "post-review")]
+    Review,
+    /// The agent-merged receipt recorded in the `merge` stage: the URL, head
+    /// and approval verdict the ledger stands on.
+    #[serde(rename = "merge", alias = "merge-pr")]
+    Merge,
+}
+
+impl PublicationStep {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PublicationStep::Issue => "publish-issue",
+            PublicationStep::PullRequest => "publish-pr",
+            PublicationStep::Review => "post-review",
+            PublicationStep::Merge => "merge",
+        }
+    }
+}
+
+impl From<PublishStep> for PublicationStep {
+    fn from(step: PublishStep) -> Self {
+        match step {
+            PublishStep::Issue => PublicationStep::Issue,
+            PublishStep::PullRequest => PublicationStep::PullRequest,
+            PublishStep::Review => PublicationStep::Review,
+        }
+    }
+}
+
+impl PartialEq<PublishStep> for PublicationStep {
+    fn eq(&self, other: &PublishStep) -> bool {
+        matches!(
+            (self, other),
+            (PublicationStep::Issue, PublishStep::Issue)
+                | (PublicationStep::PullRequest, PublishStep::PullRequest)
+                | (PublicationStep::Review, PublishStep::Review)
+        )
+    }
+}
+
+impl PartialEq<PublicationStep> for PublishStep {
+    fn eq(&self, other: &PublicationStep) -> bool {
+        other == self
     }
 }
 
@@ -1720,6 +1753,17 @@ impl WorkflowTemplate {
         self.contract(stage).is_some_and(|contract| contract.judged)
     }
 
+    /// Whether `stage` is the delivery stage that hands the merge receipt over
+    /// (issue #844): the stage whose contract produces `merge-receipt`. A
+    /// method names its merge stage this way rather than by spelling `merge`,
+    /// so a template whose delivery gate has another name still gets the same
+    /// gate and receipt validation.
+    pub fn is_merge_stage(&self, stage: &str) -> bool {
+        self.produces(stage)
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(MERGE_RECEIPT))
+    }
+
     /// The forge steps this stage declares, in the order it declares them
     /// (issue #292). Empty for a stage that publishes nothing.
     pub fn publishes(&self, stage: &str) -> &[PublishDeclaration] {
@@ -1732,35 +1776,18 @@ impl WorkflowTemplate {
     /// move `on` that lands on `to` (issue #377).
     ///
     /// Every step is part of leaving a stage — the evidence the next stage (or
-    /// the person) reads. Two moves narrow that, and both are decisions rather
-    /// than handovers:
-    ///
-    /// - `merge-pr` **acts on** a decision: it merges the pull request because
-    ///   the proposal was approved, so it runs on the move that decision allows,
-    ///   an `advance` (or a named outcome) into the terminal stage, and never on
-    ///   a `loopBack` that sends the proposal back for another round. A rejected
-    ///   proposal merges nothing.
-    /// - a **conclusion** — a named outcome the template routes into the
-    ///   terminal stage (issue #419: `budget-met`, `no-change`, `conclusion`)
-    ///   or a genuinely trivial `review` outcome (issue #810) — is the run
-    ///   ending on the artifact it handed over, not a change being proposed. A
-    ///   `publish-pr` here would open an orphan pull request for a change
-    ///   nobody made, so that step alone is skipped; a judged stage's
-    ///   `post-review` still certifies the work it judged. `merge-pr` keeps its
-    ///   own rule below, so a template that expresses an approval as an outcome
-    ///   is still able to merge on it.
+    /// the person) reads. The one narrowing is a **conclusion**: a named
+    /// outcome the template routes into the terminal stage (issue #419:
+    /// `budget-met`, `no-change`, `conclusion`) is the run ending on the
+    /// artifact it handed over, not a change being proposed. A `publish-pr`
+    /// here would open an orphan pull request for a change nobody made, so
+    /// that step alone is skipped; a judged stage's `post-review` still
+    /// certifies the work it judged. Merge execution is no longer a publish
+    /// step at all (issue #844): the agent merges in the `merge` stage and
+    /// records its receipt there.
     pub fn publishes_on(&self, step: PublishStep, on: TransitionOn, to: &str) -> bool {
         let concludes = on == TransitionOn::Outcome && self.is_finished(to);
-        if concludes && step == PublishStep::PullRequest {
-            return false;
-        }
-        if !step.acts_on_the_move() {
-            return true;
-        }
-        // The approval is the move the decision allows: the `advance` into the
-        // terminal stage, or — issue #419 — a named outcome the template routes
-        // there (a no-change conclusion is a decision too).
-        matches!(on, TransitionOn::Advance | TransitionOn::Outcome) && self.is_finished(to)
+        !(concludes && step == PublishStep::PullRequest)
     }
 
     /// Whether this stage may fan out into independent children (issue #89).
@@ -1990,7 +2017,7 @@ impl WorkflowTemplate {
             .filter(|step| {
                 step.from.eq_ignore_ascii_case(stage.trim())
                     && matches!(step.on, TransitionOn::Advance | TransitionOn::Outcome)
-                    && self.is_finished(&step.to)
+                    && (self.is_finished(&step.to) || self.is_merge_stage(&step.to))
                     && self
                         .transition_candidates(stage, step.on, path, step.outcome.as_deref())
                         .iter()
@@ -2736,18 +2763,19 @@ pub struct WorkflowRun {
     pub updated_at: DateTime<Utc>,
 }
 
-/// One forge write the engine made on a run's behalf (issue #292).
+/// One forge write the engine made on a run's behalf, or the agent's verified
+/// merge receipt (issue #292, issue #844).
 ///
-/// The row is the trace: which declared step ran, at which stage visit, on
-/// whose word (the chat that moved the run), whether the forge took it, and
-/// what the forge answered. A refused step is recorded too — the move it was
-/// gating did not happen, and the ledger says why.
+/// The row is the trace: which step ran, at which stage visit, on whose word
+/// (the chat that moved the run or recorded the receipt), whether the write
+/// landed, and what was answered. A refused step is recorded too — the move it
+/// was gating did not happen, and the ledger says why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkflowPublication {
-    /// The declared step (`publish-issue`, `publish-pr`, `post-review`,
-    /// `merge-pr`).
-    pub step: PublishStep,
+    /// The step (`publish-issue`, `publish-pr`, `post-review`, or the agent's
+    /// `merge` receipt).
+    pub step: PublicationStep,
     /// The stage whose gate it ran at.
     pub stage: String,
     /// Which visit to that stage: a loop publishes again, and the second
@@ -2766,6 +2794,11 @@ pub struct WorkflowPublication {
     /// review's or the issue's URL. `None` for a refusal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The head commit a pull request publication covered, or the head the
+    /// agent pinned on a merge receipt (issue #844): what lets a later receipt
+    /// tell a covering publication from one the branch has moved past.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_oid: Option<String>,
     /// The issue number a `publish-issue` filed or adopted (issue #362): what a
     /// `publish-pr` composes `Closes #n` from. `None` for every other step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3103,7 +3136,7 @@ impl WorkflowRun {
         &self,
         stage: &str,
         visit: u32,
-        step: PublishStep,
+        step: PublicationStep,
     ) -> Option<&WorkflowPublication> {
         self.publications.iter().rev().find(|row| {
             row.published
@@ -3113,13 +3146,81 @@ impl WorkflowRun {
         })
     }
 
+    /// The verified merge receipt already recorded for this stage visit (issue
+    /// #844), when one is on the record. A second receipt is refused by name.
+    pub fn merge_receipt(&self, stage: &str, visit: u32) -> Option<&WorkflowPublication> {
+        self.publication(stage, visit, PublicationStep::Merge)
+    }
+
+    /// The verdict a move spent entering `stage` at its current visit (issue
+    /// #844): the approval a merge receipt stands on, and the reviewer's or
+    /// person's word the gate consumed. `None` when no verdict was spent on the
+    /// entry (an unjudged stage).
+    pub fn verdict_that_entered(&self, stage: &str) -> Option<&WorkflowVerdict> {
+        let step = self
+            .history
+            .iter()
+            .rev()
+            .find(|step| step.to.eq_ignore_ascii_case(stage.trim()))?;
+        let id = step.verdict.as_deref()?;
+        self.verdicts.iter().find(|verdict| verdict.id == id)
+    }
+
+    /// The approval verdict a merge receipt in the run's current stage stands
+    /// on, checked against the template's merge mode (issue #844): `auto`
+    /// requires the reviewer's `advance` (or approved outcome), `confirm`
+    /// requires the person's own `advance`. A run that entered `merge` without
+    /// one has no approval to record a receipt against.
+    pub fn merge_approval_verdict(
+        &self,
+        template: &WorkflowTemplate,
+    ) -> Result<&WorkflowVerdict, String> {
+        let Some(verdict) = self.verdict_that_entered(&self.stage) else {
+            return Err(format!(
+                "stage `{}` has no approval verdict on the move that entered it: a merge                  receipt must stand on the verdict the gate consumed",
+                self.stage
+            ));
+        };
+        if verdict.verdict != Verdict::Advance {
+            return Err(format!(
+                "the verdict that entered stage `{}` is `{}` ({}): a merge receipt needs an                  approval, not a rejection or an escalation",
+                self.stage,
+                verdict.word(),
+                verdict.id
+            ));
+        }
+        match template.merge_mode_for(self.path.as_deref()) {
+            MergeMode::Auto => {
+                if verdict.is_person() {
+                    return Err(format!(
+                        "this `auto` workflow's merge approval is the reviewer's verdict, and                          the verdict that entered stage `{}` is the person's ({})",
+                        self.stage, verdict.id
+                    ));
+                }
+            }
+            MergeMode::Confirm => {
+                if !verdict.is_person() {
+                    return Err(format!(
+                        "this `confirm` workflow's merge approval is the person's own verdict,                          and the verdict that entered stage `{}` is an agent's ({}) — the                          reviewer's certification is not consent to merge",
+                        self.stage, verdict.id
+                    ));
+                }
+            }
+        }
+        Ok(verdict)
+    }
+
     /// The pull request this run published, when it published one: the address
     /// a `post-review` writes the verdict to.
     pub fn published_pull_request(&self) -> Option<&WorkflowPublication> {
         self.publications
             .iter()
             .rev()
-            .find(|row| row.published && row.step == PublishStep::PullRequest && row.url.is_some())
+            .find(|row| {
+                row.published
+                    && row.step == PublicationStep::PullRequest
+                    && row.url.is_some()
+            })
     }
 
     /// The issue this run filed or adopted, when it published one (issue
@@ -3129,7 +3230,9 @@ impl WorkflowRun {
         self.publications
             .iter()
             .rev()
-            .find(|row| row.published && row.step == PublishStep::Issue && row.url.is_some())
+            .find(|row| {
+                row.published && row.step == PublicationStep::Issue && row.url.is_some()
+            })
     }
 
     /// The issue number this run published, when it did: the number the pull
@@ -3354,13 +3457,13 @@ mod tests {
         assert_eq!(confirm.view()["mergeMode"], "confirm");
     }
 
-    /// The step that acts on a decision belongs to the move the decision allows
-    /// (issue #377, review round 1): `merge-pr` runs on the `advance` into the
-    /// terminal stage, and not on a `loopBack` out of the proposal — a "no"
-    /// merges nothing. Every other step is part of leaving the stage, whichever
-    /// way it is left.
+    /// A conclusion routed into the terminal stage publishes no pull request
+    /// (issue #419, review round 1), while a judged stage's `post-review`
+    /// still certifies what it judged. Merge execution is no longer a publish
+    /// step at all (issue #844): the agent merges in the `merge` stage and
+    /// records its receipt there.
     #[test]
-    fn only_the_step_that_acts_on_the_move_cares_which_move_it_is() {
+    fn a_conclusion_publishes_no_pull_request_but_still_reviews() {
         let template: WorkflowTemplate = serde_json::from_value(serde_json::json!({
             "id": "development",
             "entry": "implement",
@@ -3368,19 +3471,12 @@ mod tests {
             "stages": ["implement", "merge-proposal", "fix", "done"],
         }))
         .unwrap();
-        for step in [
-            PublishStep::Issue,
-            PublishStep::PullRequest,
-            PublishStep::Review,
-        ] {
-            assert!(
-                !step.acts_on_the_move(),
-                "{step:?} is part of leaving a stage"
-            );
+        for step in [PublishStep::Issue, PublishStep::Review] {
             for (on, to) in [
                 (TransitionOn::Deliverables, "fix"),
                 (TransitionOn::Advance, "done"),
                 (TransitionOn::LoopBack, "fix"),
+                (TransitionOn::Outcome, "done"),
             ] {
                 assert!(
                     template.publishes_on(step, on, to),
@@ -3388,63 +3484,20 @@ mod tests {
                 );
             }
         }
-        assert!(PublishStep::Merge.acts_on_the_move());
-        assert!(
-            template.publishes_on(PublishStep::Merge, TransitionOn::Advance, "done"),
-            "the person's approval is what merges"
-        );
-        assert!(
-            !template.publishes_on(PublishStep::Merge, TransitionOn::LoopBack, "fix"),
-            "a rejected proposal merges nothing"
-        );
-        assert!(
-            !template.publishes_on(PublishStep::Merge, TransitionOn::Advance, "fix"),
-            "only a move into the terminal stage is the approval"
-        );
-        assert!(
-            !template.publishes_on(PublishStep::Merge, TransitionOn::Deliverables, "done"),
-            "the approval is an advance, not a handover"
-        );
-        // Issue #419: a named outcome the template routes into the terminal
-        // stage is an approval too, so a run that concludes there still merges
-        // what it published.
-        assert!(
-            template.publishes_on(PublishStep::Merge, TransitionOn::Outcome, "done"),
-            "a named conclusion that ends the run is a decision"
-        );
-        assert!(
-            !template.publishes_on(PublishStep::Merge, TransitionOn::Outcome, "fix"),
-            "an outcome into a non-terminal stage merges nothing"
-        );
-        // Issue #419 (review round 1) and #810: a named outcome into the
-        // terminal stage is a *conclusion* — the run ends on the artifact it
-        // handed over, not on a change being proposed — so `publish-pr` does
-        // not run on it. A `publish-pr` there would open an orphan pull request
-        // for a change nobody made, which is the opposite of what `budget-met`
-        // says. A judged stage's `post-review` still certifies the verdict it
-        // judged (review's `trivial` outcome both posts its review and merges).
         assert!(
             !template.publishes_on(PublishStep::PullRequest, TransitionOn::Outcome, "done"),
             "publish-pr publishes nothing on a conclusion"
         );
         assert!(
-            template.publishes_on(PublishStep::Review, TransitionOn::Outcome, "done"),
-            "post-review certifies the judged stage even when its outcome ends the run"
+            template.publishes_on(PublishStep::PullRequest, TransitionOn::Advance, "done"),
+            "publish-pr still runs on the ordinary last move"
         );
-        // The narrowing is the conclusion only: an outcome into a non-terminal
-        // stage is still a handover, and an `advance` into the terminal stage is
-        // the ordinary last move (`publish-pr` on it is a re-publish, not an
-        // orphan — the run proposed the change it is closing).
-        for step in [PublishStep::PullRequest, PublishStep::Review] {
-            assert!(
-                template.publishes_on(step, TransitionOn::Advance, "done"),
-                "{step:?} still runs on the last move"
-            );
-            assert!(
-                template.publishes_on(step, TransitionOn::Outcome, "fix"),
-                "{step:?} still runs when an outcome lands on a working stage"
-            );
-        }
+        assert!(
+            template.publishes_on(PublishStep::PullRequest, TransitionOn::Outcome, "fix"),
+            "publish-pr runs when an outcome lands on a working stage"
+        );
+        assert_eq!(PublishStep::named("merge-pr"), None);
+        assert!(!PublishStep::all().iter().any(|step| step.as_str() == "merge-pr"));
     }
 
     /// Issue #419: a path is a name over stages the template declares, and the

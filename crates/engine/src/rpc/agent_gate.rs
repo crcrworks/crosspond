@@ -226,6 +226,7 @@ impl EngineRpc {
         methods::GET_WORKFLOW_SKILL,
         methods::LIST_WORKFLOW_TEMPLATES,
         methods::RECORD_WORKFLOW_ARTIFACT,
+        methods::WORKFLOW_MERGE,
         methods::START_WORKFLOW_REVIEW,
         methods::RECORD_WORKFLOW_VERDICT,
         methods::START_WORKFLOW_FAN_OUT,

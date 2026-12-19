@@ -1065,7 +1065,7 @@ person.
   existed, by `seed_development_for_bots` over the profile at boot and by
   `Sessions::seed_development` on a run's own home before its turn — ADR 0072)
   and carries the five methods as named paths — `feature`
-  (the default route: `implement, review, fix, merge-proposal, done`), `bug-fix`,
+  (the default route: `implement, review, fix, merge-proposal, merge, done`), `bug-fix`,
   `perf`, `why`, `refactoring`, `swarm-race` — over one stage set and one edge
   set (ADR 0073). A bot's own templates are
   `<home>/workflows/<id>.yaml`, parsed into the same type, with the procedure as
@@ -1082,9 +1082,11 @@ person.
   is judged.** A `StageContract` (`stage, role?, produces, judged, fanout,
   publishes`) is data on the template: `implement` produces
   `implementation-report`, `fix`
-  produces `fix-report`, `merge-proposal` produces `merge-proposal`;
-  `implement`/`fix` name the `implementer` role, `review`/`merge-proposal` the
-  `reviewer`, and the latter two are judged (ADR 0025, ADR 0052). A judged
+  produces `fix-report`, `merge-proposal` produces `merge-proposal`, and
+  `merge` produces `merge-receipt` (the agent-merged, engine-verified receipt,
+  issue #844); `implement`/`fix`/`merge` name the `implementer` role,
+  `review`/`merge-proposal` the `reviewer`, and the latter two are judged
+  (ADR 0025, ADR 0052). A judged
   stage is reviewed by the `reviewer` role whatever its contract names: a
   bot-written template that says `judged: true` with no role, or a role of its
   own, stays reviewable without editing.
@@ -1151,33 +1153,24 @@ person.
   `publishes` (ADR 0061, issue #292; issue #362; issue #377) lists
   `publish-issue` (file the run's task as an issue, or adopt the one its
   criteria/`note` already name), `publish-pr` (push the branch, open or adopt
-  its pull request, with `Closes #<issue>` when the run has an issue),
+  its pull request, with `Closes #<issue>` when the run has an issue), and
   `post-review` (post the stage's unspent verdict to that pull request as a
-  `COMMENT` review) and `merge-pr` (merge the pull request the run published — ADR 0069, issue
-  #377);
-  the bundled `development` declares the issue and the pull request on
-  `implement`, the pull request again on `fix` (a fix round's commits go on the
-  pull request the first gate opened, so the second review certifies what the
-  forge holds), the review on `review` and `merge-proposal`, and `merge-pr` on
-  `merge-proposal` after that review, so the person's `advance` — the move that
-  leaves the stage for `done` — is what merges it. A bot's YAML spells the same
-  names — an unknown step, `post-review` on a stage that is not judged,
-  `publish-issue` on a stage that is not the entry stage (a run is filed once,
-  when it starts), or `merge-pr` on a template that never publishes a pull
-  request, is a load error. `merge-pr` is idempotent at the forge
-  (`GitHubCli::merge` reads the state first: an already-merged pull request is a
-  receipt, which is how it coexists with the merge settlement below), a merge
-  the forge refuses refuses the move with the reason (`publications` records the
-  attempt), and a run that published no pull request has nowhere to merge —
-  `Unavailable`, which the declaration's `on_unavailable: skip` forgives. What
-  it acts on is the **move**, not only the stage: it runs on the move the
-  decision allows (the person's `advance` out of a `confirm` stage into the
-  terminal one, or an `auto` template's advance) and never on the `loopBack`
-  that sends the proposal back for another round — a rejected proposal merges
-  nothing. It also does not run at a `confirm` stage's early publication: while
-  the run only waits for the person, the evidence they decide on is published
-  (`post-review`) and `merge-pr` is not. `AdvanceWorkflow` is `async` for
-  this reason: it checks the move (`preview_advance`, the same `check_move`
+  `COMMENT` review). Merge execution is no longer an engine forge step (issue
+  #844, ADR 0090): a template declaring `merge-pr` is refused at load with the
+  migration named, and the bundled `development` routes the approved gate into
+  a dedicated `merge` stage whose `merge-receipt` deliverable the agent records
+  through `workflow_merge` after merging with the checkout remote's own forge
+  CLI (`gh`, `glab`, `tea`, `git`, …). The engine verifies the approval verdict
+  that entered `merge` (reviewer on `auto`, person on `confirm`), this visit's
+  absence of a receipt, the https change-request URL against the checkout
+  remote's repository (forge-agnostic), the pinned head and any covering
+  `publish-pr` row, then writes the `merge` publication and `merge-receipt` and
+  lets the run reach `done`; every refusal writes nothing and names its check.
+  A run whose `publish-pr` was skipped on a non-GitHub remote can still merge
+  and record the receipt. `workflow_wait` (issue #845) is how the merge stage
+  waits for green CI before merging, across turns and restarts.
+  `AdvanceWorkflow` is `async` for this reason: it checks the move
+  (`preview_advance`, the same `check_move`
   `advance` runs), publishes the leaving stage's steps, then moves — so a move
   that will be refused writes nothing to a forge, and a step the forge refuses
   refuses the move. `StartWorkflow` is `async` for the same reason on the other

@@ -3320,6 +3320,7 @@ fn forwardable(method: &str) -> bool {
             | methods::LIST_WORKFLOW_RUNS
             | methods::GET_WORKFLOW_SKILL
             | methods::LIST_WORKFLOW_TEMPLATES
+            | methods::WORKFLOW_MERGE
             | methods::RECORD_WORKFLOW_VERDICT
     )
 }
@@ -5541,6 +5542,7 @@ impl RpcService for EngineRpc {
             methods::RECORD_WORKFLOW_ARTIFACT => {
                 Box::pin(self.record_workflow_artifact(params)).await
             }
+            methods::WORKFLOW_MERGE => Box::pin(self.record_workflow_merge(params)).await,
             // A review thread's creation is a large future (chat, subbot row,
             // brief, ledger): box it so the dispatcher's own frame stays small.
             methods::START_WORKFLOW_REVIEW => Box::pin(self.start_workflow_review(params)).await,

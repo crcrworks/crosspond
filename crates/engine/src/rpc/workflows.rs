@@ -30,10 +30,10 @@ use serde_json::json;
 use zeron_proto::bot_thread::{BotThread, BotThreadStatus, BotThreadWorkspace};
 use zeron_proto::task::TaskThread;
 use zeron_proto::workflow::{
-    ChildOutcome, ChildStatus, JoinRule, PublishAvailability, PublishDeclaration, PublishStep,
-    REVIEWER_ROLE, WaitKind, WaitSubject, Verdict, WorkflowChild, WorkflowFanOut,
-    WorkflowPublication, WorkflowRun, WorkflowScore, WorkflowTemplate, WorkflowThread,
-    WorkflowWait,
+    ChildOutcome, ChildStatus, JoinRule, MERGE_RECEIPT, PublicationStep, PublishAvailability,
+    PublishDeclaration, PublishStep, REVIEWER_ROLE, WaitKind, WaitSubject, Verdict, WorkflowChild,
+    WorkflowFanOut, WorkflowPublication, WorkflowRun, WorkflowScore, WorkflowTemplate,
+    WorkflowThread, WorkflowWait,
 };
 use zeron_rpc::{RpcError, RpcReply};
 
@@ -44,22 +44,6 @@ use crate::workflows::{
 };
 
 use super::EngineRpc;
-
-/// Which move a stage's declared forge steps are being run for (issue #377).
-///
-/// It is not only the stage that decides: a step can be a write *about* leaving
-/// the stage — the evidence the next stage reads — or a write *because of* the
-/// move, and only the move knows which. `merge-pr` is the second kind, so this
-/// is what tells it "the person approved" from "the proposal was sent back".
-#[derive(Debug, Clone, Copy)]
-enum PublishGate<'a> {
-    /// The `confirm` stage the engine publishes early, while the move itself
-    /// waits for the person: the evidence they decide on goes out, and the step
-    /// that acts on the decision does not.
-    BeforeTheDecision,
-    /// The move itself: the trigger that fired it and the stage it lands on.
-    Move { on: TransitionOn, to: &'a str },
-}
 
 impl EngineRpc {
     /// `StartWorkflow {task?, chatId?, workflow?, criteria?, note?}` → the run.
@@ -680,15 +664,8 @@ impl EngineRpc {
                 return Err(RpcError::Failed(refusal));
             }
         };
-        Box::pin(self.publish_stage(
-            &store,
-            &planned,
-            PublishGate::Move {
-                on: TransitionOn::Advance,
-                to: &p.stage,
-            },
-        ))
-        .await?;
+        Box::pin(self.publish_stage(&store, &planned, TransitionOn::Advance, &p.stage))
+            .await?;
         let advanced = store
             .advance(
                 &run.id,
@@ -805,6 +782,198 @@ impl EngineRpc {
                 "Recorded. The engine could not take the next step and woke this run's chat about it."
             } else {
                 "Recorded. The stage still owes the rest of its deliverables, or declares no step of its own."
+            },
+        }))
+    }
+
+    /// `RecordWorkflowMerge {run? | task?, url, head_oid?, method?}` → `{run,
+    /// publication, artifact, transition}`: record the agent's verified merge
+    /// receipt in the `merge` stage (issue #844).
+    ///
+    /// The agent has already merged with the checkout remote's own forge CLI.
+    /// The engine does not re-ask the forge in this path; what it verifies is
+    /// the ledger invariant: the run is in its merge stage, the verdict that
+    /// entered it is the approval its `mergeMode` requires, this visit has no
+    /// receipt yet, the URL is https and names the same repository as the
+    /// checkout remote (forge-agnostic), a pinned head matches the checkout,
+    /// and the URL does not contradict a covering `publish-pr` row. Only then
+    /// does it write the `merge` publication row and the `merge-receipt`
+    /// deliverable, which lets the stage hand over and the run reach `done`.
+    pub(super) async fn record_workflow_merge(
+        &self,
+        params: serde_json::Value,
+    ) -> Result<RpcReply, RpcError> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Params {
+            #[serde(default)]
+            run: Option<String>,
+            #[serde(default)]
+            task: Option<String>,
+            url: String,
+            #[serde(default, alias = "head")]
+            head_oid: Option<String>,
+            /// Free-form merge method/CLI line for the ledger detail (`gh pr
+            /// merge --merge`, `glab mr merge`, `merge-commit`, …).
+            #[serde(default)]
+            method: Option<String>,
+        }
+        let p: Params = super::parse_params(params)?;
+        let store = self.workflow_store()?;
+        self.refuse_review_write(&store, "record a merge receipt")?;
+        let run = self.workflow_named(&store, p.run.as_deref(), p.task.as_deref())?;
+        let template = workflows::template_of(&run);
+        if template.is_finished(&run.stage) {
+            return Err(RpcError::Failed(format!(
+                "workflow run {} is in `{}`, which ends it: it accepts no merge receipt",
+                run.id, run.stage
+            )));
+        }
+        if !template.is_merge_stage(&run.stage) {
+            return Err(RpcError::Failed(format!(
+                "a merge receipt is recorded only in the merge stage, and run {} is in `{}`: \
+                 the merge stage is the one whose contract produces `{MERGE_RECEIPT}`",
+                run.id, run.stage
+            )));
+        }
+        // The approval and duplicate checks are read here for a clear refusal
+        // before the git checks, and re-checked under the ledger's lock by
+        // `record_merge_receipt` so a race cannot record a receipt twice or
+        // without its approval.
+        run.merge_approval_verdict(&template)
+            .map_err(RpcError::Failed)?;
+        let visit = run.visit_of(&run.stage);
+        if let Some(existing) = run.merge_receipt(&run.stage, visit) {
+            return Err(RpcError::Failed(format!(
+                "stage `{}` visit {visit} already has a merge receipt ({}): a second receipt \
+                 for the same visit is refused",
+                run.stage,
+                existing.url.as_deref().unwrap_or("no url")
+            )));
+        }
+        let cwd = run
+            .cwd
+            .clone()
+            .filter(|cwd| !cwd.trim().is_empty())
+            .or_else(|| self.starting_cwd(run.chat_id.as_deref()))
+            .ok_or_else(|| {
+                RpcError::Failed(
+                    "this run names no checkout, so its merge receipt URL cannot be verified \
+                     against the repository it worked in"
+                        .into(),
+                )
+            })?;
+        let path = PathBuf::from(&cwd);
+        let remote_url = crate::source_control::ChangeRequestResolver::new()
+            .checkout_remote_url(&path)
+            .await
+            .ok_or_else(|| {
+                RpcError::Failed(format!(
+                    "the run's checkout `{cwd}` has no readable Git remote, so its merge \
+                     receipt URL cannot be matched to the repository this run worked in"
+                ))
+            })?;
+        let url = crate::source_control::validate_merge_url(&p.url, &remote_url)
+            .map_err(RpcError::Failed)?;
+        let checkout_head = self
+            .repos
+            .head_sha(&path)
+            .await
+            .map_err(|error| RpcError::Failed(error.to_string()))?;
+        let head_oid = p
+            .head_oid
+            .as_deref()
+            .map(str::trim)
+            .filter(|head| !head.is_empty())
+            .map(str::to_string);
+        if let Some(head) = head_oid.as_deref() {
+            if !zeron_proto::change_request_assessment::valid_head_oid(head) {
+                return Err(RpcError::Failed(format!(
+                    "the merge receipt's `head_oid` `{head}` is not a full 40-character commit \
+                     hash"
+                )));
+            }
+            let known_head = checkout_head.as_deref().or_else(|| {
+                run.published_pull_request()
+                    .and_then(|row| row.head_oid.as_deref())
+            });
+            if let Some(current) = known_head
+                && !head.eq_ignore_ascii_case(current)
+            {
+                return Err(RpcError::Failed(format!(
+                    "the merge receipt pins head `{head}`, but the run's checkout HEAD (or \
+                     published head) is `{current}`: the merge must be of what the run \
+                     actually reviewed — pin that head, or omit `head_oid`"
+                )));
+            }
+        }
+        if let Some(row) = run.published_pull_request()
+            && let Some(published_url) = row.url.as_deref()
+            && published_url != url
+        {
+            let superseded = match (row.head_oid.as_deref(), checkout_head.as_deref()) {
+                (Some(row_head), Some(current)) => !row_head.eq_ignore_ascii_case(current),
+                _ => false,
+            };
+            if !superseded {
+                return Err(RpcError::Failed(format!(
+                    "the merge receipt URL `{url}` contradicts the pull request this run \
+                     published (`{published_url}`) for its covering head: what was merged must \
+                     be what was reviewed — record the published URL, or a head the publication \
+                     was superseded past"
+                )));
+            }
+        }
+        let by = super::bot_threads::calling_chat().or_else(|| run.chat_id.clone());
+        let recorded = store
+            .record_merge_receipt(
+                &run.id,
+                &url,
+                head_oid.as_deref(),
+                p.method.as_deref(),
+                by.as_deref(),
+                Utc::now(),
+            )
+            .map_err(RpcError::Failed)?;
+        let publication = recorded.publications.last().cloned().map(|row| {
+            serde_json::to_value(row).unwrap_or(serde_json::Value::Null)
+        });
+        let artifact = recorded
+            .artifacts
+            .iter()
+            .rev()
+            .find(|artifact| {
+                artifact.stage == run.stage
+                    && artifact.visit == visit
+                    && artifact.name.eq_ignore_ascii_case(MERGE_RECEIPT)
+            })
+            .map(|artifact| {
+                json!({
+                    "name": artifact.name,
+                    "stage": artifact.stage,
+                    "summary": artifact.summary,
+                    "file": artifact.file,
+                    "bytes": artifact.bytes,
+                    "at": artifact.at,
+                })
+            });
+        tracing::info!(run = %recorded.id, stage = %recorded.stage, url = %url,
+            "a merge receipt was recorded");
+        let driven = self
+            .drive(&store, &recorded, TransitionOn::Deliverables)
+            .await;
+        let settled = store.get(&recorded.id).unwrap_or(recorded);
+        RpcReply::value(&json!({
+            "run": self.workflow_view(&settled),
+            "publication": publication,
+            "artifact": artifact,
+            "transition": driven.view(),
+            "note": if driven.acted() {
+                "Recorded the engine-verified merge receipt, and the engine took the merge stage's step: read the run for the stage it is in now."
+            } else if driven.waiting.is_some() {
+                "Recorded, but the engine could not take the next step and woke this run's chat about it."
+            } else {
+                "Recorded the engine-verified merge receipt. The merge stage still owes its step."
             },
         }))
     }
@@ -1011,9 +1180,9 @@ impl EngineRpc {
         let recorded = judged.verdicts.last().cloned();
         // The word the move is made on (issue #419): the named outcome when the
         // stage declares one, and the judgment's own word otherwise. A person's
-        // bare `advance` on a `confirm` stage finishes the move the reviewer
-        // already routed (issue #810: `review`'s `trivial` outcome still goes to
-        // `done` + `merge-pr` after the person approves).
+        // bare `advance` on a `confirm` stage takes the move the reviewer
+        // already routed (issue #810/#844: `review`'s `trivial` outcome still
+        // enters `merge` after the person approves).
         let outcome = recorded
             .as_ref()
             .and_then(|row| row.outcome.clone())
@@ -1553,16 +1722,7 @@ impl EngineRpc {
                 .awaiting_person(&run.id, &step.to, step.edge.as_deref())
                 .unwrap_or(false);
         if (planned.is_ok() || awaiting_person)
-            && let Err(refusal) = Box::pin(self.publish_stage(
-                store,
-                run,
-                if awaiting_person {
-                    PublishGate::BeforeTheDecision
-                } else {
-                    PublishGate::Move { on, to: &step.to }
-                },
-            ))
-            .await
+            && let Err(refusal) = Box::pin(self.publish_stage(store, run, on, &step.to)).await
         {
             let from = run.clone();
             self.attention(store, &from, &refusal.to_string(), false, driven);
@@ -3203,9 +3363,8 @@ impl EngineRpc {
                 // `post-review` posts the verdict the stage's move consumes,
                 // and a run that has not started has none: the template's own
                 // validation refuses it on stages that declare no judgment, and
-                // a start is not one of them. `merge-pr` merges a pull request
-                // a start has not published either.
-                PublishStep::Review | PublishStep::Merge => (draft.task_id.clone(), String::new()),
+                // a start is not one of them.
+                PublishStep::Review => (draft.task_id.clone(), String::new()),
             };
             let request = PublishRequest {
                 step,
@@ -3232,12 +3391,13 @@ impl EngineRpc {
             let (row, failure) = match self.forge.publish(request).await {
                 Ok(receipt) => (
                     WorkflowPublication {
-                        step,
+                        step: PublicationStep::from(step),
                         stage: draft.stage.clone(),
                         visit: 1,
                         published: true,
                         skipped: false,
                         url: Some(receipt.url),
+                        head_oid: receipt.head_oid,
                         number: receipt.number,
                         detail: receipt.detail,
                         by: by.clone(),
@@ -3251,12 +3411,13 @@ impl EngineRpc {
                 {
                     (
                         WorkflowPublication {
-                            step,
+                            step: PublicationStep::from(step),
                             stage: draft.stage.clone(),
                             visit: 1,
                             published: false,
                             skipped: true,
                             url: None,
+                            head_oid: None,
                             number: None,
                             detail: format!("skipped/no-repo: {reason}"),
                             by: by.clone(),
@@ -3270,12 +3431,13 @@ impl EngineRpc {
                     let error = error.to_string();
                     (
                         WorkflowPublication {
-                            step,
+                            step: PublicationStep::from(step),
                             stage: draft.stage.clone(),
                             visit: 1,
                             published: false,
                             skipped: false,
                             url: None,
+                            head_oid: None,
                             number: None,
                             detail: error.clone(),
                             by: by.clone(),
@@ -3316,21 +3478,17 @@ impl EngineRpc {
     /// (`on_unavailable`, ADR 0061): `skip` (the default) records the omission
     /// and lets the stage move, `fail` refuses it like any other failed step.
     ///
-    /// `gate` says which move these steps are being run for, because a step can
-    /// depend on it (issue #377). [`PublishGate::BeforeTheDecision`] is the
-    /// `confirm` stage the engine is publishing early, while the move itself
-    /// waits for the person: the steps that are the evidence they decide on run
-    /// (the certification posted to the pull request), and the step that *acts*
-    /// on the decision does not — `merge-pr` would otherwise merge what the
-    /// person has not approved. [`PublishGate::Move`] is the move itself, and
-    /// `merge-pr` runs only there, only on the `advance` into the terminal
-    /// stage: a `loopBack` that sends the proposal back for another round
-    /// merges nothing, because the person did not approve it.
+    /// `on` and `to` are the move these steps gate: `publishes_on` skips a
+    /// `publish-pr` on a conclusion outcome routed into the terminal stage
+    /// (issue #419), while `post-review` still certifies the stage that judged
+    /// it. Merge execution is no longer a publish step (issue #844): the agent
+    /// merges in its `merge` stage and records the receipt with `workflow_merge`.
     async fn publish_stage(
         &self,
         store: &WorkflowStore,
         run: &WorkflowRun,
-        gate: PublishGate<'_>,
+        on: TransitionOn,
+        to: &str,
     ) -> Result<(), RpcError> {
         let template = crate::workflows::template_of(run);
         // A start-time step is the run's to file, not the stage's to leave
@@ -3357,21 +3515,15 @@ impl EngineRpc {
         let mut current = run.clone();
         for declared in declarations {
             let step = declared.step;
-            // The step that carries out the decision waits for the gate the
-            // decision unblocks (issue #377): publishing the certification they
-            // read is not merging on an approval not given, and the approval is
-            // the move into the terminal stage — a `loopBack` out of the
-            // proposal is a "no", and a "no" merges nothing.
-            let allowed = match gate {
-                PublishGate::BeforeTheDecision => !step.waits_for_the_decision(),
-                PublishGate::Move { on, to } => template.publishes_on(step, on, to),
-            };
-            if !allowed {
+            if !template.publishes_on(step, on, to) {
                 continue;
             }
             // A step already published at this stage visit is what a retried
             // move reads back rather than writing to the forge twice.
-            if current.publication(&current.stage, visit, step).is_some() {
+            if current
+                .publication(&current.stage, visit, PublicationStep::from(step))
+                .is_some()
+            {
                 continue;
             }
             // The verdict the step carries is the one it publishes, not a
@@ -3405,12 +3557,13 @@ impl EngineRpc {
                     }
                     (
                         WorkflowPublication {
-                            step,
+                            step: PublicationStep::from(step),
                             stage: current.stage.clone(),
                             visit,
                             published: true,
                             skipped: false,
                             url: Some(receipt.url),
+                            head_oid: receipt.head_oid,
                             number: receipt.number,
                             detail: receipt.detail,
                             by: by.clone(),
@@ -3428,12 +3581,13 @@ impl EngineRpc {
                     // ledger says the write did not (ADR 0061).
                     (
                         WorkflowPublication {
-                            step,
+                            step: PublicationStep::from(step),
                             stage: current.stage.clone(),
                             visit,
                             published: false,
                             skipped: true,
                             url: None,
+                            head_oid: None,
                             number: None,
                             detail: format!("skipped/no-repo: {reason}"),
                             by: by.clone(),
@@ -3447,12 +3601,13 @@ impl EngineRpc {
                     let error = error.to_string();
                     (
                         WorkflowPublication {
-                            step,
+                            step: PublicationStep::from(step),
                             stage: current.stage.clone(),
                             visit,
                             published: false,
                             skipped: false,
                             url: None,
+                            head_oid: None,
                             number: None,
                             detail: error.clone(),
                             by: by.clone(),
@@ -3578,33 +3733,6 @@ impl EngineRpc {
                     pull_request: pull_request.url.clone(),
                 })
             }
-            PublishStep::Merge => {
-                // `merge-pr` merges what the run published (issue #377): the
-                // ledger's own URL, so what is merged is what was reviewed. A
-                // run that never published one has nowhere to merge, which the
-                // template's `on_unavailable` decides what to do about — the
-                // same rule `post-review` keeps.
-                let Some(pull_request) = run.published_pull_request() else {
-                    return Err(crate::workflow_publish::PublishFailure::Unavailable(
-                        "this run has no published pull request, so there is nothing to merge: \
-                         the stage that opens one declares `publish-pr` and runs it before this \
-                         gate"
-                            .into(),
-                    ));
-                };
-                Ok(PublishRequest {
-                    step,
-                    cwd,
-                    run_id: run.id.clone(),
-                    workflow: run.workflow.clone(),
-                    stage: run.stage.clone(),
-                    visit,
-                    title: format!("{}: merge `{}`", template.title, run.stage),
-                    body: crate::workflow_publish::merge_text(run, &run.stage),
-                    references: Vec::new(),
-                    pull_request: pull_request.url.clone(),
-                })
-            }
         }
     }
 
@@ -3614,109 +3742,222 @@ impl EngineRpc {
             .ok_or_else(|| RpcError::Failed("the workflow ledger is not wired here".into()))
     }
 
-    /// Settle a `confirm` run whose pull request the person merged (issue #354).    ///
+    /// Settle a `confirm` run whose pull request the person merged (issue #354).
+    ///
     /// A `confirm` workflow's last gate waits for a verdict the person recorded
     /// (ADR 0058). "I merged it" is that verdict already given: the person did
     /// the thing the run was waiting to be allowed to record, so asking them a
     /// second time whether the task may be closed is one question too many.
     /// The engine cannot read consent out of prose, but it can read the forge.
     ///
-    /// The ledger decides *what* to ask ([`WorkflowStore::person_merge_pending`]:
-    /// a `confirm` template at the stage whose declared advance ends it, every
-    /// other condition of that move met, a published pull request, and no
-    /// person verdict already unspent — their `loopBack` is an answer of its
-    /// own and is never overwritten by this). The forge answers whether that
-    /// pull request is merged. When it is, the engine records the person's
-    /// `advance` (`judge: "person"`, no thread, ADR 0058 §2's structural half)
-    /// and drives the declared `merge-done` step once. When it is not, nothing
-    /// is written: the run keeps waiting for the person's own word.
+    /// With the `merge` stage (issue #844), the same settlement also records
+    /// the merge receipt the forge read proves: when the person merged a
+    /// `confirm` run's published pull request while the run waited at its gate,
+    /// the engine records their verdict, moves the run into `merge`, records
+    /// the receipt and hands over `merge-receipt`, so the run reaches `done`
+    /// without an agent merge call; a run already in `merge` whose pull
+    /// request the person merged is settled the same way with the approval
+    /// verdict that entered the stage. A run with no published URL, or a
+    /// forge that cannot answer, keeps waiting for the person's word exactly as
+    /// before.
     ///
-    /// Returns the run as it stands after the check, which is the run the
-    /// caller was already going to answer with — a settlement that could not be
-    /// made (a forge that cannot be asked, a ledger that refused) leaves it
-    /// exactly where it was, and the refusal is logged rather than raised: this
-    /// is an additional way the run can settle, never a new way for a read to
-    /// fail.
+    /// Returns the run as it stands after the check; a settlement that could
+    /// not be made leaves it where it was, and the refusal is logged rather
+    /// than raised: this is an additional way the run can settle, never a new
+    /// way for a read to fail.
     async fn settle_merged_pull_request(
         &self,
         store: &WorkflowStore,
         run: &WorkflowRun,
     ) -> WorkflowRun {
         let pending = match store.person_merge_pending(&run.id) {
-            Ok(Some(pending)) => pending,
-            Ok(None) => return run.clone(),
+            Ok(pending) => pending,
             Err(error) => {
                 tracing::warn!(run = %run.id, %error, "a confirm run's pending merge was not read");
-                return run.clone();
+                None
             }
         };
-        match self.forge.pull_request_merged(&pending.url).await {
-            Ok(true) => {}
-            Ok(false) => return run.clone(),
-            Err(error) => {
-                // The forge could not be asked: the person's own verdict is
-                // still the way this run finishes, so nothing is written and
-                // nothing is raised.
-                tracing::debug!(run = %run.id, url = %pending.url, %error,
-                    "a confirm run's pull request was not readable; the person's word still ends it");
+        if let Some(pending) = pending {
+            match self.forge.pull_request_merged(&pending.url).await {
+                Ok(true) => {}
+                Ok(false) => return run.clone(),
+                Err(error) => {
+                    tracing::debug!(run = %run.id, url = %pending.url, %error,
+                        "a confirm run's pull request was not readable; the person's word still ends it");
+                    return run.clone();
+                }
+            }
+            let reason = format!(
+                "the pull request {} this run published was merged: merging it is the person's \
+                 decision, so the run is settled rather than asked to close it a second time",
+                pending.url
+            );
+            let recorded = match store.record_verdict(
+                &run.id,
+                Verdict::Advance,
+                None,
+                &reason,
+                &[],
+                &[],
+                "person",
+                None,
+                None,
+                Utc::now(),
+            ) {
+                Ok(recorded) => recorded,
+                Err(error) => {
+                    tracing::warn!(run = %run.id, %error,
+                        "a merged pull request could not settle its confirm run");
+                    return run.clone();
+                }
+            };
+            tracing::info!(run = %recorded.id, url = %pending.url, stage = %pending.stage,
+                "a merged pull request settled a confirm workflow run");
+            let template = workflows::template_of(&recorded);
+            if template.is_merge_stage(&pending.to) {
+                // The person merged the pull request themselves: move into the
+                // merge stage without waking the worker for a merge that is
+                // already done, record the forge-verified receipt and hand the
+                // stage over to `done`. The person's verdict is the approval
+                // the receipt stands on.
+                if let Err(error) = Box::pin(self.publish_stage(
+                    &store,
+                    &recorded,
+                    TransitionOn::Advance,
+                    &pending.to,
+                ))
+                .await
+                {
+                    tracing::warn!(run = %recorded.id, %error,
+                        "the merge stage's publication did not run for a settled run");
+                }
+                let moved = match store.advance(
+                    &recorded.id,
+                    &pending.to,
+                    pending.edge.as_deref(),
+                    Some("the person merged the pull request; moved into the merge stage to record the receipt"),
+                    Utc::now(),
+                ) {
+                    Ok(moved) => moved,
+                    Err(error) => {
+                        tracing::warn!(run = %recorded.id, %error,
+                            "a merged pull request could not move its confirm run into the merge stage");
+                        self.settle_task(&recorded);
+                        return recorded;
+                    }
+                };
+                let settled = match store.record_merge_receipt(
+                    &moved.id,
+                    &pending.url,
+                    None,
+                    Some("person merged on the forge"),
+                    None,
+                    Utc::now(),
+                ) {
+                    Ok(settled) => {
+                        let _ = self
+                            .drive(&store, &settled, TransitionOn::Deliverables)
+                            .await;
+                        store.get(&settled.id).unwrap_or(settled)
+                    }
+                    Err(error) => {
+                        tracing::warn!(run = %moved.id, %error,
+                            "a merged pull request's merge receipt could not be recorded");
+                        moved
+                    }
+                };
+                self.doc_host.close_workflow_input_requests(
+                    &recorded.id,
+                    &pending.stage,
+                    "advance",
+                    zeron_proto::InputActor::human(
+                        Some(self.doc_host.device_id().to_string()),
+                        "app",
+                    ),
+                );
+                self.settle_task(&settled);
+                return settled;
+            }
+            // The declared move is the template's, exactly as the person's
+            // hand-made verdict would take it — and once: a drive that cannot
+            // move the run (a deliverable still owed, a forge step that
+            // refused) records the exception it always records rather than
+            // retrying here.
+            let person_outcome = recorded
+                .verdicts
+                .last()
+                .filter(|verdict| verdict.is_person())
+                .and_then(|verdict| verdict.outcome.clone());
+            if let Some(outcome) = person_outcome.or_else(|| pending_person_outcome(&recorded)) {
+                self.drive_outcome(store, &recorded, &outcome).await;
+            } else {
+                self.drive(store, &recorded, TransitionOn::Advance).await;
+            }
+            self.doc_host.close_workflow_input_requests(
+                &recorded.id,
+                &pending.stage,
+                "advance",
+                zeron_proto::InputActor::human(
+                    Some(self.doc_host.device_id().to_string()),
+                    "app",
+                ),
+            );
+            let settled = store.get(&recorded.id).unwrap_or(recorded);
+            self.settle_task(&settled);
+            return settled;
+        }
+        // A run already in its merge stage on `confirm`, its approval verdict
+        // already spent entering it: if the person merged the published pull
+        // request by hand, the forge read is the receipt and the run settles
+        // to `done` without an agent merge call.
+        let template = workflows::template_of(run);
+        if template.is_merge_stage(&run.stage)
+            && template.merge_mode_for(run.path.as_deref())
+                == zeron_proto::workflow::MergeMode::Confirm
+        {
+            let visit = run.visit_of(&run.stage);
+            if run.merge_receipt(&run.stage, visit).is_some() {
                 return run.clone();
             }
-        }
-        let reason = format!(
-            "the pull request {} this run published was merged: merging it is the person's \
-             decision, so the run is settled rather than asked to close it a second time",
-            pending.url
-        );
-        let recorded = match store.record_verdict(
-            &run.id,
-            Verdict::Advance,
-            None,
-            &reason,
-            &[],
-            &[],
-            "person",
-            None,
-            None,
-            Utc::now(),
-        ) {
-            Ok(recorded) => recorded,
-            Err(error) => {
-                tracing::warn!(run = %run.id, %error,
-                    "a merged pull request could not settle its confirm run");
+            let Some(url) = run
+                .published_pull_request()
+                .and_then(|row| row.url.clone())
+            else {
                 return run.clone();
+            };
+            match self.forge.pull_request_merged(&url).await {
+                Ok(true) => {}
+                Ok(false) => return run.clone(),
+                Err(error) => {
+                    tracing::debug!(run = %run.id, url = %url, %error,
+                        "a confirm run's merge stage could not read the pull request; waiting for the agent");
+                    return run.clone();
+                }
             }
-        };
-        tracing::info!(run = %recorded.id, url = %pending.url, stage = %pending.stage,
-            "a merged pull request settled a confirm workflow run");
-        // The declared move is the template's, exactly as the person's hand-made
-        // verdict would take it — and once: a drive that cannot move the run
-        // (a deliverable still owed, a forge step that refused) records the
-        // exception it always records rather than retrying here.
-        let person_outcome = recorded
-            .verdicts
-            .last()
-            .filter(|verdict| verdict.is_person())
-            .and_then(|verdict| verdict.outcome.clone());
-        if let Some(outcome) = person_outcome.or_else(|| pending_person_outcome(&recorded)) {
-            self.drive_outcome(store, &recorded, &outcome).await;
-        } else {
-            self.drive(store, &recorded, TransitionOn::Advance).await;
+            let settled = match store.record_merge_receipt(
+                &run.id,
+                &url,
+                None,
+                Some("person merged on the forge"),
+                None,
+                Utc::now(),
+            ) {
+                Ok(recorded) => {
+                    let _ = self
+                        .drive(store, &recorded, TransitionOn::Deliverables)
+                        .await;
+                    store.get(&recorded.id).unwrap_or(recorded)
+                }
+                Err(error) => {
+                    tracing::warn!(run = %run.id, %error,
+                        "a merge receipt could not be recorded from the forge's merged state");
+                    run.clone()
+                }
+            };
+            self.settle_task(&settled);
+            return settled;
         }
-        self.doc_host.close_workflow_input_requests(
-            &recorded.id,
-            &pending.stage,
-            "advance",
-            zeron_proto::InputActor::human(Some(self.doc_host.device_id().to_string()), "app"),
-        );
-        let settled = store.get(&recorded.id).unwrap_or(recorded);
-        // The task follows its run (issue #339): the settlement's `drive` has
-        // already reconciled it on main, for the move it took; this call is the
-        // belt-and-braces for a move the drive could not take (a deliverable
-        // still owed), where the run stays in `merge-proposal` and the person's
-        // verdict is on it — the task then reads waiting-user, as it does for any
-        // run waiting on the person.
-        self.settle_task(&settled);
-        settled
+        run.clone()
     }
 
     /// Bring the task a run walks in line with where the run now stands (issue
@@ -4156,9 +4397,20 @@ fn finishing_note(
             _ => "`advance`".to_string(),
         })
         .collect();
+    let merge_targets: Vec<&str> = transitions
+        .iter()
+        .filter(|step| template.is_merge_stage(&step.to))
+        .map(|step| step.to.as_str())
+        .collect();
+    let merges = !merge_targets.is_empty();
+    let phrase = if merges {
+        "finishes this stage's approval"
+    } else {
+        "ends the run"
+    };
     let only = match routes.as_slice() {
-        [one] => format!("Only {one} ends the run."),
-        many => format!("Only these moves end the run: {}.", many.join(", ")),
+        [one] => format!("Only {one} {phrase}."),
+        many => format!("Only these moves {phrase}: {}.", many.join(", ")),
     };
     let when = if routes.len() == 1 {
         "When it is taken"
@@ -4171,24 +4423,29 @@ fn finishing_note(
         "The judgment on this stage can take one of those moves (or the stage completes \
          it, when it is not judged)."
     };
-    let merges = template
-        .publishes(stage)
-        .iter()
-        .any(|declared| declared.step == PublishStep::Merge);
     Some(match mode {
         zeron_proto::workflow::MergeMode::Auto => {
-            let closing = if merges {
+            let closing = if let Some(merge_stage) = merge_targets.first() {
                 format!(
-                    "{when}, the engine moves it to `{terminal}` and takes the declared \
-                     `merge-pr` step, merging the pull request this run published when it \
-                     published one"
+                    "{when}, the engine moves it to `{merge_stage}` — the agent merges with the \
+                     checkout remote's forge CLI (after waiting for green CI with \
+                     `workflow_wait` when checks apply) and records the verified receipt with \
+                     `workflow_merge`, which hands over `merge-receipt` and moves the run to \
+                     `{terminal}`"
                 )
             } else {
                 format!(
-                    "{when}, the engine moves it to `{terminal}`; this stage declares no \
-                     `merge-pr` step, so no merge happens and the run ends on what it handed \
-                     over"
+                    "{when}, the engine moves it to `{terminal}`: this template declares no \
+                     merge stage, so the run ends on what it handed over"
                 )
+            };
+            let landing = if merges {
+                format!(
+                    "otherwise the run reaches `{terminal}` when the verified merge receipt is \
+                     recorded."
+                )
+            } else {
+                format!("otherwise the run is `{terminal}` when the move lands.")
             };
             format!(
                 "**Who finishes:** this template declares `mergeMode: auto`. {only} {actor} \
@@ -4197,16 +4454,16 @@ fn finishing_note(
                  merge it. A stage merely awaiting human approval is not a reason to `escalate` \
                  here; there is no such wait. Every other move out of this stage continues the \
                  walk. If a declared forge step is refused, the engine records the refusal and \
-                 wakes the chat that owes the next step; otherwise the run is `done` when the \
-                 move lands.\n"
+                 wakes the chat that owes the next step; {landing}\n"
             )
         }
         zeron_proto::workflow::MergeMode::Confirm => {
+            let destination = merge_targets.first().copied().unwrap_or(terminal);
             if reviewer {
                 format!(
                     "**Who finishes:** this template declares `mergeMode: confirm`. {only} \
                      Taking it certifies the stage but does not finish the run: the move into \
-                     `{terminal}` waits for the person's own verdict, recorded from the app \
+                     `{destination}` waits for the person's own verdict, recorded from the app \
                      (`RecordWorkflowVerdict`, `judge: \"person\"`). Record the verdict the \
                      stage earns; the engine wakes the conversation that started the work to \
                      ask the person. Do not `escalate` merely because that verdict is required — \
@@ -4215,8 +4472,8 @@ fn finishing_note(
                 )
             } else {
                 let decision = if merges {
-                    "merge the pull request (the engine reads the merge as their verdict), ask \
-                     for another round, or stop"
+                    "approve it (their verdict moves the run into the merge stage, where the \
+                     agent merges and records the receipt), ask for another round, or stop"
                 } else {
                     "accept the work, ask for another round, or stop"
                 };
@@ -4264,23 +4521,19 @@ fn completion_brief(
         .publications
         .iter()
         .rev()
-        .find(|row| row.step == PublishStep::Merge)
+        .find(|row| row.step == PublicationStep::Merge)
     {
         Some(row) if row.published => prompt.push_str(&format!(
-            "The engine took the declared `merge-pr` step and merged the pull request: {}\n",
+            "The merge receipt is on the record: {}\n",
             row.url.as_deref().unwrap_or(row.detail.as_str())
         )),
-        Some(row) if row.skipped => prompt.push_str(&format!(
-            "No pull request was merged: the declared `merge-pr` step was skipped — {}\n",
-            row.detail
-        )),
         Some(row) => prompt.push_str(&format!(
-            "The declared `merge-pr` step did not land: {}\n",
+            "The merge receipt did not land: {}\n",
             row.detail
         )),
         None => prompt.push_str(
-            "No `merge-pr` step ran for this run: this template declares none for its last \
-             move, or the run ended on a conclusion with nothing to merge.\n",
+            "No merge receipt was recorded for this run: the run ended on a conclusion with \
+             nothing to merge, or this template declares no merge stage.\n",
         ),
     }
     prompt.push_str(&format!(
@@ -4391,6 +4644,40 @@ fn stage_brief_from(
             }
         }
     }
+    if template.is_merge_stage(&run.stage) {
+        prompt.push_str(&format!(
+            "\nThis is the `{}` stage: the approval verdict that entered it is on the ledger. \
+             Hand over `{MERGE_RECEIPT}` by performing the merge and recording it with \
+             `workflow_merge`.\n\n\
+             Before merging, make sure the change is safe to merge:\n\
+             - Check the checkout's remote (`git remote -v`): use the forge CLI that matches \
+               it, not habit — `gh` for GitHub (`gh pr merge`), `glab` for GitLab \
+               (`glab mr merge`), `tea` for Forgejo, or plain `git` where that is the forge's \
+               way. You are allowed and expected to merge here; the engine no longer does it.\n\
+             - If CI checks apply, wait for this head's checks to be green with `workflow_wait` \
+               (`action: \"start\"`, `kind: \"changeRequestCi\"`, `expect: \"ci-passed\"`, the \
+               branch and the commit `headOid`, with a `reason`) and end your turn; the engine \
+               wakes you once with the observed result. Do not merge on red CI, and do not hold \
+               a turn open polling `gh pr checks`. If the wake reports a failure or moved head, \
+               fix it through a `fix` round and declare a fresh wait on the new head. If the \
+               checks are already green, merge now.\n\
+             - Already merged is success: the person may have merged it by hand. Do not merge \
+               twice; record the receipt for the merged change request.\n\n\
+             After the merge succeeds, call `workflow_merge` once with `url` (the merged change \
+             request URL — https, in this run's repository), `head_oid` (the commit you merged, \
+             matching the checkout HEAD) and `method` (a short line naming the CLI/method you \
+             used). The engine verifies the approval verdict, this stage, the repository URL, \
+             the pinned head and any published pull request row before it records the receipt \
+             and the `merge-receipt` deliverable; recording it hands the stage over and the run \
+             moves to `{}`.\n",
+            run.stage, template.terminal
+        ));
+        prompt.push_str(
+            "\nDo not call `advance` for this stage: `workflow_merge` is the handover, and the \
+             engine takes the step itself.",
+        );
+        return prompt;
+    }
     let produces = template.produces(&run.stage);
     prompt.push_str(&format!(
         "\nThis stage hands over {}: ",
@@ -4496,9 +4783,14 @@ pub(crate) fn workflow_thread_settled(doc_host: &crate::doc_host::DocHost, chat_
             .map(|attention| attention.reason.clone())
             .unwrap_or_default()
     } else {
+        let tool = if template.is_merge_stage(&run.stage) {
+            "`workflow_merge` (after merging with the checkout remote's forge CLI)"
+        } else {
+            "`workflow_artifact`"
+        };
         format!(
             "stage `{}` still owes {}: the thread finished its turn without handing {} over with \
-             `workflow_artifact` (see `workflow_state` → `owed`).",
+             {tool} (see `workflow_state` → `owed`).",
             run.stage,
             missing.join(", "),
             if missing.len() == 1 { "it" } else { "them" }
@@ -4620,8 +4912,9 @@ fn person_brief(run: &WorkflowRun, reason: &str) -> String {
          Ask the person in your own words what they want — merge it, ask for another round, or \
          stop the task — and do not call `advance` for them. Merging the pull request *is* their \
          answer (ADR 0065): when they tell you to merge, do it, and read the run with \
-         `workflow_state` — the engine records their verdict off the forge and the run is `done`, \
-         so never ask them again whether the task may be closed.",
+         `workflow_state` — the engine records their verdict off the forge and moves the run on \
+         (into the merge stage when the template has one), so never ask them again whether \
+         the task may be closed.",
     );
     prompt
 }

@@ -3,6 +3,9 @@
 - Status: Accepted (implemented: `ForgePublisher::pull_request_merged`,
   `GitHubCli::merged`, `WorkflowStore::person_merge_pending`,
   `EngineRpc::settle_merged_pull_request`)
+- Amended by: [0090](0090-the-agent-merges-and-the-engine-verifies-the-receipt.md)
+  (issue #844) — the settlement now moves a `confirm` run into the `merge`
+  stage and records the verified receipt from the same forge read
 - Date: 2026-12-06
 - Issue: [#354](https://github.com/crcrworks/crosspond/issues/354)
 - Builds on: [0058](0058-a-workflow-says-who-says-done.md) (`confirm` waits for

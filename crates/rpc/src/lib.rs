@@ -764,6 +764,16 @@ pub mod methods {
     /// deliverable per stage and name: the artifact is what crossed the
     /// boundary, not a scratchpad.
     pub const RECORD_WORKFLOW_ARTIFACT: &str = "RecordWorkflowArtifact";
+    /// `RecordWorkflowMerge {run? | task?, url, head_oid?, method?}` → `{run,
+    /// publication, artifact, transition}`: record the agent's verified merge
+    /// receipt in the `merge` stage (issue #844). The agent merged with the
+    /// checkout remote's forge CLI; the engine verifies the approval verdict
+    /// that entered the stage, the URL against the checkout remote's repository
+    /// (forge-agnostic, https), the pinned head and any covering `publish-pr`
+    /// row, then writes the `merge` publication and `merge-receipt` deliverable
+    /// and lets the stage move to `done`. Refused by name with nothing written
+    /// when any check fails.
+    pub const WORKFLOW_MERGE: &str = "WorkflowMerge";
     /// `StartWorkflowReview {run? | task?, subbot?}` → `{thread, run}`: open the
     /// reviewer subbot's thread on the stage the run is in (ADR 0046 §7-9,
     /// issue #240).
@@ -866,7 +876,7 @@ pub mod methods {
     /// entry, terminal, stages, loops, contracts, skill, skillFile}`: a
     /// workflow's procedure as data, and the stage names it will accept.
     /// `development` is the one this engine ships (implement → review → fix
-    /// loop → merge-proposal → done); a bot's own templates live in its home
+    /// loop → merge-proposal → merge → done); a bot's own templates live in its home
     /// (ADR 0030, [`Self::LIST_WORKFLOW_TEMPLATES`]). A template whose
     /// procedure file is missing is refused by name rather than served empty.
     pub const GET_WORKFLOW_SKILL: &str = "GetWorkflowSkill";
@@ -2021,6 +2031,7 @@ pub fn agent_allowed(method: &str) -> bool {
             // the verdict; the work chat may record deliverables and open a
             // review, never verdicts of its own.
             | methods::RECORD_WORKFLOW_ARTIFACT
+            | methods::WORKFLOW_MERGE
             | methods::START_WORKFLOW_REVIEW
             | methods::RECORD_WORKFLOW_VERDICT
             // Cross-chat execution (issue #89): a stage fans out into children

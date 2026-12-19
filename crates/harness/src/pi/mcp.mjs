@@ -45,6 +45,7 @@ export const CORE_TOOL_NAMES = Object.freeze([
   "workflow_skill",
   "workflow_templates",
   "workflow_artifact",
+  "workflow_merge",
   "workflow_review",
   "workflow_verdict",
   "workflow_fanout",

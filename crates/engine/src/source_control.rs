@@ -196,6 +196,25 @@ impl ChangeRequestResolver {
         }
     }
 
+    /// The selected checkout's remote URL, local only: the branch's remote as
+    /// `inspect_checkout` resolves it, or `origin` when the checkout is
+    /// detached/unborn and has no branch context (issue #844's merge receipt
+    /// verification needs the repository identity even there). `None` when the
+    /// folder is not a checkout or has no remote.
+    pub async fn checkout_remote_url(&self, cwd: &Path) -> Option<String> {
+        match self.inspect_checkout(cwd).await {
+            Ok(source) => source
+                .branch
+                .remote_url
+                .filter(|url| !url.trim().is_empty()),
+            Err(_) => self
+                .inspector
+                .git_optional(cwd, &["remote", "get-url", "origin"])
+                .await
+                .filter(|url| !url.trim().is_empty()),
+        }
+    }
+
     /// Resolve just the selected checkout's identity. Local only: no provider
     /// lookup, repository enumeration, or remote transport. The slug is the
     /// remote's as written, which may predate a repository rename; the board
@@ -479,64 +498,6 @@ impl GitHubCli {
         Ok(value
             .as_str()
             .is_some_and(|state| state.eq_ignore_ascii_case("merged")))
-    }
-
-    /// Merge a pull request (issue #377): the write `merge-pr` makes when a
-    /// run leaves `merge-proposal` into the person's `done`.
-    ///
-    /// Idempotent by reading the forge first: a pull request that is already
-    /// merged is the answer (`Ok(false)`), not a second merge. That is what
-    /// lets this step coexist with the merge settlement of issue #354, where
-    /// the person merged on GitHub themselves and the run was settled on it —
-    /// the gate then re-reads the same fact instead of failing on it.
-    ///
-    /// The read is made fresh rather than served from the board's cache: this
-    /// is a decision to act on, and a five-minute-old "open" must not decide a
-    /// merge. A merge the forge refuses — a conflict, a closed pull request, a
-    /// required review, a signed-out `gh` — is an error saying which, and the
-    /// move that asked for it is refused with it. Never retried here, like
-    /// every other write in this module.
-    pub async fn merge(&self, url: &str) -> Result<bool, String> {
-        let url = validated_pull_request_url(url).map_err(|error| error.to_string())?;
-        let state = self
-            .fetch_state(&url)
-            .await
-            .map_err(|error| format!("the pull request could not be read: {error}"))?;
-        if state
-            .as_str()
-            .is_some_and(|state| state.eq_ignore_ascii_case("merged"))
-        {
-            return Ok(false);
-        }
-        let output = self
-            .runner
-            .run(ProcessRequest {
-                args: vec![
-                    "pr".into(),
-                    "merge".into(),
-                    url.clone(),
-                    // A merge commit, not a squash: what the reviewer certified
-                    // is the branch's history, and collapsing it is a decision
-                    // about the person's repository this gate does not make.
-                    "--merge".into(),
-                ],
-                ..github_request()
-            })
-            .await
-            .map_err(|error| {
-                format!("`gh` could not be run: {}", classify_run_error_str(error))
-            })?;
-        if !output.success {
-            return Err(merge_refusal(&output.stderr));
-        }
-        // The write changed what a read answers: drop this pull request's
-        // cached state (`merged:`) and detail (`false:`) so the next read sees
-        // the merge rather than the state from before it.
-        let mut cache = self.pr_cache.lock().await;
-        cache.entries.retain(|entry| !entry.0.contains(&url));
-        cache.in_flight.retain(|entry, _| !entry.contains(&url));
-        drop(cache);
-        Ok(true)
     }
 
     /// The `state` `gh pr view` reports for one pull request.
@@ -1401,8 +1362,8 @@ impl GitHubCli {
     /// Unlike [`ChangeRequestProvider::find_for_branch`] — the checkout
     /// badge, which rightly shows a merged pull request when no open one
     /// exists — adoption is narrower, because the ledger records the adopted
-    /// pull request as the run's publication and `merge-pr` later merges
-    /// *it*: a merged pull request the branch has since moved past cannot
+    /// pull request as the run's publication and the merge receipt later
+    /// names *it*: a merged pull request the branch has since moved past cannot
     /// carry the new commits, so adopting it would settle the run on a
     /// merge that merged nothing. Only two states cover the branch:
     ///
@@ -1565,6 +1526,118 @@ pub fn parse_git_remote(remote_url: &str) -> Option<GitRemote> {
         owner: owner.to_owned(),
         repository: repository.to_owned(),
     })
+}
+
+/// Validate an agent-recorded merge receipt URL against the checkout's remote
+/// (issue #844), forge-agnostically: it must be a well-formed https URL naming
+/// the same repository (host plus at least the remote's path, e.g.
+/// `owner/repo`) as the checkout's remote. The path shape after that is the
+/// forge's business — `/pull/1`, `/-/merge_requests/3`, `/pulls/4` all pass — so
+/// a GitLab, Forgejo or self-hosted remote is not rejected for not being
+/// GitHub. Returns the trimmed URL as the canonical receipt address.
+pub fn validate_merge_url(url: &str, remote_url: &str) -> Result<String, String> {
+    let raw = url.trim();
+    if raw.is_empty() {
+        return Err("a merge receipt needs the merged change request's `url`".into());
+    }
+    let parsed = reqwest::Url::parse(raw)
+        .map_err(|error| format!("the merge receipt URL `{raw}` is not a valid URL: {error}"))?;
+    if parsed.scheme() != "https" {
+        return Err(format!(
+            "the merge receipt URL `{raw}` must be an https URL, not `{}`",
+            parsed.scheme()
+        ));
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!(
+            "the merge receipt URL `{raw}` must not carry credentials in the URL"
+        ));
+    }
+    if parsed.port().is_some() {
+        return Err(format!(
+            "the merge receipt URL `{raw}` must use the default https port"
+        ));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(format!("the merge receipt URL `{raw}` names no host"));
+    };
+    let (remote_host, remote_segments) = remote_repository_identity(remote_url).ok_or_else(|| {
+        format!(
+            "the checkout's remote `{}` does not name a repository (host plus owner/repository), \
+             so the merge receipt URL cannot be matched against it",
+            remote_url.trim()
+        )
+    })?;
+    let segments: Vec<&str> = parsed
+        .path()
+        .trim_matches('/')
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    if segments.iter().any(|segment| *segment == "." || *segment == "..")
+        || segments.len() <= remote_segments.len()
+    {
+        return Err(format!(
+            "the merge receipt URL `{raw}` does not name a change request inside the checkout's \
+             repository `{remote_host}/{}`",
+            remote_segments.join("/")
+        ));
+    }
+    let same_repository = host.eq_ignore_ascii_case(&remote_host)
+        && segments
+            .iter()
+            .zip(remote_segments.iter())
+            .all(|(left, right)| left.eq_ignore_ascii_case(right));
+    if !same_repository {
+        return Err(format!(
+            "the merge receipt URL `{raw}` does not name the checkout's repository \
+             `{remote_host}/{}` — what was merged must be the repository this run worked in",
+            remote_segments.join("/")
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+/// The host and repository path segments a Git remote names, without the
+/// GitHub restriction of [`parse_git_remote`]: GitLab nested groups and other
+/// multi-segment paths are kept whole.
+fn remote_repository_identity(remote_url: &str) -> Option<(String, Vec<String>)> {
+    let raw = remote_url.trim();
+    if raw.is_empty() || raw.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let (host, path) = if let Some((scheme, remainder)) = raw.split_once("://") {
+        if !matches!(
+            scheme.to_ascii_lowercase().as_str(),
+            "ssh" | "http" | "https"
+        ) {
+            return None;
+        }
+        let (authority, path) = remainder.split_once('/')?;
+        (host_from_authority(authority)?, path)
+    } else {
+        let (authority, path) = raw.split_once(':')?;
+        if authority.contains('/') || path.starts_with('/') {
+            return None;
+        }
+        (host_from_authority(authority)?, path)
+    };
+    let path = path.trim_matches('/');
+    let mut segments: Vec<String> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_string)
+        .collect();
+    let last = segments.pop()?;
+    let last = last.strip_suffix(".git").unwrap_or(&last).to_string();
+    if last.is_empty() {
+        return None;
+    }
+    segments.push(last);
+    if segments.len() < 2 {
+        return None;
+    }
+    Some((host.to_ascii_lowercase(), segments))
 }
 
 /// The scp-like (`git@host:owner/repo`) and `ssh://` forms, whose host may
@@ -2415,64 +2488,6 @@ fn classify_github_failure(stderr: &[u8]) -> ChangeRequestError {
     }
 }
 
-/// Why `gh pr merge` refused, in words this module chose (issue #377).
-///
-/// `ChangeRequestError` is the board's vocabulary and its `Display` deliberately
-/// never carries command output, but a refused merge has to reach the person as
-/// *what stopped it*: a conflict, a closed pull request, a required review. So
-/// the reason is classified here — from the keywords GitHub uses — and composed
-/// from fixed sentences: no line of `gh`'s own output is ever returned.
-fn merge_refusal(stderr: &[u8]) -> String {
-    let stderr = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    if stderr.contains("not mergeable")
-        || stderr.contains("merge conflict")
-        || stderr.contains("conflict")
-        || stderr.contains("cannot be cleanly created")
-    {
-        "GitHub says the pull request has a merge conflict: its branch cannot be merged into its \
-         base as it stands — resolve it on the branch, advance again, and the merge is retried"
-            .into()
-    } else if stderr.contains("closed") || stderr.contains("merged") {
-        "GitHub says the pull request is not open: a closed (or already merged) pull request \
-         cannot be merged — reopen it, or let the run settle on the forge's own record"
-            .into()
-    } else if stderr.contains("required status check")
-        || stderr.contains("required review")
-        || stderr.contains("review required")
-        || stderr.contains("protected branch")
-    {
-        "GitHub says the pull request does not meet its repository's merge conditions (a \
-         required check or review is outstanding): satisfy them on the forge and advance again"
-            .into()
-    } else if stderr.contains("rate limit") {
-        "GitHub's rate limit was reached: the merge was not attempted — try again when the \
-         limit resets"
-            .into()
-    } else if stderr.contains("not logged")
-        || stderr.contains("authentication")
-        || stderr.contains("authenticate")
-        || stderr.contains("gh auth login")
-        || stderr.contains("bad credentials")
-    {
-        "`gh` is not signed in for github.com, so the merge was not attempted: sign in \
-         (`gh auth login`) and advance again"
-            .into()
-    } else {
-        "GitHub refused the merge and named no condition this engine can read: check the pull \
-         request on the forge (a permission, a branch rule), then advance again"
-            .into()
-    }
-}
-
-/// [`classify_run_error`]'s reason, in words rather than the board's enum.
-fn classify_run_error_str(error: ProcessRunError) -> &'static str {
-    match error {
-        ProcessRunError::Spawn(io::ErrorKind::NotFound) => "the GitHub CLI is not installed",
-        ProcessRunError::Timeout => "the request timed out",
-        ProcessRunError::Spawn(_) | ProcessRunError::Io => "the process could not be run",
-    }
-}
-
 fn classify_run_error(error: ProcessRunError) -> ChangeRequestError {
     match error {
         ProcessRunError::Spawn(io::ErrorKind::NotFound) => ChangeRequestError::CliUnavailable,
@@ -3286,6 +3301,41 @@ mod tests {
         );
         assert_eq!(resolver.github_slug("https://gitlab.com/acme/zeron").await, None);
         assert_eq!(runner.requests().len(), 1);
+    }
+
+    #[test]
+    fn merge_url_validation_is_forge_agnostic_and_repo_bound() {
+        for (url, remote) in [
+            ("https://github.com/acme/zeron/pull/1", "git@github.com:acme/zeron.git"),
+            ("https://gitlab.com/acme/zeron/-/merge_requests/7", "https://gitlab.com/acme/zeron.git"),
+            (
+                "https://gitlab.com/acme/platform/zeron/-/merge_requests/7",
+                "git@gitlab.com:acme/platform/zeron.git",
+            ),
+            ("https://forge.example:8443/acme/zeron/pulls/3", "https://forge.example/acme/zeron.git"),
+        ] {
+            let checked = validate_merge_url(url, remote);
+            if url.contains(":8443") {
+                assert!(checked.is_err(), "an explicit port is not the default https port");
+            } else {
+                assert_eq!(checked.as_deref(), Ok(url), "{url} against {remote}");
+            }
+        }
+        for (url, remote) in [
+            ("http://github.com/acme/zeron/pull/1", "git@github.com:acme/zeron.git"),
+            ("https://gitlab.com/acme/zeron/-/merge_requests/7", "git@github.com:acme/zeron.git"),
+            ("https://github.com/acme/other/pull/1", "git@github.com:acme/zeron.git"),
+            ("https://github.com/acme/zeron-extra/pull/1", "git@github.com:acme/zeron.git"),
+            ("https://github.com/acme/zeron", "git@github.com:acme/zeron.git"),
+            ("https://user@github.com/acme/zeron/pull/1", "git@github.com:acme/zeron.git"),
+            ("not a url", "git@github.com:acme/zeron.git"),
+            ("https://github.com/acme/zeron/pull/1", "not a remote"),
+        ] {
+            assert!(
+                validate_merge_url(url, remote).is_err(),
+                "{url} against {remote} must be refused"
+            );
+        }
     }
 
     #[test]
@@ -4765,7 +4815,7 @@ printf '%s\n' '[{"number":90,"title":"Host-resolved pull request","url":"https:/
 
     // Issue #601: the badge may show a merged pull request, but `publish-pr`
     // must not adopt one the branch has moved past — the ledger would record
-    // it as the run's publication and `merge-pr` would merge nothing.
+    // it as the run's publication and its merge receipt would name nothing.
     #[tokio::test]
     async fn a_merged_pull_request_behind_the_head_does_not_cover_it() {
         let source = source("feature/status", "acme", Some("main"));
